@@ -71,6 +71,7 @@ export default async function NewShiftPage({
     const clientRateEur = Number(formData.get("clientRateEur") ?? 0);
     const chefRateEur = Number(formData.get("chefRateEur") ?? 0);
     const notes = String(formData.get("notes") ?? "").trim() || null;
+    const chefVisibleNotes = String(formData.get("chefVisibleNotes") ?? "").trim() || null;
 
     if (!clientId || !startsAtStr || !endsAtStr || !roleNeeded) {
       throw new Error("Verplichte velden ontbreken");
@@ -89,6 +90,7 @@ export default async function NewShiftPage({
       clientRateCents: clientRateEur > 0 ? Math.round(clientRateEur * 100) : null,
       chefRateCents: chefRateEur > 0 ? Math.round(chefRateEur * 100) : null,
       notes,
+      chefVisibleNotes,
       // Kenmerken: leeg gelaten velden blijven NULL — een dienst zonder eisen is
       // een dienst zonder eisen, geen dienst die "nee" zegt tegen alles.
       dressCode: String(formData.get("dressCode") ?? "").trim() || null,
@@ -248,13 +250,18 @@ export default async function NewShiftPage({
           </div>
         </fieldset>
 
-        <div className="md:col-span-2">
-          <Field
-            label="Notities (alleen Maarten ziet dit)"
-            name="notes"
-            as="textarea"
-          />
-        </div>
+        <Field
+          label="Notitie voor de chef"
+          name="chefVisibleNotes"
+          as="textarea"
+          hint="De chef leest dit in de uitnodiging en bij de dienst."
+        />
+        <Field
+          label="Notitie voor kantoor"
+          name="notes"
+          as="textarea"
+          hint="Alleen collega's van Chef & Serve zien dit, de chef en de klant niet."
+        />
         <div className="md:col-span-2 flex justify-end">
           <button
             type="submit"
@@ -280,6 +287,7 @@ type FieldProps = {
   /** Example text — for the optional requirement fields, where "wat kan ik hier invullen"
       is the actual barrier to filling them in at all. */
   placeholder?: string;
+  hint?: string;
 };
 
 function Field({
@@ -291,6 +299,7 @@ function Field({
   as = "input",
   options,
   placeholder,
+  hint,
 }: FieldProps) {
   const baseClass =
     "w-full rounded border border-ink-200 bg-white px-3 py-2 text-sm text-ink-900 placeholder-ink-500 focus:border-burgundy focus:outline-none focus:ring-1 focus:ring-burgundy";
@@ -325,6 +334,7 @@ function Field({
           className={baseClass}
         />
       )}
+      {hint ? <span className="mt-1 block text-xs text-ink-500">{hint}</span> : null}
     </label>
   );
 }

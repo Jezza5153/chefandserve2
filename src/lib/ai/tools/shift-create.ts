@@ -24,7 +24,7 @@ export const shiftsCreate = defineTool({
   description:
     "Maak een nieuwe OPEN dienst aan voor een klant. Vereist clientId (zoek eerst met clients.find), start- en eindtijd (ISO, Europe/Amsterdam), en de rol (een van: " +
     SHIFT_ROLE_VALUES.join(", ") +
-    "). Optioneel: headcount (default 1), city, location, notes. De dienst komt als 'open' in de planning; stel daarna chefs voor met shifts.suggest_chefs. Bevestiging vereist.",
+    "). Optioneel: headcount (default 1), city, location, notes (notitie voor kantoor, de chef en de klant zien die niet), chefVisibleNotes (notitie voor de chef). De dienst komt als 'open' in de planning; stel daarna chefs voor met shifts.suggest_chefs. Bevestiging vereist.",
   risk: "outbound",
   permission: { resource: "shifts", action: "write" },
   input: z.object({
@@ -35,7 +35,12 @@ export const shiftsCreate = defineTool({
     headcount: z.number().int().min(1).max(20).optional(),
     city: z.string().optional(),
     location: z.string().optional(),
-    notes: z.string().max(2000).optional(),
+    notes: z.string().max(2000).optional().describe("Notitie voor kantoor. Alleen intern."),
+    chefVisibleNotes: z
+      .string()
+      .max(2000)
+      .optional()
+      .describe("Notitie voor de chef: komt in de uitnodiging en bij de dienst te staan. Nooit iets interns."),
     // Kenmerken: wat de chef vooraf wil weten. Optioneel — een klant die niets
     // eist, eist niets; een leeg veld is geen "nee".
     dressCode: z.string().max(200).optional().describe("Kledingeis, bv. 'zwart uniform, eigen messen'."),
@@ -49,7 +54,9 @@ export const shiftsCreate = defineTool({
     startFlexible: z.boolean().optional().describe("Mag de starttijd schuiven."),
   }),
   describeAction: (i) =>
-    `Nieuwe dienst aanmaken: ${i.roleNeeded}${(i.headcount ?? 1) > 1 ? ` ×${i.headcount}` : ""} op ${fmt(i.startsAt)}–${fmt(i.endsAt)} voor klant ${i.clientId}${i.city ? ` (${i.city})` : ""}.`,
+    `Nieuwe dienst aanmaken: ${i.roleNeeded}${(i.headcount ?? 1) > 1 ? ` ×${i.headcount}` : ""} op ${fmt(i.startsAt)}–${fmt(i.endsAt)} voor klant ${i.clientId}${i.city ? ` (${i.city})` : ""}.` +
+    (i.chefVisibleNotes ? ` De chef leest: "${i.chefVisibleNotes}".` : "") +
+    (i.notes ? ` Voor kantoor: "${i.notes}".` : ""),
   run: async (input, ctx) => {
     const res = await createShift({
       clientId: input.clientId,
@@ -60,6 +67,7 @@ export const shiftsCreate = defineTool({
       city: input.city ?? null,
       location: input.location ?? null,
       notes: input.notes ?? null,
+      chefVisibleNotes: input.chefVisibleNotes ?? null,
       dressCode: input.dressCode ?? null,
       languageRequired: input.languageRequired ?? null,
       minExperience: input.minExperience ?? null,

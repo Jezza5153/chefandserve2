@@ -24,7 +24,10 @@ export type CreateShiftArgs = {
   location?: string | null;
   clientRateCents?: number | null;
   chefRateCents?: number | null;
+  /** For the office only. */
   notes?: string | null;
+  /** The chef reads this in the offer mail and on the shift page. */
+  chefVisibleNotes?: string | null;
   /**
    * Shift requirements — the other half of the matching brain.
    *
@@ -93,6 +96,7 @@ export async function createShift(args: CreateShiftArgs): Promise<CreateShiftRes
       clientRateCents,
       chefRateCents,
       notes: args.notes ?? null,
+      chefVisibleNotes: args.chefVisibleNotes ?? null,
       // Valt terug op de klantstandaard: bij een hotel dat altijd een witte koksbuis wil
       // hoef je dat niet bij elke dienst opnieuw in te typen. Per dienst overschrijven kan.
       dressCode: args.dressCode ?? client.dressCodeDefault ?? null,

@@ -27,10 +27,10 @@ export function NotesForm({
         <input type="hidden" name="shiftId" value={shift.id} />
         <label className="block">
           <span className="block text-[13px] font-medium text-ink-800">
-            Intern · alleen Chef &amp; Serve
+            Notitie voor kantoor
           </span>
           <span className="mb-1 block text-xs text-ink-500">
-            Nooit zichtbaar voor chef of klant.
+            Alleen collega&apos;s van Chef &amp; Serve zien dit, de chef en de klant niet.
           </span>
           <textarea
             name="notes"
@@ -41,10 +41,10 @@ export function NotesForm({
         </label>
         <label className="block">
           <span className="block text-[13px] font-medium text-ink-800">
-            Zichtbaar voor chef
+            Notitie voor de chef
           </span>
           <span className="mb-1 block text-xs text-ink-500">
-            Werkinstructies — getoond op het shift-voorstel.
+            De chef leest dit in de uitnodiging en bij de dienst.
           </span>
           <textarea
             name="chefVisibleNotes"
@@ -55,7 +55,7 @@ export function NotesForm({
         </label>
         <label className="block">
           <span className="block text-[13px] font-medium text-ink-800">
-            Zichtbaar voor klant
+            Notitie voor de klant
           </span>
           <span className="mb-1 block text-xs text-ink-500">
             Optionele info voor de klant.
