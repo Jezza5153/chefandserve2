@@ -5,14 +5,15 @@
  *
  * Draft placements (planbord concepts) are EXCLUDED here exactly as everywhere
  * else a klant looks: a shift with only a draft reads as "wacht op planning".
- * No raw status reaches the UI — every cell goes through getClientShiftLabel.
+ * No raw status reaches the UI — every cell goes through clientShiftStatus.
  */
-import { and, eq, gte, inArray, lt, ne } from "drizzle-orm";
+import { and, eq, gte, lt } from "drizzle-orm";
 import Link from "next/link";
 
 import { db } from "@/lib/db/client";
-import { chefs, clients, placements, shiftHours, shifts } from "@/lib/db/schema";
-import { getClientShiftLabel } from "@/lib/client-shift-labels";
+import { clients, shifts } from "@/lib/db/schema";
+import { clientShiftStatus } from "@/lib/client-shift-labels";
+import { clientPlacements } from "@/lib/domain/client-shifts";
 import { formatChefRole } from "@/lib/labels";
 import { requireAuth } from "@/lib/permissions";
 import { addDaysToKey, amsterdamDayKey, getAmsterdamWeekRange } from "@/lib/roster-format";
@@ -21,10 +22,6 @@ export const metadata = { title: "Mijn week", robots: { index: false } };
 export const dynamic = "force-dynamic";
 
 const KEY_RE = /^\d{4}-\d{2}-\d{2}$/;
-
-/** Most-progressed first — same ordering the shift hub uses for its headline. */
-const RANK = ["proposed", "accepted", "confirmed", "completed", "cancelled", "rejected", "no_show"];
-const rank = (s: string) => RANK.indexOf(s);
 
 function timeRange(start: Date | string, end: Date | string): string {
   const s = new Date(start);
@@ -71,36 +68,7 @@ export default async function ClientWeekPage({
       ),
     )
     .orderBy(shifts.startsAt);
-  const shiftIds = shiftRows.map((s) => s.id);
-
-  // Non-draft placements only — a concept never reveals a chef to the klant.
-  const plRows = shiftIds.length
-    ? await db
-        .select({
-          shiftId: placements.shiftId,
-          status: placements.status,
-          chefName: chefs.fullName,
-          chefNiveau: chefs.vakniveau,
-        })
-        .from(placements)
-        .innerJoin(chefs, eq(chefs.id, placements.chefId))
-        .where(and(inArray(placements.shiftId, shiftIds), ne(placements.status, "draft")))
-    : [];
-
-  const hoursRows = shiftIds.length
-    ? await db
-        .select({ shiftId: shiftHours.shiftId, status: shiftHours.status })
-        .from(shiftHours)
-        .where(inArray(shiftHours.shiftId, shiftIds))
-    : [];
-  const hoursByShift = new Map(hoursRows.map((h) => [h.shiftId, h.status]));
-
-  // Best (most-progressed) non-draft placement per shift.
-  const bestByShift = new Map<string, (typeof plRows)[number]>();
-  for (const p of plRows) {
-    const cur = bestByShift.get(p.shiftId);
-    if (!cur || rank(p.status) > rank(cur.status)) bestByShift.set(p.shiftId, p);
-  }
+  const placementsByShift = await clientPlacements(shiftRows.map((s) => s.id));
 
   const byDay: Record<string, typeof shiftRows> = {};
   for (const s of shiftRows) (byDay[amsterdamDayKey(s.startsAt)] ??= []).push(s);
@@ -166,13 +134,10 @@ export default async function ClientWeekPage({
               ) : (
                 <ul className="space-y-1.5">
                   {dShifts.map((s) => {
-                    const best = bestByShift.get(s.id);
-                    const label = getClientShiftLabel({
-                      shiftStatus: s.status,
-                      hasPlacement: Boolean(best),
-                      placementStatus: best?.status ?? null,
-                      hoursStatus: hoursByShift.get(s.id) ?? null,
-                    });
+                    const { best, label } = clientShiftStatus(
+                      s.status,
+                      placementsByShift.get(s.id) ?? [],
+                    );
                     return (
                       <li key={s.id}>
                         <Link

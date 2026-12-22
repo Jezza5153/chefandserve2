@@ -1,4 +1,4 @@
-import { desc, eq } from "drizzle-orm";
+import { and, desc, eq, ne } from "drizzle-orm";
 import Link from "next/link";
 
 import { db } from "@/lib/db/client";
@@ -33,7 +33,7 @@ export default async function ChefShiftsPage() {
     .from(placements)
     .innerJoin(shifts, eq(shifts.id, placements.shiftId))
     .innerJoin(clients, eq(clients.id, shifts.clientId))
-    .where(eq(placements.chefId, chef.id))
+    .where(and(eq(placements.chefId, chef.id), ne(placements.status, "draft")))
     .orderBy(desc(shifts.startsAt));
 
   return (

@@ -1,25 +1,23 @@
 /**
  * /client/shifts — the klant's full shift history + planned, newest first.
  *
- * One row per shift (the most-progressed NON-draft placement). Draft concepts
- * never appear, and every status goes through getClientShiftLabel — no raw
+ * One row per shift. Draft concepts never appear (clientPlacements), and every
+ * status goes through clientShiftStatus — no raw
  * backend status or role enum reaches the UI (hard rule). Each row links to the
  * shift hub for the full picture.
  */
-import { and, desc, eq, inArray, ne } from "drizzle-orm";
+import { desc, eq } from "drizzle-orm";
 import Link from "next/link";
 
 import { db } from "@/lib/db/client";
-import { chefs, clients, placements, shiftHours, shifts } from "@/lib/db/schema";
-import { getClientShiftLabel } from "@/lib/client-shift-labels";
+import { clients, shifts } from "@/lib/db/schema";
+import { clientShiftStatus } from "@/lib/client-shift-labels";
+import { clientPlacements } from "@/lib/domain/client-shifts";
 import { formatChefRole } from "@/lib/labels";
 import { requireAuth } from "@/lib/permissions";
 
 export const metadata = { title: "Alle shifts" };
 export const dynamic = "force-dynamic";
-
-const RANK = ["proposed", "accepted", "confirmed", "completed", "cancelled", "rejected", "no_show"];
-const rank = (s: string) => RANK.indexOf(s);
 
 function formatRange(start: Date | string, end: Date | string): string {
   const s = new Date(start);
@@ -50,32 +48,7 @@ export default async function ClientShiftsPage() {
     .where(eq(shifts.clientId, client.id))
     .orderBy(desc(shifts.startsAt))
     .limit(100);
-  const shiftIds = shiftRows.map((s) => s.id);
-
-  const plRows = shiftIds.length
-    ? await db
-        .select({
-          shiftId: placements.shiftId,
-          status: placements.status,
-          chefName: chefs.fullName,
-        })
-        .from(placements)
-        .innerJoin(chefs, eq(chefs.id, placements.chefId))
-        .where(and(inArray(placements.shiftId, shiftIds), ne(placements.status, "draft")))
-    : [];
-  const bestByShift = new Map<string, (typeof plRows)[number]>();
-  for (const p of plRows) {
-    const cur = bestByShift.get(p.shiftId);
-    if (!cur || rank(p.status) > rank(cur.status)) bestByShift.set(p.shiftId, p);
-  }
-
-  const hoursRows = shiftIds.length
-    ? await db
-        .select({ shiftId: shiftHours.shiftId, status: shiftHours.status })
-        .from(shiftHours)
-        .where(inArray(shiftHours.shiftId, shiftIds))
-    : [];
-  const hoursByShift = new Map(hoursRows.map((h) => [h.shiftId, h.status]));
+  const placementsByShift = await clientPlacements(shiftRows.map((s) => s.id));
 
   return (
     <div>
@@ -97,13 +70,7 @@ export default async function ClientShiftsPage() {
       ) : (
         <ul className="mt-8 space-y-2">
           {shiftRows.map((s) => {
-            const best = bestByShift.get(s.id);
-            const label = getClientShiftLabel({
-              shiftStatus: s.status,
-              hasPlacement: Boolean(best),
-              placementStatus: best?.status ?? null,
-              hoursStatus: hoursByShift.get(s.id) ?? null,
-            });
+            const { best, label } = clientShiftStatus(s.status, placementsByShift.get(s.id) ?? []);
             return (
               <li key={s.id}>
                 <Link

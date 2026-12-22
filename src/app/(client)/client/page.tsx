@@ -15,6 +15,7 @@ import Link from "next/link";
 
 import { ActionCard, ActionRow } from "@/components/dashboard/ActionCard";
 import { requestStatusNextStep } from "./_components/RequestStatusBadge";
+import { clientShiftStatus } from "@/lib/client-shift-labels";
 import { db } from "@/lib/db/client";
 import {
   chefs,
@@ -25,6 +26,7 @@ import {
   shiftHours,
   shifts,
 } from "@/lib/db/schema";
+import { formatChefRole } from "@/lib/labels";
 import { requireAuth } from "@/lib/permissions";
 import { site } from "@/lib/site";
 
@@ -122,10 +124,12 @@ export default async function ClientDashboardPage() {
       p: placements,
       s: shifts,
       chef: chefs,
+      hoursStatus: shiftHours.status,
     })
     .from(placements)
     .innerJoin(shifts, eq(shifts.id, placements.shiftId))
     .innerJoin(chefs, eq(chefs.id, placements.chefId))
+    .leftJoin(shiftHours, eq(shiftHours.placementId, placements.id))
     .where(
       and(
         eq(shifts.clientId, client.id),
@@ -318,7 +322,7 @@ export default async function ClientDashboardPage() {
               {recentConfirms.slice(0, 4).map(({ p, s, chef }) => (
                 <ActionRow
                   key={p.id}
-                  label={`${chef.fullName} · ${s.roleNeeded}`}
+                  label={`${chef.fullName} · ${formatChefRole(s.roleNeeded)}`}
                   meta={formatShiftDateShort(s.startsAt)}
                   href={`/client/shifts/${s.id}`}
                   cta="Bekijk →"
@@ -393,7 +397,7 @@ export default async function ClientDashboardPage() {
           </div>
         ) : (
           <ul className="mt-3 space-y-2">
-            {thisWeek.map(({ p, s, chef }) => (
+            {thisWeek.map(({ p, s, chef, hoursStatus }) => (
               <li key={p.id}>
                 <Link
                   href={`/client/shifts/${s.id}`}
@@ -402,14 +406,20 @@ export default async function ClientDashboardPage() {
                   <div className="flex items-start justify-between gap-3">
                     <div>
                       <p className="font-serif text-base text-ink-900">
-                        {chef.fullName} · {s.roleNeeded}
+                        {chef.fullName} · {formatChefRole(s.roleNeeded)}
                       </p>
                       <p className="mt-0.5 text-xs text-ink-500">
                         {formatShiftDateShort(s.startsAt)} ·{" "}
                         {formatTime(s.startsAt)} – {formatTime(s.endsAt)}
                       </p>
                     </div>
-                    <StatusPill status={p.status} />
+                    <StatusPill
+                      status={p.status}
+                      label={
+                        clientShiftStatus(s.status, [{ status: p.status, hoursStatus }]).label
+                          .humanStatus
+                      }
+                    />
                   </div>
                 </Link>
               </li>
@@ -479,31 +489,14 @@ function Stat({
   );
 }
 
-function StatusPill({ status }: { status: string }) {
-  const labels: Record<string, string> = {
-    proposed: "Wacht op chef",
-    accepted: "Chef komt",
-    confirmed: "Bevestigd",
-    cancelled: "Geannuleerd",
-    completed: "Afgerond",
-    rejected: "Afgewezen",
-    no_show: "No-show",
-  };
+function StatusPill({ status, label }: { status: string; label: string }) {
   const tone =
-    status === "confirmed"
-      ? "bg-emerald-100 text-emerald-700"
-      : status === "accepted"
-        ? "bg-blue-100 text-blue-700"
-        : status === "proposed"
-          ? "bg-amber-100 text-amber-800"
-          : status === "completed"
-            ? "bg-bg-gray text-ink-700"
-            : "bg-bg-gray text-ink-500";
+    status === "confirmed" ? "bg-emerald-100 text-emerald-700" : "bg-blue-100 text-blue-700";
   return (
     <span
       className={`shrink-0 rounded-full px-2.5 py-1 font-ui text-[9px] font-medium uppercase tracking-wider ${tone}`}
     >
-      {labels[status] ?? status}
+      {label}
     </span>
   );
 }
