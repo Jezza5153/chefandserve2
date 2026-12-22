@@ -19,7 +19,6 @@ export {
   enqueueIntegrationEvent,
   markFailed,
   markSent,
-  pruneSent,
   retryRow,
   type EnqueueArgs,
   type EnqueueResult,

@@ -131,19 +131,14 @@ Per approval (same as [`hours-trust-chain.md`](./hours-trust-chain.md)):
 | Admin approves | `hours_approved` to chef | `HoursApprovedChefEmail` + `HoursApprovedKlantEmail` |
 | Admin rejects | `hours_rejected_by_admin` to chef + klant | `HoursRejectedByAdminEmail` |
 
-Outbox:
-
-- `hours.approved` → payroll provider per row (idempotency key `hours.approved:<hoursId>`).
-
-For a bulk of 12 approvals: 12 outbox rows, 12 chef emails, 12 klant emails, 24 audit log rows (`ai.hours.approve` × 12 + `shift_hours.admin_approved` × 12).
+For a bulk of 12 approvals: 12 chef emails, 12 klant emails, 24 audit log rows (`ai.hours.approve` × 12 + `shift_hours.admin_approved` × 12).
 
 ---
 
 ## Edge cases
 
 - **Row changed mid-bulk** (klant retracted somehow, admin re-approved a sibling row): atomic UPDATE for that row fails. Bulk continues for the rest; response includes "1 of 12 failed (row was stale)".
-- **Email send fails** (Resend outage): approval succeeds (it's a DB transition), email goes into outbox retry queue. AI must NOT block approval on email send.
-- **External payroll endpoint down**: same — `hours.approved` outbox row stays pending; worker retries.
+- **Email send fails** (Resend outage): the approval stands (it's a DB transition); the mail is not sent again by itself. AI must NOT block approval on email send.
 - **Admin selects 100 rows in one bulk**: rate-limit on the server action (e.g. max 50 per click). UI warns; admin splits.
 - **Bookkeeper role with read-only on identity but write on finance**: PR-CHEF-FUT. Until then, only `owner`/`super_admin`.
 - **Two admins approving the same queue simultaneously**: each row has atomic UPDATE; whoever wins the race owns the audit. UI refreshes after each batch.

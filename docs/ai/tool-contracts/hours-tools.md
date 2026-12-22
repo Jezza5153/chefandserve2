@@ -215,7 +215,6 @@ Row + joined entities.
 
 ### Side effects
 - INSERT `audit_log` row `shift_hours.admin_approved`.
-- INSERT `integration_outbox` row `hours.approved` with idempotency `hours.approved:<hoursId>`.
 - `createNotification(chef.user, 'hours_approved')`.
 - `sendEmail(HoursApprovedChefEmail)` + `sendEmail(HoursApprovedKlantEmail)`.
 
@@ -224,7 +223,6 @@ Row + joined entities.
 {
   "wouldApprove": { "shiftHoursId": "uuid", "from": "client_signed", "to": "admin_approved" },
   "wouldEmail": [{ "to": "chef.email", "template": "HoursApprovedChefEmail" }, { "to": "klant.email", "template": "HoursApprovedKlantEmail" }],
-  "wouldOutbox": [{ "eventType": "hours.approved", "idempotencyKey": "hours.approved:uuid" }],
   "anomalyFlags": []
 }
 ```

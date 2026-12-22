@@ -319,7 +319,6 @@ INSERT `shift_hours` with `status='admin_approved'` directly (bypasses chef + kl
 
 ### Side effects
 - audit `shift_hours.admin_created (manual)` with reason.
-- outbox `hours.approved` (since row enters at admin_approved).
 - emails to chef + klant explaining the manual entry.
 
 ### Dry-run result shape

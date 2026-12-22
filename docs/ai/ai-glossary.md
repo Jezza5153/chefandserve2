@@ -182,7 +182,7 @@ Helper in `src/lib/hours-labels.ts` (PR-CHEF-1). Maps backend enums to Dutch UI 
 
 ### Idempotency key
 
-A deterministic key on every outbox row. Format depends on event type; for hours approval: `hours.approved:<hoursId>`. Re-enqueueing the same key is a no-op.
+A deterministic key on every outbox row. Format depends on event type, for example `client.updated:<clientId>:<timestamp>`. Re-enqueueing the same key is a no-op.
 
 ### Inzage
 
