@@ -9,7 +9,7 @@ import { AssistantWidget } from "@/components/ai/AssistantWidget";
 import { ConsentGate } from "@/components/ConsentGate";
 import { ImpersonationBanner } from "@/components/admin/ImpersonationBanner";
 import { NotificationBell } from "@/components/NotificationBell";
-import { aiEnabled } from "@/lib/ai/config";
+import { assistantReady } from "@/lib/ai/read-model/assistant-ready";
 import { hasCurrentConsent, isConsentEnforced, recordConsent } from "@/lib/consent";
 import { requireAuth } from "@/lib/permissions";
 
@@ -112,7 +112,7 @@ export default async function ClientLayout({
         />
       ) : null}
 
-      {aiEnabled() && session.user.kind === "client" ? (
+      {(await assistantReady(["client"])) ? (
         <AssistantWidget
           endpoint="/api/ai/portal/chat"
           subtitle="Jullie hulp"

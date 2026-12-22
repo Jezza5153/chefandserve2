@@ -7,7 +7,7 @@
  * review, never auto-applied to the chef record.
  *
  * Safety:
- *   - the model only ever sees REDACTED text (no BSN/IBAN/phone reaches OpenAI);
+ *   - the model only ever sees REDACTED text (no BSN/IBAN/phone reaches the supplier);
  *   - the CV is framed as DATA, not instructions (prompt-injection guard);
  *   - output is constrained to a fixed schema + the REAL DB enums; anything
  *     outside the enums is dropped; free-text fields are re-redacted defensively;
@@ -15,14 +15,14 @@
  */
 import { createHash } from "node:crypto";
 
-import { and, eq, isNull, ne } from "drizzle-orm";
+import { and, desc, eq, isNull, ne } from "drizzle-orm";
 import { z } from "zod";
 
-import { aiModel } from "@/lib/ai/config";
 import { REDACTION_VERSION, redact } from "@/lib/ai/rag/redact";
+import { aiReady } from "@/lib/ai/read-model/assistant-ready";
+import { askForJson } from "@/lib/ai/runtime/provider";
 import { db } from "@/lib/db/client";
 import { chefDocuments, segmentEnum, vakniveauEnum } from "@/lib/db/schema";
-import { env } from "@/lib/env";
 import { getObjectBytes, r2IsConfigured } from "@/lib/r2";
 
 const VAK = vakniveauEnum.enumValues as readonly string[];
@@ -92,7 +92,7 @@ async function loadCvText(chefId: string): Promise<string | null> {
         ne(chefDocuments.status, "rejected"),
       ),
     )
-    .orderBy(chefDocuments.createdAt)
+    .orderBy(desc(chefDocuments.createdAt))
     .limit(1);
   if (!doc?.r2Key) return null;
 
@@ -139,8 +139,7 @@ const JSON_SCHEMA = {
 export async function extractChefProfileFromCv(
   chefId: string,
 ): Promise<CvExtractResult | null> {
-  const apiKey = env.OPENAI_API_KEY;
-  if (!apiKey) return null;
+  if (!(await aiReady()).ready) return null;
 
   const rawText = await loadCvText(chefId);
   if (!rawText) return null;
@@ -153,33 +152,11 @@ export async function extractChefProfileFromCv(
     `Toegestane vakniveaus: ${VAK.join(", ")}.\n` +
     `Toegestane segmenten: ${SEG.join(", ")}.\n\n<cv>\n${redacted}\n</cv>`;
 
-  let content: string;
-  try {
-    const r = await fetch("https://api.openai.com/v1/chat/completions", {
-      method: "POST",
-      headers: { "Content-Type": "application/json", Authorization: `Bearer ${apiKey}` },
-      body: JSON.stringify({
-        model: aiModel(),
-        temperature: 0,
-        messages: [
-          { role: "system", content: SYSTEM_PROMPT },
-          { role: "user", content: userMsg },
-        ],
-        response_format: { type: "json_schema", json_schema: JSON_SCHEMA },
-      }),
-    });
-    if (!r.ok) return null;
-    const data = (await r.json()) as {
-      choices?: Array<{ message?: { content?: string } }>;
-    };
-    content = data.choices?.[0]?.message?.content ?? "";
-  } catch {
-    return null;
-  }
-
   let parsed: z.infer<typeof ResultSchema>;
   try {
-    parsed = ResultSchema.parse(JSON.parse(content));
+    parsed = ResultSchema.parse(
+      await askForJson({ job: "cv", systemPrompt: SYSTEM_PROMPT, question: userMsg, schema: JSON_SCHEMA }),
+    );
   } catch {
     return null;
   }

@@ -20,7 +20,7 @@ import { getAgendaEvents, type AgendaEvent, type AgendaTone } from "@/lib/domain
 import { AGENDA_EVENT_KINDS, agendaEventLabel } from "@/lib/domain/agenda-events";
 import { amsterdamDayKey, amsterdamMidnightUtc, addDaysToKey } from "@/lib/roster-format";
 import { requirePermission } from "@/lib/permissions";
-import { aiEnabled } from "@/lib/ai/config";
+import { assistantReady } from "@/lib/ai/read-model/assistant-ready";
 import { AiQuickAsk } from "@/components/ai/AiQuickAsk";
 import {
   createAgendaEventAction,
@@ -116,7 +116,7 @@ export default async function OwnerAgendaPage({
       </p>
 
       {/* P5b: AI context chips for the agenda — week-vooruitblik via the confirm-gated tools. */}
-      {aiEnabled() && (
+      {(await assistantReady()) && (
         <AiQuickAsk
           items={[
             { label: "Wat speelt er deze week?", prompt: "Geef een korte vooruitblik op deze week: welke diensten zijn nog niet vol, wat kan er misgaan, en waar moet ik op letten?" },

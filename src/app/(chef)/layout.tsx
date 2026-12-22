@@ -13,7 +13,7 @@ import { PwaRegistrar } from "@/components/chef/PwaRegistrar";
 import { ConsentGate } from "@/components/ConsentGate";
 import { ImpersonationBanner } from "@/components/admin/ImpersonationBanner";
 import { NotificationBell } from "@/components/NotificationBell";
-import { aiEnabled, chefAiChatEnabled } from "@/lib/ai/config";
+import { assistantReady } from "@/lib/ai/read-model/assistant-ready";
 import { hasCurrentConsent, isConsentEnforced, recordConsent } from "@/lib/consent";
 import { getLocale, i18nEnabled } from "@/lib/i18n/server";
 import { LocaleProvider } from "@/lib/i18n/LocaleProvider";
@@ -57,10 +57,13 @@ export default async function ChefLayout({
   });
   const locale = await getLocale();
   const showLanguageToggle = i18nEnabled();
+  const showAssistant =
+    (consented || !isConsentEnforced()) && (await assistantReady(["chef"]));
 
   return (
     <LocaleProvider locale={locale}>
-    <div className="flex min-h-screen flex-col bg-bg-gray">
+    {/* --bottom-nav: height of ChefNav's bottom bar. Whatever is fixed to the bottom starts above it. */}
+    <div className="flex min-h-screen flex-col bg-bg-gray [--bottom-nav:calc(56px+env(safe-area-inset-bottom))] md:[--bottom-nav:0px]">
       <ImpersonationBanner session={session} />
       <header className="border-b border-ink-200 bg-white">
         <div className="mx-auto max-w-3xl px-4 py-4">
@@ -102,10 +105,11 @@ export default async function ChefLayout({
         />
       ) : null}
 
-      {/* Chef AI chat is OFF by default (CHEF_AI_CHAT_ENABLED). Chefs get AI help
-          indirectly — CV-driven profile suggestions + completeness nudges. */}
-      {aiEnabled() && chefAiChatEnabled() && session.user.kind === "chef" ? (
+      {/* Off unless AI_AUDIENCE names chefs. Chefs get AI help indirectly: CV-driven profile
+          suggestions and completeness nudges. */}
+      {showAssistant ? (
         <AssistantWidget
+          layer="z-[44]"
           endpoint="/api/ai/portal/chat"
           subtitle="Je hulp"
           placeholder="Stel een vraag, bijvoorbeeld: “wanneer werk ik?” of “welke uren moet ik nog invullen?”"

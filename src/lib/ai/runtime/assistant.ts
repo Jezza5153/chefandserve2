@@ -7,6 +7,8 @@
 import type { AiChannel, ToolContext, ToolResult } from "@/lib/ai/types";
 import { resolveAiActor, resolveChefActor, resolveClientActor } from "@/lib/ai/runtime/actor";
 import { aiAuditSink } from "@/lib/ai/runtime/audit-sink";
+import { prepareAction, sameCard, type ActionCard } from "@/lib/ai/runtime/action-card";
+import { mintConfirmToken, hashInput } from "@/lib/ai/runtime/confirm-token";
 import { executeTool } from "@/lib/ai/runtime/execute";
 import { runAgent, type AgentOutcome, type Brain, type Msg } from "@/lib/ai/runtime/agent";
 import { buildRegistry, buildScopedRegistry } from "@/lib/ai/tools/index";
@@ -42,6 +44,7 @@ export async function runOwnerAssistant(args: {
     registry,
     messages,
     ctx,
+    prepareAction,
     executeOptions: { auditSink: aiAuditSink, confirmSecret: args.confirmSecret },
   });
 }
@@ -103,24 +106,38 @@ export async function runClientAssistant(args: {
   });
 }
 
-/** Execute a single action the human just confirmed (echoing back the signed token). */
-export async function confirmOwnerAction(args: {
+/**
+ * Carry out one action a person approved. The caller has claimed it, so this runs once, and only
+ * when the facts on the card still hold. Signing and checking happen here with the stored input:
+ * a browser never holds the signature.
+ */
+export async function runApprovedAction(args: {
   userId: string;
   channel: AiChannel;
   tool: string;
   input: unknown;
-  token: string;
+  card: ActionCard;
   confirmSecret: string;
-  reason?: string;
 }): Promise<ToolResult> {
   const actor = await resolveAiActor(args.userId);
   const tool = buildRegistry().get(args.tool);
-  if (!tool) return { status: "error", error: `Onbekende tool: ${args.tool}` };
-  const ctx: ToolContext = {
-    actor,
-    channel: args.channel,
-    confirmation: args.token,
-    ...(args.reason ? { reason: args.reason } : {}),
-  };
-  return executeTool(tool, args.input, ctx, { auditSink: aiAuditSink, confirmSecret: args.confirmSecret });
+  if (!tool) return { status: "error", error: "Deze actie bestaat niet meer. Er is niets uitgevoerd." };
+  const now = await prepareAction(tool, args.input);
+  if (!now.ok || !sameCard(now.card, args.card)) {
+    const reason = now.ok ? "De gegevens zijn intussen veranderd. Vraag de assistent om het opnieuw klaar te zetten." : now.error;
+    return { status: "error", error: `Er is niets uitgevoerd. ${reason}` };
+  }
+  const input = tool.input.safeParse(args.input);
+  const confirmation = mintConfirmToken({
+    tool: tool.name,
+    inputHash: hashInput(input.success ? input.data : args.input),
+    actorUserId: actor.requestedByUserId,
+    secret: args.confirmSecret,
+  });
+  return executeTool(
+    tool,
+    args.input,
+    { actor, channel: args.channel, confirmation },
+    { auditSink: aiAuditSink, confirmSecret: args.confirmSecret },
+  );
 }

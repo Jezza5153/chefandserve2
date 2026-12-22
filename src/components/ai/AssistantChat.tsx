@@ -3,73 +3,50 @@
 import { usePathname } from "next/navigation";
 import { useEffect, useRef, useState } from "react";
 
-import type { ShortlistEnvelope } from "@/lib/shortlist-envelope";
+import { ActionCardView } from "@/components/ai/ActionCardView";
+import { MAX_QUESTION_CHARS, type ChatView } from "@/lib/ai/chat-view";
 
-// P5a-2: an assistant message may carry a shortlist (owner channel only) → action rows.
-// #7: a `hidden` "system" message carries a confirmed-action memo — sent to the model (so it
-// can chain off the result), never rendered in the chat.
-type ChatMsg = {
-  role: "user" | "assistant" | "system";
-  content: string;
-  shortlist?: ShortlistEnvelope;
-  hidden?: boolean;
-};
-type Pending = { tool: string; input: unknown; summary: string; token: string; risk?: string };
 // Per-(shift,chef) state of a "Stel voor" click.
 type ActionState = { state: "busy" | "done" | "err"; message?: string };
 
-type ApiResponse = {
-  disabled?: boolean;
-  message?: string;
-  error?: string;
-  outcome?:
-    | { kind: "final"; text: string }
-    | {
-        kind: "awaiting_confirmation";
-        confirmation: { summary: string; token: string; risk?: string };
-        pending: { tool: string; input: unknown };
-      };
-  result?: { status: string; summary?: string; reason?: string; error?: string };
-  /** #7: model-legible memo of the just-confirmed action — threaded into history (hidden). */
-  memo?: string;
-  /** P5a-2: AVG-safe action shortlist for the owner chat (present only on the owner channel). */
-  shortlist?: ShortlistEnvelope;
-};
-
-/** Map the action's risk tier → a consequence-legible badge in the confirm-gate. */
-function riskBadge(risk?: string): { label: string; cls: string } | null {
-  switch (risk) {
-    case "financial":
-      return { label: "Financieel — onomkeerbaar", cls: "bg-red-100 text-red-800" };
-    case "outbound":
-      return { label: "Verstuurt een bericht", cls: "bg-orange-100 text-orange-800" };
-    case "self":
-      return { label: "Wijziging", cls: "bg-amber-100 text-amber-800" };
-    default:
-      return null;
-  }
-}
+const CHAT = "/api/ai/conversation";
+const NO_CONNECTION = "Er is geen verbinding. Probeer het zo opnieuw.";
+const EMPTY: ChatView = { conversationId: null, messages: [], actions: [], notice: null };
 
 /**
- * The owner assistant's chat surface. Used by both the dedicated /admin/assistant page
- * (`variant="page"`) and the floating AssistantWidget (`variant="widget"`, a compact
- * flex-column that scrolls internally). Same /api/ai/chat round-trip + confirm gate.
+ * The chat with the assistant, on /admin/assistant (`variant="page"`) and in the floating
+ * AssistantWidget (`variant="widget"`, a compact flex-column that scrolls internally).
+ *
+ * The server keeps the chat; this shows what the server answers and stores nothing in the
+ * browser, so the next person on this computer finds nothing.
  */
 export function AssistantChat({
-  enabled,
   variant = "page",
   endpoint = "/api/ai/chat",
   placeholder = "Stel een vraag, bijvoorbeeld: “wie heeft z’n uren nog niet goedgekeurd?”",
+  question = "",
 }: {
-  enabled: boolean;
   variant?: "page" | "widget";
   /** Chat endpoint — defaults to the owner channel; the portal passes /api/ai/portal/chat. */
   endpoint?: string;
   /** Empty-state hint, tailored per persona. */
   placeholder?: string;
+  /** Already typed when the chat opens. */
+  question?: string;
 }) {
-  const [msgs, setMsgs] = useState<ChatMsg[]>([]);
-  const [input, setInput] = useState("");
+  const [chat, setChat] = useState<ChatView>(EMPTY);
+  const [input, setInput] = useState(question);
+  /** The question that is being answered. */
+  const [asked, setAsked] = useState<string | null>(null);
+  const [busy, setBusy] = useState(true);
+  const [note, setNote] = useState<{ text: string; bad: boolean } | null>(null);
+  // 👍/👎 per answer — the learning loop's intake (POST /api/ai/feedback).
+  const [rated, setRated] = useState<Record<string, "up" | "down">>({});
+  // P5a-2: "Stel voor" click state (one propose per answer, shift and chef).
+  const [actioned, setActioned] = useState<Record<string, ActionState>>({});
+  const scrollRef = useRef<HTMLDivElement>(null);
+  const pathname = usePathname();
+  const msgs = asked ? [...chat.messages, { role: "user" as const, content: asked }] : chat.messages;
 
   // Quick-ask (wave W2): a page chip dispatches `cs-ai:ask` with the question — prefill the
   // input (NEVER auto-send: the human presses verstuur, consistent with the confirm culture).
@@ -81,189 +58,67 @@ export function AssistantChat({
     window.addEventListener("cs-ai:ask", onAsk);
     return () => window.removeEventListener("cs-ai:ask", onAsk);
   }, []);
-  const [busy, setBusy] = useState(false);
-  const [pending, setPending] = useState<Pending | null>(null);
-  const [error, setError] = useState<string | null>(null);
-  // 👍/👎 per assistant-message index — the learning loop's intake (POST /api/ai/feedback).
-  const [rated, setRated] = useState<Record<number, "up" | "down">>({});
-  // P5a-2: "Stel voor" click state, keyed `${shiftId}:${chefId}` (one propose per pair).
-  const [actioned, setActioned] = useState<Record<string, ActionState>>({});
-  const scrollRef = useRef<HTMLDivElement>(null);
-  const syncTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const pathname = usePathname();
 
-  // Persist the conversation per channel so closing the widget or navigating pages
-  // (both unmount this component) doesn't wipe the chat. sessionStorage = survives within
-  // the tab/session, resets on a fresh tab — the right lifetime for a chat.
-  const storageKey = `ai-chat:${endpoint}`;
-  const skipFirstSave = useRef(true);
-  useEffect(() => {
-    let hadLocal = false;
-    try {
-      const raw = sessionStorage.getItem(storageKey);
-      if (raw) {
-        const saved = JSON.parse(raw) as {
-          msgs?: ChatMsg[];
-          pending?: Pending | null;
-          rated?: Record<number, "up" | "down">;
-        };
-        if (Array.isArray(saved.msgs) && saved.msgs.length > 0) {
-          setMsgs(saved.msgs);
-          hadLocal = true;
-        }
-        if (saved.pending) setPending(saved.pending);
-        if (saved.rated && typeof saved.rated === "object") setRated(saved.rated);
-      }
-    } catch {
-      // ignore corrupt/blocked storage
-    }
-    // Fresh tab/device (no local copy) → pick the conversation back up from the server mirror.
-    if (!hadLocal) {
-      void fetch("/api/ai/conversation")
-        .then((r) => (r.ok ? r.json() : null))
-        .then((d: { messages?: ChatMsg[] } | null) => {
-          if (d && Array.isArray(d.messages) && d.messages.length > 0) setMsgs(d.messages);
-        })
-        .catch(() => {
-          // best-effort — no server copy is fine
-        });
-    }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [storageKey]);
-  useEffect(() => {
-    if (skipFirstSave.current) {
-      skipFirstSave.current = false; // don't overwrite saved data with the empty mount state
-      return;
-    }
-    try {
-      sessionStorage.setItem(storageKey, JSON.stringify({ msgs, pending, rated }));
-    } catch {
-      // ignore
-    }
-    // Mirror to the server (debounced, fire-and-forget) so other tabs/devices can resume.
-    // Drop hidden #7 confirmed-action memos: they're a within-session chaining aid (sessionStorage
-    // keeps them for THIS tab), and the mirror only stores user/assistant turns — a "system" role
-    // would make the whole save bounce as Bad Request.
-    if (syncTimer.current) clearTimeout(syncTimer.current);
-    const mirror = msgs.filter((m) => !m.hidden);
-    if (mirror.length > 0) {
-      syncTimer.current = setTimeout(() => {
-        void fetch("/api/ai/conversation", {
-          method: "PUT",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ messages: mirror }),
-        }).catch(() => {
-          // best-effort
-        });
-      }, 1200);
-    }
-  }, [msgs, pending, rated, storageKey]);
-
-  // keep the newest message in view (matters most in the compact widget)
-  useEffect(() => {
-    scrollRef.current?.scrollTo({ top: scrollRef.current.scrollHeight });
-  }, [msgs, pending, busy]);
-
-  function clearConversation() {
-    setMsgs([]);
-    setPending(null);
-    setError(null);
-    setRated({});
-    setActioned({});
-    try {
-      sessionStorage.removeItem(storageKey);
-    } catch {
-      // ignore
-    }
-    if (syncTimer.current) clearTimeout(syncTimer.current); // don't let a pending sync resurrect it
-    void fetch("/api/ai/conversation", { method: "DELETE" }).catch(() => {
-      // best-effort
-    });
-  }
-
-  const pushAssistant = (content: string) =>
-    setMsgs((m) => [...m, { role: "assistant", content }]);
-
-  function applyResponse(data: ApiResponse) {
-    if (data.disabled && data.message) {
-      pushAssistant(data.message);
-      return;
-    }
-    if (data.error) {
-      setError(data.error);
-      return;
-    }
-    if (data.result) {
-      const r = data.result;
-      const summary =
-        r.status === "ok"
-          ? r.summary ?? "Gedaan."
-          : r.status === "denied"
-            ? r.reason ?? "Geweigerd."
-            : r.error ?? "Niet gelukt.";
-      // Visible summary for the human + a hidden "system" memo (#7) carrying the structured
-      // result (new id's etc.) so the model can chain off it next turn instead of going blind.
-      setMsgs((m) => [
-        ...m,
-        { role: "assistant", content: summary },
-        ...(data.memo ? [{ role: "system" as const, content: data.memo, hidden: true }] : []),
-      ]);
-      setPending(null);
-      return;
-    }
-    const o = data.outcome;
-    if (!o) return;
-    if (o.kind === "final") {
-      // Attach the action shortlist (if any) to this assistant message so its rows render
-      // right under the answer.
-      setMsgs((m) => [...m, { role: "assistant", content: o.text || "(geen antwoord)", shortlist: data.shortlist }]);
-      setPending(null);
-    } else {
-      setPending({
-        tool: o.pending.tool,
-        input: o.pending.input,
-        summary: o.confirmation.summary,
-        token: o.confirmation.token,
-        risk: o.confirmation.risk,
-      });
-    }
-  }
-
-  async function post(body: unknown) {
+  /** Every answer of the server is the whole chat. Returns the status, 0 without a connection. */
+  async function call(url: string, body?: object): Promise<number> {
     setBusy(true);
-    setError(null);
+    setNote(null);
     try {
-      const res = await fetch(endpoint, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(body),
-      });
-      applyResponse((await res.json()) as ApiResponse);
+      const res = await fetch(
+        url,
+        body && { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) },
+      );
+      const answer = (await res.json()) as ChatView & { error?: string };
+      if (res.ok) {
+        setChat(answer);
+        if (answer.outcome) setNote({ text: answer.outcome, bad: false });
+      } else {
+        setNote({ text: answer.error ?? NO_CONNECTION, bad: true });
+      }
+      return res.status;
     } catch {
-      setError("Er ging iets mis met de verbinding.");
+      setNote({ text: NO_CONNECTION, bad: true });
+      return 0;
     } finally {
       setBusy(false);
     }
   }
 
+  useEffect(() => {
+    // Earlier versions kept the chat in the browser.
+    try {
+      for (const key of Object.keys(sessionStorage)) if (key.startsWith("ai-chat:")) sessionStorage.removeItem(key);
+    } catch {
+      // storage is blocked
+    }
+    void call(CHAT);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  // keep the newest message in view (matters most in the compact widget)
+  useEffect(() => {
+    scrollRef.current?.scrollTo({ top: scrollRef.current.scrollHeight });
+  }, [chat, asked, busy]);
+
+  async function clearConversation() {
+    const res = await fetch(CHAT, { method: "DELETE" }).catch(() => null);
+    if (!res?.ok) return setNote({ text: "Het gesprek is niet gewist. Probeer het opnieuw.", bad: true });
+    setChat({ ...EMPTY, notice: chat.notice });
+    setNote(null);
+  }
+
   async function send() {
     const text = input.trim();
     if (!text || busy) return;
-    const next: ChatMsg[] = [...msgs, { role: "user", content: text }];
-    setMsgs(next);
+    setAsked(text);
     setInput("");
-    await post({ messages: next, context: { path: pathname } });
-  }
-
-  async function confirmPending() {
-    if (!pending || busy) return;
-    const p = pending;
-    await post({ confirm: { tool: p.tool, input: p.input, token: p.token } });
-  }
-
-  function cancelPending() {
-    setPending(null);
-    pushAssistant("Oké, geannuleerd.");
+    const status = await call(endpoint, { conversationId: chat.conversationId, text, path: pathname });
+    setAsked(null);
+    if (status === 200) return;
+    // Nothing was answered: give the question back, and show the chat as the server has it.
+    setInput(text);
+    const res = await fetch(CHAT).catch(() => null);
+    if (res?.ok) setChat((await res.json()) as ChatView);
   }
 
   /** P5a-2: "Stel voor" on a shortlist row → the SAME audited propose the fill-drawer uses
@@ -291,25 +146,17 @@ export function AssistantChat({
 
   /** 👍/👎 on assistant message i — optimistic, fire-and-forget (feedback may never block chat). */
   function sendFeedback(i: number, verdict: "up" | "down") {
-    if (rated[i]) return;
-    setRated((r) => ({ ...r, [i]: verdict }));
+    const answer = msgs[i]?.content ?? "";
+    if (rated[answer]) return;
+    setRated((r) => ({ ...r, [answer]: verdict }));
     const question = [...msgs.slice(0, i)].reverse().find((m) => m.role === "user")?.content ?? null;
     void fetch("/api/ai/feedback", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ verdict, question, answer: msgs[i]?.content ?? "" }),
+      body: JSON.stringify({ verdict, question, answer }),
     }).catch(() => {
       // best-effort — losing one rating is fine, annoying the user is not
     });
-  }
-
-  if (!enabled) {
-    return (
-      <div className="rounded-lg border border-ink-200 bg-white p-4 text-sm text-ink-500">
-        De assistent staat nog uit. Zet <code>AI_ENABLED=true</code> + <code>OPENAI_API_KEY</code> om hem te
-        activeren.
-      </div>
-    );
   }
 
   const isWidget = variant === "widget";
@@ -321,6 +168,7 @@ export function AssistantChat({
           <button
             type="button"
             onClick={clearConversation}
+            disabled={busy}
             className="font-ui text-[10px] uppercase tracking-[0.15em] text-ink-400 transition hover:text-ink-700"
           >
             Gesprek wissen
@@ -334,10 +182,7 @@ export function AssistantChat({
         }`}
       >
         {msgs.length === 0 && <p className="text-sm text-ink-400">{placeholder}</p>}
-        {msgs.map((m, i) =>
-          // #7: hidden confirmed-action memos go to the model, never to the screen. Returning
-          // null (rather than filtering) keeps `i` aligned with the rating/feedback map.
-          m.hidden ? null : (
+        {msgs.map((m, i) => (
           <div key={`${m.role}-${i}`} className={m.role === "user" ? "text-right" : "text-left"}>
             <span
               className={`inline-block max-w-[85%] whitespace-pre-wrap rounded-lg px-3 py-1.5 text-sm ${
@@ -348,9 +193,9 @@ export function AssistantChat({
             </span>
             {m.role === "assistant" ? (
               <div className="mt-0.5 flex items-center gap-1.5">
-                {rated[i] ? (
+                {rated[m.content] ? (
                   <span className="font-ui text-[10px] text-ink-400">
-                    {rated[i] === "up" ? "✓ Bedankt!" : "✓ Bedankt — we kijken ernaar."}
+                    {rated[m.content] === "up" ? "✓ Bedankt!" : "✓ Bedankt — we kijken ernaar."}
                   </span>
                 ) : (
                   <>
@@ -381,9 +226,9 @@ export function AssistantChat({
             {m.role === "assistant" && m.shortlist && m.shortlist.items.length > 0 ? (
               <div className="mt-1.5 space-y-1.5 text-left">
                 {m.shortlist.items.map((it) => {
-                  // Key by message index too, so the same (shift,chef) re-suggested in a
+                  // Key by the answer too, so the same (shift,chef) re-suggested in a
                   // later message gets its own click state instead of inheriting this row's.
-                  const k = `${i}:${m.shortlist!.shiftId}:${it.chefId}`;
+                  const k = `${m.shortlist!.shiftId}:${it.chefId}:${m.content}`;
                   const st = actioned[k];
                   return (
                     <div
@@ -419,7 +264,7 @@ export function AssistantChat({
             ) : null}
           </div>
         ))}
-        {busy && !pending && msgs[msgs.length - 1]?.role === "user" && (
+        {asked && (
           <div className="text-left" aria-live="polite">
             <span className="inline-flex items-center gap-1 rounded-lg bg-ink-100 px-3 py-2 text-sm text-ink-500">
               <span className="h-1.5 w-1.5 animate-bounce rounded-full bg-ink-400 [animation-delay:-0.3s]" />
@@ -428,43 +273,28 @@ export function AssistantChat({
             </span>
           </div>
         )}
-        {pending && (
-          <div
-            className={`rounded-lg border p-3 text-sm ${
-              pending.risk === "financial" ? "border-red-300 bg-red-50" : "border-amber-300 bg-amber-50"
-            }`}
-          >
-            {(() => {
-              const badge = riskBadge(pending.risk);
-              return badge ? (
-                <span className={`mb-2 inline-block rounded-full px-2 py-0.5 text-[10px] font-semibold uppercase tracking-wide ${badge.cls}`}>
-                  {badge.label}
-                </span>
-              ) : null;
-            })()}
-            <p className="text-ink-900">{pending.summary}</p>
-            <div className="mt-2 flex gap-2">
-              <button
-                type="button"
-                onClick={confirmPending}
-                disabled={busy}
-                className="rounded-md bg-ink-900 px-3 py-1.5 text-sm text-white disabled:opacity-50"
-              >
-                Bevestig
-              </button>
-              <button
-                type="button"
-                onClick={cancelPending}
-                disabled={busy}
-                className="rounded-md border border-ink-300 px-3 py-1.5 text-sm text-ink-700"
-              >
-                Annuleer
-              </button>
-            </div>
-          </div>
-        )}
+        {chat.actions.map((action) => (
+          <ActionCardView
+            key={action.id}
+            action={action}
+            busy={busy}
+            onDecide={(decision) => void call(`/api/ai/actions/${action.id}`, { decision })}
+          />
+        ))}
       </div>
-      {error && <p className="text-sm text-red-600">{error}</p>}
+      {note && (
+        <p role="status" className={`text-sm ${note.bad ? "text-red-600" : "text-ink-700"}`}>
+          {note.text}
+        </p>
+      )}
+      {chat.notice && (
+        <p role="status" className="text-sm text-ink-700">
+          {chat.notice}{" "}
+          <button type="button" onClick={() => void call(CHAT)} disabled={busy} className="underline">
+            Kijk opnieuw
+          </button>
+        </p>
+      )}
       <form
         onSubmit={(e) => {
           e.preventDefault();
@@ -475,13 +305,15 @@ export function AssistantChat({
         <input
           value={input}
           onChange={(e) => setInput(e.target.value)}
-          disabled={busy}
+          disabled={busy || chat.notice !== null}
+          maxLength={MAX_QUESTION_CHARS}
+          aria-label="Je vraag"
           placeholder="Vraag iets…"
           className="flex-1 rounded-md border border-ink-300 bg-white px-3 py-2 text-sm"
         />
         <button
           type="submit"
-          disabled={busy || !input.trim()}
+          disabled={busy || chat.notice !== null || !input.trim()}
           className="rounded-md bg-ink-900 px-4 py-2 text-sm text-white disabled:opacity-50"
         >
           {busy ? "…" : "Stuur"}

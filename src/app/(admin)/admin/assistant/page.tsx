@@ -1,11 +1,14 @@
 /**
  * /admin/assistant — the owner assistant's dashboard channel. Owner / super_admin only.
- * Dormant until AI_ENABLED + OPENAI_API_KEY are set (the chat shows a hint).
+ * The one screen that says why the assistant does not answer and what to do about it.
  */
 import { requirePermission } from "@/lib/permissions";
-import { aiEnabled } from "@/lib/ai/config";
+import { hasAssistant } from "@/lib/ai/config";
+import { aiReady } from "@/lib/ai/read-model/assistant-ready";
 import { AssistantChat } from "@/components/ai/AssistantChat";
 import { MemoryProposals } from "@/components/ai/MemoryProposals";
+
+import { retryAssistant } from "./actions";
 
 export const metadata = { title: "Assistent", robots: { index: false } };
 export const dynamic = "force-dynamic";
@@ -15,6 +18,13 @@ export default async function AssistantPage() {
   await requirePermission("assistant", "use");
   // #4: the "Zal ik dit onthouden?" inbox rides the same flag as the miner that fills it.
   const memoryMining = process.env.AI_MEMORY_MINING_ENABLED === "true";
+  const state = await aiReady();
+  const isOff = !state.ready && state.reason === "off";
+  const problem = !state.ready
+    ? state.detail
+    : hasAssistant("owner")
+      ? null
+      : "De assistent staat niet aan voor de eigenaar (AI_AUDIENCE).";
   return (
     <div className="mx-auto max-w-2xl space-y-4">
       <div>
@@ -24,8 +34,20 @@ export default async function AssistantPage() {
           goedkeuren vraag ik eerst je bevestiging.
         </p>
       </div>
+      {problem ? (
+        <div role="status" className="rounded-lg border border-amber-300 bg-amber-50 p-4 text-sm text-ink-900">
+          <p>{problem}</p>
+          {!state.ready && state.reason === "blocked" ? (
+            <form action={retryAssistant} className="mt-3">
+              <button type="submit" className="rounded-md bg-ink-900 px-3 py-1.5 text-sm text-white">
+                Probeer opnieuw
+              </button>
+            </form>
+          ) : null}
+        </div>
+      ) : null}
       <MemoryProposals enabled={memoryMining} />
-      <AssistantChat enabled={aiEnabled()} />
+      {isOff || !hasAssistant("owner") ? null : <AssistantChat />}
     </div>
   );
 }

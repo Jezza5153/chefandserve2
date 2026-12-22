@@ -9,6 +9,7 @@
  * enough for the loop; revisit if we need multi-call fidelity.
  */
 import type { Brain, BrainStep, Msg } from "@/lib/ai/runtime/agent";
+import { SupplierError, type SupplierErrorKind } from "@/lib/ai/runtime/supplier-error";
 import type { ToolSpec } from "@/lib/ai/tools/registry";
 import { ASSISTANT_PLAYBOOK } from "@/lib/ai/playbook";
 
@@ -30,7 +31,15 @@ export const DEFAULT_SYSTEM_PROMPT = [
 ].join("\n") + "\n\n---\n\n" + ASSISTANT_PLAYBOOK;
 
 /** Token usage for one model call (prompt = input, completion = output). */
-export type TokenUsage = { promptTokens: number; completionTokens: number; totalTokens: number };
+export type TokenUsage = {
+  /** The model that answered, as the answer names it. */
+  model: string;
+  /** The whole prompt, including the part read from the cache. */
+  promptTokens: number;
+  cachedTokens: number;
+  completionTokens: number;
+  totalTokens: number;
+};
 
 export type OpenAiTransport = (req: {
   url: string;
@@ -48,7 +57,7 @@ export type OpenAiBrainOptions = {
    *  2 retries. Tests pass [0, 0] for instant retries. */
   retryDelaysMs?: number[];
   /** Called with token usage after each successful model call (feeds the usage tally). */
-  onUsage?: (usage: TokenUsage) => void;
+  onUsage?: (usage: TokenUsage) => unknown;
   /** Hard cap on output tokens per call — bounds cost (output is 6× input) + tail latency.
    *  Set generously; the playbook already asks for short answers. */
   maxCompletionTokens?: number;
@@ -64,18 +73,67 @@ function extractApiError(json: unknown): string | null {
   return typeof msg === "string" && msg.trim() ? msg : null;
 }
 
+/** An empty account answers with 429, like a busy moment. Only the code tells them apart. */
+function kindOf(status: number, json: unknown): SupplierErrorKind {
+  const error = (json as { error?: { code?: unknown; type?: unknown } })?.error;
+  if (status === 402 || /quota|credit|billing|spend/.test(`${error?.code} ${error?.type}`)) return "no_credit";
+  if (status === 401 || status === 403) return "bad_key";
+  return status === 429 || status >= 500 ? "busy" : "refused";
+}
+
+/** A request may last five minutes. Long enough for a slow answer, short enough for the second model. */
+const TIMEOUT_MS = 90_000;
+
 const defaultFetchTransport: OpenAiTransport = async (req) => {
-  const r = await fetch(req.url, { method: "POST", headers: req.headers, body: req.body });
-  const json = await r.json().catch(() => ({}));
+  const signal = AbortSignal.timeout(TIMEOUT_MS);
+  const r = await fetch(req.url, { method: "POST", headers: req.headers, body: req.body, signal });
+  const json = await r.json().catch(() => {
+    signal.throwIfAborted();
+    return {};
+  });
   return { status: r.status, json };
 };
 
-export function createOpenAiBrain(opts: OpenAiBrainOptions): Brain {
+/** One call to OpenAI. Tries again when it is busy; every other failure is a `SupplierError` at once. */
+export async function callOpenAi(opts: {
+  apiKey: string;
+  payload: Record<string, unknown> & { model: string };
+  transport?: OpenAiTransport;
+  /** Backoff (ms) per retry. Default [400, 1200]. */
+  retryDelaysMs?: number[];
+  onUsage?: (usage: TokenUsage) => unknown;
+}): Promise<unknown> {
   const transport = opts.transport ?? defaultFetchTransport;
+  const retryDelays = opts.retryDelaysMs ?? [400, 1200];
+  const req = {
+    url: "https://api.openai.com/v1/chat/completions",
+    headers: { "Content-Type": "application/json", Authorization: `Bearer ${opts.apiKey}` },
+    body: JSON.stringify(opts.payload),
+  };
+  for (let attempt = 0; ; attempt++) {
+    const res = await transport(req).catch((err: unknown) => {
+      if (err instanceof Error && err.name === "TimeoutError") throw new SupplierError("busy", "no answer in time");
+      return { status: 503, json: { error: { message: err instanceof Error ? err.message : "no connection" } } };
+    });
+    if (res.status >= 200 && res.status < 300) {
+      const usage = parseUsage(res.json, opts.payload.model);
+      if (usage) await opts.onUsage?.(usage);
+      return res.json;
+    }
+    const kind = kindOf(res.status, res.json);
+    const delay = retryDelays[attempt];
+    if (kind !== "busy" || delay === undefined) {
+      throw new SupplierError(kind, extractApiError(res.json) ?? `status ${res.status}`);
+    }
+    await sleep(delay);
+  }
+}
+
+export function createOpenAiBrain(opts: OpenAiBrainOptions): Brain {
   const system = opts.systemPrompt ?? DEFAULT_SYSTEM_PROMPT;
   return {
     async plan({ messages, tools }) {
-      const payload: Record<string, unknown> = {
+      const payload: Record<string, unknown> & { model: string } = {
         model: opts.model,
         temperature: opts.temperature ?? 0.2,
         messages: toOpenAiMessages(system, messages),
@@ -86,33 +144,7 @@ export function createOpenAiBrain(opts: OpenAiBrainOptions): Brain {
       }
       if (opts.maxCompletionTokens) payload.max_completion_tokens = opts.maxCompletionTokens;
       if (opts.promptCacheKey) payload.prompt_cache_key = opts.promptCacheKey;
-      const req = {
-        url: "https://api.openai.com/v1/chat/completions",
-        headers: { "Content-Type": "application/json", Authorization: `Bearer ${opts.apiKey}` },
-        body: JSON.stringify(payload),
-      };
-      // Resilient send: retry transient failures (429 rate-limit, 5xx) with backoff so a
-      // single hiccup doesn't fail the whole turn. Other 4xx fail fast (no point retrying).
-      const retryDelays = opts.retryDelaysMs ?? [400, 1200];
-      let lastError = "onbekende fout";
-      for (let attempt = 0; attempt <= retryDelays.length; attempt++) {
-        const res = await transport(req);
-        if (res.status >= 200 && res.status < 300) {
-          if (opts.onUsage) {
-            const usage = parseUsage(res.json);
-            if (usage) opts.onUsage(usage);
-          }
-          return parseChoice(res.json);
-        }
-        lastError = extractApiError(res.json) ?? `status ${res.status}`;
-        const transient = res.status === 429 || res.status >= 500;
-        if (transient && attempt < retryDelays.length) {
-          await sleep(retryDelays[attempt] ?? 0);
-          continue;
-        }
-        break;
-      }
-      throw new Error(`OpenAI API gaf een fout: ${lastError}`);
+      return parseChoice(await callOpenAi({ ...opts, payload }));
     },
   };
 }
@@ -169,18 +201,25 @@ type OpenAiResponse = {
       tool_calls?: Array<{ id?: string; function?: { name?: string; arguments?: string } }>;
     };
   }>;
-  usage?: { prompt_tokens?: number; completion_tokens?: number; total_tokens?: number };
+  model?: string;
+  usage?: {
+    prompt_tokens?: number;
+    prompt_tokens_details?: { cached_tokens?: number };
+    completion_tokens?: number;
+    total_tokens?: number;
+  };
 };
 
 /** Pull token usage out of a (non-streaming) Chat Completions response, or null if absent. */
-function parseUsage(json: unknown): TokenUsage | null {
-  const u = (json as OpenAiResponse).usage;
+function parseUsage(json: unknown, asked: string): TokenUsage | null {
+  const { usage: u, model } = json as OpenAiResponse;
   if (!u) return null;
   const promptTokens = typeof u.prompt_tokens === "number" ? u.prompt_tokens : 0;
   const completionTokens = typeof u.completion_tokens === "number" ? u.completion_tokens : 0;
   const totalTokens = typeof u.total_tokens === "number" ? u.total_tokens : promptTokens + completionTokens;
   if (promptTokens <= 0 && completionTokens <= 0 && totalTokens <= 0) return null;
-  return { promptTokens, completionTokens, totalTokens };
+  const cachedTokens = Math.min(u.prompt_tokens_details?.cached_tokens ?? 0, promptTokens);
+  return { model: model ?? asked, promptTokens, cachedTokens, completionTokens, totalTokens };
 }
 
 function parseChoice(json: unknown): BrainStep {

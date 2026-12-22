@@ -1,0 +1,593 @@
+/**
+ * What somebody sees before approving an action of the assistant.
+ *
+ * Everything on the card that names a person, a shift, an amount or an address is read from the
+ * database with the ids of the action. A name the model filled in is replaced by the real one,
+ * also in what is carried out. Nothing found for an id: no card, and the model hears why. Text
+ * that will be sent stands on the card in full.
+ */
+import { and, count, eq, gte, inArray, isNotNull, isNull, lt } from "drizzle-orm";
+
+import { loadHoursReminderTarget, hoursDetailForAi } from "@/lib/ai/read-model/hours";
+import { chefOnboardingStatus, sweepChefOnboarding } from "@/lib/ai/read-model/onboarding";
+import { hashInput } from "@/lib/ai/runtime/confirm-token";
+import type { AnyTool } from "@/lib/ai/types";
+import { chefChangeFieldLabel, formatChefChangeValue } from "@/lib/chef-profile-change-labels";
+import { db } from "@/lib/db/client";
+import {
+  chefs,
+  chefSubmissions,
+  clients,
+  clientShiftChangeRequests,
+  clientSubmissions,
+  inboxes,
+  placements,
+  profileChangeRequests,
+  shifts,
+  users,
+} from "@/lib/db/schema";
+import { recipientsForClient, type ClientEmailEvent } from "@/lib/domain/client-recipients";
+import { FIELD_LABELS } from "@/lib/domain/profile-data-requests";
+import { handoverApplies, replacementHandoverEnabled } from "@/lib/domain/replacement-handover";
+import { env } from "@/lib/env";
+import { formatEuro } from "@/lib/hours-labels";
+import { formatShiftRole } from "@/lib/labels";
+import { addDaysToKey, amsterdamDayKey, getAmsterdamMonthGrid, getAmsterdamWeekRange } from "@/lib/roster-format";
+
+export type ActionCard = {
+  title: string;
+  risk: "outbound" | "financial";
+  lines: { label: string; value: string }[];
+  /** Who gets a message, with the address. */
+  recipients: string[];
+  /** The whole text somebody else is going to read, or the note that is kept. */
+  text?: string;
+  warning?: string;
+};
+
+type Draft = Omit<ActionCard, "risk" | "recipients" | "lines"> & {
+  lines?: [label: string, value: string | null | undefined][];
+  recipients?: string[];
+  /** Fields of the input that only hold a name, with the name from the database. */
+  names?: Record<string, string>;
+};
+type Lines = NonNullable<Draft["lines"]>;
+
+/** A reason in plain Dutch why there is nothing to approve. */
+class NoCard extends Error {}
+
+const FINAL = "Dit kun je niet terugdraaien.";
+const NOTHING_SENT = "Niemand krijgt hiervan bericht.";
+
+function when(start: Date, end: Date): string {
+  const zone = { timeZone: "Europe/Amsterdam" } as const;
+  const time = { ...zone, hour: "2-digit", minute: "2-digit" } as const;
+  const day = start.toLocaleDateString("nl-NL", { ...zone, weekday: "long", day: "numeric", month: "long", year: "numeric" });
+  return `${day}, ${start.toLocaleTimeString("nl-NL", time)} tot ${end.toLocaleTimeString("nl-NL", time)}`;
+}
+
+const mailTo = (name: string, address: string | null) => (address ? [`${name} <${address}>`] : []);
+/** The mails of the assistant itself go in copy to the owner. */
+const ownerCopy = (to: string[]) =>
+  to.some((address) => address.toLowerCase() === env.MAARTEN_EMAIL.toLowerCase()) ? [] : [`Kopie: ${env.MAARTEN_EMAIL}`];
+
+async function findChef(id: string) {
+  const [chef] = await db
+    .select({ name: chefs.fullName, email: chefs.email, userId: chefs.userId })
+    .from(chefs)
+    .where(eq(chefs.id, id))
+    .limit(1);
+  if (!chef) throw new NoCard("Deze chef bestaat niet (meer).");
+  return chef;
+}
+
+async function findClient(id: string) {
+  const [client] = await db.select({ name: clients.companyName }).from(clients).where(eq(clients.id, id)).limit(1);
+  if (!client) throw new NoCard("Deze klant bestaat niet (meer).");
+  return client;
+}
+
+async function clientMail(id: string, name: string, event: ClientEmailEvent): Promise<string[]> {
+  return (await recipientsForClient(id, event)).map((address) => `${name} <${address}>`);
+}
+
+async function findShift(id: string) {
+  const [row] = await db
+    .select({ shift: shifts, client: clients.companyName })
+    .from(shifts)
+    .innerJoin(clients, eq(clients.id, shifts.clientId))
+    .where(eq(shifts.id, id))
+    .limit(1);
+  if (!row) throw new NoCard("Deze dienst bestaat niet (meer).");
+  const { shift, client } = row;
+  const lines: Lines = [
+    ["Klant", client],
+    ["Dienst", `${formatShiftRole(shift.roleNeeded)}, ${when(shift.startsAt, shift.endsAt)}`],
+    ["Plaats", shift.location ?? shift.city],
+  ];
+  return { shift, client, lines };
+}
+
+async function findPlacement(id: string) {
+  const [placement] = await db
+    .select({ chefId: placements.chefId, shiftId: placements.shiftId, status: placements.status })
+    .from(placements)
+    .where(eq(placements.id, id))
+    .limit(1);
+  if (!placement) throw new NoCard("Deze plaatsing bestaat niet (meer).");
+  const chef = await findChef(placement.chefId);
+  const { shift, client, lines } = await findShift(placement.shiftId);
+  return { status: placement.status, chef, shift, client, lines: [["Chef", chef.name], ...lines] as Lines };
+}
+
+async function findHours(id: string) {
+  const [detail, target] = await Promise.all([hoursDetailForAi(id), loadHoursReminderTarget(id)]);
+  if (!detail || !target) throw new NoCard("Deze urenregel bestaat niet (meer).");
+  const { lines: shiftLines } = await findShift(target.shiftId);
+  const lines: Lines = [["Chef", detail.chef], ...shiftLines, ["Gewerkt", detail.werkelijk]];
+  const amounts: Lines = [
+    ["Loonkosten", detail.loonkosten],
+    ["Omzet", detail.omzet],
+  ];
+  return {
+    detail,
+    status: target.status,
+    lines,
+    amounts,
+    chefMail: mailTo(target.chefFullName, target.chefEmail),
+    clientMail: (event: ClientEmailEvent) => clientMail(target.clientId, target.clientCompanyName, event),
+  };
+}
+
+const yesNo = (v: unknown) => (v ? "ja" : "nee");
+const perHour = (v: unknown) => `${formatEuro(Number(v))} per uur`;
+/** What can be set on a shift, in the order of the card. */
+const SHIFT_FIELDS: [field: keyof typeof shifts.$inferSelect, label: string, show: (v: unknown) => string][] = [
+  ["roleNeeded", "Rol", (v) => formatShiftRole(String(v))],
+  ["headcount", "Aantal chefs", String],
+  ["clientRateCents", "Tarief klant", perHour],
+  ["chefRateCents", "Tarief chef", perHour],
+  ["city", "Stad", String],
+  ["location", "Locatie", String],
+  ["dressCode", "Kleding", String],
+  ["languageRequired", "Taal", String],
+  ["minExperience", "Ervaring", (v) => `minimaal ${v} jaar`],
+  ["kitchenType", "Keuken", String],
+  ["soloOrTeam", "Werkt", (v) => (v === "solo" ? "alleen" : "in een team")],
+  ["serviceStyle", "Service", (v) => String(v).replace("_", " ")],
+  ["parkingAvailable", "Parkeren", yesNo],
+  ["mealIncluded", "Maaltijd", yesNo],
+  ["startFlexible", "Starttijd mag schuiven", yesNo],
+  ["notes", "Voor kantoor", String],
+  ["chefVisibleNotes", "De chef leest", String],
+];
+
+function validTimes(start: Date, end: Date): string {
+  if (!(end.getTime() > start.getTime())) throw new NoCard("De begintijd en eindtijd kloppen niet.");
+  return when(start, end);
+}
+
+const day = (d: Date) => d.toLocaleDateString("nl-NL", { timeZone: "Europe/Amsterdam", weekday: "long", day: "numeric", month: "long" });
+
+/** The same period the roster tools use, with its dates: "deze week" means another week on Monday. */
+function rosterPeriod(period: "this_week" | "next_week" | "this_month" = "this_week") {
+  const today = amsterdamDayKey(new Date());
+  const range =
+    period === "this_month"
+      ? getAmsterdamMonthGrid(today)
+      : getAmsterdamWeekRange(period === "next_week" ? addDaysToKey(today, 7) : today);
+  return {
+    startUtc: range.startUtc,
+    endUtc: range.endUtc,
+    label: { this_week: "deze week", next_week: "volgende week", this_month: "deze maand" }[period],
+    dates: `${day(range.startUtc)} tot en met ${day(new Date(range.endUtc.getTime() - 1))}`,
+  };
+}
+
+const listed = (names: string[]) => [...new Set(names)].sort().join(", ");
+
+async function rosterConcept(period: ReturnType<typeof rosterPeriod>, title: string): Promise<Draft> {
+  const [open] = await db
+    .select({ n: count() })
+    .from(shifts)
+    .where(and(gte(shifts.startsAt, period.startUtc), lt(shifts.startsAt, period.endUtc), eq(shifts.status, "open")));
+  if (!open?.n) throw new NoCard(`Er zijn ${period.label} geen open diensten.`);
+  return {
+    title,
+    lines: [
+      ["Periode", period.dates],
+      ["Open diensten", String(open.n)],
+    ],
+    warning: `${NOTHING_SENT} Het worden concepten: bekijk ze op het planbord en publiceer ze daarna.`,
+  };
+}
+
+async function profileChange(requestId: string, approve: boolean, notes?: string): Promise<Draft> {
+  const [request] = await db.select().from(profileChangeRequests).where(eq(profileChangeRequests.id, requestId)).limit(1);
+  if (!request) throw new NoCard("Dit wijzigingsverzoek bestaat niet (meer).");
+  if (request.status !== "pending") throw new NoCard("Over dit wijzigingsverzoek is al beslist.");
+  const chef = await findChef(request.chefId);
+  return {
+    title: approve ? "Wijziging in het profiel goedkeuren" : "Wijziging in het profiel afwijzen",
+    lines: [
+      ["Chef", chef.name],
+      ["Wat", chefChangeFieldLabel(request.field)],
+      ["Nu", formatChefChangeValue(request.field, request.currentValue)],
+      ["Gevraagd", formatChefChangeValue(request.field, request.proposedValue)],
+      ["Reden van de chef", request.reason],
+    ],
+    recipients: mailTo(chef.name, chef.email),
+    text: notes,
+  };
+}
+
+async function inboxAccess(inboxId: string, userEmail: string) {
+  const [box] = await db.select().from(inboxes).where(eq(inboxes.id, inboxId)).limit(1);
+  if (!box) throw new NoCard("Deze mailbox bestaat niet (meer).");
+  const [user] = await db
+    .select({ name: users.name, email: users.email })
+    .from(users)
+    .where(eq(users.email, userEmail.trim().toLowerCase()))
+    .limit(1);
+  if (!user) throw new NoCard("Er is geen account met dit e-mailadres.");
+  return [
+    ["Mailbox", `${box.label} <${box.address}>`],
+    ["Medewerker", user.name ? `${user.name} <${user.email}>` : user.email],
+  ] as Lines;
+}
+
+/** Who a loose mail address belongs to, if we know. */
+async function ownerOfAddress(address: string): Promise<string | null> {
+  const to = address.trim().toLowerCase();
+  const [chef] = await db.select({ name: chefs.fullName }).from(chefs).where(eq(chefs.email, to)).limit(1);
+  if (chef) return `${chef.name} (chef)`;
+  const [client] = await db.select({ name: clients.companyName }).from(clients).where(eq(clients.email, to)).limit(1);
+  if (client) return `${client.name} (klant)`;
+  const [user] = await db.select({ name: users.name }).from(users).where(eq(users.email, to)).limit(1);
+  return user ? (user.name ?? "een account in dit systeem") : null;
+}
+
+type Mail = { subject: string; body: string };
+const CHANNEL = { phone: "Telefoon", whatsapp: "WhatsApp", email: "E-mail", in_person: "Persoonlijk" };
+const CONTACT_OUTCOME = {
+  spoken: "gesproken",
+  no_answer: "geen gehoor",
+  callback_requested: "terugbellen gevraagd",
+  note_only: "alleen een notitie",
+};
+
+/** One entry per tool that needs approval. A tool without an entry cannot be approved. */
+const CARDS = {
+  "email.send": async (i: Mail & { to: string }): Promise<Draft> => {
+    const known = await ownerOfAddress(i.to);
+    return {
+      title: "Mail versturen",
+      lines: [
+        ["Van dit adres", known ?? "onbekend in dit systeem"],
+        ["Onderwerp", i.subject],
+      ],
+      recipients: [i.to, ...ownerCopy([i.to])],
+      text: i.body,
+      warning: known ? undefined : "Dit adres staat niet in het systeem. Controleer of het klopt.",
+    };
+  },
+  "email.send_to_client": async (i: Mail & { clientId: string }): Promise<Draft> => {
+    const client = await findClient(i.clientId);
+    const addresses = await recipientsForClient(i.clientId, "generic");
+    if (addresses.length === 0) throw new NoCard(`Van ${client.name} is geen e-mailadres bekend.`);
+    return {
+      title: `Mail naar ${client.name}`,
+      lines: [["Onderwerp", i.subject]],
+      recipients: [...addresses.map((address) => `${client.name} <${address}>`), ...ownerCopy(addresses)],
+      text: i.body,
+      names: { clientName: client.name },
+    };
+  },
+  "email.send_to_chef": async (i: Mail & { chefId: string }): Promise<Draft> => {
+    const chef = await findChef(i.chefId);
+    if (!chef.email) throw new NoCard(`Van ${chef.name} is geen e-mailadres bekend.`);
+    return {
+      title: `Mail naar ${chef.name}`,
+      lines: [["Onderwerp", i.subject]],
+      recipients: [...mailTo(chef.name, chef.email), ...ownerCopy([chef.email])],
+      text: i.body,
+      names: { chefName: chef.name },
+    };
+  },
+  "contacts.log": async (i: {
+    targetType: "chef" | "client";
+    targetId: string;
+    channel: keyof typeof CHANNEL;
+    outcome?: keyof typeof CONTACT_OUTCOME;
+    note: string;
+  }): Promise<Draft> => {
+    const { name } = i.targetType === "chef" ? await findChef(i.targetId) : await findClient(i.targetId);
+    return {
+      title: `Contact vastleggen met ${name}`,
+      lines: [
+        ["Hoe", CHANNEL[i.channel]],
+        ["Uitkomst", CONTACT_OUTCOME[i.outcome ?? "note_only"]],
+      ],
+      text: i.note,
+      warning: NOTHING_SENT,
+      names: { targetName: name },
+    };
+  },
+  "placements.propose": async (i: { shiftId: string; chefId: string }): Promise<Draft> => {
+    const chef = await findChef(i.chefId);
+    const { shift, client, lines } = await findShift(i.shiftId);
+    return {
+      title: `${chef.name} voorstellen`,
+      lines: [["Chef", chef.name], ...lines],
+      recipients: [...mailTo(chef.name, chef.email), ...(await clientMail(shift.clientId, client, "chef_proposed"))],
+    };
+  },
+  "placements.confirm": async (i: { placementId: string }): Promise<Draft> => {
+    const { status, chef, shift, client, lines } = await findPlacement(i.placementId);
+    if (status !== "accepted") throw new NoCard("Bevestigen kan alleen als de chef de dienst heeft geaccepteerd.");
+    return {
+      title: "Plaatsing bevestigen",
+      lines,
+      recipients: [...mailTo(chef.name, chef.email), ...(await clientMail(shift.clientId, client, "shift_confirmed"))],
+    };
+  },
+  "placements.cancel": async (i: { placementId: string }): Promise<Draft> => {
+    const { status, chef, lines } = await findPlacement(i.placementId);
+    const chefHears = Boolean(chef.userId) && replacementHandoverEnabled() && handoverApplies(status);
+    return {
+      title: "Plaatsing annuleren",
+      lines,
+      recipients: chefHears ? [`${chef.name} (melding in de app)`] : [],
+      warning: `${FINAL} De plek komt weer open.${chefHears ? "" : ` ${NOTHING_SENT}`}`,
+    };
+  },
+  "placements.complete": async (i: { placementId: string }): Promise<Draft> => ({
+    title: "Plaatsing afronden",
+    lines: (await findPlacement(i.placementId)).lines,
+    warning: `${FINAL} Er komt een urenregel klaar te staan voor de chef.`,
+  }),
+  "placements.reply": async (i: { placementId: string; body: string; visibility?: string }): Promise<Draft> => {
+    const { chef, client, lines } = await findPlacement(i.placementId);
+    const reader =
+      i.visibility === "internal" ? "alleen kantoor" : i.visibility === "chef_visible" ? `${chef.name} (chef)` : `${client} (klant)`;
+    return { title: "Bericht bij een plaatsing", lines: [...lines, ["Wie dit leest", reader]], text: i.body };
+  },
+  "hours.approve": async (i: { hoursId: string }): Promise<Draft> => {
+    const { detail, status, lines, amounts, chefMail, clientMail: toClient } = await findHours(i.hoursId);
+    if (status !== "client_signed") throw new NoCard(detail.advies);
+    return {
+      title: "Uren goedkeuren",
+      lines: [...lines, ...amounts],
+      recipients: [...chefMail, ...(await toClient("hours_approved")), ...(await toClient("rating_pending"))],
+      warning: [...detail.flags.map((flag) => `Let op: ${flag}.`), `${FINAL} De uren gaan mee met de volgende uitbetaling.`].join(" "),
+    };
+  },
+  "hours.reject": async (i: { hoursId: string; reason: string }): Promise<Draft> => {
+    const { lines, amounts, chefMail, clientMail: toClient } = await findHours(i.hoursId);
+    return {
+      title: "Uren terugsturen",
+      lines: [...lines, ...amounts],
+      recipients: [...chefMail, ...(await toClient("hours_admin_rejected"))],
+      text: i.reason,
+    };
+  },
+  "hours.send_reminder": async (i: { hoursId: string }): Promise<Draft> => {
+    const { detail, status, lines, chefMail, clientMail: toClient } = await findHours(i.hoursId);
+    const recipients = ["draft", "client_rejected", "admin_rejected"].includes(status)
+      ? chefMail
+      : status === "submitted"
+        ? await toClient("hours_ready_to_sign")
+        : [];
+    if (recipients.length === 0) throw new NoCard(`Er is niemand om te herinneren: deze uren staan op "${detail.status}".`);
+    return { title: "Herinnering over uren", lines, recipients };
+  },
+  "clients.decide_shift_request": async (i: {
+    requestId: string;
+    decision: "approved" | "rejected";
+    decisionNotes?: string;
+  }): Promise<Draft> => {
+    const [request] = await db
+      .select()
+      .from(clientShiftChangeRequests)
+      .where(eq(clientShiftChangeRequests.id, i.requestId))
+      .limit(1);
+    if (!request) throw new NoCard("Dit verzoek bestaat niet (meer).");
+    if (!["pending", "in_progress"].includes(request.status)) throw new NoCard("Over dit verzoek is al beslist.");
+    const { client, lines } = await findShift(request.shiftId);
+    const cancelsShift = request.kind === "cancel" && i.decision === "approved";
+    const placed = await db
+      .select({ name: chefs.fullName, email: chefs.email })
+      .from(placements)
+      .innerJoin(chefs, eq(chefs.id, placements.chefId))
+      .where(and(eq(placements.shiftId, request.shiftId), inArray(placements.status, ["proposed", "accepted", "confirmed"])));
+    return {
+      title: `${request.kind === "cancel" ? "Annulering" : "Wijziging"} van een klant ${i.decision === "approved" ? "goedkeuren" : "afwijzen"}`,
+      lines: [...lines, ["Reden van de klant", request.reason], ["Chefs op deze dienst", listed(placed.map((p) => p.name))]],
+      recipients: [
+        ...(await clientMail(request.clientId, client, "client_shift_change_requested")),
+        ...(cancelsShift ? placed.flatMap((chef) => mailTo(chef.name, chef.email)) : []),
+      ],
+      text: i.decisionNotes,
+      warning: cancelsShift ? `${FINAL} De dienst en alle plaatsingen erop worden geannuleerd.` : undefined,
+    };
+  },
+  "chefs.approve_profile_change": (i: { requestId: string; notes?: string }) => profileChange(i.requestId, true, i.notes),
+  "chefs.reject_profile_change": (i: { requestId: string; notes?: string }) => profileChange(i.requestId, false, i.notes),
+  "chefs.request_profile_data": async (i: { chefId: string; fields: string[]; channel?: string }): Promise<Draft> => {
+    const chef = await findChef(i.chefId);
+    const byMail = i.channel !== "whatsapp";
+    if (byMail && !chef.email) throw new NoCard(`Van ${chef.name} is geen e-mailadres bekend.`);
+    return {
+      title: `Gegevens opvragen bij ${chef.name}`,
+      lines: [["Gevraagd", i.fields.map((field) => FIELD_LABELS[field] ?? field).join(", ")]],
+      recipients: byMail ? mailTo(chef.name, chef.email) : [],
+      warning: byMail ? undefined : `Er gaat vanzelf niets naar ${chef.name}: het WhatsApp-bericht stuur je zelf.`,
+    };
+  },
+  "chefs.send_availability_reminder": async (i: { chefId?: string }): Promise<Draft> => {
+    const targets = i.chefId
+      ? [await findChef(i.chefId)]
+      : await db
+          .select({ name: chefs.fullName, email: chefs.email })
+          .from(chefs)
+          .where(and(eq(chefs.status, "active"), isNotNull(chefs.email), isNotNull(chefs.userId), isNull(chefs.deletedAt)));
+    const recipients = targets.flatMap((chef) => mailTo(chef.name, chef.email));
+    if (recipients.length === 0) throw new NoCard("Er is geen chef met een e-mailadres om te herinneren.");
+    return {
+      title: "Vragen om beschikbaarheid voor volgende week",
+      lines: [["Aantal chefs", String(recipients.length)]],
+      recipients,
+    };
+  },
+  "onboarding.request_missing": async (i: { chefId?: string }): Promise<Draft> => {
+    const one = i.chefId ? await chefOnboardingStatus(i.chefId) : null;
+    if (i.chefId && !one) throw new NoCard("Deze chef bestaat niet (meer).");
+    const targets = one ? (one.ready ? [] : [one]) : await sweepChefOnboarding();
+    if (targets.length === 0) throw new NoCard("Er ontbreken geen gegevens.");
+    const addresses = new Map(
+      (
+        await db
+          .select({ id: chefs.id, email: chefs.email })
+          .from(chefs)
+          .where(inArray(chefs.id, targets.map((t) => t.chefId)))
+      ).map((chef) => [chef.id, chef.email]),
+    );
+    return {
+      title: "Ontbrekende gegevens opvragen",
+      lines: targets.map((t) => [t.chef, t.missing.map((field) => FIELD_LABELS[field] ?? field).join(", ")]),
+      recipients: targets.flatMap((t) => mailTo(t.chef, addresses.get(t.chefId) ?? null)),
+    };
+  },
+  "intake.convert": async (i: { submissionId: string; kind: "chef" | "client" }): Promise<Draft> => {
+    const [submission] =
+      i.kind === "chef"
+        ? await db
+            .select({ name: chefSubmissions.fullName, email: chefSubmissions.email })
+            .from(chefSubmissions)
+            .where(eq(chefSubmissions.id, i.submissionId))
+            .limit(1)
+        : await db
+            .select({ name: clientSubmissions.companyName, email: clientSubmissions.email })
+            .from(clientSubmissions)
+            .where(eq(clientSubmissions.id, i.submissionId))
+            .limit(1);
+    if (!submission) throw new NoCard("Deze aanmelding bestaat niet (meer).");
+    return {
+      title: i.kind === "chef" ? "Profiel voor een chef maken" : "Profiel voor een klant maken",
+      lines: [
+        ["Aanmelding van", submission.name ?? "naam ontbreekt"],
+        ["E-mailadres", submission.email],
+      ],
+      warning: `${NOTHING_SENT} Uitnodigen voor het portaal doe je daarna.`,
+    };
+  },
+  "inboxes.grant_access": async (i: { inboxId: string; userEmail: string }): Promise<Draft> => ({
+    title: "Toegang tot een mailbox geven",
+    lines: await inboxAccess(i.inboxId, i.userEmail),
+  }),
+  "inboxes.revoke_access": async (i: { inboxId: string; userEmail: string }): Promise<Draft> => ({
+    title: "Toegang tot een mailbox intrekken",
+    lines: await inboxAccess(i.inboxId, i.userEmail),
+  }),
+  "shifts.create": async (i: Record<string, unknown> & { clientId: string; startsAt: string; endsAt: string }): Promise<Draft> => {
+    const client = await findClient(i.clientId);
+    return {
+      title: `Nieuwe dienst bij ${client.name}`,
+      lines: [
+        ["Klant", client.name],
+        ["Wanneer", validTimes(new Date(i.startsAt), new Date(i.endsAt))],
+        ...SHIFT_FIELDS.filter(([field]) => i[field] != null).map(
+          ([field, label, show]): [string, string] => [label, show(i[field])],
+        ),
+      ],
+      warning: NOTHING_SENT,
+    };
+  },
+  "shifts.update": async (i: Record<string, unknown> & { shiftId: string; startsAt?: string; endsAt?: string }): Promise<Draft> => {
+    const { shift, lines } = await findShift(i.shiftId);
+    const changes = SHIFT_FIELDS.filter(([field]) => i[field] != null && i[field] !== shift[field]).map(
+      ([field, label, show]): [string, string] => [
+        label,
+        `${shift[field] == null ? "niet ingevuld" : show(shift[field])} wordt ${show(i[field])}`,
+      ],
+    );
+    const start = i.startsAt ? new Date(i.startsAt) : shift.startsAt;
+    const end = i.endsAt ? new Date(i.endsAt) : shift.endsAt;
+    if (+start !== +shift.startsAt || +end !== +shift.endsAt) changes.unshift(["Tijd wordt", validTimes(start, end)]);
+    if (changes.length === 0) throw new NoCard("Er verandert niets aan deze dienst.");
+    return { title: "Dienst wijzigen", lines: [...lines, ...changes] };
+  },
+  "roster.publish": async (i: { period?: "this_week" | "next_week" | "this_month" }): Promise<Draft> => {
+    const period = rosterPeriod(i.period);
+    const drafts = await db
+      .select({ chef: chefs.fullName, chefEmail: chefs.email, client: clients.companyName, clientId: clients.id })
+      .from(placements)
+      .innerJoin(shifts, eq(shifts.id, placements.shiftId))
+      .innerJoin(chefs, eq(chefs.id, placements.chefId))
+      .innerJoin(clients, eq(clients.id, shifts.clientId))
+      .where(
+        and(eq(placements.status, "draft"), gte(shifts.startsAt, period.startUtc), lt(shifts.startsAt, period.endUtc)),
+      );
+    if (drafts.length === 0) throw new NoCard(`Er staan ${period.label} geen concepten klaar.`);
+    const clientNames = new Map(drafts.map((d) => [d.clientId, d.client]));
+    const clientMails = await Promise.all([...clientNames].map(([id, name]) => clientMail(id, name, "chef_proposed")));
+    return {
+      title: `Concepten van ${period.label} publiceren`,
+      lines: [
+        ["Periode", period.dates],
+        ["Aantal", String(drafts.length)],
+        ["Chefs", listed(drafts.map((d) => d.chef))],
+        ["Klanten", listed(drafts.map((d) => d.client))],
+      ],
+      recipients: [...drafts.flatMap((d) => mailTo(d.chef, d.chefEmail)), ...clientMails.flat()],
+      warning:
+        "Elke chef krijgt een uitnodiging en elke klant ziet wie er is voorgesteld. Een concept dat niet meer kan, wordt overgeslagen.",
+    };
+  },
+  "roster.autofill": (i: { period?: "this_week" | "next_week" | "this_month" }) => {
+    const period = rosterPeriod(i.period);
+    return rosterConcept(period, `Open plekken van ${period.label} vullen`);
+  },
+  "roster.copy_last_week": (i: { period?: "this_week" | "next_week" }) => {
+    const period = rosterPeriod(i.period);
+    return rosterConcept(period, `Chefs van een week eerder overnemen in ${period.label}`);
+  },
+} as unknown as Record<string, (input: never) => Promise<Draft>>;
+
+export type PreparedAction =
+  | { ok: true; tool: string; input: unknown; card: ActionCard }
+  | { ok: false; error: string };
+
+/** Do two cards say the same? The order in which the database gave its rows does not count. */
+export function sameCard(a: ActionCard, b: ActionCard): boolean {
+  const facts = (card: ActionCard) =>
+    hashInput({ ...card, recipients: [...card.recipients].sort(), lines: card.lines.map((l) => `${l.label}: ${l.value}`).sort() });
+  return facts(a) === facts(b);
+}
+
+/** The card for one action, and the input as it will be carried out after approval. */
+export async function prepareAction(tool: AnyTool, rawInput: unknown): Promise<PreparedAction> {
+  const build = CARDS[tool.name];
+  if (!build) return { ok: false, error: `"${tool.title}" kan niet via de assistent. Doe dit zelf op de pagina.` };
+  try {
+    const input = tool.input.parse(rawInput);
+    const { names, lines = [], recipients = [], ...card } = await build(input as never);
+    return {
+      ok: true,
+      tool: tool.name,
+      input: { ...input, ...names },
+      card: {
+        title: card.title,
+        ...(card.text ? { text: card.text } : {}),
+        ...(card.warning ? { warning: card.warning } : {}),
+        risk: tool.risk === "financial" ? "financial" : "outbound",
+        lines: lines.flatMap(([label, value]) => (value ? [{ label, value }] : [])),
+        recipients: [...new Set(recipients)],
+      },
+    };
+  } catch (err) {
+    if (err instanceof NoCard) return { ok: false, error: err.message };
+    console.error(`[ai] no card for ${tool.name}:`, err instanceof Error ? err.message : err);
+    return { ok: false, error: `De gegevens voor "${tool.title}" zijn niet gevonden. Zoek ze eerst op.` };
+  }
+}

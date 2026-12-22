@@ -3,16 +3,15 @@
  * business_settings['ai_breaker'] like the usage tally (no migration).
  *
  * 3 consecutive provider failures within 10 min → breaker opens for 5 min: chat routes answer
- * with a friendly "storing, probeer zo weer" WITHOUT calling OpenAI (no error-hammering, no
- * burned retries), and Maarten gets a throttled notification. Any success resets the count.
+ * with "het is nu druk" WITHOUT calling the model (no error-hammering, no burned retries), and
+ * the office gets a throttled notification. Any success resets the count.
  * Every helper fails OPEN (a breaker hiccup must never block the assistant itself).
  */
-import { and, eq, gt } from "drizzle-orm";
+import { eq } from "drizzle-orm";
 
+import { alertOffice } from "@/lib/ai/office-alert";
 import { db } from "@/lib/db/client";
-import { businessSettings, notifications, users } from "@/lib/db/schema";
-import { env } from "@/lib/env";
-import { createNotification } from "@/lib/integrations/notifications";
+import { businessSettings } from "@/lib/db/schema";
 
 const KEY = "ai_breaker";
 const TRIP_AFTER = 3; // consecutive failures…
@@ -79,29 +78,16 @@ export async function recordAiFailure(now = Date.now()): Promise<void> {
       lastFailAt: now,
       openUntil: tripped ? now + COOLDOWN_MS : bag.openUntil,
     });
-    if (tripped) void notifyBreakerTripped().catch(() => {});
+    if (tripped) await notifyBreakerTripped();
   } catch {
     // best-effort
   }
 }
 
-/** Tell Maarten the assistant is degraded — max one notification per 20h. */
-async function notifyBreakerTripped(): Promise<void> {
-  if (!env.MAARTEN_EMAIL) return;
-  const [owner] = await db.select({ id: users.id }).from(users).where(eq(users.email, env.MAARTEN_EMAIL)).limit(1);
-  if (!owner) return;
-  const since = new Date(Date.now() - 20 * 60 * 60 * 1000);
-  const recent = await db
-    .select({ id: notifications.id })
-    .from(notifications)
-    .where(and(eq(notifications.userId, owner.id), eq(notifications.type, "ai_breaker_alert"), gt(notifications.createdAt, since)))
-    .limit(1);
-  if (recent.length > 0) return;
-  await createNotification({
-    userId: owner.id,
+const notifyBreakerTripped = () =>
+  alertOffice({
     type: "ai_breaker_alert",
     title: "AI-assistent tijdelijk gepauzeerd",
-    body: "De AI-provider gaf meerdere fouten achter elkaar; de assistent pauzeert een paar minuten en herstelt daarna vanzelf. Houdt dit aan? Check /admin/system.",
+    body: "Het taalmodel gaf meerdere fouten achter elkaar. De assistent wacht een paar minuten en gaat daarna vanzelf verder. Houdt dit aan? Kijk op /admin/system.",
     actionUrl: "/admin/system",
   });
-}

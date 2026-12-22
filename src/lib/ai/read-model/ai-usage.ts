@@ -1,26 +1,36 @@
 /**
- * AI token-usage tally — measures what the owner assistant actually spends and feeds the
- * "AI-tokens" card on /admin/system. Stored in business_settings (jsonb), mirroring the
- * owner-memory / owner-reminders pattern — no migration. Bucketed per day, per model, so
- * the blob stays bounded (pruned after 120 days) and cost can be computed per model.
+ * AI token-usage tally: what the assistant uses and what that costs. Stored in
+ * business_settings (jsonb), mirroring the owner-memory / owner-reminders pattern, no
+ * migration. Bucketed per day, per model, so the blob stays bounded (pruned after 120 days).
  *
- * Cost is only shown once per-1M-token prices are configured (OPENAI_PRICE_*_PER_1M); we
- * never fabricate a rate. Aggregation + cost math are pure + exported so they're testable
- * without a DB (scripts/smoke-ai-usage.mts).
+ * Every call to a model is counted by itself, at the price of the model that answered
+ * (lib/ai/prices.ts). Older days hold tokens without an amount; those are priced when read.
  */
 import { and, eq, gt, inArray, sql } from "drizzle-orm";
 
 import { db } from "@/lib/db/client";
-import { auditLog, businessSettings, notifications, users } from "@/lib/db/schema";
+import { auditLog, businessSettings } from "@/lib/db/schema";
 import { withTx } from "@/lib/db/tx";
-import { env } from "@/lib/env";
-import { aiPricing } from "@/lib/ai/config";
-import { createNotification } from "@/lib/integrations/notifications";
+import { dailyBudgetUsd } from "@/lib/ai/config";
+import { alertOffice } from "@/lib/ai/office-alert";
+import { callCostUsd } from "@/lib/ai/prices";
 
 const KEY = "ai_usage";
 const PRUNE_AFTER_DAYS = 120;
 
-type ModelTally = { prompt: number; completion: number; turns: number };
+type ModelTally = {
+  /** Every token of the prompts, also those read from or written to the cache. */
+  prompt: number;
+  completion: number;
+  /** Questions of a person; one question takes several calls. */
+  turns: number;
+  calls?: number;
+  cacheRead?: number;
+  cacheWrite5m?: number;
+  cacheWrite1h?: number;
+  /** What the calls cost in dollars, added up per call. */
+  usd?: number;
+};
 /** days["2026-06-08"]["gpt-5.4"] = { prompt, completion, turns } */
 export type UsageBag = { days: Record<string, Record<string, ModelTally>> };
 
@@ -37,14 +47,21 @@ export function dayKey(d: Date): string {
   return d.toISOString().slice(0, 10);
 }
 
+/** What a day of one model cost. Without an amount: every token at the price without cache. */
+function tallyCostUsd(model: string, t: ModelTally): number {
+  const tokens = { input: t.prompt, output: t.completion, cacheRead: 0, cacheWrite5m: 0, cacheWrite1h: 0 };
+  return t.usd ?? callCostUsd(model, tokens).usd;
+}
+
 /** PURE: sum every day bucket whose key is >= fromKey (lexicographic on yyyy-mm-dd). */
 export function aggregateUsage(
   bag: UsageBag,
   fromKey: string,
-): { prompt: number; completion: number; turns: number; models: Set<string> } {
+): { prompt: number; completion: number; turns: number; usd: number; models: Set<string> } {
   let prompt = 0;
   let completion = 0;
   let turns = 0;
+  let usd = 0;
   const models = new Set<string>();
   for (const [k, day] of Object.entries(bag.days)) {
     if (k < fromKey) continue;
@@ -52,10 +69,11 @@ export function aggregateUsage(
       prompt += t.prompt;
       completion += t.completion;
       turns += t.turns;
+      usd += tallyCostUsd(model, t);
       models.add(model);
     }
   }
-  return { prompt, completion, turns, models };
+  return { prompt, completion, turns, usd, models };
 }
 
 /** PURE: cost from per-1M-token prices, or null when prices aren't configured. */
@@ -69,16 +87,28 @@ export function computeCost(
 }
 
 /**
- * Add one assistant turn's usage to the tally. Best-effort: callers wrap in try/catch so a
- * tally failure never breaks the chat response. No-op on empty usage.
+ * Add one call to the tally. Best-effort: callers catch, so a tally failure never breaks the
+ * chat response. No-op on empty usage.
  */
 export async function recordAiUsage(args: {
+  /** The model that answered. */
   model: string;
+  /** The whole prompt, including what was read from or written to the cache. */
   promptTokens: number;
   completionTokens: number;
+  cacheReadTokens?: number;
+  cacheWrite5mTokens?: number;
+  cacheWrite1hTokens?: number;
+  /** False for the second and later calls of one question. */
+  newTurn?: boolean;
   now: Date;
 }): Promise<void> {
   if (args.promptTokens <= 0 && args.completionTokens <= 0) return;
+  const cacheRead = args.cacheReadTokens ?? 0;
+  const cacheWrite5m = args.cacheWrite5mTokens ?? 0;
+  const cacheWrite1h = args.cacheWrite1hTokens ?? 0;
+  const input = args.promptTokens - cacheRead - cacheWrite5m - cacheWrite1h;
+  const cost = callCostUsd(args.model, { input, output: args.completionTokens, cacheRead, cacheWrite5m, cacheWrite1h });
   const key = dayKey(args.now);
   const cutoff = dayKey(new Date(args.now.getTime() - PRUNE_AFTER_DAYS * 86_400_000));
   await withTx(async (tx) => {
@@ -86,16 +116,22 @@ export async function recordAiUsage(args: {
       .select({ value: businessSettings.value })
       .from(businessSettings)
       .where(eq(businessSettings.key, KEY))
-      .limit(1);
+      .limit(1)
+      .for("update");
     const bag = readBag(row?.value);
 
     const dayBucket = bag.days[key] ?? {};
     bag.days[key] = dayBucket;
     const tally = dayBucket[args.model] ?? { prompt: 0, completion: 0, turns: 0 };
     dayBucket[args.model] = tally;
+    tally.usd = tallyCostUsd(args.model, tally) + cost.usd;
     tally.prompt += args.promptTokens;
     tally.completion += args.completionTokens;
-    tally.turns += 1;
+    if (args.newTurn !== false) tally.turns += 1;
+    tally.calls = (tally.calls ?? 0) + 1;
+    tally.cacheRead = (tally.cacheRead ?? 0) + cacheRead;
+    tally.cacheWrite5m = (tally.cacheWrite5m ?? 0) + cacheWrite5m;
+    tally.cacheWrite1h = (tally.cacheWrite1h ?? 0) + cacheWrite1h;
 
     for (const k of Object.keys(bag.days)) if (k < cutoff) delete bag.days[k];
 
@@ -106,6 +142,15 @@ export async function recordAiUsage(args: {
         target: businessSettings.key,
         set: { value: bag, updatedAt: new Date() },
       });
+  });
+
+  if (cost.known) return;
+  console.error(`[ai] no price for model "${args.model}": counted at the highest price`);
+  await alertOffice({
+    type: "ai_unknown_model",
+    title: "De assistent kreeg antwoord van een onbekend model",
+    body: `Het model "${args.model.slice(0, 80)}" staat niet in de prijslijst. Het telt mee voor de hoogste prijs tot de lijst is aangevuld.`,
+    actionUrl: "/admin/system",
   });
 }
 
@@ -155,87 +200,33 @@ export type AiBudgetState = {
   limited: boolean;
   /** True → ≥80% of the ceiling but not over it (warn, still allow). */
   nearLimit: boolean;
-  spent: number | null;
-  limit: number | null;
-  currency: string;
+  /** In dollars, over all chats together. */
+  spent: number;
+  limit: number;
 };
 
-/** PURE: today's spend vs the ceiling. No limit configured (or no pricing) → never limited. */
-export function budgetState(
-  bag: UsageBag,
-  now: Date,
-  limit: number | null,
-  pricing: { inputPer1M: number; outputPer1M: number; currency: string } | null,
-): AiBudgetState {
-  const today = bag.days[dayKey(now)] ?? {};
-  let prompt = 0;
-  let completion = 0;
-  for (const t of Object.values(today)) {
-    prompt += t.prompt;
-    completion += t.completion;
-  }
-  const spent = computeCost(prompt, completion, pricing);
-  const currency = pricing?.currency ?? "EUR";
-  if (limit == null || spent == null) {
-    return { limited: false, nearLimit: false, spent, limit: limit ?? null, currency };
-  }
-  return {
-    limited: spent >= limit,
-    nearLimit: spent >= 0.8 * limit && spent < limit,
-    spent,
-    limit,
-    currency,
-  };
-}
-
-/** Today's budget state from the stored tally + env (AI_DAILY_BUDGET + OPENAI_PRICE_*). */
+/** Today's spend against the budget of one day. */
 export async function checkAiBudget(now: Date): Promise<AiBudgetState> {
-  const limit = env.AI_DAILY_BUDGET ?? null;
-  const pricing = aiPricing();
-  if (limit == null || pricing == null) {
-    return { limited: false, nearLimit: false, spent: null, limit, currency: pricing?.currency ?? "EUR" };
-  }
+  const limit = dailyBudgetUsd();
   const [row] = await db
     .select({ value: businessSettings.value })
     .from(businessSettings)
     .where(eq(businessSettings.key, KEY))
     .limit(1);
-  return budgetState(readBag(row?.value), now, limit, pricing);
+  const spent = aggregateUsage(readBag(row?.value), dayKey(now)).usd;
+  return { limited: spent >= limit, nearLimit: spent >= 0.8 * limit && spent < limit, spent, limit };
 }
 
-/**
- * Warn/inform the owner when the budget is ≥80% or hit. Best-effort + throttled (max one
- * notification per 20h) so a busy day doesn't spam the bell. Callers fire-and-forget.
- */
+/** Warn the office when the budget is at 80% or used up. Callers fire-and-forget. */
 export async function maybeNotifyAiBudget(b: AiBudgetState): Promise<void> {
-  if ((!b.limited && !b.nearLimit) || b.spent == null || b.limit == null || !env.MAARTEN_EMAIL) return;
-  const [owner] = await db
-    .select({ id: users.id })
-    .from(users)
-    .where(eq(users.email, env.MAARTEN_EMAIL))
-    .limit(1);
-  if (!owner) return;
-  const since = new Date(Date.now() - 20 * 60 * 60 * 1000);
-  const recent = await db
-    .select({ id: notifications.id })
-    .from(notifications)
-    .where(
-      and(
-        eq(notifications.userId, owner.id),
-        eq(notifications.type, "ai_budget_alert"),
-        gt(notifications.createdAt, since),
-      ),
-    )
-    .limit(1);
-  if (recent.length > 0) return;
-  const fmt = (n: number) => `${b.currency} ${n.toFixed(2)}`;
-  await createNotification({
-    userId: owner.id,
+  if (!b.limited && !b.nearLimit) return;
+  const amounts = `$${b.spent.toFixed(2)} van $${b.limit.toFixed(2)}`;
+  await alertOffice({
     type: "ai_budget_alert",
     title: b.limited ? "AI-dagbudget bereikt" : "AI-dagbudget bijna bereikt",
     body: b.limited
-      ? `De assistent heeft vandaag ${fmt(b.spent)} van ${fmt(b.limit)} gebruikt en pauzeert tot morgen. Verhoog AI_DAILY_BUDGET om door te gaan.`
-      : `De assistent zit op ${fmt(b.spent)} van ${fmt(b.limit)} vandaag (≥80%).`,
+      ? `De assistent heeft vandaag ${amounts} gebruikt en beantwoordt morgen weer vragen. Wat al klaarstaat, kun je nu nog goedkeuren.`
+      : `De assistent heeft vandaag ${amounts} gebruikt. Is het op, dan stopt hij tot morgen.`,
     actionUrl: "/admin/system",
   });
 }
@@ -247,8 +238,7 @@ export type AiUsageSummary = {
   totalTokens: number;
   turns: number;
   models: string[];
-  /** null until OPENAI_PRICE_*_PER_1M are set. */
-  cost: { amount: number; currency: string } | null;
+  cost: { amount: number; currency: string };
 };
 
 /** Rolling summary over the last `windowDays` (default 30), for the AI-tokens card. */
@@ -261,8 +251,6 @@ export async function getAiUsageSummary(args: { now: Date; windowDays?: number }
     .where(eq(businessSettings.key, KEY))
     .limit(1);
   const agg = aggregateUsage(readBag(row?.value), fromKey);
-  const pricing = aiPricing();
-  const amount = computeCost(agg.prompt, agg.completion, pricing);
   return {
     windowDays,
     promptTokens: agg.prompt,
@@ -270,6 +258,6 @@ export async function getAiUsageSummary(args: { now: Date; windowDays?: number }
     totalTokens: agg.prompt + agg.completion,
     turns: agg.turns,
     models: [...agg.models],
-    cost: amount == null || pricing == null ? null : { amount, currency: pricing.currency },
+    cost: { amount: agg.usd, currency: "USD" },
   };
 }

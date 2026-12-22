@@ -13,7 +13,7 @@ import { assertChefsDeployable, type DeployabilityGate } from "@/lib/domain/chef
 import { estimateTravel, estimateMargin, eur, type MarginEstimate, type TransportMode } from "@/lib/domain/travel";
 import { summarizeFillBlockers } from "@/lib/domain/fill-blockers";
 import { env } from "@/lib/env";
-import { aiEnabled } from "@/lib/ai/config";
+import { assistantReady } from "@/lib/ai/read-model/assistant-ready";
 import { formatShiftRole } from "@/lib/labels";
 import { OverrideDeployabilityBlock } from "@/components/OverrideDeployabilityBlock";
 import { AiQuickAsk } from "@/components/ai/AiQuickAsk";
@@ -173,7 +173,7 @@ export async function OpenShiftDrawer({ shiftId }: { shiftId: string }) {
         <p className="mt-1 text-xs text-ink-500">Wat gebeurt er nu? {ops.nextStep}</p>
         {/* P5a: shift-context AI quick-asks → hand the prompt to the assistant (it answers
             via the confirm-gated tools: shortlist, belvolgorde, klantbericht). */}
-        {aiEnabled() && (
+        {(await assistantReady()) && (
           <AiQuickAsk
             items={[
               { label: "Wie kan dit?", prompt: aiCtx("Wie kan deze dienst doen", shift) + " Geef een korte shortlist met redenen en een aanrader." },

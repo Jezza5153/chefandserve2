@@ -6,8 +6,9 @@
  * The brain is an interface, so the dashboard, WhatsApp and voice channels all reuse
  * this exact loop — and the whole thing is testable with zero LLM calls.
  */
-import type { ConfirmationRequest, ToolContext, ToolResult } from "@/lib/ai/types";
+import type { AnyTool, ConfirmationRequest, ToolContext, ToolResult } from "@/lib/ai/types";
 import type { ToolRegistry, ToolSpec } from "@/lib/ai/tools/registry";
+import type { ActionCard, PreparedAction } from "@/lib/ai/runtime/action-card";
 import { executeTool, type ExecuteOptions } from "@/lib/ai/runtime/execute";
 
 export type ToolCallRef = { id: string; name: string; arguments: string };
@@ -46,6 +47,12 @@ export type AgentOutcome =
       kind: "awaiting_confirmation";
       confirmation: ConfirmationRequest;
       pending: { tool: string; input: unknown };
+      /** Every action of this step that can be approved, with its card. */
+      actions: { tool: string; input: unknown; card: ActionCard }[];
+      /** Why another action of the same step could not be prepared. */
+      refused: string[];
+      /** What was already written down before this. */
+      done: string[];
       steps: AgentStep[];
     };
 
@@ -55,6 +62,8 @@ export type RunAgentArgs = {
   messages: Msg[];
   ctx: ToolContext;
   executeOptions: ExecuteOptions;
+  /** Builds the card of an action from the database. When it cannot, the model hears why. */
+  prepareAction?: (tool: AnyTool, input: unknown) => Promise<PreparedAction>;
   maxSteps?: number;
   /** Cap on conversation-history messages kept (most recent), so a long session can't
    *  overflow the model's context window. Default 60 — a dense turn (user + assistant +
@@ -69,9 +78,19 @@ export async function runAgent(args: RunAgentArgs): Promise<AgentOutcome> {
   const convo: Msg[] = capRecentHistory(args.messages, args.maxHistoryMessages ?? 60);
   const steps: AgentStep[] = [];
   const maxSteps = args.maxSteps ?? 8;
+  /** What was already written down along the way (a reminder, a fact). Unsaid, somebody asks for it twice. */
+  const writtenDown = () =>
+    steps.flatMap(({ tool, result }) => (result.status === "ok" && registry.get(tool)?.risk === "self" ? [result.summary] : []));
 
   for (let i = 0; i < maxSteps; i++) {
-    const step = await brain.plan({ messages: convo, tools: registry.specs() });
+    let step: BrainStep;
+    try {
+      step = await brain.plan({ messages: convo, tools: registry.specs() });
+    } catch (err) {
+      const done = writtenDown();
+      if (done.length === 0) throw err;
+      return { kind: "final", text: [...done, "Daarna ging er iets mis. Vraag alleen de rest opnieuw."].join("\n"), steps };
+    }
 
     if (step.kind === "final") {
       return { kind: "final", text: step.text, steps };
@@ -101,9 +120,21 @@ export async function runAgent(args: RunAgentArgs): Promise<AgentOutcome> {
         return { c, result: await executeTool(tool, c.input, ctx, executeOptions) };
       }),
     );
+    const actions: { tool: string; input: unknown; card: ActionCard }[] = [];
+    const refused: string[] = [];
+    for (const r of args.prepareAction ? ran : []) {
+      if (r.result.status !== "needs_confirmation") continue;
+      const prepared = await args.prepareAction!(registry.get(r.c.tool)!, r.c.input);
+      if (prepared.ok) {
+        actions.push(prepared);
+      } else {
+        refused.push(prepared.error);
+        r.result = { status: "error", error: prepared.error };
+      }
+    }
     for (const { c, result } of ran) steps.push({ tool: c.tool, input: c.input, result });
 
-    // Pause on the first action awaiting the human's OK. Reads in the same batch already ran
+    // Pause when an action waits for the human's OK. Reads in the same batch already ran
     // (side-effect-free); the channel re-reads next turn if it still needs them.
     const pend = ran.find((r) => r.result.status === "needs_confirmation");
     if (pend && pend.result.status === "needs_confirmation") {
@@ -111,6 +142,9 @@ export async function runAgent(args: RunAgentArgs): Promise<AgentOutcome> {
         kind: "awaiting_confirmation",
         confirmation: pend.result.confirmation,
         pending: { tool: pend.c.tool, input: pend.c.input },
+        actions,
+        refused,
+        done: writtenDown(),
         steps,
       };
     }
@@ -134,7 +168,7 @@ export async function runAgent(args: RunAgentArgs): Promise<AgentOutcome> {
   }
   return {
     kind: "final",
-    text: "Ik kon dit niet helemaal afronden — kun je het iets specifieker vragen?",
+    text: [...writtenDown(), "Ik kon dit niet helemaal afronden. Kun je het iets specifieker vragen?"].join("\n"),
     steps,
   };
 }

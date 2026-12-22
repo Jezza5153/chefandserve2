@@ -12,7 +12,7 @@ import { AutoRefresh } from "@/components/admin/AutoRefresh";
 import { Icon } from "@/components/admin/icons";
 import { AiQuickAsk } from "@/components/ai/AiQuickAsk";
 import { OpsCard } from "@/components/dashboard/OpsCard";
-import { aiEnabled } from "@/lib/ai/config";
+import { assistantReady } from "@/lib/ai/read-model/assistant-ready";
 import { buildDemandForecast } from "@/lib/ai/read-model/demand-forecast";
 import { findStaleOpenShifts } from "@/lib/ai/read-model/watchdog";
 import { listInboundAdmin } from "@/lib/domain/inbound";
@@ -144,7 +144,7 @@ export default async function PlanningPage({
           }`}
         >
           {sp.ok === "geblokkeerd" ? (
-            "Niet doorgevoerd — deze kok is geblokkeerd (inzetbaarheid of klant-blacklist). Open de dienst-pagina: daar staat het rode paneel om met reden vrij te geven of de blokkade op te lossen."
+            "Niet doorgevoerd — deze kok kan nu niet: papieren niet op orde, op de blokkeerlijst van de klant, een andere dienst op dat tijdstip, of de dienst is al vol. Open de dienst: daar staat de reden en kun je met een reden toch doorgaan."
           ) : sp.ok === "al-voorgesteld" ? (
             "Deze kok was al voorgesteld voor die dienst — geen dubbel voorstel verstuurd."
           ) : sp.ok === "bevestigd" ? (
@@ -165,12 +165,11 @@ export default async function PlanningPage({
         </p>
       ) : null}
       <AutoRefresh seconds={60} clearParam="ok" />
-      {(() => {
+      {await (async () => {
         // Quick-ask chips — only when this viewer actually has the assistant (same gate as the
         // layout) and only prompts whose tools sit inside the viewer's scoped registry.
         const isOwner = hasRole(session, "owner", "super_admin");
-        const plannerAi = process.env.PLANNER_AI_ENABLED === "true" && hasRole(session, "planner");
-        if (!aiEnabled() || (!isOwner && !plannerAi)) return null;
+        if (!(await assistantReady())) return null;
         const urgent = c.open48h[0];
         const items = [
           ...(urgent

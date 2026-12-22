@@ -8,7 +8,7 @@
  * The audit sink and confirm secret are INJECTED so this module stays pure and
  * unit-testable with no DB, env, or LLM.
  */
-import type { AiAuditEvent, AnyTool, ToolContext, ToolResult } from "@/lib/ai/types";
+import type { AiAuditEvent, AnyTool, ToolContext, ToolResult, ToolRunResult } from "@/lib/ai/types";
 import { hashInput, mintConfirmToken, verifyConfirmToken } from "@/lib/ai/runtime/confirm-token";
 
 export type ExecuteOptions = {
@@ -51,7 +51,7 @@ export async function executeTool(
     const key = `${tool.permission.resource}.${tool.permission.action}`;
     if (!ctx.actor.effectivePerms.has(key)) {
       await audit("blocked", { reason: "perm_denied", detail: { permission: key } });
-      return { status: "denied", reason: `Je hebt geen rechten voor "${key}".` };
+      return { status: "denied", reason: `Je hebt geen rechten voor "${tool.title}".` };
     }
   }
 
@@ -82,14 +82,18 @@ export async function executeTool(
 
   // 4. run + audit
   await audit("invoked");
+  let result: ToolRunResult;
   try {
-    const result = await tool.run(input, ctx);
-    await audit("completed", { resourceId: extractResourceId(result.data) });
-    return { status: "ok", data: result.data, summary: result.summary };
+    result = await tool.run(input, ctx);
   } catch (err) {
     await audit("failed", { reason: "exception", detail: { message: errorMessage(err) } });
-    return { status: "error", error: `"${tool.title}" is niet gelukt: ${errorMessage(err)}` };
+    return { status: "error", error: `"${tool.title}" is niet gelukt: ${readable(tool, err)}` };
   }
+  // What was done stays done, also when writing it down fails.
+  await audit("completed", { resourceId: extractResourceId(result.data) }).catch((err: unknown) =>
+    console.error(`[ai] audit of ${tool.name} failed:`, errorMessage(err)),
+  );
+  return { status: "ok", data: result.data, summary: result.summary };
 }
 
 function extractResourceId(data: unknown): string | null {
@@ -102,4 +106,15 @@ function extractResourceId(data: unknown): string | null {
 
 function errorMessage(err: unknown): string {
   return err instanceof Error ? err.message : String(err);
+}
+
+/**
+ * The reason for a person. Our own tools throw a plain `Error` with a Dutch sentence. Anything
+ * else (the database, a supplier, a short code) is for the audit log only.
+ */
+function readable(tool: AnyTool, err: unknown): string {
+  // The mail tools pass on the words of the mail service.
+  if (tool.name.startsWith("email.")) return "de mail kon niet worden verstuurd.";
+  const ours = err instanceof Error && err.name === "Error" && !("code" in err) && !("query" in err) && !err.cause;
+  return ours && err.message.includes(" ") ? err.message : "er ging iets mis. Controleer eerst of er iets is veranderd.";
 }

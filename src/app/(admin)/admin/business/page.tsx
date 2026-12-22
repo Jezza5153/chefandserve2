@@ -1,12 +1,12 @@
 /**
  * /admin/business — the staffing dashboard (the operator's control room).
  *
- * Owner home screen: bezetting/loonkost overzicht → Vandaag & morgen table →
+ * Owner home screen: bezetting en uurtarief chefs → Vandaag & morgen table →
  * Aandacht-nodig queue (ranked, named, per-row CTA) + Chef spotlight → KPI strip
  * → system footer. Reuses the shipped helpers (roster-format intel, profile-
  * completeness, dashboard-intel ranking) and is honest about missing data.
  *
- * NB: the user-facing name is "Dashboard" (nav + title); the route, the
+ * NB: the user-facing name is "Vandaag" (nav + title); the route, the
  * `cockpit.read` permission and the AI-tool internals deliberately keep the
  * "cockpit" identifier (renaming them is churn with no user benefit).
  */
@@ -61,15 +61,16 @@ import { getLegacySummary } from "@/lib/domain/legacy-ops";
 import { legacyHistory } from "@/lib/legacy-notes";
 import { createAgendaEvent } from "@/lib/domain/agenda-events";
 import { recordAuditFromRequest } from "@/lib/audit";
-import { aiEnabled } from "@/lib/ai/config";
+import { assistantReady } from "@/lib/ai/read-model/assistant-ready";
 import { snoozeSignal, dismissSignal } from "./_actions";
 import { formatShiftRole } from "@/lib/labels";
 import { getProfileCompleteness } from "@/lib/domain/profile-completeness";
 import { getRosterSettings } from "@/lib/domain/user-settings";
 import { getPlatformRollups } from "@/lib/domain/platform-rollups";
 import { getUnbilledHoursByClient } from "@/lib/domain/invoicing";
-import { detectSwing, getPlatformTimeSeries } from "@/lib/domain/reporting";
-import { formatEuro } from "@/lib/hours-labels";
+import { formatDutchDay } from "@/lib/dutch-time";
+import { detectSwing, getPlatformTimeSeries, getUnapprovedHours } from "@/lib/domain/reporting";
+import { approvalRefusedText, formatEuro } from "@/lib/hours-labels";
 import { requirePermission } from "@/lib/permissions";
 import { listSavedSearches } from "@/lib/domain/saved-searches";
 import {
@@ -81,7 +82,9 @@ import {
   type ShiftIntelInput,
 } from "@/lib/roster-format";
 
-export const metadata = { title: "Dashboard" };
+export const metadata = { title: "Vandaag" };
+
+const MONTH = { month: "long", year: "numeric" } as const;
 export const dynamic = "force-dynamic";
 
 const FILLED_STATUSES = ["confirmed", "accepted"] as const;
@@ -170,6 +173,7 @@ export default async function BusinessDashboardPage({
     roll,
     unbilledList,
     weekSeries,
+    unapprovedHours,
     openEscalations,
     myButtons,
   ] = await Promise.all([
@@ -320,6 +324,7 @@ export default async function BusinessDashboardPage({
     getPlatformRollups(),
     getUnbilledHoursByClient(),
     getPlatformTimeSeries({ bucket: "week" }),
+    getUnapprovedHours(),
     listOpenEscalations(),
     listSavedSearches(session.user.id, "chef_search"),
   ]);
@@ -455,7 +460,7 @@ export default async function BusinessDashboardPage({
         const hours = (new Date(s.endsAt).getTime() - new Date(s.startsAt).getTime()) / 3_600_000;
         loonCents += cnt * s.chefRateCents * hours;
       } else if (cnt > 0) {
-        // PR-AUDIT-9: a filled slot with no chefRateCents → loonkost undercounts.
+        // PR-AUDIT-9: a filled slot with no chefRateCents → the chef rate total undercounts.
         rateMissing += 1;
       }
     }
@@ -600,9 +605,8 @@ export default async function BusinessDashboardPage({
   ].filter(Boolean).join(" · ");
   const fixFirstHref = ranked[0]?.href;
   const lastUpdated = now.toLocaleTimeString("nl-NL", { hour: "2-digit", minute: "2-digit", timeZone: "Europe/Amsterdam" });
-  // Command bar only when the assistant is actually available (dashboard viewers are
-  // owner/super_admin, so the role half of `showAssistant` is already satisfied).
-  const aiAvailable = aiEnabled();
+  // Command bar only when the assistant is there for this person.
+  const aiAvailable = await assistantReady();
 
   // DASH-6a: revenue-at-risk — unfilled slots today+tomorrow × client rate × hours.
   // Honest: only counts shifts with a known client rate (rateless ones can't be valued).
@@ -746,7 +750,7 @@ export default async function BusinessDashboardPage({
         {/* Keep the rail + banner quietly current; strip the ?done= toast after ~6s. */}
         <AutoRefresh seconds={60} clearParam="done" />
 
-        {/* Rooster overzicht — bezetting / loonkost. Collapses when there are no
+        {/* Rooster overzicht — bezetting / uurtarief chefs. Collapses when there are no
             shifts in the window: two €0/0%-cards as the first content block train
             the eye to skip the page; the DayTable empty state carries the CTA. */}
         {horizonShifts.length > 0 && (
@@ -942,12 +946,13 @@ export default async function BusinessDashboardPage({
           <div className="mt-6">
             <h2 className="mb-3 font-ui text-[11px] font-medium uppercase tracking-[0.18em] text-ink-500">Omzet &amp; marge</h2>
             <p className="text-sm text-ink-500">Nog geen financiële data in het nieuwe systeem — verschijnt zodra de eerste uren zijn goedgekeurd.</p>
-            {legacySummary ? (
+            {legacySummary?.van && legacySummary.tot && legacySummary.bijgewerkt ? (
               /* A zero here is a migration artefact, not a dead business: show what the
                  archive of the old system says so the section carries context, not a void. */
               <p className="mt-1 text-sm text-ink-600">
-                Ter referentie, uit het oude systeem — dat nog parallel doorloopt ({legacySummary.van?.slice(0, 7)} t/m{" "}
-                {legacySummary.tot?.slice(0, 7)}):{" "}
+                Ter referentie, uit het oude systeem, {formatDutchDay(legacySummary.van, MONTH)} t/m{" "}
+                {formatDutchDay(legacySummary.tot, MONTH)}{" "}
+                (kopie van {formatDutchDay(legacySummary.bijgewerkt, { day: "numeric", ...MONTH })}):{" "}
                 <strong className="text-ink-900">{legacySummary.diensten.toLocaleString("nl-NL")} diensten</strong> en{" "}
                 <strong className="text-ink-900">{legacySummary.uren.toLocaleString("nl-NL")} gewerkte uren</strong>
                 {legacySummary.bezettingPct != null ? `, bezetting ${legacySummary.bezettingPct}%` : ""}.
@@ -957,7 +962,7 @@ export default async function BusinessDashboardPage({
         ) : (
         <div className="mt-6">
           <h2 className="mb-3 font-ui text-[11px] font-medium uppercase tracking-[0.18em] text-ink-500">Omzet &amp; marge</h2>
-          <MoneyStrip week={roll.week} month={roll.month} ytd={roll.ytd} />
+          <MoneyStrip week={roll.week} month={roll.month} ytd={roll.ytd} unapproved={unapprovedHours} />
           {revenueAtRiskCents > 0 ? (
             <Link
               href={topOpenShiftHref}
@@ -992,11 +997,11 @@ export default async function BusinessDashboardPage({
                   : "border-emerald-200 bg-emerald-50/60 text-emerald-800"
               }`}
             >
-              {revSwing.direction === "down" ? "↓" : "↑"} Omzet deze week{" "}
+              {revSwing.direction === "down" ? "↓" : "↑"} Omzet in {revSwing.lastLabel} was{" "}
               <strong>
                 {revSwing.pct}% {revSwing.direction === "down" ? "lager" : "hoger"}
               </strong>{" "}
-              dan vorige week ({formatEuro(revSwing.prevCents)} → {formatEuro(revSwing.lastCents)}).{" "}
+              dan in {revSwing.prevLabel} ({formatEuro(revSwing.prevCents)} → {formatEuro(revSwing.lastCents)}).{" "}
               <Link href="/admin/business/reporting" className="underline">
                 Bekijk rapportage
               </Link>
@@ -1077,7 +1082,7 @@ function BezettingCard({ label, date, metrics, href, cta, accent }: { label: str
       <div className="mt-4 flex items-center justify-between border-t border-ink-100 pt-3 text-sm">
         <span className="text-ink-700"><b className="font-semibold text-ink-900">{metrics.chefs}</b> Chefs</span>
         <span className="text-ink-700"><b className="font-semibold text-ink-900">{metrics.clients}</b> Klanten</span>
-        <span className="text-ink-700" title={metrics.rateMissing > 0 ? `${metrics.rateMissing} shift(s) zonder tarief — niet meegerekend in loonkost` : undefined}><b className="font-semibold text-ink-900">€{metrics.loonEur.toLocaleString("nl-NL")}{metrics.rateMissing > 0 ? "*" : ""}</b> Loonkost</span>
+        <span className="text-ink-700" title={metrics.rateMissing > 0 ? `${metrics.rateMissing} shift(s) zonder tarief — niet meegerekend` : undefined}><b className="font-semibold text-ink-900">€{metrics.loonEur.toLocaleString("nl-NL")}{metrics.rateMissing > 0 ? "*" : ""}</b> Uurtarief chefs</span>
       </div>
       <Link href={href} className="mt-4 flex items-center justify-center gap-1 rounded-lg border border-burgundy/40 py-2.5 font-ui text-[12px] font-medium text-burgundy hover:bg-burgundy/5">
         {cta} <Icon name="arrow-right" className="h-3.5 w-3.5" />
@@ -1153,12 +1158,13 @@ function DoneFlash({ done }: { done: string }) {
     bevestigd: { msg: "✓ Bevestigd — chef en klant zijn op de hoogte. Gelogd.", tone: "good" },
     "niet-bevestigd": { msg: "Niets gewijzigd — de dienst was al bevestigd of veranderd.", tone: "warn" },
     "uren-goedgekeurd": { msg: "✓ Uren goedgekeurd — klaar voor de loonadministratie.", tone: "good" },
-    "uren-mislukt": { msg: "Uren konden niet worden goedgekeurd — open het urenbriefje.", tone: "warn" },
+    "uren-geen-tarief": { msg: `Niet goedgekeurd. ${approvalRefusedText("no_rate")}`, tone: "warn" },
+    "uren-veranderd": { msg: `Niet goedgekeurd. ${approvalRefusedText("stale")}`, tone: "warn" },
     "contact-gelogd": { msg: "✓ Contact gelogd — zichtbaar op de tijdlijn.", tone: "good" },
     snoozed: { msg: "Signaal gesnoozed — komt over 4 uur terug.", tone: "info" },
     opgelost: { msg: "✓ Gemarkeerd als opgelost. Komt terug als de situatie verandert.", tone: "good" },
     "reden-vereist": { msg: "Geef een reden op om een signaal als opgelost te markeren.", tone: "warn" },
-    geblokkeerd: { msg: "Niet voorgesteld — deze chef is geblokkeerd (inzetbaarheid of klant-blacklist). Geef vrij met reden in het rode paneel bij de chef, of los het blokkeerpunt op.", tone: "warn" },
+    geblokkeerd: { msg: "Niet voorgesteld — deze chef kan nu niet: papieren niet op orde, op de blokkeerlijst van de klant, een andere dienst op dat tijdstip, of de dienst is al vol. Open de dienst: daar staat de reden en kun je met een reden toch doorgaan.", tone: "warn" },
     "spoed-opgelost": { msg: "✓ Spoedsituatie opgelost. Gelogd.", tone: "good" },
     "spoed-stilgelegd": { msg: "Spoedsituatie stilgelegd (loos alarm / extern afgehandeld).", tone: "info" },
     "spoed-ongewijzigd": { msg: "Niets gewijzigd — de spoedsituatie was al afgehandeld.", tone: "warn" },

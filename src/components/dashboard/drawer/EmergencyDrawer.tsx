@@ -3,7 +3,7 @@ import { eq } from "drizzle-orm";
 
 import { db } from "@/lib/db/client";
 import { clients, escalations, shifts } from "@/lib/db/schema";
-import { aiEnabled } from "@/lib/ai/config";
+import { assistantReady } from "@/lib/ai/read-model/assistant-ready";
 import { formatShiftRole } from "@/lib/labels";
 import { AiQuickAsk } from "@/components/ai/AiQuickAsk";
 import { resolveEscalationFromDashboard, standDownFromDashboard } from "@/app/(admin)/admin/business/_actions";
@@ -50,7 +50,7 @@ export async function EmergencyDrawer({ escalationId }: { escalationId: string }
         <p className="mt-1 text-xs text-ink-500">Gemeld {stamp(e.createdAt)}.</p>
         {/* P5b: AI context chips — hand the spoed-context to the assistant (it answers via
             the confirm-gated tools: invallers-shortlist, belvolgorde, klantbericht). */}
-        {aiEnabled() && (
+        {(await assistantReady()) && (
           <AiQuickAsk
             items={[
               { label: "Wie kan invallen?", prompt: emergencyCtx("Wie kan invallen voor deze spoeddienst", e) + " Geef een korte shortlist met redenen." },
