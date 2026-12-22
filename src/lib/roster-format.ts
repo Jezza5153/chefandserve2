@@ -6,109 +6,30 @@
  * is, and what data is missing. The roster UI and the "Aandacht nodig" strip render
  * straight off these helpers.
  *
- * Amsterdam-local bucketing matters: a shift at 23:30 UTC on the 1st is the 2nd in
- * Amsterdam (CEST). We bucket + display by the Amsterdam calendar day, never UTC.
+ * Days are Dutch calendar days: see `./dutch-time`.
  */
+import {
+  addDaysToKey,
+  amsterdamDayKey,
+  amsterdamMidnightUtc,
+  getDutchMonthRange,
+  weekdayOfKey,
+} from "@/lib/dutch-time";
 
-const AMS = "Europe/Amsterdam";
-const DAY_MS = 24 * 60 * 60 * 1000;
+export {
+  addDaysToKey,
+  amsterdamDayKey,
+  amsterdamMidnightUtc,
+  getAmsterdamWeekRange,
+  shiftMonthKey,
+  type WeekRange,
+} from "@/lib/dutch-time";
 
 function toDate(d: Date | string): Date {
   return d instanceof Date ? d : new Date(d);
 }
 
-/* ----- Amsterdam-local day keys (DST-safe) -------------------------------- */
-
-/** `YYYY-MM-DD` for the Amsterdam calendar day containing this instant. */
-export function amsterdamDayKey(d: Date | string): string {
-  // en-CA formats as ISO-like YYYY-MM-DD.
-  return new Intl.DateTimeFormat("en-CA", {
-    timeZone: AMS,
-    year: "numeric",
-    month: "2-digit",
-    day: "2-digit",
-  }).format(toDate(d));
-}
-
-/** Offset (local − UTC, ms) of the Amsterdam zone at a given instant. */
-function amsOffsetMs(instant: Date): number {
-  const p = new Intl.DateTimeFormat("en-US", {
-    timeZone: AMS,
-    hourCycle: "h23",
-    year: "numeric",
-    month: "2-digit",
-    day: "2-digit",
-    hour: "2-digit",
-    minute: "2-digit",
-    second: "2-digit",
-  }).formatToParts(instant);
-  const m: Record<string, string> = {};
-  for (const part of p) m[part.type] = part.value;
-  const asUtc = Date.UTC(
-    +m.year,
-    +m.month - 1,
-    +m.day,
-    +m.hour,
-    +m.minute,
-    +m.second,
-  );
-  return asUtc - instant.getTime();
-}
-
-/** The UTC instant of 00:00 Amsterdam wall-clock on `dayKey` (`YYYY-MM-DD`). */
-export function amsterdamMidnightUtc(dayKey: string): Date {
-  const [y, mo, d] = dayKey.split("-").map(Number);
-  const guess = Date.UTC(y, mo - 1, d, 0, 0, 0);
-  const offset = amsOffsetMs(new Date(guess));
-  return new Date(guess - offset);
-}
-
-/** Add `n` calendar days to a `YYYY-MM-DD` key (DST-safe — pure date math). */
-export function addDaysToKey(dayKey: string, n: number): string {
-  const [y, mo, d] = dayKey.split("-").map(Number);
-  // noon UTC avoids any DST/rounding drift across the +n shift
-  const t = Date.UTC(y, mo - 1, d, 12) + n * DAY_MS;
-  const dt = new Date(t);
-  return `${dt.getUTCFullYear()}-${String(dt.getUTCMonth() + 1).padStart(2, "0")}-${String(dt.getUTCDate()).padStart(2, "0")}`;
-}
-
-/** 0=Sun … 6=Sat for a calendar day key (weekday is offset-independent). */
-function weekdayOfKey(dayKey: string): number {
-  return new Date(`${dayKey}T12:00:00Z`).getUTCDay();
-}
-
-/* ----- week + month ranges ------------------------------------------------ */
-
-export type WeekRange = {
-  /** Monday of the week, `YYYY-MM-DD`. */
-  startKey: string;
-  /** Sunday of the week, `YYYY-MM-DD`. */
-  endKey: string;
-  /** 7 day keys, Monday → Sunday. */
-  days: string[];
-  /** UTC instant of Monday 00:00 Amsterdam (inclusive query bound). */
-  startUtc: Date;
-  /** UTC instant of NEXT Monday 00:00 Amsterdam (exclusive query bound). */
-  endUtc: Date;
-};
-
-/** The Monday-started Amsterdam week containing `input` (default: now). */
-export function getAmsterdamWeekRange(input?: string | Date): WeekRange {
-  const baseKey =
-    typeof input === "string" && /^\d{4}-\d{2}-\d{2}$/.test(input)
-      ? input
-      : amsterdamDayKey(input ? toDate(input) : new Date());
-  const mondayOffset = (weekdayOfKey(baseKey) + 6) % 7; // Sun(0)→6, Mon(1)→0 …
-  const startKey = addDaysToKey(baseKey, -mondayOffset);
-  const days = Array.from({ length: 7 }, (_, i) => addDaysToKey(startKey, i));
-  return {
-    startKey,
-    endKey: days[6],
-    days,
-    startUtc: amsterdamMidnightUtc(startKey),
-    endUtc: amsterdamMidnightUtc(addDaysToKey(startKey, 7)),
-  };
-}
+/* ----- month grid --------------------------------------------------------- */
 
 export type MonthGrid = {
   /** `YYYY-MM` of the focused month. */
@@ -123,13 +44,8 @@ export type MonthGrid = {
 
 /** 6×7 Monday-started month grid containing `input` (default: now). */
 export function getAmsterdamMonthGrid(input?: string | Date): MonthGrid {
-  const baseKey =
-    typeof input === "string" && /^\d{4}-\d{2}-\d{2}$/.test(input)
-      ? input
-      : amsterdamDayKey(input ? toDate(input) : new Date());
-  const [y, mo] = baseKey.split("-").map(Number);
-  const monthKey = `${y}-${String(mo).padStart(2, "0")}`;
-  const firstKey = `${monthKey}-01`;
+  const firstKey = getDutchMonthRange(input).startKey;
+  const monthKey = firstKey.slice(0, 7);
   const gridStart = addDaysToKey(firstKey, -((weekdayOfKey(firstKey) + 6) % 7));
   const gridDays = Array.from({ length: 42 }, (_, i) => addDaysToKey(gridStart, i));
   const inMonth = gridDays.map((k) => k.startsWith(`${monthKey}-`));
@@ -140,15 +56,6 @@ export function getAmsterdamMonthGrid(input?: string | Date): MonthGrid {
     startUtc: amsterdamMidnightUtc(gridStart),
     endUtc: amsterdamMidnightUtc(addDaysToKey(gridDays[41], 1)),
   };
-}
-
-/** `YYYY-MM` ± n months, returning the first-day key for nav links. */
-export function shiftMonthKey(monthKey: string, n: number): string {
-  const [y, mo] = monthKey.split("-").map(Number);
-  const total = y * 12 + (mo - 1) + n;
-  const ny = Math.floor(total / 12);
-  const nmo = (total % 12) + 1;
-  return `${ny}-${String(nmo).padStart(2, "0")}-01`;
 }
 
 /** Bucket rows by their Amsterdam day key. */
