@@ -16,17 +16,42 @@ import { recordAuditFromRequest } from "@/lib/audit";
 import { db } from "@/lib/db/client";
 import { chefs, clientContacts, clients, inboundMessages, users } from "@/lib/db/schema";
 import { inboxLabelFor, inboxRecipients, matchesViewer } from "@/lib/domain/inboxes";
-import { env } from "@/lib/env";
+import { isUrgent } from "@/lib/domain/urgent-words";
 import { createNotification } from "@/lib/integrations/notifications";
+import { officeUserIds } from "@/lib/notifications";
 
 export type InboundCategory = "question" | "complaint" | "urgent" | "other";
 
 const COMPLAINT_RE =
   /\b(klacht|ontevreden|niet tevreden|teleurgesteld|slecht|probleem|boos|geen goede|niet blij|onacceptabel|schandalig|terugbetaal|refund|complaint)\b/i;
-const URGENT_RE =
-  /\b(spoed|urgent|vandaag|zo snel mogelijk|asap|direct|noodgeval|per direct|dringend|nu meteen|emergency)\b/i;
 
 const BODY_CAP = 4000;
+
+const ENTITIES: Record<string, string> = {
+  nbsp: " ",
+  lt: "<",
+  gt: ">",
+  quot: '"',
+  apos: "'",
+  "#39": "'",
+  rsquo: "'",
+  "#8217": "'",
+  amp: "&",
+};
+const ENTITY_RE = new RegExp(`&(${Object.keys(ENTITIES).join("|")});`, "gi");
+
+/** The text of an HTML mail. Lines stay lines: that is how the older mail below an answer is found. */
+export function htmlToText(html: string): string {
+  return html
+    .replace(/<(style|head|script)\b[\s\S]*?<\/\1>/gi, "")
+    .replace(/\s+/g, " ")
+    .replace(/<(?:br|hr|\/p|\/div|\/tr|\/li|\/h\d|\/?blockquote)\b[^>]*>/gi, "\n")
+    .replace(/<[^<>]+>/g, " ")
+    .replace(ENTITY_RE, (_, name: string) => ENTITIES[name.toLowerCase()]!)
+    .replace(/ {2,}/g, " ")
+    .replace(/ ?\n ?/g, "\n")
+    .trim();
+}
 
 /** "Jan Jansen <jan@x.nl>" | "jan@x.nl" → { name, email(lowercased) }. */
 function parseFrom(raw: string): { email: string; name: string | null } {
@@ -36,8 +61,8 @@ function parseFrom(raw: string): { email: string; name: string | null } {
 }
 
 function classify(subject: string, body: string, matched: boolean): InboundCategory {
+  if (isUrgent(subject, body)) return "urgent";
   const hay = `${subject}\n${body}`;
-  if (URGENT_RE.test(hay)) return "urgent";
   if (COMPLAINT_RE.test(hay)) return "complaint";
   return matched ? "question" : "other";
 }
@@ -135,18 +160,11 @@ export async function processInboundEmail(input: ProcessInboundInput): Promise<{
   // Notify — only for what matters (a known sender, or urgent/complaint from anyone).
   // Unknown-sender "other" (likely spam/newsletter) is stored but stays quiet.
   // Recipients: the members of the inbox this mail was addressed to (inbox-access mapping);
-  // no mapping → fallback to the owner (pre-config behaviour).
+  // nobody there → the office people set for this event, or else every owner.
   let notified = false;
   if (!deduped && (matched || category === "urgent" || category === "complaint")) {
     let recipientIds = await inboxRecipients(input.to ?? null).catch(() => [] as string[]);
-    if (recipientIds.length === 0 && env.MAARTEN_EMAIL) {
-      const [owner] = await db
-        .select({ id: users.id })
-        .from(users)
-        .where(eq(users.email, env.MAARTEN_EMAIL))
-        .limit(1);
-      recipientIds = owner ? [owner.id] : [];
-    }
+    if (recipientIds.length === 0) recipientIds = await officeUserIds("inbound_message");
     const who = m.userId ? `${m.label ?? email} (intern)` : (m.label ?? name ?? email);
     const tag = category === "complaint" ? "⚠ Klacht" : category === "urgent" ? "⏱ Spoed" : "Bericht";
     for (const userId of recipientIds) {

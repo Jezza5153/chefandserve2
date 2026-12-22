@@ -3,7 +3,7 @@
  *
  * The system captures mail for multiple addresses (planning@, the owners' own boxes, …).
  * super_admin maps users ↔ inboxes (/admin/system/inboxen); Berichten filters on that mapping;
- * inbound notifications go to the matched inbox's members (fallback: the owner).
+ * inbound notifications go to the matched inbox's members (fallback: `officeUserIds`).
  *
  * Visibility policy (deliberate):
  *  - super_admin            → always everything.
@@ -166,13 +166,14 @@ export async function listInboxLabels(): Promise<{ address: string; label: strin
   return db.select({ address: inboxes.address, label: inboxes.label }).from(inboxes);
 }
 
-/** Users with access to the inbox `toEmail` belongs to (inbound-notification routing). */
+/** Active users with access to the inbox `toEmail` belongs to (inbound-notification routing). */
 export async function inboxRecipients(toEmail: string | null): Promise<string[]> {
   const lower = (toEmail ?? "").toLowerCase();
   if (!lower) return [];
   const rows = await db
     .select({ address: inboxes.address, userId: inboxAccess.userId })
     .from(inboxes)
-    .innerJoin(inboxAccess, eq(inboxAccess.inboxId, inboxes.id));
+    .innerJoin(inboxAccess, eq(inboxAccess.inboxId, inboxes.id))
+    .innerJoin(users, and(eq(users.id, inboxAccess.userId), eq(users.status, "active")));
   return [...new Set(rows.filter((r) => lower.includes(r.address)).map((r) => r.userId))];
 }
