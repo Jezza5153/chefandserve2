@@ -14,20 +14,19 @@
  *   - Drops in with status='triaged' (skip "new" — this is a known client)
  *     so admin sees it with priority styling.
  *
- * Notification (PR-F1): fires routeFor('client_portal_request'). Empty
- * route = silent (still saved to DB).
+ * Mails whoever the route 'client_portal_request' names. When that reaches nobody, the
+ * owners hear it in the app.
  */
 
 import { eq } from "drizzle-orm";
 import Link from "next/link";
 import { redirect } from "next/navigation";
 
-import { Resend } from "resend";
-
 import { fieldClass } from "@/components/forms/Fields";
 import { db } from "@/lib/db/client";
 import { recordAuditFromRequest } from "@/lib/audit";
 import { clients, clientSubmissions } from "@/lib/db/schema";
+import { mailOfficeAboutLead } from "@/lib/domain/lead-mail";
 import { env } from "@/lib/env";
 import { recipientsFor } from "@/lib/notifications";
 import { requireAuth } from "@/lib/permissions";
@@ -181,12 +180,12 @@ async function submitPortalRequest(formData: FormData) {
     .insert(clientSubmissions)
     .values(rows)
     .returning({ id: clientSubmissions.id });
-  const row = inserted[0];
+  const row = inserted[0]!;
 
   await recordAuditFromRequest({
     action: "client.portal_request_submitted",
     resource: "client_submissions",
-    resourceId: row?.id ?? null,
+    resourceId: row.id,
     after: {
       clientId: me.clientId,
       roleNeeded,
@@ -205,13 +204,13 @@ async function submitPortalRequest(formData: FormData) {
       ? `${startDate} t/m ${endDate}`
       : startDate;
 
-  // Fire notification (best-effort — PR-F1 routes).
-  const to = await recipientsFor("client_portal_request");
-  if (to.length > 0) {
-    const subject = recurring
+  await mailOfficeAboutLead({
+    lead: { kind: "client", submissionId: row.id, name: me.companyName, source: "/client/request" },
+    recipients: () => recipientsFor("client_portal_request"),
+    subject: recurring
       ? `🏨 Portaal-aanvraag (${rows.length}×): ${me.companyName} — ${roleNeeded}`
-      : `🏨 Portaal-aanvraag: ${me.companyName} — ${roleNeeded}`;
-    const text = [
+      : `🏨 Portaal-aanvraag: ${me.companyName} — ${roleNeeded}`,
+    lines: [
       `Klant: ${me.companyName}`,
       `Contactpersoon: ${me.contactName ?? "—"}`,
       `Rol: ${roleNeeded}`,
@@ -220,18 +219,11 @@ async function submitPortalRequest(formData: FormData) {
       `Aantal: ${headcount}`,
       `Tarief-hint: ${rateHint || "—"}`,
       `Locatie: ${me.city ?? "—"}`,
-      "",
       `Opmerking: ${notes || "—"}`,
-      "",
       `Bekijk: ${env.NEXT_PUBLIC_APP_URL}/admin/business/inbox`,
-    ].join("\n");
-    try {
-      const resend = new Resend(env.RESEND_API_KEY);
-      await resend.emails.send({ from: env.RESEND_FROM_EMAIL, to, subject, text });
-    } catch {
-      // notifications are best-effort; submission already saved
-    }
-  }
+    ],
+    eventKey: "client_portal_request",
+  });
 
   redirect(`/client/request?ok=${rows.length}`);
 }
