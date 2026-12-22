@@ -2,11 +2,13 @@
  * Structured data about the company, its founder and its services.
  *
  * A search engine repeats what stands here as fact, so every fact comes from `site.ts`.
- * Left out until the owner has confirmed them: opening hours (`site.ts` says seven days, the
- * contact page says working days), coordinates, the number of staff, the description of the
- * company and a personal profile of the founder. Never add ratings: there are none on the site.
+ * Left out until the owner has confirmed them: opening hours, coordinates, the number of
+ * staff, the description of the company and a personal profile of the founder. Never add
+ * ratings: there are none on the site.
+ *
+ * The layout puts the company, the founder and the website on every page. A page points to them
+ * by `@id` and never adds them again.
  */
-import { withoutSlash } from "./seo";
 import { navigation, site } from "./site";
 
 type Node = Record<string, unknown>;
@@ -61,7 +63,7 @@ export function organizationNode(): Node {
         itemOffered: {
           "@type": "Service",
           name: label,
-          url: `${site.url}${withoutSlash(href)}`,
+          url: `${site.url}${href}`,
         },
       })),
     },
@@ -113,13 +115,14 @@ export function serviceNode(opts: {
           offers: opts.offers.map((offer) => ({
             "@type": "Offer",
             name: offer.name,
-            // The pages say "vanaf": a lowest price, not the price.
+            // The pages say "vanaf" and "excl. btw": a lowest price, not the price.
             ...(offer.pricePerHour
               ? {
                   priceSpecification: {
                     "@type": "UnitPriceSpecification",
                     minPrice: offer.pricePerHour,
                     priceCurrency: "EUR",
+                    valueAddedTaxIncluded: false,
                     unitText: "uur",
                   },
                 }

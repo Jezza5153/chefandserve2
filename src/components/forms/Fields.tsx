@@ -1,9 +1,8 @@
 /**
  * Shared form layer — UX foundation (Phase 4). One source of truth for the input +
  * button styling that was copy-pasted as inline `const INPUT`/`const BTN` across ~35
- * pages. The class strings (`fieldClass`/`btnClass`/`btnSecondaryClass`) are exported
- * verbatim from what those pages already used, so adoption is a drop-in with ZERO
- * visual change; the wrapper components (FormField/Input/Select/Textarea/Checkbox)
+ * pages. The class strings (`fieldClass`/`btnClass`/`btnSecondaryClass`) fit a plain
+ * element; the wrapper components (FormField/Input/Select/Textarea/Checkbox)
  * are the richer option for new forms.
  *
  * No "use client": these are prop-spreading shared components — they render in whatever
@@ -16,9 +15,12 @@ import type {
   TextareaHTMLAttributes,
 } from "react";
 
-/** The canonical text-field class (border + burgundy focus ring). */
+/**
+ * The canonical text-field class (border + burgundy focus ring). An iPhone zooms in on a field
+ * with letters under 16 px and stays zoomed in. It is up to 956 px wide on its side, hence `lg`.
+ */
 export const fieldClass =
-  "w-full rounded border border-ink-200 bg-white px-3 py-2 text-sm text-ink-900 focus:border-burgundy focus:outline-none focus:ring-1 focus:ring-burgundy";
+  "w-full rounded border border-ink-200 bg-white px-3 py-2 text-base text-ink-900 lg:text-sm focus:border-burgundy focus:outline-none focus:ring-1 focus:ring-burgundy";
 /** Primary action button (burgundy pill). */
 export const btnClass =
   "rounded-full bg-burgundy px-5 py-2 font-ui text-[11px] font-medium uppercase tracking-[0.18em] text-white hover:bg-burgundy-900 disabled:opacity-50";

@@ -6,6 +6,7 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { ContactForm } from "@/app/contact-us/ContactForm";
 import { ClientRequestForm } from "@/app/horeca-personeel-aanvragen/ClientRequestForm";
 import { ApplyForm } from "@/app/sollicitatie/ApplyForm";
+import { Input, Select, Textarea } from "@/components/forms/Fields";
 import { FormMessage, PublicField } from "@/components/forms/PublicForm";
 import { sendForm } from "@/lib/forms/send";
 import type { FieldDTO, FieldType, FormDTO } from "@/lib/forms/types";
@@ -56,6 +57,13 @@ const PAGES = [
   ["chef sign-up", <ApplyForm key="a" form={FORM} />],
   ["contact", <ContactForm key="m" />],
 ] as const;
+
+test("the fields of the portals are 16 px on a phone too", () => {
+  for (const element of [<Input key="i" />, <Select key="s" />, <Textarea key="t" />]) {
+    assert.match(renderToStaticMarkup(element), /(?<!:)\btext-base\b/);
+    assert.doesNotMatch(renderToStaticMarkup(element), /(?<![:\w-])(sm:|md:)?text-(xs|sm|\[)/);
+  }
+});
 
 for (const [name, element] of PAGES) {
   const html = renderToStaticMarkup(element);

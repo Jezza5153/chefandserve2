@@ -7,9 +7,9 @@ export const site = {
   name: "Chef & Serve",
   legalName: "Chef & Serve",
   alternateName: "Chef and Serve",
-  slogan: "100% Payroll. Premium Hospitality Staffing. Geen ZZP-risico.",
+  /** Shown by a search engine or a shared link when a page has no description of its own. */
   description:
-    "Premium horeca uitzendbureau in Amsterdam met een netwerk van 200+ ervaren koks en horecaprofessionals, wekelijks groeiend. 100% loondienst, volledig compliant met Wet DBA 2026 — geen ZZP-risico voor uw hotel, restaurant of evenement. Opgericht door Maarten Hogeveen (oprichter JUSTHORECA 2017-2025), na de ZZP-crackdown herbouwd als payroll-first staffing agency.",
+    "Premium horeca uitzendbureau in Amsterdam met een netwerk van 200+ koks en horecaprofessionals. 100% loondienst, voor hotels, restaurants en evenementen.",
   url: process.env.NEXT_PUBLIC_SITE_URL ?? "https://chefandserve.nl",
   locale: "nl-NL",
   language: "nl",
@@ -18,6 +18,7 @@ export const site = {
   phone: "+31625182359",
   phoneDisplay: "+31 6 25 18 23 59",
   phoneAlternate: "+31634369330",
+  phoneAlternateDisplay: "+31 6 34 36 93 30",
   // Legal
   kvk: "97707538",
   founded: "2025-01-01",
@@ -29,35 +30,15 @@ export const site = {
     region: "Noord-Holland",
     country: "NL",
   },
-  geo: {
-    lat: 52.3487,
-    lng: 4.8494,
-  },
   mapUrl:
     "https://www.google.com/maps/place/Nachtwachtlaan+20,+1058+EA+Amsterdam",
   // Service area
   areaServed: ["Amsterdam", "Den Haag", "Rotterdam", "Utrecht"],
-  // Opening hours
-  openingHours: {
-    dayOfWeek: [
-      "Monday",
-      "Tuesday",
-      "Wednesday",
-      "Thursday",
-      "Friday",
-      "Saturday",
-      "Sunday",
-    ],
-    opens: "07:00",
-    closes: "23:00",
-  },
   // Scale (verified by founder Apr 22, 2026)
   network: {
     chefs: 200,
-    growthPerWeek: 50,
-    forecastEndOfYear: 800,
   },
-  // Pricing (€/hour, all-in)
+  // What a client pays per hour, all-in: a lowest price, excl. btw. Not what a chef earns.
   pricing: {
     commis: 32,
     chefDePartie: 38,
@@ -87,16 +68,8 @@ export const site = {
   // Founder
   founder: {
     name: "Maarten Hogeveen",
-    title: "Patron Cuisinier — Founder & Owner",
-    bio: "20+ jaar ervaring in Amsterdamse topkeukens (Lute, Vijff Vlieghen, Swarte Walvis, Mario, Chefstable). Oprichter van het in 2025 gestopte JUSTHORECA, daarna Chef & Serve als compliant payroll-first opvolger.",
-    previousVenture: "JUSTHORECA (2017-2025)",
-    careerVenues: [
-      "Lute (Restaurant Lute)",
-      "d'Vijff Vlieghen",
-      "d'Swarte Walvis",
-      "Mario",
-      "Chefstable",
-    ],
+    title: "Oprichter en eigenaar",
+    bio: "Oprichter en eigenaar van Chef & Serve. Werkte als kok in Amsterdamse keukens en richtte in 2017 JUSTHORECA op, dat in 2025 stopte.",
   },
 } as const;
 
@@ -117,35 +90,35 @@ export function officePhone(
   return realPhone(setting) ?? realPhone(published);
 }
 
+/** Addresses without a slash at the end: the site is served that way, a slash costs a redirect. */
 export const navigation = {
   main: [
-    { label: "Ons aanbod", href: "/our-offer/" },
-    { label: "Over ons", href: "/who-we-are/" },
-    { label: "Werken bij Chef & Serve", href: "/work-with-us/" },
-    { label: "Contact", href: "/contact-us/" },
+    { label: "Ons aanbod", href: "/our-offer" },
+    { label: "Over ons", href: "/who-we-are" },
+    { label: "Werken bij Chef & Serve", href: "/work-with-us" },
+    { label: "Contact", href: "/contact-us" },
   ],
   services: [
-    { label: "Horeca personeel inhuren", href: "/horeca-personeel-inhuren/" },
-    { label: "Chef inhuren", href: "/chef-inhuren/" },
-    { label: "Kok inhuren Amsterdam", href: "/kok-inhuren-amsterdam/" },
-    { label: "Hotel personeel inhuren", href: "/hotel-personeel-inhuren/" },
-    { label: "Bediening inhuren", href: "/bediening-inhuren/" },
-    { label: "Catering personeel inhuren", href: "/catering-personeel-inhuren/" },
-    { label: "Evenement personeel inhuren", href: "/evenement-personeel-inhuren/" },
-    { label: "Tijdelijk horeca personeel", href: "/tijdelijk-horeca-personeel/" },
-    { label: "Hospitality recruitment", href: "/hospitality-recruitment/" },
+    { label: "Horeca personeel inhuren", href: "/horeca-personeel-inhuren" },
+    { label: "Chef inhuren", href: "/chef-inhuren" },
+    { label: "Kok inhuren Amsterdam", href: "/kok-inhuren-amsterdam" },
+    { label: "Hotel personeel inhuren", href: "/hotel-personeel-inhuren" },
+    { label: "Bediening inhuren", href: "/bediening-inhuren" },
+    { label: "Catering personeel inhuren", href: "/catering-personeel-inhuren" },
+    { label: "Evenement personeel inhuren", href: "/evenement-personeel-inhuren" },
+    { label: "Tijdelijk horeca personeel", href: "/tijdelijk-horeca-personeel" },
+    { label: "Hospitality recruitment", href: "/hospitality-recruitment" },
   ],
-  pillars: [
-    {
-      label: "Chef inhuren hotel Amsterdam",
-      href: "/chef-inhuren-hotel-amsterdam/",
-    },
-    { label: "Payroll chef inhuren", href: "/payroll-chef-inhuren/" },
+  /** The page per city. */
+  regions: [
+    { label: "Amsterdam", href: "/horeca-uitzendbureau-amsterdam" },
+    { label: "Den Haag", href: "/horeca-personeel-den-haag" },
+    { label: "Rotterdam", href: "/horeca-personeel-rotterdam" },
   ],
   footer: {
     legal: [
-      { label: "Privacybeleid", href: "/privacybeleid/" },
-      { label: "Algemene voorwaarden", href: "/algemene-voorwaarden/" },
+      { label: "Privacybeleid", href: "/privacybeleid" },
+      { label: "Algemene voorwaarden", href: "/algemene-voorwaarden" },
     ],
   },
 } as const;

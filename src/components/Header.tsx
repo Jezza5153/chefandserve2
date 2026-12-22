@@ -1,6 +1,5 @@
 import Link from "next/link";
 import { MobileMenu } from "@/components/MobileMenu";
-import { withoutSlash } from "@/lib/seo";
 import { navigation, site } from "@/lib/site";
 
 /**
@@ -46,7 +45,7 @@ export function Header() {
             {navigation.main.map((item) => (
               <Link
                 key={item.href}
-                href={withoutSlash(item.href)}
+                href={item.href}
                 className="font-ui text-xs uppercase tracking-[0.18em] text-ink-900 transition-colors hover:text-burgundy"
               >
                 {item.label}

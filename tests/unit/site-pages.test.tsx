@@ -10,15 +10,15 @@ import type { ReactNode } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 
 import ChefInhuren, { metadata as chefInhurenMetadata } from "@/app/chef-inhuren/page";
-import HotelPage, { metadata as hotelMetadata } from "@/app/chef-inhuren-hotel-amsterdam/page";
 import RecruitmentPage from "@/app/hospitality-recruitment/page";
 import RootLayout, { metadata as siteMetadata } from "@/app/layout";
 import NotFound from "@/app/not-found";
 import HomePage from "@/app/page";
-import { hotelPillarFaqs, homepageFaqs } from "@/lib/faqs";
+import { publicPages } from "@/lib/seo-pages";
 import { navigation, site } from "@/lib/site";
 import tailwind from "../../tailwind.config";
-import { publicPagePaths } from "./site-support";
+import { contrast, seenText } from "./site-styles";
+import { appPaths, publicPagePaths, visit } from "./site-support";
 
 const render = (path: string, page: ReactNode = <p>De pagina</p>) =>
   renderToStaticMarkup(
@@ -54,11 +54,19 @@ function* everyObject(value: unknown): Generator<Node> {
   }
 }
 
+/** Every public page as a visitor gets it, with what it tells search engines. */
+const pages = Promise.all(
+  publicPagePaths().map(async (path) => {
+    const page = (await import(`../../src/app${path === "/" ? "" : path}/page`)) as {
+      default: (props: object) => ReactNode | Promise<ReactNode>;
+      metadata: Metadata;
+    };
+    return { path, html: render(path, await page.default({})), metadata: page.metadata };
+  }),
+);
+
 test("every public page has one header, one main part, one footer and a way past the menu", async () => {
-  // /aanvragen only sends the visitor on to the request form.
-  for (const path of publicPagePaths().filter((path) => path !== "/aanvragen")) {
-    const { default: Page } = await import(`../../src/app${path === "/" ? "" : path}/page`);
-    const html = render(path, await Page({}));
+  for (const { path, html } of await pages) {
     for (const part of ["header", "main", "footer", "h1"]) {
       assert.equal(count(html, new RegExp(`<${part}[ >]`, "g")), 1, `${path}: ${part}`);
     }
@@ -87,70 +95,146 @@ test("the menu on a phone holds everything the header has no room for", () => {
   assert.match(html, /<button[^>]*aria-expanded="false"[^>]*aria-controls="mobiel-menu"/);
   assert.match(menu, /<button[^>]*aria-label="Menu sluiten"/);
   const wanted = [
-    ...navigation.main.map((item) => item.href.replace(/\/$/, "")),
+    ...navigation.main.map((item) => item.href),
     ...["/login", site.intake.client, site.intake.chef, `tel:${site.phone}`],
   ];
   for (const href of wanted) assert.ok(links(menu).includes(href), href);
 });
 
-test("a link in the shell goes straight to a page that exists", () => {
-  const pages = [...publicPagePaths(), "/login"];
-  for (const href of links(render("/contact-us")).filter((link) => link.startsWith("/"))) {
-    assert.ok(pages.includes(href), href);
-  }
-});
-
-/** Contrast between two colours, by the WCAG formula. */
-function contrast(a: number[], b: number[]): number {
-  const light = (rgb: number[]) => {
-    const [r, g, bl] = rgb.map((c) =>
-      c / 255 <= 0.04045 ? c / 255 / 12.92 : ((c / 255 + 0.055) / 1.055) ** 2.4,
-    );
-    return 0.2126 * r! + 0.7152 * g! + 0.0722 * bl!;
-  };
-  const [high, low] = [light(a), light(b)].sort((x, y) => y - x);
-  return (high! + 0.05) / (low! + 0.05);
+/** The path of an address on this site, or `null` for another site, mail and phone. */
+function ownPath(address: string): string | null {
+  const url = new URL(address, site.url);
+  return url.origin === new URL(site.url).origin ? url.pathname : null;
 }
-const rgb = (hex: string) => [1, 3, 5].map((i) => parseInt(hex.slice(i, i + 2), 16));
-const ink = (tailwind.theme!.extend!.colors as { ink: Record<string, string> }).ink;
 
-test("text in the shell and on a landing page is large and dark enough to read", () => {
-  const html = render("/chef-inhuren", <ChefInhuren />);
-  for (const [, size] of html.matchAll(/text-\[(\d+)px\]/g)) assert.ok(Number(size) >= 12);
-  for (const [, shade] of html.matchAll(/(?<!:)\btext-ink-(\d+)/g)) {
-    assert.ok(contrast(rgb(ink[shade!]!), [255, 255, 255]) >= 4.5, `ink-${shade} on white`);
+test("every address on a public page goes straight to something that exists", async () => {
+  const exists = (path: string) =>
+    appPaths().includes(path) || existsSync(`public${path}`) || existsSync(`src/app${path}`);
+  const foundOn = new Map<string, string>();
+  for (const { path, html, metadata } of await pages) {
+    const { alternates, openGraph } = await head(metadata);
+    if (path in publicPages) assert.equal(ownPath(String(alternates?.canonical?.url)), path);
+    const addresses = [
+      ...links(html).filter((link) => !link.startsWith("#")),
+      ...[alternates?.canonical?.url, openGraph?.url].filter(Boolean).map(String),
+      ...[...JSON.stringify(structuredData(html)).matchAll(/"(https?:[^"]*)"/g)].map((m) => m[1]!),
+    ];
+    for (const address of addresses) {
+      const target = ownPath(address);
+      if (target !== null) foundOn.set(target, path);
+    }
   }
-  for (const [, percent] of html.matchAll(/(?<!:)\btext-white\/(\d+)/g)) {
-    const back = rgb(ink["900"]!);
-    const front = back.map((c) => c + ((255 - c) * Number(percent)) / 100);
-    assert.ok(contrast(front, back) >= 4.5, `white ${percent}% on the dark parts`);
+  for (const [target, path] of foundOn) {
+    assert.deepEqual(await visit(target), { path: target, steps: [] }, `on ${path}`);
+    assert.ok(exists(target), `${target} on ${path} does not exist`);
   }
 });
 
-test("every answer the structured data gives is on the page, open or closed", () => {
-  for (const [path, page, faqs] of [
-    ["/", <HomePage key="a" />, homepageFaqs],
-    ["/chef-inhuren-hotel-amsterdam", <HotelPage key="b" />, hotelPillarFaqs],
-  ] as const) {
-    const html = render(path, page);
-    const [faqPage] = ofType(structuredData(html), "FAQPage");
-    const answers = [...everyObject(faqPage)].filter((node) => node["@type"] === "Answer");
-    assert.equal(answers.length, faqs.length);
+test("a visitor can click from the home page to every page a search engine knows", async () => {
+  const linked = new Map((await pages).map(({ path, html }) => [path, links(html)]));
+  const found = new Set(["/"]);
+  for (const path of found) {
+    for (const link of linked.get(path) ?? []) {
+      const target = ownPath(link);
+      if (target !== null) found.add(target);
+    }
+  }
+  assert.deepEqual(Object.keys(publicPages).filter((path) => !found.has(path)), []);
+});
+
+test("search engines leave out the drafts and nothing else", async () => {
+  for (const { path, metadata } of await pages) {
+    const hidden = String((await head(metadata)).robots?.basic ?? "").includes("noindex");
+    assert.equal(hidden, !(path in publicPages), path);
+  }
+});
+
+test("the founder is described once on a page", async () => {
+  for (const { path, html } of await pages) {
+    assert.equal(ofType([...everyObject(structuredData(html))], "Person").length, 1, path);
+  }
+});
+
+test("structured data gives the date the page really changed", async () => {
+  const dated: string[] = [];
+  for (const { path, html } of await pages) {
+    for (const node of structuredData(html).filter((node) => node.dateModified)) {
+      assert.equal(node.dateModified, publicPages[path as keyof typeof publicPages], path);
+      dated.push(path);
+    }
+  }
+  for (const path of ["/over-maarten", "/payroll-chef-inhuren"]) assert.ok(dated.includes(path));
+});
+
+test("all text on a public page is large enough and stands out from its background", async () => {
+  const texts = await seenText(await pages);
+  assert.deepEqual([...new Set(texts.map(({ path }) => path))], publicPagePaths());
+  for (const { path, words, size, contrast } of texts) {
+    assert.ok(size >= 12, `${path}: ${size} px, "${words}"`);
+    assert.ok(contrast >= 4.5, `${path}: contrast ${contrast.toFixed(1)}, "${words}"`);
+  }
+});
+
+const rgb = (hex: string) => [1, 3, 5].map((i) => parseInt(hex.slice(i, i + 2), 16));
+const palette = tailwind.theme!.extend!.colors as unknown as Record<string, Record<string, string>>;
+/** `burgundy`, `ink-900` or `black` as numbers. */
+function colour(name: string): number[] {
+  if (name === "black") return [0, 0, 0];
+  const [family, shade = "DEFAULT"] = name.split("-") as [string, string?];
+  return rgb(palette[family]![shade]!);
+}
+const mix = (top: number[], share: number, under: number[]) =>
+  under.map((c, i) => c + (top[i]! - c) * share);
+
+test("text over a photo or video can be read, however light the picture is", () => {
+  const html = render("/", <HomePage />) + render("/chef-inhuren", <ChefInhuren />);
+  const blocks = [
+    ...html.matchAll(/<(section|a) [^>]*class="([^"]*\bbg-(ink-900|burgundy)\b[^"]*|group relative[^"]*)"[^>]*>.*?<\/\1>/gs),
+  ].filter(([block]) => /bg-gradient-to-/.test(block));
+  assert.equal(blocks.length, 6, "two heroes, two doorways, two guides");
+  for (const [block, tag, , back] of blocks) {
+    // How far up from the bottom the grey text can start. The doorways hold a title and one line.
+    const start = tag === "section" || back ? 0.75 : 0.5;
+    const [, direction, ...stops] = /bg-gradient-to-([tb]) from-(\S+) via-(\S+) to-([^\s"]+)/.exec(block)!;
+    const [from, via, to] = stops.map((stop) => {
+      const [name, percent = "100"] = stop.split("/") as [string, string?];
+      return name === "transparent" ? { share: 0 } : { name, share: Number(percent) / 100 };
+    });
+    const along = direction === "t" ? start : 1 - start;
+    const share =
+      along < 0.5
+        ? from!.share + (via!.share - from!.share) * along * 2
+        : via!.share + (to!.share - via!.share) * (along * 2 - 1);
+    const photo = Number(/group-hover:opacity-(\d+)/.exec(block)?.[1] ?? 100) / 100;
+    const picture = mix([255, 255, 255], photo, colour(back ?? "ink-900"));
+    const behind = mix(colour(from!.name ?? "black"), share, picture);
+    for (const [, percent = "100"] of block.matchAll(/(?<!:)\btext-white(?:\/(\d+))?/g)) {
+      const front = mix([255, 255, 255], Number(percent) / 100, behind);
+      assert.ok(contrast(front, behind) >= 4.5, `white ${percent}% on ${stops.join(" ")}`);
+    }
+    assert.doesNotMatch(block, /(?<!:)\btext-cream/, "cream is too dark for small text on a photo");
+  }
+});
+
+test("every answer the structured data gives is on the page, open or closed", async () => {
+  const withQuestions: string[] = [];
+  for (const { path, html } of await pages) {
+    const lists = ofType(structuredData(html), "FAQPage");
+    const answers = [...everyObject(lists)].filter((node) => node["@type"] === "Answer");
     for (const answer of answers) {
       assert.ok(text(html).includes(String(answer.text)), `${path}: ${answer.text}`);
     }
-    assert.equal(count(html, /<details/g), faqs.length);
+    assert.ok(lists.length <= 1, path);
+    assert.equal(count(html, /<details/g), answers.length, path);
+    if (answers.length) withQuestions.push(path);
+  }
+  for (const path of ["/", "/chef-inhuren-hotel-amsterdam", "/payroll-chef-inhuren"]) {
+    assert.ok(withQuestions.includes(path), path);
   }
 });
 
-test("structured data says only what the site can back up", () => {
-  for (const [path, page] of [
-    ["/", <HomePage key="a" />],
-    ["/chef-inhuren", <ChefInhuren key="b" />],
-    ["/chef-inhuren-hotel-amsterdam", <HotelPage key="c" />],
-    ["/hospitality-recruitment", <RecruitmentPage key="d" />],
-  ] as const) {
-    const html = render(path, page);
+test("structured data says only what the site can back up", async () => {
+  for (const { path, html } of await pages) {
     const nodes = structuredData(html);
     const objects = [...everyObject(nodes)];
     const json = JSON.stringify(nodes);
@@ -173,20 +257,11 @@ test("structured data says only what the site can back up", () => {
       if (Object.keys(o).join() === "@id") assert.ok(known.has(o["@id"]), `${path}: ${o["@id"]}`);
     }
 
-    // Prices are the ones the reader sees.
+    // Prices are the ones the reader sees: from this amount, without VAT.
     for (const o of objects.filter((o) => "priceCurrency" in o)) {
       assert.ok(text(html).includes(`€${o.minPrice}`), `${path}: €${o.minPrice}`);
       assert.ok(!("price" in o), "a lowest price is not the price");
-    }
-
-    // Pictures and pages in the data exist.
-    for (const [, own] of json.matchAll(new RegExp(`"${site.url}(/[^"#]*)"`, "g"))) {
-      assert.ok(
-        /\.\w+$/.test(own!)
-          ? existsSync(`public${own}`) || existsSync(`src/app${own}`)
-          : own === "/" || publicPagePaths().includes(own!),
-        `${path}: ${own}`,
-      );
+      assert.equal(o.valueAddedTaxIncluded, false, path);
     }
   }
 });
@@ -225,9 +300,12 @@ test("a shared link shows the page itself, not the home page", async () => {
   assert.equal(shared.openGraph?.url ?? null, null);
   assert.equal(String(shared.alternates?.canonical?.url), `${site.url}/chef-inhuren`);
 
-  for (const { openGraph } of [shared, await head(hotelMetadata)]) {
+  for (const { path, metadata } of await pages) {
+    const { openGraph } = await head(metadata);
+    assert.equal(openGraph?.siteName, site.name, path);
     const [image] = [openGraph?.images ?? []].flat() as { url: string | URL }[];
-    assert.equal(new URL(image!.url, site.url).pathname, shareImage.url);
+    assert.ok(image, `${path}: a shared link has a picture`);
+    assert.equal(new URL(image.url, site.url).pathname, shareImage.url);
   }
   assert.ok(existsSync(`src/app${shareImage.url}`));
 });

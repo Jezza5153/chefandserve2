@@ -3,52 +3,12 @@ import { existsSync, readFileSync } from "node:fs";
 import { test } from "node:test";
 import { runInNewContext } from "node:vm";
 
-import loadCustomRoutes from "next/dist/lib/load-custom-routes";
-import { modifyRouteRegex } from "next/dist/lib/redirect-status";
-import { getPathMatch } from "next/dist/shared/lib/router/utils/path-match";
-import {
-  matchHas,
-  prepareDestination,
-} from "next/dist/shared/lib/router/utils/prepare-destination";
+import { matchHas } from "next/dist/shared/lib/router/utils/prepare-destination";
 
 import robots from "@/app/robots";
 import sitemap from "@/app/sitemap";
 import { site } from "@/lib/site";
-import nextConfig from "../../next.config";
-import { appPaths, publicFilePaths, publicPagePaths } from "./site-support";
-
-/** The rules as Next runs them, with the ones it adds by itself. */
-const routes = loadCustomRoutes(nextConfig as never);
-
-/** Follows an address through the redirects, the way the server does. */
-async function visit(address: string): Promise<{ path: string; steps: number[] }> {
-  const { redirects } = await routes;
-  const steps: number[] = [];
-  let path = address;
-  next: for (;;) {
-    assert.ok(steps.length < 5, `${address} never arrives`);
-    for (const rule of redirects) {
-      const internal = (rule as { internal?: boolean }).internal;
-      const params = getPathMatch(rule.source, {
-        strict: true,
-        removeUnnamedParams: true,
-        regexModifier: internal ? undefined : (regex) => modifyRouteRegex(regex, ["/_next"]),
-      })(path);
-      if (!params) continue;
-      const { newUrl } = prepareDestination({
-        appendParamsToQuery: false,
-        destination: rule.destination,
-        params,
-        query: {},
-      });
-      assert.ok(newUrl.startsWith("/"), `${path} is sent to "${newUrl}", which is no address`);
-      steps.push("permanent" in rule && rule.permanent ? 308 : 307);
-      path = newUrl;
-      continue next;
-    }
-    return { path, steps };
-  }
-}
+import { appPaths, publicFilePaths, publicPagePaths, routes, visit } from "./site-support";
 
 const exists = (path: string) =>
   publicPagePaths().includes(path) ||
@@ -119,6 +79,8 @@ const oldAddresses: Record<string, string> = {
   "/wp-content/uploads/2025/10/CHEF-SERVE_LOGO.png": "/images/logo.png",
   "/wp-content/uploads/2025/10/CHEF-SERVE_LOGO.svg": "/images/logo.svg",
   "/wp-content/uploads/2026/04/logo.png.png": "/images/logo.png",
+  // The short address of the request form.
+  "/aanvragen/": "/horeca-personeel-aanvragen",
 };
 
 test("every address of the old site reaches its page in one permanent step", async () => {
@@ -138,7 +100,7 @@ test("an old address works without the slash at the end too", async () => {
 
 test("no redirect touches a page, a portal or a file that exists", async () => {
   const inUse = [
-    ...appPaths().filter((path) => path !== "/aanvragen"),
+    ...appPaths(),
     ...publicFilePaths(),
     ...["/robots.txt", "/sitemap.xml", "/manifest.webmanifest", "/opengraph-image.jpg"],
     "/_next/static/chunks/app/feed",
@@ -203,12 +165,9 @@ test("crawlers can fetch every public page with its styling and photos, not the 
   }
 });
 
-test("the sitemap lists exactly the pages that should be found", async () => {
+test("the sitemap lists exactly the pages that should be found", () => {
   const drafts = ["/privacy-chef", "/privacy-klant"];
-  const shouldBeFound: string[] = [];
-  for (const path of publicPagePaths()) {
-    if (!drafts.includes(path) && (await visit(path)).steps.length === 0) shouldBeFound.push(path);
-  }
+  const shouldBeFound = publicPagePaths().filter((path) => !drafts.includes(path));
   const listed = sitemap().map((entry) => entry.url.slice(site.url.length));
   assert.deepEqual([...listed].sort(), shouldBeFound.sort());
   for (const page of ["/horeca-personeel-aanvragen", "/sollicitatie", "/aanmelden"]) {

@@ -9,19 +9,19 @@ import {
 import { site } from "@/lib/site";
 
 const SLUG = "algemene-voorwaarden";
-const TITLE = "Algemene Voorwaarden — Chef & Serve";
+const TITLE = "Algemene voorwaarden voor inhuur";
 const DESCRIPTION =
   "Algemene voorwaarden van Chef & Serve, horeca uitzendbureau Amsterdam. Bepalingen voor inhuur, levering, betaling en aansprakelijkheid.";
 
 export const metadata: Metadata = {
   title: TITLE,
   description: DESCRIPTION,
-  alternates: { canonical: `/${SLUG}/` },
+  alternates: { canonical: `/${SLUG}` },
   robots: { index: true, follow: true },
 };
 
 export default function Page() {
-  const url = `${site.url}/${SLUG}/`;
+  const url = `${site.url}/${SLUG}`;
   const pageGraph = buildGraph(
     webpageNode({ url, name: TITLE, description: DESCRIPTION }),
     breadcrumbNode([
@@ -181,7 +181,7 @@ export default function Page() {
           <h2>13. Persoonsgegevens</h2>
           <p>
             Verwerking van persoonsgegevens vindt plaats conform ons{" "}
-            <a href="/privacybeleid/" className="text-burgundy underline-offset-4 hover:underline">privacybeleid</a>{" "}
+            <a href="/privacybeleid" className="text-burgundy underline-offset-4 hover:underline">privacybeleid</a>{" "}
             en de Algemene Verordening Gegevensbescherming (AVG).
           </p>
 

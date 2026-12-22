@@ -1,7 +1,7 @@
 import type { Metadata } from "next";
 import Link from "next/link";
 import { ClosingCTA } from "@/components/ClosingCTA";
-import { IntakeBand } from "@/components/forms/IntakeCta";
+import { IntakeButton } from "@/components/forms/IntakeCta";
 import { JsonLd } from "@/components/JsonLd";
 import { PageHero, SectionLabel } from "@/components/PageHero";
 import {
@@ -10,21 +10,22 @@ import {
   buildGraph,
   webpageNode,
 } from "@/lib/schema";
+import { publicPages } from "@/lib/seo-pages";
 import { site } from "@/lib/site";
 
 const SLUG = "ik-ben-maarten-chef-and-serve";
-const TITLE = "Ik ben Maarten — waarom ik Chef & Serve startte";
+const TITLE = "Ik ben Maarten: waarom ik opnieuw begon";
 const DESCRIPTION =
-  "Maarten Hogeveen in eigen woorden: 20 jaar in Amsterdamse topkeukens, oprichten en stoppen van JUSTHORECA, en waarom Chef & Serve nu 100% payroll is.";
+  "Een brief van Maarten Hogeveen aan wie voor het eerst personeel bij hem aanvraagt: wat de keuken hem leerde, waarom hij opnieuw begon en wat hij belooft.";
 
 export const metadata: Metadata = {
   title: TITLE,
   description: DESCRIPTION,
-  alternates: { canonical: `/${SLUG}/` },
+  alternates: { canonical: `/${SLUG}` },
 };
 
 export default function Page() {
-  const url = `${site.url}/${SLUG}/`;
+  const url = `${site.url}/${SLUG}`;
   const pageGraph = buildGraph(
     webpageNode({ url, name: TITLE, description: DESCRIPTION }),
     articleNode({
@@ -32,11 +33,12 @@ export default function Page() {
       headline: TITLE,
       description: DESCRIPTION,
       datePublished: "2025-12-01",
-      dateModified: "2026-05-26",
+      dateModified: publicPages["/ik-ben-maarten-chef-and-serve"],
+      byFounder: true,
     }),
     breadcrumbNode([
       { name: "Home", url: `${site.url}/` },
-      { name: "Over Maarten", url: `${site.url}/over-maarten/` },
+      { name: "Over Maarten", url: `${site.url}/over-maarten` },
       { name: "Ik ben Maarten", url },
     ]),
   );
@@ -46,108 +48,52 @@ export default function Page() {
       <JsonLd data={pageGraph} />
 
       <PageHero
-        eyebrow="In eigen woorden"
-        title="Ik ben Maarten — en dit is waarom Chef & Serve er staat"
+        eyebrow="Een brief"
+        title="Ik ben Maarten"
         intro={
-          <p className="italic">
-            Een persoonlijk verhaal over 20 jaar in de keuken, het oprichten en
-            stoppen van JUSTHORECA, en waarom payroll niet alleen
-            &ldquo;veiliger&rdquo; is — het is gewoon eerlijker.
+          <p>
+            Voor wie wil weten met wie hij zaken doet: wat ik in de keuken heb geleerd,
+            waarom ik opnieuw ben begonnen en waar u mij aan mag houden.
           </p>
         }
         image="/images/maarten-portrait.jpg"
         imageAlt="Maarten Hogeveen"
         size="tall"
-      />
-
-      {/* Editorial body — single column, generous typography */}
-      <article className="bg-white py-20 md:py-28">
-        <div className="mx-auto max-w-2xl px-4">
-          <div className="prose-cs prose-lg">
-            <h2>Hoe ik in de keuken belandde</h2>
-            <p>
-              Ik ben in mijn jonge jaren begonnen als kok in Amsterdam: in de
-              keuken gaan staan en leren. Mijn eerste keukens waren ouderwetse brigades —
-              geen ruimte voor fouten, geen ruimte voor halve waarheden.
-              Je leerde door te doen en door te kijken.
-            </p>
-            <p>
-              In de jaren erna heb ik in een hele rij keukens gestaan die ik nog
-              steeds met grote waardering noem: <strong>Lute</strong> bij Peter
-              Lute, <strong>d&apos;Vijff Vlieghen</strong>,{" "}
-              <strong>d&apos;Swarte Walvis</strong>,{" "}
-              <strong>Mario</strong>, <strong>Chefstable</strong>. Elke keuken
-              heeft me iets geleerd — over discipline, over gastvrijheid, over
-              wat een team kan bereiken als de mise-en-place klopt.
-            </p>
-
-            <h2>JUSTHORECA: wat we hebben opgebouwd</h2>
-            <p>
-              In 2017 heb ik <strong>JUSTHORECA</strong> opgericht. Ik zag dat
-              veel keukens worstelden om de juiste mensen te vinden, en ik kende
-              tegelijk veel goeie chefs die liever flexibel werkten dan vast
-              bij één huis. Het idee was simpel: ik ga ze met elkaar verbinden.
-            </p>
-            <p>
-              Acht jaar lang is dat gelukt. We werden een bekende naam in
-              Amsterdam. Hotels, restaurants, eventbedrijven — ze belden ons
-              voor de scherpe matches en de korte lijnen.
-            </p>
-          </div>
-        </div>
-      </article>
-
-      {/* Editorial photo break */}
-      <section className="relative h-[60vh] w-full overflow-hidden">
-        <div
-          className="absolute inset-0 bg-cover bg-center"
-          style={{ backgroundImage: "url('/images/restaurant-interior.jpg')" }}
-          aria-hidden="true"
-        />
-      </section>
+      >
+        <IntakeButton light />
+      </PageHero>
 
       <article className="bg-white py-20 md:py-28">
         <div className="mx-auto max-w-2xl px-4">
           <div className="prose-cs prose-lg">
-            <h2>Waarom JUSTHORECA stopte</h2>
-            <p>
-              En toen kwam 2025. De Belastingdienst begon serieus te handhaven
-              op de <strong>Wet DBA</strong> — de wet die zegt: als iemand
-              werkt als werknemer, moet hij ook behandeld worden als werknemer.
-              ZZP-constructies in de horeca werden onhoudbaar.
+            <p className="lead">
+              Ik ben jong in de keuken gaan staan, in ouderwetse brigades. Leren was doen,
+              en goed kijken.
             </p>
             <p>
-              Ik had twee keuzes. Doorploeteren met een model dat niet meer kon
-              — en mijn klanten en chefs achterlaten met een naheffing als de
-              controleur langskomt. Of het eerlijk oppakken en herbouwen op
-              een fundament dat wél houdt.
+              Eén ding is mij altijd bijgebleven: als de mise en place niet klopt, klopt
+              de avond niet. Dat geldt voor saus, en het geldt ook voor mensen. Een kok
+              die om vijf uur binnenkomt en niet weet bij wie hij moet zijn, waar zijn
+              partij is en wat er vanavond op de kaart staat, loopt om negen uur nog
+              achter. Hoe goed hij ook is.
             </p>
             <p>
-              Ik heb voor het tweede gekozen. JUSTHORECA is netjes afgesloten,
-              verplichtingen afgewikkeld, mensen geïnformeerd. En daarna ben ik
-              opnieuw begonnen — met dezelfde mensen, dezelfde vakkennis, maar
-              nu volledig in loondienst.
+              Verwacht dus dat ik vragen stel. Wat voor keuken is het? Wie staat er naast
+              de kok? Wat ging er de vorige keer mis? Dat kost een paar minuten aan de
+              telefoon en het kan u een avond schelen.
             </p>
 
-            <h2>Waarom Chef &amp; Serve er is</h2>
+            <h2>Waarom ik opnieuw begon</h2>
             <p>
-              Chef &amp; Serve is wat JUSTHORECA had moeten zijn als de Wet DBA
-              in 2017 al was zoals nu: <strong>100% loondienst</strong>. Wij
-              zijn de werkgever van iedereen die we plaatsen. Wij betalen het
-              loon. Wij dragen de premies af. Wij regelen vakantie en
-              doorbetaling bij ziekte. En wij dragen het volledige juridische
-              risico — niet de horecazaak waar onze mensen werken.
+              Acht jaar lang bracht ik met JUSTHORECA koks en keukens bij elkaar. De
+              meeste van die koks werkten als zelfstandige. In 2025 kon dat niet meer op de
+              manier waarop wij het deden. Ik kon doorgaan en hopen dat het goed ging, of
+              stoppen en het anders opbouwen. Ik heb voor het tweede gekozen.
             </p>
             <p>
-              Voor de klant betekent dat: bel mij, mijn mensen staan binnen 24
-              uur in je keuken, en je hebt nul fiscaal risico. Geen
-              schijnzelfstandigheid, geen naheffing, geen &ldquo;het stond toch
-              in de overeenkomst&rdquo;.
-            </p>
-            <p>
-              Voor de chef of kok betekent dat: vast contract, eerlijk loon,
-              zekerheid bij ziekte en vakantie, en de vrijheid om te kiezen
-              waar je werkt.
+              Dat is Chef &amp; Serve: <strong>100% loondienst</strong>. Wij zijn de
+              werkgever van iedereen die we plaatsen. Wij betalen het loon. Wij dragen de
+              premies af. Wij regelen vakantie en doorbetaling bij ziekte.
             </p>
           </div>
         </div>
@@ -158,23 +104,25 @@ export default function Page() {
         <div className="mx-auto max-w-container px-4 text-center">
           <SectionLabel tone="cream">Wat ik beloof</SectionLabel>
           <h2 className="mx-auto mt-3 max-w-3xl font-serif text-3xl text-white md:text-5xl">
-            Geen verkooppraat. Vijf simpele beloftes.
+            Hier mag u mij aan houden
           </h2>
 
-          <ul className="mx-auto mt-12 max-w-3xl space-y-4 text-left text-white/90 md:text-lg">
+          <ol className="mx-auto mt-12 max-w-3xl space-y-4 text-left text-white/90 md:text-lg">
             {[
               "Ik neem het eerste gesprek met elke nieuwe klant zelf",
-              "Wij zijn 100% loondienst, geen ZZP via achterdeur",
-              "Wij matchen op vakniveau, niet op beschikbaarheid alleen",
-              "Bij ziekte of uitval lossen wij het op — niet jij",
+              "Wij kijken naar wat iemand kan, niet alleen of hij vrij is",
+              "Wordt iemand ziek, dan gaan wij meteen op zoek naar een ander",
+              "Heb ik niemand die past, dan zeg ik dat",
               "Wij worden niet groter dan we persoonlijk kunnen aanvoelen",
             ].map((p, i) => (
-              <li key={i} className="flex items-start gap-4">
-                <span className="font-serif text-2xl text-cream">{String(i + 1).padStart(2, "0")}</span>
+              <li key={p} className="flex items-start gap-4">
+                <span aria-hidden="true" className="font-serif text-2xl text-cream">
+                  {String(i + 1).padStart(2, "0")}
+                </span>
                 <span>{p}</span>
               </li>
             ))}
-          </ul>
+          </ol>
         </div>
       </section>
 
@@ -182,11 +130,10 @@ export default function Page() {
       <article className="bg-white py-20 md:py-28">
         <div className="mx-auto max-w-2xl px-4">
           <div className="prose-cs prose-lg">
-            <h2>Bel me</h2>
+            <h2 className="!mt-0">Bel me</h2>
             <p>
-              Als je personeel zoekt — kok, chef, bediening — bel me. Ik luister,
-              ik vraag door, en als we kunnen leveren leg ik het uit. Als we
-              het niet kunnen, zeg ik dat ook.
+              Zoekt u een kok of iemand voor de bediening, bel me dan en vertel hoe een
+              gewone dienst bij u loopt. Daar begin ik.
             </p>
             <p className="text-xl">
               <strong>
@@ -199,36 +146,25 @@ export default function Page() {
                 {site.email}
               </a>
             </p>
-            <p className="italic">— Maarten</p>
+            <p>Maarten</p>
 
             <hr className="my-12 border-gray-200" />
 
             <p className="text-sm">
-              <strong>Verder lezen:</strong>
-              {" "}
-              <Link href="/over-maarten/" className="text-burgundy underline-offset-4 hover:underline">
-                Achtergrond &amp; carrière van Maarten
+              Verder lezen:{" "}
+              <Link href="/over-maarten" className="text-burgundy underline-offset-4 hover:underline">
+                in welke keukens ik werkte
               </Link>
               {" · "}
-              <Link href="/payroll-chef-inhuren/" className="text-burgundy underline-offset-4 hover:underline">
-                Hoe payroll precies werkt
-              </Link>
-              {" · "}
-              <Link href="/who-we-are/" className="text-burgundy underline-offset-4 hover:underline">
-                Wie zijn wij als bedrijf
+              <Link href="/who-we-are" className="text-burgundy underline-offset-4 hover:underline">
+                wie wat doet bij een dienst
               </Link>
             </p>
           </div>
         </div>
       </article>
 
-      <ClosingCTA
-        eyebrow="Direct in gesprek?"
-        heading="Maarten of het team reageert"
-        body="Binnen een uur tijdens werkdagen. Mail of bel."
-      />
-
-      <IntakeBand />
+      <ClosingCTA eyebrow="Liever eerst schrijven?" heading="Stuur uw aanvraag" />
     </>
   );
 }

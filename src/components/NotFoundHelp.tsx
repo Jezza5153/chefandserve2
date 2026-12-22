@@ -3,7 +3,6 @@
 import Link from "next/link";
 import { usePathname } from "next/navigation";
 
-import { withoutSlash } from "@/lib/seo";
 import { navigation, site } from "@/lib/site";
 
 const button =
@@ -61,7 +60,7 @@ export function NotFoundHelp() {
         ].map((item) => (
           <li key={item.href}>
             <Link
-              href={withoutSlash(item.href)}
+              href={item.href}
               className="text-burgundy underline-offset-4 hover:underline"
             >
               {item.label}

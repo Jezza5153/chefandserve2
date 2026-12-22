@@ -9,19 +9,19 @@ import {
 import { site } from "@/lib/site";
 
 const SLUG = "privacybeleid";
-const TITLE = "Privacybeleid — Chef & Serve";
+const TITLE = "Privacybeleid: wat wij met uw gegevens doen";
 const DESCRIPTION =
   "Hoe Chef & Serve persoonsgegevens verwerkt: welke gegevens wij verzamelen, waarvoor wij ze gebruiken en welke rechten u heeft. AVG-compliant.";
 
 export const metadata: Metadata = {
   title: TITLE,
   description: DESCRIPTION,
-  alternates: { canonical: `/${SLUG}/` },
+  alternates: { canonical: `/${SLUG}` },
   robots: { index: true, follow: true },
 };
 
 export default function Page() {
-  const url = `${site.url}/${SLUG}/`;
+  const url = `${site.url}/${SLUG}`;
   const pageGraph = buildGraph(
     webpageNode({ url, name: TITLE, description: DESCRIPTION }),
     breadcrumbNode([

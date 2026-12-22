@@ -1,37 +1,49 @@
 import type { Metadata } from "next";
 import Link from "next/link";
 import { ClosingCTA } from "@/components/ClosingCTA";
-import { IntakeBand } from "@/components/forms/IntakeCta";
+import { IntakeButton } from "@/components/forms/IntakeCta";
 import { JsonLd } from "@/components/JsonLd";
-import { PageHero, SectionLabel } from "@/components/PageHero";
+import { PageHero } from "@/components/PageHero";
 import { SplitSection } from "@/components/SplitSection";
 import {
   breadcrumbNode,
   buildGraph,
-  personMaartenNode,
   webpageNode,
 } from "@/lib/schema";
+import { publicPages } from "@/lib/seo-pages";
 import { site } from "@/lib/site";
 
 const SLUG = "over-maarten";
-const TITLE = "Over Maarten Hogeveen — Founder Chef & Serve";
+const TITLE = "Maarten Hogeveen: kok en oprichter";
 const DESCRIPTION =
-  "Maarten Hogeveen: 20+ jaar in Amsterdamse topkeukens (Lute, Vijff Vlieghen, Swarte Walvis, Mario, Chefstable), oprichter JUSTHORECA, nu Chef & Serve.";
+  "In welke keukens Maarten Hogeveen werkte, van Restaurant Lute tot Chefstable, wat hij tussen 2017 en 2025 deed en wat hij nu bij Chef & Serve doet.";
 
 export const metadata: Metadata = {
   title: TITLE,
   description: DESCRIPTION,
-  alternates: { canonical: `/${SLUG}/` },
+  alternates: { canonical: `/${SLUG}` },
 };
 
+const kitchens = [
+  { name: "Restaurant Lute", what: "Fine dining." },
+  { name: "d’Vijff Vlieghen", what: "Nederlandse keuken aan de Spuistraat in Amsterdam." },
+  { name: "d’Swarte Walvis", what: "Een klassiek restaurant in de Zaanstreek." },
+  { name: "Mario", what: "Italiaanse keuken." },
+  { name: "Chefstable", what: "Gasten zitten aan tafel bij de koks en zien alles gebeuren." },
+];
+
 export default function Page() {
-  const url = `${site.url}/${SLUG}/`;
+  const url = `${site.url}/${SLUG}`;
   const pageGraph = buildGraph(
-    webpageNode({ url, name: TITLE, description: DESCRIPTION }),
-    personMaartenNode(),
+    webpageNode({
+      url,
+      name: TITLE,
+      description: DESCRIPTION,
+      dateModified: publicPages["/over-maarten"],
+    }),
     breadcrumbNode([
       { name: "Home", url: `${site.url}/` },
-      { name: "Wie zijn wij", url: `${site.url}/who-we-are/` },
+      { name: "Wie zijn wij", url: `${site.url}/who-we-are` },
       { name: "Over Maarten", url },
     ]),
   );
@@ -41,177 +53,86 @@ export default function Page() {
       <JsonLd data={pageGraph} />
 
       <PageHero
-        eyebrow="Behind Chef & Serve"
+        eyebrow="Oprichter en eigenaar"
         title="Maarten Hogeveen"
         intro={
           <p>
-            Patron Cuisinier, oprichter en eigenaar. 20+ jaar in de Amsterdamse
-            hospitality — van casual brasserie tot sterrenkeuken.
+            Maarten is kok. Hij heeft meer dan twintig jaar ervaring in de horeca in en
+            rond Amsterdam, eerst aan het fornuis en sinds 2017 ook als bemiddelaar tussen
+            koks en keukens.
           </p>
         }
         image="/images/maarten-portrait.jpg"
         imageAlt="Maarten Hogeveen"
-      />
+      >
+        <IntakeButton light />
+      </PageHero>
 
-      {/* Carrière split */}
       <SplitSection
-        eyebrow="Carrière"
-        title="20 jaar in de Amsterdamse top"
+        eyebrow="In de keuken"
+        title="Vijf keukens, vijf manieren van werken"
         body={
           <>
-            <p>
-              Maarten begon als jonge kok en bouwde zijn vak op in een rij
-              keukens die de stad mede hebben gevormd:
-            </p>
+            <p>Maarten begon als jonge kok. Hij werkte onder meer bij:</p>
             <ul>
-              <li>
-                <strong>Lute (Restaurant Lute)</strong> — fine-dining onder de
-                vlag van Peter Lute
-              </li>
-              <li>
-                <strong>d'Vijff Vlieghen</strong> — Nederlandse keuken op
-                wereldniveau aan de Spuistraat
-              </li>
-              <li>
-                <strong>d'Swarte Walvis</strong> — Zaanse hospitality-klassieker
-              </li>
-              <li>
-                <strong>Mario</strong> — Italiaanse keuken, fast-paced
-                brasserie
-              </li>
-              <li>
-                <strong>Chefstable</strong> — chef's-table-concept met
-                interactieve gastvrijheid
-              </li>
+              {kitchens.map((k) => (
+                <li key={k.name}>
+                  <strong>{k.name}.</strong> {k.what}
+                </li>
+              ))}
             </ul>
             <p>
-              Elke keuken heeft Maarten iets geleerd over discipline,
-              gastvrijheid en wat een team kan bereiken als de mise-en-place
-              klopt.
+              In een Italiaanse keuken is een kok met iets anders bezig dan aan een
+              chef&apos;s table. Daarom vraagt het aanvraagformulier niet alleen welke
+              functie u zoekt, maar ook in wat voor zaak.
             </p>
           </>
         }
         image="/images/service-werving.jpg"
-        imageAlt="Chef plating dessert"
-      />
-
-      {/* JUSTHORECA */}
-      <SplitSection
-        reverse
-        bg="gray"
-        eyebrow="JUSTHORECA — 2017-2025"
-        title="Wat we hebben opgebouwd, en waarom we stopten"
-        body={
-          <>
-            <p>
-              In 2017 richtte Maarten <strong>JUSTHORECA</strong> op — een
-              Amsterdams uitzendbureau dat in 8 jaar uitgroeide tot één van de
-              bekendere namen in de regio. JUSTHORECA werkte voornamelijk via
-              ZZP-constructies, wat tot 2024 de standaard was in de horeca.
-            </p>
-            <p>
-              In 2025 maakte de Nederlandse overheid een einde aan die
-              werkwijze. De handhaving van de Wet DBA maakte het inzetten van
-              ZZP-koks bij langdurige inhuur juridisch onhoudbaar — en niet
-              langer eerlijk voor de chefs die het werk leveren.
-            </p>
-            <p>
-              Maarten besloot JUSTHORECA stop te zetten en opnieuw te beginnen
-              met een schoon, juridisch sluitend model.
-            </p>
-          </>
-        }
-        image="/images/restaurant-interior.jpg"
-        imageAlt="Amsterdam restaurant kitchen"
+        imageAlt="Kok achter het fornuis"
       />
 
       {/* Quote */}
       <section className="bg-burgundy py-20 text-center text-white md:py-28">
         <div className="mx-auto max-w-container px-4">
-          <p className="font-ui text-[11px] uppercase tracking-[0.3em] text-cream">
-            In eigen woorden
-          </p>
-          <blockquote className="mx-auto mt-6 max-w-3xl font-serif text-2xl leading-snug text-white md:text-4xl">
-            &ldquo;Ik heb 20 jaar in deze keukens gestaan. Ik weet wat er van een
-            chef gevraagd wordt op zondagochtend bij 80 covers, en ik weet welke
-            man of vrouw daar het beste past.&rdquo;
+          <blockquote className="mx-auto max-w-3xl font-serif text-2xl leading-snug text-white md:text-4xl">
+            &ldquo;Ik weet wat er van een chef gevraagd wordt op zondagochtend bij 80
+            covers, en ik weet welke man of vrouw daar het beste past.&rdquo;
           </blockquote>
-          <p className="mt-8 font-ui text-[11px] uppercase tracking-[0.18em] text-cream">
-            — Maarten Hogeveen
+          <p className="mt-8 font-ui text-xs uppercase tracking-[0.18em] text-cream">
+            Maarten Hogeveen
           </p>
         </div>
       </section>
 
-      {/* Today */}
-      <SplitSection
-        bg="ink"
-        eyebrow="Chef & Serve — 2025 → heden"
-        title="100% loondienst, geen achterdeur"
-        body={
-          <>
-            <p>
-              Chef &amp; Serve is gebouwd op één uitgangspunt:{" "}
-              <strong>100% loondienst, geen ZZP, geen achterdeur</strong>.
-            </p>
-            <p>
-              Wij zijn de juridische werkgever van iedereen die wij plaatsen —
-              wij betalen het loon, dragen de loonheffing af, regelen
-              vakantiegeld, pensioen en doorbetaling bij ziekte.
-            </p>
-            <p>
-              Voor klanten: geen Wet DBA-risico, geen achteraf-naheffing, geen
-              schijnzelfstandigheid. Voor chefs en bediening: zekerheid,
-              eerlijke betaling en een werkgever die naast ze staat.
-            </p>
-            <p>
-              <Link
-                href="/ik-ben-maarten-chef-and-serve/"
-                className="font-ui text-[11px] uppercase tracking-[0.18em] text-cream underline-offset-4 hover:underline"
-              >
-                Maarten in eigen woorden →
-              </Link>
-            </p>
-          </>
-        }
-        image="/images/chef-portrait.jpg"
-        imageAlt="Chef working"
-      />
-
-      {/* Achievements */}
       <section className="bg-white py-20 md:py-28">
-        <div className="mx-auto max-w-container px-4">
-          <div className="mb-12 text-center">
-            <SectionLabel>Achtergrond &amp; bereik</SectionLabel>
-            <h2 className="mx-auto mt-3 max-w-3xl font-serif text-3xl text-ink-900 md:text-5xl">
-              In cijfers
-            </h2>
-          </div>
-
-          <div className="grid gap-12 md:grid-cols-3 md:gap-8">
-            {[
-              { n: "20+", t: "Jaar ervaring", b: "in Amsterdamse top-hospitality" },
-              { n: "8", t: "Jaar JUSTHORECA", b: "als oprichter & eigenaar (2017-2025)" },
-              { n: `${site.network.chefs}+`, t: "Hospitality-pros", b: "in actief netwerk" },
-            ].map((s) => (
-              <div key={s.t} className="text-center">
-                <div className="font-serif text-5xl text-burgundy md:text-6xl">
-                  {s.n}
-                </div>
-                <h3 className="mt-3 font-serif text-lg text-ink-900">{s.t}</h3>
-                <p className="mt-2 text-sm leading-relaxed text-ink-700">{s.b}</p>
-              </div>
-            ))}
-          </div>
+        <div className="prose-cs mx-auto px-4">
+          <h2 className="!mt-0">Van kok naar ondernemer</h2>
+          <p>
+            In 2017 begon Maarten met JUSTHORECA, een Amsterdams uitzendbureau voor de
+            horeca. Dat werk liep tot 2025. In datzelfde jaar begon hij Chef &amp; Serve.
+            Waarom het ene stopte en het andere begon, staat bij{" "}
+            <Link href="/over-chef-and-serve-horeca-uitzendbureau-amsterdam">
+              hoe Chef &amp; Serve is ontstaan
+            </Link>
+            .
+          </p>
+          <h2>Wat hij nu doet</h2>
+          <p>
+            Samen met Gina leest Maarten de aanvragen en kiest hij wie er wordt voorgesteld.
+            Koks die zich aanmelden, spreken hem of Gina voordat ze een dienst krijgen.
+          </p>
+          <p>
+            Hoe hij zelf over het vak denkt, schreef hij op in{" "}
+            <Link href="/ik-ben-maarten-chef-and-serve">een brief aan nieuwe klanten</Link>.
+          </p>
         </div>
       </section>
 
       <ClosingCTA
         eyebrow="Direct in contact met Maarten?"
-        heading="Hij neemt zelf het eerste gesprek"
-        body="Met nieuwe klanten. Bel of mail, en u krijgt binnen een uur reactie."
+        heading="Bel hem, of stuur een aanvraag"
       />
-
-      <IntakeBand />
     </>
   );
 }

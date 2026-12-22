@@ -1,14 +1,13 @@
 import Link from "next/link";
-import { withoutSlash } from "@/lib/seo";
 import { navigation, site } from "@/lib/site";
 
 export function Footer() {
   return (
     <footer className="bg-ink-900 text-white">
       <div className="mx-auto max-w-container px-4 py-20 md:py-24">
-        <div className="grid gap-12 md:grid-cols-12">
+        <div className="grid gap-12 md:grid-cols-2 lg:grid-cols-12">
           {/* Brand block */}
-          <div className="md:col-span-5">
+          <div className="lg:col-span-5">
             <Link
               href="/"
               aria-label={site.name}
@@ -46,7 +45,7 @@ export function Footer() {
           </div>
 
           {/* Diensten */}
-          <div className="md:col-span-3">
+          <div className="lg:col-span-3">
             <p className="mb-5 font-ui text-xs uppercase tracking-[0.18em] text-cream">
               Diensten
             </p>
@@ -54,7 +53,7 @@ export function Footer() {
               {navigation.services.map((s) => (
                 <li key={s.href}>
                   <Link
-                    href={withoutSlash(s.href)}
+                    href={s.href}
                     className="text-white/80 transition-colors hover:text-white"
                   >
                     {s.label}
@@ -65,7 +64,7 @@ export function Footer() {
           </div>
 
           {/* Bedrijf */}
-          <div className="md:col-span-2">
+          <div className="lg:col-span-2">
             <p className="mb-5 font-ui text-xs uppercase tracking-[0.18em] text-cream">
               Bedrijf
             </p>
@@ -73,7 +72,23 @@ export function Footer() {
               {navigation.main.map((item) => (
                 <li key={item.href}>
                   <Link
-                    href={withoutSlash(item.href)}
+                    href={item.href}
+                    className="text-white/80 transition-colors hover:text-white"
+                  >
+                    {item.label}
+                  </Link>
+                </li>
+              ))}
+            </ul>
+
+            <p className="mb-5 mt-10 font-ui text-xs uppercase tracking-[0.18em] text-cream">
+              Horeca personeel in
+            </p>
+            <ul className="space-y-3 font-serif text-base">
+              {navigation.regions.map((item) => (
+                <li key={item.href}>
+                  <Link
+                    href={item.href}
                     className="text-white/80 transition-colors hover:text-white"
                   >
                     {item.label}
@@ -84,7 +99,7 @@ export function Footer() {
           </div>
 
           {/* Contact */}
-          <div className="md:col-span-2">
+          <div className="lg:col-span-2">
             <p className="mb-5 font-ui text-xs uppercase tracking-[0.18em] text-cream">
               Contact
             </p>
@@ -124,7 +139,7 @@ export function Footer() {
             {navigation.footer.legal.map((item) => (
               <Link
                 key={item.href}
-                href={withoutSlash(item.href)}
+                href={item.href}
                 className="transition-colors hover:text-white"
               >
                 {item.label}

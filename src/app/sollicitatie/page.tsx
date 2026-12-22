@@ -1,27 +1,27 @@
 import type { Metadata } from "next";
 
 import { APPLY_FORM_SLUG } from "@/lib/domain/applications";
-import { getPublishedForm } from "@/lib/domain/forms";
+import { publicForm } from "@/lib/domain/forms";
 import { site } from "@/lib/site";
 
 import { ApplyForm } from "./ApplyForm";
 
 export const metadata: Metadata = {
-  title: "Werken bij Chef & Serve — Aanmelden",
+  title: "Aanmelden als chef, kok of bediening",
   description:
-    "Meld je aan als chef, kok of bediening bij Chef & Serve. Laat je gegevens achter — we nemen binnen één werkdag contact op.",
-  alternates: { canonical: "/sollicitatie/" },
+    "Meld je aan als chef, kok of bediening bij Chef & Serve. Laat je gegevens achter. We nemen binnen één werkdag contact op.",
+  alternates: { canonical: "/sollicitatie" },
 };
 
 export const dynamic = "force-dynamic";
 
 export default async function SollicitatiePage() {
-  const form = await getPublishedForm(APPLY_FORM_SLUG);
+  const form = await publicForm(APPLY_FORM_SLUG);
 
   return (
     <div className="bg-bg-gray py-16 md:py-24">
       <div className="mx-auto max-w-xl px-4">
-        <p className="font-ui text-[11px] uppercase tracking-[0.18em] text-burgundy">Aanmelden</p>
+        <p className="font-ui text-xs uppercase tracking-[0.18em] text-burgundy">Aanmelden</p>
         <h1 className="mt-2 font-serif text-3xl text-ink-900 md:text-4xl">
           {form?.title ?? "Werken bij Chef & Serve"}
         </h1>

@@ -3,7 +3,6 @@
 import Link from "next/link";
 import { useRef, useState } from "react";
 
-import { withoutSlash } from "@/lib/seo";
 import { navigation, site } from "@/lib/site";
 
 /**
@@ -61,7 +60,7 @@ export function MobileMenu() {
               {[...navigation.main, { label: "Inloggen", href: "/login" }].map((item) => (
                 <li key={item.href}>
                   <Link
-                    href={withoutSlash(item.href)}
+                    href={item.href}
                     onClick={close}
                     className="block py-4 font-serif text-lg transition-colors hover:text-burgundy"
                   >

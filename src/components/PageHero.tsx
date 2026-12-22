@@ -10,7 +10,8 @@ import Image from "next/image";
  *   - Optional intro paragraph
  *   - Optional children slot (e.g. CTAs)
  *
- * Heights tuned so the hero is always presentable but doesn't dominate scroll.
+ * Heights tuned so the hero is always presentable but doesn't dominate scroll. They are a
+ * minimum: on a phone a long title with a button needs more, and the photo grows with it.
  */
 export function PageHero({
   eyebrow,
@@ -33,17 +34,17 @@ export function PageHero({
 }) {
   const heightClass =
     size === "compact"
-      ? "h-[48vh] min-h-[380px] md:h-[52vh]"
+      ? "min-h-[max(48vh,380px)] md:min-h-[max(52vh,380px)]"
       : size === "tall"
-        ? "h-[70vh] min-h-[520px]"
-        : "h-[60vh] min-h-[440px] md:h-[64vh]";
+        ? "min-h-[max(70vh,520px)]"
+        : "min-h-[max(60vh,440px)] md:min-h-[max(64vh,440px)]";
 
   const alignClass =
     align === "center" ? "items-center text-center" : "items-start text-left";
 
   return (
     <section
-      className={`relative w-full overflow-hidden bg-ink-900 text-white ${heightClass}`}
+      className={`relative flex w-full overflow-hidden bg-ink-900 text-white ${heightClass}`}
     >
       <Image
         src={image}
@@ -54,10 +55,10 @@ export function PageHero({
         className="object-cover"
       />
       {/* Dark enough for white text on the lightest photo in use (4.5:1) */}
-      <div className="absolute inset-0 bg-gradient-to-b from-black/50 via-black/65 to-black/80" />
+      <div className="absolute inset-0 bg-gradient-to-b from-black/55 via-black/65 to-black/80" />
 
       <div
-        className={`relative z-10 mx-auto flex h-full max-w-container flex-col justify-end px-4 pb-12 md:pb-20 ${alignClass}`}
+        className={`relative z-10 mx-auto flex w-full max-w-container flex-col justify-end px-4 pb-12 pt-12 md:pb-20 ${alignClass}`}
       >
         <div
           className={align === "center" ? "mx-auto max-w-3xl" : "max-w-3xl"}

@@ -1,27 +1,27 @@
 import type { Metadata } from "next";
 
 import { CLIENT_REQUEST_FORM_SLUG } from "@/lib/domain/client-requests";
-import { getPublishedForm } from "@/lib/domain/forms";
+import { publicForm } from "@/lib/domain/forms";
 import { site } from "@/lib/site";
 
 import { ClientRequestForm } from "./ClientRequestForm";
 
 export const metadata: Metadata = {
-  title: "Horecapersoneel aanvragen — Chef & Serve",
+  title: "Horecapersoneel aanvragen",
   description:
-    "Vraag chefs, koks of bediening aan bij Chef & Serve. Laat weten wat je zoekt — we koppelen je binnen 4 werkuren aan de juiste professionals.",
-  alternates: { canonical: "/horeca-personeel-aanvragen/" },
+    "Vraag een chef, kok of bediening aan bij Chef & Serve. Maarten of Gina kijkt binnen 4 werkuren naar uw aanvraag en neemt contact met u op.",
+  alternates: { canonical: "/horeca-personeel-aanvragen" },
 };
 
 export const dynamic = "force-dynamic";
 
 export default async function AanvragenPage() {
-  const form = await getPublishedForm(CLIENT_REQUEST_FORM_SLUG);
+  const form = await publicForm(CLIENT_REQUEST_FORM_SLUG);
 
   return (
     <div className="bg-bg-gray py-16 md:py-24">
       <div className="mx-auto max-w-xl px-4">
-        <p className="font-ui text-[11px] uppercase tracking-[0.18em] text-burgundy">Aanvragen</p>
+        <p className="font-ui text-xs uppercase tracking-[0.18em] text-burgundy">Aanvragen</p>
         <h1 className="mt-2 font-serif text-3xl text-ink-900 md:text-4xl">
           {form?.title ?? "Horecapersoneel aanvragen"}
         </h1>

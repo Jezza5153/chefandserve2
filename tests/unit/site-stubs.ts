@@ -10,4 +10,4 @@ stubModule("@/app/globals.css", {});
 
 // The form pages read their questions from the database. Without a form they show how to
 // reach the office.
-stubModule("@/lib/domain/forms", { getPublishedForm: () => Promise.resolve(null) });
+stubModule("@/lib/domain/forms", { publicForm: () => Promise.resolve(null) });
