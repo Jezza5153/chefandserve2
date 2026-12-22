@@ -140,8 +140,8 @@ async function main() {
   // The shift backbone follows its placements (mirrors
   // src/lib/domain/shift-status.ts rule 2 — kept inline because the worker
   // can't import src/lib). A shift is completed when it has ended AND it has at
-  // least one non-cancelled placement AND every non-cancelled placement is
-  // 'completed'. Scoped to the shifts we just touched this run, and never
+  // least one live placement (accepted, confirmed, completed) AND every live placement
+  // is 'completed'. Scoped to the shifts we just touched this run, and never
   // resurrects a 'cancelled' shift.
   const shiftIds = Array.from(new Set(flipped.map((p) => p.shift_id)));
   let completedShifts = 0;
@@ -154,12 +154,12 @@ async function main() {
         AND s.ends_at <= now()
         AND EXISTS (
           SELECT 1 FROM placements p
-          WHERE p.shift_id = s.id AND p.status NOT IN ('cancelled', 'draft')
+          WHERE p.shift_id = s.id AND p.status IN ('accepted', 'confirmed', 'completed')
         )
         AND NOT EXISTS (
           SELECT 1 FROM placements p
           WHERE p.shift_id = s.id
-            AND p.status NOT IN ('cancelled', 'draft', 'completed')
+            AND p.status IN ('accepted', 'confirmed')
         )
       RETURNING s.id
     ` as Array<{ id: string }>;
