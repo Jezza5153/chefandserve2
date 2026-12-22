@@ -3,6 +3,11 @@
 import { useMemo, useState, useTransition } from "react";
 import { useRouter } from "next/navigation";
 
+import { fill, INTL_TAG } from "@/lib/i18n/locales";
+import { useLocale, useT } from "@/lib/i18n/LocaleProvider";
+
+import { readTap, type Period } from "./pick-days";
+
 type Props = {
   weeks: number; // typically 8
   /** Server-side set of ISO YYYY-MM-DD strings that are currently BLOCKED. */
@@ -41,10 +46,21 @@ export function AvailabilityCalendar({
   setRange,
 }: Props) {
   const router = useRouter();
+  const t = useT();
+  const locale = useLocale();
   const [pending, startTransition] = useTransition();
   const [blocked, setBlocked] = useState(() => new Set(initialBlockedDates));
-  const [rangeStart, setRangeStart] = useState<string | null>(null);
+  const [period, setPeriod] = useState<Period | null>(null);
+  const [saved, setSaved] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
+
+  // The quick buttons above the calendar change these days too.
+  const savedDays = initialBlockedDates.join();
+  const [shownDays, setShownDays] = useState(savedDays);
+  if (savedDays !== shownDays) {
+    setShownDays(savedDays);
+    setBlocked(new Set(initialBlockedDates));
+  }
 
   const today = useMemo(() => {
     const t = new Date();
@@ -63,64 +79,57 @@ export function AvailabilityCalendar({
     return out;
   }, [start, weeks]);
 
-  async function flip(date: Date) {
-    setError(null);
-    if (date < today) return;
-    const iso = isoDate(date);
-    const wasBlocked = blocked.has(iso);
-    const nextBlocked = !wasBlocked;
+  const dayLabel = (iso: string) =>
+    new Date(iso).toLocaleDateString(INTL_TAG[locale], {
+      weekday: "short",
+      day: "numeric",
+      month: "long",
+      timeZone: "UTC",
+    });
 
-    // Optimistic update
-    const optimistic = new Set(blocked);
-    if (nextBlocked) optimistic.add(iso);
-    else optimistic.delete(iso);
-    setBlocked(optimistic);
-
+  /** Show the days in their new state right away; put them back when saving fails. */
+  function save(days: string[], block: boolean, action: () => Promise<void>, message: string | null = null) {
+    const next = new Set(blocked);
+    for (const d of days) {
+      if (block) next.add(d);
+      else next.delete(d);
+    }
+    setBlocked(next);
     startTransition(async () => {
       try {
-        await toggleDate(iso, nextBlocked);
+        await action();
+        setSaved(message);
         router.refresh();
-      } catch (e) {
-        // Rollback
+      } catch {
         setBlocked(blocked);
-        setError(e instanceof Error ? e.message : "Kon niet opslaan");
+        setError(t.availability.calendarError);
       }
     });
   }
 
-  async function handleClick(date: Date, shift: boolean) {
+  function handleClick(date: Date, shift: boolean) {
     if (date < today) return;
-    const iso = isoDate(date);
-
-    if (shift && rangeStart) {
-      // Range select — figure out the end (chronological)
-      const startIso = rangeStart < iso ? rangeStart : iso;
-      const endIso = rangeStart < iso ? iso : rangeStart;
-      setRangeStart(null);
-      setError(null);
-      // Optimistic: block every date in the range
-      const optimistic = new Set(blocked);
-      const cur = new Date(startIso);
-      const end = new Date(endIso);
-      while (cur <= end) {
-        optimistic.add(isoDate(cur));
-        cur.setDate(cur.getDate() + 1);
-      }
-      setBlocked(optimistic);
-      startTransition(async () => {
-        try {
-          await setRange(startIso, endIso, true);
-          router.refresh();
-        } catch (e) {
-          setBlocked(blocked);
-          setError(e instanceof Error ? e.message : "Kon niet opslaan");
-        }
-      });
-    } else if (shift) {
-      setRangeStart(iso);
-    } else {
-      flip(date);
+    setError(null);
+    setSaved(null);
+    const tap = readTap(isoDate(date), period, shift);
+    if (tap.kind === "from") {
+      setPeriod({ from: tap.day });
+      return;
     }
+    setPeriod(null);
+    if (tap.kind === "flip") {
+      const block = !blocked.has(tap.day);
+      save([tap.day], block, () => toggleDate(tap.day, block));
+      return;
+    }
+    const from = tap.days[0];
+    const to = tap.days[tap.days.length - 1];
+    save(
+      tap.days,
+      true,
+      () => setRange(from, to, true),
+      fill(t.availability.periodSaved, { from: dayLabel(from), to: dayLabel(to) }),
+    );
   }
 
   // Group days by month for headings
@@ -146,19 +155,53 @@ export function AvailabilityCalendar({
         <p className="font-ui text-[10px] uppercase tracking-[0.18em] text-burgundy">
           Tip
         </p>
-        <p className="mt-1">
-          <strong>Klik</strong> een dag om hem te blokkeren (rood) of weer
-          beschikbaar te maken (groen). <strong>Shift-klik</strong> om twee
-          dagen te selecteren — alles ertussen wordt geblokkeerd
-          (handig voor vakantie).
-        </p>
+        <p className="mt-1">{t.availability.calendarTip}</p>
       </div>
 
-      {error && (
-        <p className="mt-3 rounded border border-burgundy/30 bg-burgundy/5 px-4 py-2 text-sm text-burgundy">
-          ⚠ {error}
-        </p>
+      {!period && (
+        <button
+          type="button"
+          disabled={pending}
+          onClick={() => {
+            setSaved(null);
+            setError(null);
+            setPeriod({ from: null });
+          }}
+          className="mt-3 min-h-[44px] rounded-full border border-burgundy/40 bg-white px-5 font-ui text-[12px] font-medium text-burgundy hover:bg-burgundy/5 disabled:opacity-50"
+        >
+          {t.availability.periodButton}
+        </button>
       )}
+
+      {/* Stays in view while the chef scrolls to a later month. */}
+      <div className="sticky top-2 z-10 mt-3 text-sm">
+        {period && (
+          <div className="flex items-center justify-between gap-3 rounded-lg border-2 border-burgundy bg-white px-4 py-2 shadow">
+            <p role="status" className="text-ink-900">
+              {period.from
+                ? fill(t.availability.periodLast, { day: dayLabel(period.from) })
+                : t.availability.periodFirst}
+            </p>
+            <button
+              type="button"
+              onClick={() => setPeriod(null)}
+              className="min-h-[44px] shrink-0 px-2 font-medium text-burgundy"
+            >
+              {t.common.cancel}
+            </button>
+          </div>
+        )}
+        {saved && (
+          <p role="status" className="rounded border border-emerald-200 bg-emerald-50 px-4 py-2 text-emerald-800">
+            ✓ {saved}
+          </p>
+        )}
+        {error && (
+          <p role="alert" className="rounded border border-burgundy/30 bg-white px-4 py-2 text-burgundy">
+            ⚠ {error}
+          </p>
+        )}
+      </div>
 
       <div className="mt-6 space-y-8">
         {months.map((m) => (
@@ -189,7 +232,7 @@ export function AvailabilityCalendar({
                 const isPast = d < today;
                 const isToday = d.getTime() === today.getTime();
                 const isBlocked = blocked.has(iso);
-                const isRangeStart = rangeStart === iso;
+                const isRangeStart = period?.from === iso;
                 // Today ring beats the range ring (range ring still wins
                 // if the user explicitly shift-clicked today as the anchor).
                 const ring = isRangeStart

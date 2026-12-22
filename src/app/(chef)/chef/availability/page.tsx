@@ -23,6 +23,7 @@ import { db } from "@/lib/db/client";
 import { chefAvailability, chefs, shifts } from "@/lib/db/schema";
 import { recordAuditFromRequest } from "@/lib/audit";
 import { recordChefEvent } from "@/lib/chef-events";
+import { confirmDays } from "@/lib/domain/chef-availability";
 import { sanitizeSkillTags, skillTagsByCategory } from "@/lib/domain/skill-tags";
 import { amsterdamCalendarDayUTC } from "@/lib/tz-day";
 import { getI18n } from "@/lib/i18n/server";
@@ -53,7 +54,7 @@ const AVOID_KEYS = ["zorg", "ontbijt", "late_night", "banqueting", "events"] as 
 const START_HOURS = ["", "6", "7", "8", "9", "10", "12"] as const;
 
 /** Resolve the chef record bound to the current session. Throws on mismatch. */
-async function requireChefSelf(): Promise<{ chefId: string }> {
+async function requireChefSelf(): Promise<{ chefId: string; userId: string }> {
   const session = await requireAuth("/chef/availability");
   const [chef] = await db
     .select({ id: chefs.id })
@@ -65,7 +66,7 @@ async function requireChefSelf(): Promise<{ chefId: string }> {
     // them. Send them home.
     redirect("/chef");
   }
-  return { chefId: chef.id };
+  return { chefId: chef.id, userId: session.user.id };
 }
 
 function parseIsoDate(iso: string): Date {
@@ -277,84 +278,16 @@ async function repeatLastWeek(): Promise<void> {
   revalidatePath("/chef/availability");
 }
 
-/** CHEF-PR1: save chef-authored work preferences (feeds matching later). */
-/* FLYWHEEL: the positive half of availability. Every other action on this page writes
- * available:false (blocking); until now a chef could never SAY "ik kan die dag". Explicit
- * available:true rows upgrade the whole chain — "no row" means unknown, a true row means
- * the chef themself confirmed — and matching/the bench strip read exactly this table. */
-async function confirmDays(fd: FormData): Promise<void> {
+/** FLYWHEEL: the chef says "ik kan die dag". Matching and the bench strip read these rows. */
+async function confirmDaysAction(fd: FormData): Promise<void> {
   "use server";
-  const { chefId } = await requireChefSelf();
-  // Amsterdam day anchor — same convention as quickBlock/repeatLastWeek. Plain UTC
-  // midnight is a different day between 00:00–02:00 Amsterdam in summer.
-  const today = amsTodayUtcMidnight();
-  const max = new Date(today);
-  max.setUTCDate(max.getUTCDate() + 14);
-
-  // The strip is a TOGGLE over the 7-day window: ticked = confirm, unticked = withdraw.
-  // The window's day list is derived server-side so the diff never trusts client state.
-  const submitted = new Set(
-    fd.getAll("days").map(String).filter((d) => /^\d{4}-\d{2}-\d{2}$/.test(d)),
-  );
-  const windowDays: Date[] = [];
-  for (let i = 0; i < 7; i++) {
-    const d = new Date(today);
-    d.setUTCDate(d.getUTCDate() + i);
-    if (d <= max) windowDays.push(d);
-  }
-
-  // Server-side blocked guard: the checkbox `disabled` is client decoration; a replayed
-  // POST must not silently flip a chef's own block to beschikbaar.
-  const blockedRows = await db
-    .select({ date: chefAvailability.date })
-    .from(chefAvailability)
-    .where(
-      and(
-        eq(chefAvailability.chefId, chefId),
-        gte(chefAvailability.date, today),
-        eq(chefAvailability.available, false),
-      ),
-    );
-  const blocked = new Set(blockedRows.map((r) => isoOf(new Date(r.date))));
-
-  const confirm = windowDays.filter((d) => submitted.has(isoOf(d)) && !blocked.has(isoOf(d)));
-  const withdraw = windowDays.filter((d) => !submitted.has(isoOf(d)));
-
-  if (confirm.length > 0) {
-    await db
-      .insert(chefAvailability)
-      .values(confirm.map((d) => ({ chefId, date: d, available: true })))
-      .onConflictDoUpdate({
-        target: [chefAvailability.chefId, chefAvailability.date],
-        set: { available: true },
-      });
-  }
-  if (withdraw.length > 0) {
-    // Withdrawal deletes ONLY explicit available:true rows (back to "unknown") —
-    // it never touches blocks.
-    await db
-      .delete(chefAvailability)
-      .where(
-        and(
-          eq(chefAvailability.chefId, chefId),
-          eq(chefAvailability.available, true),
-          inArray(chefAvailability.date, withdraw),
-        ),
-      );
-  }
-
-  // Same traceability as every sibling action on this page (AVG: personal-data write).
-  await recordAuditFromRequest({
-    userId: chefId,
-    action: "chef.availability_confirmed",
-    resource: "chef_availability",
-    resourceId: chefId,
-    after: { confirmed: confirm.length, withdrawn: withdraw.length },
-  });
-  await recordChefEvent({ chefId, eventType: "availability_updated", entityType: "availability" });
+  const { chefId, userId } = await requireChefSelf();
+  const result = await confirmDays({ chefId, userId, days: fd.getAll("days").map(String) });
   revalidatePath("/chef/availability");
+  redirect(`/chef/availability${result.ok ? "" : `?error=${result.error}`}#beschikbaar`);
 }
 
+/** CHEF-PR1: save chef-authored work preferences (feeds matching later). */
 async function savePreferences(fd: FormData): Promise<void> {
   "use server";
   const { chefId } = await requireChefSelf();
@@ -402,9 +335,15 @@ async function savePreferences(fd: FormData): Promise<void> {
 
 const QUICK_SCOPES = ["today", "tomorrow", "weekend", "week"] as const;
 
-export default async function ChefAvailabilityPage() {
+export default async function ChefAvailabilityPage({
+  searchParams,
+}: {
+  searchParams: Promise<{ error?: string }>;
+}) {
   const { chefId } = await requireChefSelf();
   const { dict: t } = await getI18n();
+  const { error } = await searchParams;
+  const confirmError = error === "no_days" || error === "failed" ? t.availability.confirmErrors[error] : null;
   const chef = await db.query.chefs.findFirst({ where: eq(chefs.id, chefId) });
 
   // Load blocked rows for the next 8 weeks (anything else = available).
@@ -494,14 +433,19 @@ export default async function ChefAvailabilityPage() {
       <section id="beschikbaar" className={`${card} border-emerald-200`}>
         <p className={sectionLabel}>{t.availability.confirmTitle}</p>
         <p className="mt-1 text-sm text-ink-700">{t.availability.confirmIntro}</p>
-        {confirmedDates.size > 0 && (
+        {confirmedDates.size > 0 && !confirmError && (
           <p className="mt-2 rounded bg-emerald-50 px-3 py-2 text-sm text-emerald-800">
             ✓ {payoffCount > 0
               ? t.availability.confirmPayoff.replace("{n}", String(payoffCount))
               : t.availability.confirmSaved}
           </p>
         )}
-        <form action={confirmDays} className="mt-3">
+        {confirmError ? (
+          <p role="alert" className="mt-2 rounded border border-burgundy/30 bg-burgundy/5 px-3 py-2 text-sm text-burgundy">
+            {confirmError}
+          </p>
+        ) : null}
+        <form action={confirmDaysAction} className="mt-3">
           <div className="flex flex-wrap gap-2">
             {nextSeven.map((d) => {
               const isBlocked = blockedDates.includes(d.iso);
@@ -571,7 +515,7 @@ export default async function ChefAvailabilityPage() {
       </section>
 
       {/* 3 — Preferred work */}
-      <section className={card}>
+      <section id="voorkeuren" className={card}>
         <p className={sectionLabel}>{t.availability.prefsTitle}</p>
         <p className="mt-1 text-xs text-ink-500">{t.availability.prefsSubtext}</p>
         <form action={savePreferences} className="mt-4 space-y-5">
