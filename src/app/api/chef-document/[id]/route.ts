@@ -4,19 +4,21 @@
  * PR-CHEF-12. Like /api/chef-photo/[id] but for ANY document type (CV,
  * certificate, id_document, etc.). Same ownership pattern:
  *   - chef themselves: always allowed for their own docs
- *   - super_admin / owner: allowed for any
+ *   - office staff who may open the chef's page (chefs.write): allowed for any
  *   - klant: allowed ONLY when doc.clientVisible=true AND status='verified'
  *     AND the klant has a CONFIRMED placement involving this chef
  *
  * Soft-deleted docs → 404. R2-not-configured → 404.
  *
- * Returns a 302 redirect to a 15-minute presigned R2 URL.
+ * Returns a 302 redirect to a 15-minute presigned R2 URL. Every visit leaves one line in the
+ * audit log; an identity paper is not handed out without it.
  */
 
 import { and, eq, inArray, isNull } from "drizzle-orm";
 import { NextResponse } from "next/server";
 
 import { auth } from "@/lib/auth";
+import { consentMissing } from "@/lib/consent";
 import { db } from "@/lib/db/client";
 import {
   chefDocuments,
@@ -25,9 +27,13 @@ import {
   placements,
   shifts,
 } from "@/lib/db/schema";
+import { logDownload } from "@/lib/download-log";
+import { hasPermission } from "@/lib/permissions";
 import { getDownloadUrl, r2IsConfigured } from "@/lib/r2";
 
 export const dynamic = "force-dynamic";
+
+const IDENTITY_PAPERS = ["id_document", "id_copy_front", "id_copy_back", "bsn_registration", "bank_card"];
 
 export async function GET(
   _request: Request,
@@ -37,11 +43,13 @@ export async function GET(
   if (!session?.user?.id) {
     return new NextResponse("Unauthorized", { status: 401 });
   }
+  if (await consentMissing(session.user)) return new NextResponse("Forbidden", { status: 403 });
   if (!r2IsConfigured()) {
     return new NextResponse("Not Found", { status: 404 });
   }
 
   const { id } = await ctx.params;
+  const userId = session.user.id;
 
   const [doc] = await db
     .select({
@@ -57,14 +65,21 @@ export async function GET(
 
   if (!doc) return new NextResponse("Not Found", { status: 404 });
 
-  const isAdmin =
-    session.user.roles?.includes("super_admin") ||
-    session.user.roles?.includes("owner");
+  const open = async () => {
+    const stop = await logDownload({
+      userId,
+      resource: "chef_documents",
+      resourceId: id,
+      details: { chefId: doc.chefId, type: doc.type },
+      required: IDENTITY_PAPERS.includes(doc.type),
+    });
+    if (stop) return stop;
+    const answer = NextResponse.redirect(await getDownloadUrl(doc.r2Key), 302);
+    answer.headers.set("Cache-Control", "no-store");
+    return answer;
+  };
 
-  if (isAdmin) {
-    const url = await getDownloadUrl(doc.r2Key);
-    return NextResponse.redirect(url, 302);
-  }
+  if (await hasPermission(session, "chefs", "write")) return open();
 
   // Owning chef
   if (session.user.kind === "chef") {
@@ -73,10 +88,7 @@ export async function GET(
       .from(chefs)
       .where(eq(chefs.id, doc.chefId))
       .limit(1);
-    if (chef?.userId === session.user.id) {
-      const url = await getDownloadUrl(doc.r2Key);
-      return NextResponse.redirect(url, 302);
-    }
+    if (chef?.userId === userId) return open();
     return new NextResponse("Forbidden", { status: 403 });
   }
 
@@ -88,7 +100,7 @@ export async function GET(
     const [client] = await db
       .select({ id: clients.id })
       .from(clients)
-      .where(eq(clients.userId, session.user.id))
+      .where(eq(clients.userId, userId))
       .limit(1);
     if (!client) return new NextResponse("Forbidden", { status: 403 });
 
@@ -109,8 +121,7 @@ export async function GET(
       return new NextResponse("Forbidden", { status: 403 });
     }
 
-    const url = await getDownloadUrl(doc.r2Key);
-    return NextResponse.redirect(url, 302);
+    return open();
   }
 
   return new NextResponse("Forbidden", { status: 403 });

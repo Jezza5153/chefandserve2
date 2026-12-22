@@ -7,13 +7,14 @@
  * hands to their accountant, until a live API is chosen.
  *
  * Optional `?status=paid|sent|draft|void|credit` filter. Owner-gated
- * (invoices.read). Euro amounts are dot-decimal for unambiguous import.
+ * (invoices.read).
  */
 import { desc, eq } from "drizzle-orm";
-import { NextResponse } from "next/server";
 
 import { db } from "@/lib/db/client";
 import { invoices } from "@/lib/db/schema";
+import { csvDownload, type CsvValue } from "@/lib/csv";
+import { logDownload } from "@/lib/download-log";
 import { requirePermission } from "@/lib/permissions";
 
 export const runtime = "nodejs";
@@ -22,19 +23,10 @@ export const dynamic = "force-dynamic";
 const STATUSES = ["draft", "sent", "paid", "void", "credit"] as const;
 type InvoiceStatus = (typeof STATUSES)[number];
 
-function csvCell(v: unknown): string {
-  if (v === null || v === undefined) return "";
-  const s = String(v);
-  return s.includes(",") || s.includes('"') || s.includes("\n")
-    ? `"${s.replace(/"/g, '""')}"`
-    : s;
-}
-
 const day = (d: Date | string | null) => (d ? new Date(d).toISOString().slice(0, 10) : "");
-const eur = (cents: number) => (cents / 100).toFixed(2);
 
 export async function GET(req: Request) {
-  await requirePermission("invoices", "read");
+  const session = await requirePermission("invoices", "read");
 
   const url = new URL(req.url);
   const statusParam = url.searchParams.get("status");
@@ -67,41 +59,30 @@ export async function GET(req: Request) {
     "external_ref",
   ];
 
-  const lines = [header.map(csvCell).join(",")];
-  for (const inv of rows) {
-    lines.push(
-      [
-        inv.number,
-        inv.billToName,
-        inv.billToKvk,
-        inv.billToBtw,
-        day(inv.periodStart),
-        day(inv.periodEnd),
-        day(inv.issueDate),
-        day(inv.dueDate),
-        eur(inv.subtotalCents),
-        (inv.vatRateBps / 100).toString(),
-        eur(inv.vatCents),
-        eur(inv.totalCents),
-        inv.status,
-        inv.sentAt ? new Date(inv.sentAt).toISOString() : "",
-        inv.paidAt ? new Date(inv.paidAt).toISOString() : "",
-        inv.externalRef,
-      ]
-        .map(csvCell)
-        .join(","),
-    );
-  }
+  const lines = rows.map((inv): CsvValue[] => [
+    inv.number,
+    inv.billToName,
+    inv.billToKvk,
+    inv.billToBtw,
+    day(inv.periodStart),
+    day(inv.periodEnd),
+    day(inv.issueDate),
+    day(inv.dueDate),
+    { cents: inv.subtotalCents },
+    inv.vatRateBps / 100,
+    { cents: inv.vatCents },
+    { cents: inv.totalCents },
+    inv.status,
+    inv.sentAt ? new Date(inv.sentAt).toISOString() : "",
+    inv.paidAt ? new Date(inv.paidAt).toISOString() : "",
+    inv.externalRef,
+  ]);
 
-  const csv = lines.join("\n") + "\n";
   const stamp = new Date().toISOString().slice(0, 10);
-  const filename = `facturen-${status ?? "alle"}-${stamp}.csv`;
-
-  return new NextResponse(csv, {
-    status: 200,
-    headers: {
-      "Content-Type": "text/csv; charset=utf-8",
-      "Content-Disposition": `attachment; filename="${filename}"`,
-    },
+  await logDownload({
+    userId: session.user.id,
+    resource: "invoices",
+    details: { rows: lines.length, status: status ?? "alle" },
   });
+  return csvDownload(`facturen-${status ?? "alle"}-${stamp}.csv`, header, lines);
 }

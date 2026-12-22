@@ -9,6 +9,7 @@
  * batchregel per chef-factuur, afgedwongen door de database: twee mensen die tegelijk een
  * batch samenstellen kunnen dan niet allebei dezelfde factuur meenemen. Een controle in
  * TypeScript zou dat wél toelaten, en geld dat twee keer weggaat komt niet vanzelf terug.
+ * Een geannuleerde batch laat zijn facturen los, zodat ze in een nieuwe batch kunnen.
  *
  * DRIE STAPPEN, ELK MET EEN MENS ERTUSSEN. Samenstellen → bestand genereren → bevestigen
  * dat de bank het heeft uitgevoerd. Het systeem praat niet met de bank; iemand downloadt
@@ -18,12 +19,13 @@
  * chef die later zijn rekeningnummer wijzigt mag niet met terugwerkende kracht veranderen
  * naar wie de betaling van vorige maand ging.
  */
-import { and, desc, eq, isNull, sql } from "drizzle-orm";
+import { and, desc, eq, inArray, isNotNull, isNull, ne, or, sql } from "drizzle-orm";
 
 import { db } from "@/lib/db/client";
 import { betaalbatchRegels, betaalbatches, chefInvoices, chefs } from "@/lib/db/schema";
+import { withTx } from "@/lib/db/tx";
 import { decryptPii } from "@/lib/crypto";
-import { recordAuditFromRequest } from "@/lib/audit";
+import { recordAuditCore, recordAuditFromRequest, stampFromRequest } from "@/lib/audit";
 import { bouwSepaBestand, isGeldigIban, type SepaBetaling } from "@/lib/sepa";
 import { getMoneyAssumptions } from "@/lib/business-settings";
 
@@ -209,6 +211,24 @@ export async function genereerSepa(batchId: string, actorUserId: string): Promis
   if (batch.status === "paid") return { ok: false, error: "Deze batch is al als betaald gemarkeerd." };
   if (batch.status === "cancelled") return { ok: false, error: "Deze batch is geannuleerd." };
 
+  // De facturen opnieuw bekijken: sinds het samenstellen kan er één buiten de bank om zijn betaald.
+  const vervallen = await db
+    .select({ naam: betaalbatchRegels.naamSnapshot })
+    .from(betaalbatchRegels)
+    .innerJoin(chefInvoices, eq(chefInvoices.id, betaalbatchRegels.chefInvoiceId))
+    .where(
+      and(
+        eq(betaalbatchRegels.batchId, batchId),
+        or(ne(chefInvoices.status, "approved"), isNotNull(chefInvoices.paidAt)),
+      ),
+    );
+  if (vervallen.length > 0) {
+    return {
+      ok: false,
+      error: `De factuur van ${vervallen.map((v) => v.naam).join(", ")} staat niet meer open. Annuleer deze batch en stel een nieuwe samen.`,
+    };
+  }
+
   const aannames = (await getMoneyAssumptions()) as Record<string, unknown>;
   const eigenIban = String(aannames.companyIban ?? "");
   const eigenNaam = String(aannames.companyName ?? "Chef & Serve");
@@ -242,18 +262,31 @@ export async function genereerSepa(batchId: string, actorUserId: string): Promis
   // Checksum van de inhoud, zodat je later kunt zien of het bestand dat je uploadde
   // hetzelfde is als wat wij hebben gemaakt.
   const checksum = await checksumVan(res.xml);
-  await db
-    .update(betaalbatches)
-    .set({ status: "generated", gegenereerdOp: new Date(), bestandChecksum: checksum, updatedAt: new Date() })
-    .where(and(eq(betaalbatches.id, batchId), sql`${betaalbatches.status} in ('concept','generated')`));
-
-  await recordAuditFromRequest({
+  const stempel = await stampFromRequest({
     userId: actorUserId,
     action: "betaalbatches.file_generated",
     resource: "betaalbatches",
     resourceId: batchId,
     after: { nummer: batch.nummer, regels: regels.length, checksum },
-  }).catch(() => {});
+  });
+  // Eén transactie: zonder regel in de audit geen bestand met rekeningnummers.
+  let gemaakt = false;
+  try {
+    gemaakt = await withTx(async (tx) => {
+      const rij = await tx
+        .update(betaalbatches)
+        .set({ status: "generated", gegenereerdOp: new Date(), bestandChecksum: checksum, updatedAt: new Date() })
+        .where(and(eq(betaalbatches.id, batchId), inArray(betaalbatches.status, ["concept", "generated"])))
+        .returning({ id: betaalbatches.id });
+      if (rij.length === 0) return false;
+      await recordAuditCore(stempel, tx);
+      return true;
+    });
+  } catch (err) {
+    console.error("[betaalbatch] bestand niet vastgelegd:", err instanceof Error ? err.message : "unknown");
+    return { ok: false, error: "Het bankbestand is niet gemaakt: we konden niet vastleggen wie het ophaalt. Probeer het zo nog eens." };
+  }
+  if (!gemaakt) return { ok: false, error: "Deze batch is intussen betaald of geannuleerd." };
 
   return { ok: true, xml: res.xml, bestandsnaam: `${batch.nummer}.xml` };
 }
@@ -270,37 +303,75 @@ async function checksumVan(tekst: string): Promise<string> {
  * Separate from generating the file on purpose: a bank can refuse a batch, and marking
  * invoices paid off a file that was never executed is how a chef stops being paid while
  * the system insists they were.
+ *
+ * Batch and invoices in one transaction: an invoice left open in a paid batch could not be
+ * settled anymore, by hand or in a new batch.
  */
 export async function markeerBetaald(batchId: string, actorUserId: string): Promise<{ ok: true; aantal: number } | { ok: false; error: string }> {
-  const geclaimd = await db
-    .update(betaalbatches)
-    .set({ status: "paid", betaaldOp: new Date(), betaaldDoor: actorUserId, updatedAt: new Date() })
-    .where(and(eq(betaalbatches.id, batchId), eq(betaalbatches.status, "generated")))
-    .returning({ id: betaalbatches.id, nummer: betaalbatches.nummer });
-  if (geclaimd.length === 0) {
-    return { ok: false, error: "Alleen een batch waarvan het bestand is gegenereerd kan op betaald gezet worden." };
-  }
-
-  const regels = (await db.select({ invoiceId: betaalbatchRegels.chefInvoiceId }).from(betaalbatchRegels).where(eq(betaalbatchRegels.batchId, batchId))) as { invoiceId: string | null }[];
-  let aantal = 0;
-  for (const r of regels) {
-    if (!r.invoiceId) continue;
-    const u = await db
-      .update(chefInvoices)
-      .set({ status: "paid", paidAt: new Date(), updatedAt: new Date() })
-      .where(and(eq(chefInvoices.id, r.invoiceId), isNull(chefInvoices.paidAt)))
-      .returning({ id: chefInvoices.id });
-    aantal += u.length;
-  }
-
-  await recordAuditFromRequest({
+  const stempel = await stampFromRequest({
     userId: actorUserId,
     action: "betaalbatches.marked_paid",
     resource: "betaalbatches",
     resourceId: batchId,
-    after: { nummer: geclaimd[0].nummer, facturen: aantal },
-  }).catch(() => {});
+  });
+  const aantal = await withTx(async (tx) => {
+    const nu = new Date();
+    const [batch] = await tx
+      .update(betaalbatches)
+      .set({ status: "paid", betaaldOp: nu, betaaldDoor: actorUserId, updatedAt: nu })
+      .where(and(eq(betaalbatches.id, batchId), eq(betaalbatches.status, "generated")))
+      .returning({ nummer: betaalbatches.nummer });
+    if (!batch) return null;
+    const regels = tx
+      .select({ invoiceId: betaalbatchRegels.chefInvoiceId })
+      .from(betaalbatchRegels)
+      .where(eq(betaalbatchRegels.batchId, batchId));
+    const facturen = await tx
+      .update(chefInvoices)
+      .set({ status: "paid", paidAt: nu, updatedAt: nu })
+      .where(and(inArray(chefInvoices.id, regels), isNull(chefInvoices.paidAt)))
+      .returning({ id: chefInvoices.id });
+    await recordAuditCore({ ...stempel, after: { nummer: batch.nummer, facturen: facturen.length } }, tx);
+    return facturen.length;
+  });
+  if (aantal === null) {
+    return { ok: false, error: "Alleen een batch waarvan het bestand is gegenereerd kan op betaald gezet worden." };
+  }
   return { ok: true, aantal };
+}
+
+/**
+ * Annuleer een batch die nog niet betaald is. De facturen komen weer open te staan.
+ *
+ * De unieke index telt ook regels van een geannuleerde batch, dus de regel laat zijn factuur
+ * los. Naam, bedrag en omschrijving blijven staan; welke facturen het waren staat in de audit.
+ */
+export async function annuleerBetaalbatch(batchId: string, actorUserId: string): Promise<{ ok: true } | { ok: false; error: string }> {
+  const stempel = await stampFromRequest({
+    userId: actorUserId,
+    action: "betaalbatches.cancelled",
+    resource: "betaalbatches",
+    resourceId: batchId,
+  });
+  const geannuleerd = await withTx(async (tx) => {
+    const batch = await tx
+      .update(betaalbatches)
+      .set({ status: "cancelled", updatedAt: new Date() })
+      .where(and(eq(betaalbatches.id, batchId), inArray(betaalbatches.status, ["concept", "generated"])))
+      .returning({ nummer: betaalbatches.nummer });
+    if (batch.length === 0) return false;
+    const regels = await tx
+      .select({ invoiceId: betaalbatchRegels.chefInvoiceId })
+      .from(betaalbatchRegels)
+      .where(eq(betaalbatchRegels.batchId, batchId));
+    await tx.update(betaalbatchRegels).set({ chefInvoiceId: null }).where(eq(betaalbatchRegels.batchId, batchId));
+    await recordAuditCore(
+      { ...stempel, before: { nummer: batch[0].nummer, chefInvoiceIds: regels.map((r) => r.invoiceId) } },
+      tx,
+    );
+    return true;
+  });
+  return geannuleerd ? { ok: true } : { ok: false, error: "Deze batch is al betaald of geannuleerd." };
 }
 
 export async function listBetaalbatches(limit = 25) {

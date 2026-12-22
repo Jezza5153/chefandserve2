@@ -9,8 +9,8 @@
  *   4. (Optional) Client calls `confirmChefDocumentUpload(documentId)` to mark complete
  *
  * Download:
- *   - Server-rendered <Link href={await getChefDocumentDownloadUrl(docId)}>
- *   - URL is a short-lived presigned R2 GET — never exposes credentials
+ *   - always through /api/chef-document/[id]: it checks who asks and writes it down, then
+ *     redirects to a short-lived presigned R2 GET
  */
 
 import { and, eq, isNull } from "drizzle-orm";
@@ -20,7 +20,6 @@ import { chefDocuments } from "@/lib/db/schema";
 import { recordAuditFromRequest } from "@/lib/audit";
 import {
   chefDocumentKey,
-  getDownloadUrl,
   getUploadUrl,
   isAllowedFile,
   r2IsConfigured,
@@ -97,7 +96,7 @@ export async function requestChefDocumentUpload(args: {
 }
 
 /**
- * Return all non-deleted documents for a chef, with fresh download URLs.
+ * Return all non-deleted documents for a chef, with the address to open each one.
  */
 export type ChefDocumentListItem = {
   id: string;
@@ -121,25 +120,19 @@ export async function listChefDocuments(chefId: string): Promise<ChefDocumentLis
     )
     .orderBy(chefDocuments.createdAt);
 
-  const base = (r: (typeof rows)[number], downloadUrl: string): ChefDocumentListItem => ({
+  // Without R2 there is nothing to open.
+  const canOpen = r2IsConfigured();
+  return rows.map((r) => ({
     id: r.id,
     type: r.type as DocumentType,
     filename: r.filename,
     mimeType: r.mimeType,
     sizeBytes: r.sizeBytes,
-    downloadUrl,
+    downloadUrl: canOpen ? `/api/chef-document/${r.id}` : "",
     createdAt: r.createdAt,
     expiresAt: r.expiresAt ?? null,
     verifiedAt: r.verifiedAt ?? null,
-  });
-
-  if (!r2IsConfigured()) {
-    // Without R2, we can't generate download URLs. Skip them.
-    return rows.map((r) => base(r, ""));
-  }
-
-  // Generate fresh signed URLs (each call gets a new one — short TTL is fine)
-  return Promise.all(rows.map(async (r) => base(r, await getDownloadUrl(r.r2Key))));
+  }));
 }
 
 /** Ownership-checked soft-delete for the chef's own documents area (CHEF-PR7). */

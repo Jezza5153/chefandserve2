@@ -26,25 +26,18 @@ import {
   payrollBatches,
   shiftHours,
   shifts, chefExpenseClaims } from "@/lib/db/schema";
+import { csvDownload, type CsvValue } from "@/lib/csv";
+import { logDownload } from "@/lib/download-log";
 import { requirePermission } from "@/lib/permissions";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
 
-function csvCell(v: unknown): string {
-  if (v === null || v === undefined) return "";
-  const s = String(v);
-  if (s.includes(",") || s.includes('"') || s.includes("\n")) {
-    return `"${s.replace(/"/g, '""')}"`;
-  }
-  return s;
-}
-
 export async function GET(
   _req: Request,
   ctx: { params: Promise<{ id: string }> },
 ) {
-  await requirePermission("payroll", "export");
+  const session = await requirePermission("payroll", "export");
   const { id } = await ctx.params;
 
   const [batch] = await db
@@ -53,6 +46,10 @@ export async function GET(
     .where(eq(payrollBatches.id, id))
     .limit(1);
   if (!batch) return new NextResponse("Not found", { status: 404 });
+  // Its hours may already be in another file.
+  if (batch.status === "void") {
+    return new NextResponse("Deze batch is geannuleerd. Gebruik de nieuwe batch.", { status: 409 });
+  }
 
   const rows = await db
     .select({
@@ -114,71 +111,58 @@ export async function GET(
     }
   }
 
-  const lines: string[] = [];
-  lines.push(
-    [
-      "batch_id",
-      "line_id",
-      "shift_hours_id",
-      "chef_external_id",
-      "chef_name",
-      "client_external_id",
-      "client_name",
-      "shift_date",
-      "started_at",
-      "ended_at",
-      "break_minutes",
-      "worked_minutes",
-      "chef_rate_cents",
-      "chef_amount_cents",
-      "client_rate_cents",
-      "client_amount_cents",
-      // Nieuw: onderscheidt een urenregel van een doorbelaste declaratie. Zonder deze
-      // kolom zou Payingit twee wezenlijk verschillende regels als hetzelfde lezen.
-      "regel_soort",
-      "omschrijving",
-    ]
-      .map(csvCell)
-      .join(","),
-  );
-  for (const r of rows) {
-    lines.push(
-      [
-        batch.id,
-        r.lineId,
-        r.shiftHoursId ?? "",
-        (r.chefId ? chefRefs.get(r.chefId) : "") ?? "",
-        r.chefName ?? "",
-        (r.clientId ? clientRefs.get(r.clientId) : "") ?? "",
-        r.clientName ?? "",
-        // Een declaratie heeft geen dienst; dan is de indiendatum de enige datum die klopt.
-        (r.shiftStart ? new Date(r.shiftStart) : r.claimCreatedAt ? new Date(r.claimCreatedAt) : new Date())
-          .toISOString()
-          .slice(0, 10),
-        r.h?.startedAt ? new Date(r.h.startedAt).toISOString() : "",
-        r.h?.endedAt ? new Date(r.h.endedAt).toISOString() : "",
-        r.h?.breakMinutes ?? "",
-        r.h?.workedMinutes ?? "",
-        r.h?.chefRateCents ?? "",
-        r.amount,
-        r.h?.clientRateCents ?? "",
-        r.clientAmount,
-        r.claimId ? "declaratie" : "uren",
-        r.claimId ? `${r.claimCategory ?? "declaratie"}${r.claimDescription ? ` — ${r.claimDescription}` : ""}` : "",
-      ]
-        .map(csvCell)
-        .join(","),
-    );
-  }
+  const header = [
+    "batch_id",
+    "line_id",
+    "shift_hours_id",
+    "chef_external_id",
+    "chef_name",
+    "client_external_id",
+    "client_name",
+    "shift_date",
+    "started_at",
+    "ended_at",
+    "break_minutes",
+    "worked_minutes",
+    "chef_rate_cents",
+    "chef_amount_cents",
+    "client_rate_cents",
+    "client_amount_cents",
+    // Nieuw: onderscheidt een urenregel van een doorbelaste declaratie. Zonder deze
+    // kolom zou Payingit twee wezenlijk verschillende regels als hetzelfde lezen.
+    "regel_soort",
+    "omschrijving",
+  ];
+  const lines = rows.map((r): CsvValue[] => [
+    batch.id,
+    r.lineId,
+    r.shiftHoursId ?? "",
+    (r.chefId ? chefRefs.get(r.chefId) : "") ?? "",
+    r.chefName ?? "",
+    (r.clientId ? clientRefs.get(r.clientId) : "") ?? "",
+    r.clientName ?? "",
+    // Een declaratie heeft geen dienst; dan is de indiendatum de enige datum die klopt.
+    (r.shiftStart ? new Date(r.shiftStart) : r.claimCreatedAt ? new Date(r.claimCreatedAt) : new Date())
+      .toISOString()
+      .slice(0, 10),
+    r.h?.startedAt ? new Date(r.h.startedAt).toISOString() : "",
+    r.h?.endedAt ? new Date(r.h.endedAt).toISOString() : "",
+    r.h?.breakMinutes ?? "",
+    r.h?.workedMinutes ?? "",
+    r.h?.chefRateCents ?? "",
+    r.amount,
+    r.h?.clientRateCents ?? "",
+    r.clientAmount,
+    r.claimId ? "declaratie" : "uren",
+    r.claimId ? `${r.claimCategory ?? "declaratie"}${r.claimDescription ? ` — ${r.claimDescription}` : ""}` : "",
+  ]);
 
-  const csv = lines.join("\n") + "\n";
-  const filename = `payroll-batch-${batch.id.slice(0, 8)}.csv`;
-
-  return new NextResponse(csv, {
-    status: 200,
-    headers: {
-      "Content-Type": "text/csv; charset=utf-8",
-      "Content-Disposition": `attachment; filename="${filename}"`,
-    },
+  const stop = await logDownload({
+    userId: session.user.id,
+    resource: "payroll_batches",
+    resourceId: batch.id,
+    details: { rows: lines.length },
+    required: true,
   });
+  return stop ?? csvDownload(`payroll-batch-${batch.id.slice(0, 8)}.csv`, header, lines);
 }
