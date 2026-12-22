@@ -14,7 +14,7 @@
  * Auth is the CALLER's responsibility — these helpers do not check roles.
  */
 
-import { and, eq, inArray } from "drizzle-orm";
+import { and, asc, eq, inArray, ne } from "drizzle-orm";
 
 import { db } from "@/lib/db/client";
 import { recordAuditCore, stampFromRequest } from "@/lib/audit";
@@ -25,70 +25,151 @@ import {
   clients,
   shiftHours,
   shifts,
+  type ShiftHours,
 } from "@/lib/db/schema";
 import { recipientsForClient } from "@/lib/domain/client-recipients";
 import { sendEmail } from "@/lib/email";
 import {
+  approvalRefusedText,
+  chefPaymentStep,
   computeChefAmountCents,
-  formatEuro,
+  formatShiftDay,
   formatWorkedMinutes,
+  type ApprovalRefusal,
   type HoursStatus,
 } from "@/lib/hours-labels";
 import {
   createNotification,
   notifyUser,
-  enqueueIntegrationEvent,
   recordEmailMessage,
 } from "@/lib/integrations";
 
 import { HoursApprovedChefEmail } from "@/emails/HoursApprovedChefEmail";
 import { HoursApprovedKlantEmail } from "@/emails/HoursApprovedKlantEmail";
 import { HoursRejectedByAdminEmail } from "@/emails/HoursRejectedByAdminEmail";
+import { HoursSubmittedKlantEmail } from "@/emails/HoursSubmittedKlantEmail";
 import { RatingPendingKlantEmail } from "@/emails/RatingPendingKlantEmail";
 
-/**
- * Bulk-approve eligibility rules.
- *
- * Returns true when a `client_signed` row is safe to one-click approve:
- *   - worked time is within scheduled ±30 min
- *   - no chef or klant notes (anything weird → manual review)
- *   - both rates are set
- *
- * These rules are deliberately strict. Anything ambiguous routes to the
- * detail page where Maarten reviews + approves manually.
- */
-export function isMagicApproveEligible(row: {
-  status: string;
-  startedAt: Date | string;
-  endedAt: Date | string;
-  breakMinutes: number;
-  chefRateCents: number;
-  clientRateCents: number;
-  chefNotes: string | null;
-  clientNotes: string | null;
-  shiftStart: Date | string;
-  shiftEnd: Date | string;
-}): boolean {
-  if (row.status !== "client_signed") return false;
-  if (row.chefNotes && row.chefNotes.trim()) return false;
-  if (row.clientNotes && row.clientNotes.trim()) return false;
-  if (!row.chefRateCents || !row.clientRateCents) return false;
+type HoursToReview = Pick<
+  ShiftHours,
+  | "startedAt"
+  | "endedAt"
+  | "breakMinutes"
+  | "chefRateCents"
+  | "clientRateCents"
+  | "chefNotes"
+  | "clientNotes"
+> & { shiftStart: Date; shiftEnd: Date };
 
-  const scheduledMin =
-    (new Date(row.shiftEnd).getTime() - new Date(row.shiftStart).getTime()) /
-    60000;
-  const actualMin =
-    (new Date(row.endedAt).getTime() - new Date(row.startedAt).getTime()) /
-      60000 -
-    row.breakMinutes;
-  return Math.abs(actualMin - scheduledMin) <= 30;
+/** Worked minutes minus planned minutes. */
+export function deviationMinutes(row: HoursToReview): number {
+  const planned = row.shiftEnd.getTime() - row.shiftStart.getTime();
+  const worked = row.endedAt.getTime() - row.startedAt.getTime();
+  return Math.round((worked - planned) / 60000) - row.breakMinutes;
+}
+
+/**
+ * What a person has to look at before these hours may be approved; null when
+ * nothing stands out. Only rows without a remark can be approved from the queue
+ * in one click or in bulk, the rest goes through the detail page.
+ */
+export function hoursRemark(
+  row: HoursToReview,
+): Exclude<ApprovalRefusal, "stale" | "failed"> | null {
+  if (!row.chefRateCents || !row.clientRateCents) return "no_rate";
+  if (Math.abs(deviationMinutes(row)) > 30) return "deviates";
+  if (row.chefNotes?.trim()) return "chef_note";
+  if (row.clientNotes?.trim()) return "client_note";
+  return null;
+}
+
+/**
+ * Tell the client that a chef's hours are waiting for a signature: bell and mail.
+ * The amount is the client price. What the chef earns never goes to a client.
+ */
+export async function announceHoursToSign(hoursId: string): Promise<void> {
+  const [row] = await db
+    .select({
+      clientId: shiftHours.clientId,
+      shiftId: shiftHours.shiftId,
+      startedAt: shiftHours.startedAt,
+      endedAt: shiftHours.endedAt,
+      breakMinutes: shiftHours.breakMinutes,
+      workedMinutes: shiftHours.workedMinutes,
+      clientRateCents: shiftHours.clientRateCents,
+      chefName: chefs.fullName,
+      clientName: clients.companyName,
+      clientUserId: clients.userId,
+      shiftStart: shifts.startsAt,
+      shiftEnd: shifts.endsAt,
+    })
+    .from(shiftHours)
+    .innerJoin(chefs, eq(chefs.id, shiftHours.chefId))
+    .innerJoin(clients, eq(clients.id, shiftHours.clientId))
+    .innerJoin(shifts, eq(shifts.id, shiftHours.shiftId))
+    .where(eq(shiftHours.id, hoursId))
+    .limit(1);
+  if (!row) return;
+
+  const path = `/client/shifts/${row.shiftId}/hours`;
+  if (row.clientUserId) {
+    await createNotification({
+      userId: row.clientUserId,
+      type: "hours_to_sign",
+      title: `Uren te ondertekenen — ${row.chefName}`,
+      body: `Even controleren en akkoord geven.`,
+      actionUrl: path,
+      entityType: "shift_hours",
+      entityId: hoursId,
+    });
+  }
+
+  const to = await recipientsForClient(row.clientId, "hours_ready_to_sign");
+  if (to.length === 0) return;
+  const send = await sendEmail({
+    to,
+    subject: `Uren te ondertekenen — ${row.chefName} op ${formatShiftDay(row.shiftStart)}`,
+    react: HoursSubmittedKlantEmail({
+      recipientName: row.clientName,
+      chefName: row.chefName,
+      shiftDate: row.shiftStart,
+      scheduledStart: clockTime(row.shiftStart),
+      scheduledEnd: clockTime(row.shiftEnd),
+      actualStart: clockTime(row.startedAt),
+      actualEnd: clockTime(row.endedAt),
+      breakMinutes: row.breakMinutes,
+      workedHoursLabel: formatWorkedMinutes(row.workedMinutes),
+      amountExVatEur: row.clientRateCents
+        ? computeChefAmountCents(row.workedMinutes, row.clientRateCents) / 100
+        : null,
+      signUrl: `${process.env.NEXT_PUBLIC_APP_URL ?? ""}${path}`,
+    }),
+  });
+  if (!send.ok) return;
+  for (const addr of to) {
+    await recordEmailMessage({
+      providerMessageId: send.id,
+      toEmail: addr,
+      template: "HoursSubmittedKlantEmail",
+      eventKey: "hours_submitted",
+      entityType: "shift_hours",
+      entityId: hoursId,
+      userId: row.clientUserId ?? undefined,
+    });
+  }
+}
+
+/**
+ * No time zone on purpose: the chef's form stores the typed clock time as server time
+ * and the page where the client signs prints it the same way. Mail and page must agree.
+ */
+function clockTime(d: Date): string {
+  return d.toLocaleTimeString("nl-NL", { hour: "2-digit", minute: "2-digit" });
 }
 
 /**
  * Approve a single shift_hours row. Atomic. Idempotent on outbox.
- *
- * Returns { ok: true, alreadyApproved?: true } on success, or
- * { ok: false, reason } when the status transition fails.
+ * Every approve button uses this, so every approval has the same checks and mails.
  */
 export async function approveHoursRow(args: {
   hoursId: string;
@@ -100,15 +181,14 @@ export async function approveHoursRow(args: {
    * the hours on the chef's behalf). All side-effects stay identical.
    */
   fromStatuses?: readonly HoursStatus[];
-}): Promise<{ ok: true } | { ok: false; reason: string }> {
+}): Promise<{ ok: true } | { ok: false; reason: "no_rate" | "stale" }> {
   const allowedFrom: HoursStatus[] = args.fromStatuses
     ? [...args.fromStatuses]
     : ["client_signed"];
 
-  // K3 money guard: rates are snapshotted on the row at submit and don't change.
-  // Approving a row with a missing/zero chef OR client rate would book €0 to
-  // payroll + invoicing — refuse it (the rate must be fixed first). Pre-read is
-  // safe (rates are immutable here); the atomic transition below still guards status.
+  // K3 money guard: approving a row with a missing/zero chef OR client rate would book
+  // €0 to payroll + invoicing — refuse it (the rate must be fixed first). The office can
+  // correct rates at any moment, so the atomic transition below checks them once more.
   const [rateRow] = await db
     .select({
       chefRateCents: shiftHours.chefRateCents,
@@ -141,6 +221,8 @@ export async function approveHoursRow(args: {
         and(
           eq(shiftHours.id, args.hoursId),
           inArray(shiftHours.status, allowedFrom),
+          ne(shiftHours.chefRateCents, 0),
+          ne(shiftHours.clientRateCents, 0),
         ),
       )
       .returning({
@@ -171,25 +253,13 @@ export async function approveHoursRow(args: {
     console.error("toeslagberekening mislukt (goedkeuring staat wel)", row.id, e);
   });
 
-  await enqueueIntegrationEvent({
-    provider: "payroll",
-    eventType: "hours.approved",
-    entityType: "shift_hours",
-    entityId: row.id,
-    payload: {
-      workedMinutes: row.workedMinutes,
-      chefRateCents: row.chefRateCents,
-      clientRateCents: row.clientRateCents,
-    },
-    idempotencyKey: `hours.approved:${row.id}`,
-  });
-
   // Load contact info + send emails + notifications.
   const [ctx] = await db
     .select({
       chefName: chefs.fullName,
       chefEmail: chefs.email,
       chefUserId: chefs.userId,
+      employmentType: chefs.employmentType,
       clientName: clients.companyName,
       clientUserId: clients.userId,
       shiftStart: shifts.startsAt,
@@ -203,11 +273,7 @@ export async function approveHoursRow(args: {
 
   if (!ctx) return { ok: true };
 
-  const shiftDate = new Date(ctx.shiftStart).toLocaleDateString("nl-NL", {
-    weekday: "long",
-    day: "numeric",
-    month: "long",
-  });
+  const payment = chefPaymentStep(ctx.employmentType);
   const chefAmount =
     computeChefAmountCents(row.workedMinutes, row.chefRateCents) / 100;
   const clientAmount =
@@ -218,8 +284,8 @@ export async function approveHoursRow(args: {
       userId: ctx.chefUserId,
       type: "hours_approved",
       title: "Je uren zijn goedgekeurd",
-      body: "Wordt uitbetaald via payroll.",
-      actionUrl: "/chef/hours",
+      body: payment.next,
+      actionUrl: ctx.employmentType === "zzp" ? "/chef/facturen" : "/chef/hours",
       entityType: "shift_hours",
       entityId: row.id,
     });
@@ -227,13 +293,14 @@ export async function approveHoursRow(args: {
   if (ctx.chefEmail) {
     const send = await sendEmail({
       to: ctx.chefEmail,
-      subject: "Uren goedgekeurd — wordt uitbetaald",
+      subject: payment.subject,
       react: HoursApprovedChefEmail({
         recipientName: ctx.chefName,
         clientName: ctx.clientName,
-        shiftDate,
+        shiftDate: ctx.shiftStart,
         workedHoursLabel: formatWorkedMinutes(row.workedMinutes),
         expectedAmountEur: chefAmount,
+        nextStep: payment.next,
       }),
     });
     if (send.ok) {
@@ -255,13 +322,13 @@ export async function approveHoursRow(args: {
     if (to.length > 0) {
       const send = await sendEmail({
         to,
-        subject: `Uren afgerond voor ${shiftDate} — factuur volgt`,
+        subject: `Uren afgerond voor ${formatShiftDay(ctx.shiftStart)} — factuur volgt`,
         react: HoursApprovedKlantEmail({
           recipientName: ctx.clientName,
           chefName: ctx.chefName,
-          shiftDate,
+          shiftDate: ctx.shiftStart,
           workedHoursLabel: formatWorkedMinutes(row.workedMinutes),
-          clientAmountEur: clientAmount,
+          amountExVatEur: clientAmount,
         }),
       });
       if (send.ok) {
@@ -301,7 +368,7 @@ export async function approveHoursRow(args: {
         react: RatingPendingKlantEmail({
           companyName: ctx.clientName,
           chefName: ctx.chefName,
-          shiftDate,
+          shiftDate: formatShiftDay(ctx.shiftStart),
           rateUrl: `${process.env.NEXT_PUBLIC_APP_URL}/client/shifts/${row.shiftId}/rate`,
         }),
       });
@@ -320,9 +387,64 @@ export async function approveHoursRow(args: {
     }
   }
 
-  // Side-effect markers — helps debug.
-  void formatEuro; // utility may be unused depending on tree-shaking
   return { ok: true };
+}
+
+export type BulkApproval = {
+  approved: number;
+  skipped: { hoursId: string; what: string; why: string }[];
+};
+
+/**
+ * Approve several rows, one transaction each. Rows that need a look are left alone,
+ * and the caller gets back which ones and why.
+ */
+export async function approveHoursBulk(args: {
+  hoursIds: string[];
+  approverUserId: string;
+}): Promise<BulkApproval> {
+  const result: BulkApproval = { approved: 0, skipped: [] };
+  if (args.hoursIds.length === 0) return result;
+
+  const rows = await db
+    .select({
+      h: shiftHours,
+      chefName: chefs.fullName,
+      clientName: clients.companyName,
+      shiftStart: shifts.startsAt,
+      shiftEnd: shifts.endsAt,
+    })
+    .from(shiftHours)
+    .innerJoin(chefs, eq(chefs.id, shiftHours.chefId))
+    .innerJoin(clients, eq(clients.id, shiftHours.clientId))
+    .innerJoin(shifts, eq(shifts.id, shiftHours.shiftId))
+    .where(inArray(shiftHours.id, args.hoursIds))
+    .orderBy(asc(shifts.startsAt));
+
+  for (const { h, chefName, clientName, shiftStart, shiftEnd } of rows) {
+    let refused: ApprovalRefusal | null =
+      h.status === "client_signed" ? hoursRemark({ ...h, shiftStart, shiftEnd }) : "stale";
+    if (!refused) {
+      try {
+        const res = await approveHoursRow({ hoursId: h.id, approverUserId: args.approverUserId });
+        if (!res.ok) refused = res.reason;
+      } catch (e) {
+        // One broken row must not stop the rows after it.
+        console.error("approveHoursBulk: row failed", h.id, e);
+        refused = "failed";
+      }
+    }
+    if (refused) {
+      result.skipped.push({
+        hoursId: h.id,
+        what: `${chefName} · ${clientName} · ${formatShiftDay(shiftStart)}`,
+        why: approvalRefusedText(refused),
+      });
+    } else {
+      result.approved++;
+    }
+  }
+  return result;
 }
 
 /**
@@ -390,11 +512,6 @@ export async function rejectHoursRow(args: {
 
   if (!ctx) return { ok: true };
 
-  const shiftDate = new Date(ctx.shiftStart).toLocaleDateString("nl-NL", {
-    weekday: "long",
-    day: "numeric",
-    month: "long",
-  });
   const editUrl = `${process.env.NEXT_PUBLIC_APP_URL ?? ""}/chef/hours/${ctx.placementId}`;
 
   if (ctx.chefUserId) {
@@ -429,7 +546,7 @@ export async function rejectHoursRow(args: {
         recipientRole: "chef",
         chefName: ctx.chefName,
         clientName: ctx.clientName,
-        shiftDate,
+        shiftDate: ctx.shiftStart,
         adminNote: args.adminNotes.trim(),
         editUrl,
       }),
@@ -453,13 +570,13 @@ export async function rejectHoursRow(args: {
     if (to.length > 0) {
       const send = await sendEmail({
         to,
-        subject: `Uren-correctie voor ${ctx.chefName} op ${shiftDate}`,
+        subject: `Uren-correctie voor ${ctx.chefName} op ${formatShiftDay(ctx.shiftStart)}`,
         react: HoursRejectedByAdminEmail({
           recipientName: ctx.clientName,
           recipientRole: "klant",
           chefName: ctx.chefName,
           clientName: ctx.clientName,
-          shiftDate,
+          shiftDate: ctx.shiftStart,
           adminNote: args.adminNotes.trim(),
         }),
       });

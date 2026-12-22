@@ -161,11 +161,7 @@ async function sign(formData: FormData) {
       react: HoursSignedChefEmail({
         recipientName: chefInfo.chefName,
         clientName: client.companyName,
-        shiftDate: new Date(chefInfo.shiftStart).toLocaleDateString("nl-NL", {
-          weekday: "long",
-          day: "numeric",
-          month: "long",
-        }),
+        shiftDate: chefInfo.shiftStart,
         workedHoursLabel: formatWorkedMinutes(row.workedMinutes),
         expectedAmountEur:
           computeChefAmountCents(row.workedMinutes, row.chefRateCents) / 100,
@@ -186,7 +182,7 @@ async function sign(formData: FormData) {
 
   // Admin (routable)
   const adminRecipients = await recipientsFor("hours_signed");
-  if (adminRecipients.length > 0) {
+  if (chefInfo && adminRecipients.length > 0) {
     const chefCost =
       computeChefAmountCents(row.workedMinutes, row.chefRateCents) / 100;
     const clientRev =
@@ -195,15 +191,9 @@ async function sign(formData: FormData) {
       to: adminRecipients,
       subject: `Uren goedgekeurd door ${client.companyName} — keuren?`,
       react: HoursSignedAdminEmail({
-        chefName: chefInfo?.chefName ?? "—",
+        chefName: chefInfo.chefName,
         clientName: client.companyName,
-        shiftDate: chefInfo?.shiftStart
-          ? new Date(chefInfo.shiftStart).toLocaleDateString("nl-NL", {
-              weekday: "long",
-              day: "numeric",
-              month: "long",
-            })
-          : "—",
+        shiftDate: chefInfo.shiftStart,
         workedHoursLabel: formatWorkedMinutes(row.workedMinutes),
         chefAmountEur: chefCost,
         clientAmountEur: clientRev,
@@ -212,8 +202,7 @@ async function sign(formData: FormData) {
       }),
     });
     if (send.ok) {
-      // single email_messages row for the batch — same providerId for all
-      // recipients per Resend semantics
+      // The other recipients are on record through sendEmail().
       await recordEmailMessage({
         providerMessageId: send.id,
         toEmail: adminRecipients[0],
@@ -314,13 +303,7 @@ async function reject(formData: FormData) {
       react: HoursRejectedByKlantChefEmail({
         recipientName: chefInfo.chefName,
         clientName: client.companyName,
-        shiftDate: chefInfo.shiftStart
-          ? new Date(chefInfo.shiftStart).toLocaleDateString("nl-NL", {
-              weekday: "long",
-              day: "numeric",
-              month: "long",
-            })
-          : "—",
+        shiftDate: chefInfo.shiftStart,
         klantNote: reason,
         editUrl: `${process.env.NEXT_PUBLIC_APP_URL ?? ""}/chef/hours/${(await db.query.shiftHours.findFirst({ where: eq(shiftHours.id, row.id) }))?.placementId ?? ""}`,
       }),
@@ -354,9 +337,15 @@ export default async function ClientHoursPage({
   const { shiftId } = await params;
   const sp = await searchParams;
 
-  // Load the shift + every shift_hours row on it for this client
+  // Load the shift + every shift_hours row on it for this client. Columns by name:
+  // what the chef earns has no place on a client page.
   const [shiftRow] = await db
-    .select()
+    .select({
+      clientId: shifts.clientId,
+      startsAt: shifts.startsAt,
+      endsAt: shifts.endsAt,
+      location: shifts.location,
+    })
     .from(shifts)
     .where(eq(shifts.id, shiftId))
     .limit(1);
@@ -365,9 +354,24 @@ export default async function ClientHoursPage({
 
   const rows = await db
     .select({
-      h: shiftHours,
+      h: {
+        id: shiftHours.id,
+        status: shiftHours.status,
+        startedAt: shiftHours.startedAt,
+        endedAt: shiftHours.endedAt,
+        breakMinutes: shiftHours.breakMinutes,
+        workedMinutes: shiftHours.workedMinutes,
+        clientRateCents: shiftHours.clientRateCents,
+        chefNotes: shiftHours.chefNotes,
+        clientNotes: shiftHours.clientNotes,
+        submittedAt: shiftHours.submittedAt,
+        clientSignedAt: shiftHours.clientSignedAt,
+        clientRejectedAt: shiftHours.clientRejectedAt,
+        adminApprovedAt: shiftHours.adminApprovedAt,
+        adminRejectedAt: shiftHours.adminRejectedAt,
+        payingitExportedAt: shiftHours.payingitExportedAt,
+      },
       chefName: chefs.fullName,
-      chefId: chefs.id,
     })
     .from(shiftHours)
     .innerJoin(chefs, eq(chefs.id, shiftHours.chefId))
@@ -447,9 +451,9 @@ export default async function ClientHoursPage({
         <ul className="mt-10 space-y-6">
           {rows.map(({ h, chefName }) => {
             const isPending = h.status === "submitted";
-            const expectedAmount = formatEuro(
-              computeChefAmountCents(h.workedMinutes, h.chefRateCents),
-            );
+            const amount = h.clientRateCents
+              ? formatEuro(computeChefAmountCents(h.workedMinutes, h.clientRateCents))
+              : "Nog niet bekend";
             const focusReject = sp.row === h.id && sp.error === "reason-required";
             return (
               <li
@@ -471,7 +475,7 @@ export default async function ClientHoursPage({
                   <Row label="Ingevuld" value={`${formatTime(h.startedAt)} – ${formatTime(h.endedAt)}`} />
                   <Row label="Pauze" value={`${h.breakMinutes} minuten`} />
                   <Row label="Totaal" value={formatWorkedMinutes(h.workedMinutes)} bold />
-                  <Row label="Verwachte vergoeding" value={expectedAmount} />
+                  <Row label="Bedrag excl. btw" value={amount} />
                   {h.chefNotes ? (
                     <p className="mt-3 rounded border border-ink-200 bg-white px-3 py-2 text-xs italic text-ink-700">
                       Chef-notitie: {h.chefNotes}

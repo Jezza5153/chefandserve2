@@ -2,36 +2,40 @@
  * /admin/business/hours — admin bulk-approval queue (PR-CHEF-3).
  *
  * Eligible rows (client_signed + within ±30min + no notes + rates set)
- * show a per-row [Goedkeuren] button + a checkbox for bulk-select.
+ * show a per-row [Goedkeur] button + a checkbox for bulk-select.
  * Ineligible rows route to the detail page for manual review.
  *
- * Magic button: [Goedkeur alle zonder afwijkingen] approves every
- * eligible row in the current filter scope. Each approval is a separate
- * atomic transaction (NOT one giant tx — preserves idempotency).
+ * Each approval is a separate atomic transaction (NOT one giant tx —
+ * preserves idempotency).
  *
- * Owner or super_admin only.
+ * Looking needs hours.read, approving needs hours.approve.
  */
 
 import { asc, desc, eq, inArray } from "drizzle-orm";
 import Link from "next/link";
 import { revalidatePath } from "next/cache";
-import { redirect as redirectTo } from "next/navigation";
 
-import { ApproveOneButton } from "./ApproveOneButton";
-import { BulkApproveBar } from "./BulkApproveBar";
+import { ApproveHoursForm } from "./ApproveHoursForm";
 import { HumanStatusBadge } from "@/components/hours/HumanStatusBadge";
 import { db } from "@/lib/db/client";
 import { chefs, clients, shiftHours, shifts } from "@/lib/db/schema";
-import { approveHoursRow, isMagicApproveEligible } from "@/lib/domain/hours";
+import {
+  approveHoursBulk,
+  deviationMinutes,
+  hoursRemark,
+  type BulkApproval,
+} from "@/lib/domain/hours";
 import {
   computeChefAmountCents,
   formatEuro,
   formatWorkedMinutes,
 } from "@/lib/hours-labels";
-import { requirePermission } from "@/lib/permissions";
+import { hasPermission, requirePermission } from "@/lib/permissions";
 
 export const metadata = { title: "Uren keuren", robots: { index: false } };
 export const dynamic = "force-dynamic";
+/** Every approval sends its mails before the next one starts, so a full list takes minutes. */
+export const maxDuration = 300;
 
 const FILTER_OPTIONS: Array<{
   key: string;
@@ -44,52 +48,22 @@ const FILTER_OPTIONS: Array<{
   { key: "afgerond", label: "Afgerond", statuses: ["admin_approved", "exported"] },
 ];
 
-/* -------- server action: bulk approve ------------------------------- */
+/* -------- server action: approve the ticked rows, or one ------------- */
 
-async function bulkApprove(formData: FormData) {
+async function bulkApprove(_previous: BulkApproval | null, formData: FormData) {
   "use server";
-  const session = await requirePermission("hours", "read");
+  const session = await requirePermission("hours", "approve");
 
-  // Collected from checkbox inputs
-  const ids = formData.getAll("hoursId").map((v) => String(v));
-  if (ids.length === 0) {
-    redirectTo("/admin/business/hours?error=no-selection");
-  }
-
-  let approvedCount = 0;
-  let staleCount = 0;
-  for (const id of ids) {
-    const result = await approveHoursRow({
-      hoursId: id,
-      approverUserId: session.user.id,
-    });
-    if (result.ok) approvedCount++;
-    else if (result.reason === "stale") staleCount++;
-  }
-
-  revalidatePath("/admin/business/hours");
-  redirectTo(
-    `/admin/business/hours?ok=approved&n=${approvedCount}${staleCount > 0 ? `&stale=${staleCount}` : ""}`,
-  );
-}
-
-/* -------- server action: approve one (inline) ------------------------ */
-
-async function approveOne(formData: FormData) {
-  "use server";
-  const session = await requirePermission("hours", "read");
-  const id = String(formData.get("hoursId") ?? "");
-  if (!id) return;
-
-  const result = await approveHoursRow({
-    hoursId: id,
+  // A row's own button sends `only`; the ticked boxes are not meant then.
+  const only = formData.get("only");
+  const ids = only ? [only] : formData.getAll("hoursId");
+  const result = await approveHoursBulk({
+    hoursIds: ids.map(String),
     approverUserId: session.user.id,
   });
+
   revalidatePath("/admin/business/hours");
-  if (!result.ok) {
-    redirectTo("/admin/business/hours?error=stale");
-  }
-  redirectTo("/admin/business/hours?ok=approved&n=1");
+  return result;
 }
 
 /* -------- page ------------------------------------------------------- */
@@ -97,9 +71,10 @@ async function approveOne(formData: FormData) {
 export default async function AdminHoursQueuePage({
   searchParams,
 }: {
-  searchParams: Promise<{ filter?: string; ok?: string; n?: string; stale?: string; error?: string }>;
+  searchParams: Promise<{ filter?: string; ok?: string }>;
 }) {
-  await requirePermission("hours", "read");
+  const session = await requirePermission("hours", "read");
+  const canApprove = await hasPermission(session, "hours", "approve");
   const sp = await searchParams;
   const filterKey = sp.filter ?? "wacht_op_mij";
   const active = FILTER_OPTIONS.find((f) => f.key === filterKey) ?? FILTER_OPTIONS[0];
@@ -121,38 +96,26 @@ export default async function AdminHoursQueuePage({
     .orderBy(filterKey === "afgerond" ? desc(shifts.startsAt) : asc(shifts.startsAt))
     .limit(200);
 
-  // Compute eligibility per row (only for client_signed filter)
-  const enriched = rows.map((r) => ({
-    ...r,
-    eligible:
-      filterKey === "wacht_op_mij" &&
-      isMagicApproveEligible({
-        status: r.h.status,
-        startedAt: r.h.startedAt,
-        endedAt: r.h.endedAt,
-        breakMinutes: r.h.breakMinutes,
-        chefRateCents: r.h.chefRateCents,
-        clientRateCents: r.h.clientRateCents,
-        chefNotes: r.h.chefNotes,
-        clientNotes: r.h.clientNotes,
-        shiftStart: r.shiftStart,
-        shiftEnd: r.shiftEnd,
-      }),
-    anomalyNote: explainAnomaly(r),
-  }));
+  const enriched = rows.map((r) => {
+    const anomalyNote = explainAnomaly({ ...r.h, shiftStart: r.shiftStart, shiftEnd: r.shiftEnd });
+    return {
+      ...r,
+      anomalyNote,
+      eligible: canApprove && r.h.status === "client_signed" && !anomalyNote,
+    };
+  });
 
   const eligibleCount = enriched.filter((e) => e.eligible).length;
 
+  // What the detail page did before it sent the user back here.
   const flashOk =
     sp.ok === "approved"
-      ? `✓ ${sp.n ?? "1"} ${sp.n === "1" ? "uurbriefje" : "uurbriefjes"} goedgekeurd${sp.stale ? ` · ${sp.stale} overgeslagen (stale)` : ""}.`
-      : null;
-  const flashErr =
-    sp.error === "no-selection"
-      ? "Selecteer minstens één uurbriefje om bulk goed te keuren."
-      : sp.error === "stale"
-        ? "De uren zijn in de tussentijd veranderd — vernieuw."
-        : null;
+      ? "✓ Uren goedgekeurd."
+      : sp.ok === "rejected"
+        ? "✓ Uren teruggezet. De chef en de klant krijgen bericht."
+        : sp.ok === "voided"
+          ? "✓ Uren vervallen. Ze worden niet uitbetaald of gefactureerd."
+          : null;
 
   return (
     <div className="mx-auto max-w-6xl">
@@ -163,19 +126,14 @@ export default async function AdminHoursQueuePage({
         Uren keuren
       </h1>
       <p className="mt-4 max-w-prose text-sm leading-relaxed text-ink-700">
-        Uren met groen vinkje voldoen aan alle veilige criteria
-        (gewerkt ± 30 min van gepland, geen opmerkingen, tarieven gezet) en
-        kun je veilig in bulk goedkeuren. Twijfels? Open de detailpagina.
+        {canApprove
+          ? "Uren met een aankruisvakje hebben geen afwijkingen. Die kun je hier goedkeuren, per stuk of meerdere tegelijk. Bij de andere staat wat je eerst moet bekijken."
+          : "Je kunt de uren hier bekijken. Goedkeuren kan alleen iemand met dat recht."}
       </p>
 
       {flashOk ? (
         <p className="mt-4 rounded border border-emerald-200 bg-emerald-50 px-4 py-2 text-sm text-emerald-800">
           {flashOk}
-        </p>
-      ) : null}
-      {flashErr ? (
-        <p className="mt-4 rounded border border-burgundy/30 bg-burgundy/5 px-4 py-2 text-sm text-burgundy">
-          {flashErr}
         </p>
       ) : null}
 
@@ -196,24 +154,19 @@ export default async function AdminHoursQueuePage({
         ))}
       </div>
 
-      {rows.length === 0 ? (
-        <p className="mt-10 rounded-lg border border-ink-200 bg-white p-8 text-center text-sm text-ink-500">
-          {filterKey === "wacht_op_mij"
-            ? "Geen uren om te keuren — alles bijgewerkt."
-            : filterKey === "wacht_op_klant"
-              ? "Geen uren wachten op een klant."
-              : filterKey === "wacht_op_chef"
-                ? "Alle chefs zijn bij."
-                : "Geen afgeronde uren."}
-        </p>
-      ) : (
-        <form action={bulkApprove} className="mt-6">
-          <BulkApproveBar
-            eligibleCount={eligibleCount}
-            visible={filterKey === "wacht_op_mij" && eligibleCount > 0}
-          />
-
-          <div className="mt-3 overflow-x-auto rounded-lg border border-ink-200 bg-white">
+      <ApproveHoursForm key={active.key} action={bulkApprove} eligibleCount={eligibleCount}>
+        {rows.length === 0 ? (
+          <p className="mt-4 rounded-lg border border-ink-200 bg-white p-8 text-center text-sm text-ink-500">
+            {filterKey === "wacht_op_mij"
+              ? "Geen uren om te keuren — alles bijgewerkt."
+              : filterKey === "wacht_op_klant"
+                ? "Geen uren wachten op een klant."
+                : filterKey === "wacht_op_chef"
+                  ? "Alle chefs zijn bij."
+                  : "Geen afgeronde uren."}
+          </p>
+        ) : (
+          <div className="overflow-x-auto rounded-lg border border-ink-200 bg-white">
             <table className="w-full min-w-[900px]">
               <thead className="bg-bg-gray text-left">
                 <tr>
@@ -286,15 +239,24 @@ export default async function AdminHoursQueuePage({
                       </td>
                       <td className="px-3 py-2 text-xs">
                         {eligible ? (
-                          <ApproveOneButton hoursId={h.id} approveAction={approveOne} />
-                        ) : (
+                          <button
+                            type="submit"
+                            name="only"
+                            value={h.id}
+                            className="mr-3 rounded-full bg-emerald-600 px-3 py-1 font-ui text-[10px] font-medium uppercase tracking-[0.15em] text-white hover:bg-emerald-700 disabled:bg-ink-300"
+                          >
+                            ✓ Goedkeur
+                          </button>
+                        ) : null}
+                        {/* The detail page asks for the right to approve. */}
+                        {canApprove ? (
                           <Link
                             href={`/admin/business/hours/${h.id}`}
                             className="font-ui text-[10px] uppercase tracking-[0.15em] text-burgundy hover:underline"
                           >
                             Open →
                           </Link>
-                        )}
+                        ) : null}
                       </td>
                     </tr>
                   );
@@ -302,13 +264,13 @@ export default async function AdminHoursQueuePage({
               </tbody>
             </table>
           </div>
-        </form>
-      )}
+        )}
+      </ApproveHoursForm>
 
       <p className="mt-8 text-xs text-ink-500">
-        Eligibility-regels: status <code>client_signed</code> · gewerkt
-        binnen <code>±30 min</code> van gepland · geen chef-/klant-notities
-        · tarieven gezet. Alles daarbuiten → handmatig keuren via detail.
+        Zonder afwijking betekent: de klant heeft getekend, de gewerkte tijd
+        wijkt hooguit 30 minuten af van de planning, er staat geen opmerking bij
+        en beide tarieven zijn ingevuld.
       </p>
     </div>
   );
@@ -316,22 +278,19 @@ export default async function AdminHoursQueuePage({
 
 /* -------- bits ------------------------------------------------------- */
 
-function explainAnomaly(r: {
-  h: { startedAt: Date; endedAt: Date; breakMinutes: number; chefNotes: string | null; clientNotes: string | null };
-  shiftStart: Date;
-  shiftEnd: Date;
-}): string | null {
-  const scheduledMin =
-    (new Date(r.shiftEnd).getTime() - new Date(r.shiftStart).getTime()) / 60000;
-  const actualMin =
-    (new Date(r.h.endedAt).getTime() - new Date(r.h.startedAt).getTime()) / 60000 -
-    r.h.breakMinutes;
-  const delta = actualMin - scheduledMin;
-  if (Math.abs(delta) > 30) {
-    return `${delta > 0 ? "+" : ""}${Math.round(delta)} min t.o.v. gepland`;
+function explainAnomaly(row: Parameters<typeof hoursRemark>[0]): string | null {
+  switch (hoursRemark(row)) {
+    case "no_rate":
+      return "Tarief ontbreekt";
+    case "deviates": {
+      const minutes = deviationMinutes(row);
+      return `${minutes > 0 ? "+" : ""}${minutes} min t.o.v. gepland`;
+    }
+    case "chef_note":
+      return "Chef-opmerking";
+    case "client_note":
+      return "Klant-opmerking";
+    case null:
+      return null;
   }
-  if (r.h.chefNotes?.trim()) return "Chef-opmerking";
-  if (r.h.clientNotes?.trim()) return "Klant-opmerking";
-  return null;
 }
-

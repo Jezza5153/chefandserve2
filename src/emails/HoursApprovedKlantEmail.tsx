@@ -1,6 +1,8 @@
 import { Heading, Section, Text } from "@react-email/components";
 import * as React from "react";
 
+import { formatShiftDay } from "@/lib/hours-labels";
+
 import { EmailLayout, styles } from "./_layout";
 
 /**
@@ -12,21 +14,17 @@ export function HoursApprovedKlantEmail({
   chefName,
   shiftDate,
   workedHoursLabel,
-  clientAmountEur,
+  amountExVatEur,
 }: {
   recipientName: string;
   chefName: string;
-  shiftDate: string;
+  shiftDate: Date | string;
   workedHoursLabel: string;
-  clientAmountEur: number;
+  amountExVatEur: number;
 }): React.ReactElement {
   const firstName = recipientName.split(" ")[0] || "daar";
-  const dateLabel = new Date(shiftDate).toLocaleDateString("nl-NL", {
-    weekday: "long",
-    day: "numeric",
-    month: "long",
-  });
-  const amountLabel = `€${clientAmountEur.toFixed(2).replace(".", ",")}`;
+  const dateLabel = formatShiftDay(shiftDate);
+  const amountLabel = `€${amountExVatEur.toFixed(2).replace(".", ",")}`;
 
   return (
     <EmailLayout
@@ -53,7 +51,7 @@ export function HoursApprovedKlantEmail({
           {workedHoursLabel}
         </Text>
         <Text style={styles.detailRow}>
-          <span style={styles.detailLabel}>Bedrag</span> {amountLabel}
+          <span style={styles.detailLabel}>Bedrag excl. btw</span> {amountLabel}
         </Text>
       </Section>
 

@@ -42,7 +42,7 @@ export type HoursAwaitingApproval = Awaited<ReturnType<typeof listHoursAwaitingA
  * One hours row in full, for "kan ik deze uren goedkeuren?" — planned vs actual, rates +
  * margin, the Dutch status label, and (load-bearing for the approve decision + the R10 safety
  * rule) the anomaly flags surfaced PROMINENTLY: schedule deviation > ±30 min, chef/klant notes,
- * missing rate. Mirrors isMagicApproveEligible's rules. Read-only.
+ * missing rate. Same rules as hoursRemark() in domain/hours.ts. Read-only.
  */
 export async function hoursDetailForAi(hoursId: string) {
   const [row] = await db

@@ -1,11 +1,13 @@
 import { Heading, Section, Text } from "@react-email/components";
 import * as React from "react";
 
+import { formatShiftDay } from "@/lib/hours-labels";
+
 import { EmailLayout, styles } from "./_layout";
 
 /**
  * Sent to the chef when admin has given the final approval on their hours.
- * Hours are now locked and routed to payroll.
+ * Hours are now locked. `nextStep` says how this chef gets paid: `chefPaymentStep`.
  */
 export function HoursApprovedChefEmail({
   recipientName,
@@ -13,24 +15,22 @@ export function HoursApprovedChefEmail({
   shiftDate,
   workedHoursLabel,
   expectedAmountEur,
+  nextStep,
 }: {
   recipientName: string;
   clientName: string;
-  shiftDate: string;
+  shiftDate: Date | string;
   workedHoursLabel: string;
   expectedAmountEur: number;
+  nextStep: string;
 }): React.ReactElement {
   const firstName = recipientName.split(" ")[0] || "daar";
-  const dateLabel = new Date(shiftDate).toLocaleDateString("nl-NL", {
-    weekday: "long",
-    day: "numeric",
-    month: "long",
-  });
+  const dateLabel = formatShiftDay(shiftDate);
   const amountLabel = `€${expectedAmountEur.toFixed(2).replace(".", ",")}`;
 
   return (
     <EmailLayout
-      preview={`Uren goedgekeurd — wordt uitbetaald`}
+      preview={`Uren goedgekeurd. ${nextStep}`}
     >
       <Heading as="h1" style={styles.h1}>
         Je uren zijn goedgekeurd
@@ -58,9 +58,7 @@ export function HoursApprovedChefEmail({
         </Text>
       </Section>
 
-      <Text style={styles.para}>
-        We zetten dit klaar voor uitbetaling volgens de normale betaalronde.
-      </Text>
+      <Text style={styles.para}>{nextStep}</Text>
     </EmailLayout>
   );
 }

@@ -11,8 +11,7 @@
  *   - Atomic UPDATE shift_hours WHERE status IN ('draft','client_rejected','admin_rejected')
  *   - Audit
  *   - Enqueue outbox event 'hours.submitted'
- *   - Create notification for klant user
- *   - Send HoursSubmittedKlantEmail + record email message
+ *   - announceHoursToSign(): notification + mail for the klant
  */
 
 import { and, eq, inArray } from "drizzle-orm";
@@ -27,28 +26,16 @@ import {
   shiftHourReviews,
   shiftHours,
   shifts,
-  users,
 } from "@/lib/db/schema";
 import { submitClockOutReview } from "@/lib/domain/clock-out-review";
+import { announceHoursToSign } from "@/lib/domain/hours";
 import { recordAuditFromRequest } from "@/lib/audit";
-import { sendEmail } from "@/lib/email";
-import {
-  createNotification,
-  enqueueIntegrationEvent,
-  recordEmailMessage,
-} from "@/lib/integrations";
-import {
-  computeChefAmountCents,
-  formatWorkedMinutes,
-  humanNextAction,
-  humanStatus,
-} from "@/lib/hours-labels";
+import { enqueueIntegrationEvent } from "@/lib/integrations";
+import { humanNextAction, humanStatus } from "@/lib/hours-labels";
 import { recordChefEvent, diffMinutes } from "@/lib/chef-events";
 import { getI18n } from "@/lib/i18n/server";
 import { INTL_TAG } from "@/lib/i18n/locales";
 import { requireAuth } from "@/lib/permissions";
-
-import { HoursSubmittedKlantEmail } from "@/emails/HoursSubmittedKlantEmail";
 
 export const metadata = { title: "Uren indienen", robots: { index: false } };
 export const dynamic = "force-dynamic";
@@ -70,13 +57,12 @@ async function submitHours(formData: FormData) {
     .select({
       id: shiftHours.id,
       chefId: shiftHours.chefId,
-      shiftId: shiftHours.shiftId,
-      clientId: shiftHours.clientId,
-      status: shiftHours.status,
       chefRateCents: shiftHours.chefRateCents,
-      clientRateCents: shiftHours.clientRateCents,
+      shiftStart: shifts.startsAt,
+      shiftEnd: shifts.endsAt,
     })
     .from(shiftHours)
+    .innerJoin(shifts, eq(shifts.id, shiftHours.shiftId))
     .where(eq(shiftHours.placementId, placementId))
     .limit(1);
   if (!existing) redirect("/chef/hours");
@@ -161,87 +147,21 @@ async function submitHours(formData: FormData) {
     idempotencyKey: `hours.submitted:${existing.id}:${Date.now()}`,
   });
 
-  // Find klant user + shift info for the email + notification.
-  const [klant] = await db
-    .select({
-      clientUserId: users.id,
-      clientEmail: clients.email,
-      clientName: clients.companyName,
-      shiftStart: shifts.startsAt,
-      shiftEnd: shifts.endsAt,
-      shiftId: shifts.id,
-    })
-    .from(clients)
-    .innerJoin(shifts, eq(shifts.id, existing.shiftId))
-    .leftJoin(users, eq(users.id, clients.userId))
-    .where(eq(clients.id, existing.clientId))
-    .limit(1);
-
-  if (klant?.clientUserId) {
-    await createNotification({
-      userId: klant.clientUserId,
-      type: "hours_to_sign",
-      title: `Uren te ondertekenen — ${chef.fullName}`,
-      body: `Even controleren en akkoord geven.`,
-      actionUrl: `/client/shifts/${klant.shiftId}/hours`,
-      entityType: "shift_hours",
-      entityId: existing.id,
-    });
-  }
-
-  if (klant?.clientEmail) {
-    const send = await sendEmail({
-      to: klant.clientEmail,
-      subject: `Uren te ondertekenen — ${chef.fullName} op ${new Date(klant.shiftStart).toLocaleDateString("nl-NL", { day: "numeric", month: "long" })}`,
-      react: HoursSubmittedKlantEmail({
-        recipientName: klant.clientName,
-        chefName: chef.fullName,
-        shiftDate: new Date(klant.shiftStart).toLocaleDateString("nl-NL", {
-          weekday: "long",
-          day: "numeric",
-          month: "long",
-        }),
-        scheduledStart: formatTime(klant.shiftStart),
-        scheduledEnd: formatTime(klant.shiftEnd),
-        actualStart: formatTime(startedAt),
-        actualEnd: formatTime(endedAt),
-        breakMinutes,
-        workedHoursLabel: formatWorkedMinutes(workedMinutes),
-        expectedAmountEur:
-          computeChefAmountCents(workedMinutes, existing.chefRateCents) / 100,
-        signUrl: `${process.env.NEXT_PUBLIC_APP_URL ?? ""}/client/shifts/${klant.shiftId}/hours`,
-      }),
-    });
-    if (send.ok) {
-      await recordEmailMessage({
-        providerMessageId: send.id,
-        toEmail: klant.clientEmail,
-        template: "HoursSubmittedKlantEmail",
-        eventKey: "hours_submitted",
-        entityType: "shift_hours",
-        entityId: existing.id,
-        userId: klant.clientUserId ?? undefined,
-      });
-    }
-  }
+  await announceHoursToSign(existing.id);
 
   // PR-CHEF-5 — structured signal for Maarten/AI (best-effort, never blocks).
-  if (klant) {
-    const submittedNow = new Date();
-    const scheduledMin = Math.round(
-      (new Date(klant.shiftEnd).getTime() - new Date(klant.shiftStart).getTime()) /
-        60000,
-    );
-    await recordChefEvent({
-      chefId: chef.id,
-      eventType: "hours_submitted",
-      entityType: "shift_hours",
-      entityId: existing.id,
-      delayFromShiftEndMin: diffMinutes(new Date(klant.shiftEnd), submittedNow),
-      workedVsScheduledMin: workedMinutes - scheduledMin,
-      payload: { workedMinutes, breakMinutes, chefRateCents: existing.chefRateCents },
-    });
-  }
+  const scheduledMin = Math.round(
+    (existing.shiftEnd.getTime() - existing.shiftStart.getTime()) / 60000,
+  );
+  await recordChefEvent({
+    chefId: chef.id,
+    eventType: "hours_submitted",
+    entityType: "shift_hours",
+    entityId: existing.id,
+    delayFromShiftEndMin: diffMinutes(existing.shiftEnd, new Date()),
+    workedVsScheduledMin: workedMinutes - scheduledMin,
+    payload: { workedMinutes, breakMinutes, chefRateCents: existing.chefRateCents },
+  });
 
   redirect("/chef/hours?ok=submitted");
 }

@@ -1,0 +1,397 @@
+/** One way to approve hours, whichever button is pressed; and hours that are billed or paid stay. */
+import assert from "node:assert/strict";
+import { test } from "node:test";
+
+import { eq } from "drizzle-orm";
+import { createElement } from "react";
+
+import HoursDetailPage from "@/app/(admin)/admin/business/hours/[id]/page";
+import { ApprovalResult } from "@/app/(admin)/admin/business/hours/ApproveHoursForm";
+import HoursQueuePage from "@/app/(admin)/admin/business/hours/page";
+import { db } from "@/lib/db/client";
+import {
+  auditLog,
+  chefs,
+  invoiceLines,
+  invoices,
+  notifications,
+  payrollBatches,
+  payrollBatchLines,
+  shiftHours,
+  shiftHourSurcharges,
+  surchargeRules,
+} from "@/lib/db/schema";
+import { approveHoursBulk, type BulkApproval } from "@/lib/domain/hours";
+import { voidHours } from "@/lib/domain/hours-admin";
+
+import { useDatabase } from "../_support/db";
+import { redirectOf, signIn } from "../_support/factories";
+import { login, mails, mailService, revalidated, transaction } from "../_support/preload";
+import { actionOn, form, makeWorkedJob, read, show, textOf } from "./_hours";
+
+useDatabase();
+
+const detail = (id: string, query: { error?: string; ok?: string } = {}) =>
+  HoursDetailPage({ params: Promise.resolve({ id }), searchParams: Promise.resolve(query) });
+const queue = (query: { filter?: string; ok?: string } = {}) =>
+  HoursQueuePage({ searchParams: Promise.resolve(query) });
+
+const statusOf = async (id: string) =>
+  (await db.select({ s: shiftHours.status }).from(shiftHours).where(eq(shiftHours.id, id)))[0]!.s;
+
+/** Press a button on the detail page and see the page it leads to. */
+async function pressOnDetail(id: string, action: string, fields: Record<string, string> = {}) {
+  const to = new URL(
+    await redirectOf(actionOn(await detail(id), action)(form({ hoursId: id, ...fields }))),
+    "https://app.test.invalid",
+  );
+  const query = Object.fromEntries(to.searchParams);
+  return { to: to.pathname, text: read(to.pathname.endsWith(id) ? await detail(id, query) : await queue(query)) };
+}
+
+/** Send in the queue's form: ticked rows as `hoursId`, one row's own button as `only`. */
+async function pressInQueue(fields: { hoursId?: string[]; only?: string }) {
+  const approve = actionOn(await queue(), "bulkApprove");
+  return (await approve(null, form(fields))) as BulkApproval;
+}
+
+const signed = (over: Parameters<typeof makeWorkedJob>[0] = {}) =>
+  makeWorkedJob({ status: "client_signed", clientSignedAt: new Date(), ...over });
+
+/* ---------- the detail page ---------- */
+
+for (const missing of [{ chefRateCents: 0 }, { clientRateCents: 0 }]) {
+  test(`the detail page refuses hours without ${Object.keys(missing)[0]}, and says what to do`, async () => {
+    await signIn({ role: "owner" });
+    const job = await signed(missing);
+    const after = await pressOnDetail(job.hours.id, "approve");
+    assert.match(after.text, /Er ontbreekt een tarief.*Uren corrigeren/);
+    assert.equal(await statusOf(job.hours.id), "client_signed");
+    assert.equal(mails.length, 0);
+  });
+}
+
+test("approving by hand, without the client's signature, refuses a missing rate too", async () => {
+  await signIn({ role: "owner" });
+  const job = await makeWorkedJob({ status: "submitted", clientRateCents: 0 });
+  assert.match((await pressOnDetail(job.hours.id, "finalizeHours")).text, /Er ontbreekt een tarief/);
+  assert.equal(await statusOf(job.hours.id), "submitted");
+});
+
+test("a rate that is cleared at the last moment still stops the approval", async (t) => {
+  await signIn({ role: "owner" });
+  const job = await signed();
+  const { run } = transaction;
+  t.after(() => void (transaction.run = run));
+  transaction.run = async (fn) => {
+    await db.update(shiftHours).set({ clientRateCents: 0 }).where(eq(shiftHours.id, job.hours.id));
+    return run(fn);
+  };
+  assert.equal((await pressInQueue({ only: job.hours.id })).approved, 0);
+  assert.equal(await statusOf(job.hours.id), "client_signed");
+  assert.equal(mails.length, 0);
+});
+
+/** What an approval leaves behind, to compare the ways to get there. */
+async function outcome(job: Awaited<ReturnType<typeof makeWorkedJob>>, clientUserId: string) {
+  const surcharges = await db
+    .select()
+    .from(shiftHourSurcharges)
+    .where(eq(shiftHourSurcharges.shiftHoursId, job.hours.id));
+  const bells = await db.select().from(notifications).where(eq(notifications.userId, clientUserId));
+  const audits = await db.select().from(auditLog).where(eq(auditLog.resourceId, job.hours.id));
+  const own = (s: string) => s.replaceAll(job.chef.fullName, "CHEF").replaceAll(job.client.companyName, "HOTEL");
+  return {
+    status: await statusOf(job.hours.id),
+    surcharges: surcharges.map((s) => [s.ruleCode, s.minutes, s.clientAmountCents, s.chefAmountCents]),
+    bells: bells.map((b) => own(b.title)),
+    audits: audits.map((a) => a.action),
+    mails: mails.map((m) => [
+      m.to.includes(job.chef.email!) ? "chef" : "client",
+      own(m.subject),
+      own(textOf(m.html)),
+    ]),
+  };
+}
+
+test("the detail page, the row button and bulk approval all do the same", async () => {
+  await signIn({ role: "owner" });
+  const office = login.session;
+  const outcomes = [];
+  for (const way of ["detail", "row", "bulk"]) {
+    mails.length = 0;
+    await db.delete(shiftHourSurcharges);
+    await db.delete(surchargeRules);
+    await db.insert(surchargeRules).values({
+      code: "maandag",
+      label: "Maandag",
+      kind: "weekday",
+      weekdays: [1],
+      clientPctBps: 5000,
+      chefPctBps: 2500,
+      enabled: true,
+    });
+    const job = await signed();
+    const clientUser = await job.asClient();
+    login.session = office;
+    if (way === "detail") {
+      assert.match((await pressOnDetail(job.hours.id, "approve")).text, /Uren goedgekeurd/);
+    } else {
+      const result = await pressInQueue(way === "row" ? { only: job.hours.id } : { hoursId: [job.hours.id] });
+      assert.deepEqual(result, { approved: 1, skipped: [] });
+    }
+    outcomes.push(await outcome(job, clientUser.id));
+  }
+  const [first, ...others] = outcomes;
+  assert.equal(first!.status, "admin_approved");
+  assert.deepEqual(first!.surcharges, [["maandag", 480, 18000, 5600]]);
+  assert.deepEqual(first!.bells, ["Geef feedback over CHEF"]);
+  assert.deepEqual(
+    first!.mails.map(([to, subject]) => [to, subject]),
+    [
+      ["chef", "Uren goedgekeurd — wordt uitbetaald"],
+      ["client", "Uren afgerond voor maandag 12 oktober — factuur volgt"],
+      ["client", "Geef feedback over CHEF"],
+    ],
+  );
+  assert.match(first!.mails[0]![2]!, /maandag 12 oktober.*€224,00/);
+  assert.match(first!.mails[1]![2]!, /maandag 12 oktober.*Bedrag excl\. btw €360,00/);
+  assert.doesNotMatch(first!.mails[1]![2]!, /224/);
+  for (const other of others) assert.deepEqual(other, first);
+});
+
+test("the approval tells each chef how they get paid", async () => {
+  const office = await signIn({ role: "owner" });
+  const heard = async (employmentType: "zzp" | "both" | "payroll" | null) => {
+    const job = await signed();
+    const chefUser = await job.asChef();
+    await db.update(chefs).set({ employmentType }).where(eq(chefs.id, job.chef.id));
+    mails.length = 0;
+    await approveHoursBulk({ hoursIds: [job.hours.id], approverUserId: office.id });
+    const mail = mails.find((m) => m.to[0] === job.chef.email)!;
+    const [bell] = await db.select().from(notifications).where(eq(notifications.userId, chefUser.id));
+    assert.ok(textOf(mail.html).includes(bell!.body!), "bell and mail say the same");
+    return [mail.subject, bell!.body, bell!.actionUrl] as const;
+  };
+  const [subject, next, link] = await heard("zzp");
+  assert.match(`${subject} ${next}`, /stuur je factuur.*Stuur ons je factuur/);
+  assert.doesNotMatch(`${subject} ${next}`, /loonrun|uitbetaald/);
+  assert.equal(link, "/chef/facturen");
+  assert.match((await heard("both"))[1]!, /zzp'er\? Stuur dan je factuur.*loonrun/);
+  for (const type of ["payroll", null] as const) assert.match((await heard(type))[1]!, /loonrun/);
+});
+
+test("hours sent back from the detail page: both sides hear the reason and the day", async () => {
+  await signIn({ role: "owner" });
+  const job = await signed();
+  const after = await pressOnDetail(job.hours.id, "reject", { adminNotes: "Pauze ontbreekt" });
+  assert.match(after.text, /Uren teruggezet/);
+  assert.equal(await statusOf(job.hours.id), "admin_rejected");
+  assert.deepEqual(mails.map((m) => m.to[0]).sort(), [job.chef.email, job.client.email].sort());
+  for (const mail of mails) assert.match(textOf(mail.html), /maandag 12 oktober.*Pauze ontbreekt/);
+
+  const short = await signed();
+  assert.match((await pressOnDetail(short.hours.id, "reject", { adminNotes: "nee" })).text, /minimaal 5 tekens/);
+});
+
+/* ---------- the queue ---------- */
+
+test("bulk approval does the good rows and names the others with the reason", async () => {
+  await signIn({ role: "owner" });
+  const good = [await signed(), await signed()];
+  const gone = await signed();
+  const noRate = await signed({ clientRateCents: 0 });
+  const long = await signed({ endedAt: new Date("2026-10-12T17:00:00Z"), workedMinutes: 540 });
+  const chefNote = await signed({ chefNotes: "Was later klaar" });
+  const clientNote = await signed({ clientNotes: "Klopt dit?" });
+  const page = await queue();
+  // Somebody else is faster with one of them.
+  await db.update(shiftHours).set({ status: "admin_rejected" }).where(eq(shiftHours.id, gone.hours.id));
+
+  const jobs = [...good, gone, noRate, long, chefNote, clientNote];
+  const result = (await actionOn(page, "bulkApprove")(
+    null,
+    form({ hoursId: jobs.map((j) => j.hours.id) }),
+  )) as BulkApproval;
+
+  assert.equal(result.approved, 2);
+  for (const job of good) assert.equal(await statusOf(job.hours.id), "admin_approved");
+  for (const job of [noRate, long, chefNote, clientNote]) {
+    assert.equal(await statusOf(job.hours.id), "client_signed");
+  }
+  assert.equal(await statusOf(gone.hours.id), "admin_rejected");
+  assert.ok(revalidated.includes("/admin/business/hours"));
+
+  const text = read(createElement(ApprovalResult, { result }));
+  assert.match(text, /2 uurbriefjes goedgekeurd/);
+  assert.match(text, /5 uurbriefjes overgeslagen/);
+  const says = (job: typeof gone, why: string) =>
+    assert.ok(
+      text.includes(`${job.chef.fullName} · ${job.client.companyName} · maandag 12 oktober: ${why}`),
+      `${why} in: ${text}`,
+    );
+  says(gone, "De status is intussen veranderd");
+  says(noRate, "Er ontbreekt een tarief");
+  says(long, "De gewerkte tijd wijkt meer dan 30 minuten af");
+  says(chefNote, "De chef heeft er een opmerking bij gezet");
+  says(clientNote, "De klant heeft er een opmerking bij gezet");
+});
+
+test("two people approving the same row: one approval, one set of mails", async () => {
+  await signIn({ role: "owner" });
+  const job = await signed();
+  const approve = actionOn(await queue(), "bulkApprove");
+  const results = (await Promise.all(
+    [1, 2].map(() => approve(null, form({ hoursId: job.hours.id }))),
+  )) as BulkApproval[];
+  assert.deepEqual(results.map((r) => r.approved).sort(), [0, 1]);
+  assert.match(results.find((r) => !r.approved)!.skipped[0]!.why, /intussen veranderd/);
+  assert.equal(mails.length, 3);
+  const audits = await db.select().from(auditLog).where(eq(auditLog.resourceId, job.hours.id));
+  assert.equal(audits.length, 1);
+});
+
+test("a row that breaks is reported, and the rest is still tried", async () => {
+  const jobs = [await signed(), await signed()];
+  const result = await approveHoursBulk({ hoursIds: jobs.map((j) => j.hours.id), approverUserId: "nobody" });
+  assert.equal(result.approved, 0);
+  assert.deepEqual(result.skipped.map((s) => s.hoursId).sort(), jobs.map((j) => j.hours.id).sort());
+  for (const s of result.skipped) assert.match(s.why, /Er ging iets mis/);
+});
+
+test("pressing approve with nothing ticked says so", async () => {
+  await signIn({ role: "owner" });
+  await signed();
+  const result = await pressInQueue({});
+  assert.match(read(createElement(ApprovalResult, { result })), /niets goedgekeurd.*Vink eerst/);
+});
+
+test("a row's own button leaves the ticked rows alone", async () => {
+  await signIn({ role: "owner" });
+  const [pressed, ticked] = [await signed(), await signed()];
+  await pressInQueue({ only: pressed.hours.id, hoursId: [ticked.hours.id] });
+  assert.equal(await statusOf(pressed.hours.id), "admin_approved");
+  assert.equal(await statusOf(ticked.hours.id), "client_signed");
+});
+
+test("approval goes through when the mail service refuses", async () => {
+  await signIn({ role: "owner" });
+  const job = await signed();
+  mailService.refuse = "limit";
+  assert.equal((await pressInQueue({ hoursId: [job.hours.id] })).approved, 1);
+  assert.equal(await statusOf(job.hours.id), "admin_approved");
+});
+
+test("the queue has one form, buttons that work and a link on every row", async () => {
+  await signIn({ role: "owner" });
+  const [good, noRate] = [await signed(), await signed({ chefRateCents: 0 })];
+  const html = show(await queue());
+  assert.equal(html.match(/<form/g)?.length, 1, "a form inside a form does not work in a browser");
+  assert.match(html, new RegExp(`<input(?=[^>]*name="hoursId")(?=[^>]*value="${good.hours.id}")`));
+  assert.match(html, new RegExp(`<button(?=[^>]*name="only")(?=[^>]*value="${good.hours.id}")`));
+  assert.doesNotMatch(html, /<button[^>]*disabled=""/);
+  for (const job of [good, noRate]) assert.ok(html.includes(`href="/admin/business/hours/${job.hours.id}"`));
+  assert.ok(!html.includes(`value="${noRate.hours.id}"`), "no quick approval without a rate");
+  assert.match(textOf(html), /Tarief ontbreekt/);
+});
+
+/* ---------- who may do it ---------- */
+
+test("someone who may only look sees the hours but no way to approve them", async () => {
+  await signIn({ role: "viewer", grants: ["hours.read"] });
+  const job = await signed();
+  const html = show(await queue());
+  assert.ok(html.includes(job.chef.fullName));
+  assert.doesNotMatch(html, /<button|type="checkbox"|name="only"/);
+  assert.ok(!html.includes(`/admin/business/hours/${job.hours.id}`));
+});
+
+test("someone who may only look cannot approve, one by one or in bulk", async () => {
+  await signIn({ role: "super_admin", grants: [] });
+  const job = await signed();
+  const approve = actionOn(await queue(), "bulkApprove");
+  await signIn({ role: "viewer", grants: ["hours.read"] });
+  for (const field of ["hoursId", "only"]) {
+    await redirectOf(approve(null, form({ [field]: job.hours.id })));
+    assert.equal(await statusOf(job.hours.id), "client_signed");
+  }
+  assert.equal(mails.length, 0);
+});
+
+/* ---------- voiding ---------- */
+
+async function billed(hoursId: string, clientId: string, status: "draft" | "sent" | "paid" | "void") {
+  const day = new Date("2026-10-31T00:00:00Z");
+  const [invoice] = await db
+    .insert(invoices)
+    .values({ number: "2026-0042", clientId, status, billToName: "Hotel", periodStart: day, periodEnd: day, issueDate: day, dueDate: day })
+    .returning();
+  await db
+    .insert(invoiceLines)
+    .values({ invoiceId: invoice!.id, shiftHoursId: hoursId, description: "Uren", amountCents: 36000 });
+}
+
+async function inPayroll(hoursId: string, status: "draft" | "exported" | "void") {
+  const day = new Date("2026-10-31T00:00:00Z");
+  const [batch] = await db.insert(payrollBatches).values({ periodStart: day, periodEnd: day, status }).returning();
+  await db
+    .insert(payrollBatchLines)
+    .values({ batchId: batch!.id, shiftHoursId: hoursId, amountCents: 22400, clientAmountCents: 36000 });
+}
+
+/** The void button is gone, and an old screen that still has it is refused as well. */
+async function refusesToVoid(job: Awaited<ReturnType<typeof makeWorkedJob>>, block: () => Promise<void>, why: RegExp) {
+  const oldScreen = actionOn(await detail(job.hours.id), "voidHours");
+  await block();
+  const page = await detail(job.hours.id);
+  assert.match(read(page), why);
+  assert.throws(() => actionOn(page, "voidHours"));
+
+  const to = await redirectOf(oldScreen(form({ hoursId: job.hours.id, reason: "No-show" })));
+  assert.equal(to, `/admin/business/hours/${job.hours.id}?error=not-voided`);
+  assert.match(read(await detail(job.hours.id, { error: "not-voided" })), /De uren zijn niet vervallen/);
+  assert.equal(await statusOf(job.hours.id), "admin_approved");
+}
+
+for (const status of ["draft", "sent"] as const) {
+  test(`hours on a ${status} invoice stay, with the way out`, async () => {
+    await signIn({ role: "owner" });
+    const job = await makeWorkedJob();
+    await refusesToVoid(
+      job,
+      () => billed(job.hours.id, job.client.id, status),
+      /op factuur 2026-0042\. Laat eerst die factuur vervallen/,
+    );
+  });
+}
+
+test("hours on a paid invoice stay", async () => {
+  await signIn({ role: "owner" });
+  const job = await makeWorkedJob();
+  await refusesToVoid(job, () => billed(job.hours.id, job.client.id, "paid"), /op factuur 2026-0042 en die is al afgehandeld/);
+});
+
+test("hours in a payroll batch stay, with the way out while the batch can be cancelled", async () => {
+  await signIn({ role: "owner" });
+  const [draft, exported] = [await makeWorkedJob(), await makeWorkedJob()];
+  await refusesToVoid(draft, () => inPayroll(draft.hours.id, "draft"), /Annuleer eerst die batch bij Payroll/);
+  await refusesToVoid(exported, () => inPayroll(exported.hours.id, "exported"), /al is geëxporteerd.*niet meer laten vervallen/);
+});
+
+test("approved hours that are nowhere, or only on something cancelled, can be voided, once", async () => {
+  const owner = await signIn({ role: "owner" });
+  const [free, cancelled] = [await makeWorkedJob(), await makeWorkedJob()];
+  await billed(cancelled.hours.id, cancelled.client.id, "void");
+  await inPayroll(cancelled.hours.id, "void");
+  // Another client's invoice does not hold these hours.
+  const other = await makeWorkedJob();
+  await db.update(invoices).set({ number: "2026-0041" });
+  await billed(other.hours.id, other.client.id, "sent");
+
+  for (const job of [free, cancelled]) {
+    assert.match((await pressOnDetail(job.hours.id, "voidHours", { reason: "No-show" })).text, /Uren vervallen/);
+    assert.equal(await statusOf(job.hours.id), "void");
+  }
+  const again = await voidHours({ hoursId: free.hours.id, actorUserId: owner.id, reason: "Nog een keer" });
+  assert.deepEqual(again, { ok: false, reason: "stale-or-exported" });
+});

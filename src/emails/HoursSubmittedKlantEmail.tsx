@@ -1,6 +1,8 @@
 import { Heading, Link, Section, Text } from "@react-email/components";
 import * as React from "react";
 
+import { formatShiftDay } from "@/lib/hours-labels";
+
 import { EmailLayout, styles } from "./_layout";
 
 /**
@@ -17,28 +19,28 @@ export function HoursSubmittedKlantEmail({
   actualEnd,
   breakMinutes,
   workedHoursLabel,
-  expectedAmountEur,
+  amountExVatEur,
   signUrl,
 }: {
   recipientName: string;
   chefName: string;
-  shiftDate: string;
+  shiftDate: Date | string;
   scheduledStart: string;
   scheduledEnd: string;
   actualStart: string;
   actualEnd: string;
   breakMinutes: number;
   workedHoursLabel: string;
-  expectedAmountEur: number;
+  /** Hours times the client rate; null while that rate is not filled in. */
+  amountExVatEur: number | null;
   signUrl: string;
 }): React.ReactElement {
   const firstName = recipientName.split(" ")[0] || "daar";
-  const dateLabel = new Date(shiftDate).toLocaleDateString("nl-NL", {
-    weekday: "long",
-    day: "numeric",
-    month: "long",
-  });
-  const amountLabel = `€${expectedAmountEur.toFixed(2).replace(".", ",")}`;
+  const dateLabel = formatShiftDay(shiftDate);
+  const amountLabel =
+    amountExVatEur === null
+      ? "Nog niet bekend"
+      : `€${amountExVatEur.toFixed(2).replace(".", ",")}`;
 
   return (
     <EmailLayout
@@ -76,7 +78,7 @@ export function HoursSubmittedKlantEmail({
           <span style={styles.detailLabel}>Totaal</span> {workedHoursLabel}
         </Text>
         <Text style={styles.detailRow}>
-          <span style={styles.detailLabel}>Bedrag</span> {amountLabel}
+          <span style={styles.detailLabel}>Bedrag excl. btw</span> {amountLabel}
         </Text>
       </Section>
 

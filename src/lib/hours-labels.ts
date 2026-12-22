@@ -83,6 +83,20 @@ export function nextActor(status: HoursStatus): NextActor {
   }
 }
 
+const EITHER_WAY = "Werk je als zzp'er? Stuur dan je factuur. Anders gaan je uren mee met de loonrun.";
+
+/**
+ * What a chef does after the hours are approved. Same split as the payroll batch: `zzp` sends an
+ * invoice, `both` differs per shift, everyone else goes along in payroll.
+ */
+export function chefPaymentStep(employmentType: "payroll" | "zzp" | "both" | null): { subject: string; next: string } {
+  if (employmentType === "zzp") {
+    return { subject: "Uren goedgekeurd: stuur je factuur", next: "Stuur ons je factuur voor deze uren. Dat kan in het portaal, bij Facturen." };
+  }
+  if (employmentType === "both") return { subject: "Uren goedgekeurd", next: EITHER_WAY };
+  return { subject: "Uren goedgekeurd — wordt uitbetaald", next: "Je uren gaan mee met de volgende loonrun." };
+}
+
 /**
  * Per-viewer "wat moet ik nu doen?" line. The viewer's role contextualizes
  * the message so /chef shows action-for-chef, /client shows action-for-klant, etc.
@@ -92,10 +106,11 @@ export type Viewer = "chef" | "klant" | "admin";
 export function humanNextAction(status: HoursStatus, viewer: Viewer): string {
   const actor = nextActor(status);
   if (actor === "none") {
-    if (status === "admin_approved")
-      return "Goedgekeurd. Wacht op uitbetaling via payroll.";
-    if (status === "exported")
-      return "Geëxporteerd naar payroll.";
+    if (status === "admin_approved" || status === "exported") {
+      if (viewer === "chef") return `Goedgekeurd. ${EITHER_WAY}`;
+      if (viewer === "klant") return "Goedgekeurd. Je hoeft niets meer te doen.";
+      return status === "exported" ? "Verwerkt in payroll." : "Goedgekeurd. Klaar voor payroll en factuur.";
+    }
     return "Vervallen.";
   }
   // Viewer == actor → "actie voor jou"
@@ -116,6 +131,33 @@ export function humanNextAction(status: HoursStatus, viewer: Viewer): string {
   if (actor === "chef") return "Wacht op de chef.";
   if (actor === "klant") return "Wacht op de klant.";
   return "Wacht op Chef & Serve.";
+}
+
+/** Why hours could not be approved. */
+export type ApprovalRefusal =
+  | "no_rate"
+  | "deviates"
+  | "chef_note"
+  | "client_note"
+  | "stale"
+  | "failed";
+
+/** The reason as a sentence for the office, with what to do about it. */
+export function approvalRefusedText(reason: ApprovalRefusal): string {
+  switch (reason) {
+    case "no_rate":
+      return "Er ontbreekt een tarief (chef of klant). Vul het op het uurbriefje in bij ‘Uren corrigeren’ en keur daarna goed.";
+    case "deviates":
+      return "De gewerkte tijd wijkt meer dan 30 minuten af van de planning. Open het uurbriefje en controleer de tijden.";
+    case "chef_note":
+      return "De chef heeft er een opmerking bij gezet. Open het uurbriefje en lees die eerst.";
+    case "client_note":
+      return "De klant heeft er een opmerking bij gezet. Open het uurbriefje en lees die eerst.";
+    case "stale":
+      return "De status is intussen veranderd. Kijk eerst hoe de uren er nu voor staan.";
+    case "failed":
+      return "Er ging iets mis. Open het uurbriefje om te zien of het goedgekeurd is.";
+  }
 }
 
 /**
@@ -208,6 +250,16 @@ export function formatWorkedMinutes(workedMinutes: number): string {
   if (h === 0) return `${m} min`;
   if (m === 0) return `${h} uur`;
   return `${h} uur ${m} min`;
+}
+
+/** "dinsdag 10 maart": the day a shift starts in the Netherlands. For mails. */
+export function formatShiftDay(startsAt: Date | string): string {
+  return new Date(startsAt).toLocaleDateString("nl-NL", {
+    weekday: "long",
+    day: "numeric",
+    month: "long",
+    timeZone: "Europe/Amsterdam",
+  });
 }
 
 /** Cents → "€230,00" (NL formatting). */

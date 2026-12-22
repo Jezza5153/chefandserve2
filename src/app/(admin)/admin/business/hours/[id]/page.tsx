@@ -4,15 +4,11 @@
  * PR-CHEF-1. Minimal end-to-end: shows trust timeline + margin + approve/
  * reject buttons. The bulk-approve queue + dispute UX is PR-CHEF-3.
  *
- * Server actions:
- *   approve(id) — atomic UPDATE … WHERE status='client_signed' → 'admin_approved'
- *   reject(id, adminNotes) — atomic UPDATE … WHERE status='client_signed' → 'admin_rejected'
- *
- * Both fan out: outbox event, notification, emails.
- * Approve also enqueues 'hours.approved' for the future payroll worker.
+ * The server actions only check the right and pick the message. The work is in
+ * `domain/hours.ts` and `domain/hours-admin.ts`, shared with the queue and the assistant.
  */
 
-import { and, eq } from "drizzle-orm";
+import { eq } from "drizzle-orm";
 import Link from "next/link";
 import { notFound, redirect } from "next/navigation";
 
@@ -21,13 +17,12 @@ import { TrustTimeline } from "@/components/hours/TrustTimeline";
 import { AdminRejectForm } from "./AdminRejectForm";
 import { HoursCorrectForm, HoursVoidForm } from "./HoursOpsForms";
 import { db } from "@/lib/db/client";
-import { recordAuditCore, stampFromRequest } from "@/lib/audit";
-import { withTx } from "@/lib/db/tx";
-import { recipientsForClient } from "@/lib/domain/client-recipients";
-import { approveHoursRow } from "@/lib/domain/hours";
+import { approveHoursRow, rejectHoursRow } from "@/lib/domain/hours";
 import {
   adminEditHours,
+  findHoursClaim,
   voidHours as voidHoursRow,
+  type HoursClaim,
 } from "@/lib/domain/hours-admin";
 import {
   chefs,
@@ -35,24 +30,16 @@ import {
   shiftHours,
   shifts,
 } from "@/lib/db/schema";
-import { sendEmail } from "@/lib/email";
 import {
-  createNotification,
-  enqueueIntegrationEvent,
-  recordEmailMessage,
-} from "@/lib/integrations";
-import {
+  approvalRefusedText,
   computeChefAmountCents,
   formatEuro,
   formatWorkedMinutes,
   humanStatus,
   timelineDots,
+  type HoursStatus,
 } from "@/lib/hours-labels";
 import { requirePermission } from "@/lib/permissions";
-
-import { HoursApprovedChefEmail } from "@/emails/HoursApprovedChefEmail";
-import { HoursApprovedKlantEmail } from "@/emails/HoursApprovedKlantEmail";
-import { HoursRejectedByAdminEmail } from "@/emails/HoursRejectedByAdminEmail";
 
 export const metadata = { title: "Uren keuren", robots: { index: false } };
 export const dynamic = "force-dynamic";
@@ -64,12 +51,7 @@ async function loadFull(id: string) {
     .select({
       h: shiftHours,
       chefName: chefs.fullName,
-      chefEmail: chefs.email,
-      chefUserId: chefs.userId,
       clientName: clients.companyName,
-      clientEmail: clients.email,
-      clientUserId: clients.userId,
-      clientId: clients.id,
       shiftStart: shifts.startsAt,
       shiftEnd: shifts.endsAt,
       shiftRole: shifts.roleNeeded,
@@ -96,130 +78,21 @@ function shiftDateLabel(d: Date | string): string {
 
 async function approve(formData: FormData) {
   "use server";
+  await approveFrom(formData, ["client_signed"]);
+}
+
+// Both approve buttons; they differ only in the statuses they accept.
+async function approveFrom(formData: FormData, fromStatuses: HoursStatus[]) {
   const session = await requirePermission("hours", "approve");
   const id = String(formData.get("hoursId") ?? "");
   if (!id) return;
 
-  const auditBase = await stampFromRequest({
-    userId: session.user.id,
-    action: "shift_hours.admin_approved",
-    resource: "shift_hours",
-    resourceId: id,
+  const result = await approveHoursRow({
+    hoursId: id,
+    approverUserId: session.user.id,
+    fromStatuses,
   });
-  // Atomic: status transition + audit. Redirects + side effects stay OUTSIDE
-  // the callback (a redirect() throws and would roll the tx back).
-  const updated = await withTx(async (tx) => {
-    const u = await tx
-      .update(shiftHours)
-      .set({
-        status: "admin_approved",
-        adminApprovedAt: new Date(),
-        adminApprovedBy: session.user.id,
-        updatedAt: new Date(),
-      })
-      .where(
-        and(eq(shiftHours.id, id), eq(shiftHours.status, "client_signed")),
-      )
-      .returning({
-        id: shiftHours.id,
-        chefId: shiftHours.chefId,
-        clientId: shiftHours.clientId,
-        workedMinutes: shiftHours.workedMinutes,
-        chefRateCents: shiftHours.chefRateCents,
-        clientRateCents: shiftHours.clientRateCents,
-      });
-    if (u.length === 0) return u;
-    await recordAuditCore(auditBase, tx);
-    return u;
-  });
-
-  if (updated.length === 0) {
-    redirect(`/admin/business/hours/${id}?error=stale`);
-  }
-
-  await enqueueIntegrationEvent({
-    provider: "payroll",
-    eventType: "hours.approved",
-    entityType: "shift_hours",
-    entityId: id,
-    payload: {
-      workedMinutes: updated[0].workedMinutes,
-      chefRateCents: updated[0].chefRateCents,
-      clientRateCents: updated[0].clientRateCents,
-    },
-    idempotencyKey: `hours.approved:${id}`,
-  });
-
-  const ctx = await loadFull(id);
-  if (ctx?.chefUserId) {
-    await createNotification({
-      userId: ctx.chefUserId,
-      type: "hours_approved",
-      title: "Je uren zijn goedgekeurd",
-      body: "Wordt uitbetaald via payroll.",
-      actionUrl: "/chef/hours",
-      entityType: "shift_hours",
-      entityId: id,
-    });
-  }
-  if (ctx?.chefEmail && ctx?.shiftStart) {
-    const send = await sendEmail({
-      to: ctx.chefEmail,
-      subject: "Uren goedgekeurd — wordt uitbetaald",
-      react: HoursApprovedChefEmail({
-        recipientName: ctx.chefName,
-        clientName: ctx.clientName,
-        shiftDate: shiftDateLabel(ctx.shiftStart),
-        workedHoursLabel: formatWorkedMinutes(ctx.h.workedMinutes),
-        expectedAmountEur:
-          computeChefAmountCents(ctx.h.workedMinutes, ctx.h.chefRateCents) / 100,
-      }),
-    });
-    if (send.ok) {
-      await recordEmailMessage({
-        providerMessageId: send.id,
-        toEmail: ctx.chefEmail,
-        template: "HoursApprovedChefEmail",
-        eventKey: "hours_approved",
-        entityType: "shift_hours",
-        entityId: id,
-        userId: ctx.chefUserId ?? undefined,
-      });
-    }
-  }
-  // PR-AUDIT-2: route via recipientsForClient (single seam + billing/contact
-  // routing). Operational invoice notice → "generic" (always sends).
-  const klantApprovedTo =
-    ctx?.shiftStart && ctx.clientId
-      ? await recipientsForClient(ctx.clientId, "generic")
-      : [];
-  if (klantApprovedTo.length > 0 && ctx?.shiftStart) {
-    const send = await sendEmail({
-      to: klantApprovedTo,
-      subject: `Uren afgerond voor ${shiftDateLabel(ctx.shiftStart)} — factuur volgt`,
-      react: HoursApprovedKlantEmail({
-        recipientName: ctx.clientName,
-        chefName: ctx.chefName,
-        shiftDate: shiftDateLabel(ctx.shiftStart),
-        workedHoursLabel: formatWorkedMinutes(ctx.h.workedMinutes),
-        clientAmountEur:
-          computeChefAmountCents(ctx.h.workedMinutes, ctx.h.clientRateCents) / 100,
-      }),
-    });
-    if (send.ok) {
-      for (const to of klantApprovedTo) {
-        await recordEmailMessage({
-          providerMessageId: send.id,
-          toEmail: to,
-          template: "HoursApprovedKlantEmail",
-          eventKey: "hours_approved",
-          entityType: "shift_hours",
-          entityId: id,
-          userId: ctx.clientUserId ?? undefined,
-        });
-      }
-    }
-  }
+  if (!result.ok) redirect(`/admin/business/hours/${id}?error=${result.reason}`);
 
   redirect("/admin/business/hours?ok=approved");
 }
@@ -228,134 +101,16 @@ async function reject(formData: FormData) {
   "use server";
   const session = await requirePermission("hours", "approve");
   const id = String(formData.get("hoursId") ?? "");
-  const adminNotes = String(formData.get("adminNotes") ?? "").trim();
   if (!id) return;
-  if (adminNotes.length < 5) {
-    redirect(`/admin/business/hours/${id}?error=reason-required`);
-  }
 
-  // Reject → row goes back to 'draft' so chef can re-submit. We use a
-  // distinct status 'admin_rejected' so the chef UI shows the warning.
-  const auditBase = await stampFromRequest({
-    userId: session.user.id,
-    action: "shift_hours.admin_rejected",
-    resource: "shift_hours",
-    resourceId: id,
-    after: { adminNotes },
+  const result = await rejectHoursRow({
+    hoursId: id,
+    rejecterUserId: session.user.id,
+    adminNotes: String(formData.get("adminNotes") ?? ""),
   });
-  const updated = await withTx(async (tx) => {
-    const u = await tx
-      .update(shiftHours)
-      .set({
-        status: "admin_rejected",
-        adminRejectedAt: new Date(),
-        adminNotes,
-        updatedAt: new Date(),
-      })
-      .where(
-        and(eq(shiftHours.id, id), eq(shiftHours.status, "client_signed")),
-      )
-      .returning({ id: shiftHours.id });
-    if (u.length === 0) return u;
-    await recordAuditCore(auditBase, tx);
-    return u;
-  });
-
-  if (updated.length === 0) {
-    redirect(`/admin/business/hours/${id}?error=stale`);
-  }
-
-  const ctx = await loadFull(id);
-  if (!ctx) redirect("/admin/business/hours");
-
-  // Notify both chef + klant
-  if (ctx.chefUserId) {
-    await createNotification({
-      userId: ctx.chefUserId,
-      type: "hours_rejected_by_admin",
-      title: "Chef & Serve heeft je uren teruggezet",
-      body: adminNotes,
-      actionUrl: "/chef/hours",
-      entityType: "shift_hours",
-      entityId: id,
-    });
-  }
-  if (ctx.clientUserId) {
-    await createNotification({
-      userId: ctx.clientUserId,
-      type: "hours_rejected_by_admin",
-      title: `Chef & Serve heeft uren van ${ctx.chefName} teruggezet`,
-      body: "Wij coördineren met de chef — je hoeft niets te doen.",
-      entityType: "shift_hours",
-      entityId: id,
-    });
-  }
-
-  const placement = await db.query.shiftHours.findFirst({
-    where: eq(shiftHours.id, id),
-  });
-  const editUrl = placement?.placementId
-    ? `${process.env.NEXT_PUBLIC_APP_URL ?? ""}/chef/hours/${placement.placementId}`
-    : undefined;
-
-  if (ctx.chefEmail && ctx.shiftStart) {
-    const send = await sendEmail({
-      to: ctx.chefEmail,
-      subject: "Chef & Serve heeft je uren teruggezet",
-      react: HoursRejectedByAdminEmail({
-        recipientName: ctx.chefName,
-        recipientRole: "chef",
-        chefName: ctx.chefName,
-        clientName: ctx.clientName,
-        shiftDate: shiftDateLabel(ctx.shiftStart),
-        adminNote: adminNotes,
-        editUrl,
-      }),
-    });
-    if (send.ok) {
-      await recordEmailMessage({
-        providerMessageId: send.id,
-        toEmail: ctx.chefEmail,
-        template: "HoursRejectedByAdminEmail",
-        eventKey: "hours_admin_rejected",
-        entityType: "shift_hours",
-        entityId: id,
-        userId: ctx.chefUserId ?? undefined,
-      });
-    }
-  }
-  // PR-AUDIT-2: route via recipientsForClient. Operational correction notice
-  // → "generic" (always sends; not opt-out-able).
-  const klantRejectedTo =
-    ctx.shiftStart && ctx.clientId
-      ? await recipientsForClient(ctx.clientId, "generic")
-      : [];
-  if (klantRejectedTo.length > 0 && ctx.shiftStart) {
-    const send = await sendEmail({
-      to: klantRejectedTo,
-      subject: `Uren-correctie voor ${ctx.chefName} op ${shiftDateLabel(ctx.shiftStart)}`,
-      react: HoursRejectedByAdminEmail({
-        recipientName: ctx.clientName,
-        recipientRole: "klant",
-        chefName: ctx.chefName,
-        clientName: ctx.clientName,
-        shiftDate: shiftDateLabel(ctx.shiftStart),
-        adminNote: adminNotes,
-      }),
-    });
-    if (send.ok) {
-      for (const to of klantRejectedTo) {
-        await recordEmailMessage({
-          providerMessageId: send.id,
-          toEmail: to,
-          template: "HoursRejectedByAdminEmail",
-          eventKey: "hours_admin_rejected",
-          entityType: "shift_hours",
-          entityId: id,
-          userId: ctx.clientUserId ?? undefined,
-        });
-      }
-    }
+  if (!result.ok) {
+    const error = result.reason === "reason-too-short" ? "reason-required" : "stale";
+    redirect(`/admin/business/hours/${id}?error=${error}`);
   }
 
   redirect("/admin/business/hours?ok=rejected");
@@ -412,33 +167,18 @@ async function editHours(formData: FormData) {
 }
 
 // Manual finalize/override: approve a row that never went through client-sign.
-// Reuses the full payroll/notify/email cascade via approveHoursRow.
 async function finalizeHours(formData: FormData) {
   "use server";
-  const session = await requirePermission("hours", "approve");
-  const id = String(formData.get("hoursId") ?? "");
-  if (!id) return;
-
-  const result = await approveHoursRow({
-    hoursId: id,
-    approverUserId: session.user.id,
-    fromStatuses: [
-      "draft",
-      "submitted",
-      "client_signed",
-      "client_rejected",
-      "admin_rejected",
-    ],
-  });
-
-  if (!result.ok) {
-    redirect(`/admin/business/hours/${id}?error=stale`);
-  }
-
-  redirect("/admin/business/hours?ok=approved");
+  await approveFrom(formData, [
+    "draft",
+    "submitted",
+    "client_signed",
+    "client_rejected",
+    "admin_rejected",
+  ]);
 }
 
-// Void a row (no-show / cancelled after completion). Blocked for exported.
+// Void a row (no-show / cancelled after completion). Blocked for exported, billed or paid.
 async function voidHours(formData: FormData) {
   "use server";
   const session = await requirePermission("hours", "approve");
@@ -455,6 +195,9 @@ async function voidHours(formData: FormData) {
   if (!result.ok) {
     if (result.reason === "reason-too-short") {
       redirect(`/admin/business/hours/${id}?error=reason-too-short`);
+    }
+    if (result.reason === "on-invoice" || result.reason === "in-payroll") {
+      redirect(`/admin/business/hours/${id}?error=not-voided`);
     }
     redirect(`/admin/business/hours/${id}?error=stale`);
   }
@@ -496,8 +239,9 @@ export default async function AdminHoursDetailPage({
   // future shift_hour_corrections subsystem (PR-CHEF-7), so hide the form.
   const canEdit = !isLocked && status !== "admin_approved";
   // Void: any status except exported/void (an approved row can still be voided
-  // e.g. a no-show discovered after approval).
+  // e.g. a no-show discovered after approval), unless it is already billed or paid.
   const canVoid = !isLocked;
+  const claim = canVoid ? await findHoursClaim(id) : null;
   // Manual finalize/override: rows that never went through client-sign and
   // aren't already final. (client_signed uses the existing Approve button.)
   const canFinalize =
@@ -517,9 +261,11 @@ export default async function AdminHoursDetailPage({
           ? "Het einde moet ná het begin liggen."
           : sp.error === "invalid-dates"
             ? "Begin- en eindtijd zijn ongeldig."
-            : sp.error === "stale"
-              ? "Status is in de tussentijd veranderd."
-              : null;
+            : sp.error === "not-voided"
+              ? "De uren zijn niet vervallen. Hieronder staat waarom."
+              : sp.error === "no_rate" || sp.error === "stale"
+                ? approvalRefusedText(sp.error)
+                : null;
   const okMsg =
     sp.ok === "edited"
       ? "Uren bijgewerkt."
@@ -664,7 +410,11 @@ export default async function AdminHoursDetailPage({
           ) : null}
 
           {/* Void (any status except exported/void). */}
-          {canVoid ? <HoursVoidForm hoursId={id} voidAction={voidHours} /> : null}
+          {claim ? (
+            <p className="text-sm text-ink-700">{claimText(claim)}</p>
+          ) : canVoid ? (
+            <HoursVoidForm hoursId={id} voidAction={voidHours} />
+          ) : null}
         </section>
       ) : (
         <section className="mt-8 rounded-lg border border-ink-200 bg-white p-4 text-sm text-ink-700">
@@ -673,6 +423,18 @@ export default async function AdminHoursDetailPage({
       )}
     </div>
   );
+}
+
+/** Why these hours cannot be voided, and what to do first. */
+function claimText(claim: HoursClaim): string {
+  if (claim.kind === "payroll") {
+    return claim.cancellable
+      ? "Deze uren zitten in een payroll-batch en worden daarmee uitbetaald. Annuleer eerst die batch bij Payroll, daarna kun je de uren laten vervallen."
+      : "Deze uren zitten in een payroll-batch die al is geëxporteerd. Je kunt ze niet meer laten vervallen.";
+  }
+  return claim.cancellable
+    ? `Deze uren staan op factuur ${claim.number}. Laat eerst die factuur vervallen, daarna kun je de uren laten vervallen.`
+    : `Deze uren staan op factuur ${claim.number} en die is al afgehandeld. Je kunt ze niet meer laten vervallen.`;
 }
 
 function Row({ label, value, bold }: { label: string; value: string; bold?: boolean }) {

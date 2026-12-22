@@ -1,0 +1,153 @@
+/** What a client sees, signs and gets by mail about hours: the client price, never the chef's pay. */
+import assert from "node:assert/strict";
+import { test } from "node:test";
+
+import { eq } from "drizzle-orm";
+
+import ChefHoursFormPage from "@/app/(chef)/chef/hours/[placementId]/page";
+import ClientHoursPage from "@/app/(client)/client/shifts/[shiftId]/hours/page";
+import { sendHoursReminder } from "@/lib/ai/actions/send-hours-reminder";
+import { CLIENT_TOOLS } from "@/lib/ai/tools/portal-index";
+import type { ToolContext } from "@/lib/ai/types";
+import { db } from "@/lib/db/client";
+import { clientContacts, emailMessages, notificationPrefs, notifications } from "@/lib/db/schema";
+
+import { useDatabase } from "../_support/db";
+import { redirectOf } from "../_support/factories";
+import { mails } from "../_support/preload";
+import { actionOn, form, makeWorkedJob, read, textOf } from "./_hours";
+
+useDatabase();
+
+// 224 euro for eight hours at 28 euro.
+const CHEF_PAY = /224|28,00/;
+
+const signPage = (shiftId: string) =>
+  ClientHoursPage({ params: Promise.resolve({ shiftId }), searchParams: Promise.resolve({}) });
+
+/** The chef fills in 10:00 to 18:00 on the form and presses send. */
+async function chefSubmits(placementId: string) {
+  const page = await ChefHoursFormPage({
+    params: Promise.resolve({ placementId }),
+    searchParams: Promise.resolve({}),
+  });
+  const fields = { placementId, startedAt: "2026-10-12T10:00", endedAt: "2026-10-12T18:00", breakMinutes: "0" };
+  assert.equal(await redirectOf(actionOn(page, "submitHours")(form(fields))), "/chef/hours?ok=submitted");
+}
+
+test("the sign page shows the client price without VAT and nothing about the chef's pay", async () => {
+  const job = await makeWorkedJob({ status: "submitted" });
+  await job.asClient();
+  const page = read(await signPage(job.shift.id));
+  assert.match(page, /Bedrag excl\. btw € 360,00/);
+  assert.doesNotMatch(page, CHEF_PAY);
+});
+
+test("the sign page says so when the client rate is still missing", async () => {
+  const job = await makeWorkedJob({ status: "submitted", clientRateCents: 0 });
+  await job.asClient();
+  const page = read(await signPage(job.shift.id));
+  assert.match(page, /Bedrag excl\. btw Nog niet bekend/);
+  assert.doesNotMatch(page, /€/);
+});
+
+test("signing mails the chef his own pay and the day of the shift", async () => {
+  const job = await makeWorkedJob({ status: "submitted" });
+  await job.asClient();
+  const page = await signPage(job.shift.id);
+  await redirectOf(actionOn(page, "sign")(form({ hoursId: job.hours.id, shiftId: job.shift.id })));
+
+  assert.equal(mails.filter((m) => m.to.includes(job.client.email!)).length, 0);
+  const [toChef, toOffice] = mails.map((m) => textOf(m.html));
+  assert.match(toChef!, /maandag 12 oktober.*€224,00/);
+  assert.match(toOffice!, /maandag 12 oktober.*€224,00.*€360,00/);
+});
+
+test("sending hours back tells the chef which day it is about", async () => {
+  const job = await makeWorkedJob({ status: "submitted" });
+  await job.asClient();
+  const page = await signPage(job.shift.id);
+  const fields = { hoursId: job.hours.id, shiftId: job.shift.id, clientNotes: "Pauze klopt niet" };
+  await redirectOf(actionOn(page, "reject")(form(fields)));
+  assert.match(textOf(mails[0]!.html), /maandag 12 oktober/);
+});
+
+test("the mail after a chef sends in hours has the client price and the right day", async () => {
+  const job = await makeWorkedJob({ status: "draft" });
+  const clientUser = await job.asClient();
+  await job.asChef();
+  await chefSubmits(job.placement.id);
+
+  assert.equal(mails.length, 1);
+  assert.deepEqual(mails[0]!.to, [job.client.email]);
+  assert.match(mails[0]!.subject, /maandag 12 oktober/);
+  const mail = textOf(mails[0]!.html);
+  assert.match(mail, /maandag 12 oktober/);
+  assert.match(mail, /Bedrag excl\. btw €360,00/);
+  assert.doesNotMatch(mail, CHEF_PAY);
+
+  // The page behind the link shows the same times.
+  assert.match(mail, /Ingediend 10:00 tot 18:00/);
+  await job.asClient();
+  assert.match(read(await signPage(job.shift.id)), /Ingevuld 10:00 – 18:00/);
+
+  const bell = await db.select().from(notifications).where(eq(notifications.userId, clientUser.id));
+  assert.deepEqual(
+    bell.map((b) => [b.type, b.actionUrl]),
+    [["hours_to_sign", `/client/shifts/${job.shift.id}/hours`]],
+  );
+  assert.deepEqual((await db.select().from(emailMessages)).map((m) => m.toEmail), [job.client.email]);
+});
+
+test("the mail goes to the client's contact for hours when there is one", async () => {
+  const job = await makeWorkedJob({ status: "draft" });
+  await db.insert(clientContacts).values({
+    clientId: job.client.id,
+    name: "Contact",
+    email: "hours@test.invalid",
+    role: "hours_approval",
+  });
+  await job.asChef();
+  await chefSubmits(job.placement.id);
+  assert.deepEqual(mails.map((m) => m.to), [["hours@test.invalid"]]);
+});
+
+test("a client who switched this mail off still gets the message in the portal", async () => {
+  const job = await makeWorkedJob({ status: "draft" });
+  const user = await job.asClient();
+  await db.insert(notificationPrefs).values({ userId: user.id, prefs: { hours_ready_to_sign: false } });
+  await job.asChef();
+  await chefSubmits(job.placement.id);
+  assert.equal(mails.length, 0);
+  assert.equal((await db.select().from(notifications).where(eq(notifications.userId, user.id))).length, 1);
+});
+
+test("the mail says so when the client rate is still missing", async () => {
+  const job = await makeWorkedJob({ status: "draft", clientRateCents: 0 });
+  await job.asChef();
+  await chefSubmits(job.placement.id);
+  const mail = textOf(mails[0]!.html);
+  assert.match(mail, /Bedrag excl\. btw Nog niet bekend/);
+  assert.doesNotMatch(mail, /€/);
+});
+
+test("the reminder to sign holds no amount", async () => {
+  const job = await makeWorkedJob({ status: "submitted" });
+  assert.equal((await sendHoursReminder(job.hours.id)).ok, true);
+  const mail = textOf(mails[0]!.html);
+  assert.match(mail, /maandag 12 oktober/);
+  assert.doesNotMatch(mail, /€/);
+});
+
+test("the client's assistant cannot read what a chef earns", async () => {
+  // 28,77 an hour is 230,16 for the shift: numbers that cannot come from anything else.
+  const rates = { chefRateCents: 2877, clientRateCents: 4500 };
+  for (const status of ["submitted", "admin_approved"] as const) {
+    const job = await makeWorkedJob({ status, adminApprovedAt: new Date(), ...rates });
+    const ctx = { actor: { subject: { kind: "client", entityId: job.client.id } } } as unknown as ToolContext;
+    for (const tool of CLIENT_TOOLS) {
+      const answer = JSON.stringify(await tool.run({ shiftId: job.shift.id }, ctx));
+      assert.doesNotMatch(answer, /28[.,]?77|230[.,]?16|230\b|rate|tarief|loon|marge/i, tool.name);
+    }
+  }
+});
