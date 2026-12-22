@@ -2,24 +2,53 @@
  * intake.list — the intake inbox (new/awaiting-triage chef applications + klant requests).
  * Read-only, owner-gated (inbox.read).
  */
+import { desc, inArray } from "drizzle-orm";
 import { z } from "zod";
 
+import { db } from "@/lib/db/client";
+import { chefSubmissions, clientSubmissions } from "@/lib/db/schema";
+import { limitField } from "@/lib/ai/tools/fields";
 import { defineTool } from "@/lib/ai/tools/registry";
 import { intakeInboxForAi } from "@/lib/ai/read-model/intake";
 import { convertChefSubmission, convertClientSubmission } from "@/lib/domain/conversions";
+import { formatShiftDay } from "@/lib/hours-labels";
+
+const OPEN = ["new", "triaged"] as const;
+
+/** The id and kind that intake.convert asks for. The day tells two applications with one name apart. */
+async function openSubmissions(limit: number) {
+  const [chefs, clients] = await Promise.all([
+    db
+      .select({ submissionId: chefSubmissions.id, naam: chefSubmissions.fullName, at: chefSubmissions.createdAt })
+      .from(chefSubmissions)
+      .where(inArray(chefSubmissions.status, [...OPEN]))
+      .orderBy(desc(chefSubmissions.createdAt))
+      .limit(limit),
+    db
+      .select({ submissionId: clientSubmissions.id, naam: clientSubmissions.companyName, at: clientSubmissions.createdAt })
+      .from(clientSubmissions)
+      .where(inArray(clientSubmissions.status, [...OPEN]))
+      .orderBy(desc(clientSubmissions.createdAt))
+      .limit(limit),
+  ]);
+  const shaped = (kind: "chef" | "client", rows: typeof chefs) =>
+    rows.map(({ submissionId, naam, at }) => ({ submissionId, kind, naam: naam ?? "onbekend", aangevraagd: formatShiftDay(at) }));
+  return [...shaped("chef", chefs), ...shaped("client", clients)];
+}
 
 export const intakeList = defineTool({
   name: "intake.list",
   title: "Intake-inbox (nieuwe aanmeldingen)",
   description:
-    "De intake-inbox: nieuwe en nog-niet-afgehandelde aanmeldingen die op triage wachten — chefs die zich aanmelden (naam · gewenste rol · ervaring · plaats) én klanten die zich melden (bedrijf · contact · gevraagde rol · wanneer · aantal). Voor 'wat staat er in de inbox / welke nieuwe sollicitaties of klant-aanvragen wachten op mij?'. Read-only.",
+    "Nieuwe aanmeldingen die nog op een beslissing wachten: chefs die willen werken (naam, gewenste rol, ervaring, plaats) en klanten die iemand zoeken (bedrijf, contact, rol, wanneer, aantal). Geeft per aanmelding het submissionId voor intake.convert. Voor 'welke sollicitaties of aanvragen wachten op mij'. Niet voor binnengekomen mail (inbound.list) of chefs die al in het systeem staan en nog gegevens missen (onboarding.missing). Read-only.",
   risk: "read",
   permission: { resource: "inbox", action: "read" },
-  input: z.object({ limit: z.number().int().min(1).max(50).optional() }),
+  input: z.object({ limit: limitField(50, 15) }),
   run: async (input) => {
-    const d = await intakeInboxForAi({ limit: input.limit ?? 15 });
+    const limit = input.limit ?? 15;
+    const [d, omzetten] = await Promise.all([intakeInboxForAi({ limit }), openSubmissions(limit)]);
     return {
-      data: d,
+      data: { ...d, omzetten },
       summary:
         d.totaal === 0
           ? "De intake-inbox is leeg — geen openstaande aanmeldingen."
@@ -32,12 +61,12 @@ export const intakeConvert = defineTool({
   name: "intake.convert",
   title: "Aanmelding omzetten",
   description:
-    "Zet een intake-aanmelding om naar een echt profiel: een chef-aanmelding → chef-record, een klant-aanmelding → klant-record. Idempotent (al omgezet = geen dubbele). Dit is de start van de onboarding — uitnodigen voor het portaal is een aparte stap. Voor 'zet deze sollicitatie om naar een chef / maak een klant aan van aanvraag X'. Gebruik intake.list voor het submissionId.",
+    "Zet één aanmelding uit intake.list om naar een profiel: een sollicitatie wordt een chef, een aanvraag wordt een klant. Een aanmelding die al is omgezet geeft geen tweede profiel. Uitnodigen voor het portaal is een aparte stap. Voor 'maak een chef van deze sollicitatie'. Niet om gegevens van een bestaande chef te verbeteren (chefs.update_contact). Bevestiging vereist.",
   risk: "outbound",
   permission: { resource: "inbox", action: "triage" },
   input: z.object({
-    submissionId: z.string().min(1, "submissionId is verplicht"),
-    kind: z.enum(["chef", "client"]),
+    submissionId: z.string().min(1, "submissionId is verplicht").describe("Id van de aanmelding (uuid), uit intake.list"),
+    kind: z.enum(["chef", "client"]).describe("chef = sollicitatie, client = aanvraag van een klant. Staat bij de aanmelding in intake.list"),
   }),
   describeAction: (i) => `Intake-aanmelding ${i.submissionId} omzetten naar een ${i.kind === "chef" ? "chef" : "klant"}-profiel.`,
   run: async (input, ctx) => {

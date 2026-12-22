@@ -8,6 +8,7 @@
 import { z } from "zod";
 
 import { updateShift, SHIFT_ROLE_VALUES, type ShiftRole } from "@/lib/domain/shifts";
+import { shiftIdField } from "@/lib/ai/tools/fields";
 import { defineTool } from "@/lib/ai/tools/registry";
 
 const fmt = (iso: string) =>
@@ -26,32 +27,30 @@ export const shiftsUpdate = defineTool({
   name: "shifts.update",
   title: "Dienst wijzigen",
   description:
-    "Pas een BESTAANDE dienst aan: starttijd/eindtijd (ISO, Europe/Amsterdam), rol (een van: " +
-    SHIFT_ROLE_VALUES.join(", ") +
-    "), aantal plekken (headcount), klant-/cheftarief (in centen), stad of locatie. Geef shiftId (via shifts.find of het id van de huidige pagina) + ALLEEN de velden die wijzigen. Werkt alleen zolang er nog GEEN chefs bevestigd zijn — daarna moet het via een wijzigingsverzoek. Voor een NIEUWE dienst: shifts.create. Bevestiging vereist.",
+    "Past een BESTAANDE dienst aan: tijden, functie, aantal plekken, tarieven, plaats, adres of kenmerken. Geef alleen de velden die veranderen. Kan alleen zolang er nog GEEN chef bevestigd is; daarna loopt het via een wijzigingsverzoek. Voor 'zet die dienst een uur later / maak er 2 plekken van'. Niet voor een nieuwe dienst (shifts.create) en niet om een dienst af te zeggen: dat doet iemand op de dienstpagina. Bevestiging vereist.",
   risk: "outbound",
   permission: { resource: "shifts", action: "write" },
   input: z.object({
-    shiftId: z.string().min(1, "shiftId is verplicht (shifts.find of de huidige pagina)"),
-    startsAt: z.string().min(10).optional(),
-    endsAt: z.string().min(10).optional(),
-    roleNeeded: z.enum(SHIFT_ROLE_VALUES as [ShiftRole, ...ShiftRole[]]).optional(),
-    headcount: z.number().int().min(1).max(20).optional(),
-    clientRateCents: z.number().int().min(0).optional(),
-    chefRateCents: z.number().int().min(0).optional(),
-    city: z.string().optional(),
-    location: z.string().optional(),
+    shiftId: shiftIdField,
+    startsAt: z.string().min(10).optional().describe("Nieuwe starttijd als ISO-tijd met tijdzone, bv. 2026-10-12T08:00:00+02:00"),
+    endsAt: z.string().min(10).optional().describe("Nieuwe eindtijd als ISO-tijd met tijdzone, bv. 2026-10-12T16:00:00+02:00"),
+    roleNeeded: z.enum(SHIFT_ROLE_VALUES as [ShiftRole, ...ShiftRole[]]).optional().describe("Nieuwe functie"),
+    headcount: z.number().int().min(1).max(20).optional().describe("Nieuw aantal plekken"),
+    clientRateCents: z.number().int().min(0).optional().describe("Wat de klant per uur betaalt, in centen (€45 = 4500)"),
+    chefRateCents: z.number().int().min(0).optional().describe("Wat de chef per uur verdient, in centen (€28 = 2800)"),
+    city: z.string().optional().describe("Nieuwe plaats van de dienst"),
+    location: z.string().optional().describe("Nieuw adres van de dienst"),
     // Kenmerken van de dienst. Een veld dat je niet meestuurt blijft ongemoeid —
     // dit wist nooit iets wat er al stond.
     dressCode: z.string().max(200).optional().describe("Kledingeis."),
     languageRequired: z.string().max(100).optional().describe("Vereiste taal."),
     minExperience: z.number().int().min(0).max(40).optional().describe("Minimale ervaring in jaren."),
     kitchenType: z.string().max(100).optional().describe("Keukentype."),
-    soloOrTeam: z.enum(["solo", "team"]).optional(),
-    serviceStyle: z.enum(["prep", "live", "buffet", "fine_dining"]).optional(),
-    parkingAvailable: z.boolean().optional(),
-    mealIncluded: z.boolean().optional(),
-    startFlexible: z.boolean().optional(),
+    soloOrTeam: z.enum(["solo", "team"]).optional().describe("Werkt de chef alleen of in een team"),
+    serviceStyle: z.enum(["prep", "live", "buffet", "fine_dining"]).optional().describe("Servicestijl"),
+    parkingAvailable: z.boolean().optional().describe("Is er parkeergelegenheid"),
+    mealIncluded: z.boolean().optional().describe("Krijgt de chef een maaltijd"),
+    startFlexible: z.boolean().optional().describe("Mag de starttijd schuiven"),
   }),
   describeAction: (i) => {
     const parts: string[] = [];

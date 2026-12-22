@@ -12,7 +12,7 @@ export const risksScan = defineTool({
   name: "risks.scan",
   title: "Risico-radar",
   description:
-    "Een vooruitblik op wat er deze week kan misgaan: onderbezette diensten binnenkort (nog niemand bevestigd), ingeroosterde chefs met een document dat bijna verloopt (kunnen straks niet werken), en vastgelopen uren (klant tekent niet / chef dient niet in). Gesorteerd op ernst (hoog/middel). Voor 'wat zijn de risico's / waar moet ik op letten / wat kan er misgaan?'. Read-only.",
+    "Wat er de KOMENDE dagen mis kan gaan, op ernst (hoog of middel): diensten binnen 7 dagen die nog niet bezet zijn, ingeroosterde chefs met een document dat bijna verloopt, en uren die blijven hangen bij klant of chef. Voor 'waar moet ik deze week op letten / wat zijn de risico's'. Niet voor spoed die nu al speelt (escalations.list) of het gewone werk van vandaag (planner.cockpit). Read-only.",
   risk: "read",
   permission: { resource: "cockpit", action: "read" },
   input: z.object({}),

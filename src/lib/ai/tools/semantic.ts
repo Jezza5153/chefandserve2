@@ -5,6 +5,7 @@
  */
 import { z } from "zod";
 
+import { limitField } from "@/lib/ai/tools/fields";
 import { defineTool } from "@/lib/ai/tools/registry";
 import { semanticSearchChefs, semanticSearchClients } from "@/lib/ai/read-model/semantic";
 
@@ -12,12 +13,12 @@ export const chefsSemanticSearch = defineTool({
   name: "chefs.semantic_search",
   title: "Chefs zoeken op betekenis",
   description:
-    "Zoek chefs op een vrije omschrijving/betekenis i.p.v. exacte velden — bijv. 'ervaren sushi-chef die ook events doet' of 'iemand zoals Daniel'. Vult chefs.find (exacte zoektermen) aan met semantisch zoeken over chef-profielen (naam, vakniveau, specialiteiten, segmenten, notities). Read-only.",
+    "Zoekt chefs op de betekenis van een omschrijving, zonder dat de woorden letterlijk hoeven te kloppen: 'ervaren sushi-chef die ook events doet', 'iemand zoals chef X'. Werkt alleen als de zoekindex gevuld is; meldt hij dat het niet kan, gebruik dan chefs.find. Niet voor een naam of harde eisen (chefs.find) of voor wie er op een dag kan werken (chefs.match_requirement). Read-only.",
   risk: "read",
   permission: { resource: "chefs", action: "read" },
   input: z.object({
-    query: z.string().min(2, "geef een korte omschrijving"),
-    limit: z.number().int().min(1).max(15).optional(),
+    query: z.string().min(2, "geef een korte omschrijving").describe("Omschrijving in gewone woorden"),
+    limit: limitField(15, 8),
   }),
   run: async (input) => {
     const matches = await semanticSearchChefs(input.query, input.limit ?? 8);
@@ -41,12 +42,12 @@ export const clientsSemanticSearch = defineTool({
   name: "clients.semantic_search",
   title: "Klanten zoeken op betekenis",
   description:
-    "Zoek klanten op een vrije omschrijving/betekenis — bijv. 'fine-dining hotels in Amsterdam' of 'klanten zoals Okura'. Vult clients.find (exacte zoektermen) aan met semantisch zoeken over klantprofielen. Read-only.",
+    "Zoekt klanten op de betekenis van een omschrijving, zonder dat de woorden letterlijk hoeven te kloppen: 'fine-dining hotels in Amsterdam', 'klanten zoals hotel X'. Werkt alleen als de zoekindex gevuld is; meldt hij dat het niet kan, gebruik dan clients.find. Niet voor een bedrijfsnaam, contactpersoon of stad (clients.find). Read-only.",
   risk: "read",
   permission: { resource: "clients", action: "read" },
   input: z.object({
-    query: z.string().min(2, "geef een korte omschrijving"),
-    limit: z.number().int().min(1).max(15).optional(),
+    query: z.string().min(2, "geef een korte omschrijving").describe("Omschrijving in gewone woorden"),
+    limit: limitField(15, 8),
   }),
   run: async (input) => {
     const matches = await semanticSearchClients(input.query, input.limit ?? 8);

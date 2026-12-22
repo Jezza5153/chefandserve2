@@ -20,7 +20,7 @@ export const chefsListProfileChanges = defineTool({
   name: "chefs.list_profile_changes",
   title: "Wijzigingsverzoeken van chefs",
   description:
-    "Lijst van profielwijzigingen die chefs hebben aangevraagd (naam, e-mail, vakniveau of uurtarief) en die op jouw goedkeuring wachten. Read-only. Gebruik dit om het requestId te vinden vóór je goed- of afkeurt.",
+    "Wijzigingen die chefs zelf hebben aangevraagd (naam, e-mail, vakniveau of uurtarief) en die op goedkeuring wachten: oude en nieuwe waarde, met het requestId. Voor 'welke profielwijzigingen van chefs wachten op mijn akkoord'. Niet voor verzoeken van klanten over een dienst (clients.shift_requests) of voorstellen uit een CV (chefs.pending_cv_suggestions). Read-only.",
   risk: "read",
   permission: { resource: "chefs", action: "read" },
   input: z.object({}),
@@ -38,12 +38,12 @@ export const chefsApproveProfileChange = defineTool({
   name: "chefs.approve_profile_change",
   title: "Wijzigingsverzoek goedkeuren",
   description:
-    "Keurt één profielwijziging van een chef goed: de nieuwe waarde wordt direct doorgevoerd in het chef-profiel en de chef krijgt een bevestigingsmail. Gebruik chefs.list_profile_changes voor het requestId.",
+    "Keurt één aangevraagde profielwijziging van een chef goed: de nieuwe waarde staat meteen in het profiel en de chef krijgt een mail. Niet voor een wijziging die je zelf wilt doen (chefs.update_contact) of een verzoek van een klant (clients.decide_shift_request). Bevestiging vereist.",
   risk: "outbound",
   permission: { resource: "chefs", action: "write" },
   input: z.object({
-    requestId: z.string().min(1, "requestId is verplicht"),
-    notes: z.string().optional(),
+    requestId: z.string().min(1, "requestId is verplicht").describe("Id van het verzoek (uuid), uit chefs.list_profile_changes"),
+    notes: z.string().optional().describe("Toelichting. De chef leest die in de mail"),
   }),
   describeAction: (input) =>
     `Wijzigingsverzoek ${input.requestId} GOEDKEUREN — de wijziging wordt doorgevoerd in het chef-profiel en de chef krijgt bericht.`,
@@ -68,12 +68,12 @@ export const chefsRejectProfileChange = defineTool({
   name: "chefs.reject_profile_change",
   title: "Wijzigingsverzoek afwijzen",
   description:
-    "Wijst één profielwijziging van een chef af. Er verandert niets aan het profiel; de chef krijgt bericht (met je optionele toelichting). Gebruik chefs.list_profile_changes voor het requestId.",
+    "Wijst één aangevraagde profielwijziging van een chef af. Het profiel blijft zoals het is en de chef krijgt een mail, met je toelichting als je die geeft. Niet voor een verzoek van een klant (clients.decide_shift_request). Bevestiging vereist.",
   risk: "outbound",
   permission: { resource: "chefs", action: "write" },
   input: z.object({
-    requestId: z.string().min(1, "requestId is verplicht"),
-    notes: z.string().optional(),
+    requestId: z.string().min(1, "requestId is verplicht").describe("Id van het verzoek (uuid), uit chefs.list_profile_changes"),
+    notes: z.string().optional().describe("Toelichting. De chef leest die in de mail"),
   }),
   describeAction: (input) =>
     `Wijzigingsverzoek ${input.requestId} AFWIJZEN — het profiel blijft ongewijzigd en de chef krijgt bericht.`,

@@ -4,6 +4,7 @@
  */
 import { z } from "zod";
 
+import { limitField } from "@/lib/ai/tools/fields";
 import { defineTool } from "@/lib/ai/tools/registry";
 import { findChefs, findClients, findShifts } from "@/lib/ai/read-model/directory";
 
@@ -11,17 +12,11 @@ export const chefsFind = defineTool({
   name: "chefs.find",
   title: "Chefs opzoeken",
   description:
-    'Zoek chefs. Combineer gerust meerdere eisen — ze worden ALLEMAAL toegepast (EN), niet één ervan. ' +
-    'Gebruik `query` alleen voor losse tekst (een naam, een gerecht, een hotel waar iemand werkte: "Daniel", "sushi", "Okura"). ' +
-    'De vrije tekst zoekt óók in de interne notities (oude-systeem kennis) — een chef kan dus matchen op iets uit zijn historie; de notitietekst zelf komt niet mee in het antwoord. ' +
-    'Zet elke concrete eis in zijn eigen veld: city, vakniveau, segment, skillTags, language, maxRateCents, minRating, availableOn. ' +
-    'Bijv. "sous-chef in Utrecht die NL spreekt onder €35" → vakniveau=sous_chef, city=Utrecht, language=NL, maxRateCents=3500. ' +
-    'Laat alles leeg voor de best beoordeelde chefs. Archiveerde chefs blijven standaard buiten beeld. ' +
-    'Let op het veld `notes` in het antwoord: daarin staat wat NIET gefilterd kon worden — noem dat altijd tegen Maarten. Read-only.',
+    "Zoekt chefs op naam of op harde eisen en geeft per chef het id dat andere tools vragen. Alle eisen samen moeten kloppen, dus zet elke eis in zijn eigen veld: 'sous-chef in Utrecht die Nederlands spreekt onder €35' wordt vakniveau=sous_chef, city=Utrecht, language=NL, maxRateCents=3500. Zonder eisen krijg je de best beoordeelde chefs. Gebruik query alleen voor losse tekst (een naam, 'sushi', een hotel waar iemand werkte); die zoekt ook in de interne notities, maar de notitie zelf komt niet mee. In notes staat wat niet gefilterd kon worden: zeg dat er altijd bij. Niet voor de vraag wie er kan werken of invallen (chefs.match_requirement, of shifts.suggest_chefs als de dienst er al is) en niet voor een vage omschrijving (chefs.semantic_search). Read-only.",
   risk: "read",
   permission: { resource: "chefs", action: "read" },
   input: z.object({
-    query: z.string().optional().describe("Losse tekst: naam, specialiteit, eerder werkadres."),
+    query: z.string().optional().describe("Losse tekst: naam, gerecht, specialiteit of eerder werkadres"),
     city: z.string().optional().describe("Woonplaats van de chef."),
     vakniveau: z
       .enum([
@@ -29,15 +24,16 @@ export const chefsFind = defineTool({
         "executive_chef", "patissier", "banqueting", "breakfast", "roomservice",
         "runner", "host", "bediening",
       ])
-      .optional(),
-    segment: z.string().optional().describe("Bijv. hotel, fine_dining, michelin, banqueting."),
-    skillTags: z.array(z.string()).optional().describe("Vaardigheidssleutels; matcht als de chef er MINSTENS ÉÉN van heeft."),
+      .optional()
+      .describe("Vakniveau van de chef"),
+    segment: z.string().optional().describe("Soort zaak waar de chef ervaring heeft, bv. hotel, fine_dining, michelin, banqueting"),
+    skillTags: z.array(z.string()).optional().describe("Vaardigheden; de chef moet er minstens één van hebben"),
     language: z.string().optional().describe('Eén taal, bijv. "NL" of "Engels".'),
     maxRateCents: z.number().int().positive().optional().describe("Max uurtarief in centen (€35 = 3500)."),
-    minRating: z.number().min(1).max(5).optional(),
+    minRating: z.number().min(1).max(5).optional().describe("Laagste gemiddelde beoordeling in sterren"),
     availableOn: z.string().optional().describe("Datum JJJJ-MM-DD. Sluit chefs uit die die dag geblokkeerd hebben."),
     includeInactive: z.boolean().optional().describe("Ook gearchiveerde chefs meenemen. Standaard nee."),
-    limit: z.number().int().min(1).max(25).optional(),
+    limit: limitField(25, 10),
   }),
   run: async (input) => {
     const { query, ...rest } = input;
@@ -60,12 +56,12 @@ export const clientsFind = defineTool({
   name: "clients.find",
   title: "Klanten opzoeken",
   description:
-    "Zoek klanten/opdrachtgevers op bedrijfsnaam, contactpersoon of stad. Laat de zoekterm leeg voor een lijst (gelimiteerd). Read-only.",
+    "Zoekt klanten op bedrijfsnaam, contactpersoon of stad en geeft per klant het id dat andere tools vragen. Zonder zoekterm: de klanten op naam. Voor 'wie is de contactpersoon bij klant X / welke klanten zitten in Rotterdam'. Niet voor klanten die niet meer boeken (clients.stil) of een vage omschrijving (clients.semantic_search). Read-only.",
   risk: "read",
   permission: { resource: "clients", action: "read" },
   input: z.object({
-    query: z.string().optional(),
-    limit: z.number().int().min(1).max(25).optional(),
+    query: z.string().optional().describe("Bedrijfsnaam, contactpersoon of stad"),
+    limit: limitField(25, 10),
   }),
   run: async (input) => {
     const rows = await findClients({ q: input.query, limit: input.limit });
@@ -80,15 +76,18 @@ export const shiftsFind = defineTool({
   name: "shifts.find",
   title: "Diensten opzoeken",
   description:
-    'Zoek diensten (shifts) op klantnaam, rol, locatie of stad — én op datum: vul bij ELKE datumvraag ("zaterdag", "volgende week") from/to in als JJJJ-MM-DD, anders krijg je gewoon de nieuwste 25. Filter optioneel op status. Read-only.',
+    "Zoekt diensten op klantnaam, rol, locatie, stad, status of datum en geeft per dienst het id dat andere tools vragen. Vul bij ELKE datumvraag ('zaterdag', 'volgende week') from en to in; zonder datum krijg je de verste diensten in de toekomst eerst. Niet voor alleen de open plekken van de komende 48 uur (shifts.open_soon) of de bezetting van een hele week (roster.overview). Read-only.",
   risk: "read",
   permission: { resource: "shifts", action: "read" },
   input: z.object({
-    query: z.string().optional(),
-    status: z.enum(["request", "open", "filled", "completed", "cancelled"]).optional(),
-    from: z.string().optional().describe("Vanaf-datum JJJJ-MM-DD (Amsterdamse dag). Voor élke datumvraag verplicht invullen."),
-    to: z.string().optional().describe("Tot-en-met-datum JJJJ-MM-DD. Zelfde dag als from = precies die dag."),
-    limit: z.number().int().min(1).max(25).optional(),
+    query: z.string().optional().describe("Klantnaam, rol, locatie of stad"),
+    status: z
+      .enum(["request", "open", "filled", "completed", "cancelled"])
+      .optional()
+      .describe("request = aanvraag, open = nog plek, filled = ingevuld, completed = afgerond, cancelled = geannuleerd"),
+    from: z.string().date().optional().describe("Eerste dag. Vul die bij elke datumvraag in"),
+    to: z.string().date().optional().describe("Laatste dag, die telt mee. Zelfde dag als from = alleen die dag"),
+    limit: limitField(25, 10),
   }),
   run: async (input) => {
     const { shifts: rows, totalMatched } = await findShifts({

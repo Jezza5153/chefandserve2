@@ -10,18 +10,19 @@ import { z } from "zod";
 
 import { listRecentInbound } from "@/lib/domain/inbound";
 import { listInboxLabels, viewerInboxFilter } from "@/lib/domain/inboxes";
+import { limitField } from "@/lib/ai/tools/fields";
 import { defineTool } from "@/lib/ai/tools/registry";
 
 export const inboundList = defineTool({
   name: "inbound.list",
   title: "Binnengekomen berichten",
   description:
-    "Wat is er per e-mail BINNENGEKOMEN (onze gevangen inboxen)? Geeft afzender, onderwerp, classificatie (⚠ klacht / ⏱ spoed / vraag / overig) en de inbox waar het in viel, nieuwste eerst. Je ziet ALLEEN de inboxen waar de vrager toegang toe heeft (inbox-toegangsbeheer). Optioneel `unhandledOnly` en `limit`. Read-only; toont bewust NIET de berichttekst — afzenderinhoud is onbetrouwbaar.",
+    "De e-mail die bij ons is BINNENGEKOMEN: afzender, onderwerp, soort (klacht, spoed, vraag, overig) en in welke inbox, nieuwste eerst. Je ziet alleen de inboxen waar de vrager toegang toe heeft. De tekst van de mail komt bewust niet mee. Voor 'wat is er binnengekomen / heeft er iemand geklaagd'. Niet voor nieuwe aanmeldingen van chefs en klanten (intake.list) of mail die wij zelf stuurden (email.status). Read-only.",
   risk: "read",
   permission: { resource: "clients", action: "read" },
   input: z.object({
-    unhandledOnly: z.boolean().optional(),
-    limit: z.number().int().min(1).max(50).optional(),
+    unhandledOnly: z.boolean().optional().describe("Alleen mail die nog niet is afgehandeld. Standaard nee"),
+    limit: limitField(50, 20),
   }),
   run: async (input, ctx) => {
     // The assistant's inbox view = the asking human's inbox view. Same policy as Berichten.

@@ -18,12 +18,12 @@ export const remindersCreate = defineTool({
   name: "reminders.create",
   title: "Herinnering toevoegen",
   description:
-    "Zet een persoonlijke herinnering op Maarten's lijst (bijv. 'bel chef Daniel maandag'). Optioneel met een datum/tijd (ISO). Eigen lijst — geen bevestiging nodig. NIET voor toezeggingen aan een chef of klant of iets dat op de agenda hoort — gebruik dan agenda.remember.",
+    "Zet een taak op de eigen lijst van de gebruiker ('offerte nakijken', 'maandag printer bestellen'), met een datum als die er is. Geen bevestiging nodig. Niet voor iets dat aan een chef of klant beloofd is of op de agenda hoort (agenda.remember), en niet voor een feit om te onthouden (memory.remember).",
   risk: "self",
   permission: null,
   input: z.object({
-    body: z.string().min(1, "Waar moet ik je aan herinneren?"),
-    dueAt: z.string().optional(),
+    body: z.string().min(1, "Waar moet ik je aan herinneren?").describe("De taak in een paar woorden"),
+    dueAt: z.string().optional().describe("Wanneer, als JJJJ-MM-DD of met tijd als JJJJ-MM-DDTUU:MM. Weglaten = zonder datum"),
   }),
   run: async (input, ctx) => {
     const r = await createOwnerReminder({
@@ -44,10 +44,10 @@ export const remindersList = defineTool({
   name: "reminders.list",
   title: "Herinneringen tonen",
   description:
-    "Toont Maarten's openstaande persoonlijke herinneringen (of inclusief afgevinkte met includeDone). Read-only.",
+    "De openstaande taken op de eigen lijst van de gebruiker, met per taak het id voor reminders.complete. Voor 'wat staat er op mijn lijstje'. Niet voor afspraken en beloftes (agenda.vandaag) of het werk dat op kantoor wacht (planner.cockpit). Read-only.",
   risk: "read",
   permission: null,
-  input: z.object({ includeDone: z.boolean().optional() }),
+  input: z.object({ includeDone: z.boolean().optional().describe("Ook afgevinkte taken tonen. Standaard nee") }),
   run: async (input, ctx) => {
     const items = await listOwnerReminders(ctx.actor.requestedByUserId, {
       includeDone: input.includeDone ?? false,
@@ -63,10 +63,10 @@ export const remindersComplete = defineTool({
   name: "reminders.complete",
   title: "Herinnering afvinken",
   description:
-    "Vinkt een persoonlijke herinnering af (klaar). Geef het id van de herinnering (uit reminders.list).",
+    "Vinkt één taak op de eigen lijst van de gebruiker af. Zoek het id op met reminders.list. Niet om iets te vergeten dat je onthield (memory.forget).",
   risk: "self",
   permission: null,
-  input: z.object({ id: z.string().min(1, "id is verplicht") }),
+  input: z.object({ id: z.string().min(1, "id is verplicht").describe("Id van de taak, uit reminders.list") }),
   run: async (input, ctx) => {
     const ok = await completeOwnerReminder({
       userId: ctx.actor.requestedByUserId,

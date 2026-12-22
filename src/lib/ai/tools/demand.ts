@@ -11,10 +11,10 @@ export const demandForecast = defineTool({
   name: "demand.forecast",
   title: "Vraag & bezetting vooruit",
   description:
-    "Vooruitblik op de bezetting: waar kom ik de KOMENDE WEKEN chefs tekort? Telt de openstaande plekken (headcount − bevestigde plaatsingen) over álle aankomende diensten, gegroepeerd per ISO-week én rol — zodat je op tijd kunt werven of bijsturen (bv. 'week 28: 4 sous-chefs tekort'). Optioneel `weeks` (default 6, max 26). Read-only, alleen aantallen per rol/week — geen chef- of klantgegevens.",
+    "Waar de KOMENDE WEKEN chefs tekort komen: het aantal open plekken (nodig min bevestigd) over alle aankomende diensten, per week en per rol. Alleen aantallen, geen namen. Voor 'waar kom ik chefs tekort / voor welke rollen moet ik werven'. Niet voor het rooster van één week (roster.overview) of de open diensten van de komende twee dagen (shifts.open_soon). Read-only.",
   risk: "read",
   permission: { resource: "shifts", action: "read" },
-  input: z.object({ weeks: z.number().int().min(1).max(26).optional() }),
+  input: z.object({ weeks: z.number().int().min(1).max(26).optional().describe("Hoeveel weken vooruit. Standaard 6") }),
   run: async (input) => {
     const f = await buildDemandForecast(new Date(), input.weeks ?? 6);
     if (f.totalOpen === 0) {

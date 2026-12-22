@@ -10,6 +10,7 @@
  */
 import { z } from "zod";
 
+import { limitField } from "@/lib/ai/tools/fields";
 import { defineTool } from "@/lib/ai/tools/registry";
 import { searchKnowledgeForOwner } from "@/lib/ai/read-model/knowledge";
 
@@ -17,12 +18,12 @@ export const knowledgeSearch = defineTool({
   name: "knowledge.search",
   title: "Doorzoek wat we weten (notities & contact)",
   description:
-    "Doorzoekt de NOTITIE- & CONTACT-kennisbank — chef-/klantnotities, dienstomschrijvingen, afspraken en contactgeschiedenis — bij voorkeur op betekenis, en anders op trefwoord (dan zoekt hij alleen in chef-/klantnotities en contactlogs; het antwoord zegt welke van de twee het was). Gebruik dit ALLEEN voor genoteerde kennis & afspraken: 'wat hebben we genoteerd/afgesproken over...', 'wat is er besproken rond...', 'welke wensen/allergieën/bijzonderheden ken ik van...'. NIET om een chef/klant te VINDEN of te identificeren ('wie is...', 'die ene die...') — dat is chefs/clients.find of *.semantic_search; en NIET voor profiel-/cijfervragen — dat zijn chefs.work_summary/intel_snapshot. Elk resultaat komt mét bron. PII (mail/telefoon/IBAN) is bij het indexeren verwijderd. Read-only.",
+    "Doorzoekt alle notities tegelijk: over chefs en klanten, dienstomschrijvingen, afspraken en contactmomenten. Elk resultaat heeft een bron. Zoekt op betekenis als dat kan en anders op het letterlijke woord; het antwoord zegt welke van de twee het was. Voor 'wat is er afgesproken over ...', 'welke allergieën of wensen kennen we'. Niet om een chef of klant te VINDEN (chefs.find, clients.find) en niet als je al weet over wie het gaat (chefs.dossier, clients.dossier). Read-only.",
   risk: "read",
   permission: { resource: "chefs", action: "read" },
   input: z.object({
-    query: z.string().min(2, "geef een zoekterm of korte omschrijving"),
-    limit: z.number().int().min(1).max(20).optional(),
+    query: z.string().min(2, "geef een zoekterm of korte omschrijving").describe("Een zoekwoord of korte omschrijving"),
+    limit: limitField(20, 12),
   }),
   run: async (input, ctx) => {
     // The keyword fallback reads the source tables directly, so it must respect the

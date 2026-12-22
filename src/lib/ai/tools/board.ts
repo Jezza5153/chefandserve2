@@ -5,6 +5,7 @@
  */
 import { z } from "zod";
 
+import { limitField } from "@/lib/ai/tools/fields";
 import { defineTool } from "@/lib/ai/tools/registry";
 import { listOwnerBoardActivity } from "@/lib/domain/board";
 
@@ -12,10 +13,10 @@ export const boardRecent = defineTool({
   name: "board.recent",
   title: "Recente prikbord-berichten",
   description:
-    "De laatste berichten op het communale prikbord (Prikbord) — excerpt, vastgepind ja/nee, doelgroep, en aantal reacties per bericht. Voor 'wat staat er op het prikbord / hoeveel reacties kreeg dat bericht?'. Read-only.",
+    "De laatste berichten op het prikbord: het begin van de tekst, vastgepind ja of nee, de doelgroep en het aantal reacties. Voor 'wat staat er op het prikbord / hoeveel reacties kreeg dat bericht'. Niet voor binnengekomen mail (inbound.list). Read-only.",
   risk: "read",
   permission: { resource: "board", action: "read" },
-  input: z.object({ limit: z.number().int().min(1).max(50).optional() }),
+  input: z.object({ limit: limitField(50, 20) }),
   run: async (input) => {
     const posts = await listOwnerBoardActivity(input.limit ?? 20);
     const total = posts.reduce((a, p) => a + p.reactionCount, 0);

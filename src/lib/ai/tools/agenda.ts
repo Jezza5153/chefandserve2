@@ -22,11 +22,11 @@ export const agendaVandaag = defineTool({
   name: "agenda.vandaag",
   title: "Wat staat er vandaag op mijn agenda",
   description:
-    "De agenda van vandaag (en optioneel morgen): intakegesprekken, opvolgingen, interne herinneringen en beloftes, met gekoppelde chef/klant. Voor \"wat staat er vandaag / wat heb ik beloofd / wat mag ik niet vergeten?\". Read-only.",
+    "De agenda van vandaag (en als je wilt morgen): intakegesprekken, opvolgingen, interne herinneringen en beloftes, met de chef of klant die erbij hoort. Voor 'wat staat er vandaag op mijn agenda / wat heb ik beloofd'. Niet voor de eigen takenlijst (reminders.list) en niet voor het werk dat op kantoor wacht (planner.cockpit). Read-only.",
   risk: "read",
   permission: { resource: "planning", action: "read" },
   input: z.object({
-    includeTomorrow: z.boolean().optional().describe("Ook morgen meenemen."),
+    includeTomorrow: z.boolean().optional().describe("Ook morgen meenemen. Standaard nee"),
   }),
   run: async (input) => {
     const items = await agendaToday({ includeTomorrow: input.includeTomorrow === true });
@@ -44,18 +44,16 @@ export const agendaRemember = defineTool({
   name: "agenda.remember",
   title: "Belofte of afspraak vastleggen",
   description:
-    'Legt een belofte, afspraak of "niet vergeten" vast als agendapunt: "ik beloofde Daniel vrijdag vrij te houden", "morgen Hotel X terugbellen", "vrijdag contract mailen". ' +
-    "Geef een korte titel + datum (JJJJ-MM-DD, zonder datum = vandaag) en koppel waar mogelijk de chef of klant (id via chefs.find / clients.find — dan verschijnt de belofte óók op hun dossier). " +
-    "Verschijnt op het dashboard (Vandaag-strip), de planning en in de agenda-feed. Intern — er wordt niets naar de chef of klant gestuurd. NIET voor persoonlijke to-do's zonder datum of belofte — dat is reminders.create.",
+    "Legt een belofte of afspraak vast als agendapunt: 'ik beloofde chef X vrijdag vrij te houden', 'morgen hotel Y terugbellen', 'vrijdag het contract mailen'. Geef een korte titel en een datum, en koppel de chef of klant als er een naam valt: dan staat de belofte ook op hun dossier. Het punt staat op het dashboard, in de planning en in de agenda. Er gaat niets naar de chef of klant. Niet voor een losse taak zonder afspraak (reminders.create), een feit om te onthouden (memory.remember) of een gesprek dat al geweest is (contacts.log).",
   risk: "self",
   permission: { resource: "planning", action: "write" },
   input: z.object({
-    title: z.string().min(3).max(200).describe('Kort en concreet: "Daniel vrijdag vrij houden".'),
-    date: z.string().optional().describe("JJJJ-MM-DD. Leeg = vandaag."),
-    time: z.string().optional().describe("UU:MM (Amsterdam). Leeg = 09:00."),
-    notes: z.string().max(500).optional(),
-    linkedChefId: z.string().optional(),
-    linkedClientId: z.string().optional(),
+    title: z.string().min(3).max(200).describe("Kort en concreet, bv. 'Chef X vrijdag vrij houden'"),
+    date: z.string().optional().describe("Datum als JJJJ-MM-DD. Weglaten = vandaag"),
+    time: z.string().optional().describe("Tijd als UU:MM, Nederlandse tijd. Weglaten = 09:00"),
+    notes: z.string().max(500).optional().describe("Toelichting voor kantoor"),
+    linkedChefId: z.string().optional().describe("Id van de chef om wie het gaat (uuid), uit chefs.find"),
+    linkedClientId: z.string().optional().describe("Id van de klant om wie het gaat (uuid), uit clients.find"),
   }),
   run: async (input, ctx) => {
     const day = input.date?.trim() || new Date().toISOString().slice(0, 10);

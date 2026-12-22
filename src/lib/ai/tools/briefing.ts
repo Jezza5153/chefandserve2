@@ -12,7 +12,7 @@ export const briefingDaily = defineTool({
   name: "briefing.daily",
   title: "Dagstart",
   description:
-    "Je dagstart in één overzicht: een recap van GISTEREN (gedraaide diensten, uren die nog niet rond zijn — hotel moet nog tekenen / chef moet nog indienen, en nieuwe opmerkingen van hotels) plus de vooruitblik van VANDAAG (geplande diensten + open plekken, uren die op jouw goedkeuring wachten, en documenten die binnenkort verlopen). Read-only. Gebruik bij 'geef me mijn dagstart', 'hoe staan we er vanochtend voor', of 'wat is er gisteren blijven liggen'.",
+    "De dagstart in één verhaal. Gisteren: gedraaide diensten, uren die nog niet rond zijn (hotel moet nog tekenen, chef moet nog indienen) en nieuwe opmerkingen van hotels. Vandaag: geplande diensten en open plekken, uren die op goedkeuring wachten en documenten die binnenkort verlopen. Voor 'geef me mijn dagstart', 'hoe staan we er vanochtend voor', 'wat is er gisteren blijven liggen'. Niet voor de losse werklijst van dit moment (planner.cockpit) of alleen de agenda (agenda.vandaag). Read-only.",
   risk: "read",
   permission: { resource: "cockpit", action: "read" },
   input: z.object({}),

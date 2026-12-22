@@ -5,6 +5,7 @@
  */
 import { z } from "zod";
 
+import { chefIdField } from "@/lib/ai/tools/fields";
 import { defineTool } from "@/lib/ai/tools/registry";
 import { sendAvailabilityReminder } from "@/lib/ai/actions/send-availability-reminder";
 
@@ -12,11 +13,11 @@ export const chefsSendAvailabilityReminder = defineTool({
   name: "chefs.send_availability_reminder",
   title: "Beschikbaarheidsherinnering sturen",
   description:
-    "Stuurt chefs een herinnering om hun beschikbaarheid voor volgende week in te vullen (e-mail + melding in de app). Zonder chefId gaat het naar álle actieve chefs; geef een chefId mee om alleen die ene chef te herinneren (gebruik chefs.find voor het id).",
+    "Stuurt chefs een herinnering om hun beschikbaarheid voor volgende week in te vullen (e-mail en een melding in de app). Zonder chefId gaat het naar ALLE actieve chefs, met een chefId alleen naar die ene chef. Niet om te zien wat een chef al heeft doorgegeven (chefs.availability) of om uren na te vragen (hours.send_reminder). Bevestiging vereist.",
   risk: "outbound",
   permission: { resource: "reminders", action: "write" },
   input: z.object({
-    chefId: z.string().min(1).optional(),
+    chefId: chefIdField.optional().describe("Id van de chef (uuid), uit chefs.find. Weglaten = ALLE actieve chefs"),
   }),
   describeAction: (input) =>
     input.chefId

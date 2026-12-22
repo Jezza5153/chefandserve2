@@ -9,6 +9,7 @@ import { defineTool } from "@/lib/ai/tools/registry";
 import { loadRosterAiSummary } from "@/lib/ai/read-model/roster";
 import { autofillWeek, copyLastWeek } from "@/lib/domain/roster-autofill";
 import { publishDraftsForPeriod } from "@/lib/domain/roster-publish";
+import { PUBLISH_SKIP_LABEL } from "@/lib/publish-skip-label";
 import {
   addDaysToKey,
   amsterdamDayKey,
@@ -20,12 +21,15 @@ export const rosterOverview = defineTool({
   name: "roster.overview",
   title: "Bezetting / staffing-overzicht",
   description:
-    "Het rooster-/bezettingsoverzicht voor vandaag, deze week, volgende week of deze maand: open plekken, kritieke diensten, het drukste dagdeel, hotels die aandacht vragen, en open-binnen-48u. Bij 'today' ook hoeveel passende chefs vandaag nog beschikbaar (niet ingepland) zijn — handig voor 'wie kan ik vandaag nog inzetten?'. Dezelfde cijfers als het cockpit-scherm. Read-only.",
+    "De bezetting van één dag, week of maand: open plekken, kritieke diensten, het drukste dagdeel, hotels die aandacht vragen en wat er binnen 48 uur openstaat. Bij 'today' ook hoeveel passende chefs vandaag nog niet ingepland zijn. Dezelfde cijfers als het roosterscherm. Voor 'hoe is de bezetting deze week / hoe ziet het rooster eruit'. Niet voor tekorten per rol over meer weken (demand.forecast), losse diensten van een klant of datum (shifts.find) of de werklijst van vandaag (planner.cockpit). Read-only.",
   risk: "read",
   permission: { resource: "roster", action: "read" },
   input: z.object({
-    period: z.enum(["today", "this_week", "next_week", "this_month"]).optional(),
-    date: z.string().optional().describe("Losse dag JJJJ-MM-DD (ook in het verleden) — overschrijft period."),
+    period: z
+      .enum(["today", "this_week", "next_week", "this_month"])
+      .optional()
+      .describe("today = vandaag, this_week = deze week, next_week = volgende week, this_month = deze maand. Standaard this_week"),
+    date: z.string().optional().describe("Eén dag als JJJJ-MM-DD, ook in het verleden. Gaat voor period"),
   }),
   run: async (input, ctx) => {
     const period = input.period ?? "this_week";
@@ -65,11 +69,14 @@ export const rosterPublish = defineTool({
   name: "roster.publish",
   title: "Concept-rooster publiceren",
   description:
-    "Publiceert alle CONCEPT-plaatsingen (drafts) voor een periode: elke chef krijgt zijn uitnodiging en elke klant ziet de voorgestelde chef. Concepten die intussen niet meer kunnen (chef geblokkeerd op die dag, op de blacklist van de klant, of dubbel geboekt) worden overgeslagen en teruggemeld. Daarna accepteren de chefs zelf en bevestig jij.",
+    "Publiceert alle CONCEPT-plaatsingen van een periode: elke chef krijgt zijn uitnodiging en elke klant ziet de voorgestelde chef. Concepten die niet meer kunnen (chef geblokkeerd op die dag of bij die klant, al een andere dienst, dienst vol) worden overgeslagen en gemeld. Voor 'publiceer het rooster van volgende week'. Niet om het rooster te vullen (roster.autofill, roster.copy_last_week) of één chef voor te stellen (placements.propose). Bevestiging vereist.",
   risk: "outbound",
   permission: { resource: "shifts", action: "write" },
   input: z.object({
-    period: z.enum(["this_week", "next_week", "this_month"]).optional(),
+    period: z
+      .enum(["this_week", "next_week", "this_month"])
+      .optional()
+      .describe("this_week = deze week, next_week = volgende week, this_month = deze maand. Standaard this_week"),
   }),
   describeAction: (input) => {
     const p = input.period ?? "this_week";
@@ -87,7 +94,7 @@ export const rosterPublish = defineTool({
     const skippedLine =
       res.skipped.length > 0
         ? ` ${res.skipped.length} overgeslagen (${res.skipped
-            .map((s) => `${s.chefName}: ${s.reason === "blocked" ? "geblokkeerd op die dag" : s.reason === "klant_blocked" ? "op de blacklist van deze klant" : "dubbel geboekt"}`)
+            .map((s) => `${s.chefName}: ${PUBLISH_SKIP_LABEL[s.reason]}`)
             .join("; ")}).`
         : "";
     return {
@@ -104,11 +111,14 @@ export const rosterCopyLastWeek = defineTool({
   name: "roster.copy_last_week",
   title: "Kopieer vorige week (concepten)",
   description:
-    "Vult de open plekken met de chefs van VORIGE week: voor elke open dienst komt de chef die vorige week op dezelfde klant/weekdag/rol stond als CONCEPT terug — het 'elke vrijdag dezelfde chef bij hotel X'-patroon. Concepten zijn nog NIET gepubliceerd; controleer ze op het planbord en publiceer daarna met roster.publish. Alleen per week.",
+    "Vult open plekken met de chefs van VORIGE week: wie toen bij dezelfde klant, op dezelfde weekdag en in dezelfde rol stond, komt terug als CONCEPT. Niemand krijgt bericht: controleer de concepten op het planbord en publiceer ze met roster.publish. Voor 'zet dezelfde chefs als vorige week neer'. Niet als het systeem zelf de best passende chef moet zoeken (roster.autofill). Bevestiging vereist.",
   risk: "outbound",
   permission: { resource: "shifts", action: "write" },
   input: z.object({
-    period: z.enum(["this_week", "next_week"]).optional(),
+    period: z
+      .enum(["this_week", "next_week"])
+      .optional()
+      .describe("De week die gevuld wordt: this_week = deze week, next_week = volgende week. Standaard this_week"),
   }),
   describeAction: (input) => {
     const nl = (input.period ?? "this_week") === "next_week" ? "volgende week" : "deze week";
@@ -132,11 +142,14 @@ export const rosterAutofill = defineTool({
   name: "roster.autofill",
   title: "Rooster automatisch vullen (concepten)",
   description:
-    "Vult de open plekken in het rooster voor een periode automatisch met CONCEPTEN: de best passende beschikbare chef komt op elke open plek (geen dubbele boekingen, eerlijk verdeeld). De concepten zijn nog NIET gepubliceerd — niemand krijgt bericht; jij controleert ze op het planbord en publiceert daarna zelf met roster.publish.",
+    "Vult open plekken met de best passende beschikbare chef als CONCEPT, zonder dubbele boekingen en eerlijk verdeeld. Niemand krijgt bericht: controleer de concepten op het planbord en publiceer ze met roster.publish. Voor 'vul het rooster van volgende week'. Niet om dezelfde chefs als vorige week terug te zetten (roster.copy_last_week) of één dienst te vullen (shifts.suggest_chefs). Bevestiging vereist.",
   risk: "outbound",
   permission: { resource: "shifts", action: "write" },
   input: z.object({
-    period: z.enum(["this_week", "next_week", "this_month"]).optional(),
+    period: z
+      .enum(["this_week", "next_week", "this_month"])
+      .optional()
+      .describe("this_week = deze week, next_week = volgende week, this_month = deze maand. Standaard this_week"),
   }),
   describeAction: (input) => {
     const p = input.period ?? "this_week";

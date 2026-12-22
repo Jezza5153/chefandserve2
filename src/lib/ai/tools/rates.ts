@@ -20,11 +20,11 @@ export const ratesCard = defineTool({
   name: "rates.card",
   title: "Standaardtarieven per functie",
   description:
-    'De standaardtarieven per functie: wat we een klant per uur rekenen en wat de chef per uur verdient. Voor "wat rekenen we voor een sous-chef", "wat is ons tarief voor bediening", "hoeveel marge zit er op een commis", en om te controleren of een tarief op een dienst normaal is. Let op: dit zijn NORMEN, geen vaste prijzen — per klant of dienst mag ervan afgeweken worden, en de kale uurtarieven staan hier LOS van eventuele toeslagen voor nacht, weekend of spoed. Read-only.',
+    "De standaardtarieven per functie: wat we een klant per uur rekenen en wat de chef per uur verdient. Voor 'wat rekenen we voor een sous-chef', 'hoeveel marge zit er op een commis', en om te zien of een tarief op een dienst normaal is. Het zijn normen, geen vaste prijzen: per klant of dienst kan er een andere afspraak zijn, en toeslagen voor nacht, weekend of spoed zitten er niet in. Niet voor de marge van een bestaande dienst (shifts.margin). Read-only.",
   risk: "read",
   permission: { resource: "shifts", action: "read" },
   input: z.object({
-    rol: z.string().optional().describe("Eén functie (bv. sous_chef). Leeg = de hele kaart."),
+    rol: z.string().optional().describe("Eén functie, bv. sous_chef. Weglaten = alle functies"),
   }),
   run: async (input) => {
     const kaart = await getTariefkaart();

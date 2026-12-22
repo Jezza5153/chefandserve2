@@ -17,7 +17,7 @@ export const inboxesList = defineTool({
   name: "inboxes.list",
   title: "Inboxen & toegang",
   description:
-    "Welke gevangen mailboxen (inboxen) zijn er en wie heeft tot welke toegang? Toont per inbox het label, adres en de leden. Gebruik dit vóór inboxes.grant_access/revoke_access (je hebt het inboxId nodig) en bij 'wie ziet de planning-inbox?'. Read-only.",
+    "Welke mailboxen (inboxen) er zijn en wie tot welke toegang heeft: per inbox het id, de naam, het adres en de leden. Voor 'wie ziet de planning-inbox', en altijd vóór inboxes.grant_access of inboxes.revoke_access. Niet voor de berichten zelf (inbound.list). Read-only.",
   risk: "read",
   permission: { resource: "cockpit", action: "read" },
   input: z.object({}),
@@ -40,12 +40,12 @@ export const inboxesGrantAccess = defineTool({
   name: "inboxes.grant_access",
   title: "Inbox-toegang geven",
   description:
-    "Geef een medewerker toegang tot een inbox (die ziet dan de berichten ervan in Berichten én via de AI). Vereist het inboxId (via inboxes.list) en het LOGIN-e-mailadres van de medewerker. Alleen super_admin kan dit uitvoeren; bevestiging vereist.",
+    "Geeft een medewerker toegang tot een inbox. Die ziet daarna alle berichten ervan, ook via de assistent. Alleen een super_admin kan dit. Niet om toegang af te nemen (inboxes.revoke_access). Bevestiging vereist.",
   risk: "outbound",
   permission: { resource: "system", action: "write" },
   input: z.object({
-    inboxId: z.string().min(1, "inboxId is verplicht (zie inboxes.list)"),
-    userEmail: z.string().email("login-e-mailadres van de medewerker"),
+    inboxId: z.string().min(1, "inboxId is verplicht").describe("Id van de inbox (uuid), uit inboxes.list"),
+    userEmail: z.string().email().describe("Het adres waarmee de medewerker inlogt"),
   }),
   describeAction: (i) => `Toegang tot inbox ${i.inboxId} geven aan ${i.userEmail}.`,
   run: async (input, ctx) => {
@@ -63,12 +63,12 @@ export const inboxesRevokeAccess = defineTool({
   name: "inboxes.revoke_access",
   title: "Inbox-toegang intrekken",
   description:
-    "Trek de toegang van een medewerker tot een inbox in. Vereist het inboxId en het LOGIN-e-mailadres van het lid (beide via inboxes.list). Alleen super_admin; bevestiging vereist.",
+    "Neemt de toegang van een medewerker tot een inbox weer af. Die ziet de berichten ervan daarna niet meer. Alleen een super_admin kan dit. Niet om toegang te geven (inboxes.grant_access). Bevestiging vereist.",
   risk: "outbound",
   permission: { resource: "system", action: "write" },
   input: z.object({
-    inboxId: z.string().min(1, "inboxId is verplicht (zie inboxes.list)"),
-    userEmail: z.string().email("login-e-mailadres van het lid"),
+    inboxId: z.string().min(1, "inboxId is verplicht").describe("Id van de inbox (uuid), uit inboxes.list"),
+    userEmail: z.string().email().describe("Het adres waarmee het lid inlogt, uit inboxes.list"),
   }),
   describeAction: (i) => `Toegang tot inbox ${i.inboxId} intrekken voor ${i.userEmail}.`,
   run: async (input, ctx) => {

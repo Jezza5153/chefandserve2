@@ -20,10 +20,10 @@ export const clientsLossMaking = defineTool({
   name: "clients.loss_making",
   title: "Verlieslatende klanten",
   description:
-    "De klanten die over een periode (standaard 30 dagen) een NEGATIEVE marge draaien — omzet, marge (EUR) en een korte toelichting, meest-verlieslatend eerst. Voor 'welke klanten kosten me geld / waar verlies ik op'. Read-only.",
+    "De klanten met een NEGATIEVE marge over een periode: omzet, marge in euro en een korte toelichting, het grootste verlies eerst. Voor 'welke klanten kosten me geld'. Niet voor één klant (clients.history) of één dienst (shifts.margin). Read-only.",
   risk: "read",
   permission: { resource: "clients", action: "read" },
-  input: z.object({ rangeDays: z.number().int().min(7).max(365).optional() }),
+  input: z.object({ rangeDays: z.number().int().min(7).max(365).optional().describe("Hoeveel dagen terug. Standaard 30") }),
   run: async (input) => {
     const data = await lossMakingClients(input.rangeDays ?? 30);
     const summary =
@@ -41,7 +41,7 @@ export const invoicingUnbilled = defineTool({
   name: "invoicing.unbilled",
   title: "Nog te factureren uren",
   description:
-    "Goedgekeurde uren die nog NIET gefactureerd zijn, per klant: aantal uren + bedrag (EUR, ex btw) + oudste dienst. Voor 'hoeveel kan ik nog factureren / welke klant heeft uren klaarstaan'. Read-only.",
+    "Goedgekeurde uren die nog NIET op een factuur staan, per klant: aantal uren, bedrag in euro zonder btw en de oudste dienst. Voor 'hoeveel kan ik nog factureren'. Niet voor facturen die al gemaakt of verstuurd zijn (invoicing.open). Read-only.",
   risk: "read",
   permission: { resource: "invoices", action: "read" },
   input: z.object({}),
@@ -62,7 +62,7 @@ export const clientsSignoffBacklog = defineTool({
   name: "clients.signoff_backlog",
   title: "Klanten die uren niet aftekenen",
   description:
-    "Klanten met uurbriefjes die op HUN handtekening wachten (ingediend, nog niet getekend) — aantal + hoe lang de oudste al wacht, meeste eerst. Voor 'welke klanten tekenen niet af / waar blijven uren hangen'. Read-only.",
+    "Klanten die uurbriefjes nog niet hebben GETEKEND: het aantal per klant en hoe lang de oudste al wacht, de meeste eerst. Voor 'welke klanten tekenen hun uren niet af'. Niet voor uren die al getekend zijn en op kantoor wachten (hours.list_awaiting_approval). Read-only.",
   risk: "read",
   permission: { resource: "clients", action: "read" },
   input: z.object({}),
@@ -83,10 +83,10 @@ export const reportsPlatformKpi = defineTool({
   name: "reports.platform_kpi",
   title: "Platform-KPI trend",
   description:
-    "De omzet-, marge- en bezettingstrend over de laatste weken of maanden, met opvallende uitschieters (≥30% stijging/daling). Voor 'hoe ontwikkelt mijn omzet/marge zich / marge deze maand vs vorige'. Geeft cijfers terug (geen PDF — gebruik reports.business_kpi voor een rapport). Read-only.",
+    "Het verloop van omzet, marge en bezetting over de laatste weken of maanden, met uitschieters van 30% of meer. Cijfers in het gesprek, geen bestand. Voor 'hoe ontwikkelt mijn marge zich / deze maand vergeleken met vorige'. Niet voor de stand van nu (business.overview), een PDF (reports.business_kpi) of jaren uit het oude systeem (ops.history). Read-only.",
   risk: "read",
   permission: { resource: "cockpit", action: "read" },
-  input: z.object({ bucket: z.enum(["week", "month"]).optional() }),
+  input: z.object({ bucket: z.enum(["week", "month"]).optional().describe("Per week of per maand (month). Standaard month") }),
   run: async (input) => {
     const data = await platformKpiTrend(input.bucket ?? "month");
     const last = data.points[data.points.length - 1];
@@ -104,7 +104,7 @@ export const chefsAtRisk = defineTool({
   name: "chefs.at_risk",
   title: "Chefs met afhaak-risico",
   description:
-    "Goede chefs die stil gevallen zijn: een afgerond trackrecord maar al langere tijd niet ingezet — naam, dagen sinds laatste dienst, aantal afgeronde diensten, langst-inactief eerst. Voor 'welke chefs dreigen af te haken / wie moet ik reactiveren'. Read-only.",
+    "Chefs met minstens 2 afgeronde diensten die 21 dagen of langer niet werkten en niets op de planning hebben: naam, dagen sinds de laatste dienst en aantal diensten. Wie het laatst nog werkte staat bovenaan. Voor 'welke goede chefs dreigen af te haken / wie moet ik weer eens bellen'. Niet voor één chef (chefs.trends), chefs zonder enig contact (watchdog.findings) of klanten die stil zijn (clients.stil). Read-only.",
   risk: "read",
   permission: { resource: "chefs", action: "read" },
   input: z.object({}),

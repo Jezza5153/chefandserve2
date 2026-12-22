@@ -4,6 +4,7 @@
  */
 import { z } from "zod";
 
+import { chefIdField } from "@/lib/ai/tools/fields";
 import { defineTool } from "@/lib/ai/tools/registry";
 import { chefAvailabilityForAi } from "@/lib/ai/read-model/chef-availability";
 
@@ -11,12 +12,12 @@ export const chefsAvailability = defineTool({
   name: "chefs.availability",
   title: "Beschikbaarheid van een chef",
   description:
-    "De doorgegeven beschikbaarheid van één chef voor de komende periode (standaard 30 dagen): welke dagen geblokkeerd zijn (niet beschikbaar, met eventuele reden) en welke expliciet als vrij zijn gemarkeerd. Voor 'wanneer is chef X beschikbaar / is hij zaterdag vrij / welke dagen heeft Lisa geblokkeerd?'. Read-only. Gebruik chefs.find voor het chefId.",
+    "De beschikbaarheid die één chef zelf heeft doorgegeven: welke dagen geblokkeerd zijn (met de reden als die er is) en welke hij als vrij heeft gemarkeerd. Geen blokkade betekent 'niet bekend', niet 'zeker vrij'. Voor 'wanneer is chef X beschikbaar / is hij zaterdag vrij'. Niet voor de vraag wie er op een dag kan (chefs.match_requirement, of shifts.suggest_chefs als de dienst er al is). Read-only.",
   risk: "read",
   permission: { resource: "chefs", action: "read" },
   input: z.object({
-    chefId: z.string().min(1, "chefId is verplicht"),
-    days: z.number().int().min(1).max(90).optional(),
+    chefId: chefIdField,
+    days: z.number().int().min(1).max(90).optional().describe("Hoeveel dagen vooruit. Standaard 30"),
   }),
   run: async (input) => {
     const d = await chefAvailabilityForAi({ chefId: input.chefId, days: input.days ?? 30 });

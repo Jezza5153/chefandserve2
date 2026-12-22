@@ -6,6 +6,7 @@
  */
 import { z } from "zod";
 
+import { limitField, shiftIdField } from "@/lib/ai/tools/fields";
 import { defineTool } from "@/lib/ai/tools/registry";
 import {
   plannerCockpit,
@@ -18,7 +19,7 @@ export const plannerCockpitTool = defineTool({
   name: "planner.cockpit",
   title: "Wat heeft vandaag mijn aandacht",
   description:
-    "De dagelijkse actie-wachtrij: nieuwe intake (chefs + klanten), geaccepteerde-maar-nog-niet-bevestigde plaatsingen, open plekken binnen 48 uur en binnen 7 dagen, plus de meest urgente open dienst met voorgestelde chefs. Read-only.",
+    "De werklijst van dit moment: nieuwe intake, geaccepteerde plaatsingen die nog bevestigd moeten worden, open plekken binnen 48 uur en 7 dagen, verzoeken van klanten, en voor de dringendste open diensten welke chefs passen. Voor 'wat heeft vandaag mijn aandacht / wat moet ik oppakken'. Niet voor een verhaal over gisteren en vandaag (briefing.daily), noodgevallen (escalations.list) of omzet en marge (business.overview). Read-only.",
   risk: "read",
   permission: { resource: "planning", action: "read" },
   input: z.object({}),
@@ -35,12 +36,12 @@ export const shiftsSuggestChefs = defineTool({
   name: "shifts.suggest_chefs",
   title: "Beste chefs voor een dienst",
   description:
-    "De best passende chefs voor één open dienst, gerangschikt met score + redenen + waarschuwingen (vakniveau, segment, ervaring, beschikbaarheid, afstand). Gebruik dit vóór placements.propose. Gebruik shifts.find voor het shiftId.",
+    "De best passende chefs voor een dienst die AL in het systeem staat, met score, redenen en waarschuwingen (vakniveau, segment, ervaring, beschikbaarheid, afstand). Voor 'wie past er op dienst X / wie kan er invallen'. Daarna stel je iemand voor met placements.propose. Niet als er nog geen dienst is (chefs.match_requirement) of voor wie zich zelf aanmeldde (shifts.interested_chefs). Read-only.",
   risk: "read",
   permission: { resource: "shifts", action: "read" },
   input: z.object({
-    shiftId: z.string().min(1, "shiftId is verplicht"),
-    limit: z.number().int().min(1).max(10).optional(),
+    shiftId: shiftIdField,
+    limit: limitField(10, 5),
   }),
   run: async (input) => {
     const matches = await suggestChefsForShift(input.shiftId, input.limit ?? 5);
@@ -59,10 +60,10 @@ export const shiftsMargin = defineTool({
   name: "shifts.margin",
   title: "Marge van een dienst",
   description:
-    "Is een dienst winstgevend? Contributiemarge-INDICATIE: omzet (klanttarief) − chefkosten inclusief werkgeverslasten (percentage uit de geld-aannames, instelbaar op /admin/business/money-assumptions) — per chef én totaal, in EUR, met een tone. Reiskosten/no-show/oninbaar zitten er NIET in; zeg dat erbij als het om een krappe marge gaat. Gebruik shifts.find voor het shiftId.",
+    "Of één dienst geld oplevert: omzet min chefkosten met werkgeverslasten, per chef en in totaal, in euro. Het is een indicatie: reiskosten, no-shows en onbetaalde facturen zitten er niet in, zeg dat erbij als het krap is. Voor 'is dienst X winstgevend'. Niet voor de standaardtarieven (rates.card) of de marge van een klant (clients.history). Read-only.",
   risk: "read",
   permission: { resource: "shifts", action: "read" },
-  input: z.object({ shiftId: z.string().min(1, "shiftId is verplicht") }),
+  input: z.object({ shiftId: shiftIdField }),
   run: async (input) => {
     const data = await shiftMargin(input.shiftId);
     if (!data) throw new Error("deze dienst bestaat niet (meer)");
@@ -81,11 +82,7 @@ export const chefsMatchRequirement = defineTool({
   name: "chefs.match_requirement",
   title: "Beste chefs voor een omschrijving",
   description:
-    "De best passende chefs voor een omschreven behoefte, ZONDER dat er al een dienst in het systeem staat. " +
-    'Gebruik dit zodra Maarten hardop nadenkt: "wie kan zaterdag in Rotterdam patisserie", "ik zoek een sous-chef voor volgende week vrijdag". ' +
-    "Zelfde score, redenen en waarschuwingen als shifts.suggest_chefs — dat blijft de keuze zodra er wél een shiftId is. " +
-    "Geeft naast de treffers ook `nearMisses`: chefs die op ÉÉN eis afvielen, met welke eis dat was. " +
-    "Noem die altijd als er weinig of geen treffers zijn, zodat Maarten weet wat hij kan loslaten. Read-only.",
+    "De best passende chefs voor werk dat nog NIET als dienst in het systeem staat, met score, redenen en waarschuwingen. Voor 'wie kan zaterdag invallen in Rotterdam', 'ik zoek een sous-chef voor vrijdag'. In nearMisses staan chefs die op ÉÉN eis afvielen, met die eis: noem ze als er weinig of geen treffers zijn. In notes staat wat niet getoetst kon worden. Niet als de dienst er al is (shifts.suggest_chefs) of als je alleen iemand opzoekt (chefs.find). Read-only.",
   risk: "read",
   permission: { resource: "shifts", action: "read" },
   input: z.object({
@@ -95,16 +92,19 @@ export const chefsMatchRequirement = defineTool({
         "executive_chef", "patissier", "banqueting", "breakfast", "roomservice",
         "runner", "host", "bediening",
       ])
-      .describe("Welk vakniveau er nodig is. Verplicht — dit is de harde eis in de score."),
-    date: z.string().optional().describe("Datum JJJJ-MM-DD. Zet beschikbaarheid + dubbel-geboekt-check aan."),
-    city: z.string().optional(),
-    segment: z.string().optional().describe("Bijv. hotel, fine_dining, michelin, banqueting."),
-    minExperience: z.number().int().min(0).max(50).optional(),
-    languageRequired: z.string().optional(),
+      .describe("Welk vakniveau er nodig is"),
+    date: z.string().optional().describe("De werkdag als JJJJ-MM-DD. Zonder datum telt niet mee wie die dag geblokkeerd of al ingepland is"),
+    city: z.string().optional().describe("Plaats waar de chef moet wonen"),
+    segment: z.string().optional().describe("Soort zaak, bv. hotel, fine_dining, michelin, banqueting"),
+    minExperience: z.number().int().min(0).max(50).optional().describe("Minstens zoveel jaar ervaring"),
+    languageRequired: z.string().optional().describe("Taal die de chef moet spreken, bv. Nederlands"),
     maxRateCents: z.number().int().positive().optional().describe("Max uurtarief in centen (€35 = 3500)."),
-    skillTags: z.array(z.string()).optional(),
-    clientId: z.string().optional().describe("Klant-id: past hun favorieten/blokkades en locatie toe (clients.find)."),
-    limit: z.number().int().min(1).max(20).optional(),
+    skillTags: z.array(z.string()).optional().describe("Vaardigheden; de chef moet er minstens één van hebben"),
+    clientId: z
+      .string()
+      .optional()
+      .describe("Id van de klant (uuid), uit clients.find. Dan tellen hun favorieten, blokkades en locatie mee"),
+    limit: limitField(20, 8),
   }),
   run: async (input) => {
     const { matches, nearMisses, notes } = await matchChefsToRequirement(input);

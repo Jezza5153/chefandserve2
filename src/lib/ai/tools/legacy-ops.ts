@@ -25,7 +25,7 @@ export const opsHistory = defineTool({
   name: "ops.history",
   title: "Historie uit het oude systeem",
   description:
-    'De operationele cijfers uit het OUDE systeem (2022 tot nu): hoeveel diensten en gewerkte uren per maand, de bezettingsgraad, en welke klanten hoeveel boekten. Gebruik dit bij vragen over VROEGER of over wat NORMAAL is: "hoe druk is juli normaal", "hoeveel diensten deden we vorig jaar", "welke klant boekte het meest", "welke klanten zijn we kwijt", "is dit een normale week". Twee dingen om nooit door elkaar te halen: (1) het oude systeem draait NOG — het boekt door, dus een klant die daar staat en hier niet is meestal nog niet overgezet in plaats van kwijt (view per_klant geeft per klant de status); (2) tel deze cijfers NOOIT op bij die van dit systeem, noem ze apart. Read-only.',
+    "Cijfers uit het OUDE systeem (2022 tot nu): diensten en gewerkte uren per maand, bezetting, en welke klanten hoeveel boekten. Voor vroeger en voor wat normaal is: 'hoe druk is juli normaal', 'hoeveel diensten deden we vorig jaar', 'welke klanten zijn we kwijt'. Het oude systeem draait nog: een klant die daar staat en hier niet, is meestal nog niet overgezet in plaats van weg (per_klant geeft de status). Tel deze cijfers NOOIT op bij die van dit systeem, noem ze apart. Niet voor de cijfers van dit systeem (business.overview, reports.platform_kpi). Read-only.",
   risk: "read",
   permission: { resource: "shifts", action: "read" },
   input: z.object({
@@ -34,7 +34,7 @@ export const opsHistory = defineTool({
       .optional()
       .describe("samenvatting (standaard) · per_maand (laatste maanden) · zelfde_maand (deze maand in eerdere jaren) · per_klant (wie boekte het meest)"),
     maand: z.number().int().min(1).max(12).optional().describe("Voor view=zelfde_maand: 1-12. Standaard de huidige maand."),
-    limit: z.number().int().min(1).max(36).optional(),
+    limit: z.number().int().min(1).max(36).optional().describe("Bij per_maand: hoeveel maanden, standaard 12. Bij per_klant: hoeveel klanten, standaard 15"),
   }),
   run: async (input) => {
     const view = input.view ?? "samenvatting";

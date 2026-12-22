@@ -14,6 +14,7 @@ import { z } from "zod";
 
 import { db } from "@/lib/db/client";
 import { clients, invoices } from "@/lib/db/schema";
+import { limitField } from "@/lib/ai/tools/fields";
 import { defineTool } from "@/lib/ai/tools/registry";
 import { listPendingChefInvoices } from "@/lib/domain/chef-invoices";
 import { listPendingChefRequests } from "@/lib/domain/chef-requests";
@@ -26,17 +27,19 @@ export const invoicingOpen = defineTool({
   name: "invoicing.open",
   title: "Openstaande klantfacturen",
   description:
-    'Welke klantfacturen staan open (verstuurd, nog niet betaald), hoe lang al, en welke zijn TE LAAT? Voor "welke facturen staan open / heeft [klant] al betaald / hoeveel geld staat er uit / wie moet ik bellen over een factuur / wat staat er het langst open". Geeft per factuur nummer, klant, bedrag en dagen sinds verzending, plus de ouderdomsverdeling over alle verstuurde facturen (nog niet vervallen · 1-30 · 31-60 · 61-90 · 90+) en de oudste vervallen facturen met het aantal dagen over de vervaldatum. Ook concepten die nog verstuurd moeten worden. Read-only — versturen/afboeken gaat via de facturatie-pagina.',
+    "Klantfacturen die verstuurd en nog niet betaald zijn, met nummer, klant, bedrag en dagen sinds verzending, plus de ouderdom over alle verstuurde facturen (nog niet vervallen, 1-30, 31-60, 61-90, 90+ dagen) en welke het langst TE LAAT zijn. Ook concepten die nog weg moeten. Voor 'welke facturen staan open / hoeveel geld staat er uit / wie moet ik bellen over een factuur'. Bij 'heeft klant X al betaald' zie je hier alleen wat nog openstaat: betaalde facturen staan er niet in. Niet voor uren die nog op een factuur moeten (invoicing.unbilled) of geld dat naar chefs gaat (chefs.uitbetalingen). Read-only: versturen en afboeken gaat via de facturatiepagina.",
   risk: "read",
   permission: { resource: "invoices", action: "read" },
   input: z.object({
-    includeDrafts: z.boolean().optional().describe("Ook concept-facturen tonen (standaard ja)."),
-    limit: z.number().int().min(1).max(50).optional(),
+    includeDrafts: z.boolean().optional().describe("Ook concepten tonen. Standaard ja"),
+    limit: limitField(50, 25),
   }),
   run: async (input) => {
     const statuses = input.includeDrafts === false ? ["sent"] : ["sent", "draft"];
     const rows = await db
       .select({
+        id: invoices.id,
+        clientId: invoices.clientId,
         number: invoices.number,
         client: clients.companyName,
         status: invoices.status,
@@ -52,6 +55,8 @@ export const invoicingOpen = defineTool({
 
     const now = Date.now();
     const shaped = rows.map((r) => ({
+      invoiceId: r.id,
+      clientId: r.clientId,
       number: r.number,
       client: r.client,
       status: r.status === "sent" ? "verstuurd" : "concept",
@@ -87,7 +92,7 @@ export const chefsUitbetalingen = defineTool({
   name: "chefs.uitbetalingen",
   title: "Wachtende chef-uitbetalingen",
   description:
-    'Wat wacht er op uitbetaling of goedkeuring richting chefs: ingediende ZZP-facturen, vakantiegeld-verzoeken en onkosten-declaraties. Voor "wie wacht er op geld / welke chef-facturen moet ik nog goedkeuren / openstaande declaraties". Read-only — beslissen gaat via de admin-pagina\'s.',
+    "Wat er richting chefs op goedkeuring of betaling wacht: ingediende facturen van zzp-chefs, verzoeken om vakantiegeld en declaraties. Voor 'wie van de chefs wacht nog op geld / welke chef-facturen moet ik goedkeuren'. Niet voor de payroll-batches (payroll.read) of facturen aan klanten (invoicing.open). Read-only: beslissen gaat via de pagina's van kantoor.",
   risk: "read",
   permission: { resource: "payroll", action: "read" },
   input: z.object({}),
@@ -117,12 +122,12 @@ export const clientsStil = defineTool({
   name: "clients.stil",
   title: "Stille klanten",
   description:
-    'Welke klanten zijn stil geworden: boekten eerder, maar hebben al X dagen (standaard 30) geen dienst meer gepland. Voor "welke klant heeft het langst niet geboekt / wie moet ik weer eens bellen / slapende klanten". Read-only.',
+    "Klanten die eerder boekten maar al een tijd geen dienst meer hebben gehad of gepland: laatste dienst, dagen geleden en aantal diensten. Wie het laatst nog boekte staat bovenaan; voor wie het LANGST niet boekte kies je een hogere thresholdDays. Voor 'welke klant boekt niet meer / wie moet ik weer eens bellen'. Niet om een klant op te zoeken (clients.find), voor chefs (chefs.at_risk) of voor klanten die alleen in het oude systeem staan (ops.history). Read-only.",
   risk: "read",
   permission: { resource: "clients", action: "read" },
   input: z.object({
-    thresholdDays: z.number().int().min(7).max(365).optional().describe("Stil sinds hoeveel dagen (standaard 30)."),
-    limit: z.number().int().min(1).max(25).optional(),
+    thresholdDays: z.number().int().min(7).max(365).optional().describe("Hoeveel dagen geen dienst. Standaard 30"),
+    limit: limitField(25, 10),
   }),
   run: async (input) => {
     const rows = await getQuietClients({ thresholdDays: input.thresholdDays, limit: input.limit ?? 10 });

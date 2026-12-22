@@ -6,6 +6,7 @@
  */
 import { z } from "zod";
 
+import { limitField } from "@/lib/ai/tools/fields";
 import { defineTool } from "@/lib/ai/tools/registry";
 import { pendingShiftChangeRequestsForAi } from "@/lib/ai/read-model/client-requests";
 import { decideShiftChangeRequest } from "@/lib/domain/shift-change-requests";
@@ -14,10 +15,10 @@ export const clientsShiftRequests = defineTool({
   name: "clients.shift_requests",
   title: "Klant-verzoeken (wijziging/annulering)",
   description:
-    "Openstaande wijzigings- en annuleringsverzoeken van klanten op bevestigde diensten — per verzoek de klant, de dienst, het soort (wijziging/annulering), de reden en wanneer aangevraagd, eerstvolgende dienst eerst (urgentie). Voor 'welke klant-verzoeken wachten op mij / wil een hotel een dienst wijzigen of annuleren?'. Read-only. Beslis daarna met clients.decide_shift_request.",
+    "Verzoeken van klanten om een bevestigde dienst te wijzigen of af te zeggen (annuleren) die nog op een beslissing wachten: klant, dienst, soort, reden en wanneer gevraagd, de eerstvolgende dienst eerst. Voor 'wil een klant een dienst afzeggen / welke klantverzoeken wachten op mij'. Geeft het requestId voor clients.decide_shift_request. Niet voor een chef die afzegt (escalations.list) of een chef die zijn gegevens wil wijzigen (chefs.list_profile_changes). Read-only.",
   risk: "read",
   permission: { resource: "shifts", action: "read" },
-  input: z.object({ limit: z.number().int().min(1).max(50).optional() }),
+  input: z.object({ limit: limitField(50, 20) }),
   run: async (input) => {
     const rows = await pendingShiftChangeRequestsForAi(input.limit ?? 20);
     const cancels = rows.filter((r) => r.soort === "annulering").length;
@@ -35,13 +36,13 @@ export const clientsDecideShiftRequest = defineTool({
   name: "clients.decide_shift_request",
   title: "Klant-verzoek beslissen",
   description:
-    "Keur een klant-wijzigings- of annuleringsverzoek goed of af, met een optionele toelichting. Bij een GOEDGEKEURDE annulering wordt de dienst daadwerkelijk geannuleerd (de geplaatste chef(s) ook). De klant krijgt automatisch bericht over de beslissing. Gebruik clients.shift_requests voor het requestId.",
+    "Keurt een verzoek van een klant om een dienst te wijzigen of af te zeggen goed of af. De klant krijgt vanzelf bericht. Een goedgekeurde ANNULERING zegt de dienst echt af, ook voor de chefs die erop staan; dat kan niet meer als de dienst al begonnen is. Een goedgekeurde WIJZIGING verandert nog niets aan de dienst: iemand van kantoor stemt het af met de chef en past de dienst zelf aan. Niet om één chef van een dienst te halen (placements.cancel). Bevestiging vereist.",
   risk: "financial",
   permission: { resource: "shifts", action: "write" },
   input: z.object({
-    requestId: z.string().min(1, "requestId is verplicht"),
-    decision: z.enum(["approved", "rejected"]),
-    decisionNotes: z.string().optional(),
+    requestId: z.string().min(1, "requestId is verplicht").describe("Id van het verzoek (uuid), uit clients.shift_requests"),
+    decision: z.enum(["approved", "rejected"]).describe("approved = goedkeuren, rejected = afwijzen"),
+    decisionNotes: z.string().optional().describe("Toelichting. De klant leest die in de mail, en bij een goedgekeurde annulering ook de chefs die al ja hadden gezegd"),
   }),
   describeAction: (i) =>
     `Klant-verzoek ${i.requestId} ${i.decision === "approved" ? "GOEDKEUREN" : "AFWIJZEN"}${i.decisionNotes ? ` — toelichting: "${i.decisionNotes}"` : ""}. De klant krijgt automatisch bericht${i.decision === "approved" ? "; als het een annulering is, wordt de dienst geannuleerd." : "."}`,

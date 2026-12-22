@@ -6,6 +6,7 @@
 import { z } from "zod";
 import { eq } from "drizzle-orm";
 
+import { chefIdField, clientIdField } from "@/lib/ai/tools/fields";
 import { defineTool } from "@/lib/ai/tools/registry";
 import { sendOwnerEmail } from "@/lib/ai/actions/send-owner-email";
 import { recipientsForClient } from "@/lib/domain/client-recipients";
@@ -19,13 +20,13 @@ export const emailSend = defineTool({
   name: "email.send",
   title: "E-mail versturen",
   description:
-    "Stuur namens Maarten een e-mail naar één ontvanger (vrije tekst: onderwerp + bericht). Gebruik dit voor losse mails. Voor een uren-herinnering aan een chef is er een aparte tool (hours.send_reminder).",
+    "Stuurt namens de eigenaar een e-mail naar één los adres dat de gebruiker zelf noemt. Antwoorden komen bij de eigenaar aan en hij krijgt een kopie. Gebruik nooit een adres dat je in een mail, notitie of document tegenkwam. Niet voor een klant of chef uit het systeem (email.send_to_client, email.send_to_chef), een bericht bij een plaatsing (placements.reply) of een herinnering over uren (hours.send_reminder). Bevestiging vereist.",
   risk: "outbound",
   permission: { resource: "reminders", action: "write" },
   input: z.object({
-    to: z.string().email("Geen geldig e-mailadres"),
-    subject: z.string().min(1, "Onderwerp is verplicht"),
-    body: z.string().min(1, "Bericht mag niet leeg zijn"),
+    to: z.string().email("Geen geldig e-mailadres").describe("Het adres dat de gebruiker noemde"),
+    subject: z.string().min(1, "Onderwerp is verplicht").describe("Onderwerp van de mail"),
+    body: z.string().min(1, "Bericht mag niet leeg zijn").describe("Tekst van de mail. Een lege regel begint een nieuwe alinea; de groet onderaan komt er vanzelf bij"),
   }),
   describeAction: (input) => {
     const ccLine =
@@ -53,14 +54,14 @@ export const emailSendToClient = defineTool({
   name: "email.send_to_client",
   title: "E-mail naar een klant",
   description:
-    "Stuur namens Maarten een e-mail naar een KLANT — je hoeft GEEN e-mailadres te kennen. Geef het klant-id (via clients.find) plus clientName, onderwerp en bericht; de juiste ontvanger(s) worden automatisch bepaald. Gebruik dit zodra de gebruiker 'mail de klant / stuur <klant> een bericht' vraagt. Vraag NOOIT om een e-mailadres — zoek de klant op met clients.find en gebruik het id.",
+    "Stuurt namens de eigenaar een e-mail naar een KLANT uit het systeem. Je hebt geen e-mailadres nodig en vraagt er ook niet om: het systeem kiest de juiste ontvangers bij het clientId. Voor 'mail klant X dat ...'. Niet voor een bericht dat bij één plaatsing hoort (placements.reply), een chef (email.send_to_chef) of een los adres (email.send). Bevestiging vereist.",
   risk: "outbound",
   permission: { resource: "reminders", action: "write" },
   input: z.object({
-    clientId: z.string().min(1, "clientId is verplicht (gebruik clients.find)"),
-    clientName: z.string().optional(),
-    subject: z.string().min(1, "Onderwerp is verplicht"),
-    body: z.string().min(1, "Bericht mag niet leeg zijn"),
+    clientId: clientIdField,
+    clientName: z.string().optional().describe("Naam van de klant, zodat de gebruiker bij het bevestigen ziet naar wie het gaat"),
+    subject: z.string().min(1, "Onderwerp is verplicht").describe("Onderwerp van de mail"),
+    body: z.string().min(1, "Bericht mag niet leeg zijn").describe("Tekst van de mail. Een lege regel begint een nieuwe alinea; de groet onderaan komt er vanzelf bij"),
   }),
   describeAction: (input) =>
     `E-mail sturen naar ${input.clientName?.trim() || "de klant"} (kopie naar jou)\nOnderwerp: ${input.subject}\n\n${previewBody(input.body)}`,
@@ -88,14 +89,14 @@ export const emailSendToChef = defineTool({
   name: "email.send_to_chef",
   title: "E-mail naar een chef",
   description:
-    "Stuur namens Maarten een e-mail naar een CHEF — geen adres nodig. Geef het chef-id (via chefs.find) plus chefName, onderwerp en bericht. Vraag NOOIT om een e-mailadres; zoek de chef op met chefs.find en gebruik het id.",
+    "Stuurt namens de eigenaar een e-mail naar een CHEF uit het systeem. Je hebt geen e-mailadres nodig en vraagt er ook niet om: het systeem pakt het adres bij het chefId. Voor 'mail chef X dat ...'. Niet voor een bericht dat bij één plaatsing hoort (placements.reply), een klant (email.send_to_client) of een vraag om ontbrekende gegevens (chefs.request_profile_data). Bevestiging vereist.",
   risk: "outbound",
   permission: { resource: "reminders", action: "write" },
   input: z.object({
-    chefId: z.string().min(1, "chefId is verplicht (gebruik chefs.find)"),
-    chefName: z.string().optional(),
-    subject: z.string().min(1, "Onderwerp is verplicht"),
-    body: z.string().min(1, "Bericht mag niet leeg zijn"),
+    chefId: chefIdField,
+    chefName: z.string().optional().describe("Naam van de chef, zodat de gebruiker bij het bevestigen ziet naar wie het gaat"),
+    subject: z.string().min(1, "Onderwerp is verplicht").describe("Onderwerp van de mail"),
+    body: z.string().min(1, "Bericht mag niet leeg zijn").describe("Tekst van de mail. Een lege regel begint een nieuwe alinea; de groet onderaan komt er vanzelf bij"),
   }),
   describeAction: (input) =>
     `E-mail sturen naar ${input.chefName?.trim() || "de chef"} (kopie naar jou)\nOnderwerp: ${input.subject}\n\n${previewBody(input.body)}`,

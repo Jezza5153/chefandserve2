@@ -16,7 +16,7 @@ export const watchdogFindings = defineTool({
   name: "watchdog.findings",
   title: "Watchdog-bevindingen",
   description:
-    "Draai de waakhond-detectors NU en zie wat er speelt: (1) diensten die >24u open staan met open plekken, (2) actieve chefs die 30+ dagen stil zijn, (3) lage beoordelingen (≤2★) van de laatste 7 dagen. Zelfde detectors als de dagelijkse watchdog-notificaties, maar on-demand — gebruik dit voor 'wat ziet je watchdog / waar moet ik vandaag achteraan?'. Read-only.",
+    "Wat de waakhond nu vindt: diensten die langer dan 24 uur geleden zijn geplaatst en nog open plekken hebben, actieve chefs die 30 dagen of langer geen plaatsing en geen contact hadden, en beoordelingen van 2 sterren of lager uit de laatste 7 dagen. Voor 'wat ziet je watchdog'. Niet voor goede chefs die stilvielen na eerder werk (chefs.at_risk), dalende beoordelingen (ratings.trends) of noodgevallen (escalations.list). Read-only.",
   risk: "read",
   permission: { resource: "cockpit", action: "read" },
   input: z.object({}),
@@ -41,10 +41,10 @@ export const systemHealth = defineTool({
   name: "system.health",
   title: "Systeemgezondheid",
   description:
-    "Hoe draait het platform zelf? Fouten van de laatste 24 uur (aantal, onopgelost, top-3 foutmeldingen ingekort — nooit stacktraces) en wanneer de laatste nachtelijke metrics-snapshot draaide. Gebruik dit bij 'gaat alles goed / zijn er storingen / bouncen er mails?'. Read-only.",
+    "Hoe het platform zelf draait: het aantal technische fouten, hoeveel er nog openstaan, de drie meest voorkomende meldingen, en wanneer de nachtelijke cijfers voor het laatst zijn bijgewerkt. Voor 'zijn er storingen of fouten'. Niet voor mail en koppelingen (integrations.health) of wie iets wijzigde (audit.search). Read-only.",
   risk: "read",
   permission: { resource: "integrations", action: "read" },
-  input: z.object({ windowHours: z.number().int().min(1).max(168).optional() }),
+  input: z.object({ windowHours: z.number().int().min(1).max(168).optional().describe("Hoeveel uur terug. Standaard 24") }),
   run: async (input) => {
     const h = await getSystemHealth({ now: new Date(), windowHours: input.windowHours });
     if (h.errorsTotal === 0) {

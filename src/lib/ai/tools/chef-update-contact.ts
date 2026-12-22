@@ -7,20 +7,21 @@
 import { z } from "zod";
 
 import { updateChefContact } from "@/lib/domain/chef-edit";
+import { chefIdField } from "@/lib/ai/tools/fields";
 import { defineTool } from "@/lib/ai/tools/registry";
 
 export const chefsUpdateContact = defineTool({
   name: "chefs.update_contact",
   title: "Chef-contact bijwerken",
   description:
-    "Corrigeer de basisgegevens van een chef: telefoonnummer, naam of stad. Geef chefId (via chefs.find of het id van de huidige pagina) + alleen de velden die wijzigen. NIET voor gevoelige gegevens (BSN/IBAN/ID), vakniveau of tarief — dat gaat anders. Doet de wijziging direct.",
+    "Verbetert het telefoonnummer, de naam of de woonplaats van een chef, meteen en zonder bevestiging. Geef alleen de velden die veranderen. Voor 'het nummer van chef X klopt niet, zet het op ...'. Niet voor BSN, IBAN, ID, vakniveau of tarief: dat past iemand aan op de chefpagina. Niet voor een wijziging die de chef zelf aanvroeg (chefs.approve_profile_change).",
   risk: "self",
   permission: { resource: "chefs", action: "write" },
   input: z.object({
-    chefId: z.string().min(1, "chefId is verplicht (chefs.find of de huidige pagina)"),
-    phone: z.string().max(40).optional(),
-    fullName: z.string().max(120).optional(),
-    city: z.string().max(80).optional(),
+    chefId: chefIdField,
+    phone: z.string().max(40).optional().describe("Nieuw telefoonnummer"),
+    fullName: z.string().max(120).optional().describe("Nieuwe voor- en achternaam"),
+    city: z.string().max(80).optional().describe("Nieuwe woonplaats"),
   }),
   run: async (input, ctx) => {
     const res = await updateChefContact({

@@ -14,13 +14,16 @@ export const placementsReply = defineTool({
   name: "placements.reply",
   title: "Reageren bij een plaatsing (klant-hub)",
   description:
-    "Plaats een bericht in de gesprekslijn van een plaatsing — namens Chef & Serve. Met visibility 'client_visible' ziet de klant het op de dienstpagina (voor 'reageer naar hotel X dat … / laat de klant weten dat …'); met 'chef_visible' ziet de toegewezen chef het op zijn plaatsing (voor 'laat de chef weten dat … / bericht de chef van deze dienst'); met 'internal' is het een interne notitie voor je team. Gebruik shifts.detail voor het placementId (staat per teamlid).",
+    "Plaatst namens Chef & Serve een bericht in de gesprekslijn van één plaatsing. visibility bepaalt wie het leest: de klant op de dienstpagina, de chef bij zijn plaatsing, of alleen kantoor. Voor 'laat het hotel weten dat ... bij de dienst van zaterdag' en 'bericht de chef van deze dienst'. Niet voor een losse mail (email.send_to_client, email.send_to_chef). Bevestiging vereist.",
   risk: "outbound",
   permission: { resource: "shifts", action: "write" },
   input: z.object({
-    placementId: z.string().min(1, "placementId is verplicht"),
-    body: z.string().min(1, "bericht mag niet leeg zijn").max(1000, "max. 1000 tekens"),
-    visibility: z.enum(["client_visible", "chef_visible", "internal"]).optional(),
+    placementId: z.string().min(1, "placementId is verplicht").describe("Id van de plaatsing (uuid), uit shifts.detail"),
+    body: z.string().min(1, "bericht mag niet leeg zijn").max(1000, "max. 1000 tekens").describe("Tekst van het bericht"),
+    visibility: z
+      .enum(["client_visible", "chef_visible", "internal"])
+      .optional()
+      .describe("Wie het leest: client_visible = de klant, chef_visible = de chef, internal = alleen kantoor. Standaard client_visible"),
   }),
   describeAction: (i) => {
     const v = i.visibility ?? "client_visible";

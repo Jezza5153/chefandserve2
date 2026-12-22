@@ -20,6 +20,7 @@ import { z } from "zod";
 import { db } from "@/lib/db/client";
 import { chefs, clients } from "@/lib/db/schema";
 import { getLegacyForClient } from "@/lib/domain/legacy-ops";
+import { chefIdField, clientIdField } from "@/lib/ai/tools/fields";
 import { defineTool } from "@/lib/ai/tools/registry";
 import { redact } from "@/lib/ai/rag/redact";
 
@@ -46,10 +47,10 @@ export const chefsDossier = defineTool({
   name: "chefs.dossier",
   title: "Wat weten we over deze chef",
   description:
-    'Alles wat we INTERN over één chef genoteerd hebben: de gespreksnotities uit het oude systeem (intakes, voorkeuren, karakter, wie hem aandroeg, tarief-afspraken) plus latere notities. Gebruik dit bij "wat weet je over X", "wie is X", "waarom werkt X niet bij Y", "hoeveel vroeg X ook alweer". Werkt altijd — dit leest het dossier zelf, niet de zoekindex. Voor cijfers gebruik chefs.work_summary, voor bereikbaarheid chefs.reachability. Gebruik chefs.find voor het chefId. Read-only, intern.',
+    "Alles wat we intern over één chef GENOTEERD hebben: gespreksnotities uit het oude systeem (intake, voorkeuren, karakter, wie hem aandroeg, tariefafspraken) en latere notities. Leest het dossier zelf, dus werkt ook als de zoekindex leeg is. Voor 'wat weet je over chef X', 'wie is X', 'waarom werkt X niet bij Y', 'hoeveel vroeg X ook alweer'. Niet voor cijfers (chefs.work_summary), gemeten patronen (chefs.intel_snapshot) of zoeken over iedereen heen (knowledge.search). Read-only, intern.",
   risk: "read",
   permission: { resource: "chefs", action: "read" },
-  input: z.object({ chefId: z.string().min(1, "chefId is verplicht") }),
+  input: z.object({ chefId: chefIdField }),
   run: async (input) => {
     const [row] = await db
       .select({ name: chefs.fullName, notes: chefs.notes, vakniveau: chefs.vakniveau, city: chefs.city })
@@ -72,10 +73,10 @@ export const clientsDossier = defineTool({
   name: "clients.dossier",
   title: "Wat weten we over deze klant",
   description:
-    'Alles wat we INTERN over één klant genoteerd hebben: relatie-historie en evaluaties uit het oude systeem (inclusief hoeveel diensten ze daar afnamen en tussen welke maanden), briefings (kleding, parkeren, eigen messen), tarieven, en de favorieten- en blacklist-namen mét reden. Gebruik dit bij "wat moet ik weten voor ik naar X bel", "waarom staat Y op hun blacklist", "wat zijn de afspraken bij X". Werkt altijd — leest het dossier zelf, niet de zoekindex. Gebruik clients.find voor het clientId. Read-only, intern.',
+    "Alles wat we intern over één klant GENOTEERD hebben: relatie en evaluaties uit het oude systeem (met hoeveel diensten ze daar afnamen), briefings (kleding, parkeren, eigen messen), tarieven, en de favoriete en geblokkeerde chefs met de reden. Leest het dossier zelf, dus werkt ook als de zoekindex leeg is. Voor 'wat moet ik weten voor ik klant X bel', 'waarom staat Y op hun blokkeerlijst', 'wat zijn de afspraken bij X'. Niet voor cijfers (clients.history), gemeten patronen (clients.intel_snapshot) of zoeken over iedereen heen (knowledge.search). Read-only, intern.",
   risk: "read",
   permission: { resource: "clients", action: "read" },
-  input: z.object({ clientId: z.string().min(1, "clientId is verplicht") }),
+  input: z.object({ clientId: clientIdField }),
   run: async (input) => {
     const [row] = await db
       .select({ name: clients.companyName, notes: clients.notes, city: clients.city, segment: clients.segment })

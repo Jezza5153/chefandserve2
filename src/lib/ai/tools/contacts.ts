@@ -5,6 +5,7 @@
  */
 import { z } from "zod";
 
+import { limitField } from "@/lib/ai/tools/fields";
 import { defineTool } from "@/lib/ai/tools/registry";
 import { contactTimeline } from "@/lib/ai/read-model/contacts";
 import { logContactFromAi } from "@/lib/ai/actions/log-contact";
@@ -20,13 +21,13 @@ export const contactsTimeline = defineTool({
   name: "contacts.timeline",
   title: "Contactgeschiedenis (chef of klant)",
   description:
-    "Wanneer en hoe er voor het laatst contact was met een chef of klant: kanaal (telefoon/WhatsApp/e-mail/persoonlijk), uitkomst en notitie — nieuwste eerst. Geef targetType ('chef' of 'client') + het id (via chefs.find / clients.find).",
+    "Wanneer en hoe er contact was met één chef of klant: kanaal (telefoon, WhatsApp, e-mail, persoonlijk), uitkomst en notitie, nieuwste eerst. Voor 'wanneer spraken we chef X voor het laatst'. Niet voor de vraag of iemand te bereiken is (chefs.reachability, clients.reachability) of zoeken in alle notities (knowledge.search). Read-only.",
   risk: "read",
   permission: { resource: "chefs", action: "read" },
   input: z.object({
-    targetType: z.enum(["chef", "client"]),
-    targetId: z.string().min(1, "targetId is verplicht"),
-    limit: z.number().int().min(1).max(25).optional(),
+    targetType: z.enum(["chef", "client"]).describe("chef of client (klant)"),
+    targetId: z.string().min(1, "targetId is verplicht").describe("Id (uuid) van de chef uit chefs.find, of van de klant uit clients.find"),
+    limit: limitField(25, 10),
   }),
   run: async (input) => {
     const data = await contactTimeline({
@@ -50,16 +51,19 @@ export const contactsLog = defineTool({
   name: "contacts.log",
   title: "Contact vastleggen",
   description:
-    "Leg een contactmoment vast met een chef of klant: kanaal (telefoon/WhatsApp/e-mail/persoonlijk), uitkomst (gesproken/geen gehoor/terugbellen/notitie) en een notitie. Voor 'noteer dat ik [chef/klant] sprak en …'. Schrijft in het contactlogboek — verschijnt in contacts.timeline en telt mee in de relatie-historie. Gebruik chefs.find / clients.find voor het id; geef de naam mee zodat de bevestiging duidelijk is.",
+    "Legt een gesprek of contact met een chef of klant vast dat al geweest is: kanaal, uitkomst en een notitie. Het staat daarna in contacts.timeline. Er gaat niets naar de chef of klant. Voor 'noteer dat ik chef X net sprak en ...'. Niet voor een belofte of afspraak die nog komt (agenda.remember). Bevestiging vereist.",
   risk: "outbound",
   permission: { resource: "chefs", action: "write" },
   input: z.object({
-    targetType: z.enum(["chef", "client"]),
-    targetId: z.string().min(1, "targetId is verplicht"),
-    targetName: z.string().optional(),
-    channel: z.enum(["phone", "whatsapp", "email", "in_person"]),
-    outcome: z.enum(["spoken", "no_answer", "callback_requested", "note_only"]).optional(),
-    note: z.string().min(1, "een notitie is verplicht"),
+    targetType: z.enum(["chef", "client"]).describe("chef of client (klant)"),
+    targetId: z.string().min(1, "targetId is verplicht").describe("Id (uuid) van de chef uit chefs.find, of van de klant uit clients.find"),
+    targetName: z.string().optional().describe("Naam van de chef of klant, zodat de gebruiker bij het bevestigen ziet om wie het gaat"),
+    channel: z.enum(["phone", "whatsapp", "email", "in_person"]).describe("phone = telefoon, in_person = persoonlijk"),
+    outcome: z
+      .enum(["spoken", "no_answer", "callback_requested", "note_only"])
+      .optional()
+      .describe("spoken = gesproken, no_answer = geen gehoor, callback_requested = terugbellen gevraagd, note_only = alleen een notitie. Standaard note_only"),
+    note: z.string().min(1, "een notitie is verplicht").describe("Wat er besproken is"),
   }),
   describeAction: (i) =>
     `Contact vastleggen bij ${i.targetType === "chef" ? "chef" : "klant"} ${i.targetName ?? i.targetId} (${CHANNEL_NL[i.channel]}${i.outcome ? `, ${OUTCOME_NL[i.outcome]}` : ""}):\n"${i.note}"`,

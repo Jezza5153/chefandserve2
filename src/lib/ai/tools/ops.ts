@@ -13,7 +13,7 @@ export const shiftsOpenSoon = defineTool({
   name: "shifts.open_soon",
   title: "Open diensten binnenkort",
   description:
-    "Diensten met open plekken binnen 48 uur (plus het aantal open binnen 7 dagen) en geaccepteerd-maar-niet-bevestigd. Voor 'wat staat er nog open?'.",
+    "Diensten met open plekken in de komende 48 uur, met het id per dienst, plus het aantal open diensten binnen 7 dagen en het aantal geaccepteerde plaatsingen dat nog bevestigd moet worden. Voor 'wat staat er nog open'. Niet voor een week of maand (roster.overview) of een dienst van een bepaalde klant of datum (shifts.find). Read-only.",
   risk: "read",
   permission: { resource: "shifts", action: "read" },
   input: z.object({}),
@@ -39,10 +39,10 @@ export const insightsLeaderboards = defineTool({
   name: "insights.leaderboards",
   title: "Ranglijsten (chefs & klanten)",
   description:
-    "Top-chefs en -klanten over een periode: meeste verdiend, drukst, betrouwbaarst, hoogst gewaardeerd, en topklanten. Voor 'wie zijn m'n beste chefs?'.",
+    "Ranglijsten over een periode, steeds de top 5: chefs die het meest verdienden, het drukst waren, het betrouwbaarst zijn en het hoogst gewaardeerd worden, en de grootste klanten. Voor 'wie zijn mijn beste chefs / wat zijn mijn grootste klanten'. Niet voor één chef of klant (chefs.work_summary, clients.history) of een PDF (reports.chefs, reports.clients). Read-only.",
   risk: "read",
   permission: { resource: "cockpit", action: "read" },
-  input: z.object({ windowDays: z.number().int().positive().max(365).optional() }),
+  input: z.object({ windowDays: z.number().int().min(1).max(365).optional().describe("Hoeveel dagen terug. Standaard 90") }),
   run: async (input) => {
     const lb = await getLeaderboards(input.windowDays ?? 90);
     const top = lb.topEarners[0];
@@ -57,7 +57,7 @@ export const integrationsHealth = defineTool({
   name: "integrations.health",
   title: "Integratie-gezondheid",
   description:
-    "Status van de uitgaande koppelingen: outbox-wachtrij + fouten, e-mailaflevering en bounces (7 dagen). Voor 'draait alles goed?'.",
+    "Of de koppelingen naar buiten werken: berichten in de wachtrij, fouten bij het versturen, en hoeveel e-mails de laatste 7 dagen aankwamen of terugkwamen (bounce). Voor 'werken de koppelingen / komen onze mails aan'. Niet voor fouten in het platform zelf (system.health) of één bepaalde mail (email.status). Read-only.",
   risk: "read",
   permission: { resource: "integrations", action: "read" },
   input: z.object({}),
