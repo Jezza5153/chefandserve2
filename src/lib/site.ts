@@ -100,6 +100,23 @@ export const site = {
   },
 } as const;
 
+/**
+ * A number somebody can really call, without spaces, or null. Refuses example numbers
+ * such as 06 12345678 and 06 00000000.
+ */
+export function realPhone(value: string | null | undefined): string | null {
+  const number = (value ?? "").replace(/\(0\)|[\s().-]/g, "");
+  return /^\+?\d{10,15}$/.test(number) && !/1234567|(\d)\1{6}/.test(number) ? number : null;
+}
+
+/** The number chefs call, or null when none is known: then the screen points to mail. */
+export function officePhone(
+  setting: string | undefined = process.env.NEXT_PUBLIC_MAARTEN_PHONE,
+  published: string = site.phone,
+): string | null {
+  return realPhone(setting) ?? realPhone(published);
+}
+
 export const navigation = {
   main: [
     { label: "Ons aanbod", href: "/our-offer/" },
