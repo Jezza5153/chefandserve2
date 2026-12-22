@@ -69,7 +69,7 @@ async function extractFacts(messages: StoredMsg[]): Promise<string[]> {
       ],
     }),
   });
-  if (!res.ok) return [];
+  if (!res.ok) throw new Error(`OpenAI antwoordde met HTTP ${res.status}`);
   const data = (await res.json()) as { choices?: { message?: { content?: string } }[] };
   try {
     const parsed = JSON.parse(data.choices?.[0]?.message?.content ?? "{}") as { facts?: unknown };
@@ -102,6 +102,7 @@ export async function GET(req: Request): Promise<Response> {
 
   let proposed = 0;
   let notified = 0;
+  const modelErrors: string[] = [];
   for (const convo of convos) {
     const msgs = Array.isArray(convo.messages) ? (convo.messages as StoredMsg[]) : [];
     if (msgs.length === 0) continue;
@@ -120,7 +121,10 @@ export async function GET(req: Request): Promise<Response> {
       .limit(1);
     if (recent.length > 0) continue;
 
-    const facts = await extractFacts(msgs).catch(() => [] as string[]);
+    const facts = await extractFacts(msgs).catch((err) => {
+      modelErrors.push(err instanceof Error ? err.message : "OpenAI antwoordt niet");
+      return [] as string[];
+    });
     if (facts.length === 0) continue;
 
     // Dedup against what's already remembered AND what's already waiting on a decision (#4) —
@@ -148,5 +152,8 @@ export async function GET(req: Request): Promise<Response> {
     if (res.ok) notified++;
   }
 
+  if (modelErrors.length > 0) {
+    return NextResponse.json({ ok: false, error: modelErrors[0], proposed, notified }, { status: 502 });
+  }
   return NextResponse.json({ ok: true, conversations: convos.length, proposed, notified }, { status: 200 });
 }

@@ -68,6 +68,7 @@ export async function GET(req: Request): Promise<Response> {
 
   let withCv = 0;
   let suggested = 0;
+  let failed = 0;
   for (const chefId of chefIds) {
     try {
       const extract = await extractChefProfileFromCv(chefId);
@@ -77,11 +78,15 @@ export async function GET(req: Request): Promise<Response> {
       suggested += written;
     } catch {
       // one chef's bad CV must never wedge the sweep
+      failed++;
     }
   }
 
+  if (failed > 0 && failed === chefIds.length) {
+    return NextResponse.json({ ok: false, error: `geen van de ${failed} cv's kon worden verwerkt` }, { status: 500 });
+  }
   return NextResponse.json(
-    { ok: true, scanned: chefIds.length, withReadableCv: withCv, suggestionsWritten: suggested },
+    { ok: true, scanned: chefIds.length, failed, withReadableCv: withCv, suggestionsWritten: suggested },
     { status: 200 },
   );
 }

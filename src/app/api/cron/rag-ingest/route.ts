@@ -18,6 +18,7 @@ import { timingSafeEqual } from "node:crypto";
 import { NextResponse } from "next/server";
 
 import { env } from "@/lib/env";
+import { embedText } from "@/lib/ai/embeddings";
 import { ingestAll } from "@/lib/ai/rag/ingest";
 
 export const dynamic = "force-dynamic";
@@ -48,8 +49,15 @@ export async function GET(req: Request): Promise<Response> {
     const result = await ingestAll({ requestDelayMs: 25 });
     if (!result.enabled) {
       return NextResponse.json(
-        { ok: true, enabled: false, note: "embeddings disabled (no OPENAI_API_KEY) — nothing indexed" },
+        { ok: true, skipped: "OPENAI_API_KEY ontbreekt op Vercel" },
         { status: 200 },
+      );
+    }
+    // ingestAll() leaves a text as it was when the model does not answer, and does not count that.
+    if (!(await embedText("controle"))) {
+      return NextResponse.json(
+        { ok: false, error: "OpenAI maakt geen zoekgegevens (tegoed of sleutel)", totals: result.totals },
+        { status: 502 },
       );
     }
     return NextResponse.json(

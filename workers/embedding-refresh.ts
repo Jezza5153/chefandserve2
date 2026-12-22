@@ -123,6 +123,10 @@ function contentHash(text: string): string {
 
 /* ----- OpenAI call ------------------------------------------------------- */
 
+/** Calls refused in a row. No credit or a bad key does not get better at the next row. */
+let refusedInARow = 0;
+const GIVE_UP_AFTER = 3;
+
 async function getEmbedding(text: string): Promise<number[] | null> {
   const apiKey = process.env.OPENAI_API_KEY;
   if (!apiKey) return null;
@@ -141,9 +145,12 @@ async function getEmbedding(text: string): Promise<number[] | null> {
 
   if (!r.ok) {
     const body = await r.text().catch(() => "");
-    log(`OpenAI ${r.status}: ${body.slice(0, 200)}`);
+    const refusal = `OpenAI ${r.status}: ${body.replace(/\s+/g, " ").slice(0, 200)}`;
+    if (++refusedInARow >= GIVE_UP_AFTER) throw new Error(refusal);
+    log(refusal);
     return null;
   }
+  refusedInARow = 0;
 
   const data = (await r.json()) as {
     data?: Array<{ embedding?: number[] }>;
@@ -301,7 +308,8 @@ async function main() {
     );
   }
 
-  process.exit(0);
+  // Fewer than three rows to do, and the last one was refused.
+  process.exit(refusedInARow > 0 ? 1 : 0);
 }
 
 main().catch((e) => {
