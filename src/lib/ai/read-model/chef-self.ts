@@ -156,14 +156,9 @@ export async function chefMyDocuments(chefId: string) {
   }));
 }
 
-/** Own rating AVERAGE only, and only at >=5 ratings (V1 rule) — never comments or per-klant detail. */
+/** Own rating AVERAGE only, with the same numbers and the same minimum as the portal shows. */
 export async function chefMyRating(chefId: string): Promise<{ count: number; average: number | null }> {
-  const { eq, sql: dsql } = await import("drizzle-orm");
-  const { ratings } = await import("@/lib/db/schema");
-  const [row] = await db
-    .select({ count: dsql<number>`count(*)`, avg: dsql<number>`avg(${ratings.stars})` })
-    .from(ratings)
-    .where(eq(ratings.chefId, chefId));
-  const count = Number(row?.count ?? 0);
-  return { count, average: count >= 5 ? Math.round(Number(row.avg) * 10) / 10 : null };
+  const { getChefSummaryForChef } = await import("@/lib/domain/ratings");
+  const { ratingCount, averageRating } = await getChefSummaryForChef(chefId);
+  return { count: ratingCount, average: averageRating == null ? null : Number(averageRating.toFixed(1)) };
 }

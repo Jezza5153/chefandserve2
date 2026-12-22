@@ -4,7 +4,7 @@
  * Two zones:
  *
  *   DIRECT EDITABLE (chef writes immediately):
- *     phone, city, languages, specialties, segments (free-text+multi via simple inputs)
+ *     phone, city, transport, languages, specialties, segments (free-text+multi via simple inputs)
  *
  *   REQUEST CHANGE (chef proposes, Maarten approves):
  *     fullName, email, vakniveau, hourlyRateMinCents, hourlyRateMaxCents
@@ -24,6 +24,7 @@ import {
   chefDocuments,
   chefs,
   profileChangeRequests,
+  transportModeEnum,
 } from "@/lib/db/schema";
 import { recordAuditFromRequest } from "@/lib/audit";
 import { getChefSummaryForChef } from "@/lib/domain/ratings";
@@ -39,6 +40,7 @@ import { getI18n } from "@/lib/i18n/server";
 import { fill, INTL_TAG } from "@/lib/i18n/locales";
 import { type Dict } from "@/lib/i18n/get-dict";
 import { requireAuth } from "@/lib/permissions";
+import { CHEF_AVERAGE_MIN_COUNT } from "@/lib/rating-tags";
 import { redirect } from "next/navigation";
 
 export const metadata = { title: "Mijn profiel" };
@@ -64,6 +66,7 @@ async function saveProfile(formData: FormData) {
 
   const phone = String(formData.get("phone") ?? "").trim() || null;
   const city = String(formData.get("city") ?? "").trim() || null;
+  const transportMode = transportModeEnum.enumValues.find((v) => v === formData.get("transportMode")) ?? null;
   const languages = String(formData.get("languages") ?? "")
     .split(",")
     .map((l) => l.trim().toLowerCase())
@@ -74,6 +77,7 @@ async function saveProfile(formData: FormData) {
   const before = {
     phone: chef.phone,
     city: chef.city,
+    transportMode: chef.transportMode,
     languages: chef.languages,
     specialties: chef.specialties,
     segments: chef.segments,
@@ -84,6 +88,7 @@ async function saveProfile(formData: FormData) {
     .set({
       phone,
       city,
+      transportMode,
       languages: languages.length > 0 ? languages : null,
       specialties,
       segments: segments.length > 0 ? segments : null,
@@ -97,7 +102,7 @@ async function saveProfile(formData: FormData) {
     resource: "chefs",
     resourceId: chef.id,
     before,
-    after: { phone, city, languages, specialties, segments },
+    after: { phone, city, transportMode, languages, specialties, segments },
   });
 
   // Outbox event — future Payingit/accounting can subscribe.
@@ -106,7 +111,7 @@ async function saveProfile(formData: FormData) {
     eventType: "chef.updated",
     entityType: "chef",
     entityId: chef.id,
-    payload: { phone, city, languages, specialties, segments },
+    payload: { phone, city, transportMode, languages, specialties, segments },
     idempotencyKey: `chef.updated:${chef.id}:${Date.now()}`,
   });
 
@@ -275,7 +280,7 @@ export default async function ChefProfilePage({
     )
     .orderBy(desc(profileChangeRequests.createdAt));
 
-  // PR-KLANT-5: own rating summary (average only at N>=5, no comments).
+  // PR-KLANT-5: own rating summary (average only from CHEF_AVERAGE_MIN_COUNT ratings, no comments).
   const ratingSummary = await getChefSummaryForChef(chef.id);
   const pendingSuggestions = await listPendingSuggestions(chef.id);
 
@@ -408,7 +413,9 @@ export default async function ChefProfilePage({
                 {ratingSummary.averageRating != null ? (
                   fill(t.profile.feedbackAvg, { avg: ratingSummary.averageRating.toFixed(1) })
                 ) : (
-                  <span className="text-ink-500">{t.profile.feedbackAvgPending}</span>
+                  <span className="text-ink-500">
+                    {fill(t.profile.feedbackAvgPending, { min: CHEF_AVERAGE_MIN_COUNT })}
+                  </span>
                 )}
               </p>
             </>
@@ -445,6 +452,7 @@ export default async function ChefProfilePage({
         chef={{
           phone: chef.phone,
           city: chef.city,
+          transportMode: chef.transportMode,
           languages: chef.languages,
           specialties: chef.specialties,
           segments: (chef.segments ?? []) as readonly string[],

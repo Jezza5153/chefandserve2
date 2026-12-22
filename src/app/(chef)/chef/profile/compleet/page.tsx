@@ -2,8 +2,8 @@
  * /chef/profile/compleet — "Maak je profiel compleet" (CV-AI-1, chef side).
  *
  * No AI chat, no raw CV text. Two blocks:
- *   1. Completeness gaps (getProfileCompleteness, labels only) → link to the
- *      profile editor.
+ *   1. Completeness gaps (getProfileCompleteness, labels only) → per page what
+ *      the chef can fill in there; the rest is for the office.
  *   2. Pending AI suggestions (from the chef's CV) → Accept / Negeer.
  *
  * Accept routes by field-class (in the domain): a SAFE field writes the chef
@@ -25,6 +25,9 @@ import {
 } from "@/lib/domain/profile-suggestions";
 import { formatChefRole } from "@/lib/labels";
 import { requireAuth } from "@/lib/permissions";
+import { site } from "@/lib/site";
+
+import { missingItems } from "./missing-items";
 
 export const metadata = { title: "Profiel compleet maken" };
 export const dynamic = "force-dynamic";
@@ -94,7 +97,7 @@ export default async function ChefProfileCompleetPage() {
     redirect(`/chef/profile/compleet?ok=dismissed`);
   }
 
-  const missing = [...completeness.missingCritical, ...completeness.missingNiceToHave];
+  const missing = await missingItems(completeness, chef);
 
   return (
     <div>
@@ -107,29 +110,55 @@ export default async function ChefProfileCompleetPage() {
 
       {/* Completeness gaps */}
       <section className="mt-6 rounded-lg border border-ink-200 bg-white p-5">
-        <p className="font-ui text-[10px] uppercase tracking-[0.18em] text-ink-500">Wat mist er nog</p>
-        {missing.length === 0 ? (
-          <p className="mt-2 text-sm text-ink-700">Je profiel is helemaal compleet. Top! 🎉</p>
+        <p className="font-ui text-[10px] uppercase tracking-[0.18em] text-ink-500">Dit kun je zelf invullen</p>
+        {missing.pages.length === 0 ? (
+          <p className="mt-2 text-sm text-ink-700">Je hebt alles ingevuld wat je zelf kunt invullen. Top!</p>
         ) : (
-          <>
-            <div className="mt-3 flex flex-wrap gap-1.5">
-              {missing.map((m) => (
-                <span
-                  key={m}
-                  className="rounded-full border border-amber-300 bg-amber-50 px-2.5 py-1 text-xs capitalize text-amber-800"
-                >
-                  {m}
-                </span>
-              ))}
+          missing.pages.map((page) => (
+            <div key={page.href} className="mt-3 border-t border-ink-100 pt-3 first-of-type:border-0 first-of-type:pt-0">
+              <div className="flex flex-wrap gap-1.5">
+                {page.labels.map((label) => (
+                  <span
+                    key={label}
+                    className="rounded-full border border-amber-300 bg-amber-50 px-2.5 py-1 text-xs text-amber-800"
+                  >
+                    {label}
+                  </span>
+                ))}
+              </div>
+              <Link
+                href={page.href}
+                className="mt-3 inline-block rounded-full bg-burgundy px-5 py-2 font-ui text-[11px] font-medium uppercase tracking-[0.18em] text-white hover:bg-burgundy/90"
+              >
+                {page.cta}
+              </Link>
             </div>
-            <Link
-              href="/chef/profile"
-              className="mt-4 inline-block rounded-full bg-burgundy px-5 py-2 font-ui text-[11px] font-medium uppercase tracking-[0.18em] text-white hover:bg-burgundy/90"
-            >
-              Profiel bijwerken
-            </Link>
-          </>
+          ))
         )}
+        {missing.onRequest.length > 0 ? (
+          <p className="mt-3 text-xs text-ink-600">
+            {missing.onRequest.join(" en ")}: vul je voorstel in onder &lsquo;Aanpassen via verzoek&rsquo;. Het kantoor
+            bevestigt het.
+          </p>
+        ) : null}
+        {missing.waiting.length > 0 ? (
+          <p className="mt-3 text-sm text-ink-700">
+            <strong>{missing.waiting.join(", ")}</strong>: je voorstel ligt bij het kantoor. Je krijgt een mail met de
+            uitkomst.
+          </p>
+        ) : null}
+        {missing.office.length > 0 ? (
+          <div className="mt-4 border-t border-ink-100 pt-4">
+            <p className="font-ui text-[10px] uppercase tracking-[0.18em] text-ink-500">Dit vult het kantoor in</p>
+            <p className="mt-2 text-sm text-ink-700">
+              <strong>{missing.office.join(", ")}</strong>. Dit kun je niet zelf aanpassen. Mail het naar{" "}
+              <a href={`mailto:${site.email}`} className="text-burgundy underline-offset-4 hover:underline">
+                {site.email}
+              </a>
+              , dan zet het kantoor het in je profiel.
+            </p>
+          </div>
+        ) : null}
       </section>
 
       {/* AI suggestions from CV */}

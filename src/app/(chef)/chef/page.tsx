@@ -30,7 +30,6 @@ import {
 } from "@/lib/hours-labels";
 import { getChefForecastEarnings } from "@/lib/domain/chef-forecast";
 import { getProfileCompleteness } from "@/lib/domain/profile-completeness";
-import { SUGGESTION_FIELD_LABEL } from "@/lib/domain/profile-suggestions";
 import { chefOpenShiftsEnabled, listOpenShiftsForChef } from "@/lib/domain/shift-interests";
 import { getChefSummaryForChef } from "@/lib/domain/ratings";
 import { getChefWarmStatus } from "@/lib/chef-events";
@@ -38,10 +37,17 @@ import { getChefVacationEstimate } from "@/lib/domain/chef-payments";
 import { ChefHelp } from "@/components/chef/ChefHelp";
 import { formatShiftRole } from "@/lib/labels";
 import { requireAuth } from "@/lib/permissions";
+import { CHEF_AVERAGE_MIN_COUNT } from "@/lib/rating-tags";
+
+import { missingItems } from "./profile/compleet/missing-items";
 
 export const metadata = { title: "Dashboard" };
 
-export default async function ChefHomePage() {
+export default async function ChefHomePage({
+  searchParams,
+}: {
+  searchParams: Promise<{ cancelled?: string }>;
+}) {
   const session = await requireAuth();
   if (session.user.kind !== "chef" && !session.user.roles.includes("super_admin")) {
     return <p>Geen toegang.</p>;
@@ -201,10 +207,11 @@ export default async function ChefHomePage() {
     transportMode: chef.transportMode,
     preferences: chef.preferences,
   });
+  const toFillIn = (await missingItems(completeness, chef)).pages.flatMap((p) => p.labels);
   const openShiftsOn = chefOpenShiftsEnabled();
   const openCount = openShiftsOn ? (await listOpenShiftsForChef(chef.id)).length : 0;
 
-  // Mijn cijfers — afgerond + beoordeling (rating respects the ≥5 V1 rule).
+  // Mijn cijfers — afgerond + beoordeling (average only from CHEF_AVERAGE_MIN_COUNT ratings).
   const rating = await getChefSummaryForChef(chef.id);
   const warm = await getChefWarmStatus(chef.id);
   const vacation = await getChefVacationEstimate(chef.id);
@@ -223,6 +230,11 @@ export default async function ChefHomePage() {
       <h1 className="mt-2 font-serif text-3xl text-ink-900 md:text-4xl">
         Hallo {chef.fullName.split(" ")[0]}
       </h1>
+      {(await searchParams).cancelled ? (
+        <p role="status" className="mt-4 rounded-lg border border-ink-200 bg-white p-4 text-sm text-ink-700">
+          Je dienst is afgezegd. Het kantoor weet ervan en regelt het verder.
+        </p>
+      ) : null}
 
       {/* CHEF-PR0/6: warm trust status — encouraging, never a numeric score */}
       {warm.labels.length > 0 ? (
@@ -263,8 +275,7 @@ export default async function ChefHomePage() {
             Starten →
           </span>
         </Link>
-      ) : chef.onboardingStatus === "submitted" &&
-        completeness.missingNiceToHave.length + completeness.missingCritical.length > 0 ? (
+      ) : toFillIn.length > 0 ? (
         /* CHEF-PR0/PR6 (R2#24): practical "why so few shifts" blockers — not a % */
         <Link
           href="/chef/profile/compleet"
@@ -274,12 +285,7 @@ export default async function ChefHomePage() {
             <p className="font-serif text-lg text-ink-900">Krijg je weinig shifts aangeboden?</p>
             <p className="mt-0.5 text-sm text-ink-700">
               Vul nog aan:{" "}
-              <strong>
-                {[...completeness.missingCritical, ...completeness.missingNiceToHave]
-                  .slice(0, 3)
-                  .map((k) => SUGGESTION_FIELD_LABEL[k] ?? k)
-                  .join(" · ")}
-              </strong>
+              <strong>{toFillIn.slice(0, 3).join(" · ")}</strong>
               . Hoe completer je profiel, hoe vaker we je kunnen voorstellen.
             </p>
           </div>
@@ -541,7 +547,7 @@ export default async function ChefHomePage() {
         )}
       </section>
 
-      {/* MIJN CIJFERS — trots/prestatie (afgerond + beoordeling, ≥5-regel) */}
+      {/* MIJN CIJFERS — trots/prestatie (afgerond + beoordeling) */}
       <section className="mt-10">
         <h2 className="font-ui text-[11px] uppercase tracking-[0.18em] text-burgundy">Mijn cijfers</h2>
         <div className="mt-3 flex gap-3">
@@ -562,7 +568,7 @@ export default async function ChefHomePage() {
             ) : (
               <>
                 <p className="mt-1 text-2xl font-semibold text-ink-400">—</p>
-                <p className="text-xs text-ink-500">zichtbaar vanaf 5 beoordelingen</p>
+                <p className="text-xs text-ink-500">zichtbaar vanaf {CHEF_AVERAGE_MIN_COUNT} beoordelingen</p>
               </>
             )}
           </div>

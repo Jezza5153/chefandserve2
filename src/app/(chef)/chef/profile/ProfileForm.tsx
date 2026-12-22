@@ -3,7 +3,7 @@
 /**
  * ProfileForm — chef's directly-editable fields.
  *
- * Phone · city · languages (comma-separated) · specialties · segments (checkboxes).
+ * Phone · city · transport · languages (comma-separated) · specialties · segments (checkboxes).
  *
  * Native HTML form posting to the server action.
  */
@@ -29,6 +29,7 @@ type Props = {
   chef: {
     phone: string | null;
     city: string | null;
+    transportMode: string | null;
     languages: string[] | null;
     specialties: string | null;
     segments: readonly string[];
@@ -62,7 +63,7 @@ export function ProfileForm({ chef, saveAction }: Props) {
             type="tel"
             name="phone"
             defaultValue={chef.phone ?? ""}
-            placeholder="06-12345678"
+            placeholder="06 …"
             className={`${fieldClass} placeholder-ink-500`}
           />
         </label>
@@ -78,6 +79,20 @@ export function ProfileForm({ chef, saveAction }: Props) {
             placeholder="Amsterdam"
             className={`${fieldClass} placeholder-ink-500`}
           />
+        </label>
+
+        <label className="block">
+          <span className="mb-1 block font-ui text-[10px] uppercase tracking-[0.18em] text-burgundy">
+            {t.profileForm.transport}
+          </span>
+          <select name="transportMode" defaultValue={chef.transportMode ?? ""} className={fieldClass}>
+            <option value="">{t.profileForm.transportChoose}</option>
+            {Object.entries(t.profileForm.transportOpts).map(([value, label]) => (
+              <option key={value} value={value}>
+                {label}
+              </option>
+            ))}
+          </select>
         </label>
 
         <label className="block">
