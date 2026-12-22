@@ -1,6 +1,6 @@
 import type { Metadata } from "next";
+import { ServiceRequestPage } from "@/components/forms/IntakeCta";
 import {
-  ServicePage,
   HotelPillarLink,
 } from "@/components/ServicePage";
 
@@ -17,7 +17,7 @@ export const metadata: Metadata = {
 
 export default function Page() {
   return (
-    <ServicePage
+    <ServiceRequestPage
       data={{
         slug: SLUG,
         heroImage: "/images/team-service.jpg",
@@ -38,7 +38,7 @@ export default function Page() {
             </ul>
             <p>All-in tarieven, inclusief alle werkgeverslasten.</p>
             <h2>Kwalificaties</h2>
-            <p>Minimaal SVH-niveau-2 (sociale hygiëne), ervaring met à la carte service, HACCP-kennis, en waar van toepassing SVA-certificaat voor alcohol-schenkwetgeving.</p>
+            <p>Sociale hygiëne (SVH), ervaring met à la carte service en HACCP-kennis.</p>
             <h2>Talen</h2>
             <p>Een substantieel deel van ons netwerk werkt tweetalig Nederlands-Engels, passend bij internationale hotels en fine-dining restaurants.</p>
           </>

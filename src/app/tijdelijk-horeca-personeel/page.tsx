@@ -1,13 +1,13 @@
 import type { Metadata } from "next";
+import { ServiceRequestPage } from "@/components/forms/IntakeCta";
 import {
-  ServicePage,
   PayrollPillarLink,
 } from "@/components/ServicePage";
 
 const SLUG = "tijdelijk-horeca-personeel";
 const TITLE = "Tijdelijk Horeca Personeel";
 const DESCRIPTION =
-  "Tijdelijk horeca personeel in loondienst. Flexibele inzet zonder ZZP-risico, Wet DBA 2026 compliant. Spoedklus of seizoen.";
+  "Tijdelijk horeca personeel in loondienst. Flexibele inzet zonder ZZP-risico, Wet DBA compliant. Spoedklus of seizoen.";
 
 export const metadata: Metadata = {
   title: TITLE,
@@ -17,7 +17,7 @@ export const metadata: Metadata = {
 
 export default function Page() {
   return (
-    <ServicePage
+    <ServiceRequestPage
       data={{
         slug: SLUG,
         heroImage: "/images/service-chefs.jpg",
@@ -39,7 +39,7 @@ export default function Page() {
             <li>Bediening — vanaf €28 per uur</li>
             <li>Keuken — vanaf €32 per uur</li>
             </ul>
-            <p>Spoedklussen (&lt;24 uur) en nacht-/weekenddiensten kennen een toeslag conform horeca-cao.</p>
+            <p>Voor spoedklussen (&lt;24 uur) en nacht-/weekenddiensten kan een toeslag gelden.</p>
           </>
         ),
         offers: [

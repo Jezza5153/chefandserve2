@@ -2,34 +2,41 @@ import type { Metadata } from "next";
 import { ClosingCTA } from "@/components/ClosingCTA";
 import { ComparisonTable, standardComparisonRows } from "@/components/ComparisonTable";
 import { FAQAccordion } from "@/components/FAQAccordion";
+import { IntakeBand, IntakeButton } from "@/components/forms/IntakeCta";
 import { JsonLd } from "@/components/JsonLd";
 import { PageHero } from "@/components/PageHero";
 import { TrustBanner } from "@/components/TrustBanner";
 import { hotelPillarFaqs } from "@/lib/faqs";
+import { serviceNode } from "@/lib/jsonld";
 import {
   articleNode,
   breadcrumbNode,
   buildGraph,
   faqPageNode,
-  serviceNode,
   webpageNode,
 } from "@/lib/schema";
+import { publicPages } from "@/lib/seo-pages";
 import { site } from "@/lib/site";
 
 const SLUG = "chef-inhuren-hotel-amsterdam";
 const TITLE = "Chef inhuren voor uw hotel in Amsterdam — 100% payroll, geen ZZP-risico";
 const DESCRIPTION =
-  "Chef inhuren voor uw hotel in Amsterdam zonder ZZP-risico. 100% loondienst, 200+ chefs in netwerk, binnen 24 uur inzetbaar. Wet DBA 2026 compliant.";
+  "Chef inhuren voor uw hotel in Amsterdam zonder ZZP-risico. 100% loondienst, 200+ chefs in netwerk, binnen 24 uur inzetbaar. Wet DBA compliant.";
 
 export const metadata: Metadata = {
   title: TITLE,
   description: DESCRIPTION,
-  alternates: { canonical: `/${SLUG}/` },
-  openGraph: { title: TITLE, description: DESCRIPTION, url: `/${SLUG}/` },
+  alternates: { canonical: `/${SLUG}` },
+  openGraph: {
+    title: TITLE,
+    description: DESCRIPTION,
+    url: `/${SLUG}`,
+    images: "/opengraph-image.jpg",
+  },
 };
 
 export default function HotelPillarPage() {
-  const url = `${site.url}/${SLUG}/`;
+  const url = `${site.url}/${SLUG}`;
 
   const pageGraph = buildGraph(
     articleNode({
@@ -37,8 +44,8 @@ export default function HotelPillarPage() {
       headline: TITLE,
       description: DESCRIPTION,
       datePublished: "2026-04-20",
-      dateModified: new Date().toISOString(),
-      image: `${site.url}/images/chef-hero.jpg`,
+      dateModified: publicPages["/chef-inhuren-hotel-amsterdam"],
+      image: `${site.url}/images/hotel-banquet.jpg`,
     }),
     webpageNode({ url, name: TITLE, description: DESCRIPTION }),
     breadcrumbNode([
@@ -49,8 +56,8 @@ export default function HotelPillarPage() {
     serviceNode({
       url,
       name: "Chef inhuren voor hotel in Amsterdam",
-      description:
-        "Payroll-based chef staffing for hotels in Amsterdam and Randstad. Commis, chef de partie, sous chef, executive chef and specialised hotel roles (banqueting, breakfast, roomservice) delivered within 24 hours, 100% compliant with Wet DBA 2026.",
+      type: "Chef inhuren",
+      description: DESCRIPTION,
       offers: [
         { name: "Commis de cuisine", pricePerHour: site.pricing.commis },
         { name: "Chef de partie", pricePerHour: site.pricing.chefDePartie },
@@ -65,12 +72,12 @@ export default function HotelPillarPage() {
       <JsonLd data={pageGraph} />
 
       <PageHero
-        eyebrow="Pillar — Hotels in Amsterdam"
+        eyebrow="Gids — Hotels in Amsterdam"
         title="Chef inhuren voor uw hotel in Amsterdam"
         intro={
           <p>
             100% payroll, geen ZZP-risico. 200+ chefs in netwerk, binnen 24 uur
-            inzetbaar. Wet DBA 2026 compliant.
+            inzetbaar. Wet DBA compliant.
           </p>
         }
         image="/images/hotel-banquet.jpg"
@@ -84,27 +91,27 @@ export default function HotelPillarPage() {
           <p className="lead">
             <strong>Chef inhuren voor uw hotel in Amsterdam zonder ZZP-risico:</strong> Chef &amp; Serve
             levert ervaren koks, sous chefs en executive chefs volledig in loondienst via payroll —
-            compliant met de Wet DBA 2026 en de handhaving die de Belastingdienst sinds 1 januari
+            compliant met de Wet DBA en de handhaving die de Belastingdienst sinds 1 januari
             2025 weer actief voert. Met een netwerk van 200+ gescreende hospitality-professionals
-            (wekelijks groeiend met circa 50 nieuwe chefs) leveren wij binnen 24 uur de juiste match
+            leveren wij binnen 24 uur de juiste match
             voor banqueting, hotel breakfast, roomservice of à la carte service. Opgericht door
             Maarten Hogeveen — 20+ jaar chef in Amsterdamse topkeukens en oprichter van het in
             2025 gestopte JUSTHORECA — is Chef &amp; Serve vanaf dag één gebouwd als payroll-first
             staffing agency. Geen constructies, geen grijs gebied, geen naheffingen.
           </p>
+          <IntakeButton />
         </div>
 
         <div className="prose-cs">
           <h2>Waarom kiezen hotels in 2026 voor payroll in plaats van ZZP?</h2>
           <p>
-            Sinds 1 januari 2025 handhaaft de Belastingdienst weer volledig op
-            schijnzelfstandigheid in Nederland. In maart 2026 is het kabinet nog een stap verder
-            gegaan: lager-betaalde ZZP&apos;ers kunnen sindsdien makkelijker een werknemersstatus
-            claimen. Voor een chef die vijf diensten per week op uw hotelrooster draait, onder uw
+            Sinds 1 januari 2025 handhaaft de Belastingdienst weer actief op
+            schijnzelfstandigheid in Nederland. Voor een chef die vijf diensten per week op uw
+            hotelrooster draait, onder uw
             planning, met uw ingrediënten, in uw keuken, en volgens uw servicestandaarden — is de
             ZZP-constructie juridisch praktisch niet meer houdbaar. De gezagsverhouding is evident,
             de Belastingdienst kan naheffen, en in een worst-case scenario kan de chef zelf een
-            werknemersclaim indienen met terugwerkende kracht.
+            werknemersclaim indienen.
           </p>
           <p>
             De payroll-route via Chef &amp; Serve neemt dit risico volledig over. Onze chefs zijn
@@ -113,15 +120,12 @@ export default function HotelPillarPage() {
             de volledige flexibiliteit die u van een uitzendbureau verwacht.
           </p>
 
-          <h3>Wat ging er mis bij JUSTHORECA — en wat wij ervan geleerd hebben</h3>
+          <h3>Van JUSTHORECA naar Chef &amp; Serve</h3>
           <p>
             Maarten Hogeveen richtte in 2017 JUSTHORECA op, een ZZP-bemiddelingsplatform voor
-            horecaprofessionals in Amsterdam. Het werkte jarenlang uitstekend. Maar met de
-            hernieuwde handhaving vanaf 2025 werd de business onhoudbaar: klanten kregen
-            naheffingen, ZZP&apos;ers kregen werknemersclaims, en het platform zelf werd aansprakelijk
-            gesteld voor constructies die jaren eerder logisch waren. JUSTHORECA werd in 2025
-            gestopt. Chef &amp; Serve is de compliant opvolger — vanaf dag één gebouwd op
-            loondienst, zodat wat JUSTHORECA overkwam, onze klanten nooit kan overkomen.
+            horecaprofessionals. Met de hernieuwde handhaving vanaf 2025 was dat model niet langer
+            houdbaar en stopte JUSTHORECA. Chef &amp; Serve is de opvolger, vanaf dag één gebouwd op
+            loondienst.
           </p>
 
           <h2>Welke chef-rollen levert Chef &amp; Serve specifiek voor hotels?</h2>
@@ -177,7 +181,8 @@ export default function HotelPillarPage() {
 
           <h3>1. Aanvraag</h3>
           <p>
-            U stuurt een e-mail of belt direct met{" "}
+            U vult het <a href={site.intake.client}>aanvraagformulier</a> in, stuurt een e-mail of
+            belt direct met{" "}
             <a href={`tel:${site.phone}`}>{site.phoneDisplay}</a>. U geeft aan: welke rol (commis
             tot executive chef), welke periode (losse dienst / week / seizoen / vast), welk
             segment (casual dining, fine dining, banqueting, hotel breakfast) en eventuele
@@ -209,8 +214,8 @@ export default function HotelPillarPage() {
 
           <h3>5. Bij uitval</h3>
           <p>
-            Als onze chef onverwacht uitvalt (ziekte, no-show, overmacht), is vervanging onze
-            verantwoordelijkheid. Wij zoeken direct een vervanger uit ons netwerk. U betaalt alleen
+            Als onze chef onverwacht uitvalt (ziekte, no-show, overmacht), zoeken wij direct een
+            vervanger uit ons netwerk. U betaalt alleen
             voor daadwerkelijk gewerkte uren.
           </p>
 
@@ -223,7 +228,7 @@ export default function HotelPillarPage() {
             ziekterisico. Geen verborgen kosten, geen naheffing achteraf, geen werkgeverslasten
             die nog bij uw hotel terechtkomen.
           </p>
-          <p>Ter indicatie (Amsterdam, reguliere dagdienst, 2026):</p>
+          <p>Ter indicatie (Amsterdam, reguliere dagdienst, 2026, excl. btw):</p>
           <ul>
             <li><strong>Commis de cuisine</strong> — vanaf €{site.pricing.commis} per uur all-in</li>
             <li><strong>Chef de partie</strong> — vanaf €{site.pricing.chefDePartie} per uur all-in</li>
@@ -232,8 +237,8 @@ export default function HotelPillarPage() {
             <li><strong>Executive chef</strong> — op aanvraag, afhankelijk van hotel-segment</li>
           </ul>
           <p>
-            Spoedklussen (&lt;24 uur), nacht- en weekenddiensten, en banqueting-pieken worden tegen
-            een toeslag gefactureerd. Vraag een offerte op maat — wij geven binnen 30 minuten een
+            Voor spoedklussen (&lt;24 uur), nacht- en weekenddiensten en banqueting-pieken kan een
+            toeslag gelden. Vraag een offerte op maat — wij geven binnen 30 minuten een
             indicatie.
           </p>
 
@@ -282,6 +287,8 @@ export default function HotelPillarPage() {
         heading="Klaar om een chef voor uw hotel in te huren?"
         body="Stuur een mail, bel direct, of gebruik het contactformulier. Wij nemen binnen een uur contact op voor een korte briefing. Bij spoedklussen 7 dagen per week bereikbaar."
       />
+
+      <IntakeBand />
     </>
   );
 }

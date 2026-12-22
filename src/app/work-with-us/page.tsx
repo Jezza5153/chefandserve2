@@ -1,5 +1,6 @@
 import type { Metadata } from "next";
 import { ClosingCTA } from "@/components/ClosingCTA";
+import { IntakeBand } from "@/components/forms/IntakeCta";
 import { JsonLd } from "@/components/JsonLd";
 import { PageHero, SectionLabel } from "@/components/PageHero";
 import { SplitSection } from "@/components/SplitSection";
@@ -13,7 +14,7 @@ import { site } from "@/lib/site";
 const SLUG = "work-with-us";
 const TITLE = "Werken bij Chef & Serve — Loondienst, premium plekken, vrijheid";
 const DESCRIPTION =
-  "Werk als chef, kok of bediening in Amsterdamse tophotels en topkeukens. 100% loondienst, persoonlijke matching, flexibele inzet, eerlijke tarieven. Solliciteer direct.";
+  "Werk als chef, kok of bediening in Amsterdamse tophotels en topkeukens. 100% loondienst, persoonlijke matching, flexibele inzet. Solliciteer direct.";
 
 export const metadata: Metadata = {
   title: TITLE,
@@ -36,9 +37,9 @@ const benefits = [
   },
   {
     label: "Eerlijk",
-    title: "Transparante uurlonen",
+    title: "Duidelijk over loon",
     body:
-      "Marktconforme tarieven, eerlijke reiskostenvergoeding, geen verborgen inhoudingen.",
+      "We bespreken je uurloon in het eerste gesprek. Eerlijke reiskostenvergoeding, geen verborgen inhoudingen.",
   },
   {
     label: "Matching",
@@ -216,6 +217,8 @@ export default function Page() {
         heading="Stuur je cv en motivatie"
         body={`Mail naar ${site.email} of bel ons direct. Wij reageren binnen een werkdag.`}
       />
+
+      <IntakeBand to="chef" />
     </>
   );
 }

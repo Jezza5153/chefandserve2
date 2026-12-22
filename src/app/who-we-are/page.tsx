@@ -1,6 +1,7 @@
 import type { Metadata } from "next";
 import Link from "next/link";
 import { ClosingCTA } from "@/components/ClosingCTA";
+import { IntakeBand } from "@/components/forms/IntakeCta";
 import { JsonLd } from "@/components/JsonLd";
 import { PageHero, SectionLabel } from "@/components/PageHero";
 import { SplitSection } from "@/components/SplitSection";
@@ -38,13 +39,13 @@ const values = [
   {
     label: "Netwerk",
     title: "Premium netwerk",
-    body: `${site.network.chefs}+ gescreende koks en hospitality-pros in actief netwerk, wekelijks groeiend met circa ${site.network.growthPerWeek} nieuwe vakmensen.`,
+    body: `${site.network.chefs}+ gescreende koks en hospitality-pros in actief netwerk.`,
   },
   {
     label: "Snelheid",
     title: "24 uur levertijd",
     body:
-      "Bevestiging binnen 4-24 uur, afhankelijk van urgentie. Bij ziekte of uitval is vervanging onze verantwoordelijkheid.",
+      "Bevestiging binnen 4-24 uur, afhankelijk van urgentie. Bij ziekte of uitval zoeken wij direct een vervanger.",
   },
 ];
 
@@ -118,7 +119,7 @@ export default function Page() {
               Chef &amp; Serve is de directe opvolger, herbouwd op een
               fundament dat juridisch en fiscaal toekomstvast is:{" "}
               <strong>100% payroll</strong>, geen ZZP-constructies, Wet DBA
-              2026 compliant.
+              compliant.
             </p>
             <p>
               <Link
@@ -179,6 +180,8 @@ export default function Page() {
         heading="Meer weten over hoe wij werken?"
         body="Plan een korte kennismaking. Maarten neemt zelf het eerste gesprek — zo weet u direct met wie u zaken doet."
       />
+
+      <IntakeBand />
     </>
   );
 }

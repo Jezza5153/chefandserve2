@@ -1,6 +1,6 @@
 import type { Metadata } from "next";
+import { ServiceRequestPage } from "@/components/forms/IntakeCta";
 import {
-  ServicePage,
   HotelPillarLink,
   PayrollPillarLink,
 } from "@/components/ServicePage";
@@ -18,7 +18,7 @@ export const metadata: Metadata = {
 
 export default function Page() {
   return (
-    <ServicePage
+    <ServiceRequestPage
       data={{
         slug: SLUG,
         heroImage: "/images/hotel-banquet.jpg",
@@ -27,7 +27,7 @@ export default function Page() {
         breadcrumbLabel: "Hotel personeel inhuren",
         description: DESCRIPTION,
         intro: (
-          <p dangerouslySetInnerHTML={{ __html: `<strong>Hotel personeel inhuren in Amsterdam:</strong> gespecialiseerd in 4- en 5-sterren hotels. Banqueting chefs, breakfast koks, roomservice, F&amp;B en front office — allemaal via 100% payroll, Wet DBA 2026 compliant.` }} />
+          <p dangerouslySetInnerHTML={{ __html: `<strong>Hotel personeel inhuren in Amsterdam:</strong> gespecialiseerd in 4- en 5-sterren hotels. Banqueting chefs, breakfast koks, roomservice, F&amp;B en front office — allemaal via 100% payroll, Wet DBA compliant.` }} />
         ),
         body: (
           <>

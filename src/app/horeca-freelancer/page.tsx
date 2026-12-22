@@ -1,13 +1,13 @@
 import type { Metadata } from "next";
+import { ServiceRequestPage } from "@/components/forms/IntakeCta";
 import {
-  ServicePage,
   PayrollPillarLink,
 } from "@/components/ServicePage";
 
 const SLUG = "horeca-freelancer";
 const TITLE = "Horeca Freelancer Alternatief — Payroll";
 const DESCRIPTION =
-  "Horeca freelancer alternatief: 100% payroll via Chef & Serve. Zelfde flexibiliteit, geen ZZP-risico. Compliant met Wet DBA 2026.";
+  "Horeca freelancer alternatief: 100% payroll via Chef & Serve. Zelfde flexibiliteit, geen ZZP-risico. Compliant met Wet DBA.";
 
 export const metadata: Metadata = {
   title: TITLE,
@@ -17,7 +17,7 @@ export const metadata: Metadata = {
 
 export default function Page() {
   return (
-    <ServicePage
+    <ServiceRequestPage
       data={{
         slug: SLUG,
         heroImage: "/images/chef-portrait.jpg",

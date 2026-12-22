@@ -1,6 +1,7 @@
 import type { Metadata } from "next";
 import Link from "next/link";
 import { ClosingCTA } from "@/components/ClosingCTA";
+import { IntakeBand } from "@/components/forms/IntakeCta";
 import { JsonLd } from "@/components/JsonLd";
 import { PageHero, SectionLabel } from "@/components/PageHero";
 import { SplitSection } from "@/components/SplitSection";
@@ -186,12 +187,11 @@ export default function Page() {
             </h2>
           </div>
 
-          <div className="grid gap-12 md:grid-cols-4 md:gap-8">
+          <div className="grid gap-12 md:grid-cols-3 md:gap-8">
             {[
               { n: "20+", t: "Jaar ervaring", b: "in Amsterdamse top-hospitality" },
               { n: "8", t: "Jaar JUSTHORECA", b: "als oprichter & eigenaar (2017-2025)" },
-              { n: `${site.network.chefs}+`, t: "Hospitality-pros", b: "in actief netwerk, wekelijks groeiend" },
-              { n: `${site.network.growthPerWeek}`, t: "Nieuwe vakmensen", b: "per week toegevoegd aan ons netwerk" },
+              { n: `${site.network.chefs}+`, t: "Hospitality-pros", b: "in actief netwerk" },
             ].map((s) => (
               <div key={s.t} className="text-center">
                 <div className="font-serif text-5xl text-burgundy md:text-6xl">
@@ -210,6 +210,8 @@ export default function Page() {
         heading="Hij neemt zelf het eerste gesprek"
         body="Met nieuwe klanten. Bel of mail, en u krijgt binnen een uur reactie."
       />
+
+      <IntakeBand />
     </>
   );
 }

@@ -1,6 +1,6 @@
 import type { Metadata } from "next";
+import { ServiceRequestPage } from "@/components/forms/IntakeCta";
 import {
-  ServicePage,
   HotelPillarLink,
 } from "@/components/ServicePage";
 
@@ -17,7 +17,7 @@ export const metadata: Metadata = {
 
 export default function Page() {
   return (
-    <ServicePage
+    <ServiceRequestPage
       data={{
         slug: SLUG,
         heroImage: "/images/hotel-banquet.jpg",

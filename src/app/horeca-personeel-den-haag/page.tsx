@@ -1,6 +1,6 @@
 import type { Metadata } from "next";
+import { ServiceRequestPage } from "@/components/forms/IntakeCta";
 import {
-  ServicePage,
   PayrollPillarLink,
 } from "@/components/ServicePage";
 
@@ -17,7 +17,7 @@ export const metadata: Metadata = {
 
 export default function Page() {
   return (
-    <ServicePage
+    <ServiceRequestPage
       data={{
         slug: SLUG,
         heroImage: "/images/restaurant-interior.jpg",
@@ -37,7 +37,7 @@ export default function Page() {
             <li>Sous chef en hoger — zie <a href="/chef-inhuren/">chef inhuren</a></li>
             </ul>
             <h2>Den Haag focus</h2>
-            <p>Specifieke ervaring met Haagse hospitality: ambassaderesidenties, strandpaviljoens (Scheveningen), 4-sterren hotels, fine-dining restaurants.</p>
+            <p>Denk aan ambassaderesidenties, strandpaviljoens (Scheveningen), 4-sterren hotels en fine-dining restaurants.</p>
             <h2>Ook regio Rotterdam?</h2>
             <p>Ja — zoekt u <a href="/horeca-personeel-rotterdam/">horeca personeel in Rotterdam</a>? Dezelfde payroll-structuur, dezelfde kwaliteit.</p>
           </>

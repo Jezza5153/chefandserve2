@@ -1,6 +1,6 @@
 import type { Metadata } from "next";
+import { ServiceRequestPage } from "@/components/forms/IntakeCta";
 import {
-  ServicePage,
   HotelPillarLink,
   PayrollPillarLink,
 } from "@/components/ServicePage";
@@ -8,17 +8,17 @@ import {
 const SLUG = "chef-inhuren";
 const TITLE = "Chef Inhuren — Ervaren chefs in loondienst";
 const DESCRIPTION =
-  "Chef inhuren in loondienst. Ervaren chefs en sous chefs, 100% payroll, Wet DBA 2026 compliant. 20+ jaar Amsterdamse topkeukens.";
+  "Chef inhuren in loondienst. Ervaren chefs en sous chefs, 100% payroll, Wet DBA compliant. 20+ jaar Amsterdamse topkeukens.";
 
 export const metadata: Metadata = {
   title: TITLE,
   description: DESCRIPTION,
-  alternates: { canonical: `/${SLUG}/` },
+  alternates: { canonical: `/${SLUG}` },
 };
 
 export default function Page() {
   return (
-    <ServicePage
+    <ServiceRequestPage
       data={{
         slug: SLUG,
         heroImage: "/images/service-werving.jpg",

@@ -1,13 +1,13 @@
 import type { Metadata } from "next";
+import { ServiceRequestPage } from "@/components/forms/IntakeCta";
 import {
-  ServicePage,
   PayrollPillarLink,
 } from "@/components/ServicePage";
 
 const SLUG = "horeca-personeel-rotterdam";
 const TITLE = "Horeca Personeel Rotterdam";
 const DESCRIPTION =
-  "Horeca personeel Rotterdam, 100% payroll. Netwerk van 200+ pros in loondienst. Wet DBA 2026 compliant, 24-uurs levering.";
+  "Horeca personeel Rotterdam, 100% payroll. Netwerk van 200+ pros in loondienst. Wet DBA compliant, 24-uurs levering.";
 
 export const metadata: Metadata = {
   title: TITLE,
@@ -17,7 +17,7 @@ export const metadata: Metadata = {
 
 export default function Page() {
   return (
-    <ServicePage
+    <ServiceRequestPage
       data={{
         slug: SLUG,
         heroImage: "/images/restaurant-interior.jpg",
@@ -37,7 +37,7 @@ export default function Page() {
             <li>Sous chef en hoger — zie <a href="/chef-inhuren/">chef inhuren</a></li>
             </ul>
             <h2>Rotterdam focus</h2>
-            <p>Specifieke ervaring met Rotterdam: haven-restaurants, hotels Wilhelminapier, fine dining op de Erasmusbrug, banqueting in Kop van Zuid.</p>
+            <p>Denk aan havenrestaurants, hotels op de Wilhelminapier en banqueting op de Kop van Zuid.</p>
             <h2>Ook regio Den Haag?</h2>
             <p>Ja — wij leveren ook <a href="/horeca-personeel-den-haag/">horeca personeel in Den Haag</a> voor de Haagse hospitality-sector.</p>
           </>

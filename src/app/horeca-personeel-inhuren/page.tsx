@@ -1,6 +1,6 @@
 import type { Metadata } from "next";
+import { ServiceRequestPage } from "@/components/forms/IntakeCta";
 import {
-  ServicePage,
   HotelPillarLink,
   PayrollPillarLink,
 } from "@/components/ServicePage";
@@ -9,7 +9,7 @@ import { site } from "@/lib/site";
 const SLUG = "horeca-personeel-inhuren";
 const TITLE = "Horeca Personeel Inhuren — 100% loondienst, Amsterdam";
 const DESCRIPTION =
-  "100% loondienst horeca personeel Amsterdam. 200+ koks en chefs, geen ZZP-risico, Wet DBA 2026 compliant. Levering binnen 24 uur.";
+  "100% loondienst horeca personeel Amsterdam. 200+ koks en chefs, geen ZZP-risico, Wet DBA compliant. Levering binnen 24 uur.";
 
 export const metadata: Metadata = {
   title: TITLE,
@@ -19,7 +19,7 @@ export const metadata: Metadata = {
 
 export default function Page() {
   return (
-    <ServicePage
+    <ServiceRequestPage
       data={{
         slug: SLUG,
         heroImage: "/images/service-chefs.jpg",
@@ -32,9 +32,9 @@ export default function Page() {
             <strong>Horeca personeel inhuren in Amsterdam zonder ZZP-risico:</strong> Chef &amp;
             Serve levert het complete horecateam — koks, bediening, keukenhulpen en management —
             volledig in loondienst via payroll. Met een netwerk van 200+ gescreende
-            hospitality-professionals (wekelijks groeiend met circa 50 nieuwe medewerkers)
+            hospitality-professionals
             leveren wij binnen 24 uur de juiste match voor uw restaurant, hotel of evenement.
-            100% Wet DBA 2026 compliant.
+            100% Wet DBA compliant.
           </p>
         ),
         body: (
@@ -64,7 +64,7 @@ export default function Page() {
               <li>Wij matchen persoonlijk uit ons netwerk van 200+ pros</li>
               <li>Bevestiging binnen 4-24 uur, afhankelijk van urgentie</li>
               <li>Inzet op uw locatie — wij blijven juridisch werkgever</li>
-              <li>Bij ziekte of uitval: vervanging is onze verantwoordelijkheid</li>
+              <li>Bij ziekte of uitval: wij zoeken direct een vervanger</li>
             </ol>
 
             <h2>Tarieven</h2>

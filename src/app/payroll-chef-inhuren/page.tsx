@@ -3,6 +3,7 @@ import Link from "next/link";
 import { ClosingCTA } from "@/components/ClosingCTA";
 import { ComparisonTable, standardComparisonRows } from "@/components/ComparisonTable";
 import { FAQAccordion } from "@/components/FAQAccordion";
+import { IntakeBand, IntakeButton } from "@/components/forms/IntakeCta";
 import { JsonLd } from "@/components/JsonLd";
 import { PageHero } from "@/components/PageHero";
 import { TrustBanner } from "@/components/TrustBanner";
@@ -20,7 +21,7 @@ import { site } from "@/lib/site";
 const SLUG = "payroll-chef-inhuren";
 const TITLE = "Payroll Chef Inhuren — 100% loondienst, geen ZZP-risico";
 const DESCRIPTION =
-  "Payroll chef inhuren zonder ZZP-risico. 100% loondienst, Wet DBA 2026 compliant, 200+ chefs in netwerk, binnen 24 uur inzetbaar in Amsterdam en Randstad.";
+  "Payroll chef inhuren zonder ZZP-risico. 100% loondienst, Wet DBA compliant, 200+ chefs in netwerk, binnen 24 uur inzetbaar in Amsterdam en Randstad.";
 
 export const metadata: Metadata = {
   title: TITLE,
@@ -50,7 +51,7 @@ export default function PayrollPillarPage() {
       url,
       name: "Payroll chef inhuren via Chef & Serve",
       description:
-        "Payroll-gebaseerde chef-staffing voor horecabedrijven in Amsterdam en de Randstad. Commis, chef de partie, sous chef, chef de cuisine, executive chef en specialisaties (banqueting, breakfast, roomservice, patissier) binnen 24 uur inzetbaar, 100% loondienst, Wet DBA 2026 compliant.",
+        "Payroll-gebaseerde chef-staffing voor horecabedrijven in Amsterdam en de Randstad. Commis, chef de partie, sous chef, chef de cuisine, executive chef en specialisaties (banqueting, breakfast, roomservice, patissier) binnen 24 uur inzetbaar, 100% loondienst, Wet DBA compliant.",
       offers: [
         { name: "Commis de cuisine (payroll)", pricePerHour: site.pricing.commis },
         { name: "Chef de partie (payroll)", pricePerHour: site.pricing.chefDePartie },
@@ -65,11 +66,11 @@ export default function PayrollPillarPage() {
       <JsonLd data={pageGraph} />
 
       <PageHero
-        eyebrow="Pillar — Payroll"
+        eyebrow="Gids — Payroll"
         title="Payroll chef inhuren — zonder ZZP-risico"
         intro={
           <p>
-            100% loondienst, Wet DBA 2026 compliant. 200+ chefs in netwerk,
+            100% loondienst, Wet DBA compliant. 200+ chefs in netwerk,
             binnen 24 uur inzetbaar in Amsterdam en de Randstad.
           </p>
         }
@@ -84,15 +85,16 @@ export default function PayrollPillarPage() {
           <p className="lead">
             <strong>Payroll chef inhuren zonder ZZP-risico:</strong> Chef &amp; Serve levert
             ervaren chefs, sous chefs en keukenpersoneel volledig in loondienst via payroll —
-            compliant met de Wet DBA 2026 en de Belastingdienst-handhaving die sinds 1 januari
+            compliant met de Wet DBA en de Belastingdienst-handhaving die sinds 1 januari
             2025 weer actief is. Met een gescreend netwerk van 200+ horecaprofessionals
-            (wekelijks groeiend met circa 50 nieuwe chefs) leveren wij binnen 24 uur de juiste
+            leveren wij binnen 24 uur de juiste
             match voor restaurants, hotels, catering en evenementen in Amsterdam en de volledige
             Randstad. Opgericht door Maarten Hogeveen — 20+ jaar chef in Amsterdamse topkeukens
             en eerder oprichter van het in 2025 gestopte JUSTHORECA — is Chef &amp; Serve vanaf
             dag één gebouwd als payroll-first staffing agency. Geen grijs gebied, geen
             constructies, geen naheffingen.
           </p>
+          <IntakeButton />
         </div>
 
         <div className="prose-cs">
@@ -126,14 +128,12 @@ export default function PayrollPillarPage() {
             <li>
               <strong>Naheffing loonheffing en sociale premies:</strong> de Belastingdienst kan
               achteraf vaststellen dat de ZZP-relatie in praktijk een arbeidsrelatie was. Dan
-              volgt naheffing over alle gewerkte uren, vaak met terugwerkende kracht tot vijf
-              jaar.
+              kan een naheffing volgen.
             </li>
             <li>
-              <strong>Werknemersclaim door de kok zelf:</strong> sinds maart 2026 kunnen
-              lager-betaalde ZZP&apos;ers gemakkelijker een werknemersstatus afdwingen. Dat betekent
-              claims op loon-doorbetaling bij ziekte, vakantiegeld, pensioen en
-              ontslagvergoeding — allemaal met terugwerkende kracht.
+              <strong>Werknemersclaim door de kok zelf:</strong> de kok kan zelf vragen
+              om als werknemer te worden gezien. Dat kan leiden tot claims op loon-doorbetaling
+              bij ziekte, vakantiegeld, pensioen en ontslagvergoeding.
             </li>
             <li>
               <strong>Boete en reputatieschade:</strong> in ernstige gevallen komen boetes
@@ -147,15 +147,12 @@ export default function PayrollPillarPage() {
             Chef &amp; Serve is de werkgever, u bent de opdrachtgever, de kok werkt compliant.
           </p>
 
-          <h3>Wat ging er mis bij JUSTHORECA — en waarom Chef &amp; Serve payroll-first is</h3>
+          <h3>Van JUSTHORECA naar Chef &amp; Serve</h3>
           <p>
             Maarten Hogeveen richtte in 2017 JUSTHORECA op, een ZZP-bemiddelingsplatform voor
-            horecaprofessionals. Het werkte jarenlang prima. Maar met de hernieuwde handhaving
-            vanaf 2025 stapelden de problemen: klanten kregen naheffingen, ZZP&apos;ers dienden
-            werknemersclaims in, en het platform zelf werd aansprakelijk gesteld voor
-            constructies die jaren eerder normaal waren. JUSTHORECA werd in 2025 stopgezet. Chef
-            &amp; Serve is de compliant opvolger — geen ZZP, geen grijze zone, alles in
-            loondienst. Wat JUSTHORECA overkwam, kan onze klanten niet overkomen.
+            horecaprofessionals. Met de hernieuwde handhaving vanaf 2025 was dat model niet langer
+            houdbaar en stopte JUSTHORECA. Chef &amp; Serve is de opvolger, vanaf dag één gebouwd op
+            loondienst.
           </p>
 
           <h2>Welke chef-rollen levert Chef &amp; Serve via payroll?</h2>
@@ -194,7 +191,7 @@ export default function PayrollPillarPage() {
           <h2>Wat kost een payroll chef via Chef &amp; Serve?</h2>
           <p>
             Tarieven zijn all-in en afhankelijk van rol, ervaringsniveau, opdrachtduur, locatie
-            en urgentie. Onze richtprijzen (Amsterdam, reguliere dagdienst, 2026):
+            en urgentie. Onze richtprijzen (Amsterdam, reguliere dagdienst, 2026, excl. btw):
           </p>
           <ul>
             <li><strong>Commis de cuisine</strong> — vanaf €{site.pricing.commis} per uur all-in</li>
@@ -206,8 +203,8 @@ export default function PayrollPillarPage() {
           <p>
             Alle tarieven zijn all-in: inclusief loonheffing, sociale premies, vakantiegeld,
             pensioenopbouw en het ziekterisico. Geen werkgeverslasten die achteraf bij uw
-            horecabedrijf terechtkomen. Spoed (&lt;24 uur), nacht-, weekend- en feestdagdiensten
-            kennen toeslagen conform de horeca-cao. Vraag een offerte op maat voor uw specifieke
+            horecabedrijf terechtkomen. Voor spoed (&lt;24 uur), nacht-, weekend- en
+            feestdagdiensten kan een toeslag gelden. Vraag een offerte op maat voor uw specifieke
             situatie.
           </p>
 
@@ -251,6 +248,8 @@ export default function PayrollPillarPage() {
         heading="Klaar om een payroll chef in te huren?"
         body="Stuur een e-mail, bel direct, of gebruik het contactformulier. Wij nemen binnen een uur contact op voor een korte briefing. Bij spoedopdrachten 7 dagen per week bereikbaar tussen 07:00 en 23:00."
       />
+
+      <IntakeBand />
     </>
   );
 }

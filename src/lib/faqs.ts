@@ -1,8 +1,8 @@
 /**
  * FAQ content (Dutch). Ported from the WP Code Snippets:
  * - Homepage: 15 Qs (snippet #22 CS-SEO-14)
- * - Hotel pillar: 9 Qs (snippet #39 CS-SEO-19)
- * - Payroll pillar: 9 Qs (snippet #51 CS-SEO-31)
+ * - Hotel pillar: 8 Qs (snippet #39 CS-SEO-19)
+ * - Payroll pillar: 8 Qs (snippet #51 CS-SEO-31)
  * - 8 priority service pages: 7 Qs each (snippets CS-SEO-23..30)
  *
  * All Dutch. Don't translate. Brand-voice tuned.
@@ -13,11 +13,11 @@ export type FAQ = { q: string; a: string };
 export const homepageFaqs: FAQ[] = [
   {
     q: "Kan ik bij Chef & Serve een chef inhuren in loondienst in plaats van via ZZP?",
-    a: "Ja. Chef & Serve werkt uitsluitend met 100% loondienst. Al onze koks, chefs en horecamedewerkers zijn bij ons in dienst via payroll — geen ZZP-constructies, geen risico op schijnzelfstandigheid. U bent volledig compliant met de Wet DBA 2026 en de handhaving die sinds januari 2025 weer actief is.",
+    a: "Ja. Chef & Serve werkt uitsluitend met 100% loondienst. Al onze koks, chefs en horecamedewerkers zijn bij ons in dienst via payroll — geen ZZP-constructies, geen risico op schijnzelfstandigheid. U bent volledig compliant met de Wet DBA en de handhaving die sinds januari 2025 weer actief is.",
   },
   {
     q: "Hoe snel kan Chef & Serve een kok of chef leveren voor mijn hotel of restaurant in Amsterdam?",
-    a: "Voor acute vraag streven wij naar levering binnen 24 uur in Amsterdam en omgeving. Met een actief netwerk van 200+ ervaren koks en chefs (wekelijks groeiend met circa 50 nieuwe professionals) hebben wij vrijwel altijd direct inzetbaar personeel beschikbaar voor spoedklussen, ziektevervanging of piekmomenten.",
+    a: "Voor acute vraag streven wij naar levering binnen 24 uur in Amsterdam en omgeving. Met een actief netwerk van 200+ ervaren koks en chefs hebben wij vrijwel altijd direct inzetbaar personeel beschikbaar voor spoedklussen, ziektevervanging of piekmomenten.",
   },
   {
     q: "Welke chef-rollen levert Chef & Serve voor hotels?",
@@ -53,7 +53,7 @@ export const homepageFaqs: FAQ[] = [
   },
   {
     q: "Wat gebeurt er als een ingehuurde chef onverwacht uitvalt?",
-    a: "Omdat alle chefs bij Chef & Serve in loondienst zijn, is vervanging onze verantwoordelijkheid. Bij ziekte of no-show zoeken wij direct een vervanger uit ons netwerk van 200+ professionals. U betaalt alleen voor daadwerkelijk gewerkte uren.",
+    a: "Bij ziekte of no-show zoeken wij direct een vervanger uit ons netwerk van 200+ professionals. U betaalt alleen voor daadwerkelijk gewerkte uren.",
   },
   {
     q: "Werken jullie ook met extra personeel voor evenementen en banqueting?",
@@ -61,15 +61,15 @@ export const homepageFaqs: FAQ[] = [
   },
   {
     q: "Hoe werkt de aanvraag voor een chef of horecamedewerker?",
-    a: "Stuur een mail of bel — wij nemen binnen een uur contact op voor een korte briefing. Daarna matchen wij uit ons netwerk en bevestigen de plaatsing binnen 4-24 uur afhankelijk van urgentie en specialisatie.",
+    a: "Vul het aanvraagformulier in, stuur een mail of bel — wij nemen binnen een uur contact op voor een korte briefing. Daarna matchen wij uit ons netwerk en bevestigen de plaatsing binnen 4-24 uur afhankelijk van urgentie en specialisatie.",
   },
   {
     q: "Is Chef & Serve de opvolger van JUSTHORECA?",
-    a: "Ja. JUSTHORECA was het eerdere bedrijf van oprichter Maarten Hogeveen (2017-2025) dat werd stopgezet door de ZZP-crackdown van de Belastingdienst. Chef & Serve is de compliant opvolger, vanaf dag één opgebouwd als payroll-first staffing agency — zodat onze klanten nooit dezelfde risico's lopen die JUSTHORECA destijds moest opvangen.",
+    a: "Ja. JUSTHORECA was het eerdere bedrijf van oprichter Maarten Hogeveen (2017-2025) dat werd stopgezet door de ZZP-crackdown van de Belastingdienst. Chef & Serve is de opvolger, vanaf dag één opgebouwd als payroll-first staffing agency.",
   },
   {
     q: "Kunnen jullie ook Engelstalig personeel leveren voor internationale hotels?",
-    a: "Ja. Onze site, communicatie en veel van onze koks zijn tweetalig (Nederlands en Engels). Dit sluit aan op de realiteit van Amsterdamse hotels met internationaal gastenbestand en gemengde keukenbrigades.",
+    a: "Ja. Veel van onze koks zijn tweetalig (Nederlands en Engels). Dit sluit aan op de realiteit van Amsterdamse hotels met internationaal gastenbestand en gemengde keukenbrigades.",
   },
 ];
 
@@ -92,11 +92,7 @@ export const hotelPillarFaqs: FAQ[] = [
   },
   {
     q: "Wat als de chef niet past bij ons hotel?",
-    a: "Dan is dat ons probleem, niet dat van u. Wij zoeken een vervanging uit ons netwerk en leren ervan voor de volgende match. U betaalt alleen de gewerkte uren van de eerste chef, geen selectiekosten of andere straffen.",
-  },
-  {
-    q: "Is Chef & Serve SNA- of NEN 4400-gecertificeerd?",
-    a: "Certificering is in behandeling. Onze volledige payroll-structuur en contractvormgeving voldoen aan de Wet DBA 2026 en aan de eisen die NEN 4400-1 en SNA hanteren — wij zijn bezig met het formele auditproces.",
+    a: "Dan zoeken wij een vervanging uit ons netwerk en leren ervan voor de volgende match. U betaalt alleen de gewerkte uren van de eerste chef, geen selectiekosten of andere straffen.",
   },
   {
     q: "Werken jullie met modelovereenkomsten van de Belastingdienst?",
@@ -134,12 +130,8 @@ export const payrollPillarFaqs: FAQ[] = [
     a: "Ja. Thuisbasis Amsterdam, actief in de volledige Randstad: Den Haag, Rotterdam, Utrecht. Voor grotere opdrachten kijken wij ook elders in Nederland.",
   },
   {
-    q: "Is Chef & Serve SNA- of NEN 4400-1 gecertificeerd?",
-    a: "De certificering is in behandeling. Onze volledige payroll-structuur, contractvormgeving en verlonings-compliance voldoen aan de eisen die NEN 4400-1 en SNA hanteren — wij zijn in het formele auditproces. Zodra de certificering landt, communiceren wij dit actief.",
-  },
-  {
     q: "Wat als een ingehuurde chef onverwacht uitvalt?",
-    a: "Omdat alle chefs bij Chef & Serve in loondienst zijn, is vervanging onze verantwoordelijkheid. Bij ziekte, no-show of overmacht zoeken wij direct een vervanger uit het netwerk. U betaalt alleen voor daadwerkelijk gewerkte uren van de oorspronkelijke kok — geen continueringslast, geen ziektedoorbetaling.",
+    a: "Bij ziekte, no-show of overmacht zoeken wij direct een vervanger uit het netwerk. U betaalt alleen voor daadwerkelijk gewerkte uren van de oorspronkelijke kok — geen continueringslast, geen ziektedoorbetaling.",
   },
   {
     q: "Ik heb nu ZZP-koks in dienst — kunnen jullie helpen bij overstap?",

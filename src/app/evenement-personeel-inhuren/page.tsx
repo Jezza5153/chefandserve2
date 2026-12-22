@@ -1,13 +1,13 @@
 import type { Metadata } from "next";
+import { ServiceRequestPage } from "@/components/forms/IntakeCta";
 import {
-  ServicePage,
   PayrollPillarLink,
 } from "@/components/ServicePage";
 
 const SLUG = "evenement-personeel-inhuren";
 const TITLE = "Evenement Personeel Inhuren";
 const DESCRIPTION =
-  "Evenement personeel inhuren in loondienst. 200+ event-pros, 100% payroll, geen ZZP-risico. Festivals, corporate events, private.";
+  "Evenement personeel inhuren in loondienst. 200+ horecaprofessionals, 100% payroll, geen ZZP-risico. Festivals, corporate events, private.";
 
 export const metadata: Metadata = {
   title: TITLE,
@@ -17,7 +17,7 @@ export const metadata: Metadata = {
 
 export default function Page() {
   return (
-    <ServicePage
+    <ServiceRequestPage
       data={{
         slug: SLUG,
         heroImage: "/images/catering-event.jpg",

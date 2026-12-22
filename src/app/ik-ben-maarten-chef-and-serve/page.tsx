@@ -1,6 +1,7 @@
 import type { Metadata } from "next";
 import Link from "next/link";
 import { ClosingCTA } from "@/components/ClosingCTA";
+import { IntakeBand } from "@/components/forms/IntakeCta";
 import { JsonLd } from "@/components/JsonLd";
 import { PageHero, SectionLabel } from "@/components/PageHero";
 import {
@@ -65,9 +66,8 @@ export default function Page() {
           <div className="prose-cs prose-lg">
             <h2>Hoe ik in de keuken belandde</h2>
             <p>
-              Ik ben in mijn jonge jaren begonnen als kok in Amsterdam. Geen
-              koksopleiding met flikker-en-flikker, gewoon: in de keuken gaan
-              staan en leren. Mijn eerste keukens waren ouderwetse brigades —
+              Ik ben in mijn jonge jaren begonnen als kok in Amsterdam: in de
+              keuken gaan staan en leren. Mijn eerste keukens waren ouderwetse brigades —
               geen ruimte voor fouten, geen ruimte voor halve waarheden.
               Je leerde door te doen en door te kijken.
             </p>
@@ -227,6 +227,8 @@ export default function Page() {
         heading="Maarten of het team reageert"
         body="Binnen een uur tijdens werkdagen. Mail of bel."
       />
+
+      <IntakeBand />
     </>
   );
 }

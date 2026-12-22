@@ -1,6 +1,7 @@
 import type { Metadata } from "next";
 import Link from "next/link";
 import { ClosingCTA } from "@/components/ClosingCTA";
+import { IntakeBand } from "@/components/forms/IntakeCta";
 import { JsonLd } from "@/components/JsonLd";
 import { PageHero, SectionLabel } from "@/components/PageHero";
 import { SplitSection } from "@/components/SplitSection";
@@ -16,7 +17,7 @@ import { site } from "@/lib/site";
 const SLUG = "over-chef-and-serve-horeca-uitzendbureau-amsterdam";
 const TITLE = "Over Chef & Serve — Horeca Uitzendbureau Amsterdam";
 const DESCRIPTION =
-  "Chef & Serve is een Amsterdams horeca uitzendbureau in 100% loondienst. Opgericht door Maarten Hogeveen, 200+ koks in netwerk, Wet DBA 2026 compliant.";
+  "Chef & Serve is een Amsterdams horeca uitzendbureau in 100% loondienst. Opgericht door Maarten Hogeveen, 200+ koks in netwerk, Wet DBA compliant.";
 
 export const metadata: Metadata = {
   title: TITLE,
@@ -44,7 +45,7 @@ const clients = [
 
 const process = [
   { n: "01", t: "Briefing", b: "Rol, periode, segment, bijzonderheden — via mail, telefoon of formulier." },
-  { n: "02", t: "Match", b: `Handmatige selectie uit ${site.network.chefs}+ pros, wekelijks groeiend.` },
+  { n: "02", t: "Match", b: `Handmatige selectie uit ${site.network.chefs}+ pros.` },
   { n: "03", t: "Bevestiging", b: "Naam, profiel en afspraken binnen 4-24 uur." },
   { n: "04", t: "Inzet", b: "Onze pro op uw locatie. Wij blijven juridisch werkgever." },
   { n: "05", t: "Opvolging", b: "Bij vragen, ziekte of nieuwe behoefte zijn wij direct bereikbaar." },
@@ -54,7 +55,7 @@ const legal = [
   `Geregistreerd bij Kamer van Koophandel onder nummer ${site.kvk}`,
   `Gevestigd op ${site.address.street}, ${site.address.postalCode} ${site.address.locality}`,
   "100% loondienst-model — geen ZZP-tussenkomst",
-  "Compliant met Wet DBA, handhaving 2026 en latere wetgeving",
+  "Compliant met de Wet DBA",
   "Eigen loonadministratie en arbeidsrechtelijke contracten",
 ];
 
@@ -245,6 +246,8 @@ export default function Page() {
         heading="Personeel nodig of vragen?"
         body="Stuur een mail of bel direct. Wij reageren binnen een uur tijdens werkdagen voor een korte briefing en de juiste match."
       />
+
+      <IntakeBand />
     </>
   );
 }

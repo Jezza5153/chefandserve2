@@ -1,6 +1,7 @@
 import type { Metadata } from "next";
 import Link from "next/link";
 import { ClosingCTA } from "@/components/ClosingCTA";
+import { IntakeBand, IntakeButton } from "@/components/forms/IntakeCta";
 import { JsonLd } from "@/components/JsonLd";
 import { PageHero, SectionLabel } from "@/components/PageHero";
 import { TrustBanner } from "@/components/TrustBanner";
@@ -32,11 +33,11 @@ const pricing = [
 ] as const;
 
 const steps = [
-  { n: "01", t: "Aanvraag", b: "Stuur ons rol, periode, segment en urgentie via mail of telefoon." },
+  { n: "01", t: "Aanvraag", b: "Stuur ons rol, periode, segment en urgentie via het formulier, mail of telefoon." },
   { n: "02", t: "Persoonlijke match", b: `Wij selecteren handmatig uit ons netwerk van ${site.network.chefs}+ pros.` },
   { n: "03", t: "Bevestiging", b: "Binnen 4-24 uur weet u wie er komt en wanneer." },
   { n: "04", t: "Inzet", b: "Onze professional staat op uw locatie — wij blijven juridisch werkgever." },
-  { n: "05", t: "Vangnet", b: "Ziekte of uitval is onze verantwoordelijkheid, niet die van u." },
+  { n: "05", t: "Vangnet", b: "Bij ziekte of uitval zoeken wij direct een vervanger." },
 ] as const;
 
 export default function Page() {
@@ -60,12 +61,14 @@ export default function Page() {
           <p>
             Chef &amp; Serve levert het complete horecateam in loondienst — voor
             hotels, restaurants, catering en evenementen in Amsterdam en de
-            Randstad. {site.network.chefs}+ gescreende pros, wekelijks groeiend.
+            Randstad. {site.network.chefs}+ gescreende pros.
           </p>
         }
         image="/images/service-chefs.jpg"
         imageAlt="Chef & Serve horeca personeel"
-      />
+      >
+        <IntakeButton light />
+      </PageHero>
 
       {/* Trust banner */}
       <section className="bg-white py-12">
@@ -111,7 +114,7 @@ export default function Page() {
               All-in tarieven, geen verborgen kosten
             </h2>
             <p className="mx-auto mt-6 max-w-2xl text-ink-700">
-              Inclusief loonheffing, sociale lasten, vakantiegeld en
+              Per uur, excl. btw. Inclusief loonheffing, sociale lasten, vakantiegeld en
               ziekterisico. Geen ZZP-administratie, geen verrassingen.
             </p>
           </div>
@@ -174,6 +177,8 @@ export default function Page() {
         heading="Klaar om in te huren?"
         body="Stuur een mail of bel direct. Wij nemen binnen een uur contact op voor een korte briefing en de juiste match."
       />
+
+      <IntakeBand />
     </>
   );
 }

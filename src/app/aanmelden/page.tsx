@@ -25,7 +25,7 @@ export const metadata: Metadata = {
 
 export default function AanmeldenPage() {
   return (
-    <main className="mx-auto max-w-5xl px-4 py-16 md:py-24">
+    <div className="mx-auto max-w-5xl px-4 py-16 md:py-24">
       <div className="text-center">
         <p className="font-ui text-[11px] uppercase tracking-[0.18em] text-burgundy">
           Aanmelden
@@ -44,10 +44,10 @@ export default function AanmeldenPage() {
         <Card
           eyebrow="Voor koks &amp; horecaprofessionals"
           title="Ik ben chef"
-          body="Werk via Chef & Serve — premium shifts bij Amsterdamse fine-dining, hotels en banqueting. Je kiest zelf wanneer en waar je werkt. Wij regelen de papieren en zorgen voor goede tarieven."
+          body="Werk via Chef & Serve — premium shifts bij Amsterdamse fine-dining, hotels en banqueting. Je kiest zelf wanneer en waar je werkt. Wij regelen de papieren."
           bullets={[
             "Werk waar en wanneer je wilt",
-            "€32 — €55 per uur, marktconform",
+            "We bespreken je uurloon in het eerste gesprek",
             "Geen ZZP-stress — payroll geregeld",
             "Persoonlijk contact, geen app-bureaucratie",
           ]}
@@ -94,7 +94,7 @@ export default function AanmeldenPage() {
         </a>{" "}
         — Maarten of Gina helpt je verder.
       </p>
-    </main>
+    </div>
   );
 }
 
