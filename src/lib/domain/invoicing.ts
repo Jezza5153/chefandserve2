@@ -6,14 +6,19 @@
  * into a klant INVOICE. Both bill by `shifts.startsAt`, so a given shift lands in
  * the same period for cost AND revenue — margin reconciles.
  *
+ * Paid to the chef and billed to the klant are two separate facts, in any order. The
+ * status of an hours row says how far PAYROLL is; whether it is billed only shows from a
+ * live invoice line.
+ *
  * Design rules (mirrors payroll + the financial hard-rules in CLAUDE.md):
  *   - An invoice is a SELF-CONTAINED record: the billing details (name, address,
  *     KVK, BTW) are SNAPSHOT from the client at generation time, never re-derived.
  *     Editing the client later never rewrites an issued invoice.
  *   - Generation is IDEMPOTENT per (client, period): the unique index guarantees
  *     one invoice per period; a second call returns the existing one.
- *   - Hours already on ANY invoice are never billed twice (left-join guard), so a
- *     manual re-run with a shifted period can't double-charge.
+ *   - Hours are on at most ONE live invoice line: a partial unique index enforces it, so
+ *     a re-run with a shifted period, or two at the same moment, can't double-charge.
+ *     Voiding an invoice releases its lines (`releasedAt`) and frees the hours and receipts.
  *   - Header + lines + audit commit ATOMICALLY (`withTx`) — never a half invoice.
  *   - Invoice numbers are sequential per calendar year ("2026-0001"); the unique
  *     `number` column + a retry loop make concurrent allocation safe.
@@ -28,6 +33,7 @@ import {
   invoiceLines,
   invoices,
   shiftHours,
+  type ShiftHours,
   shifts, chefExpenseClaims } from "@/lib/db/schema";
 import { withTx, type TxConn } from "@/lib/db/tx";
 import { CATEGORIE_LABEL, getDoorTeBelastenDeclaraties } from "@/lib/domain/expense-claims";
@@ -71,7 +77,20 @@ function fmtDateNl(d: Date): string {
   return d.toLocaleDateString("nl-NL", { day: "numeric", month: "long", year: "numeric" });
 }
 
-/** Postgres unique-violation? (only the `number` column can throw one here). */
+/** Final hours. Whether payroll already has them makes no difference to the klant. */
+const BILLABLE_STATUSES: ShiftHours["status"][] = ["admin_approved", "exported"];
+
+/** Join condition: the line that bills an hours row now. A released line no longer counts. */
+const liveInvoiceLine = and(
+  eq(invoiceLines.shiftHoursId, shiftHours.id),
+  eq(invoiceLines.kind, "hours"),
+  isNull(invoiceLines.releasedAt),
+);
+
+/** Hours were voided, or a receipt was billed, between reading them and writing the lines. */
+class ChangedMeanwhile extends Error {}
+
+/** Postgres unique-violation: the invoice `number`, or hours that are already on a live line. */
 function isUniqueViolation(err: unknown): boolean {
   const code = (err as { code?: string } | null)?.code;
   if (code === "23505") return true;
@@ -99,23 +118,57 @@ async function computeNextNumber(year: number, conn: TxConn): Promise<string> {
   return `${prefix}${String(next).padStart(4, "0")}`;
 }
 
-/**
- * Generate (or return the existing) invoice for one klant over a period.
- *
- * Bills every admin_approved shift_hours whose shift falls in [periodStart,
- * periodEnd] (inclusive, by shift date) and that isn't already on an invoice.
- * Returns:
- *   - status:"created" — a fresh draft invoice + its lines + audit.
- *   - status:"exists"  — an invoice already covers this exact (client, period).
- *   - status:"empty"   — no billable hours; nothing created.
- */
-export async function generateInvoiceForPeriod(args: {
+type GenerateInvoiceArgs = {
   clientId: string;
   periodStart: Date; // inclusive (work on/after this day)
   periodEnd: Date; // inclusive (work on/before this day)
   actorUserId: string;
   issueDate?: Date; // default today
-}): Promise<GenerateInvoiceResult> {
+};
+
+/**
+ * Generate (or return the existing) invoice for one klant over a period.
+ *
+ * Bills all approved shift_hours, exported to payroll or not, whose shift falls in
+ * [periodStart, periodEnd] (inclusive, by shift date) and that aren't on a live invoice.
+ * Returns:
+ *   - status:"created" — a fresh draft invoice + its lines + audit.
+ *   - status:"exists"  — an invoice already covers this exact (client, period).
+ *   - status:"empty"   — no billable hours; nothing created.
+ */
+export async function generateInvoiceForPeriod(
+  args: GenerateInvoiceArgs,
+): Promise<GenerateInvoiceResult> {
+  for (let attempt = 1; ; attempt++) {
+    try {
+      return await tryGenerateInvoice(args);
+    } catch (err) {
+      // Somebody just took the number or some of this work: look again what is left.
+      const lookAgain = err instanceof ChangedMeanwhile || isUniqueViolation(err);
+      if (!lookAgain || attempt === 5) throw err;
+    }
+  }
+}
+
+/** The live invoice for exactly this (client, period); a voided one doesn't count. */
+async function findLiveInvoice(clientId: string, periodStart: Date, periodEnd: Date) {
+  const [row] = await db
+    .select({ id: invoices.id, number: invoices.number })
+    .from(invoices)
+    .where(
+      and(
+        eq(invoices.clientId, clientId),
+        eq(invoices.periodStart, periodStart),
+        eq(invoices.periodEnd, periodEnd),
+        ne(invoices.status, "void"),
+      ),
+    )
+    .limit(1);
+  return row;
+}
+
+/** One attempt. Throws when somebody else got to the number or the work first. */
+async function tryGenerateInvoice(args: GenerateInvoiceArgs): Promise<GenerateInvoiceResult> {
   const periodStart = toDateOnly(args.periodStart);
   const periodEnd = toDateOnly(args.periodEnd);
   const issue = toDateOnly(args.issueDate ?? new Date());
@@ -124,28 +177,17 @@ export async function generateInvoiceForPeriod(args: {
   const windowStart = periodStart;
   const windowEndExclusive = addDays(periodEnd, 1);
 
-  // 1. Idempotency — one LIVE invoice per (client, period); voided ones don't count.
-  const existing = await db
-    .select({ id: invoices.id, number: invoices.number })
-    .from(invoices)
-    .where(
-      and(
-        eq(invoices.clientId, args.clientId),
-        eq(invoices.periodStart, periodStart),
-        eq(invoices.periodEnd, periodEnd),
-        ne(invoices.status, "void"),
-      ),
-    )
-    .limit(1);
-  if (existing.length) {
-    return { ok: true, status: "exists", invoiceId: existing[0].id, number: existing[0].number };
+  // 1. Idempotency — one LIVE invoice per (client, period).
+  const existing = await findLiveInvoice(args.clientId, periodStart, periodEnd);
+  if (existing) {
+    return { ok: true, status: "exists", invoiceId: existing.id, number: existing.number };
   }
 
   // 2. Billing snapshot source.
   const [client] = await db.select().from(clients).where(eq(clients.id, args.clientId)).limit(1);
   if (!client) return { ok: false, error: "client_not_found" };
 
-  // 3. Billable hours: admin_approved, this client, in-period, not yet invoiced.
+  // 3. Billable hours: approved, this client, in-period, not on a live invoice.
   const candidates = await db
     .select({
       hoursId: shiftHours.id,
@@ -158,11 +200,11 @@ export async function generateInvoiceForPeriod(args: {
     .from(shiftHours)
     .innerJoin(shifts, eq(shifts.id, shiftHours.shiftId))
     .innerJoin(chefs, eq(chefs.id, shiftHours.chefId))
-    .leftJoin(invoiceLines, eq(invoiceLines.shiftHoursId, shiftHours.id))
+    .leftJoin(invoiceLines, liveInvoiceLine)
     .where(
       and(
         eq(shiftHours.clientId, args.clientId),
-        eq(shiftHours.status, "admin_approved"),
+        inArray(shiftHours.status, BILLABLE_STATUSES),
         gte(shifts.startsAt, windowStart),
         lt(shifts.startsAt, windowEndExclusive),
         isNull(invoiceLines.id), // exclude hours already on an invoice
@@ -226,88 +268,82 @@ export async function generateInvoiceForPeriod(args: {
     },
   });
 
-  // 6. Atomic insert (header + lines + audit). Retry only on a `number` race.
+  // 6. Atomic insert (header + lines + audit).
   type TxOut = { kind: "created"; id: string; number: string } | { kind: "raced" };
-  let result: TxOut | null = null;
-  for (let attempt = 0; attempt < 5 && result === null; attempt++) {
-    try {
-      result = await withTx<TxOut>(async (tx) => {
-        const number = await computeNextNumber(issue.getUTCFullYear(), tx);
-        const inserted = await tx
-          .insert(invoices)
-          .values({
-            number,
-            clientId: args.clientId,
-            status: "draft",
-            billToName: client.companyName,
-            billToEmail,
-            billToAddress,
-            billToKvk: client.kvk ?? null,
-            billToBtw: client.btw ?? null,
-            periodStart,
-            periodEnd,
-            issueDate: issue,
-            dueDate,
-            subtotalCents,
-            vatRateBps: VAT_RATE_BPS,
-            vatCents,
-            totalCents,
-            createdBy: args.actorUserId,
-          })
-          // Lost the (client, period) race → 0 rows, NOT a throw. The WHERE
-          // matches the PARTIAL unique index (void invoices are excluded).
-          .onConflictDoNothing({
-            target: [invoices.clientId, invoices.periodStart, invoices.periodEnd],
-            where: sql`${invoices.status} <> 'void'`,
-          })
-          .returning({ id: invoices.id, number: invoices.number });
+  const result = await withTx<TxOut>(async (tx) => {
+    const number = await computeNextNumber(issue.getUTCFullYear(), tx);
+    const inserted = await tx
+      .insert(invoices)
+      .values({
+        number,
+        clientId: args.clientId,
+        status: "draft",
+        billToName: client.companyName,
+        billToEmail,
+        billToAddress,
+        billToKvk: client.kvk ?? null,
+        billToBtw: client.btw ?? null,
+        periodStart,
+        periodEnd,
+        issueDate: issue,
+        dueDate,
+        subtotalCents,
+        vatRateBps: VAT_RATE_BPS,
+        vatCents,
+        totalCents,
+        createdBy: args.actorUserId,
+      })
+      // Lost the (client, period) race → 0 rows, NOT a throw. The WHERE
+      // matches the PARTIAL unique index (void invoices are excluded).
+      .onConflictDoNothing({
+        target: [invoices.clientId, invoices.periodStart, invoices.periodEnd],
+        where: sql`${invoices.status} <> 'void'`,
+      })
+      .returning({ id: invoices.id, number: invoices.number });
 
-        if (inserted.length === 0) return { kind: "raced" };
+    if (inserted.length === 0) return { kind: "raced" };
 
-        await tx
-          .insert(invoiceLines)
-          .values(lineValues.map((l) => ({ ...l, invoiceId: inserted[0].id })));
-        for (const d of declaratieRegels) {
-          const [regel] = await tx
-            .insert(invoiceLines)
-            .values({
-              invoiceId: inserted[0].id,
-              kind: d.kind,
-              description: d.description,
-              amountCents: d.amountCents,
-              vatRateBps: d.vatRateBps,
-            })
-            .returning({ id: invoiceLines.id });
-          // In dezelfde transactie terugschrijven: dit is de enige bescherming tegen het
-          // twee keer doorbelasten van hetzelfde bonnetje.
-          await tx
-            .update(chefExpenseClaims)
-            .set({ invoiceLineId: regel.id, updatedAt: new Date() })
-            .where(and(eq(chefExpenseClaims.id, d.claimId), isNull(chefExpenseClaims.invoiceLineId)));
-        }
-        await recordAuditCore({ ...auditBase, resourceId: inserted[0].id }, tx);
-        return { kind: "created", id: inserted[0].id, number: inserted[0].number };
-      });
-    } catch (err) {
-      if (isUniqueViolation(err) && attempt < 4) continue; // number collision → retry
-      throw err;
+    if (lineValues.length > 0) {
+      await tx
+        .insert(invoiceLines)
+        .values(lineValues.map((l) => ({ ...l, invoiceId: inserted[0].id })));
+      const stillFinal = await tx
+        .select({ id: shiftHours.id })
+        .from(shiftHours)
+        .where(
+          and(
+            inArray(shiftHours.id, lineValues.map((l) => l.shiftHoursId)),
+            inArray(shiftHours.status, BILLABLE_STATUSES),
+          ),
+        );
+      if (stillFinal.length !== lineValues.length) throw new ChangedMeanwhile();
     }
-  }
-
-  if (result === null) return { ok: false, error: "could_not_allocate_number" };
+    for (const d of declaratieRegels) {
+      const [regel] = await tx
+        .insert(invoiceLines)
+        .values({
+          invoiceId: inserted[0].id,
+          kind: d.kind,
+          description: d.description,
+          amountCents: d.amountCents,
+          vatRateBps: d.vatRateBps,
+        })
+        .returning({ id: invoiceLines.id });
+      // In dezelfde transactie terugschrijven: dit is de enige bescherming tegen het
+      // twee keer doorbelasten van hetzelfde bonnetje.
+      const vastgelegd = await tx
+        .update(chefExpenseClaims)
+        .set({ invoiceLineId: regel.id, updatedAt: new Date() })
+        .where(and(eq(chefExpenseClaims.id, d.claimId), isNull(chefExpenseClaims.invoiceLineId)))
+        .returning({ id: chefExpenseClaims.id });
+      if (vastgelegd.length === 0) throw new ChangedMeanwhile();
+    }
+    await recordAuditCore({ ...auditBase, resourceId: inserted[0].id }, tx);
+    return { kind: "created", id: inserted[0].id, number: inserted[0].number };
+  });
 
   if (result.kind === "raced") {
-    const [winner] = await db
-      .select({ id: invoices.id, number: invoices.number })
-      .from(invoices)
-      .where(
-        and(
-          eq(invoices.clientId, args.clientId),
-          eq(invoices.periodStart, periodStart),
-          eq(invoices.periodEnd, periodEnd),
-        ),
-      )
-      .limit(1);
+    const winner = await findLiveInvoice(args.clientId, periodStart, periodEnd);
     return winner
       ? { ok: true, status: "exists", invoiceId: winner.id, number: winner.number }
       : { ok: false, error: "race_no_winner" };
@@ -336,9 +372,9 @@ export type UnbilledClient = {
 };
 
 /**
- * Approved hours not yet on any invoice, grouped per klant — the "te factureren"
- * worklist. Makes invoicing proactive: the operator sees who has billable hours
- * waiting instead of having to remember + guess a period.
+ * Approved hours not on a live invoice, exported to payroll or not, grouped per klant —
+ * the "te factureren" worklist. Makes invoicing proactive: the operator sees who has
+ * billable hours waiting instead of having to remember + guess a period.
  */
 export async function getUnbilledHoursByClient(): Promise<UnbilledClient[]> {
   const rows = await db
@@ -352,8 +388,8 @@ export async function getUnbilledHoursByClient(): Promise<UnbilledClient[]> {
     .from(shiftHours)
     .innerJoin(shifts, eq(shifts.id, shiftHours.shiftId))
     .innerJoin(clients, eq(clients.id, shiftHours.clientId))
-    .leftJoin(invoiceLines, eq(invoiceLines.shiftHoursId, shiftHours.id))
-    .where(and(eq(shiftHours.status, "admin_approved"), isNull(invoiceLines.id)));
+    .leftJoin(invoiceLines, liveInvoiceLine)
+    .where(and(inArray(shiftHours.status, BILLABLE_STATUSES), isNull(invoiceLines.id)));
 
   const map = new Map<string, UnbilledClient>();
   for (const r of rows) {
@@ -507,7 +543,7 @@ export async function markInvoicePaid(args: {
 
 /**
  * Void a draft/sent invoice (e.g. wrong period). A PAID invoice can't be voided —
- * issue a credit note instead. Atomic + audited; frees its hours to re-invoice.
+ * issue a credit note instead. Atomic + audited; frees its hours and receipts to re-invoice.
  */
 export async function voidInvoice(args: {
   invoiceId: string;
@@ -532,11 +568,17 @@ export async function voidInvoice(args: {
       .where(and(eq(invoices.id, args.invoiceId), inArray(invoices.status, ["draft", "sent"])))
       .returning({ id: invoices.id });
     if (u.length === 0) return false;
-    // Detach the lines' hours so they can be billed again on a corrected invoice.
-    await tx
+    // Let go of the hours and receipts so they can be billed again. The lines stay: they are
+    // what the klant may already have received.
+    const released = await tx
       .update(invoiceLines)
-      .set({ shiftHoursId: null })
-      .where(eq(invoiceLines.invoiceId, args.invoiceId));
+      .set({ releasedAt: new Date() })
+      .where(eq(invoiceLines.invoiceId, args.invoiceId))
+      .returning({ id: invoiceLines.id });
+    await tx
+      .update(chefExpenseClaims)
+      .set({ invoiceLineId: null, updatedAt: new Date() })
+      .where(inArray(chefExpenseClaims.invoiceLineId, released.map((l) => l.id)));
     await recordAuditCore(auditBase, tx);
     return true;
   });

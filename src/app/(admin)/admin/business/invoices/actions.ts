@@ -2,9 +2,9 @@
 
 /**
  * Invoice server actions — the write surface for /admin/business/invoices.
- * Every action gates on requirePermission("invoices", "read") (the owner-class
- * gate, same as payroll) + assertImpersonationAllowed() (a "Bekijk als" session
- * may not issue or settle invoices), and resolves the actor from the session.
+ * Every action gates on requirePermission("invoices", "write") (looking at the pages
+ * is invoices.read) + assertImpersonationAllowed() (a "Bekijk als" session may not
+ * issue or settle invoices), and resolves the actor from the session.
  * All money/idempotency/atomicity logic lives in @/lib/domain/invoicing.
  */
 import { redirect } from "next/navigation";
@@ -25,7 +25,7 @@ const LIST = "/admin/business/invoices";
 
 /** Generate (or find the existing) invoice for a klant over a period. */
 export async function generateInvoiceAction(formData: FormData): Promise<void> {
-  const session = await requirePermission("invoices", "read");
+  const session = await requirePermission("invoices", "write");
   await assertImpersonationAllowed();
   const clientId = String(formData.get("clientId") ?? "");
   const periodStart = String(formData.get("periodStart") ?? "");
@@ -50,7 +50,7 @@ export async function generateInvoiceAction(formData: FormData): Promise<void> {
 
 /** Email the invoice to the klant + flip draft→sent. */
 export async function sendInvoiceAction(formData: FormData): Promise<void> {
-  const session = await requirePermission("invoices", "read");
+  const session = await requirePermission("invoices", "write");
   await assertImpersonationAllowed();
   const invoiceId = String(formData.get("invoiceId") ?? "");
   if (!invoiceId) redirect(LIST);
@@ -71,7 +71,7 @@ export async function sendInvoiceAction(formData: FormData): Promise<void> {
 
 /** Mark a sent invoice as paid. */
 export async function markPaidAction(formData: FormData): Promise<void> {
-  const session = await requirePermission("invoices", "read");
+  const session = await requirePermission("invoices", "write");
   await assertImpersonationAllowed();
   const invoiceId = String(formData.get("invoiceId") ?? "");
   if (!invoiceId) redirect(LIST);
@@ -88,7 +88,7 @@ export async function markPaidAction(formData: FormData): Promise<void> {
 
 /** Void a draft/sent invoice (frees its hours to re-bill). */
 export async function voidInvoiceAction(formData: FormData): Promise<void> {
-  const session = await requirePermission("invoices", "read");
+  const session = await requirePermission("invoices", "write");
   await assertImpersonationAllowed();
   const invoiceId = String(formData.get("invoiceId") ?? "");
   const reason = String(formData.get("reason") ?? "").trim();

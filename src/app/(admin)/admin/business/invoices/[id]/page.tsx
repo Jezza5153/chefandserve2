@@ -1,7 +1,7 @@
 /**
  * /admin/business/invoices/[id] — one invoice (PR-INVOICE-A5).
  * View the snapshot + lines + totals, and act: send → mark paid, or void.
- * Buttons are gated by status; the domain re-checks atomically.
+ * Buttons are gated by status and invoices.write; the domain re-checks atomically.
  */
 import { eq } from "drizzle-orm";
 import Link from "next/link";
@@ -11,7 +11,7 @@ import { db } from "@/lib/db/client";
 import { invoices } from "@/lib/db/schema";
 import { formatEuro } from "@/lib/hours-labels";
 import { invoiceStatusView, invoiceToneClasses } from "@/lib/invoice-labels";
-import { requirePermission } from "@/lib/permissions";
+import { hasPermission, requirePermission } from "@/lib/permissions";
 import { BTW_TARIEVEN, HANDMATIGE_SOORTEN, SOORT_LABEL, listInvoiceLines } from "@/lib/domain/invoice-lines";
 
 import { addLineAction, markPaidAction, removeLineAction, sendInvoiceAction, voidInvoiceAction } from "../actions";
@@ -35,7 +35,8 @@ export default async function InvoiceDetailPage({
   params: Promise<{ id: string }>;
   searchParams: Promise<{ ok?: string; error?: string }>;
 }) {
-  await requirePermission("invoices", "read");
+  const session = await requirePermission("invoices", "read");
+  const mayWrite = await hasPermission(session, "invoices", "write");
   const { id } = await params;
   const sp = await searchParams;
 
@@ -43,7 +44,7 @@ export default async function InvoiceDetailPage({
   if (!inv) notFound();
 
   const lines = await listInvoiceLines(inv.id);
-  const isConcept = inv.status === "draft";
+  const mayEditLines = mayWrite && inv.status === "draft";
 
   const view = invoiceStatusView(inv.status, "admin");
 
@@ -51,7 +52,7 @@ export default async function InvoiceDetailPage({
     sp.ok === "created"
       ? "✓ Factuur aangemaakt als concept. Controleer en verstuur naar de klant."
       : sp.ok === "exists"
-        ? "Deze factuur bestond al voor die periode."
+        ? "Deze factuur bestond al voor die periode. Uren die later zijn goedgekeurd staan er niet op: factureer die met een andere periode."
         : sp.ok === "sent"
           ? "✓ Factuur verstuurd naar de klant."
           : sp.ok === "paid"
@@ -69,9 +70,9 @@ export default async function InvoiceDetailPage({
           : `Actie mislukt (${sp.error}).`
     : null;
 
-  const canSend = inv.status === "draft" || inv.status === "sent";
-  const canPay = inv.status === "sent";
-  const canVoid = inv.status === "draft" || inv.status === "sent";
+  const canSend = mayWrite && (inv.status === "draft" || inv.status === "sent");
+  const canPay = mayWrite && inv.status === "sent";
+  const canVoid = mayWrite && (inv.status === "draft" || inv.status === "sent");
 
   return (
     <div className="mx-auto max-w-3xl">
@@ -161,7 +162,7 @@ export default async function InvoiceDetailPage({
                 <span className={`font-mono ${l.amountCents < 0 ? "text-emerald-700" : "text-ink-900"}`}>
                   {formatEuro(l.amountCents)}
                 </span>
-                {isConcept && l.handmatig ? (
+                {mayEditLines && l.handmatig ? (
                   <form action={removeLineAction}>
                     <input type="hidden" name="lineId" value={l.id} />
                     <input type="hidden" name="invoiceId" value={inv.id} />
@@ -182,7 +183,7 @@ export default async function InvoiceDetailPage({
         {/* Vrije regel toevoegen — alleen op een concept. No-show, reiskosten, materiaal,
             een vaste vergoeding of een korting hadden tot nu toe geen plek en verlieten
             het systeem, waardoor omzet en marge structureel onvolledig waren. */}
-        {isConcept ? (
+        {mayEditLines ? (
           <form action={addLineAction} className="mt-4 flex flex-wrap items-end gap-2 border-t border-ink-200 pt-4">
             <input type="hidden" name="invoiceId" value={inv.id} />
             <label className="flex flex-col gap-1">

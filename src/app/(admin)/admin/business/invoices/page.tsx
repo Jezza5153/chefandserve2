@@ -1,8 +1,8 @@
 /**
  * /admin/business/invoices — facturatie (PR-INVOICE-A5).
  *
- * Owner surface (gated invoices.read) to:
- *   - Generate an invoice for a klant + period from admin_approved hours.
+ * Owner surface (looking: invoices.read, acting: invoices.write) to:
+ *   - Generate an invoice for a klant + period from approved hours.
  *   - See every invoice with its status + "wat gebeurt er nu?".
  * Sending / mark-paid / void live on the per-invoice detail page.
  */
@@ -14,7 +14,7 @@ import { clients, invoices } from "@/lib/db/schema";
 import { getDebiteurenOuderdom, ouderdomSamenvatting } from "@/lib/domain/invoice-aging";
 import { formatEuro } from "@/lib/hours-labels";
 import { invoiceStatusView, invoiceToneClasses } from "@/lib/invoice-labels";
-import { requirePermission } from "@/lib/permissions";
+import { hasPermission, requirePermission } from "@/lib/permissions";
 
 import { getUnbilledHoursByClient } from "@/lib/domain/invoicing";
 
@@ -36,7 +36,8 @@ export default async function InvoicesPage({
 }: {
   searchParams: Promise<{ ok?: string; error?: string; status?: string }>;
 }) {
-  await requirePermission("invoices", "read");
+  const session = await requirePermission("invoices", "read");
+  const mayWrite = await hasPermission(session, "invoices", "write");
   const sp = await searchParams;
   const STATUSES = ["draft", "sent", "paid", "void", "credit"] as const;
   const statusFilter = STATUSES.includes(sp.status as (typeof STATUSES)[number])
@@ -64,7 +65,7 @@ export default async function InvoicesPage({
     .orderBy(desc(invoices.issueDate), desc(invoices.createdAt))
     .limit(100);
 
-  // Proactive worklist: approved hours not yet on any invoice, per klant.
+  // Proactive worklist: approved hours not on a live invoice, per klant.
   const unbilled = await getUnbilledHoursByClient();
   const unbilledTotal = unbilled.reduce((sum, u) => sum + u.totalCents, 0);
 
@@ -75,7 +76,7 @@ export default async function InvoicesPage({
 
   const flashErr =
     sp.error === "empty"
-      ? "Geen goedgekeurde uren in die periode voor deze klant."
+      ? "Geen goedgekeurde uren in die periode die nog niet op een factuur staan."
       : sp.error === "missing-fields"
         ? "Kies een klant en vul beide datums in."
         : sp.error
@@ -101,65 +102,67 @@ export default async function InvoicesPage({
       ) : null}
 
       {/* Generate */}
-      <section className="mt-8 rounded-lg border border-ink-200 bg-white p-6">
-        <h2 className="font-serif text-xl text-ink-900">Nieuwe factuur</h2>
-        <p className="mt-1 text-sm text-ink-500">
-          Alle admin-goedgekeurde, nog niet gefactureerde uren in de periode komen
-          op de factuur.
-        </p>
-        <form action={generateInvoiceAction} className="mt-4 flex flex-wrap items-end gap-3">
-          <label className="block">
-            <span className="mb-1 block font-ui text-[10px] uppercase tracking-[0.18em] text-burgundy">
-              Klant
-            </span>
-            <select
-              name="clientId"
-              required
-              defaultValue=""
-              className="min-w-[14rem] rounded border border-ink-200 bg-white px-3 py-2 text-sm text-ink-900 focus:border-burgundy focus:outline-none focus:ring-1 focus:ring-burgundy"
-            >
-              <option value="" disabled>
-                Kies een klant…
-              </option>
-              {clientRows.map((c) => (
-                <option key={c.id} value={c.id}>
-                  {c.companyName}
+      {mayWrite ? (
+        <section className="mt-8 rounded-lg border border-ink-200 bg-white p-6">
+          <h2 className="font-serif text-xl text-ink-900">Nieuwe factuur</h2>
+          <p className="mt-1 text-sm text-ink-500">
+            Alle goedgekeurde uren in de periode die nog niet op een factuur staan, ook als ze
+            al naar payroll zijn.
+          </p>
+          <form action={generateInvoiceAction} className="mt-4 flex flex-wrap items-end gap-3">
+            <label className="block">
+              <span className="mb-1 block font-ui text-[10px] uppercase tracking-[0.18em] text-burgundy">
+                Klant
+              </span>
+              <select
+                name="clientId"
+                required
+                defaultValue=""
+                className="min-w-[14rem] rounded border border-ink-200 bg-white px-3 py-2 text-sm text-ink-900 focus:border-burgundy focus:outline-none focus:ring-1 focus:ring-burgundy"
+              >
+                <option value="" disabled>
+                  Kies een klant…
                 </option>
-              ))}
-            </select>
-          </label>
-          <label className="block">
-            <span className="mb-1 block font-ui text-[10px] uppercase tracking-[0.18em] text-burgundy">
-              Periode van
-            </span>
-            <input
-              type="date"
-              name="periodStart"
-              required
-              defaultValue={defaultStart}
-              className="rounded border border-ink-200 bg-white px-3 py-2 font-mono text-sm text-ink-900 focus:border-burgundy focus:outline-none focus:ring-1 focus:ring-burgundy"
-            />
-          </label>
-          <label className="block">
-            <span className="mb-1 block font-ui text-[10px] uppercase tracking-[0.18em] text-burgundy">
-              Periode tot
-            </span>
-            <input
-              type="date"
-              name="periodEnd"
-              required
-              defaultValue={defaultEnd}
-              className="rounded border border-ink-200 bg-white px-3 py-2 font-mono text-sm text-ink-900 focus:border-burgundy focus:outline-none focus:ring-1 focus:ring-burgundy"
-            />
-          </label>
-          <button
-            type="submit"
-            className="rounded-full bg-burgundy px-6 py-2.5 font-ui text-[11px] font-medium uppercase tracking-[0.18em] text-white hover:bg-burgundy-900"
-          >
-            Maak factuur
-          </button>
-        </form>
-      </section>
+                {clientRows.map((c) => (
+                  <option key={c.id} value={c.id}>
+                    {c.companyName}
+                  </option>
+                ))}
+              </select>
+            </label>
+            <label className="block">
+              <span className="mb-1 block font-ui text-[10px] uppercase tracking-[0.18em] text-burgundy">
+                Periode van
+              </span>
+              <input
+                type="date"
+                name="periodStart"
+                required
+                defaultValue={defaultStart}
+                className="rounded border border-ink-200 bg-white px-3 py-2 font-mono text-sm text-ink-900 focus:border-burgundy focus:outline-none focus:ring-1 focus:ring-burgundy"
+              />
+            </label>
+            <label className="block">
+              <span className="mb-1 block font-ui text-[10px] uppercase tracking-[0.18em] text-burgundy">
+                Periode tot
+              </span>
+              <input
+                type="date"
+                name="periodEnd"
+                required
+                defaultValue={defaultEnd}
+                className="rounded border border-ink-200 bg-white px-3 py-2 font-mono text-sm text-ink-900 focus:border-burgundy focus:outline-none focus:ring-1 focus:ring-burgundy"
+              />
+            </label>
+            <button
+              type="submit"
+              className="rounded-full bg-burgundy px-6 py-2.5 font-ui text-[11px] font-medium uppercase tracking-[0.18em] text-white hover:bg-burgundy-900"
+            >
+              Maak factuur
+            </button>
+          </form>
+        </section>
+      ) : null}
 
       {/* Te factureren — proactive worklist */}
       {unbilled.length > 0 ? (
@@ -185,17 +188,19 @@ export default async function InvoicesPage({
                 </div>
                 <div className="flex items-center gap-3">
                   <span className="font-mono text-sm text-ink-900">{formatEuro(u.totalCents)}</span>
-                  <form action={generateInvoiceAction}>
-                    <input type="hidden" name="clientId" value={u.clientId} />
-                    <input type="hidden" name="periodStart" value={u.oldestShiftDate} />
-                    <input type="hidden" name="periodEnd" value={u.newestShiftDate} />
-                    <button
-                      type="submit"
-                      className="rounded-full bg-burgundy px-4 py-2 font-ui text-[10px] font-medium uppercase tracking-[0.18em] text-white hover:bg-burgundy-900"
-                    >
-                      Maak factuur
-                    </button>
-                  </form>
+                  {mayWrite ? (
+                    <form action={generateInvoiceAction}>
+                      <input type="hidden" name="clientId" value={u.clientId} />
+                      <input type="hidden" name="periodStart" value={u.oldestShiftDate} />
+                      <input type="hidden" name="periodEnd" value={u.newestShiftDate} />
+                      <button
+                        type="submit"
+                        className="rounded-full bg-burgundy px-4 py-2 font-ui text-[10px] font-medium uppercase tracking-[0.18em] text-white hover:bg-burgundy-900"
+                      >
+                        Maak factuur
+                      </button>
+                    </form>
+                  ) : null}
                 </div>
               </li>
             ))}
