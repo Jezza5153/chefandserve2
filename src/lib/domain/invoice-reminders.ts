@@ -17,7 +17,8 @@
  *  - RECIPIENTS COME FROM `recipientsForClient`. Never `client.email` — that is a hard rule
  *    here, and billing mail in particular has its own address.
  *
- * Dark-launched behind INVOICE_REMINDERS_ENABLED.
+ * Switched on with INVOICE_REMINDERS_ENABLED; sends only with INVOICE_REMINDERS_SEND as well
+ * (`./reminder-run`).
  */
 import { and, eq, isNull, lt, or, sql } from "drizzle-orm";
 
@@ -31,6 +32,8 @@ export const EERSTE_AANMANING_NA_DAGEN = 3;
 export const HERHAAL_NA_DAGEN = 7;
 /** After this many reminders a person takes over. */
 export const MAX_AANMANINGEN = 3;
+/** Later than this, an automatic first reminder is odd: a person looks at it. */
+export const AANMANEN_TOT_DAGEN = 60;
 
 export type AanmaningKandidaat = {
   invoiceId: string;
@@ -43,6 +46,8 @@ export type AanmaningKandidaat = {
   eerdereAanmaningen: number;
   /** True when the ceiling is reached: do not mail, escalate to a human. */
   handmatig: boolean;
+  /** Longer overdue than `AANMANEN_TOT_DAGEN`. */
+  teOud: boolean;
 };
 
 export function remindersEnabled(): boolean {
@@ -78,7 +83,8 @@ export async function getAanmaningKandidaten(nu: Date = new Date()): Promise<Aan
         // Never chased, or last chased long enough ago.
         or(isNull(invoices.lastReminderAt), lt(invoices.lastReminderAt, herhaalGrens)),
       ),
-    )) as {
+    )
+    .orderBy(invoices.dueDate)) as {
     invoiceId: string; nummer: string; clientId: string; klant: string;
     bedragCents: number; vervaldatum: Date; eerdere: number;
   }[];
@@ -93,6 +99,7 @@ export async function getAanmaningKandidaten(nu: Date = new Date()): Promise<Aan
     dagenTeLaat: dagenTeLaat(r.vervaldatum, nu),
     eerdereAanmaningen: r.eerdere,
     handmatig: r.eerdere >= MAX_AANMANINGEN,
+    teOud: dagenTeLaat(r.vervaldatum, nu) > AANMANEN_TOT_DAGEN,
   }));
 }
 
@@ -122,6 +129,14 @@ export async function claimAanmaning(invoiceId: string, nu: Date = new Date()): 
     )
     .returning({ id: invoices.id });
   return geclaimd.length > 0;
+}
+
+/** No mail got out: this one does not count as a reminder. The next try is after the usual gap. */
+export async function telAanmaningNiet(invoiceId: string): Promise<void> {
+  await db
+    .update(invoices)
+    .set({ reminderCount: sql`greatest(${invoices.reminderCount} - 1, 0)` })
+    .where(eq(invoices.id, invoiceId));
 }
 
 /**
