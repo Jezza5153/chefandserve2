@@ -29,7 +29,7 @@ const settings: Record<string, string> = {
   AI_CONFIRM_SECRET: "test-confirm-0123456789abcdef0123456789abcdef",
 };
 /** Settings that would switch on an outside service or a feature. */
-const cleared = /^(OPENAI_|ANTHROPIC_|AI_|R2_|TURNSTILE_|VAPID_|SENTDM_|SENT_|CRON_SECRET|VERCEL)|_ENABLED$/;
+const cleared = /^(OPENAI_|ANTHROPIC_|AI_|R2_|TURNSTILE_|VAPID_|SENTDM_|SENT_|APP_ENV|MAIL_REDIRECT_TO|CRON_SECRET|VERCEL)|_ENABLED$/;
 for (const name of Object.keys(process.env)) if (cleared.test(name)) delete process.env[name];
 Object.assign(process.env, settings);
 // The servers run in UTC. A test that passes only in Dutch time hides a bug.
