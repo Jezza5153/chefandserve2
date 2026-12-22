@@ -2,199 +2,36 @@
  * /admin/business/payroll — payroll batch builder (PR-CHEF-7).
  *
  * V1: CSV-first. Owner can:
- *   - View admin_approved-not-yet-exported hours in a period
+ *   - See which approved hours of a period go into a batch, and which don't and why
  *   - Create a new payroll_batch (status=draft) grouping those rows
  *   - Download the CSV
- *   - Mark batch as exported (flips shift_hours.status → 'exported')
- *
- * Future: Payingit live API plugs into the same outbox event
- * 'payroll_batch.exported'.
+ *   - Mark batch as exported (flips shift_hours.status → 'exported'), or cancel a draft
  */
 
-import { and, desc, eq, gte, isNull, lte } from "drizzle-orm";
+import { desc } from "drizzle-orm";
 import Link from "next/link";
-import { redirect } from "next/navigation";
-import { revalidatePath } from "next/cache";
 
 import { db } from "@/lib/db/client";
-import { assertImpersonationAllowed } from "@/lib/domain/impersonation";
-import { recordAuditCore, stampFromRequest } from "@/lib/audit";
-import { withTx } from "@/lib/db/tx";
-import {
-  payrollBatches,
-  payrollBatchLines,
-  shiftHours,
-  shifts,
-} from "@/lib/db/schema";
-import { enqueueIntegrationEvent } from "@/lib/integrations";
-import {
-  computeChefAmountCents,
-  formatEuro,
-} from "@/lib/hours-labels";
-import { requirePermission } from "@/lib/permissions";
+import { payrollBatches } from "@/lib/db/schema";
+import { getPayrollPreview, parsePayrollPeriod, type PayrollHours } from "@/lib/domain/payroll";
+import { formatEuro } from "@/lib/hours-labels";
+import { hasPermission, requirePermission } from "@/lib/permissions";
+
+import { cancelBatchAction, createBatchAction, markExportedAction } from "./actions";
 
 export const metadata = { title: "Payroll", robots: { index: false } };
 export const dynamic = "force-dynamic";
-
-/* -------- server action: create batch -------- */
-
-async function createBatch(formData: FormData) {
-  "use server";
-  const session = await requirePermission("payroll", "read");
-  await assertImpersonationAllowed();
-  const start = String(formData.get("periodStart") ?? "");
-  const end = String(formData.get("periodEnd") ?? "");
-  if (!start || !end) redirect("/admin/business/payroll?error=missing-dates");
-
-  const startDate = new Date(start);
-  const endDate = new Date(end + "T23:59:59Z");
-
-  // Find admin_approved rows in the period that aren't in any batch yet
-  const candidates = await db
-    .select({ h: shiftHours, s: shifts })
-    .from(shiftHours)
-    .innerJoin(shifts, eq(shifts.id, shiftHours.shiftId))
-    .where(
-      and(
-        eq(shiftHours.status, "admin_approved"),
-        isNull(shiftHours.payingitExportedAt),
-        gte(shifts.startsAt, startDate),
-        lte(shifts.startsAt, endDate),
-      ),
-    );
-
-  if (candidates.length === 0) {
-    redirect("/admin/business/payroll?error=no-rows");
-  }
-
-  // Compute totals
-  let chefCost = 0;
-  let clientRev = 0;
-  for (const r of candidates) {
-    chefCost += computeChefAmountCents(r.h.workedMinutes, r.h.chefRateCents);
-    clientRev += computeChefAmountCents(r.h.workedMinutes, r.h.clientRateCents);
-  }
-
-  const auditBase = await stampFromRequest({
-    userId: session.user.id,
-    action: "payroll_batches.created",
-    resource: "payroll_batches",
-    after: { rowCount: candidates.length, totalChefCostCents: chefCost },
-  });
-  // Atomic: the batch header + its lines + audit commit together.
-  const batchId = await withTx(async (tx) => {
-    const [batch] = await tx
-      .insert(payrollBatches)
-      .values({
-        periodStart: startDate,
-        periodEnd: endDate,
-        provider: "csv",
-        status: "draft",
-        rowCount: candidates.length,
-        totalChefCostCents: chefCost,
-        totalClientRevenueCents: clientRev,
-        totalMarginCents: clientRev - chefCost,
-      })
-      .returning({ id: payrollBatches.id });
-
-    await tx.insert(payrollBatchLines).values(
-      candidates.map((r) => ({
-        batchId: batch.id,
-        shiftHoursId: r.h.id,
-        amountCents: computeChefAmountCents(r.h.workedMinutes, r.h.chefRateCents),
-        clientAmountCents: computeChefAmountCents(r.h.workedMinutes, r.h.clientRateCents),
-      })),
-    );
-
-    await recordAuditCore({ ...auditBase, resourceId: batch.id }, tx);
-    return batch.id;
-  });
-
-  redirect(`/admin/business/payroll?ok=created&id=${batchId}`);
-}
-
-/* -------- server action: mark exported -------- */
-
-async function markExported(formData: FormData) {
-  "use server";
-  const session = await requirePermission("payroll", "read");
-  await assertImpersonationAllowed();
-  const batchId = String(formData.get("batchId") ?? "");
-  if (!batchId) return;
-
-  const auditBase = await stampFromRequest({
-    userId: session.user.id,
-    action: "payroll_batches.exported",
-    resource: "payroll_batches",
-    resourceId: batchId,
-  });
-  // Atomic: mark the batch exported + flip every line's shift_hours to
-  // 'exported' + audit, all-or-nothing. Outbox/revalidate/redirect post-commit.
-  const result = await withTx(async (tx) => {
-    const u = await tx
-      .update(payrollBatches)
-      .set({ status: "exported", exportedAt: new Date(), exportedBy: session.user.id })
-      .where(and(eq(payrollBatches.id, batchId), eq(payrollBatches.status, "draft")))
-      .returning({ id: payrollBatches.id });
-    if (u.length === 0) return { ok: false as const, lineCount: 0 };
-
-    const lines = await tx
-      .select({ shiftHoursId: payrollBatchLines.shiftHoursId })
-      .from(payrollBatchLines)
-      .where(eq(payrollBatchLines.batchId, batchId));
-
-    for (const l of lines) {
-      // A payroll line can now also be an approved expense claim, which has no hours row
-      // to flip. Skipping those instead of assuming every line has one is what keeps the
-      // export from throwing halfway through a batch.
-      if (!l.shiftHoursId) continue;
-      await tx
-        .update(shiftHours)
-        .set({
-          status: "exported",
-          payingitExportedAt: new Date(),
-          payingitExportRef: batchId,
-        })
-        .where(and(eq(shiftHours.id, l.shiftHoursId), eq(shiftHours.status, "admin_approved")));
-    }
-
-    // Flip the batch's OWN line rows to 'exported' too — they used to stay
-    // 'pending' forever even though the batch + the underlying hours read
-    // exported. Same tx so the three states never diverge.
-    await tx
-      .update(payrollBatchLines)
-      .set({ status: "exported", externalRef: batchId })
-      .where(eq(payrollBatchLines.batchId, batchId));
-
-    await recordAuditCore(auditBase, tx);
-    return { ok: true as const, lineCount: lines.length };
-  });
-
-  if (!result.ok) {
-    redirect(`/admin/business/payroll?error=stale&id=${batchId}`);
-  }
-
-  await enqueueIntegrationEvent({
-    provider: "payroll",
-    eventType: "payroll_batch.exported",
-    entityType: "payroll_batch",
-    entityId: batchId,
-    payload: { rowCount: result.lineCount },
-    idempotencyKey: `payroll_batch.exported:${batchId}`,
-  });
-
-  revalidatePath("/admin/business/payroll");
-  redirect(`/admin/business/payroll?ok=exported&id=${batchId}`);
-}
 
 /* -------- page -------- */
 
 export default async function PayrollPage({
   searchParams,
 }: {
-  searchParams: Promise<{ ok?: string; error?: string; id?: string }>;
+  searchParams: Promise<{ ok?: string; error?: string; van?: string; tot?: string }>;
 }) {
-  await requirePermission("payroll", "read");
+  const session = await requirePermission("payroll", "read");
+  const mayWrite = await hasPermission(session, "payroll", "write");
+  const mayDownload = await hasPermission(session, "payroll", "export");
   const sp = await searchParams;
 
   // Period default: last calendar month
@@ -206,16 +43,16 @@ export default async function PayrollPage({
     .toISOString()
     .slice(0, 10);
 
-  // Eligible rows preview (current default range)
-  const candidates = await db
-    .select({ count: shiftHours.id })
-    .from(shiftHours)
-    .where(
-      and(
-        eq(shiftHours.status, "admin_approved"),
-        isNull(shiftHours.payingitExportedAt),
-      ),
-    );
+  const asked = parsePayrollPeriod(sp.van ?? "", sp.tot ?? "");
+  const start = asked ? sp.van! : defaultStart;
+  const end = asked ? sp.tot! : defaultEnd;
+
+  const { included, toChoose, ownInvoice } = await getPayrollPreview(
+    parsePayrollPeriod(start, end)!,
+  );
+  const everything = await getPayrollPreview();
+  const outsidePeriod =
+    everything.included.length + everything.toChoose.length - included.length - toChoose.length;
 
   // Existing batches
   const batches = await db
@@ -228,16 +65,20 @@ export default async function PayrollPage({
     sp.ok === "created"
       ? "✓ Batch klaargezet. Download de CSV en markeer als geëxporteerd zodra het in Payingit staat."
       : sp.ok === "exported"
-        ? "✓ Batch gemarkeerd als geëxporteerd. Onderliggende uren staan nu op 'exported'."
-        : null;
+        ? "✓ Batch gemarkeerd als geëxporteerd. De uren kun je nog steeds aan de klant factureren."
+        : sp.ok === "cancelled"
+          ? "✓ Batch geannuleerd. De uren zijn weer vrij voor een nieuwe batch. Gebruik het oude CSV-bestand niet meer."
+          : null;
   const flashErr =
     sp.error === "no-rows"
-      ? "Geen goedgekeurde uren gevonden in die periode."
+      ? "Geen uren om klaar te zetten in die periode. Ze zitten al in een andere batch, of je hebt nog niets gekozen."
       : sp.error === "missing-dates"
         ? "Vul beide datums in."
         : sp.error === "stale"
           ? "Batch is in de tussentijd al veranderd."
-          : null;
+          : sp.error === "hours-changed"
+            ? "In deze batch zitten uren die intussen zijn vervallen of teruggezet. Annuleer de batch, maak een nieuwe en gebruik het oude CSV-bestand niet."
+            : null;
 
   return (
     <div className="mx-auto max-w-5xl">
@@ -248,8 +89,7 @@ export default async function PayrollPage({
         Payroll
       </h1>
       <p className="mt-4 max-w-prose text-sm leading-relaxed text-ink-700">
-        Goedgekeurde uren klaarzetten voor uitbetaling. V1 = CSV-export.
-        Phase 5 voegt Payingit-live integratie toe via dezelfde batches.
+        Goedgekeurde uren klaarzetten voor de loonrun en als CSV-bestand downloaden.
       </p>
 
       {flashOk ? (
@@ -266,20 +106,16 @@ export default async function PayrollPage({
       {/* Create batch form */}
       <section className="mt-8 rounded-lg border border-ink-200 bg-white p-6">
         <h2 className="font-serif text-xl text-ink-900">Nieuwe batch</h2>
-        <p className="mt-1 text-sm text-ink-500">
-          Beschikbaar (admin-goedgekeurd, niet eerder geëxporteerd):{" "}
-          <strong>{candidates.length}</strong>
-        </p>
-        <form action={createBatch} className="mt-4 flex flex-wrap items-end gap-3">
+        <form className="mt-4 flex flex-wrap items-end gap-3">
           <label className="block">
             <span className="mb-1 block font-ui text-[10px] uppercase tracking-[0.18em] text-burgundy">
               Periode van
             </span>
             <input
               type="date"
-              name="periodStart"
+              name="van"
               required
-              defaultValue={defaultStart}
+              defaultValue={start}
               className="rounded border border-ink-200 bg-white px-3 py-2 font-mono text-sm text-ink-900 focus:border-burgundy focus:outline-none focus:ring-1 focus:ring-burgundy"
             />
           </label>
@@ -289,18 +125,88 @@ export default async function PayrollPage({
             </span>
             <input
               type="date"
-              name="periodEnd"
+              name="tot"
               required
-              defaultValue={defaultEnd}
+              defaultValue={end}
               className="rounded border border-ink-200 bg-white px-3 py-2 font-mono text-sm text-ink-900 focus:border-burgundy focus:outline-none focus:ring-1 focus:ring-burgundy"
             />
           </label>
           <button
             type="submit"
-            className="rounded-full bg-burgundy px-6 py-2.5 font-ui text-[11px] font-medium uppercase tracking-[0.18em] text-white hover:bg-burgundy-900"
+            className="rounded-full border border-burgundy/40 px-6 py-2.5 font-ui text-[11px] font-medium uppercase tracking-[0.18em] text-burgundy hover:bg-burgundy/5"
           >
-            Maak batch
+            Toon uren
           </button>
+        </form>
+
+        <form action={createBatchAction} className="mt-6 space-y-5 text-sm text-ink-700">
+          <input type="hidden" name="periodStart" value={start} />
+          <input type="hidden" name="periodEnd" value={end} />
+
+          <details>
+            <summary className="cursor-pointer">
+              Gaat mee: <strong>{included.length}</strong>{" "}
+              {included.length === 1 ? "dienst" : "diensten"}, {formatEuro(chefTotal(included))} voor
+              de chefs
+            </summary>
+            <ul className="mt-2 space-y-1">
+              {included.map((h) => (
+                <li key={h.hoursId}>{describe(h)}</li>
+              ))}
+            </ul>
+          </details>
+
+          {toChoose.length > 0 ? (
+            <fieldset className="rounded border border-amber-300 bg-amber-50/60 p-3">
+              <legend className="px-1 font-medium text-ink-900">Kies per dienst</legend>
+              <p>
+                Deze chefs werken soms via payroll en soms met een eigen factuur. Vink alleen aan wat
+                via payroll gaat. De rest blijft hier staan.
+              </p>
+              <ul className="mt-2 space-y-1">
+                {toChoose.map((h) => (
+                  <li key={h.hoursId}>
+                    <label className="flex items-baseline gap-2">
+                      <input type="checkbox" name="hoursId" value={h.hoursId} disabled={!mayWrite} />
+                      <span>{describe(h)}</span>
+                    </label>
+                  </li>
+                ))}
+              </ul>
+            </fieldset>
+          ) : null}
+
+          {ownInvoice.length > 0 ? (
+            <div>
+              <p>
+                Gaat niet mee: <strong>{ownInvoice.length}</strong>{" "}
+                {ownInvoice.length === 1 ? "dienst" : "diensten"} van zzp-chefs. Zij sturen zelf een
+                factuur; die betaal je via Betalingen.
+              </p>
+              <ul className="mt-2 space-y-1">
+                {ownInvoice.map((h) => (
+                  <li key={h.hoursId}>{describe(h)}</li>
+                ))}
+              </ul>
+            </div>
+          ) : null}
+
+          {outsidePeriod > 0 ? (
+            <p>
+              Buiten deze periode {outsidePeriod === 1 ? "staat" : "staan"} nog{" "}
+              <strong>{outsidePeriod}</strong> {outsidePeriod === 1 ? "dienst" : "diensten"} die in
+              geen batch {outsidePeriod === 1 ? "zit" : "zitten"}.
+            </p>
+          ) : null}
+
+          {mayWrite && included.length + toChoose.length > 0 ? (
+            <button
+              type="submit"
+              className="rounded-full bg-burgundy px-6 py-2.5 font-ui text-[11px] font-medium uppercase tracking-[0.18em] text-white hover:bg-burgundy-900"
+            >
+              Maak batch {formatDate(start)} – {formatDate(end)}
+            </button>
+          ) : null}
         </form>
       </section>
 
@@ -334,15 +240,29 @@ export default async function PayrollPage({
                   ) : null}
                 </div>
                 <div className="flex shrink-0 flex-wrap items-center gap-2">
-                  <Link
-                    href={`/admin/business/payroll/${b.id}/export.csv`}
-                    className="rounded-full border border-burgundy/40 bg-white px-3 py-1.5 font-ui text-[10px] font-medium uppercase tracking-[0.15em] text-burgundy hover:bg-burgundy/5"
-                  >
-                    ⬇ CSV
-                  </Link>
+                  {mayDownload && b.status !== "void" ? (
+                    <Link
+                      href={`/admin/business/payroll/${b.id}/export.csv`}
+                      className="rounded-full border border-burgundy/40 bg-white px-3 py-1.5 font-ui text-[10px] font-medium uppercase tracking-[0.15em] text-burgundy hover:bg-burgundy/5"
+                    >
+                      ⬇ CSV
+                    </Link>
+                  ) : null}
                   <BatchStatusBadge status={b.status} />
-                  {b.status === "draft" ? (
-                    <form action={markExported}>
+                  {mayWrite && b.status === "draft" ? (
+                    <form action={cancelBatchAction}>
+                      <input type="hidden" name="batchId" value={b.id} />
+                      <button
+                        type="submit"
+                        title="Alleen als het CSV-bestand nog niet naar payroll is"
+                        className="rounded-full border border-ink-300 px-3 py-1.5 font-ui text-[10px] font-medium uppercase tracking-[0.15em] text-ink-600 hover:border-burgundy hover:text-burgundy"
+                      >
+                        Annuleer batch
+                      </button>
+                    </form>
+                  ) : null}
+                  {mayWrite && b.status === "draft" ? (
+                    <form action={markExportedAction}>
                       <input type="hidden" name="batchId" value={b.id} />
                       <button
                         type="submit"
@@ -362,6 +282,23 @@ export default async function PayrollPage({
   );
 }
 
+function chefTotal(rows: PayrollHours[]): number {
+  return rows.reduce((sum, h) => sum + h.chefCents, 0);
+}
+
+function describe(h: PayrollHours): string {
+  const line = `${h.chefName} · ${formatDate(h.shiftStart)} · ${h.clientName} · ${formatEuro(h.chefCents)}`;
+  return h.typeUnknown ? `${line} · dienstverband niet ingevuld` : line;
+}
+
+const STATUS_LABEL: Record<string, string> = {
+  draft: "concept",
+  exported: "geëxporteerd",
+  partially_failed: "deels mislukt",
+  corrected: "gecorrigeerd",
+  void: "geannuleerd",
+};
+
 function BatchStatusBadge({ status }: { status: string }) {
   const tone =
     status === "exported"
@@ -375,7 +312,7 @@ function BatchStatusBadge({ status }: { status: string }) {
     <span
       className={`rounded-full px-2 py-0.5 font-ui text-[9px] font-medium uppercase tracking-wider ${tone}`}
     >
-      {status}
+      {STATUS_LABEL[status] ?? status}
     </span>
   );
 }
