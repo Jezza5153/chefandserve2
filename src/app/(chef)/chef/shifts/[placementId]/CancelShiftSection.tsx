@@ -87,7 +87,7 @@ export function CancelShiftSection({
               {t.shiftDetail.cancel.reasonLegend}
             </legend>
             <div className="flex flex-wrap gap-1.5">
-              {CANCEL_REASONS.map((r, i) => (
+              {CANCEL_REASONS.map((r) => (
                 <label
                   key={r.key}
                   className="cursor-pointer rounded-full border border-ink-200 px-3 py-1.5 text-xs text-ink-700 has-[:checked]:border-burgundy has-[:checked]:bg-burgundy has-[:checked]:text-white"
@@ -96,7 +96,7 @@ export function CancelShiftSection({
                     type="radio"
                     name="cancelReason"
                     value={r.key}
-                    defaultChecked={i === 0}
+                    required
                     className="sr-only"
                   />
                   {t.shiftDetail.cancel.reasons[r.key as keyof Dict["shiftDetail"]["cancel"]["reasons"]] ?? r.label}

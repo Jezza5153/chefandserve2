@@ -6,7 +6,8 @@
  *   - Urgent tier shows "Bel Maarten" tel: CTA
  *   - Contact card with klant phone + Google Maps route + WhatsApp link
  *   - Rejection reason (<details> reveal) on the Niet beschikbaar button
- *   - When cancel fires: outbox event + emails to Maarten (routable) + klant
+ *
+ * Accept, decline and cancel live in src/lib/domain/chef-response.ts.
  */
 
 import { and, eq, isNull } from "drizzle-orm";
@@ -38,24 +39,14 @@ import {
   shifts,
 } from "@/lib/db/schema";
 import { recordAuditFromRequest } from "@/lib/audit";
-import { sendEmail } from "@/lib/email";
-import {
-  createNotificationsFanOut,
-  enqueueIntegrationEvent,
-  recordEmailMessage,
-} from "@/lib/integrations";
-import { MAARTEN_PHONE, tierForShift, asCancelReason, cancelReasonLabel } from "@/lib/cancellation-severity";
+import { MAARTEN_PHONE, tierForShift, asCancelReason } from "@/lib/cancellation-severity";
 import { formatShiftRole, formatSegment } from "@/lib/labels";
-import { recordChefEvent, diffSeconds } from "@/lib/chef-events";
-import { recipientsFor } from "@/lib/notifications";
-import { recipientsForClient } from "@/lib/domain/client-recipients";
+import { answerOffer, cancelPlacementByChef } from "@/lib/domain/chef-response";
 import { listVisibleComments } from "@/lib/domain/comments";
 import { getI18n } from "@/lib/i18n/server";
 import { fill, INTL_TAG, type Locale } from "@/lib/i18n/locales";
 import { type Dict } from "@/lib/i18n/get-dict";
 import { requireAuth } from "@/lib/permissions";
-
-import { ShiftCancelledByChefClientEmail } from "@/emails/ShiftCancelledByChefClientEmail";
 
 export const metadata = { title: "Shift" };
 
@@ -64,93 +55,20 @@ export const metadata = { title: "Shift" };
 async function respond(formData: FormData) {
   "use server";
   const session = await requireAuth();
-  const decision = String(formData.get("decision") ?? "") as
-    | "accepted"
-    | "rejected";
   const placementId = String(formData.get("placementId") ?? "");
-  const rejectionReason = String(formData.get("rejectionReason") ?? "").trim();
-  const declineReason = String(formData.get("declineReason") ?? "").trim() || null;
-  if (decision !== "accepted" && decision !== "rejected") return;
-  if (!placementId) return;
+  const answer = String(formData.get("decision") ?? "");
+  if (!placementId || (answer !== "accepted" && answer !== "rejected")) return;
 
-  // Auth IS the lookup — resolve the caller's chef and scope every read/write to
-  // it. Without this, any authenticated user could accept/reject another chef's
-  // placement by POSTing an arbitrary placementId (IDOR). Mirrors `cancel` below.
-  const chef = await db.query.chefs.findFirst({
-    where: eq(chefs.userId, session.user.id),
+  const result = await answerOffer({
+    chefUserId: session.user.id,
+    placementId,
+    answer,
+    declineReason: String(formData.get("declineReason") ?? "").trim() || null,
+    explanation: String(formData.get("rejectionReason") ?? ""),
   });
-  if (!chef) redirect("/chef");
-
-  // Placement context — for the rejection-note append + the chef-event signal.
-  // Scoped to THIS chef's own placement.
-  const [pl] = await db
-    .select({
-      notes: placements.notes,
-      chefId: placements.chefId,
-      proposedAt: placements.proposedAt,
-      shiftId: placements.shiftId,
-    })
-    .from(placements)
-    .where(and(eq(placements.id, placementId), eq(placements.chefId, chef.id)))
-    .limit(1);
-
-  let appendedNotes: string | null = null;
-  if (decision === "rejected" && rejectionReason.length > 0) {
-    const prefix = pl?.notes ? `${pl.notes}\n\n` : "";
-    appendedNotes = `${prefix}[Chef-afwijzing reden] ${rejectionReason}`;
+  if (!result.ok && result.error !== "not-found") {
+    redirect(`/chef/shifts/${placementId}?error=${result.error}`);
   }
-
-  // Atomic, ownership-scoped transition: only the owning chef may respond, and
-  // only while the placement is still 'proposed'. 0 rows → not yours/already decided.
-  const updated = await db
-    .update(placements)
-    .set({
-      status: decision,
-      respondedAt: new Date(),
-      updatedAt: new Date(),
-      ...(appendedNotes ? { notes: appendedNotes } : {}),
-      // PR-INTEL: the structured 1-tap reason → preference signal for Maarten/AI.
-      ...(decision === "rejected" && declineReason ? { declineReason } : {}),
-    })
-    .where(
-      and(
-        eq(placements.id, placementId),
-        eq(placements.chefId, chef.id),
-        eq(placements.status, "proposed"),
-      ),
-    )
-    .returning({ id: placements.id });
-  if (updated.length === 0) {
-    redirect(`/chef/shifts/${placementId}?error=stale`);
-  }
-
-  await recordAuditFromRequest({
-    userId: session.user.id,
-    action: `placements.chef_${decision}`,
-    resource: "placements",
-    resourceId: placementId,
-    after: rejectionReason ? { rejectionReason } : null,
-  });
-
-  // PR-CHEF-5 — structured signal for Maarten/AI (best-effort, never blocks).
-  if (pl?.chefId) {
-    await recordChefEvent({
-      chefId: pl.chefId,
-      eventType: decision === "accepted" ? "proposal_accepted" : "proposal_rejected",
-      entityType: "placement",
-      entityId: placementId,
-      responseSeconds: pl.proposedAt
-        ? diffSeconds(new Date(pl.proposedAt), new Date())
-        : null,
-      payload: {
-        decision,
-        shiftId: pl.shiftId,
-        ...(rejectionReason ? { rejectionReason } : {}),
-        ...(declineReason ? { declineReason } : {}),
-      },
-    });
-  }
-
   redirect("/chef");
 }
 
@@ -160,191 +78,16 @@ async function cancel(formData: FormData) {
   "use server";
   const session = await requireAuth();
   const placementId = String(formData.get("placementId") ?? "");
-  const reason = String(formData.get("reason") ?? "").trim();
-  const cancelReason = asCancelReason(String(formData.get("cancelReason") ?? ""));
-  if (!placementId || reason.length < 5) {
-    redirect(`/chef/shifts/${placementId}?error=reason-required`);
+  const result = await cancelPlacementByChef({
+    chefUserId: session.user.id,
+    placementId,
+    cancelReason: asCancelReason(String(formData.get("cancelReason") ?? "")),
+    explanation: String(formData.get("reason") ?? ""),
+  });
+  if (!result.ok && result.error !== "not-found") {
+    redirect(`/chef/shifts/${placementId}?error=${result.error}`);
   }
-
-  // Ownership check via chefs.userId
-  const chef = await db.query.chefs.findFirst({
-    where: eq(chefs.userId, session.user.id),
-  });
-  if (!chef) redirect("/chef");
-
-  const placement = await db.query.placements.findFirst({
-    where: eq(placements.id, placementId),
-  });
-  if (!placement) redirect("/chef");
-  if (placement.chefId !== chef.id) redirect("/chef");
-  if (!["accepted", "confirmed"].includes(placement.status)) {
-    redirect(`/chef/shifts/${placementId}?error=cannot-cancel`);
-  }
-
-  // Append the reason to notes (placements has no cancelledReason column —
-  // we keep Maarten's existing notes intact and prepend a labeled entry).
-  const prevNotes = placement.notes ? `${placement.notes}\n\n` : "";
-  const updated = await db
-    .update(placements)
-    .set({
-      status: "cancelled",
-      cancelledAt: new Date(),
-      cancelReason: cancelReason ?? undefined,
-      notes: `${prevNotes}[Chef-annulering reden] ${reason}`,
-      updatedAt: new Date(),
-    })
-    .where(eq(placements.id, placementId))
-    .returning({ id: placements.id, shiftId: placements.shiftId });
-  if (updated.length === 0) {
-    redirect(`/chef/shifts/${placementId}?error=stale`);
-  }
-
-  await recordAuditFromRequest({
-    userId: session.user.id,
-    action: "placements.chef_cancelled",
-    resource: "placements",
-    resourceId: placementId,
-    after: { reason, fromStatus: placement.status },
-  });
-
-  await enqueueIntegrationEvent({
-    provider: "internal",
-    eventType: "placement.cancelled_by_chef",
-    entityType: "placement",
-    entityId: placementId,
-    payload: { reason, chefId: chef.id, shiftId: updated[0].shiftId },
-    idempotencyKey: `placement.cancelled_by_chef:${placementId}`,
-  });
-
-  // PR-CHEF-5 — structured signal (best-effort).
-  await recordChefEvent({
-    chefId: chef.id,
-    eventType: "shift_cancelled_by_chef",
-    entityType: "placement",
-    entityId: placementId,
-    payload: { reason, cancelReason, fromStatus: placement.status, shiftId: updated[0].shiftId },
-  });
-
-  // Load context for emails
-  const [ctx] = await db
-    .select({
-      shiftStart: shifts.startsAt,
-      shiftEnd: shifts.endsAt,
-      clientName: clients.companyName,
-      clientEmail: clients.email,
-      clientContact: clients.contactName,
-      clientUserId: clients.userId,
-      clientId: clients.id,
-    })
-    .from(shifts)
-    .innerJoin(clients, eq(clients.id, shifts.clientId))
-    .where(eq(shifts.id, updated[0].shiftId))
-    .limit(1);
-
-  if (ctx) {
-    const hoursUntil =
-      (new Date(ctx.shiftStart).getTime() - Date.now()) / (1000 * 60 * 60);
-    const shiftDate = new Date(ctx.shiftStart).toLocaleDateString("nl-NL", {
-      weekday: "long",
-      day: "numeric",
-      month: "long",
-    });
-
-    // Email klant — PR-AUDIT-2: route via recipientsForClient (single seam +
-    // contact routing). Urgent operational cancel → "generic" (always sends).
-    const klantTo = await recipientsForClient(ctx.clientId, "generic");
-    if (klantTo.length > 0) {
-      const send = await sendEmail({
-        to: klantTo,
-        subject: `Chef heeft geannuleerd — ${shiftDate}`,
-        react: ShiftCancelledByChefClientEmail({
-          clientContactName: ctx.clientContact,
-          companyName: ctx.clientName,
-          chefName: chef.fullName,
-          shiftWhen: shiftDate,
-          reason,
-          hoursUntilShift: hoursUntil,
-          hubUrl: `${process.env.NEXT_PUBLIC_APP_URL}/client/shifts/${updated[0].shiftId}`,
-        }),
-      });
-      if (send.ok) {
-        for (const to of klantTo) {
-          await recordEmailMessage({
-            providerMessageId: send.id,
-            toEmail: to,
-            template: "ShiftCancelledByChefClientEmail",
-            eventKey: "placement_chef_cancelled",
-            entityType: "placement",
-            entityId: placementId,
-            userId: ctx.clientUserId ?? undefined,
-          });
-        }
-      }
-    }
-
-    // Admin notification (routable — uses existing chef_submission_received fallback)
-    const adminEmails = await recipientsFor("chef_submission_received");
-    if (adminEmails.length > 0) {
-      const urgentNote =
-        hoursUntil < 24
-          ? `🚨 ${Math.round(hoursUntil)}u tot start — direct vervanging zoeken.`
-          : hoursUntil < 48
-            ? `⚠️ ${Math.round(hoursUntil)}u tot start.`
-            : `${Math.round(hoursUntil)}u tot start.`;
-      const send = await sendEmail({
-        to: adminEmails,
-        subject: `Chef-annulering: ${chef.fullName} bij ${ctx.clientName} (${shiftDate})`,
-        react: (
-          <div>
-            <h1>Chef heeft geannuleerd</h1>
-            <p>
-              <strong>{chef.fullName}</strong> heeft de shift bij{" "}
-              <strong>{ctx.clientName}</strong> op {shiftDate} geannuleerd.
-            </p>
-            <p>{urgentNote}</p>
-            <p>
-              <strong>Reden:</strong>{" "}
-              {cancelReasonLabel(cancelReason) ? `${cancelReasonLabel(cancelReason)} — ` : ""}
-              {reason}
-            </p>
-            <p>
-              Open shift in admin:{" "}
-              <a
-                href={`${process.env.NEXT_PUBLIC_APP_URL}/admin/business/shifts/${updated[0].shiftId}`}
-              >
-                shift-detail
-              </a>
-              .
-            </p>
-          </div>
-        ),
-      });
-      if (send.ok && ctx.clientUserId) {
-        await recordEmailMessage({
-          providerMessageId: send.id,
-          toEmail: adminEmails[0],
-          template: "AdminChefCancellationEmail",
-          eventKey: "placement_chef_cancelled",
-          entityType: "placement",
-          entityId: placementId,
-        });
-      }
-    }
-
-    // In-app for klant
-    if (ctx.clientUserId) {
-      await createNotificationsFanOut([ctx.clientUserId], {
-        type: "shift_cancelled_by_chef",
-        title: `${chef.fullName} heeft geannuleerd`,
-        body: `Shift op ${shiftDate} · Chef & Serve zoekt vervanging.`,
-        actionUrl: `/client/shifts`,
-        entityType: "placement",
-        entityId: placementId,
-      });
-    }
-  }
-
-  redirect("/chef?cancelled=1");
+  redirect(result.ok ? "/chef?cancelled=1" : "/chef");
 }
 
 /* -------- server action: post-shift return-thumb (PR-INTEL-P5) -------- */
@@ -441,7 +184,8 @@ export default async function ChefShiftDetailPage({
   const placement = await db.query.placements.findFirst({
     where: eq(placements.id, placementId),
   });
-  if (!placement) notFound();
+  // A draft is a plan of the office: the chef has not been asked yet.
+  if (!placement || placement.status === "draft") notFound();
 
   const chef = await db.query.chefs.findFirst({
     where: eq(chefs.id, placement.chefId),
@@ -491,17 +235,30 @@ export default async function ChefShiftDetailPage({
   // "Zichtbaar voor chef" thread — previously never rendered to the chef).
   const messages = await listVisibleComments(placement.id, { kind: "chef" });
 
-  const errorMsg =
-    sp.error === "reason-required"
-      ? t.shiftDetail.errReasonRequired
-      : sp.error === "cannot-cancel"
-        ? t.shiftDetail.errCannotCancel
-        : sp.error === "stale"
-          ? t.shiftDetail.errStale
+  const errors: Record<string, string> = {
+    "reason-required": t.shiftDetail.errReasonRequired,
+    "cannot-cancel": t.shiftDetail.errCannotCancel,
+    stale: t.shiftDetail.errStale,
+    past: t.shiftDetail.errPast,
+    expired: t.shiftDetail.errExpired,
+    overlap: t.shiftDetail.errOverlap,
+    full: t.shiftDetail.errFull,
+  };
+  const errorMsg = sp.error ? (errors[sp.error] ?? null) : null;
+
+  const now = new Date();
+  // Saying yes is no longer possible: say why, and leave only "niet beschikbaar".
+  const offerClosed =
+    placement.status !== "proposed"
+      ? null
+      : shift.startsAt <= now
+        ? t.shiftDetail.errPast
+        : placement.expiresAt && placement.expiresAt <= now
+          ? t.shiftDetail.errExpired
           : null;
 
   const tier = tierForShift(shift.startsAt);
-  const canCancel = ["accepted", "confirmed"].includes(placement.status);
+  const canCancel = ["accepted", "confirmed"].includes(placement.status) && shift.endsAt > now;
   // PR-INTEL-P5: ask the return-thumb once the chef has actually worked here
   // (shift ended + they were committed). The answer feeds match.intel.
   const isPastWorked =
@@ -547,7 +304,7 @@ export default async function ChefShiftDetailPage({
       </h1>
       <p className="mt-2 text-sm text-ink-700">{client?.companyName ?? "—"}</p>
 
-      {errorMsg ? (
+      {errorMsg && errorMsg !== offerClosed ? (
         <p className="mt-4 rounded border border-burgundy/30 bg-burgundy/5 px-4 py-2 text-sm text-burgundy">
           {errorMsg}
         </p>
@@ -725,21 +482,25 @@ export default async function ChefShiftDetailPage({
       {placement.status === "proposed" ? (
         <section className="mt-8">
           <h2 className="font-serif text-xl text-ink-900">{t.shiftDetail.decisionHeading}</h2>
-          <p className="mt-1 text-sm text-ink-700">{t.shiftDetail.decisionSubtext}</p>
+          <p className="mt-1 text-sm text-ink-700">{offerClosed ?? t.shiftDetail.decisionSubtext}</p>
           <div className="mt-4 flex flex-wrap gap-3">
-            <form action={respond}>
-              <input type="hidden" name="placementId" value={placement.id} />
-              <input type="hidden" name="decision" value="accepted" />
-              <button
-                type="submit"
-                className="rounded-full bg-emerald-600 px-5 py-2.5 font-ui text-[11px] font-medium uppercase tracking-[0.18em] text-white hover:bg-emerald-700"
-              >
-                {t.shiftDetail.acceptYes}
-              </button>
-            </form>
+            {offerClosed ? null : (
+              <form action={respond}>
+                <input type="hidden" name="placementId" value={placement.id} />
+                <input type="hidden" name="decision" value="accepted" />
+                <button
+                  type="submit"
+                  className="rounded-full bg-emerald-600 px-5 py-2.5 font-ui text-[11px] font-medium uppercase tracking-[0.18em] text-white hover:bg-emerald-700"
+                >
+                  {t.shiftDetail.acceptYes}
+                </button>
+              </form>
+            )}
             <RejectWithReason placementId={placement.id} respondAction={respond} />
           </div>
-          <p className="mt-3 text-xs leading-relaxed text-ink-500">{t.shiftDetail.acceptanceWarning}</p>
+          {offerClosed ? null : (
+            <p className="mt-3 text-xs leading-relaxed text-ink-500">{t.shiftDetail.acceptanceWarning}</p>
+          )}
         </section>
       ) : (
         <section className="mt-8 rounded-lg border border-ink-200 bg-white p-4 text-sm text-ink-700">

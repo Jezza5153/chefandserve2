@@ -5,15 +5,15 @@ import { EmailLayout, styles } from "./_layout";
 
 /**
  * Sent to klant when a chef cancels an accepted/confirmed placement.
- * Maarten also gets a routable notification — this email is to the klant
- * so they're not surprised.
+ * The office gets its own mail — this one is to the klant so they're not
+ * surprised. No reason in it: why a chef cannot work (often illness) is
+ * between the chef and the office.
  */
 export function ShiftCancelledByChefClientEmail({
   clientContactName,
   companyName,
   chefName,
   shiftWhen,
-  reason,
   hoursUntilShift,
   hubUrl,
 }: {
@@ -21,7 +21,6 @@ export function ShiftCancelledByChefClientEmail({
   companyName: string;
   chefName: string;
   shiftWhen: string;
-  reason: string;
   hoursUntilShift: number;
   hubUrl?: string;
 }) {
@@ -41,25 +40,15 @@ export function ShiftCancelledByChefClientEmail({
       </Heading>
       <Text style={styles.lead}>{greeting}</Text>
       <Text style={styles.para}>
-        <strong>{chefName}</strong> heeft de dienst bij {companyName} op{" "}
-        {shiftWhen} geannuleerd.
+        <strong>{chefName}</strong> is verhinderd en kan de dienst bij{" "}
+        {companyName} op {shiftWhen} niet werken.
       </Text>
 
-      <Section
-        style={{
-          margin: "24px 0",
-          padding: "16px",
-          backgroundColor: "#F7F8FA",
-          borderRadius: "6px",
-        }}
-      >
-        <Text style={styles.detailRow}>
-          <span style={styles.detailLabel}>Reden</span> {reason}
-        </Text>
-      </Section>
-
       <Text style={styles.para}>
-        De dienst start over {hoursUntilShift} uur. {urgencyLine}
+        {hoursUntilShift >= 1
+          ? `De dienst start over ${Math.round(hoursUntilShift)} uur. `
+          : ""}
+        {urgencyLine}
       </Text>
 
       {hubUrl && (
