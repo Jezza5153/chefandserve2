@@ -7,17 +7,22 @@
  * habit and the definitions now, so the numbers are trusted by the time they matter.
  *
  *  - timeToFill: shifts.created_at → placements.confirmed_at (median + p90, days
- *    window). Backfillable — both timestamps have always been stored.
- *  - forwardFill: the canonical filled-slot definition (METRICS.md: confirmed
- *    placements capped per shift) over UPCOMING shifts in the window.
- *  - bookedRevenue: already-committed money (status open/filled — a 'request' is not a
- *    commitment) — upcoming shifts × headcount ×
- *    client rate × duration. Says "what is coming", where every other money number
- *    says "what happened".
+ *    window), once per confirmed placement. Backfillable — both timestamps have always
+ *    been stored.
+ *  - forwardFill: the shared definition of filled (report-definitions.ts) over UPCOMING
+ *    shifts in the window.
+ *  - bookedRevenue: agreed work — upcoming shifts × headcount × client rate × duration,
+ *    places without a chef included. Says "what is coming", where every other money
+ *    number says "what happened".
+ *
+ * Seven days ahead is what is left of today and the six Dutch days after it.
  */
 import { sql } from "drizzle-orm";
 
 import { db } from "@/lib/db/client";
+import { daysAgoISO } from "@/lib/domain/metrics-history";
+import { agreedShift, filledPlaces } from "@/lib/domain/report-definitions";
+import { amsterdamMidnightUtc } from "@/lib/dutch-time";
 
 const rowsOf = (r: unknown) =>
   (Array.isArray(r) ? r : ((r as { rows?: unknown[] }).rows ?? [])) as Record<string, unknown>[];
@@ -32,13 +37,18 @@ export async function getKpiBaselines(opts?: {
   timeToFillWindowDays?: number;
   forwardWindowDays?: number;
   bookedWindowDays?: number;
+  now?: Date;
 }): Promise<KpiBaselines> {
+  const now = opts?.now ?? new Date();
   const ttfDays = opts?.timeToFillWindowDays ?? 90;
   const fwdDays = opts?.forwardWindowDays ?? 7;
   const bookDays = opts?.bookedWindowDays ?? 30;
+  const at = (daysAgo: number) => amsterdamMidnightUtc(daysAgoISO(daysAgo, now)).toISOString();
+  const upcoming = (days: number) =>
+    sql`${agreedShift} AND s.starts_at >= ${now.toISOString()}::timestamptz AND s.starts_at < ${at(-days)}::timestamptz`;
 
   const [ttfRes, fillRes, bookRes] = await Promise.all([
-    // Time-to-fill: request → first confirm, per placement, confirmed in the window.
+    // Time-to-fill: per placement confirmed in the last full days.
     db.execute(sql`
       select
         percentile_cont(0.5) within group (order by extract(epoch from p.confirmed_at - s.created_at)) as median_s,
@@ -47,26 +57,17 @@ export async function getKpiBaselines(opts?: {
       from placements p
       join shifts s on s.id = p.shift_id
       where p.confirmed_at is not null
-        and p.confirmed_at >= now() - make_interval(days => ${ttfDays})
+        and p.confirmed_at >= ${at(ttfDays)}::timestamptz
+        and p.confirmed_at < ${at(0)}::timestamptz
         and p.confirmed_at > s.created_at
     `),
-    // Forward fill: canonical capped filled-slot definition over UPCOMING shifts.
     db.execute(sql`
       select
         coalesce(sum(s.headcount), 0)::int as slots,
-        coalesce(sum(least(c.cnt, s.headcount)), 0)::int as filled
+        coalesce(sum(${filledPlaces}), 0)::int as filled
       from shifts s
-      left join lateral (
-        select count(*)::int as cnt from placements p
-        where p.shift_id = s.id and p.status in ('confirmed', 'completed')
-      ) c on true
-      -- COMMITTED work only: a 'request' is a klant wish Chef & Serve may still decline.
-      -- Counting it as a promised slot (or booked euros) flatters both numbers.
-      where s.status in ('open', 'filled')
-        and s.starts_at >= now()
-        and s.starts_at < now() + make_interval(days => ${fwdDays})
+      where ${upcoming(fwdDays)}
     `),
-    // Booked revenue: committed client money on upcoming shifts (rate × hours × slots).
     db.execute(sql`
       select
         coalesce(sum(
@@ -77,9 +78,7 @@ export async function getKpiBaselines(opts?: {
         count(*)::int as shifts,
         count(*) filter (where s.client_rate_cents is null)::int as missing_rate
       from shifts s
-      where s.status in ('open', 'filled')
-        and s.starts_at >= now()
-        and s.starts_at < now() + make_interval(days => ${bookDays})
+      where ${upcoming(bookDays)}
     `),
   ]);
 

@@ -6,11 +6,12 @@
  *
  * Read-only · cockpit/clients read · AVG-safe: the read-model returns LABELS,
  * RATES and COUNTS only — never a chef's name, never a raw issue note. Each row is
- * evidence-cited (n = afgeronde shifts), and clients below the sample floor are
+ * evidence-cited (n = shifts with submitted hours), and clients below the sample floor are
  * excluded so a single bad night can't brand a hotel.
  */
 import Link from "next/link";
 
+import { OVERRUN_THRESHOLD_MIN } from "@/lib/ai/read-model/clockout-signals";
 import { getOverpromiseByClient, type ClientOverpromise } from "@/lib/ai/read-model/overpromise";
 import { requirePermission } from "@/lib/permissions";
 
@@ -58,8 +59,8 @@ export default async function OverpromiseReportPage({
       <p className="mt-3 max-w-prose text-sm text-ink-700">
         Klanten gerangschikt op hoe vaak de dienst afweek van de afspraak — shifts die uitlopen,
         een brief die niet klopte, gemiste pauzes en chefs die er niet terug willen. Hoger =
-        meer afwijking. Alleen klanten met minstens {report.minSample} afgeronde shifts in de
-        periode; cijfers zijn aggregaten, geen namen van chefs of vrije tekst.
+        meer afwijking. Alleen klanten met minstens {report.minSample} diensten waarvan de chef in
+        deze periode de uren indiende; geen namen van chefs of vrije tekst.
       </p>
 
       {/* Window selector */}
@@ -98,8 +99,8 @@ export default async function OverpromiseReportPage({
 
       {report.totalClients === 0 ? (
         <p className="mt-6 rounded-lg border border-ink-200 bg-white p-8 text-center text-sm text-ink-500">
-          Nog geen klanten met genoeg afgeronde shifts (min. {report.minSample}) in de laatste{" "}
-          {windowDays} dagen. Naarmate er meer uren worden afgerond, vult dit overzicht zich.
+          Nog geen klanten met genoeg diensten met ingediende uren (min. {report.minSample}) in de
+          laatste {windowDays} dagen. Dit overzicht vult zich als er meer uren worden ingediend.
         </p>
       ) : (
         <div className="mt-6 overflow-x-auto rounded-lg border border-ink-200 bg-white">
@@ -165,6 +166,12 @@ export default async function OverpromiseReportPage({
       )}
 
       <p className="mt-4 text-xs text-ink-400">
+        Uitloop is het deel van de diensten dat {OVERRUN_THRESHOLD_MIN} minuten of meer langer duurde
+        dan gepland; gemiddelde uitloop is het verschil over alle diensten, ook de kortere. De
+        pauze is van de gewerkte tijd af en niet van de geplande, dus de echte uitloop is iets
+        groter. In de score telt uitloop het zwaarst.
+      </p>
+      <p className="mt-2 text-xs text-ink-400">
         Off-brief, geen pauze en niet-terug worden alleen geteld over shifts mét een clock-out-review;
         de percentages staan ten opzichte van dat aantal reviews. Een streepje betekent: nog geen
         review. Dit is een signaal voor gesprek, geen automatisch oordeel.

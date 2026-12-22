@@ -9,12 +9,26 @@
  *
  * Aggregates every client's daily row into ONE platform series, bucketed weekly
  * (≈13 weeks) or monthly (12 months). Empty buckets are filled with zeros so the
- * x-axis is continuous (a quiet week reads as a dip, not a gap).
+ * x-axis is continuous (a quiet week reads as a dip, not a gap). The last bucket is the
+ * week or month that is still running: `partial`, and never part of a comparison.
+ *
+ * What the figures mean: report-definitions.ts.
  */
-import { desc, eq, gte, sql } from "drizzle-orm";
+import { and, desc, eq, gte, lt, sql } from "drizzle-orm";
 
 import { db } from "@/lib/db/client";
-import { chefMetricsDaily, chefs, clientMetricsDaily, clients } from "@/lib/db/schema";
+import { chefMetricsDaily, chefs, clientMetricsDaily, clients, placements, shiftHours, shifts } from "@/lib/db/schema";
+import { daysAgoISO } from "@/lib/domain/metrics-history";
+import {
+  addDaysToKey,
+  amsterdamMidnightUtc,
+  formatDutchDay,
+  getAmsterdamWeekRange,
+  getDutchMonthRange,
+  isoWeekOfKey,
+  shiftMonthKey,
+} from "@/lib/dutch-time";
+import { nextActor } from "@/lib/hours-labels";
 
 export type TimeBucket = "week" | "month";
 
@@ -29,6 +43,8 @@ export type PlatformSeriesPoint = {
   filled: number;
   /** filled / slots, or null when the bucket had no demand. */
   fillRate: number | null;
+  /** The week or month that is still running: only the days up to yesterday are in it. */
+  partial: boolean;
 };
 
 export type PlatformTimeSeries = {
@@ -43,47 +59,18 @@ export type PlatformTimeSeries = {
   };
 };
 
-function iso(d: Date): string {
-  return d.toISOString().slice(0, 10);
-}
-
-function mondayOf(d: Date): Date {
-  const day = (d.getUTCDay() + 6) % 7; // 0 = Monday
-  return new Date(Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate() - day));
-}
-
-function isoWeek(d: Date): number {
-  const date = new Date(Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate()));
-  const dayNum = (date.getUTCDay() + 6) % 7;
-  date.setUTCDate(date.getUTCDate() - dayNum + 3); // nearest Thursday
-  const firstThursday = new Date(Date.UTC(date.getUTCFullYear(), 0, 4));
-  return 1 + Math.round((date.getTime() - firstThursday.getTime()) / (7 * 86_400_000));
-}
-
-/** The continuous list of bucket starts to render (oldest → newest). */
-function expectedBuckets(bucket: TimeBucket, now: Date): Date[] {
-  const out: Date[] = [];
+/** First days of the buckets to render, oldest → newest. The last one holds `now`. */
+function bucketKeys(bucket: TimeBucket, now: Date): string[] {
   if (bucket === "week") {
-    let cur = mondayOf(new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate() - 7 * 12)));
-    const end = mondayOf(now);
-    while (cur <= end) {
-      out.push(cur);
-      cur = new Date(Date.UTC(cur.getUTCFullYear(), cur.getUTCMonth(), cur.getUTCDate() + 7));
-    }
-  } else {
-    let cur = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth() - 11, 1));
-    const end = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), 1));
-    while (cur <= end) {
-      out.push(cur);
-      cur = new Date(Date.UTC(cur.getUTCFullYear(), cur.getUTCMonth() + 1, 1));
-    }
+    const monday = getAmsterdamWeekRange(now).startKey;
+    return Array.from({ length: 13 }, (_, i) => addDaysToKey(monday, (i - 12) * 7));
   }
-  return out;
+  const first = getDutchMonthRange(now).startKey;
+  return Array.from({ length: 12 }, (_, i) => shiftMonthKey(first, i - 11));
 }
 
-function labelFor(bucket: TimeBucket, d: Date): string {
-  if (bucket === "week") return `wk ${isoWeek(d)}`;
-  return d.toLocaleDateString("nl-NL", { month: "short" });
+function labelFor(bucket: TimeBucket, key: string): string {
+  return bucket === "week" ? `wk ${isoWeekOfKey(key)}` : formatDutchDay(key, { month: "short" });
 }
 
 /**
@@ -94,8 +81,8 @@ export async function getPlatformTimeSeries(opts: {
   now?: Date;
 }): Promise<PlatformTimeSeries> {
   const now = opts.now ?? new Date();
-  const buckets = expectedBuckets(opts.bucket, now);
-  const cutoff = buckets[0] ? iso(buckets[0]) : iso(now);
+  const buckets = bucketKeys(opts.bucket, now);
+  const cutoff = buckets[0];
   const truncUnit = opts.bucket === "week" ? "week" : "month";
 
   const rows = await db
@@ -114,20 +101,21 @@ export async function getPlatformTimeSeries(opts: {
   const byKey = new Map<string, (typeof rows)[number]>();
   for (const r of rows) byKey.set(r.key, r);
 
-  const points: PlatformSeriesPoint[] = buckets.map((d) => {
-    const r = byKey.get(iso(d));
+  const points: PlatformSeriesPoint[] = buckets.map((key) => {
+    const r = byKey.get(key);
     const revenueCents = Number(r?.revenue ?? 0);
     const marginCents = Number(r?.margin ?? 0);
     const filled = Number(r?.filled ?? 0);
     const slots = Number(r?.slots ?? 0);
     return {
-      key: iso(d),
-      label: labelFor(opts.bucket, d),
+      key,
+      label: labelFor(opts.bucket, key),
       revenueCents,
       marginCents,
       filled,
       slots,
       fillRate: slots > 0 ? filled / slots : null,
+      partial: key === buckets.at(-1),
     };
   });
 
@@ -151,11 +139,6 @@ export async function getPlatformTimeSeries(opts: {
   };
 }
 
-function cutoffISO(rangeDays: number, now: Date): string {
-  const c = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate() - rangeDays));
-  return c.toISOString().slice(0, 10);
-}
-
 export type EntityRevenue = {
   id: string;
   name: string;
@@ -170,7 +153,7 @@ export async function getClientRevenueBreakdown(
   rangeDays: number,
   opts?: { now?: Date; limit?: number },
 ): Promise<EntityRevenue[]> {
-  const cutoff = cutoffISO(rangeDays, opts?.now ?? new Date());
+  const cutoff = daysAgoISO(rangeDays, opts?.now);
   const rows = await db
     .select({
       id: clientMetricsDaily.clientId,
@@ -207,7 +190,7 @@ export async function getChefRevenueBreakdown(
   rangeDays: number,
   opts?: { now?: Date; limit?: number },
 ): Promise<EntityRevenue[]> {
-  const cutoff = cutoffISO(rangeDays, opts?.now ?? new Date());
+  const cutoff = daysAgoISO(rangeDays, opts?.now);
   const rows = await db
     .select({
       id: chefMetricsDaily.chefId,
@@ -239,19 +222,147 @@ export async function getChefRevenueBreakdown(
 }
 
 /**
- * Noise-guarded week-over-week swing on a metric — for an anomaly nudge. Compares
- * the last COMPLETE bucket to the one before it; null unless the prior bucket is
- * material (≥ €250) AND the swing is ≥ 30%, so 1→2 never trips a "confident" alert.
+ * Noise-guarded swing on a metric — for an anomaly nudge. Compares the last finished week or
+ * month to the one before it; null unless the prior one is material (≥ €250) AND the swing
+ * is ≥ 30%, so 1→2 never trips a "confident" alert.
  */
 export function detectSwing(
   points: PlatformSeriesPoint[],
   metric: "revenueCents" | "marginCents",
-): { pct: number; direction: "up" | "down"; prevCents: number; lastCents: number } | null {
-  if (points.length < 2) return null;
-  const last = points[points.length - 1][metric];
-  const prev = points[points.length - 2][metric];
+): {
+  pct: number;
+  direction: "up" | "down";
+  prevCents: number;
+  lastCents: number;
+  /** Labels of the two periods, e.g. "wk 50" and "wk 51". */
+  prevLabel: string;
+  lastLabel: string;
+} | null {
+  const [prevPoint, lastPoint] = points.filter((p) => !p.partial).slice(-2);
+  if (!prevPoint || !lastPoint) return null;
+  const last = lastPoint[metric];
+  const prev = prevPoint[metric];
   if (prev < 25_000) return null; // immaterial base — don't cry wolf
   const pct = Math.round(((last - prev) / Math.abs(prev)) * 100);
   if (Math.abs(pct) < 30) return null;
-  return { pct: Math.abs(pct), direction: pct >= 0 ? "up" : "down", prevCents: prev, lastCents: last };
+  return {
+    pct: Math.abs(pct),
+    direction: pct >= 0 ? "up" : "down",
+    prevCents: prev,
+    lastCents: last,
+    prevLabel: prevPoint.label,
+    lastLabel: lastPoint.label,
+  };
+}
+
+/* ----- hours that are not money yet, and how fast they become money --------- */
+
+export type UnapprovedHours = {
+  rows: number;
+  hours: number;
+  /** At the client rate, ex VAT. */
+  clientCents: number;
+  /** Rows per person who has to do something first. */
+  waitsFor: { chef: number; client: number; office: number };
+};
+
+/** Worked, not approved: every hours row of a finished shift that is not final and not void. */
+export async function getUnapprovedHours(now: Date = new Date()): Promise<UnapprovedHours> {
+  const rows = await db
+    .select({
+      status: shiftHours.status,
+      rows: sql<number>`count(*)::int`,
+      minutes: sql<number>`coalesce(sum(${shiftHours.workedMinutes}), 0)::int`,
+      cents: sql<number>`coalesce(sum(round(${shiftHours.workedMinutes} / 60.0 * ${shiftHours.clientRateCents})), 0)::int`,
+    })
+    .from(shiftHours)
+    .innerJoin(shifts, eq(shifts.id, shiftHours.shiftId))
+    .where(lt(shifts.endsAt, now))
+    .groupBy(shiftHours.status);
+
+  const waitsFor = { chef: 0, client: 0, office: 0 };
+  let minutes = 0;
+  let clientCents = 0;
+  for (const r of rows) {
+    const actor = nextActor(r.status);
+    if (actor === "none") continue;
+    waitsFor[actor === "klant" ? "client" : actor === "admin" ? "office" : "chef"] += r.rows;
+    minutes += r.minutes;
+    clientCents += r.cents;
+  }
+  return {
+    rows: waitsFor.chef + waitsFor.client + waitsFor.office,
+    hours: Math.round(minutes / 60),
+    clientCents,
+    waitsFor,
+  };
+}
+
+export type ActivityKpis = {
+  /** Submitted → signed by the client, average in hours; null when nobody signed. */
+  clientSignHours: number | null;
+  /** Signed by the client → approved by the office, average in hours. */
+  officeApproveHours: number | null;
+  /** Chefs with a completed placement in the last 30 days. */
+  workedChefs: number;
+  /** Clients a chef worked for in the last 30 days. */
+  servedClients: number;
+};
+
+const SPEED_WINDOW_DAYS = 90;
+const ACTIVITY_WINDOW_DAYS = 30;
+
+/** How quickly hours are signed and approved, and who worked. Whole Dutch days, up to yesterday. */
+export async function getActivityKpis(now: Date = new Date()): Promise<ActivityKpis> {
+  const today = amsterdamMidnightUtc(daysAgoISO(0, now));
+  const since = (days: number) => amsterdamMidnightUtc(daysAgoISO(days, now));
+  // Hours that were sent back and submitted again still carry the signature under the old ones.
+  const signedAsSubmitted = gte(shiftHours.clientSignedAt, shiftHours.submittedAt);
+
+  const [[signed], [approved], [worked]] = await Promise.all([
+    db
+      .select({
+        hours: sql<string | null>`round(avg(extract(epoch from (${shiftHours.clientSignedAt} - ${shiftHours.submittedAt})) / 3600)::numeric, 1)`,
+      })
+      .from(shiftHours)
+      .where(
+        and(
+          signedAsSubmitted,
+          gte(shiftHours.clientSignedAt, since(SPEED_WINDOW_DAYS)),
+          lt(shiftHours.clientSignedAt, today),
+        ),
+      ),
+    db
+      .select({
+        hours: sql<string | null>`round(avg(extract(epoch from (${shiftHours.adminApprovedAt} - ${shiftHours.clientSignedAt})) / 3600)::numeric, 1)`,
+      })
+      .from(shiftHours)
+      .where(
+        and(
+          signedAsSubmitted,
+          gte(shiftHours.adminApprovedAt, since(SPEED_WINDOW_DAYS)),
+          lt(shiftHours.adminApprovedAt, today),
+        ),
+      ),
+    db
+      .select({
+        chefs: sql<number>`count(distinct ${placements.chefId})::int`,
+        clients: sql<number>`count(distinct ${shifts.clientId})::int`,
+      })
+      .from(placements)
+      .innerJoin(shifts, eq(shifts.id, placements.shiftId))
+      .where(
+        and(
+          eq(placements.status, "completed"),
+          gte(shifts.startsAt, since(ACTIVITY_WINDOW_DAYS)),
+          lt(shifts.startsAt, today),
+        ),
+      ),
+  ]);
+  return {
+    clientSignHours: signed?.hours != null ? Number(signed.hours) : null,
+    officeApproveHours: approved?.hours != null ? Number(approved.hours) : null,
+    workedChefs: worked?.chefs ?? 0,
+    servedClients: worked?.clients ?? 0,
+  };
 }

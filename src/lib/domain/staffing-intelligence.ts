@@ -130,11 +130,11 @@ export function getChefMatchExplanation(s: CandidateSignals): MatchExplanation {
   if ((s.workedHereCount ?? 0) > 0) reasons.push(`eerder hier (${s.workedHereCount}×)`);
   if (s.availability === "available") reasons.push("beschikbaar");
   if (typeof s.distanceKm === "number" && s.distanceKm <= 15) reasons.push(`dichtbij (${s.distanceKm} km)`);
-  if (s.marginTone === "ok") reasons.push("gezonde marge");
+  if (s.marginTone === "ok") reasons.push("goede tariefmarge");
 
   const warnings = getChefCandidateWarnings(s);
-  if (s.marginTone === "negative") warnings.push("negatieve marge");
-  else if (s.marginTone === "low") warnings.push("lage marge");
+  if (s.marginTone === "negative") warnings.push("negatieve tariefmarge");
+  else if (s.marginTone === "low") warnings.push("lage tariefmarge");
   if (typeof s.distanceKm === "number" && s.distanceKm > 40) warnings.push(`ver weg (${s.distanceKm} km)`);
   if (s.isBlocked) warnings.push("door klant geblokkeerd");
 
@@ -178,7 +178,7 @@ export function getRankGapReasons(top: CandidateSignals, other: CandidateSignals
     other.marginTone &&
     marginRank[other.marginTone] < marginRank[top.marginTone]
   ) {
-    gap.push("lagere marge dan nr 1");
+    gap.push("lagere tariefmarge dan nr 1");
   }
 
   const tm = top.matchScore ?? 0;
