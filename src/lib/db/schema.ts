@@ -3544,13 +3544,18 @@ export const payrollBatchLines = pgTable("payroll_batch_lines", {
   expenseClaimId: uuid("expense_claim_id").references(() => chefExpenseClaims.id, { onDelete: "restrict" }),
   amountCents: integer("amount_cents").notNull(),
   clientAmountCents: integer("client_amount_cents").notNull(),
-  /** 'pending' | 'exported' | 'rejected' */
+  /** 'pending' | 'exported' | 'rejected' | 'void' (its batch was cancelled) */
   status: text("status").notNull().default("pending"),
   externalRef: text("external_ref"),
   createdAt: timestamp("created_at", { withTimezone: true })
     .notNull()
     .defaultNow(),
-});
+}, (t) => ({
+  /** An hours row is in at most one live batch: the hard limit against paying twice. */
+  liveHoursUnique: uniqueIndex("payroll_batch_lines_live_hours_unique")
+    .on(t.shiftHoursId)
+    .where(sql`${t.status} <> 'void'`),
+}));
 
 export const shiftHourCorrections = pgTable("shift_hour_corrections", {
   id: uuid("id").primaryKey().defaultRandom(),
@@ -3697,8 +3702,19 @@ export const invoiceLines = pgTable("invoice_lines", {
   vatRateBps: integer("vat_rate_bps").notNull().default(2100),
   /** Free lines are typed by a human; hours lines are generated. Null for generated ones. */
   createdBy: text("created_by").references(() => users.id, { onDelete: "set null" }),
+  /**
+   * Set when the invoice is voided: from then on the hours are free for a new invoice. The
+   * line keeps its hours, so a voided invoice still shows what it billed. An index cannot
+   * look at `invoices.status`, which is why the line carries this itself.
+   */
+  releasedAt: timestamp("released_at", { withTimezone: true }),
   createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
-});
+}, (t) => ({
+  /** An hours row is billed on at most one live line. Surcharge lines may share the row. */
+  liveHoursUnique: uniqueIndex("invoice_lines_live_hours_unique")
+    .on(t.shiftHoursId)
+    .where(sql`${t.kind} = 'hours' and ${t.releasedAt} is null`),
+}));
 
 export type PayrollBatch = typeof payrollBatches.$inferSelect;
 export type NewPayrollBatch = typeof payrollBatches.$inferInsert;
