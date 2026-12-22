@@ -3,12 +3,14 @@
  *  - getClientSummary(): point-in-time truth from the LIVE tables (mirrors
  *    chef-history.ts). Money from FINAL shift_hours only (admin_approved/exported);
  *    fill-rate measured over REALIZED (already-started) shifts so a future open
- *    shift never counts as an unfilled "miss"; rotation/retention from completed
+ *    shift never counts as an unfilled "miss", with the shared rule for a filled place
+ *    (report-definitions.ts); rotation/retention from completed
  *    placements; ratings the klant GAVE; sign-off SLA = submit → client-sign latency.
  *  - buildClientTrends(): pure 8-week trends over client_metrics_daily snapshot rows
  *    (KPI-1), reusing the metrics-history re-shapers + the shared noise guard.
  */
-import { and, desc, eq, inArray, sql } from "drizzle-orm";
+import { and, desc, eq, inArray, lte, sql } from "drizzle-orm";
+import { alias } from "drizzle-orm/pg-core";
 
 import { db } from "@/lib/db/client";
 import { chefs, clients, placements, ratings, shiftHours, shifts } from "@/lib/db/schema";
@@ -21,6 +23,7 @@ import {
   type ClientMetricsDaily,
   type PeriodDelta,
 } from "@/lib/domain/metrics-history";
+import { agreedShift, filledPlaces } from "@/lib/domain/report-definitions";
 
 /** shift_hours statuses that count as actually-worked, paid-grade hours. */
 const FINAL_HOURS_STATUSES = ["admin_approved", "exported"] as const;
@@ -47,28 +50,24 @@ export type ClientSummary = {
 };
 
 export async function getClientSummary(clientId: string): Promise<ClientSummary> {
-  const [[shiftStats], [filled], [money], chefRows, [rating], [signoff], [pending]] = await Promise.all([
+  const s = alias(shifts, "s"); // the name report-definitions expects
+  const [[shiftStats], [places], [money], chefRows, [rating], [signoff], [pending]] = await Promise.all([
     db
       .select({
         total: sql<number>`count(*)::int`,
         completed: sql<number>`count(*) filter (where ${shifts.status} = 'completed')::int`,
         open: sql<number>`count(*) filter (where ${shifts.status} = 'open')::int`,
-        upcoming: sql<number>`count(*) filter (where ${shifts.startsAt} > now())::int`,
-        realizedSlots: sql<number>`coalesce(sum(${shifts.headcount}) filter (where ${shifts.startsAt} <= now()), 0)::int`,
+        upcoming: sql<number>`count(*) filter (where ${shifts.startsAt} > now() and ${shifts.status} <> 'cancelled')::int`,
       })
       .from(shifts)
       .where(eq(shifts.clientId, clientId)),
     db
-      .select({ filled: sql<number>`count(*)::int` })
-      .from(placements)
-      .innerJoin(shifts, eq(shifts.id, placements.shiftId))
-      .where(
-        and(
-          eq(shifts.clientId, clientId),
-          sql`${shifts.startsAt} <= now()`,
-          inArray(placements.status, ["confirmed", "completed"]),
-        ),
-      ),
+      .select({
+        slots: sql<number>`coalesce(sum(${s.headcount}), 0)::int`,
+        filled: sql<number>`coalesce(sum(${filledPlaces}), 0)::int`,
+      })
+      .from(s)
+      .where(and(agreedShift, eq(s.clientId, clientId), lte(s.startsAt, sql`now()`))),
     db
       .select({
         minutes: sql<number>`coalesce(sum(${shiftHours.workedMinutes}), 0)::int`,
@@ -100,8 +99,8 @@ export async function getClientSummary(clientId: string): Promise<ClientSummary>
       .where(
         and(
           eq(shiftHours.clientId, clientId),
-          sql`${shiftHours.clientSignedAt} is not null`,
-          sql`${shiftHours.submittedAt} is not null`,
+          // An older signature is about an earlier version of these hours.
+          sql`${shiftHours.clientSignedAt} >= ${shiftHours.submittedAt}`,
         ),
       ),
     db
@@ -110,14 +109,13 @@ export async function getClientSummary(clientId: string): Promise<ClientSummary>
       .where(
         and(
           eq(shiftHours.clientId, clientId),
-          sql`${shiftHours.clientSignedAt} is null`,
-          sql`${shiftHours.submittedAt} is not null`,
+          eq(shiftHours.status, "submitted"),
         ),
       ),
   ]);
 
-  const realizedSlots = shiftStats?.realizedSlots ?? 0;
-  const realizedFilled = filled?.filled ?? 0;
+  const realizedSlots = places?.slots ?? 0;
+  const realizedFilled = places?.filled ?? 0;
   const spendCents = money?.spend ?? 0;
   const loonCostCents = money?.loon ?? 0;
   const avgMin = signoff?.avgMin != null ? Number(signoff.avgMin) : null;
@@ -250,7 +248,7 @@ export async function getClientHealthVerdicts(
       .select({
         clientId: shifts.clientId,
         completed: sql<number>`count(*) filter (where ${shifts.status} = 'completed')::int`,
-        upcoming: sql<number>`count(*) filter (where ${shifts.startsAt} > now())::int`,
+        upcoming: sql<number>`count(*) filter (where ${shifts.startsAt} > now() and ${shifts.status} <> 'cancelled')::int`,
       })
       .from(shifts)
       .where(inArray(shifts.clientId, clientIds))
@@ -283,10 +281,10 @@ export async function getClientHealthVerdicts(
     db
       .select({
         clientId: shiftHours.clientId,
-        pending: sql<number>`count(*) filter (where ${shiftHours.clientSignedAt} is null and ${shiftHours.submittedAt} is not null)::int`,
+        pending: sql<number>`count(*) filter (where ${shiftHours.status} = 'submitted')::int`,
         avgMin: sql<
           number | null
-        >`avg(extract(epoch from (${shiftHours.clientSignedAt} - ${shiftHours.submittedAt})) / 60) filter (where ${shiftHours.clientSignedAt} is not null and ${shiftHours.submittedAt} is not null)`,
+        >`avg(extract(epoch from (${shiftHours.clientSignedAt} - ${shiftHours.submittedAt})) / 60) filter (where ${shiftHours.clientSignedAt} >= ${shiftHours.submittedAt})`,
       })
       .from(shiftHours)
       .where(inArray(shiftHours.clientId, clientIds))

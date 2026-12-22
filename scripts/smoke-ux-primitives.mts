@@ -91,11 +91,11 @@ const w = (rev: number, loon: number) => ({ revenueCents: rev, loonCostCents: lo
 const stripHtml = renderToStaticMarkup(
   React.createElement(MoneyStrip, { week: w(123400, 80000), month: w(5600000, 3000000), ytd: w(98765400, 50000000) }),
 );
-assert('shows "Deze week"', stripHtml.includes("Deze week"));
+assert('shows "Laatste 7 dagen"', stripHtml.includes("Laatste 7 dagen"));
 assert('shows "Laatste 30 dagen"', stripHtml.includes("Laatste 30 dagen"));
 assert('shows "Dit jaar"', stripHtml.includes("Dit jaar"));
 assert("formats euros (€ present)", stripHtml.includes("€"));
-assert('labels "marge" + "loonkost"', stripHtml.toLowerCase().includes("marge") && stripHtml.toLowerCase().includes("loonkost"));
+assert('labels "tariefmarge" + "uurtarief chefs"', stripHtml.toLowerCase().includes("tariefmarge") && stripHtml.toLowerCase().includes("uurtarief chefs"));
 
 // ---- 4. getPlatformRollups shape (dev DB) ----
 console.log("getPlatformRollups data feed (dev DB)");

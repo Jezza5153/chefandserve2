@@ -82,7 +82,7 @@ export default async function SpoedPage() {
   return (
     <div className="mx-auto max-w-xl">
       <Link href="/admin/business" className="font-ui text-[11px] uppercase tracking-[0.18em] text-burgundy hover:underline">
-        ← Dashboard
+        ← Vandaag
       </Link>
       <h1 className="mt-3 font-serif text-3xl text-ink-900">
         <span className="mr-2 rounded bg-red-700 px-2 py-0.5 font-ui text-sm font-bold uppercase tracking-[0.1em] text-white">Spoed</span>

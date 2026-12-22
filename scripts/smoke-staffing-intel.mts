@@ -102,19 +102,19 @@ console.log("\n── PR-3.1 match explanation ──");
   assert("strong reasons: eerder hier (3×)", strong.reasons.includes("eerder hier (3×)"));
   assert("strong reasons: beschikbaar", strong.reasons.includes("beschikbaar"));
   assert("strong reasons: dichtbij (8 km)", strong.reasons.includes("dichtbij (8 km)"));
-  assert("strong reasons: gezonde marge", strong.reasons.includes("gezonde marge"));
+  assert("strong reasons: goede tariefmarge", strong.reasons.includes("goede tariefmarge"));
   assert("strong → no warnings", strong.warnings.length === 0, strong.warnings.join(","));
   assert("strong → no nextCheck", strong.nextCheck.length === 0, strong.nextCheck.join(","));
 
   const risky = si.getChefMatchExplanation({ matchScore: 60, marginTone: "negative", distanceKm: 50, isBlocked: true });
-  assert("risky warns: negatieve marge", risky.warnings.includes("negatieve marge"));
+  assert("risky warns: negatieve tariefmarge", risky.warnings.includes("negatieve tariefmarge"));
   assert("risky warns: ver weg (50 km)", risky.warnings.includes("ver weg (50 km)"));
   assert("risky warns: door klant geblokkeerd", risky.warnings.includes("door klant geblokkeerd"));
   assert("risky nextCheck: beschikbaarheid bevestigen", risky.nextCheck.includes("beschikbaarheid bevestigen"));
   assert("risky nextCheck: tarief opvragen", risky.nextCheck.includes("tarief opvragen"));
 
   const low = si.getChefMatchExplanation({ matchScore: 70, marginTone: "low", rateCents: 2500, availability: "available" });
-  assert("low margin → lage marge warning", low.warnings.includes("lage marge"));
+  assert("low margin → lage tariefmarge warning", low.warnings.includes("lage tariefmarge"));
   assert("low margin (rate+avail known) → no nextCheck", low.nextCheck.length === 0, low.nextCheck.join(","));
 }
 
