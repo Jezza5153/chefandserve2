@@ -2,6 +2,7 @@ import { NextResponse } from "next/server";
 import type { NextRequest } from "next/server";
 
 import { auth } from "@/lib/auth";
+import { setupComplete } from "@/lib/auth-guard";
 import { isImpersonationDeniedPath } from "@/lib/impersonation-denylist";
 import { TWOFA_COOKIE_NAME, validateCookieValue } from "@/lib/totp-cookie";
 
@@ -21,6 +22,7 @@ import { TWOFA_COOKIE_NAME, validateCookieValue } from "@/lib/totp-cookie";
  */
 
 const APP_PATH_PREFIXES = ["/login", "/verify", "/admin", "/chef", "/client"];
+const CALENDAR_FEEDS = ["/chef/calendar.ics", "/client/calendar.ics", "/admin/business/calendar.ics"];
 const SYSTEM_ROUTES = ["/admin/system", "/admin/users", "/admin/roles"];
 
 const TOTP_ENFORCE = process.env.TOTP_ENFORCE === "true";
@@ -36,13 +38,12 @@ export default auth(async (request: NextRequest & {
 }) => {
   const path = request.nextUrl.pathname;
 
-  // Calendar ICS feeds (/chef/calendar.ics, /client/calendar.ics) are
-  // token-authed by their own route handlers (?token=…). External calendar
-  // apps (Google/Apple) send NO session cookie, so the auth gate below would
-  // redirect them to /login and the subscription would return HTML instead of
-  // the .ics payload. Let these specific paths through BEFORE the auth gate.
-  // Scoped to the exact filename so nothing else is exposed.
-  if (path.endsWith("/calendar.ics")) {
+  // Calendar ICS feeds are token-authed by their own route handlers
+  // (?token=…). External calendar apps (Google/Apple) send NO session cookie,
+  // so the auth gate below would redirect them to /login and the subscription
+  // would return HTML instead of the .ics payload. Let these specific paths
+  // through BEFORE the auth gate.
+  if (CALENDAR_FEEDS.includes(path)) {
     return NextResponse.next();
   }
 
@@ -83,12 +84,13 @@ export default auth(async (request: NextRequest & {
 
   // Setup-wizard gate (PR-S2D) — internal users must complete password +
   // TOTP before reaching any other admin page. Forced regardless of
-  // TOTP_ENFORCE. /admin/account/setup/* is the wizard itself.
+  // TOTP_ENFORCE. /admin/account/setup/* is the wizard itself. `requireRole` and
+  // `requirePermission` check the same.
   if (
     needsAuth &&
-    request.auth?.user?.kind === "internal" &&
+    request.auth?.user &&
     !path.startsWith("/admin/account/setup") &&
-    (!request.auth.user.hasPassword || !request.auth.user.totpEnabled)
+    !setupComplete(request.auth.user)
   ) {
     const url = new URL("/admin/account/setup", request.url);
     return NextResponse.redirect(url);

@@ -1,9 +1,8 @@
 /**
  * Setup step 2 — scan TOTP QR + verify code.
  *
- * Mirrors the standalone /admin/account/2fa enrollment flow but wraps it
- * in the wizard chrome, then redirects to the recovery-codes step on
- * success instead of the codes route.
+ * On success it goes on to the recovery-codes step. Replacing an active
+ * authenticator starts at /admin/account/2fa/disable.
  */
 
 import { cookies } from "next/headers";
@@ -13,15 +12,9 @@ import { eq } from "drizzle-orm";
 import { db } from "@/lib/db/client";
 import { recordAuditFromRequest } from "@/lib/audit";
 import { users } from "@/lib/db/schema";
+import { enrollAuthenticator } from "@/lib/own-credentials";
 import { requireAuth } from "@/lib/permissions";
-import { generateAndPersist } from "@/lib/recovery-codes";
-import {
-  buildProvisioningUri,
-  buildQrDataUrl,
-  encryptSecret,
-  generateSecret,
-  verifyCode,
-} from "@/lib/totp";
+import { buildProvisioningUri, buildQrDataUrl, generateSecret } from "@/lib/totp";
 
 import { WizardShell } from "../_components/WizardShell";
 
@@ -66,27 +59,11 @@ async function confirm2FA(formData: FormData) {
   if (!code) {
     redirect("/admin/account/setup/2fa?error=missing-code");
   }
-  if (!verifyCode(setupSecret, code)) {
-    redirect("/admin/account/setup/2fa?error=wrong-code");
+  const enrolled = await enrollAuthenticator(session.user, { secret: setupSecret, code });
+  if (!enrolled.ok) {
+    redirect(`/admin/account/setup/2fa?error=${enrolled.error}`);
   }
-
-  const encrypted = await encryptSecret(setupSecret);
-
-  // Don't bump permissionsVersion — same reason as the password step: this
-  // is a self-action mid-wizard. The user's own JWT must survive the call.
-  // Other devices' 2FA gate is enforced via the cs_2fa_verified cookie
-  // which is per-device anyway.
-  await db
-    .update(users)
-    .set({
-      totpSecretEncrypted: encrypted,
-      totpEnabled: true,
-      totpEnrolledAt: new Date(),
-      updatedAt: new Date(),
-    })
-    .where(eq(users.id, session.user.id));
-
-  const recoveryCodes = await generateAndPersist(session.user.id);
+  const { recoveryCodes } = enrolled;
 
   await recordAuditFromRequest({
     userId: session.user.id,
@@ -187,7 +164,9 @@ export default async function Setup2FAPage({
         ? "Onjuiste code. Wacht tot je app de volgende code toont en probeer opnieuw."
         : params.error === "missing-code"
           ? "Vul de 6-cijferige code in."
-          : null;
+          : params.error === "viewing-as"
+            ? "Je bekijkt het portaal als iemand anders. Alleen die persoon kan 2FA instellen."
+            : null;
 
   return (
     <WizardShell current={2}>
