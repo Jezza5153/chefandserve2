@@ -4,7 +4,15 @@
  * chef_document passes its retention window. Degrades to null if R2 env is
  * absent so the worker can run DB-only in dev/test.
  */
-import { DeleteObjectCommand, S3Client } from "@aws-sdk/client-s3";
+import {
+  DeleteObjectCommand,
+  GetObjectCommand,
+  ListObjectsV2Command,
+  PutObjectCommand,
+  S3Client,
+} from "@aws-sdk/client-s3";
+
+import type { Store } from "./_backup";
 
 let cached: { client: S3Client; bucket: string } | null | undefined;
 
@@ -34,4 +42,38 @@ export async function deleteR2Object(key: string): Promise<void> {
   const r2 = getWorkerR2();
   if (!r2) throw new Error("R2 not configured");
   await r2.client.send(new DeleteObjectCommand({ Bucket: r2.bucket, Key: key }));
+}
+
+/**
+ * The bucket for backups. It has its own key: one leaked key must not reach both the documents
+ * and the backups.
+ */
+export function backupStore(): Store {
+  const { BACKUP_R2_BUCKET: Bucket, BACKUP_R2_ACCESS_KEY_ID, BACKUP_R2_SECRET_ACCESS_KEY, R2_BUCKET } = process.env;
+  const endpoint = process.env.BACKUP_R2_ENDPOINT ?? process.env.R2_ENDPOINT;
+  if (!Bucket || !BACKUP_R2_ACCESS_KEY_ID || !BACKUP_R2_SECRET_ACCESS_KEY || !endpoint) {
+    throw new Error("BACKUP_R2_BUCKET, BACKUP_R2_ACCESS_KEY_ID, BACKUP_R2_SECRET_ACCESS_KEY of het R2-adres ontbreekt");
+  }
+  if (Bucket === R2_BUCKET) throw new Error("BACKUP_R2_BUCKET is dezelfde bucket als die van de documenten");
+  const client = new S3Client({
+    region: "auto",
+    endpoint,
+    credentials: { accessKeyId: BACKUP_R2_ACCESS_KEY_ID, secretAccessKey: BACKUP_R2_SECRET_ACCESS_KEY },
+  });
+  return {
+    async put(Key, Body) {
+      await client.send(new PutObjectCommand({ Bucket, Key, Body }));
+    },
+    async get(Key) {
+      const { Body } = await client.send(new GetObjectCommand({ Bucket, Key }));
+      return Buffer.from(await Body!.transformToByteArray());
+    },
+    async list(Prefix) {
+      const { Contents = [] } = await client.send(new ListObjectsV2Command({ Bucket, Prefix }));
+      return Contents.map((o) => ({ name: o.Key!, at: o.LastModified! }));
+    },
+    async remove(Key) {
+      await client.send(new DeleteObjectCommand({ Bucket, Key }));
+    },
+  };
 }

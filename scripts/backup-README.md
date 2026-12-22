@@ -1,8 +1,9 @@
-# Chef & Serve — DB Backup + Restore
+# Chef & Serve — DB Backup + Restore on the Mac
 
-> Survival hatch until we ship a hosted backup service. Backups land on
-> the user's Mac Mini, encrypted (optional) with age. Restore drills
-> verify the backup is actually restorable.
+> The nightly backup is the job `backup` on Railway: see `workers/README.md`, "Backup".
+> This page is about the older, optional copy on the Mac Mini. It is not installed by itself,
+> it reads the address in `.env.local` (normally the test database), and it is only encrypted
+> when `age` is set up.
 
 ## What ships in this repo
 
@@ -67,7 +68,7 @@ cat ~/Backups/chefandserve2/backup.log | tail -20
 ```
 
 You should see a `dump-YYYY-MM-DD-HHMM.sql.gz.age` (or `.sql.gz` if no
-age) file plus a recent backup_runs row in the production DB.
+age) file plus a recent `backup_runs` row in the database it read from.
 
 ## Manual operations
 
@@ -121,15 +122,19 @@ Older files are deleted. `backup_runs` rows in the DB are kept forever
 
 ## Recovery worst-case path
 
+First choice: the nightly backup, with `scripts/restore-backup.ts`. All steps are in
+`workers/README.md`, "Restoring". Only when that one is not there, use a copy from this Mac:
+
 1. Get the most recent encrypted `dump-*.sql.gz.age` from `~/Backups/chefandserve2/`.
 2. Decrypt with `~/.ssh/chefandserve-backup.key`.
 3. `gunzip` → SQL.
 4. Run a fresh Neon DB (or spin up a temporary one).
 5. `psql ... < dump.sql` to restore.
-6. Reconnect the app to the new connection string in Vercel env.
+6. **Required (privacy law):** erase again whoever was erased after this copy was made. See
+   `docs/privacy/backup-erasure-policy.md`.
+7. Reconnect the app to the new connection string in Vercel env.
 
 ## Out of scope (future work)
 
-- Hosted backup target (S3 / Backblaze B2). Cheap and reliable.
 - Continuous WAL archiving (point-in-time recovery, not just daily snapshots).
 - pgvector index rebuild after restore (Phase 9+).
