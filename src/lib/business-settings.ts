@@ -125,7 +125,6 @@ export async function getDailyBriefingConfig(): Promise<DailyBriefingConfig> {
 
 /** Numeric fields the owner can tune; the rest fall back to the code defaults. */
 const MONEY_NUMERIC_KEYS = [
-  "minimumWageHour",
   "vacationPct",
   "payrollEffectiveTaxPct",
   "noKortingExtraPct",

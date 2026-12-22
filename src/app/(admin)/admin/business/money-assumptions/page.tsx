@@ -10,6 +10,7 @@ import { revalidatePath } from "next/cache";
 import { redirect } from "next/navigation";
 
 import { getMoneyAssumptions, setMoneyAssumptions } from "@/lib/business-settings";
+import { eur } from "@/lib/money";
 import { recordAuditFromRequest } from "@/lib/audit";
 import { requirePermission } from "@/lib/permissions";
 
@@ -17,7 +18,6 @@ export const metadata = { title: "Geld-aannames" };
 export const dynamic = "force-dynamic";
 
 const FIELDS: { key: string; label: string; suffix: string; step: string }[] = [
-  { key: "minimumWageHour", label: "Minimumloon per uur (€, 21+)", suffix: "€", step: "0.01" },
   { key: "vacationPct", label: "Vakantiegeld", suffix: "%", step: "0.1" },
   { key: "payrollEffectiveTaxPct", label: "Payroll: effectieve loonheffing (indicatie)", suffix: "%", step: "0.1" },
   { key: "noKortingExtraPct", label: "Extra inhouding zonder loonheffingskorting", suffix: "%", step: "0.1" },
@@ -86,6 +86,10 @@ export default async function MoneyAssumptionsPage({
       ) : null}
 
       <form action={save} className="mt-6 space-y-4 rounded-lg border border-ink-200 bg-white p-6">
+        <p className="flex flex-wrap items-center justify-between gap-3 text-sm text-ink-800">
+          <span>Minimumloon per uur (21+), volgens de wet. Past zichzelf aan.</span>
+          <span>{eur(Math.round(a.minimumWageHour * 100))}</span>
+        </p>
         {FIELDS.map((f) => (
           <label key={f.key} className="flex flex-wrap items-center justify-between gap-3">
             <span className="text-sm text-ink-800">{f.label}</span>
