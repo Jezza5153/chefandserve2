@@ -13,7 +13,7 @@ export function ClientRequestForm({ form }: { form: FormDTO }) {
       send={submitClientRequestAction}
       submitLabel="Aanvraag versturen"
       privacyNote="We gebruiken deze gegevens om de aanvraag te behandelen."
-      doneTitle="Bedankt voor je aanvraag!"
+      doneTitle="Bedankt voor uw aanvraag!"
       doneText={NEXT_STEP.client}
     />
   );

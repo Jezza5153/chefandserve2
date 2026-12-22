@@ -78,6 +78,7 @@ async function sendMessage() {
 }
 
 const to = (address: string) => mails.filter((m) => m.to.includes(address));
+const readable = (html: string) => html.replace(/<(style|head)[^>]*>.*?<\/\1>/gs, " ").replace(/<[^>]+>/g, " ");
 
 test("a staff request reaches the office and the sender hears what happens next", async () => {
   const res = await sendRequest();
@@ -88,6 +89,8 @@ test("a staff request reaches the office and the sender hears what happens next"
   const [confirmation] = to("anna@test.invalid");
   assert.match(confirmation!.html, /Hallo Anna,/);
   assert.match(confirmation!.html, /binnen 4 werkuren/);
+  assert.equal(confirmation!.subject, "We hebben uw aanvraag ontvangen");
+  assert.doesNotMatch(readable(confirmation!.html), /\b(je|jij|jou|jouw)\b/i);
   assert.match(confirmation!.html, /\+31 6 25 18 23 59/);
   assert.equal(confirmation!.reply_to, "info@chefandserve.nl");
 
@@ -99,7 +102,9 @@ test("a staff request reaches the office and the sender hears what happens next"
 
 test("a chef who signs up hears when we call", async () => {
   assert.ok((await sendApplication()).ok);
-  assert.match(to("sam@test.invalid")[0]!.html, /binnen één werkdag/);
+  const [confirmation] = to("sam@test.invalid");
+  assert.match(confirmation!.html, /binnen één werkdag/);
+  assert.doesNotMatch(readable(confirmation!.html), /\b(u|uw)\b/i);
   assert.match(to("owner@test.invalid")[0]!.html, /Sam Kok/);
 });
 

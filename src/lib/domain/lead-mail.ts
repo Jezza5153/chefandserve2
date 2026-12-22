@@ -116,6 +116,30 @@ export async function mailOfficeAboutLead(args: {
   if (!reached) await tellOwners(lead);
 }
 
+/** A client is addressed with "u" and a chef with "je", as on the site. */
+const CONFIRMATION = {
+  client: {
+    subject: "We hebben uw aanvraag ontvangen",
+    title: "Uw aanvraag is binnen",
+    lines: [
+      `Bedankt voor uw aanvraag bij ${site.name}.`,
+      `Wat gebeurt er nu? ${NEXT_STEP.client} U hoeft nu niets te doen.`,
+      `Haast, of wilt u iets aanvullen? Bel ${site.phoneDisplay} of beantwoord deze mail.`,
+      "Heeft u dit formulier niet zelf ingevuld? Dan kunt u deze mail weggooien.",
+    ],
+  },
+  chef: {
+    subject: "We hebben je aanmelding ontvangen",
+    title: "Je aanmelding is binnen",
+    lines: [
+      `Bedankt voor je aanmelding bij ${site.name}.`,
+      `Wat gebeurt er nu? ${NEXT_STEP.chef} Je hoeft nu niets te doen.`,
+      `Haast, of wil je iets aanvullen? Bel ${site.phoneDisplay} of beantwoord deze mail.`,
+      "Heb je dit formulier niet zelf ingevuld? Dan kun je deze mail weggooien.",
+    ],
+  },
+} as const;
+
 /**
  * Tells the sender that it arrived and what happens next.
  *
@@ -129,23 +153,17 @@ export async function confirmLeadToSender(args: {
 }): Promise<void> {
   const { lead, email } = args;
   if (!email) return;
-  const isChef = lead.kind === "chef";
+  const text = CONFIRMATION[lead.kind];
   const first = args.fullName?.trim().split(/\s+/)[0] ?? "";
   const greeting = /^\p{L}[\p{L}'-]{0,29}$/u.test(first) ? `Hallo ${first},` : "Hallo,";
   try {
     const sent = await sendInTime({
       to: email,
-      subject: isChef ? "We hebben je aanmelding ontvangen" : "We hebben je aanvraag ontvangen",
+      subject: text.subject,
       replyTo: site.email,
       react: createElement(OwnerMessageEmail, {
-        title: isChef ? "Je aanmelding is binnen" : "Je aanvraag is binnen",
-        body: [
-          greeting,
-          `Bedankt voor je ${isChef ? "aanmelding" : "aanvraag"} bij ${site.name}.`,
-          `Wat gebeurt er nu? ${NEXT_STEP[lead.kind]} Je hoeft nu niets te doen.`,
-          `Haast, of wil je iets aanvullen? Bel ${site.phoneDisplay} of beantwoord deze mail.`,
-          "Heb je dit formulier niet zelf ingevuld? Dan kun je deze mail weggooien.",
-        ].join("\n\n"),
+        title: text.title,
+        body: [greeting, ...text.lines].join("\n\n"),
       }),
     });
     if (!sent.ok) return await logMailFailure(lead, "Bevestiging aan de afzender", sent.error, "warning");

@@ -10,11 +10,13 @@
  * and ADD custom fields in the builder; they cannot delete/retype system fields.
  *
  * Idempotency: deterministic text IDs + onConflictDoNothing on the PK. Re-running
- * never duplicates and never clobbers planner edits made in the builder.
+ * never duplicates and never clobbers planner edits made in the builder. To improve a
+ * standard text, put the old one in `earlier`: a form that still has it gets the new one.
  */
 
 import "../../../scripts/lib/ops-db.mjs";
 
+import { and, eq, isNull } from "drizzle-orm";
 import { drizzle } from "drizzle-orm/neon-http";
 import { neon } from "@neondatabase/serverless";
 
@@ -33,9 +35,16 @@ type SeedField = {
   options?: FieldOption[];
   validation?: FieldValidation;
   documentType?: string;
+  earlier?: { label?: string; placeholder?: string };
 };
 
-type SeedSection = { id: string; title: string; description?: string; fields: SeedField[] };
+type SeedSection = {
+  id: string;
+  title: string;
+  description?: string;
+  fields: SeedField[];
+  earlier?: { title: string };
+};
 
 const FORM = {
   id: "form_chef_onboarding",
@@ -241,6 +250,7 @@ type FormDef = {
   audience: string;
   status: "draft" | "published" | "archived";
   version: number;
+  earlier?: { description: string };
 };
 
 /** Stage-1: the SHORT public apply form. Fully admin-editable (custom fields).
@@ -307,16 +317,21 @@ const CLIENT_REQUEST_FORM: FormDef = {
   slug: "client-request",
   title: "Horecapersoneel aanvragen",
   description:
-    "Laat weten wat je zoekt — we koppelen je binnen 4 werkuren aan de juiste chefs, koks of bediening.",
+    "Laat weten wie u zoekt. Maarten of Gina kijkt er binnen 4 werkuren naar en neemt contact met u op.",
   audience: "client",
   status: "published",
   version: 1,
+  earlier: {
+    description:
+      "Laat weten wat je zoekt — we koppelen je binnen 4 werkuren aan de juiste chefs, koks of bediening.",
+  },
 };
 
 const CLIENT_REQUEST_SECTIONS: SeedSection[] = [
   {
     id: "sec_cr_1",
-    title: "Jouw aanvraag",
+    title: "Uw aanvraag",
+    earlier: { title: "Jouw aanvraag" },
     fields: [
       { key: "full_name", type: "text", label: "Naam", required: true },
       { key: "company", type: "text", label: "Bedrijf / locatie", required: true },
@@ -326,7 +341,8 @@ const CLIENT_REQUEST_SECTIONS: SeedSection[] = [
       {
         key: "role_sought",
         type: "select",
-        label: "Wat zoek je?",
+        label: "Wat zoekt u?",
+        earlier: { label: "Wat zoek je?" },
         required: true,
         options: [
           { value: "chef", label: "Chef / kok" },
@@ -352,7 +368,13 @@ const CLIENT_REQUEST_SECTIONS: SeedSection[] = [
           { value: "corporate", label: "Corporate / bedrijfsrestaurant" },
         ],
       },
-      { key: "date_needed", type: "date", label: "Wanneer heb je iemand nodig?" },
+      {
+        key: "date_needed",
+        type: "date",
+        label: "Wanneer heeft u iemand nodig?",
+        validation: { notPast: true },
+        earlier: { label: "Wanneer heb je iemand nodig?" },
+      },
       {
         key: "headcount",
         type: "number",
@@ -363,7 +385,10 @@ const CLIENT_REQUEST_SECTIONS: SeedSection[] = [
         key: "message",
         type: "textarea",
         label: "Toelichting",
-        placeholder: "Vertel kort wat je zoekt, voor welke dagen/uren, en eventuele wensen.",
+        placeholder: "Vertel kort wat u zoekt, voor welke dagen/uren, en eventuele wensen.",
+        earlier: {
+          placeholder: "Vertel kort wat je zoekt, voor welke dagen/uren, en eventuele wensen.",
+        },
       },
     ],
   },
@@ -548,6 +573,12 @@ async function seedFormDef(
       version: def.version,
     })
     .onConflictDoNothing({ target: forms.id });
+  if (def.earlier) {
+    await dbClient
+      .update(forms)
+      .set({ description: def.description })
+      .where(and(eq(forms.id, def.id), eq(forms.description, def.earlier.description)));
+  }
 
   let sectionOrder = 0;
   for (const section of sections) {
@@ -561,13 +592,20 @@ async function seedFormDef(
         sortOrder: sectionOrder++,
       })
       .onConflictDoNothing({ target: formSections.id });
+    if (section.earlier) {
+      await dbClient
+        .update(formSections)
+        .set({ title: section.title })
+        .where(and(eq(formSections.id, section.id), eq(formSections.title, section.earlier.title)));
+    }
 
     let fieldOrder = 0;
     for (const f of section.fields) {
+      const id = `fld_${def.idPrefix}_${f.key}`;
       await dbClient
         .insert(formFields)
         .values({
-          id: `fld_${def.idPrefix}_${f.key}`,
+          id,
           formId: def.id,
           sectionId: section.id,
           kind,
@@ -586,6 +624,21 @@ async function seedFormDef(
           documentType: (f.documentType ?? null) as never,
         })
         .onConflictDoNothing({ target: formFields.id });
+      for (const text of ["label", "placeholder"] as const) {
+        const old = f.earlier?.[text];
+        if (!old) continue;
+        await dbClient
+          .update(formFields)
+          .set({ [text]: f[text] })
+          .where(and(eq(formFields.id, id), eq(formFields[text], old)));
+      }
+      // The builder cannot set a rule, so a field without one is from before the rule existed.
+      if (f.validation) {
+        await dbClient
+          .update(formFields)
+          .set({ validation: f.validation })
+          .where(and(eq(formFields.id, id), isNull(formFields.validation)));
+      }
     }
   }
 }
