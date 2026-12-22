@@ -9,13 +9,14 @@
  * same style as `domain/hours.ts`. Page-level server actions wrap these.
  */
 
-import { and, eq, inArray } from "drizzle-orm";
+import { and, eq, inArray, notExists } from "drizzle-orm";
 
 import { db } from "@/lib/db/client";
 import { recordAuditFromRequest } from "@/lib/audit";
 import {
   chefs,
   clients,
+  privacyErasureTombstones,
   privacyRequestMessages,
   privacyRequests,
   users,
@@ -26,6 +27,8 @@ import { PrivacyRequestReceivedAdminEmail } from "@/emails/PrivacyRequestReceive
 import { sendEmail } from "@/lib/email";
 import { recordEmailMessage } from "@/lib/integrations";
 import { recipientsFor } from "@/lib/notifications";
+
+import { isErasedMail } from "./privacy-subject";
 
 const APP_URL = process.env.NEXT_PUBLIC_APP_URL ?? "";
 const SLA_DAYS = 30;
@@ -51,7 +54,7 @@ async function resolveRequesterContact(req: {
       .from(users)
       .where(eq(users.id, req.userId))
       .limit(1);
-    if (u?.email) return { email: u.email, name: u.name ?? req.requesterName };
+    if (u?.email && !isErasedMail(u.email)) return { email: u.email, name: u.name ?? req.requesterName };
   }
   return { email: req.requesterEmail, name: req.requesterName };
 }
@@ -130,6 +133,19 @@ export async function createPrivacyRequest(args: {
 
   return { ok: true, id: row.id };
 }
+
+/** Still open for a decision. Once the erasure has begun only the erasure itself closes the request. */
+const undecided = (requestId: string) =>
+  and(
+    eq(privacyRequests.id, requestId),
+    inArray(privacyRequests.status, ["pending", "in_progress"]),
+    notExists(
+      db
+        .select({ id: privacyErasureTombstones.id })
+        .from(privacyErasureTombstones)
+        .where(eq(privacyErasureTombstones.privacyRequestId, requestId)),
+    ),
+  );
 
 export async function claimPrivacyRequest(args: {
   requestId: string;
@@ -276,12 +292,7 @@ export async function withdrawRequest(args: {
   const updated = await db
     .update(privacyRequests)
     .set({ status: "withdrawn", decisionNotes: args.notes ?? null, updatedAt: new Date() })
-    .where(
-      and(
-        eq(privacyRequests.id, args.requestId),
-        inArray(privacyRequests.status, ["pending", "in_progress"]),
-      ),
-    )
+    .where(undecided(args.requestId))
     .returning({ id: privacyRequests.id });
   if (updated.length === 0) return { ok: false };
   await recordAuditFromRequest({
@@ -309,12 +320,7 @@ export async function decidePrivacyRequest(args: {
       decisionNotes: args.decisionNotes ?? null,
       updatedAt: new Date(),
     })
-    .where(
-      and(
-        eq(privacyRequests.id, args.requestId),
-        inArray(privacyRequests.status, ["pending", "in_progress"]),
-      ),
-    )
+    .where(undecided(args.requestId))
     .returning({
       id: privacyRequests.id,
       type: privacyRequests.type,
@@ -438,12 +444,7 @@ export async function applyCorrection(args: {
       handledBy: args.actorId,
       updatedAt: new Date(),
     })
-    .where(
-      and(
-        eq(privacyRequests.id, args.requestId),
-        inArray(privacyRequests.status, ["pending", "in_progress"]),
-      ),
-    )
+    .where(undecided(args.requestId))
     .returning({
       id: privacyRequests.id,
       userId: privacyRequests.userId,

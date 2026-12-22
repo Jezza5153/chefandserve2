@@ -1,8 +1,13 @@
 # PII Inventory — chefandserve2.0
 
-> **SOURCE OF TRUTH** for AVG/GDPR data-subject requests (DSAR). Drives the scope of
-> data-export packages (art. 15 access / art. 20 portability) and erasure (art. 17).
-> Generated against `src/lib/db/schema.ts`. **One row per table — all 51 tables in the schema are listed.**
+> The reasoning behind AVG/GDPR data-subject requests (DSAR): data-export packages (art. 15 access /
+> art. 20 portability) and erasure (art. 17).
+>
+> **The list the code works from is `src/lib/domain/privacy-register.ts`**: every table in the database, with
+> what is erased, what stays and why, and what the person gets to see. Tables without a person are on the short
+> list `NO_PERSON` there, with the reason. `tests/db/privacy-erasure.test.ts` compares both with the real
+> database and fails when a table is missing. The table below explains the choices for the older tables; where
+> the two differ, the register is right.
 >
 > Two data-subject types hold PII: **chefs** and **klant contact persons**. Internal
 > (Maarten/Jezza) users also have account PII but are not external data subjects.
@@ -47,7 +52,7 @@
 | **permissions** | — | No | Exclude (system config) | — | Erase (config) | No | Lifetime of system | None |
 | **role_permissions** | — | No | Exclude (mapping) | — | Erase (config) | No | Lifetime of system | None |
 | **user_roles** | `userId`, `grantedBy` (both internal users) | Indirect | Exclude (internal RBAC) | — | Erase (cascade) | No | While account active | Contains `grantedBy` (another admin) — internal only, do not export |
-| **audit_log** | `userId` (actor), `ip`, `userAgent`, `before`/`after` jsonb (may embed PII snapshots) | Yes | **Redact** — give the subject their own actions; redact other userIds and unrelated `before`/`after` snapshots | Exclude (not provided-by-subject) | **Retain** (security + accountability) | **Yes** (accountability) | Security window (see matrix, e.g. 1–2y) | **High** — holds actor id + other users' ids + arbitrary mutation snapshots. Filter to subject; redact others |
+| **audit_log** | `userId` (actor), `ip`, `userAgent`, `before`/`after` jsonb (may embed PII snapshots) | Yes | **Redact** — give the subject their own actions; redact other userIds and unrelated `before`/`after` snapshots | Exclude (not provided-by-subject) | **Retain** (security + accountability) | **Yes** (accountability) | Security window (see matrix, e.g. 1–2y) | **High** — holds actor id + other users' ids + arbitrary mutation snapshots. Not in the package; the package says so. On erasure `before`/`after` of rows about the subject are emptied |
 | **error_log** | `userId`, `userAgent`, `context` jsonb (may incidentally hold PII), `stack` | No (diagnostics) | Exclude (security/ops internals) | Exclude | Retain (debug window) then purge | Soft (ops) | Short ops window | Stacks/context may name third parties — internal only |
 | **webhooks_received** | `payload` jsonb = raw Jotform/Payingit body (names, emails, phones) | Yes (raw) | **Exclude raw payload** — point to the structured submission instead | Exclude | Erase (purge after processing window) | No | Replay/forensics window | **High** — raw third-party-shaped payload; never export raw bytes |
 | **user_recovery_codes** | `codeHash` (bcrypt) tied to userId | No (credentials) | Exclude | Exclude | Erase (deleted when 2FA disabled / cascade) | No | While 2FA enrolled | Security internals — never export |
@@ -90,7 +95,7 @@
 | **shift_hour_corrections** | `reason`, deltas (minutes/amounts), `createdBy`/`approvedBy` (internal), links a `shiftHours` row | Yes (financial) | **Redact** — chef gets corrections to their own hours; strip internal approver identity & client-side deltas | Exclude (financial admin) | **RETAIN — part of payroll administration** | **Yes (7y bewaarplicht)** | **7 years** | **High** — financial correction record; retain, redact counterparty/internal fields |
 | **placement_comments** | `body` (free-text), `authorUserId`, `authorKind`, `visibility`, links a placement (→ chef + klant) | Yes | **Redact by `visibility`** — export only rows the subject is allowed to see (`client_visible` to that klant, `chef_visible` to that chef); **never** export `internal` (admin/matching) comments | Exclude (operational) | Erase free-text on request unless dispute/administration-relevant | No | Operational window | **High** — explicitly designed for multi-actor scoping. A comment may *name another person*. Honour `visibility` strictly; never leak `internal` |
 | **client_contacts** | `name`, `email`, `phone`, `role` | Yes (contact person) | Full to that contact person (their own row). To a *different* contact at the same klant → **Redact** colleagues | Full (their contact details) | **Erase/anonymise** the contact on request unless tied to retained administration | No (contact directory) | While client active + window | Medium — a klant has *multiple* contacts; one contact's DSAR must not reveal colleagues |
-| **chef_metrics_daily** | `chefId` + per-day aggregate measures (hours/pay/revenue/margin cents, completed shifts, rating sum/count, reliability rollups) | Indirect (derived — no name/contact/account data) | **Exclude (derived)** — reproducible from `shift_hours`/`placements`/`ratings`/`chef_events`; not a primary record | Exclude (derived, not subject-provided) | **Cascades on hard-delete** (`ON DELETE CASCADE`); under standard soft-delete (anonymise-in-place) the row persists but carries **no direct PII** (id + aggregates only) | No (derived; mirrors the 7y-held hours it sums) | Tied to source / rolling analytics | Low — aggregates keyed by id, no direct PII |
+| **chef_metrics_daily** | `chefId` + per-day aggregate measures (hours/pay/revenue/margin cents, completed shifts, rating sum/count, reliability rollups) | Indirect (derived — no name/contact/account data) | Own hours, pay and counts per day; no revenue, margin or ratings | Exclude (derived, not subject-provided) | **Cascades on hard-delete** (`ON DELETE CASCADE`); under standard soft-delete (anonymise-in-place) the row persists but carries **no direct PII** (id + aggregates only) | No (derived; mirrors the 7y-held hours it sums) | Tied to source / rolling analytics | Low — aggregates keyed by id, no direct PII |
 | **client_metrics_daily** | `clientId` + per-day aggregates (shifts/slots/filled, spend/loonkost/margin cents, rating sum/count, approval-SLA) | Indirect (derived business aggregate) | **Exclude (derived)** — reproducible from source tables | Exclude (derived) | **Cascades on hard-delete**; under soft-delete the id+aggregate row persists (no direct PII) | No (derived) | Tied to source / rolling analytics | Low — business aggregates, no direct PII |
 
 ---
@@ -103,13 +108,14 @@
    the canonical tables (chefs/clients/shift_hours/etc.) and export those instead.
 2. **Never export private admin notes.** `chefs.notes` and `clients.notes` are Maarten's tribal knowledge
    (subjective opinions, commercial judgement). Likewise `placements.notes` + `matchScore`, `contact_logs.note`,
-   `placement_comments` with `visibility='internal'`, and all `decisionNotes`/`identityNotes` fields. These are
-   internal-only and must be stripped from any art. 15 access package.
+   `placement_comments` with `visibility='internal'`, and `identityNotes`. These are internal-only and must be
+   stripped from any art. 15 access package. The package says that they were left out. An answer the subject
+   already received (`decisionNotes` on a request, `rejectionReason` on a document) is included.
 3. **Never export security/audit internals.** `passwordHash`, `totpSecretEncrypted`, `calendarTokenSecret`,
    `auth_accounts` tokens, `user_recovery_codes`, `recovery_intents`, `rate_limits`, `integration_connections.configEncrypted`.
    These are credentials/defences, not personal data the subject is entitled to receive.
 4. **For linked/relationship rows, include own context only and redact unrelated people.**
-   - `audit_log` → filter to `userId` = subject; redact other actors' ids and unrelated `before`/`after` snapshots.
+   - `audit_log` → left out, and the package says so.
    - `placement_comments` → filter by `visibility` to what the subject may see; never reveal other actors' internal scope.
    - `email_messages` → only rows where `toEmail` = the subject's address; never expose other recipients.
    - `integration_outbox` → never the raw payload (holds client billing).
@@ -127,12 +133,24 @@
 
 ## Erasure mechanics
 
-- Tables with a `deletedAt` column support **anonymise-in-place / soft-delete**: `chefs`, `clients`,
-  `chef_documents`. For these, erasure = null the PII columns + set `deletedAt` (preserves FK integrity for
-  retained financial rows) and queue the R2 object purge (`chef_documents`).
-- Tables without `deletedAt` that are **not** under legal hold can be hard-deleted on cascade when the parent
-  `users`/`chefs`/`clients` row is removed (most `onDelete: "cascade"` children: `notifications`,
-  `chef_availability`, `consent_log` — note consent is retained for proof, so suppress rather than delete).
+- **Who it is about.** `resolveSubject` looks for the account, the mail address, every chef profile and client
+  with that account or address, contact persons, applications and the form a profile was made from (with the older
+  address on it). One person can have several of each. The screen says how many were found, and under which names.
+- **Order.** Files first, then everything in the database in one transaction: all or nothing. Running it again is
+  harmless and finishes what was left.
+- **Rows.** Per table in the register: deleted, emptied (`chefs`, `users`, submissions: the row stays without a
+  person, because hours and payments point to it), or kept with the reason.
+- **Text of others.** After that the full name, mail address and phone number of the person are replaced by `***` in
+  every other text and JSON column. A first name alone is not recognised. A name that is also (part of) the name
+  of somebody else or of a company is left alone, and the screen says so. The office has to look at those notes itself.
+- **Files.** Papers, unsent own invoices, receipts that were not approved, export packages, and everything else in the
+  folder of the chef. A file that cannot be deleted keeps its row (`r2_key`), the request stays open and the handler
+  gets a message. "Opnieuw proberen" on the request finishes it; until then nobody can close it by hand. There is no automatic
+  second try yet.
+- **Search index.** Rows of `ai_embeddings` about the person, or that mention them, are deleted.
+- **Kept as they are:** hours, corrections, surcharges, payroll lines, payments, invoices, own invoices that were sent
+  in, approved expenses and paid holiday allowance (7 years); proof of consent, the privacy request itself and its
+  messages, the signed agreement of a company.
 - The **derived KPI snapshots** (`chef_metrics_daily`, `client_metrics_daily`, KPI-1) have an
   `ON DELETE CASCADE` FK to `chefs`/`clients`, so a *hard* delete removes them. Because erasure of a
   chef/client is normally an **anonymise-in-place** (the row keeps its id, PII nulled), the snapshot rows
@@ -145,9 +163,9 @@
   to prove the erasure happened (`retained_entities_summary`), and to survive backup restore
   (`scripts/replay-erasure-tombstones.mjs`, PR-AVG-3). The erasure scope is also written to
   `privacy_requests.decisionNotes`.
-- Erasure + export are implemented in `src/lib/domain/privacy-{export,erasure,subject}.ts`. The redaction
-  allow-list above is enforced there and covered by `scripts/smoke-avg-erasure.mts` (30 assertions:
-  own-data present + 5 third-party fixtures excluded + legal-hold preservation + tombstone).
+- Erasure + export are implemented in `src/lib/domain/privacy-{register,subject,erasure,export,files}.ts` and
+  covered by `tests/db/privacy-erasure.test.ts`, which puts a chef, a contact person and somebody else in every
+  table and looks at what is left.
 
 ## PR-FB: native onboarding PII (chefs + form-builder)
 
@@ -164,11 +182,10 @@ The native onboarding (replacing Jotform) adds these to `chefs` and feeds the EA
 - **New `chef_documents` types:** `bsn_registration`, `id_copy_front`, `id_copy_back`, `bank_card` (+ existing
   `photo`/`cv`). Internal by default (`client_visible=false`); access only via short-lived presigned URLs.
 
-**Erasure** (`privacy-erasure.ts`): all the above `chefs` columns are nulled in the chef `.set({...})` and the
-chef's `chef_field_values` rows are deleted; the existing `chef_documents` soft-delete + R2 purge already covers
-the new document types.
+**Erasure**: every column of `chefs` that may be empty is emptied, so a column that is added later goes along by
+itself. `chef_field_values` and `chef_documents` are deleted, with the files.
 
-**Export** (`privacy-export.ts`): the subject's own onboarding fields are included in `personal-data.json` —
+**Export**: the subject's own onboarding fields are included in `personal-data.json` —
 the three encrypted fields are **decrypted** for the subject (art. 20), custom EAV answers included (sensitive
 ones decrypted), documents as a presigned manifest only. BSN/IBAN/ID numbers are NEVER exported to a third party.
 
