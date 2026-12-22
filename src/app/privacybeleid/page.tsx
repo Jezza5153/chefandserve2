@@ -38,7 +38,7 @@ export default function Page() {
         eyebrow="Juridisch"
         title="Privacybeleid"
         intro={
-          <p className="text-sm">Laatst bijgewerkt: 26 mei 2026</p>
+          <p className="text-sm">Laatst bijgewerkt: 22 december 2026</p>
         }
         image="/images/restaurant-interior.jpg"
         imageAlt="Chef & Serve"
@@ -87,7 +87,7 @@ export default function Page() {
               <strong>Communicatiegegevens</strong> — inhoud van mails, telefoongesprekken (indien expliciet aangegeven), formulieren
             </li>
             <li>
-              <strong>Websitegegevens</strong> — IP-adres (geanonimiseerd), browsertype, bezochte pagina's, verblijftijd (via Google Analytics, indien u akkoord gaat)
+              <strong>Websitegegevens</strong> — IP-adres, om misbruik van onze formulieren en inlogpagina&apos;s tegen te gaan. Geeft u in uw account toestemming, dan leggen wij daarbij ook uw browsertype vast
             </li>
           </ul>
 
@@ -109,10 +109,6 @@ export default function Page() {
               <strong>Wettelijke verplichtingen</strong> — fiscale en
               administratieve bewaarplicht
             </li>
-            <li>
-              <strong>Website verbeteren</strong> — anonieme statistieken om
-              de website te optimaliseren
-            </li>
           </ul>
 
           <h2>4. Rechtsgronden</h2>
@@ -125,10 +121,10 @@ export default function Page() {
               <strong>Wettelijke verplichting</strong> — voor fiscale en sociale-zekerheidsplichten
             </li>
             <li>
-              <strong>Gerechtvaardigd belang</strong> — voor commerciële communicatie en website-analyse
+              <strong>Gerechtvaardigd belang</strong> — voor commerciële communicatie en het tegengaan van misbruik van onze website
             </li>
             <li>
-              <strong>Toestemming</strong> — voor analytics-cookies en sollicitatieprocedures
+              <strong>Toestemming</strong> — voor sollicitatieprocedures
             </li>
           </ul>
 
@@ -148,7 +144,6 @@ export default function Page() {
             <li><strong>Klantgegevens</strong> — gedurende de overeenkomst, daarna 7 jaar (fiscale bewaarplicht)</li>
             <li><strong>Werknemersgegevens</strong> — gedurende dienstverband, daarna 7 jaar (loonadministratie) of 5 jaar (overige gegevens)</li>
             <li><strong>Marketinggegevens</strong> — totdat u zich uitschrijft of bezwaar maakt</li>
-            <li><strong>Analytics-gegevens</strong> — maximaal 14 maanden, geanonimiseerd</li>
           </ul>
 
           <h2>7. Beveiliging</h2>
@@ -196,11 +191,9 @@ export default function Page() {
 
           <h2>10. Cookies</h2>
           <p>
-            Onze website gebruikt functionele en (mits toestemming verleend)
-            analytische cookies. Functionele cookies zijn noodzakelijk voor
-            een goede werking van de website. Analytische cookies (Google
-            Analytics) gebruiken wij alleen na uw expliciete toestemming, om
-            anonieme bezoekersstatistieken te verzamelen.
+            Onze website gebruikt alleen functionele cookies. Die zijn
+            noodzakelijk voor een goede werking van de website, bijvoorbeeld om
+            ingelogd te blijven. Analytische cookies gebruiken wij niet.
           </p>
 
           <h2>11. Wijzigingen</h2>
