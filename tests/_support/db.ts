@@ -3,11 +3,13 @@
  *
  * `db` from `@/lib/db/client` works unchanged: the Neon driver talks HTTP, and `./preload`
  * hands those calls to this database. `withTx` opens a WebSocket instead, so `./preload` replaces
- * it with a PGlite transaction. Do not call `db` inside it: that waits for itself forever.
+ * it with a PGlite transaction. Calling `db` inside it fails here, because on the real server
+ * that statement would run outside the transaction.
  *
- * One connection only. Two requests "at the same moment" take turns per statement: enough to
- * test an atomic UPDATE, not to test row locks.
+ * One connection only. Two requests "at the same moment" take turns per statement, and a
+ * transaction keeps the floor until it ends: enough to test an atomic UPDATE, not row locks.
  */
+import { AsyncLocalStorage } from "node:async_hooks";
 import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
@@ -66,6 +68,16 @@ async function open(): Promise<PGlite> {
   return fresh;
 }
 
+let last: Promise<unknown> = Promise.resolve();
+const insideTransaction = new AsyncLocalStorage<true>();
+
+/** Without this, statements that run side by side can get each other's answer. */
+function takeTurn<T>(work: () => Promise<T>): Promise<T> {
+  const mine = last.then(work);
+  last = mine.catch(() => undefined);
+  return mine;
+}
+
 type Query = { query: string; params: (string | null)[] };
 
 /** Run one statement and answer in the format of Neon's HTTP endpoint: every value as text. */
@@ -92,6 +104,13 @@ async function run({ query, params }: Query) {
 }
 
 async function answer(init?: RequestInit): Promise<Response> {
+  if (insideTransaction.getStore()) {
+    return Response.json({ message: "`db` was used inside withTx: use the handle of the transaction" }, { status: 400 });
+  }
+  return takeTurn(() => answerNow(init));
+}
+
+async function answerNow(init?: RequestInit): Promise<Response> {
   const body = JSON.parse(String(init?.body)) as Query | { queries: Query[] };
   try {
     if (!("queries" in body)) return Response.json(await run(body));
@@ -120,7 +139,8 @@ export function useDatabase(): void {
       `select string_agg(format('%I.%I', schemaname, tablename), ', ') as t from pg_tables where schemaname = 'public'`,
     );
     tables = rows[0]!.t;
-    transaction.run = (fn) => drizzle(pg!, { schema }).transaction(fn as never);
+    transaction.run = (fn) =>
+      takeTurn(() => insideTransaction.run(true, () => drizzle(pg!, { schema }).transaction(fn as never)));
     stop = onFetch((_url, init) =>
       new Headers(init?.headers).has("Neon-Connection-String") ? answer(init) : undefined,
     );

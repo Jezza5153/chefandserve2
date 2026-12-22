@@ -2,7 +2,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
-import { eq } from "drizzle-orm";
+import { eq, sql } from "drizzle-orm";
 import { createElement } from "react";
 
 import { db } from "@/lib/db/client";
@@ -12,7 +12,7 @@ import { sendEmail } from "@/lib/email";
 import { requirePermission } from "@/lib/permissions";
 
 import { useDatabase } from "../_support/db";
-import { makeJob, makeUser, redirectOf, signIn } from "../_support/factories";
+import { makeClient, makeJob, makeUser, redirectOf, signIn } from "../_support/factories";
 import { mails, mailService } from "../_support/preload";
 
 useDatabase();
@@ -60,4 +60,31 @@ test("mail is caught, and can be refused", async () => {
 
 test("a test cannot reach the outside world", async () => {
   await assert.rejects(fetch("https://example.com"), /tried to reach example.com/);
+});
+
+test("statements side by side each get their own answer", async () => {
+  await Promise.all(Array.from({ length: 5 }, (_, i) => makeClient({ companyName: `Hotel ${i}` })));
+  const names = await Promise.all(
+    Array.from({ length: 20 }, (_, i) =>
+      i % 2
+        ? db.select({ n: clients.companyName }).from(clients).where(eq(clients.companyName, `Hotel ${i % 5}`))
+        : db.select({ n: sql<string>`${`plain ${i}`}::text` }).from(clients).limit(1),
+    ),
+  );
+  assert.deepEqual(names.map((rows) => rows[0]!.n), names.map((_, i) => (i % 2 ? `Hotel ${i % 5}` : `plain ${i}`)));
+});
+
+test("a transaction keeps the floor, and using db inside it is refused", async () => {
+  const seen: string[] = [];
+  await Promise.all([
+    withTx(async (tx) => {
+      await tx.insert(clients).values({ companyName: "In de transactie" });
+      seen.push("tx");
+      await tx.select().from(clients);
+      seen.push("tx");
+    }),
+    db.select().from(clients).then(() => seen.push("db")),
+  ]);
+  assert.deepEqual(seen, ["tx", "tx", "db"]);
+  await assert.rejects(withTx(() => db.select().from(clients)), /inside withTx/);
 });
