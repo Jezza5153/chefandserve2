@@ -17,6 +17,8 @@ import {
   parseCalendarToken,
   placementUid,
 } from "@/lib/calendar/ics";
+import { getClientShiftLabel } from "@/lib/client-shift-labels";
+import { formatShiftRole } from "@/lib/labels";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -50,6 +52,7 @@ export async function GET(req: Request) {
     .select({
       placementId: placements.id,
       status: placements.status,
+      shiftStatus: shifts.status,
       shiftStart: shifts.startsAt,
       shiftEnd: shifts.endsAt,
       shiftRole: shifts.roleNeeded,
@@ -66,13 +69,15 @@ export async function GET(req: Request) {
     calendarName: `Chef & Serve — ${client.name}`,
     events: rows.map((r) => ({
       uid: placementUid(r.placementId),
-      summary: `${r.shiftRole}: ${r.chefName}`,
-      description: `Chef: ${r.chefName} · Status: ${r.status}`,
+      summary: `${formatShiftRole(r.shiftRole)}: ${r.chefName}`,
+      description: `Chef: ${r.chefName} · ${
+        getClientShiftLabel({ shiftStatus: r.shiftStatus, hasPlacement: true, placementStatus: r.status }).humanStatus
+      }`,
       location: r.shiftLocation ?? undefined,
       startsAt: new Date(r.shiftStart),
       endsAt: new Date(r.shiftEnd),
       status:
-        r.status === "cancelled" || r.status === "rejected" || r.status === "no_show"
+        r.shiftStatus === "cancelled" || r.status === "cancelled" || r.status === "rejected" || r.status === "no_show"
           ? "CANCELLED"
           : r.status === "proposed"
             ? "TENTATIVE"

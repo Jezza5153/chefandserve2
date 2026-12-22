@@ -20,6 +20,7 @@ import {
   parseCalendarToken,
   placementUid,
 } from "@/lib/calendar/ics";
+import { formatShiftRole } from "@/lib/labels";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -55,6 +56,7 @@ export async function GET(req: Request) {
     .select({
       placementId: placements.id,
       status: placements.status,
+      shiftStatus: shifts.status,
       shiftStart: shifts.startsAt,
       shiftEnd: shifts.endsAt,
       shiftRole: shifts.roleNeeded,
@@ -72,13 +74,13 @@ export async function GET(req: Request) {
     calendarName: `Chef & Serve — ${chef.name}`,
     events: rows.map((r) => ({
       uid: placementUid(r.placementId),
-      summary: `${r.shiftRole} bij ${r.clientName}`,
+      summary: `${formatShiftRole(r.shiftRole)} bij ${r.clientName}`,
       description: `Klant: ${r.clientName}${r.clientPhone ? ` · ${r.clientPhone}` : ""}`,
       location: r.shiftLocation ?? undefined,
       startsAt: new Date(r.shiftStart),
       endsAt: new Date(r.shiftEnd),
       status:
-        r.status === "cancelled" || r.status === "rejected" || r.status === "no_show"
+        r.shiftStatus === "cancelled" || r.status === "cancelled" || r.status === "rejected" || r.status === "no_show"
           ? "CANCELLED"
           : r.status === "proposed"
             ? "TENTATIVE"
