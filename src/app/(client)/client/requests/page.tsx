@@ -263,7 +263,7 @@ export default async function ClientRequestsPage({
                       </p>
                     ) : null}
                   </div>
-                  <ShiftRequestPill status={r.status} />
+                  <ShiftRequestPill status={r.status} kind={r.kind} />
                 </div>
                 <Link
                   href={`/client/shifts/${r.shiftId}`}
@@ -280,11 +280,12 @@ export default async function ClientRequestsPage({
   );
 }
 
-function ShiftRequestPill({ status }: { status: string }) {
+function ShiftRequestPill({ status, kind }: { status: string; kind: string }) {
   const labels: Record<string, string> = {
     pending: "Aangevraagd",
     in_progress: "In behandeling",
-    approved: "Doorgevoerd",
+    // Agreeing to a change alters nothing yet: the office still has to do it.
+    approved: kind === "cancel" ? "Geannuleerd" : "Akkoord, wij passen het aan",
     rejected: "Niet doorgevoerd",
   };
   const tone =

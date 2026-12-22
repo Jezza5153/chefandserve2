@@ -11,6 +11,7 @@ import {
   clients,
   shifts,
 } from "@/lib/db/schema";
+import { SHIFT_CHANGE_TOPICS } from "@/lib/client-shift-labels";
 import { decideShiftChangeRequest } from "@/lib/domain/shift-change-requests";
 import { isErasedResubmission } from "@/lib/domain/privacy-subject";
 import { requirePermission } from "@/lib/permissions";
@@ -36,19 +37,44 @@ async function decideShiftRequest(formData: FormData) {
     String(formData.get("decision") ?? "") === "approved" ? "approved" : "rejected";
   const decisionNotes = String(formData.get("decisionNotes") ?? "");
   if (!requestId) redirect("/admin/business/inbox");
-  await decideShiftChangeRequest({
+  const res = await decideShiftChangeRequest({
     requestId,
     decidedBy: session.user.id,
     decision,
     decisionNotes,
   });
-  redirect("/admin/business/inbox?decided=1");
+  if (!res.ok) redirect(`/admin/business/inbox?decided=${res.error === "started" ? "started" : "gone"}`);
+  if (decision === "rejected") redirect("/admin/business/inbox?decided=rejected");
+  redirect(
+    `/admin/business/inbox?decided=${res.kind === "cancel" ? "cancelled" : "agreed"}&shift=${res.shiftId}`,
+  );
 }
+
+const CHANGE_BY_HAND =
+  "Overleg met de chef, annuleer deze dienst en maak een nieuwe met de juiste gegevens.";
+
+const CANCEL_TOO_LATE =
+  "Deze dienst is al begonnen of voorbij, dus via dit verzoek kun je hem niet meer annuleren. Bel de klant en wijs het verzoek af. Is er echt niet gewerkt? Annuleer de dienst dan op de pagina van de dienst.";
+
+/** What the last decision did, and what is left to do. */
+const DECIDED: Record<string, string> = {
+  agreed: `Akkoord gegeven. Er is nog niets aangepast. ${CHANGE_BY_HAND}`,
+  cancelled: "De dienst is geannuleerd.",
+  rejected: "Verzoek afgewezen. De dienst blijft zoals hij was.",
+  started: `Er is niets veranderd. ${CANCEL_TOO_LATE}`,
+  gone: "Er is niets veranderd: dit verzoek is al behandeld of bestaat niet meer.",
+};
 
 export default async function InboxPage({
   searchParams,
 }: {
-  searchParams: Promise<{ status?: FilterStatus; kind?: FilterKind; clientId?: string }>;
+  searchParams: Promise<{
+    status?: FilterStatus;
+    kind?: FilterKind;
+    clientId?: string;
+    decided?: string;
+    shift?: string;
+  }>;
 }) {
   await requirePermission("inbox", "triage");
   const params = await searchParams;
@@ -117,12 +143,13 @@ export default async function InboxPage({
   const [chefRows, clientRows] = await Promise.all([chefRowsPromise, clientRowsPromise]);
 
   // PR-KLANT-2: open klant shift change/cancel requests needing a decision.
-  const pendingShiftRequests = await db
+  const openShiftRequests = await db
     .select({
       r: clientShiftChangeRequests,
       companyName: clients.companyName,
       shiftRole: shifts.roleNeeded,
       shiftStart: shifts.startsAt,
+      shiftStatus: shifts.status,
       shiftId: shifts.id,
     })
     .from(clientShiftChangeRequests)
@@ -138,6 +165,12 @@ export default async function InboxPage({
     )
     .orderBy(desc(clientShiftChangeRequests.createdAt))
     .limit(25);
+  const now = Date.now();
+  const pendingShiftRequests = openShiftRequests.map((q) => ({
+    ...q,
+    tooLate:
+      q.r.kind === "cancel" && q.shiftStatus !== "cancelled" && q.shiftStart.getTime() <= now,
+  }));
 
   type Row = {
     kind: "chef" | "client";
@@ -211,6 +244,20 @@ export default async function InboxPage({
         .
       </p>
 
+      {params.decided && DECIDED[params.decided] ? (
+        <p className="mt-6 rounded border border-amber-300 bg-amber-50 px-4 py-2 text-sm text-amber-800">
+          {DECIDED[params.decided]}{" "}
+          {params.shift ? (
+            <Link
+              href={`/admin/business/shifts/${encodeURIComponent(params.shift)}`}
+              className="font-medium underline"
+            >
+              Open de dienst
+            </Link>
+          ) : null}
+        </p>
+      ) : null}
+
       {/* PR-KLANT-2: klant shift change/cancel requests needing a decision */}
       {pendingShiftRequests.length > 0 ? (
         <section className="mt-8 rounded-lg border border-amber-300 bg-amber-50/60 p-5">
@@ -218,11 +265,11 @@ export default async function InboxPage({
             Klant-verzoeken — wijzigen / annuleren ({pendingShiftRequests.length})
           </h2>
           <p className="mt-1 text-sm text-ink-700">
-            Chefs zijn al ingepland. Stem af met klant + chef, voer de wijziging
-            handmatig door op de shift, en sluit hier af.
+            Er kunnen al chefs gevraagd of ingepland zijn. Bij elk verzoek staat wat er
+            gebeurt en wat je zelf doet.
           </p>
           <ul className="mt-4 space-y-3">
-            {pendingShiftRequests.map(({ r, companyName, shiftRole, shiftStart, shiftId }) => (
+            {pendingShiftRequests.map(({ r, companyName, shiftRole, shiftStart, shiftId, tooLate }) => (
               <li key={r.id} className="rounded-lg border border-ink-200 bg-white p-4">
                 <div className="flex flex-wrap items-baseline justify-between gap-2">
                   <p className="font-serif text-base text-ink-900">
@@ -246,34 +293,49 @@ export default async function InboxPage({
                 typeof r.proposedChange === "object" &&
                 "topic" in (r.proposedChange as Record<string, unknown>) ? (
                   <p className="mt-0.5 text-xs text-ink-500">
-                    Onderwerp: {String((r.proposedChange as Record<string, unknown>).topic)}
+                    Onderwerp:{" "}
+                    {SHIFT_CHANGE_TOPICS[String((r.proposedChange as Record<string, unknown>).topic)] ??
+                      SHIFT_CHANGE_TOPICS.other}
                   </p>
                 ) : null}
+                <p className="mt-3 rounded bg-bg-gray px-3 py-2 text-xs text-ink-700">
+                  {tooLate
+                    ? CANCEL_TOO_LATE
+                    : r.kind === "cancel"
+                      ? "De dienst wordt meteen geannuleerd zodra je op “Dienst annuleren” drukt. De klant en alle chefs die gevraagd of ingepland zijn, krijgen bericht."
+                      : `Akkoord geven verandert niets aan de dienst. De klant leest: “Akkoord, wij passen het aan.” Dat doe je daarna zelf. ${CHANGE_BY_HAND}`}
+                </p>
 
                 <form action={decideShiftRequest} className="mt-3">
                   <input type="hidden" name="requestId" value={r.id} />
                   <textarea
                     name="decisionNotes"
                     rows={2}
-                    placeholder="Toelichting (gedeeld met de klant)"
+                    placeholder={
+                      r.kind === "cancel" && !tooLate
+                        ? "Toelichting (de klant leest dit; annuleer je, dan ook de ingeplande chefs)"
+                        : "Toelichting (de klant leest dit)"
+                    }
                     className={`${fieldClass} placeholder-ink-500`}
                   />
                   <div className="mt-2 flex gap-2">
-                    <button
-                      type="submit"
-                      name="decision"
-                      value="approved"
-                      className="rounded-full bg-emerald-600 px-5 py-2 font-ui text-[11px] font-medium uppercase tracking-[0.18em] text-white hover:bg-emerald-700"
-                    >
-                      Doorgevoerd
-                    </button>
+                    {tooLate ? null : (
+                      <button
+                        type="submit"
+                        name="decision"
+                        value="approved"
+                        className="rounded-full bg-emerald-600 px-5 py-2 font-ui text-[11px] font-medium uppercase tracking-[0.18em] text-white hover:bg-emerald-700"
+                      >
+                        {r.kind === "cancel" ? "Dienst annuleren" : "Akkoord geven"}
+                      </button>
+                    )}
                     <button
                       type="submit"
                       name="decision"
                       value="rejected"
                       className="rounded-full border border-red-300 bg-white px-5 py-2 font-ui text-[11px] font-medium uppercase tracking-[0.18em] text-red-700 hover:bg-red-50"
                     >
-                      Niet doorgevoerd
+                      Afwijzen
                     </button>
                   </div>
                 </form>

@@ -6,6 +6,7 @@ import { EmailLayout, styles } from "./_layout";
 /**
  * Sent to the klant when Chef & Serve decides on their shift change-/cancel-
  * request (PR-KLANT-2). Plain Dutch, always ends with a clear next step.
+ * An approved change is a promise, not a fact: nothing on the shift has changed yet.
  */
 export function ClientChangeRequestOutcomeKlantEmail({
   contactName,
@@ -31,10 +32,10 @@ export function ClientChangeRequestOutcomeKlantEmail({
     : "Geachte heer/mevrouw,";
   const kindWord = kind === "cancel" ? "annulering" : "wijziging";
   const outcomeWord = outcome === "approved" ? "goedgekeurd" : "afgewezen";
-  const headline =
-    outcome === "approved"
-      ? `Je ${kindWord} is doorgevoerd`
-      : `Je ${kindWord} is niet doorgevoerd`;
+  const agreed = outcome === "approved" && kind === "change";
+  const headline = agreed
+    ? "Akkoord met uw wijziging, wij passen het aan"
+    : `Je ${kindWord} is ${outcome === "approved" ? "" : "niet "}doorgevoerd`;
 
   return (
     <EmailLayout preview={`${headline} — ${shiftWhen}`}>
@@ -43,7 +44,9 @@ export function ClientChangeRequestOutcomeKlantEmail({
       </Heading>
       <Text style={styles.lead}>{greeting}</Text>
       <Text style={styles.para}>
-        Uw {kindWord}-verzoek voor {companyName} is {outcomeWord}.
+        {agreed
+          ? `Akkoord met de wijziging die u voor ${companyName} vroeg. Wij passen het aan. Tot die tijd blijft de dienst staan zoals hieronder.`
+          : `Uw ${kindWord}-verzoek voor ${companyName} is ${outcomeWord}.`}
       </Text>
 
       <Text style={styles.detailLabel}>Dienst</Text>
@@ -68,8 +71,9 @@ export function ClientChangeRequestOutcomeKlantEmail({
       ) : null}
 
       <Text style={styles.para}>
-        Bekijk de details in het portaal. Daar ziet u ook wat dit betekent voor
-        de planning.
+        {agreed
+          ? "Zodra het is aangepast, ziet u de nieuwe gegevens in het portaal. Heeft het haast? Bel dan het kantoor."
+          : "Bekijk de details in het portaal. Daar ziet u ook wat dit betekent voor de planning."}
       </Text>
 
       <Text style={styles.para}>
