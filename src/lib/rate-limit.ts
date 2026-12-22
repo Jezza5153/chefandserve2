@@ -12,22 +12,29 @@
  *   magic_link_ip     → hash(scope + ":" + normalizedIp)            10 / hour
  *   totp_verify       → hash(scope + ":" + userId)                  5 / 5 min
  *
- * Two gates per login:
+ * Two gates per login mail:
  *   hitOrThrow("magic_link_email", email,  3, 600)
  *   hitOrThrow("magic_link_ip",    ip,    10, 3600)
  *
+ * Logging in with a password uses `takeAttempt` instead: a few tries are free,
+ * then every next one has to wait longer.
+ *
  * Atomic UPSERT keeps the operation race-free under concurrent requests.
+ *
+ * Web Crypto only: `auth.ts` pulls this file into the middleware bundle, where
+ * `node:crypto` does not exist.
  */
 
-import { createHmac } from "node:crypto";
-import { sql } from "drizzle-orm";
+import { eq, sql } from "drizzle-orm";
 
 import { db } from "@/lib/db/client";
+import { rateLimits } from "@/lib/db/schema";
 import { env } from "@/lib/env";
 
 export type RateLimitScope =
   | "magic_link_email"
   | "magic_link_ip"
+  | "login_mail"
   | "totp_verify"
   | "chef_apply_ip"
   | "client_request_ip"
@@ -55,12 +62,22 @@ function requireSecret(): string {
 }
 
 /** Stable derivation. Lowercase + trim email; trust caller for IP/userId shape. */
-export function hashKey(scope: RateLimitScope, identifier: string): string {
+export async function hashKey(
+  scope: RateLimitScope | AttemptScope,
+  identifier: string,
+): Promise<string> {
   const norm =
     scope === "magic_link_email" ? identifier.trim().toLowerCase() : identifier;
-  return createHmac("sha256", requireSecret())
-    .update(`${scope}:${norm}`)
-    .digest("hex");
+  const text = new TextEncoder();
+  const key = await crypto.subtle.importKey(
+    "raw",
+    text.encode(requireSecret()),
+    { name: "HMAC", hash: "SHA-256" },
+    false,
+    ["sign"],
+  );
+  const mac = await crypto.subtle.sign("HMAC", key, text.encode(`${scope}:${norm}`));
+  return Array.from(new Uint8Array(mac), (b) => b.toString(16).padStart(2, "0")).join("");
 }
 
 /* ---------- IP normalization --------------------------------------------- */
@@ -91,7 +108,7 @@ export async function hitOrThrow(
   max: number,
   windowSeconds: number,
 ): Promise<RateLimitResult> {
-  const keyHash = hashKey(scope, identifier);
+  const keyHash = await hashKey(scope, identifier);
   const windowMs = windowSeconds * 1000;
   const now = Date.now();
 
@@ -146,6 +163,9 @@ export async function hitOrThrow(
 export const THRESHOLDS = {
   magic_link_email: { max: 3, windowSeconds: 10 * 60 },
   magic_link_ip: { max: 10, windowSeconds: 60 * 60 },
+  // Every login link, also when asked for without the login page. A little above
+  // `magic_link_email`, so the page is the first to say "too many".
+  login_mail: { max: 5, windowSeconds: 10 * 60 },
   totp_verify: { max: 5, windowSeconds: 5 * 60 },
   // Public chef-application form: 5 submissions per IP per hour.
   chef_apply_ip: { max: 5, windowSeconds: 60 * 60 },
@@ -169,4 +189,72 @@ export async function checkRateLimit(
 ): Promise<RateLimitResult> {
   const { max, windowSeconds } = THRESHOLDS[scope];
   return hitOrThrow(scope, identifier, max, windowSeconds);
+}
+
+/* ---------- attempts with a growing wait ---------------------------------- */
+
+/**
+ * `free` tries without waiting. After that the wait starts at `firstWaitSec` and
+ * doubles with every try, up to `maxWaitSec`. All is forgotten after `forgetSec`
+ * without a try (longer than the longest wait).
+ */
+const ATTEMPTS = {
+  login_account: { free: 5, firstWaitSec: 30, maxWaitSec: 15 * 60, forgetSec: 60 * 60 },
+  // Wider: a whole office can share one address.
+  login_address: { free: 30, firstWaitSec: 60, maxWaitSec: 60 * 60, forgetSec: 2 * 60 * 60 },
+} as const;
+
+export type AttemptScope = keyof typeof ATTEMPTS;
+
+/**
+ * Take one try before the check it is for, so that requests sent at the same
+ * moment are counted too. A refused try does not make the wait longer.
+ */
+export async function takeAttempt(
+  scope: AttemptScope,
+  identifier: string,
+): Promise<RateLimitResult> {
+  const { free, firstWaitSec, maxWaitSec, forgetSec } = ATTEMPTS[scope];
+  const keyHash = await hashKey(scope, identifier);
+  const seconds = (n: number) => sql.raw(`interval '${n} seconds'`);
+  const { count, updatedAt, windowStart } = rateLimits;
+  const stillFree = sql`${count} < ${sql.raw(String(free))}`;
+  const waitEnds = sql`${updatedAt} + interval '1 second' * least(${sql.raw(String(maxWaitSec))}, ${sql.raw(String(firstWaitSec))} * power(2, least(${count} - ${sql.raw(String(free))}, 20)))`;
+  const forgotten = sql`${updatedAt} + ${seconds(forgetSec)} < now()`;
+
+  const [taken] = await db
+    .insert(rateLimits)
+    .values({ keyHash, scope, count: 1, windowStart: sql`now()`, updatedAt: sql`now()` })
+    .onConflictDoUpdate({
+      target: rateLimits.keyHash,
+      set: {
+        count: sql`case when ${forgotten} then 1 else ${count} + 1 end`,
+        windowStart: sql`case when ${forgotten} then now() else ${windowStart} end`,
+        updatedAt: sql`now()`,
+      },
+      // Free tries go by the count alone. `now()` is when a request started, so of two at
+      // the same moment one can look older than the try that was stored just before it.
+      setWhere: sql`${stillFree} or ${waitEnds} <= now()`,
+    })
+    .returning({ count: rateLimits.count });
+  if (taken) return { ok: true, remaining: Math.max(0, free - taken.count) };
+
+  const [row] = await db
+    .select({ sec: sql<number>`ceil(extract(epoch from (${waitEnds} - now())))`.mapWith(Number) })
+    .from(rateLimits)
+    .where(eq(rateLimits.keyHash, keyHash));
+  return { ok: false, retryAfterSec: Math.max(1, row?.sec ?? firstWaitSec) };
+}
+
+/** The try was right: start again at zero. */
+export async function clearAttempts(scope: AttemptScope, identifier: string): Promise<void> {
+  await db.delete(rateLimits).where(eq(rateLimits.keyHash, await hashKey(scope, identifier)));
+}
+
+/** The try was right, but the key is shared: give back only this one. */
+export async function returnAttempt(scope: AttemptScope, identifier: string): Promise<void> {
+  await db
+    .update(rateLimits)
+    .set({ count: sql`greatest(${rateLimits.count} - 1, 0)` })
+    .where(eq(rateLimits.keyHash, await hashKey(scope, identifier)));
 }

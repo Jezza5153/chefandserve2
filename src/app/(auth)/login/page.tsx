@@ -2,21 +2,21 @@ import type { Metadata } from "next";
 import { cookies, headers } from "next/headers";
 import Link from "next/link";
 import { redirect } from "next/navigation";
-import { AuthError } from "next-auth";
+import { AuthError, CredentialsSignin } from "next-auth";
 import { eq } from "drizzle-orm";
 
+import { loginMessage } from "./messages";
 import { PasswordLogin } from "./PasswordLogin";
 import { TurnstileWidget } from "@/components/auth/TurnstileWidget";
 import { auth, signIn } from "@/lib/auth";
+import { checkLoginLimit } from "@/lib/auth-guard";
 import { db } from "@/lib/db/client";
 import { recordAuditFromRequest } from "@/lib/audit";
 import { errorLog, users } from "@/lib/db/schema";
 import { env } from "@/lib/env";
 import { defaultLandingFor } from "@/lib/permissions";
-import {
-  checkRateLimit,
-  extractClientIp,
-} from "@/lib/rate-limit";
+import { extractClientIp } from "@/lib/rate-limit";
+import { safeNextPath } from "@/lib/safe-next";
 import { buildCookieValue, TWOFA_COOKIE_NAME } from "@/lib/totp-cookie";
 import { verifyTurnstileToken } from "@/lib/turnstile";
 
@@ -33,22 +33,19 @@ import { verifyTurnstileToken } from "@/lib/turnstile";
  *    Chefs/klanten use this. Internal users who haven't enrolled yet
  *    also use this — first login bounces to /admin/account/setup.
  *
- * Both gates run rate-limit (PR-S1A) + Turnstile (PR-S1B). Both honor
- * the seed-only rule via the signIn callback in auth.ts.
+ * Both run Turnstile (PR-S1B). Asking for a link has a rate limit here (PR-S1A);
+ * wrong passwords and codes are counted in `authorize`, which can also be called
+ * without this page. Both honor the seed-only rule via the signIn callback in auth.ts.
  */
 export const metadata: Metadata = {
   title: "Inloggen",
   description: "Toegang voor interne gebruikers van Chef & Serve.",
 };
 
-/* -------- shared gates ---------------------------------------------- */
+/* -------- gates ------------------------------------------------------ */
 
-async function runGates(
-  email: string,
-  formData: FormData,
-): Promise<void> {
-  const reqHeaders = await headers();
-  const ip = extractClientIp(reqHeaders);
+async function turnstileGate(formData: FormData): Promise<void> {
+  const ip = extractClientIp(await headers());
 
   // Turnstile (graceful no-op if env vars missing).
   const tsToken = String(formData.get("cf-turnstile-response") ?? "");
@@ -68,9 +65,13 @@ async function runGates(
       .catch(() => {});
     redirect("/login?error=turnstile");
   }
+}
+
+async function mailLimitGate(email: string): Promise<void> {
+  const ip = extractClientIp(await headers());
 
   // Two-gate rate limit. Scopes never mix identifiers.
-  const emailGate = await checkRateLimit("magic_link_email", email);
+  const emailGate = await checkLoginLimit("magic_link_email", email);
   if (!emailGate.ok) {
     await recordAuditFromRequest({
       action: "auth.rate_limited",
@@ -83,7 +84,7 @@ async function runGates(
       .catch(() => {});
     redirect(`/login?error=too-many&retry=${emailGate.retryAfterSec}`);
   }
-  const ipGate = await checkRateLimit("magic_link_ip", ip);
+  const ipGate = await checkLoginLimit("magic_link_ip", ip);
   if (!ipGate.ok) {
     await recordAuditFromRequest({
       action: "auth.rate_limited",
@@ -113,7 +114,7 @@ async function passwordLogin(formData: FormData) {
     redirect("/login?error=password-missing-fields");
   }
 
-  await runGates(email, formData);
+  await turnstileGate(formData);
 
   try {
     await signIn("password-totp", {
@@ -149,6 +150,9 @@ async function passwordLogin(formData: FormData) {
   } catch (err) {
     // CredentialsSignin or other AuthError → generic error. Don't reveal
     // whether the password or the TOTP code was the failing factor.
+    if (err instanceof CredentialsSignin && err.code.startsWith("wait-")) {
+      redirect(`/login?error=paused&retry=${err.code.slice("wait-".length)}`);
+    }
     if (err instanceof AuthError) {
       redirect("/login?error=bad-credentials");
     }
@@ -163,7 +167,8 @@ async function sendMagicLink(formData: FormData) {
     redirect("/login?error=invalid-email");
   }
 
-  await runGates(email, formData);
+  await turnstileGate(formData);
+  await mailLimitGate(email);
 
   try {
     await signIn("resend", {
@@ -185,36 +190,18 @@ async function sendMagicLink(formData: FormData) {
 export default async function LoginPage({
   searchParams,
 }: {
-  searchParams: Promise<{ error?: string; next?: string; reset?: string }>;
+  searchParams: Promise<{ error?: string; retry?: string; next?: string; reset?: string }>;
 }) {
   const params = await searchParams;
 
   // Already signed in? Bypass.
   const session = await auth();
   if (session?.user) {
-    const dest =
-      params.next && params.next.startsWith("/")
-        ? params.next
-        : defaultLandingFor(session.user.roles ?? []);
-    redirect(dest);
+    redirect(safeNextPath(params.next, defaultLandingFor(session.user.roles ?? [])));
   }
 
-  const errorMsg =
-    params.error === "invalid-email"
-      ? "Vul een geldig e-mailadres in."
-      : params.error === "too-many"
-        ? "Te veel inlogpogingen — probeer het over enkele minuten opnieuw."
-        : params.error === "turnstile"
-          ? "Beveiligingscontrole mislukt. Probeer het opnieuw."
-          : params.error === "bad-credentials"
-            ? "Inloggen mislukt. Controleer je e-mail, wachtwoord en 2FA-code."
-            : params.error === "password-missing-fields"
-              ? "Vul alle drie de velden in om met wachtwoord in te loggen. Geen wachtwoord? Gebruik de eenmalige inloglink."
-              : params.error === "recovery-invalid"
-                ? "Herstellink ongeldig of al gebruikt. Vraag een nieuwe aan."
-                : params.error === "recovery-totp-missing"
-                  ? "2FA is in de tussentijd al gereset. Log in via een eenmalige inloglink."
-                  : null;
+  const errorMsg = loginMessage(params.error, params.retry);
+  const linkExpired = params.error === "Verification";
 
   const resetBanner =
     params.reset === "password"
@@ -273,12 +260,16 @@ export default async function LoginPage({
           passwordAction={passwordLogin}
           defaultOpen={
             params.error === "bad-credentials" ||
+            params.error === "paused" ||
             params.error === "password-missing-fields"
           }
         />
 
         {errorMsg && (
-          <p className="rounded border border-burgundy/30 bg-burgundy/5 px-4 py-2 text-sm text-burgundy">
+          <p
+            role="alert"
+            className="rounded border border-burgundy/30 bg-burgundy/5 px-4 py-2 text-sm text-burgundy"
+          >
             {errorMsg}
           </p>
         )}
@@ -294,7 +285,7 @@ export default async function LoginPage({
           formAction={sendMagicLink}
           className="w-full rounded-full bg-burgundy px-6 py-3 font-ui text-[11px] font-medium uppercase tracking-[0.18em] text-white transition-colors hover:bg-burgundy-900"
         >
-          Stuur eenmalige inloglink
+          {linkExpired ? "Stuur een nieuwe inloglink" : "Stuur eenmalige inloglink"}
         </button>
       </form>
 
