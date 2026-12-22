@@ -10,8 +10,11 @@
 
 import { and, desc, eq } from "drizzle-orm";
 
+import { auth } from "@/lib/auth";
 import { db } from "@/lib/db/client";
 import { consentLog } from "@/lib/db/schema";
+
+import type { Session } from "next-auth";
 
 export const CURRENT_VERSIONS = {
   chef: "gegevensgebruik_chef_v1",
@@ -54,24 +57,40 @@ export async function hasCurrentConsent(args: {
 /**
  * Append a consent row. Never updates — every accept is a new row, so
  * we have a complete history of who agreed to what version when.
+ *
+ * Only for the person who is really logged in. Under "Bekijk als" the caller passes
+ * the other person's id: then nothing is stored and the answer is `false`.
  */
 export async function recordConsent(args: {
   userId: string;
   kind: ConsentKind;
   ip?: string;
   userAgent?: string;
-}): Promise<void> {
+}): Promise<boolean> {
+  const real = await auth();
+  if (real?.user?.id !== args.userId) return false;
   await db.insert(consentLog).values({
     userId: args.userId,
     documentKey: currentDocumentKey(args.kind),
     ip: args.ip,
     userAgent: args.userAgent,
   });
+  return true;
 }
 
 /**
- * Feature flag — when true, middleware/server actions BLOCK users without
- * consent. Default false in V1 so we can ship the modal as a soft hint
+ * Must this user be stopped because the agreement is missing? `requireAuth` asks this
+ * for every portal page and action; a route that calls `auth()` has to ask it itself.
+ * A super admin in "Bekijk als" is not stopped: they cannot agree for somebody else.
+ */
+export async function consentMissing(user: Session["user"]): Promise<boolean> {
+  if (!isConsentEnforced() || user.kind === "internal" || user.impersonator) return false;
+  return !(await hasCurrentConsent({ userId: user.id, kind: user.kind }));
+}
+
+/**
+ * Feature flag — when true, the server stops users without consent, see
+ * `consentMissing`. Default false in V1 so we can ship the modal as a soft hint
  * before the lawyer finalizes the legal text.
  */
 export function isConsentEnforced(): boolean {

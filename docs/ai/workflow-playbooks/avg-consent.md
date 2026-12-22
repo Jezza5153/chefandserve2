@@ -10,7 +10,7 @@ The AVG (Algemene Verordening Gegevensbescherming — the Dutch implementation o
 - **Versioned** — the consent text has a version (`gegevensgebruik_chef_v1`); a new version requires re-consent.
 - **Recorded** — `consent_log` row with timestamp + IP + UA + version.
 - **Withdrawable** — user can withdraw via [`privacy-request.md`](./privacy-request.md).
-- **Blocking after enforce** — when `AVG_CONSENT_ENFORCED=true` (env var, flip after lawyer review), unconsenting users hit a blocking modal page.
+- **Blocking after enforce** — when `AVG_CONSENT_ENFORCED=true` (env var, flip after lawyer review), a user without consent can only open the privacy page of their portal, where the consent card is shown.
 
 This workflow protects the legal basis for processing. The AI MUST treat `consent.accept` as the single most-tightly-guarded mutation in the system.
 
@@ -19,7 +19,7 @@ This workflow protects the legal basis for processing. The AI MUST treat `consen
 ## Actors
 
 - **User** (chef or klant) — accepts the consent text.
-- **System** — middleware checks `hasCurrentConsent(userId, documentKey)`.
+- **System** — `requireAuth()` checks `hasCurrentConsent({ userId, kind })` for every portal page and action.
 - **Admin** — manages consent versions + aggregate reporting. Admin cannot accept on behalf.
 
 ---
@@ -54,20 +54,24 @@ This workflow protects the legal basis for processing. The AI MUST treat `consen
 
 ---
 
-## Middleware enforcement
+## Server enforcement
 
-`src/middleware.ts` (PR-CHEF-10 modifies):
+`requireAuth()` in `src/lib/permissions.ts`, which every portal page and server action calls:
 
 ```
-On request to /chef/* or /client/* (excluding /chef/_consent and /chef/privacy):
-  if AVG_CONSENT_ENFORCED=true:
-    if !hasCurrentConsent(userId, documentKey for kind):
-      redirect to /<kind>/_consent
-  else:
-    show ConsentGate modal (dismissable for V1 dev safety)
+if AVG_CONSENT_ENFORCED=true and the user is a chef or klant without current consent:
+  /<kind>/privacy         -> opens; the ConsentGate card asks for the agreement
+  any other page/action   -> redirect to /<kind>/privacy?next=<path>
+else:
+  the ConsentGate modal is shown and can be dismissed
 ```
 
-The `_consent` page presents the text + a single button "Akkoord en doorgaan". No partial accept. No checkboxes for sub-parts (legal advice may change this — placeholder).
+- **Always reachable without consent:** `/<kind>/privacy` (privacy requests), the public privacy texts, logging out, and "Stop" of "Bekijk als".
+- **After "Akkoord en doorgaan"** the user goes on to the page they asked for.
+- **"Bekijk als":** a super admin is not blocked, and `recordConsent()` stores nothing: it only accepts the person who is really logged in. The window says so and shows no "Akkoord" button.
+- **API routes** that call `auth()` themselves do not pass through `requireAuth()`; they have to call `consentMissing()` from `src/lib/consent.ts`.
+
+No partial accept. No checkboxes for sub-parts (legal advice may change this — placeholder).
 
 ---
 
@@ -118,7 +122,6 @@ System:
 - `consent.accepted` (with `documentKey`, `version`, IP, UA in payload)
 - `consent.withdrawn`
 - `consent.version_published` (when admin publishes a new version)
-- `consent.enforced_block` (every time middleware redirects a user to the gate — for aggregate metrics)
 
 The AI never emits a `consent.*` audit row directly; only the consent server actions do.
 
@@ -143,7 +146,7 @@ Outbox: none. Consent is internal.
 - **`AVG_CONSENT_ENFORCED=false` (V1 default per MEMORY.md)**: ConsentGate modal is shown but dismissable. User can use the app without accepting. This is intentional safety so we don't lock users out before lawyer signs off. AI tells the user: "Je hebt de v1 tekst nog niet geaccepteerd. Maarten heeft de tekst nog niet geactiveerd. Je kunt het wel alvast lezen."
 - **Version bump after acceptance**: the user has consented to v1 but v2 is now published. `hasCurrentConsent(userId, 'gegevensgebruik_chef_v1')` returns true, but the check function should also accept v2-or-later — meaning v1 acceptance does NOT cover v2. The user re-consents to v2. (Decision: each version is independent.)
 - **User accepts, then admin republishes the same key with no version bump**: not allowed. Publishing a new text REQUIRES a version bump.
-- **User logs in via magic-link, hasn't consented, enforce is true**: redirect to consent gate IMMEDIATELY on first navigation to portal page (after `/login` callback completes).
+- **User logs in via magic-link, hasn't consented, enforce is true**: the first portal page sends them to `/<kind>/privacy`, where the consent card is shown.
 - **Withdrawal mid-active-placements**: withdrawal is logged but does NOT cancel active placements (that's a privacy request matter). Admin reviews + decides.
 - **Internal users (admins)**: separate consent texts may apply for the data they handle. PR-CHEF-10 considers but does not yet enforce.
 - **Klanten that are companies** (`verwerkersovereenkomst_klant_v1`): one signature per company, by the contact user. Not yet wired in V1.

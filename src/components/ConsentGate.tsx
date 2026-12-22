@@ -1,7 +1,7 @@
 "use client";
 
 /**
- * ConsentGate — plain-Dutch modal shown when the user hasn't yet
+ * ConsentGate — plain-Dutch window shown when the user hasn't yet
  * consented to the current version of the data-usage agreement.
  *
  * "AVG consent" NEVER appears in the user-facing copy — we say
@@ -10,12 +10,18 @@
  * Two buttons: Akkoord (writes consent_log row via server action) /
  * Lees privacyverklaring (link to /privacy-chef or /privacy-klant).
  *
- * When AVG_CONSENT_ENFORCED is true, this modal cannot be dismissed
- * without action (UX prop `enforce={true}`). When false (V1 default),
- * a small dismiss link appears but the user can continue.
+ * When AVG_CONSENT_ENFORCED is false (V1 default) it is a modal with a small
+ * dismiss link. When true (`enforce={true}`) the server only opens the privacy page
+ * of the portal, see `requireAuth`. There it is a card below the page that cannot be
+ * dismissed, so a privacy request and logging out stay within reach.
+ *
+ * Under "Bekijk als" nobody can agree, so it only explains that. It stays below the
+ * banner (z-50) and the "Stop" button there is part of the Tab order.
  */
 
-import { useState } from "react";
+import { useEffect, useRef, useState, useSyncExternalStore } from "react";
+
+import { safeNextPath } from "@/lib/safe-next";
 
 type Props = {
   enforce: boolean;
@@ -23,18 +29,81 @@ type Props = {
   acceptAction: () => Promise<void>;
 };
 
-export function ConsentGate({ enforce, privacyHref, acceptAction }: Props) {
+/** The "Stop" button of `ImpersonationBanner`: there only while viewing as somebody else. */
+const stopButton = () =>
+  document.querySelector<HTMLElement>('form[action="/api/impersonate/stop"] button');
+const never = () => () => {};
+
+export function ConsentGate(props: Props) {
+  const viewingAs = useSyncExternalStore(never, () => Boolean(stopButton()), () => false);
+  return <ConsentWindow {...props} viewingAs={viewingAs} />;
+}
+
+/** Where Tab goes from `current`, going round. From elsewhere: the first, or the last with Shift. */
+export function nextInCycle<T>(items: T[], current: T | null, back: boolean): T | undefined {
+  const at = items.findIndex((item) => item === current);
+  if (at < 0) return back ? items.at(-1) : items[0];
+  return items[(at + (back ? items.length - 1 : 1)) % items.length];
+}
+
+export function ConsentWindow({
+  enforce,
+  privacyHref,
+  acceptAction,
+  viewingAs,
+}: Props & { viewingAs: boolean }) {
   const [dismissed, setDismissed] = useState(false);
-  if (dismissed && !enforce) return null;
+  const panel = useRef<HTMLDivElement>(null);
+  const modal = viewingAs || !enforce;
+
+  useEffect(() => {
+    panel.current?.focus({ preventScroll: true });
+  }, []);
+
+  useEffect(() => {
+    if (!modal || dismissed) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setDismissed(true);
+      if (e.key !== "Tab" || !panel.current) return;
+      const stop = stopButton();
+      const items = [...panel.current.querySelectorAll<HTMLElement>("a[href], button")];
+      if (stop) items.push(stop);
+      e.preventDefault();
+      nextInCycle(items, document.activeElement as HTMLElement | null, e.shiftKey)?.focus();
+    };
+    document.addEventListener("keydown", onKey);
+    return () => document.removeEventListener("keydown", onKey);
+  }, [modal, dismissed]);
+
+  if (dismissed && modal) return null;
+
+  async function accept() {
+    await acceptAction();
+    if (!enforce) return;
+    // A full load: the browser still remembers that the other pages were closed.
+    const portal = `/${window.location.pathname.split("/")[1]}`;
+    const next = new URLSearchParams(window.location.search).get("next");
+    window.location.assign(safeNextPath(next, portal));
+  }
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-end justify-center bg-ink-900/40 backdrop-blur-sm sm:items-center"
-      role="dialog"
-      aria-modal="true"
-      aria-labelledby="consent-title"
+      className={
+        modal
+          ? "fixed inset-0 z-[45] flex items-end justify-center bg-ink-900/40 backdrop-blur-sm sm:items-center"
+          : "sticky bottom-[var(--bottom-nav,0px)] z-[45] flex justify-center"
+      }
     >
-      <div className="w-full max-w-md rounded-t-lg bg-white p-6 shadow-xl sm:rounded-lg">
+      <div
+        ref={panel}
+        role="dialog"
+        aria-modal={modal}
+        aria-labelledby="consent-title"
+        tabIndex={-1}
+        className={`w-full max-w-md overflow-y-auto rounded-t-lg bg-white p-6 shadow-xl outline-none ${
+          modal ? "max-h-[80dvh] sm:rounded-lg" : "max-h-[55dvh] border border-ink-200"
+        }`}
+      >
         <p className="font-ui text-[11px] uppercase tracking-[0.18em] text-burgundy">
           Voor we starten
         </p>
@@ -51,14 +120,27 @@ export function ConsentGate({ enforce, privacyHref, acceptAction }: Props) {
           communicatie en administratie. Wij verkopen je gegevens nooit
           aan derden.
         </p>
+        {viewingAs ? (
+          <p className="mt-3 text-sm font-medium leading-relaxed text-ink-900">
+            Je bekijkt het portaal als iemand anders. Alleen die persoon kan
+            akkoord geven, na zelf in te loggen.
+          </p>
+        ) : enforce ? (
+          <p className="mt-3 text-sm font-medium leading-relaxed text-ink-900">
+            Na je akkoord kun je verder in het portaal. Een privacyverzoek doen
+            of uitloggen kan ook zonder akkoord.
+          </p>
+        ) : null}
 
-        <form action={acceptAction} className="mt-5 flex flex-wrap gap-2">
-          <button
-            type="submit"
-            className="rounded-full bg-burgundy px-6 py-3 font-ui text-[11px] font-medium uppercase tracking-[0.18em] text-white hover:bg-burgundy-900"
-          >
-            Akkoord en doorgaan
-          </button>
+        <form action={accept} className="mt-5 flex flex-wrap gap-2">
+          {viewingAs ? null : (
+            <button
+              type="submit"
+              className="rounded-full bg-burgundy px-6 py-3 font-ui text-[11px] font-medium uppercase tracking-[0.18em] text-white hover:bg-burgundy-900"
+            >
+              Akkoord en doorgaan
+            </button>
+          )}
           <a
             href={privacyHref}
             target="_blank"
@@ -74,13 +156,13 @@ export function ConsentGate({ enforce, privacyHref, acceptAction }: Props) {
           sommige administratie moeten we wettelijk bewaren.
         </p>
 
-        {!enforce ? (
+        {modal ? (
           <button
             type="button"
             onClick={() => setDismissed(true)}
             className="mt-3 font-ui text-[10px] uppercase tracking-[0.15em] text-ink-500 hover:underline"
           >
-            (later beslissen)
+            {viewingAs ? "Sluiten" : "(later beslissen)"}
           </button>
         ) : null}
       </div>

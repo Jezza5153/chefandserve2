@@ -48,6 +48,8 @@ export async function saveDraftAction(values: Record<string, FormSubmitValue>) {
 
 export async function submitOnboardingAction(values: Record<string, FormSubmitValue>) {
   const session = await requireAuth();
+  // Sending in means agreeing, and only the person can do that.
+  if (session.user.impersonator) return { ok: false as const, error: "viewing-as" };
   const h = await headers();
   return submitOnboarding({
     userId: session.user.id,
