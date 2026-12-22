@@ -63,7 +63,8 @@ self.addEventListener("fetch", (event) => {
   }
 
   // Network-first: chef navigations + data; offline → cached shell.
-  if (url.pathname.startsWith("/chef")) {
+  // The scope "/chef" also covers /chef-inhuren, a public page: leave that alone.
+  if (url.pathname === "/chef" || url.pathname.startsWith("/chef/")) {
     event.respondWith(
       fetch(req)
         .then((res) => {
