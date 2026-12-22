@@ -2,7 +2,7 @@
 
 import Link from "next/link";
 import { usePathname } from "next/navigation";
-import { useState } from "react";
+import { useRef } from "react";
 
 import { Icon, type IconName } from "@/components/admin/icons";
 import { useT } from "@/lib/i18n/LocaleProvider";
@@ -50,7 +50,7 @@ function isActive(pathname: string, href: string): boolean {
 export function ChefNav() {
   const pathname = usePathname();
   const t = useT();
-  const [open, setOpen] = useState(false);
+  const menu = useRef<HTMLDialogElement>(null);
   const primary = PRIMARY(t);
   const more = MORE(t);
   const all = [...primary, ...more];
@@ -98,7 +98,8 @@ export function ChefNav() {
           })}
           <button
             type="button"
-            onClick={() => setOpen(true)}
+            onClick={() => menu.current?.showModal()}
+            aria-haspopup="dialog"
             aria-label={t.common.moreMenu}
             className={`flex min-h-[56px] flex-1 flex-col items-center justify-center gap-0.5 text-[11px] font-medium ${
               moreActive ? "text-burgundy" : "text-ink-600"
@@ -110,40 +111,49 @@ export function ChefNav() {
         </div>
       </nav>
 
-      {/* Mobile: "Meer" bottom sheet */}
-      {open ? (
-        <div className="fixed inset-0 z-50 md:hidden" role="dialog" aria-modal="true">
-          <button
-            type="button"
-            aria-label={t.common.close}
-            onClick={() => setOpen(false)}
-            className="absolute inset-0 bg-ink-900/40"
-          />
-          <div className="absolute inset-x-0 bottom-0 rounded-t-2xl bg-white pb-[env(safe-area-inset-bottom)]">
-            <div className="mx-auto max-w-3xl px-4 py-4">
-              <p className="font-ui text-[11px] uppercase tracking-[0.2em] text-ink-500">{t.common.more}</p>
-              <div className="mt-2 divide-y divide-ink-100">
-                {more.map((n) => {
-                  const active = isActive(pathname, n.href);
-                  return (
-                    <Link
-                      key={n.href}
-                      href={n.href}
-                      onClick={() => setOpen(false)}
-                      className={`flex min-h-[52px] items-center gap-3 text-sm ${
-                        active ? "text-burgundy" : "text-ink-800"
-                      }`}
-                    >
-                      <Icon name={n.icon} className="h-5 w-5" />
-                      {n.label}
-                    </Link>
-                  );
-                })}
-              </div>
-            </div>
+      {/* "Meer" bottom sheet. showModal() closes it on Escape, keeps the focus inside and
+          gives it back to the button afterwards. */}
+      <dialog
+        ref={menu}
+        aria-labelledby="chef-more-title"
+        onClick={(e) => {
+          if (e.target === e.currentTarget) e.currentTarget.close();
+        }}
+        className="mx-0 mb-0 mt-auto w-full max-w-none rounded-t-2xl bg-white backdrop:bg-ink-900/40"
+      >
+        <div className="mx-auto flex max-h-[85dvh] max-w-3xl flex-col pb-[env(safe-area-inset-bottom)]">
+          <div className="flex items-center justify-between border-b border-ink-100 py-2 pl-4 pr-2">
+            <h2 id="chef-more-title" className="font-ui text-[11px] uppercase tracking-[0.2em] text-ink-600">
+              {t.common.more}
+            </h2>
+            <button
+              type="button"
+              onClick={() => menu.current?.close()}
+              className="min-h-[44px] px-3 text-sm font-medium text-burgundy"
+            >
+              {t.common.close} <span aria-hidden="true">✕</span>
+            </button>
+          </div>
+          <div className="divide-y divide-ink-100 overflow-y-auto overscroll-contain px-4 pb-2">
+            {more.map((n) => {
+              const active = isActive(pathname, n.href);
+              return (
+                <Link
+                  key={n.href}
+                  href={n.href}
+                  onClick={() => menu.current?.close()}
+                  className={`flex min-h-[52px] items-center gap-3 text-sm ${
+                    active ? "text-burgundy" : "text-ink-800"
+                  }`}
+                >
+                  <Icon name={n.icon} className="h-5 w-5" />
+                  {n.label}
+                </Link>
+              );
+            })}
           </div>
         </div>
-      ) : null}
+      </dialog>
     </>
   );
 }

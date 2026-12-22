@@ -176,6 +176,8 @@ export function OnboardingWizard({
         setErrors(res.fieldErrors);
         setFlash({ kind: "err", msg: "Controleer de gemarkeerde velden." });
         scrollToFirstError(res.fieldErrors);
+      } else if (res.error === "viewing-as") {
+        setFlash({ kind: "err", msg: "Alleen de klant zelf kan dit versturen. Je kijkt nu mee als iemand anders." });
       } else {
         setFlash({ kind: "err", msg: "Versturen mislukt. Probeer het opnieuw." });
       }
@@ -268,7 +270,7 @@ export function OnboardingWizard({
       </div>
 
       {!done ? (
-        <div className="fixed inset-x-0 bottom-0 z-10 border-t border-ink-200 bg-white/95 backdrop-blur">
+        <div className="fixed inset-x-0 bottom-0 z-10 border-t border-ink-200 bg-white/95 pb-[env(safe-area-inset-bottom)] backdrop-blur">
           <div className="mx-auto flex max-w-3xl items-center justify-between gap-3 px-4 py-3">
             <button
               type="button"
