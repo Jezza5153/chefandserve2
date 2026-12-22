@@ -1,42 +1,23 @@
 /**
  * /admin/business/chef-invoices — CHEF-PR7. The office queue for ZZP chef
- * self-bills: submitted → approve/reject, approved → mark paid. Owner/ops only
- * (cockpit.read). Decisions are atomic (guarded on status), audited, and notify the
- * chef. Distinct from klant-billing (/admin/business/invoices, invoicing-chat lane).
+ * self-bills: submitted → approve/reject, approved → mark paid. Looking is
+ * cockpit.read; see ./actions for who decides. Decisions are atomic (guarded on
+ * status), audited, and notify the chef. Distinct from klant-billing
+ * (/admin/business/invoices, invoicing-chat lane).
  */
-import { revalidatePath } from "next/cache";
-
-import {
-  decideChefInvoice,
-  listPendingChefInvoices,
-} from "@/lib/domain/chef-invoices";
+import { listPendingChefInvoices } from "@/lib/domain/chef-invoices";
 import { formatEuro } from "@/lib/hours-labels";
-import { requirePermission } from "@/lib/permissions";
+import { hasPermission, requirePermission } from "@/lib/permissions";
 import { getDownloadUrl, r2IsConfigured } from "@/lib/r2";
+
+import { decideAction } from "./actions";
 
 export const metadata = { title: "ZZP-facturen" };
 export const dynamic = "force-dynamic";
 
-async function decide(formData: FormData) {
-  "use server";
-  const session = await requirePermission("cockpit", "read");
-  const id = String(formData.get("id") ?? "");
-  const decision = String(formData.get("decision") ?? "");
-  if (!id || !["approved", "rejected", "paid"].includes(decision)) return;
-  const decisionNote =
-    decision === "rejected" ? String(formData.get("decisionNote") ?? "").trim() || null : null;
-  await decideChefInvoice({
-    id,
-    decidedBy: session.user.id,
-    decision: decision as "approved" | "rejected" | "paid",
-    decisionNote,
-  });
-  revalidatePath("/admin/business/chef-invoices");
-}
-
 function Btn({ id, decision, label, tone }: { id: string; decision: string; label: string; tone: "go" | "no" }) {
   return (
-    <form action={decide}>
+    <form action={decideAction}>
       <input type="hidden" name="id" value={id} />
       <input type="hidden" name="decision" value={decision} />
       <button
@@ -55,7 +36,7 @@ function Btn({ id, decision, label, tone }: { id: string; decision: string; labe
 /** Reject with an optional reason (the chef sees it on /chef/facturen). */
 function RejectBtn({ id }: { id: string }) {
   return (
-    <form action={decide} className="flex items-center gap-1.5">
+    <form action={decideAction} className="flex items-center gap-1.5">
       <input type="hidden" name="id" value={id} />
       <input type="hidden" name="decision" value="rejected" />
       <input
@@ -70,8 +51,15 @@ function RejectBtn({ id }: { id: string }) {
   );
 }
 
-export default async function AdminChefInvoicesPage() {
-  await requirePermission("cockpit", "read");
+export default async function AdminChefInvoicesPage({
+  searchParams,
+}: {
+  searchParams: Promise<{ error?: string }>;
+}) {
+  const session = await requirePermission("cockpit", "read");
+  const mayDecide = await hasPermission(session, "payroll", "write");
+  const mayPay = await hasPermission(session, "payroll", "pay");
+  const { error } = await searchParams;
   const rows = await listPendingChefInvoices();
 
   const pdf = new Map<string, string>();
@@ -95,6 +83,14 @@ export default async function AdminChefInvoicesPage() {
         Zelf-facturen van ZZP-chefs voor gewerkte uren. Goedkeuren → daarna markeren als
         betaald. Dit staat los van de klant-facturatie.
       </p>
+
+      {error ? (
+        <p className="mt-4 rounded border border-burgundy/30 bg-burgundy/5 px-4 py-2 text-sm text-burgundy">
+          {error === "in-payment-batch"
+            ? "Deze factuur zit in een betaalbatch en wordt betaald zodra die batch betaald is. Betaal je hem toch zelf? Annuleer dan eerst de batch bij Betalingen."
+            : "Deze factuur is in de tussentijd al veranderd."}
+        </p>
+      ) : null}
 
       {rows.length === 0 ? (
         <p className="mt-6 rounded-lg border border-ink-200 bg-white p-8 text-center text-sm text-ink-500">
@@ -126,13 +122,17 @@ export default async function AdminChefInvoicesPage() {
               </div>
               <div className="flex shrink-0 gap-2">
                 {r.status === "submitted" ? (
-                  <>
-                    <Btn id={r.id} decision="approved" label="Goedkeuren" tone="go" />
-                    <RejectBtn id={r.id} />
-                  </>
-                ) : (
+                  mayDecide ? (
+                    <>
+                      <Btn id={r.id} decision="approved" label="Goedkeuren" tone="go" />
+                      <RejectBtn id={r.id} />
+                    </>
+                  ) : null
+                ) : r.paymentBatch ? (
+                  <span className="text-xs text-ink-500">Wordt betaald met {r.paymentBatch}</span>
+                ) : mayPay ? (
                   <Btn id={r.id} decision="paid" label="Markeer betaald" tone="go" />
-                )}
+                ) : null}
               </div>
             </li>
           ))}

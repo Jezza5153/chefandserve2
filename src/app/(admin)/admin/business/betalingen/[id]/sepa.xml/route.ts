@@ -12,12 +12,14 @@
 import { NextResponse } from "next/server";
 
 import { genereerSepa } from "@/lib/domain/betaalbatch";
+import { assertImpersonationAllowed } from "@/lib/domain/impersonation";
 import { requirePermission } from "@/lib/permissions";
 
 export const dynamic = "force-dynamic";
 
 export async function GET(_req: Request, { params }: { params: Promise<{ id: string }> }) {
-  const session = await requirePermission("payroll", "write");
+  const session = await requirePermission("payroll", "pay");
+  await assertImpersonationAllowed();
   const { id } = await params;
 
   const res = await genereerSepa(id, session.user.id);

@@ -9,15 +9,10 @@
  * Chefs zonder (geldig) rekeningnummer staan apart in beeld in plaats van stil weggelaten
  * te worden — anders wacht iemand op geld dat nooit vertrekt en ziet niemand waarom.
  */
-import { redirect } from "next/navigation";
+import { getTeBetalen, listBetaalbatches } from "@/lib/domain/betaalbatch";
+import { hasPermission, requirePermission } from "@/lib/permissions";
 
-import {
-  getTeBetalen,
-  listBetaalbatches,
-  maakBetaalbatch,
-  markeerBetaald,
-} from "@/lib/domain/betaalbatch";
-import { requirePermission } from "@/lib/permissions";
+import { batchAanmaken, batchAnnuleren, betaaldMarkeren } from "./actions";
 
 export const metadata = { title: "Betalingen" };
 export const dynamic = "force-dynamic";
@@ -36,36 +31,16 @@ const VOLGENDE_STAP: Record<string, string> = {
   concept: "download het bankbestand",
   generated: "upload bij de bank, bevestig daarna hieronder",
   paid: "klaar",
-  cancelled: "—",
+  cancelled: "de facturen staan weer open",
 };
-
-async function batchAanmaken(formData: FormData) {
-  "use server";
-  const session = await requirePermission("payroll", "write");
-  const ids = formData.getAll("factuur").map(String).filter(Boolean);
-  const datum = String(formData.get("uitvoerDatum") ?? "");
-  const res = await maakBetaalbatch({
-    chefInvoiceIds: ids,
-    uitvoerDatum: datum,
-    actorUserId: session.user.id,
-    notitie: String(formData.get("notitie") ?? "") || undefined,
-  });
-  redirect(res.ok ? `/admin/business/betalingen?ok=${res.nummer}` : `/admin/business/betalingen?error=${encodeURIComponent(res.error)}`);
-}
-
-async function betaaldMarkeren(formData: FormData) {
-  "use server";
-  const session = await requirePermission("payroll", "write");
-  const res = await markeerBetaald(String(formData.get("batchId") ?? ""), session.user.id);
-  redirect(res.ok ? `/admin/business/betalingen?ok=${res.aantal}-betaald` : `/admin/business/betalingen?error=${encodeURIComponent(res.error)}`);
-}
 
 export default async function BetalingenPage({
   searchParams,
 }: {
   searchParams: Promise<{ ok?: string; error?: string }>;
 }) {
-  await requirePermission("payroll", "write");
+  const session = await requirePermission("payroll", "read");
+  const magBetalen = await hasPermission(session, "payroll", "pay");
   const sp = await searchParams;
   const [open, batches] = await Promise.all([getTeBetalen(), listBetaalbatches(15)]);
   const betaalbaar = open.filter((t) => t.betaalbaar);
@@ -87,7 +62,12 @@ export default async function BetalingenPage({
       ) : null}
       {sp.ok ? (
         <p className="mt-4 rounded-lg border border-emerald-300 bg-emerald-50/60 px-4 py-2.5 text-sm text-emerald-900">
-          ✓ {sp.ok.endsWith("-betaald") ? `${sp.ok.replace("-betaald", "")} facturen op betaald gezet.` : `Batch ${sp.ok} aangemaakt.`}
+          ✓{" "}
+          {sp.ok === "geannuleerd"
+            ? "Batch geannuleerd. De facturen staan weer open en kunnen in een nieuwe batch."
+            : sp.ok.endsWith("-betaald")
+              ? `${sp.ok.replace("-betaald", "")} facturen op betaald gezet.`
+              : `Batch ${sp.ok} aangemaakt.`}
         </p>
       ) : null}
 
@@ -104,7 +84,9 @@ export default async function BetalingenPage({
               {betaalbaar.map((t) => (
                 <li key={t.chefInvoiceId} className="flex flex-wrap items-baseline justify-between gap-2 py-2.5 text-sm">
                   <label className="flex items-center gap-2.5">
-                    <input type="checkbox" name="factuur" value={t.chefInvoiceId} defaultChecked />
+                    {magBetalen ? (
+                      <input type="checkbox" name="factuur" value={t.chefInvoiceId} defaultChecked />
+                    ) : null}
                     <span className="text-ink-900">{t.chefNaam}</span>
                     <span className="text-ink-500">
                       {t.referentie ? `factuur ${t.referentie}` : "geen factuurnummer"}
@@ -132,29 +114,31 @@ export default async function BetalingenPage({
               </div>
             ) : null}
 
-            <div className="mt-4 flex flex-wrap items-end gap-4 border-t border-ink-200/60 pt-4">
-              <label className="flex flex-col gap-1">
-                <span className="font-ui text-[10px] uppercase tracking-wider text-ink-500">Uitvoerdatum</span>
-                <input
-                  type="date"
-                  name="uitvoerDatum"
-                  defaultValue={morgen}
-                  required
-                  className="rounded border border-ink-300 px-2 py-1.5 text-sm"
-                />
-              </label>
-              <label className="flex flex-1 flex-col gap-1">
-                <span className="font-ui text-[10px] uppercase tracking-wider text-ink-500">Notitie (optioneel)</span>
-                <input name="notitie" className="rounded border border-ink-300 px-2 py-1.5 text-sm" />
-              </label>
-              <button
-                type="submit"
-                disabled={betaalbaar.length === 0}
-                className="rounded-full bg-burgundy px-5 py-2.5 font-ui text-[11px] font-medium uppercase tracking-[0.15em] text-white hover:bg-burgundy-900 disabled:cursor-not-allowed disabled:opacity-50"
-              >
-                Batch samenstellen ({betaalbaar.length})
-              </button>
-            </div>
+            {magBetalen ? (
+              <div className="mt-4 flex flex-wrap items-end gap-4 border-t border-ink-200/60 pt-4">
+                <label className="flex flex-col gap-1">
+                  <span className="font-ui text-[10px] uppercase tracking-wider text-ink-500">Uitvoerdatum</span>
+                  <input
+                    type="date"
+                    name="uitvoerDatum"
+                    defaultValue={morgen}
+                    required
+                    className="rounded border border-ink-300 px-2 py-1.5 text-sm"
+                  />
+                </label>
+                <label className="flex flex-1 flex-col gap-1">
+                  <span className="font-ui text-[10px] uppercase tracking-wider text-ink-500">Notitie (optioneel)</span>
+                  <input name="notitie" className="rounded border border-ink-300 px-2 py-1.5 text-sm" />
+                </label>
+                <button
+                  type="submit"
+                  disabled={betaalbaar.length === 0}
+                  className="rounded-full bg-burgundy px-5 py-2.5 font-ui text-[11px] font-medium uppercase tracking-[0.15em] text-white hover:bg-burgundy-900 disabled:cursor-not-allowed disabled:opacity-50"
+                >
+                  Batch samenstellen ({betaalbaar.length})
+                </button>
+              </div>
+            ) : null}
           </form>
         )}
       </section>
@@ -180,15 +164,27 @@ export default async function BetalingenPage({
                   <span className="ml-2 text-xs text-ink-500">→ {VOLGENDE_STAP[b.status] ?? ""}</span>
                 </span>
                 <span className="flex items-center gap-3">
-                  {b.status !== "cancelled" && b.status !== "paid" ? (
-                    <a
-                      href={`/admin/business/betalingen/${b.id}/sepa.xml`}
-                      className="font-ui text-[10px] uppercase tracking-wider text-burgundy hover:underline"
-                    >
-                      Bankbestand ↓
-                    </a>
+                  {magBetalen && b.status !== "cancelled" && b.status !== "paid" ? (
+                    <>
+                      <a
+                        href={`/admin/business/betalingen/${b.id}/sepa.xml`}
+                        className="font-ui text-[10px] uppercase tracking-wider text-burgundy hover:underline"
+                      >
+                        Bankbestand ↓
+                      </a>
+                      <form action={batchAnnuleren}>
+                        <input type="hidden" name="batchId" value={b.id} />
+                        <button
+                          type="submit"
+                          title="Alleen als het bestand niet bij de bank is ingediend"
+                          className="font-ui text-[10px] uppercase tracking-wider text-ink-500 hover:text-burgundy"
+                        >
+                          Annuleer
+                        </button>
+                      </form>
+                    </>
                   ) : null}
-                  {b.status === "generated" ? (
+                  {magBetalen && b.status === "generated" ? (
                     <form action={betaaldMarkeren}>
                       <input type="hidden" name="batchId" value={b.id} />
                       <button
@@ -208,7 +204,8 @@ export default async function BetalingenPage({
 
       <p className="mt-6 text-xs text-ink-500">
         Het bestand is een SEPA-batchopdracht (pain.001.001.03) die je bij je bank uploadt. Dit systeem heeft geen
-        toegang tot de bankrekening — er vertrekt geen euro zonder dat iemand het bestand daar zelf indient.
+        toegang tot de bankrekening — er vertrekt geen euro zonder dat iemand het bestand daar zelf indient. Annuleer
+        een batch alleen als het bestand niet bij de bank is ingediend.
       </p>
     </div>
   );
