@@ -16,8 +16,10 @@
 import { db } from "@/lib/db/client";
 import { clientSubmissions } from "@/lib/db/schema";
 import { flattenFields, getPublishedForm } from "@/lib/domain/forms";
+import { confirmLeadToSender, mailOfficeAboutLead, type Lead } from "@/lib/domain/lead-mail";
 import type { FormSubmitValue } from "@/lib/forms/types";
 import { validateForm } from "@/lib/forms/validation";
+import { recipientsForForm } from "@/lib/notifications";
 
 export const CLIENT_REQUEST_FORM_SLUG = "client-request";
 
@@ -84,37 +86,30 @@ export async function submitClientRequest(args: {
     })
     .returning({ id: clientSubmissions.id });
 
-  // Best-effort office notification (mirrors the Jotform webhook notify).
-  try {
-    const { recipientsForForm } = await import("@/lib/notifications");
-    const to = await recipientsForForm("client-request", "client_submission_received");
-    if (to.length > 0) {
-      const { sendEmail } = await import("@/lib/email");
-      const { createElement } = await import("react");
-      const company = str(args.values.company) ?? str(args.values.full_name) ?? "onbekend";
-      await sendEmail({
-        to,
-        subject: `🏨 Nieuwe klant-aanvraag: ${company}`,
-        react: createElement(
-          "div",
-          null,
-          createElement("p", null, "Nieuwe aanvraag via /horeca-personeel-aanvragen."),
-          createElement("p", null, `Bedrijf: ${company}`),
-          createElement("p", null, `Contact: ${str(args.values.full_name) ?? "—"}`),
-          createElement("p", null, `E-mail: ${str(args.values.email) ?? "—"}`),
-          createElement("p", null, `Telefoon: ${str(args.values.phone) ?? "—"}`),
-          createElement(
-            "p",
-            null,
-            `Zoekt: ${str(args.values.role_sought) ?? "—"} · ${str(args.values.headcount) ?? "?"} pers.`,
-          ),
-          createElement("p", null, "Bekijk + triageer in de inbox (/admin/business/inbox)."),
-        ),
-      });
-    }
-  } catch {
-    // best-effort — the submission already lives in the inbox
-  }
+  const fullName = str(args.values.full_name);
+  const company = str(args.values.company) ?? fullName ?? "onbekend";
+  const lead: Lead = {
+    kind: "client",
+    submissionId: row.id,
+    name: company,
+    source: "/horeca-personeel-aanvragen",
+  };
+  await mailOfficeAboutLead({
+    lead,
+    recipients: () => recipientsForForm(CLIENT_REQUEST_FORM_SLUG, "client_submission_received"),
+    subject: `🏨 Nieuwe klant-aanvraag: ${company}`,
+    lines: [
+      "Nieuwe aanvraag via /horeca-personeel-aanvragen.",
+      `Bedrijf: ${company}`,
+      `Contact: ${fullName ?? "—"}`,
+      `E-mail: ${str(args.values.email) ?? "—"}`,
+      `Telefoon: ${str(args.values.phone) ?? "—"}`,
+      `Zoekt: ${str(args.values.role_sought) ?? "—"} · ${str(args.values.headcount) ?? "?"} pers.`,
+      "Bekijk + triageer in de inbox (/admin/business/inbox).",
+    ],
+    eventKey: "client_submission_received",
+  });
+  await confirmLeadToSender({ lead, email: str(args.values.email)?.toLowerCase() ?? null, fullName });
 
   return { ok: true, submissionId: row.id };
 }

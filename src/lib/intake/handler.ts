@@ -15,8 +15,6 @@
  * Maarten can audit later.
  */
 
-import { Resend } from "resend";
-
 import { db } from "@/lib/db/client";
 import {
   chefSubmissions,
@@ -25,11 +23,13 @@ import {
   type NewChefSubmission,
   type NewClientSubmission,
 } from "@/lib/db/schema";
+import { mailOfficeAboutLead } from "@/lib/domain/lead-mail";
 import {
   ERASED_RESUBMISSION_MARKER,
   findTombstoneByEmail,
 } from "@/lib/domain/privacy-subject";
 import { env } from "@/lib/env";
+import { recipientsFor } from "@/lib/notifications";
 
 import {
   extractChefSubmission,
@@ -100,8 +100,6 @@ async function notifyErasedResubmission(args: {
 
 type IntakeKind = "chef" | "client";
 
-const resend = new Resend(env.RESEND_API_KEY);
-
 /* -------- body parsing ------------------------------------------------- */
 
 /** Parse Jotform's form-encoded body into a flat record. */
@@ -141,6 +139,7 @@ async function parseBody(request: Request): Promise<JotformBody> {
 
 async function notifySubmissionReceived(
   kind: IntakeKind,
+  submissionId: string,
   summary: {
     name?: string | null;
     email?: string | null;
@@ -148,38 +147,24 @@ async function notifySubmissionReceived(
   },
 ) {
   // PR-F1: per-event routing. Admin can change recipients in
-  // /admin/system/notifications without a redeploy. Empty = no send.
-  const { recipientsFor } = await import("@/lib/notifications");
+  // /admin/system/notifications without a redeploy.
   const event =
     kind === "chef" ? "chef_submission_received" : "client_submission_received";
-  const to = await recipientsFor(event);
-  if (to.length === 0) return; // route disabled or empty
-
-  const subject =
-    kind === "chef"
-      ? `🍳 Nieuwe chef-aanmelding: ${summary.name ?? "onbekend"}`
-      : `🏨 Nieuwe klant-aanvraag: ${summary.name ?? "onbekend"}`;
-
-  const text = [
-    `Type: ${kind === "chef" ? "Chef-aanmelding (work-with-us)" : "Klant-aanvraag (contact-us)"}`,
-    `Naam: ${summary.name ?? "—"}`,
-    `E-mail: ${summary.email ?? "—"}`,
-    `Notitie: ${summary.notes ?? "—"}`,
-    "",
-    `Bekijk in inbox: ${env.NEXT_PUBLIC_APP_URL}/admin/business/inbox`,
-  ].join("\n");
-
-  try {
-    await resend.emails.send({
-      from: env.RESEND_FROM_EMAIL,
-      to,
-      subject,
-      text,
-    });
-  } catch (e) {
-    // Best-effort. Failure is logged separately via error_log (PR-1B).
-    console.error("[intake] notifySubmissionReceived failed:", e);
-  }
+  const name = summary.name ?? "onbekend";
+  await mailOfficeAboutLead({
+    lead: { kind, submissionId, name, source: `/api/intake/${kind}` },
+    recipients: () => recipientsFor(event),
+    subject:
+      kind === "chef" ? `🍳 Nieuwe chef-aanmelding: ${name}` : `🏨 Nieuwe klant-aanvraag: ${name}`,
+    lines: [
+      `Type: ${kind === "chef" ? "Chef-aanmelding (work-with-us)" : "Klant-aanvraag (contact-us)"}`,
+      `Naam: ${name}`,
+      `E-mail: ${summary.email ?? "—"}`,
+      `Notitie: ${summary.notes ?? "—"}`,
+      `Bekijk in inbox: ${env.NEXT_PUBLIC_APP_URL}/admin/business/inbox`,
+    ],
+    eventKey: event,
+  });
 }
 
 /* -------- handler ------------------------------------------------------ */
@@ -357,7 +342,7 @@ export async function handleJotformWebhook(
   }
 
   // Step 4: best-effort Resend notification to Maarten
-  await notifySubmissionReceived(kind, {
+  await notifySubmissionReceived(kind, id, {
     name,
     email: row.email ?? null,
     notes: row.notes ?? null,

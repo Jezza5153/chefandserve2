@@ -13,12 +13,14 @@
 import { db } from "@/lib/db/client";
 import { chefSubmissions } from "@/lib/db/schema";
 import { flattenFields, getPublishedForm } from "@/lib/domain/forms";
+import { confirmLeadToSender, mailOfficeAboutLead, type Lead } from "@/lib/domain/lead-mail";
 import {
   ERASED_RESUBMISSION_MARKER,
   findTombstoneByEmail,
 } from "@/lib/domain/privacy-subject";
 import type { FormSubmitValue } from "@/lib/forms/types";
 import { validateForm } from "@/lib/forms/validation";
+import { recipientsForForm } from "@/lib/notifications";
 
 export const APPLY_FORM_SLUG = "chef-apply";
 
@@ -165,32 +167,24 @@ export async function submitApplication(args: {
     })
     .returning({ id: chefSubmissions.id });
 
-  // Best-effort office notification (mirrors the Jotform webhook notify).
-  try {
-    const { recipientsForForm } = await import("@/lib/notifications");
-    const to = await recipientsForForm("chef-apply", "chef_submission_received");
-    if (to.length > 0) {
-      const { sendEmail } = await import("@/lib/email");
-      const { createElement } = await import("react");
-      const name = str(args.values.full_name) ?? "onbekend";
-      await sendEmail({
-        to,
-        subject: `🍳 Nieuwe chef-aanmelding: ${name}`,
-        react: createElement(
-          "div",
-          null,
-          createElement("p", null, "Nieuwe aanmelding via /sollicitatie."),
-          createElement("p", null, `Naam: ${name}`),
-          createElement("p", null, `E-mail: ${str(args.values.email) ?? "—"}`),
-          createElement("p", null, `Telefoon: ${str(args.values.phone) ?? "—"}`),
-          createElement("p", null, `Werkt als: ${applyingAs ?? "—"} · ${employmentType ?? "—"}`),
-          createElement("p", null, "Bekijk + triageer in de inbox (/admin/business/inbox)."),
-        ),
-      });
-    }
-  } catch {
-    // best-effort — the submission already lives in the inbox
-  }
+  const fullName = str(args.values.full_name);
+  const name = fullName ?? "onbekend";
+  const lead: Lead = { kind: "chef", submissionId: row.id, name, source: "/sollicitatie" };
+  await mailOfficeAboutLead({
+    lead,
+    recipients: () => recipientsForForm(APPLY_FORM_SLUG, "chef_submission_received"),
+    subject: `🍳 Nieuwe chef-aanmelding: ${name}`,
+    lines: [
+      "Nieuwe aanmelding via /sollicitatie.",
+      `Naam: ${name}`,
+      `E-mail: ${str(args.values.email) ?? "—"}`,
+      `Telefoon: ${str(args.values.phone) ?? "—"}`,
+      `Werkt als: ${applyingAs ?? "—"} · ${employmentType ?? "—"}`,
+      "Bekijk + triageer in de inbox (/admin/business/inbox).",
+    ],
+    eventKey: "chef_submission_received",
+  });
+  await confirmLeadToSender({ lead, email, fullName });
 
   return { ok: true, submissionId: row.id };
 }
