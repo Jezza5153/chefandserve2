@@ -17,6 +17,7 @@ import { redirect } from "next/navigation";
 import {
   MAX_ONTVANGERS,
   bulkMessageEnabled,
+  chefNaam,
   previewBulkMessage,
   sendBulkMessage,
 } from "@/lib/domain/bulk-message";
@@ -31,7 +32,7 @@ const NIVEAUS = [
   "executive_chef", "patissier", "banqueting", "bediening",
 ];
 
-type Zoek = { q?: string; city?: string; vakniveau?: string; verzonden?: string; error?: string; aantal?: string };
+type Zoek = { q?: string; city?: string; vakniveau?: string; verzonden?: string; error?: string; aantal?: string; app?: string; gemist?: string; wie?: string };
 
 function filterUit(sp: Zoek) {
   return {
@@ -64,6 +65,11 @@ async function versturen(formData: FormData) {
   if (res.ok) {
     terug.set("verzonden", "1");
     terug.set("aantal", String(res.verstuurd));
+    if (res.alleenInApp) terug.set("app", String(res.alleenInApp));
+    if (res.nietBereikt.length) {
+      terug.set("gemist", String(res.nietBereikt.length));
+      terug.set("wie", res.nietBereikt.slice(0, 20).join(","));
+    }
   } else {
     terug.set("error", res.error);
   }
@@ -76,6 +82,8 @@ export default async function GroepsberichtPage({ searchParams }: { searchParams
   const heeftFilter = Boolean(sp.q || sp.city || sp.vakniveau);
   const voorbeeld = heeftFilter ? await previewBulkMessage(filterUit(sp)) : null;
   const aanstaan = bulkMessageEnabled();
+  const gemistIds = (sp.wie ?? "").split(",").filter((id) => /^[0-9a-f-]{36}$/.test(id)).slice(0, 20);
+  const gemisteNamen = (await Promise.all(gemistIds.map(chefNaam))).filter(Boolean);
 
   return (
     <div className="mx-auto max-w-3xl">
@@ -90,6 +98,16 @@ export default async function GroepsberichtPage({ searchParams }: { searchParams
       {sp.verzonden ? (
         <p className="mt-4 rounded-lg border border-emerald-300 bg-emerald-50/60 px-4 py-2.5 text-sm text-emerald-900">
           ✓ Verstuurd naar {sp.aantal} {Number(sp.aantal) === 1 ? "chef" : "chefs"}.
+        </p>
+      ) : null}
+      {Number(sp.gemist) > 0 || Number(sp.app) > 0 ? (
+        <p className="mt-2 rounded-lg border border-amber-300 bg-amber-50/60 px-4 py-2.5 text-sm text-amber-900">
+          Niet elke mail is verstuurd.
+          {Number(sp.gemist) > 0 ? ` ${sp.gemist} ${Number(sp.gemist) === 1 ? "chef kreeg" : "chefs kregen"} niets.` : null}
+          {Number(sp.app) > 0 ? ` ${sp.app} ${Number(sp.app) === 1 ? "chef ziet" : "chefs zien"} het bericht alleen in de app.` : null}
+          {gemisteNamen.length > 0
+            ? ` Niets gekregen: ${gemisteNamen.join(", ")}${Number(sp.gemist) > gemisteNamen.length ? " en anderen" : ""}. Bel hen als het haast heeft.`
+            : null}
         </p>
       ) : null}
       {sp.error ? (

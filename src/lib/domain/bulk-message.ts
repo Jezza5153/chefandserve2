@@ -80,7 +80,15 @@ export async function previewBulkMessage(filter: FindChefsInput): Promise<BulkVo
 }
 
 export type BulkResultaat =
-  | { ok: true; verstuurd: number; overgeslagen: number }
+  | {
+      ok: true;
+      /** Reached by mail, in the app, or both. */
+      verstuurd: number;
+      /** Of those: the mail was refused, so only the message in the app is left. */
+      alleenInApp: number;
+      /** Chef ids that got nothing at all. */
+      nietBereikt: string[];
+    }
   | { ok: false; error: string };
 
 export type BulkInvoer = {
@@ -121,11 +129,13 @@ export async function sendBulkMessage(inv: BulkInvoer): Promise<BulkResultaat> {
   }
 
   let verstuurd = 0;
-  let overgeslagen = 0;
+  let alleenInApp = 0;
+  const nietBereikt: string[] = [];
   for (const ont of voorbeeld.ontvangers) {
-    let geraakt = false;
+    let inApp = false;
+    let gemaild = false;
     if (ont.userId) {
-      await createNotification({
+      const melding = await createNotification({
         userId: ont.userId,
         type: "chef.bulk_message",
         title: onderwerp,
@@ -133,8 +143,8 @@ export async function sendBulkMessage(inv: BulkInvoer): Promise<BulkResultaat> {
         actionUrl: "/chef",
         entityType: "chefs",
         entityId: ont.chefId,
-      }).catch(() => {});
-      geraakt = true;
+      }).catch(() => null);
+      inApp = melding?.ok ?? false;
     }
     if (ont.email) {
       try {
@@ -148,22 +158,26 @@ export async function sendBulkMessage(inv: BulkInvoer): Promise<BulkResultaat> {
             body: `Hoi ${ont.naam.split(" ")[0]},\n\n${bericht}`,
           }),
         });
-        await recordEmailMessage({
-          providerMessageId: (res as { id?: string })?.id ?? "",
-          toEmail: ont.email,
-          template: "OwnerMessageEmail",
-          eventKey: "chef.bulk_message",
-          entityType: "chefs",
-          entityId: ont.chefId,
-          ...(ont.userId ? { userId: ont.userId } : {}),
-        }).catch(() => {});
-        geraakt = true;
+        // sendEmail does not throw when the mail service refuses, for example over the daily limit.
+        if (res.ok) {
+          gemaild = true;
+          await recordEmailMessage({
+            providerMessageId: res.id,
+            toEmail: ont.email,
+            template: "OwnerMessageEmail",
+            eventKey: "chef.bulk_message",
+            entityType: "chefs",
+            entityId: ont.chefId,
+            ...(ont.userId ? { userId: ont.userId } : {}),
+          }).catch(() => {});
+        }
       } catch {
         // One bad address must not stop the rest of the group.
       }
     }
-    if (geraakt) verstuurd++;
-    else overgeslagen++;
+    if (inApp || gemaild) verstuurd++;
+    else nietBereikt.push(ont.chefId);
+    if (inApp && ont.email && !gemaild) alleenInApp++;
   }
 
   await recordAuditFromRequest({
@@ -174,7 +188,8 @@ export async function sendBulkMessage(inv: BulkInvoer): Promise<BulkResultaat> {
     after: {
       onderwerp,
       aantal: verstuurd,
-      overgeslagen,
+      alleenInApp,
+      nietBereikt,
       filter: inv.filter,
       // The body is recorded too: "what exactly did we send them" is the first question
       // anyone asks afterwards.
@@ -182,7 +197,7 @@ export async function sendBulkMessage(inv: BulkInvoer): Promise<BulkResultaat> {
     },
   }).catch(() => {});
 
-  return { ok: true, verstuurd, overgeslagen };
+  return { ok: true, verstuurd, alleenInApp, nietBereikt };
 }
 
 /** One chef, for the preview list — resolves a name without exposing the whole row. */
