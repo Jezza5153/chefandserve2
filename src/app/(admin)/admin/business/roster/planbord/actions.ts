@@ -12,7 +12,7 @@ import { revalidatePath } from "next/cache";
 
 import { db } from "@/lib/db/client";
 import { shifts } from "@/lib/db/schema";
-import { draftPlacement, findMatchesForShift } from "@/lib/domain/matching";
+import { draftPlacement, findMatchesForShift, type DraftResult } from "@/lib/domain/matching";
 import { getChefClientHistory } from "@/lib/domain/chef-history";
 import { estimateMargin, estimateTravel } from "@/lib/domain/travel";
 import { autofillWeek, copyLastWeek, type AutofillResult, type CopyResult } from "@/lib/domain/roster-autofill";
@@ -34,7 +34,7 @@ export async function draftChefAction(input: {
   shiftId: string;
   chefId: string;
   matchScore?: number;
-}): Promise<{ ok: boolean; status: "draft" | "already_active" }> {
+}): Promise<{ ok: boolean; status: DraftResult["status"] }> {
   const session = await requirePermission("shifts", "write");
   const res = await draftPlacement(input.shiftId, input.chefId, {
     proposedBy: session.user.id,

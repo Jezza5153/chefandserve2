@@ -20,19 +20,34 @@ export function ExistingPlacements({
   existingPlacements,
   commentsByPlacement,
   setPlacementStatus,
+  propose,
   replyComment,
   completePlacementAction,
   chefValtUit,
   cards,
+  blockersFor,
 }: {
   existingPlacements: { placement: Placement; chef: Chef }[];
   commentsByPlacement: Map<string, PlacementComment[]>;
   setPlacementStatus: (formData: FormData) => Promise<void>;
+  propose: (formData: FormData) => Promise<void>;
   replyComment: (formData: FormData) => Promise<void>;
   completePlacementAction: (formData: FormData) => Promise<void>;
   chefValtUit: (formData: FormData) => Promise<void>;
   cards: Map<string, ChefCardData>;
+  /** What stands in the way of the next step. Not empty → it takes a reason. */
+  blockersFor: (chefId: string, step: "accept" | "confirm") => string[];
 }) {
+  const nextStep = (p: Placement): NextStep | null =>
+    p.status === "proposed"
+      ? { to: "accepted", cta: "Accepteren", blockers: blockersFor(p.chefId, "accept") }
+      : p.status === "accepted"
+        ? { to: "confirmed", cta: "Bevestigen", blockers: blockersFor(p.chefId, "confirm") }
+        : null;
+  const now = new Date();
+  // The chef can no longer accept this offer. Without a new one it stays stuck here.
+  const expired = (p: Placement) =>
+    p.status === "proposed" && p.expiresAt !== null && p.expiresAt <= now;
   return (
     <section className="mt-10">
       <h2 className="font-serif text-xl text-ink-900">
@@ -64,18 +79,36 @@ export function ExistingPlacements({
                   {formatChefRole(chef.vakniveau)} · {chef.city ?? "—"}
                   {placement.matchScore && ` · match-score: ${placement.matchScore}`}
                 </p>
+                {expired(placement) ? (
+                  <p className="mt-0.5 text-xs text-red-700">
+                    De reactietijd is voorbij: de chef kan dit aanbod niet meer aannemen.
+                  </p>
+                ) : null}
               </div>
               <div className="flex items-center gap-2">
                 <PlacementStatusBadge status={placement.status} />
+                {expired(placement) && (
+                  <form action={propose}>
+                    <input type="hidden" name="chefId" value={chef.id} />
+                    <button
+                      type="submit"
+                      className="rounded-full border border-emerald-300 px-3 py-1.5 font-ui text-[10px] font-medium uppercase tracking-[0.15em] text-emerald-700 hover:bg-emerald-50"
+                    >
+                      Opnieuw voorstellen
+                    </button>
+                  </form>
+                )}
                 {placement.status === "proposed" && (
                   <>
-                    <PlacementAction
-                      action={setPlacementStatus}
-                      placementId={placement.id}
-                      newStatus="accepted"
-                      label="✓ Accepteer"
-                      tone="green"
-                    />
+                    {nextStep(placement)?.blockers.length ? null : (
+                      <PlacementAction
+                        action={setPlacementStatus}
+                        placementId={placement.id}
+                        newStatus="accepted"
+                        label="✓ Accepteer"
+                        tone="green"
+                      />
+                    )}
                     <PlacementAction
                       action={setPlacementStatus}
                       placementId={placement.id}
@@ -85,7 +118,7 @@ export function ExistingPlacements({
                     />
                   </>
                 )}
-                {placement.status === "accepted" && (
+                {placement.status === "accepted" && !nextStep(placement)?.blockers.length && (
                   <PlacementAction
                     action={setPlacementStatus}
                     placementId={placement.id}
@@ -139,6 +172,14 @@ export function ExistingPlacements({
                 )}
               </div>
             </div>
+
+            {nextStep(placement)?.blockers.length ? (
+              <OnlyWithReason
+                action={setPlacementStatus}
+                placementId={placement.id}
+                step={nextStep(placement)!}
+              />
+            ) : null}
 
             {/* PR-KLANT-3: comment thread (all visibilities) + reply */}
             <div className="mt-3 border-t border-ink-100 pt-3">
@@ -200,6 +241,44 @@ export function ExistingPlacements({
         ))}
       </ul>
     </section>
+  );
+}
+
+type NextStep = { to: "accepted" | "confirmed"; cta: string; blockers: string[] };
+
+/** What stands in the way of the next step, and the form to go on anyway. */
+function OnlyWithReason({
+  action,
+  placementId,
+  step,
+}: {
+  action: (formData: FormData) => Promise<void>;
+  placementId: string;
+  step: NextStep;
+}) {
+  return (
+    <div className="mt-3 rounded-lg border border-red-300 bg-red-50/50 p-3 text-sm text-red-700">
+      <p className="font-medium">{step.cta} kan alleen met reden</p>
+      <ul className="mt-1 list-disc pl-5">
+        {step.blockers.map((b) => (
+          <li key={b}>{b}</li>
+        ))}
+      </ul>
+      <form action={action} className="mt-2 flex flex-wrap items-end gap-2">
+        <input type="hidden" name="placementId" value={placementId} />
+        <input type="hidden" name="newStatus" value={step.to} />
+        <label className="block min-w-[220px] flex-1">
+          <span className="mb-1 block text-xs">Reden (komt in het logboek)</span>
+          <input name="overrideReason" required minLength={10} className={fieldClass} />
+        </label>
+        <button
+          type="submit"
+          className="rounded-full bg-red-700 px-3.5 py-1.5 font-ui text-[10px] font-medium uppercase tracking-[0.12em] text-white hover:bg-red-800"
+        >
+          Toch {step.cta.toLowerCase()}
+        </button>
+      </form>
+    </div>
   );
 }
 

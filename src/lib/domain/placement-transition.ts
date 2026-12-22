@@ -1,24 +1,18 @@
 /**
- * Worker/route-safe placement status transition — used by the AI tools
- * (placements.confirm / placements.cancel).
+ * THE status change of a placement by the office: the shift page, the dashboards, the
+ * batch confirm and the AI tools all come here.
  *
- * It mirrors the admin shift page's inline `setPlacementStatus` core: an atomic
- * status transition with the terminal guard (never resurrect completed/cancelled),
- * the shift-status recompute in the same tx, and the audit row; plus the same
- * confirm-email cascade the page sends when a placement reaches "confirmed".
- *
- * DRY-debt (intentional): the admin page keeps its own inline copy for now. This
- * file is a faithful, independently-callable duplicate so the AI path never touches
- * the live human flow. Unify them in a follow-up once we can test the page rewire.
+ * An atomic transition with the terminal guard (never resurrect completed/cancelled), the
+ * checks that can stop an accept or a confirm, the shift-status recompute and the audit row
+ * in the same tx; plus the mails when a placement reaches "confirmed".
  */
-import { and, eq, sql } from "drizzle-orm";
+import { and, eq } from "drizzle-orm";
 
 import { db } from "@/lib/db/client";
 import { withTx } from "@/lib/db/tx";
-import { recordAuditCore } from "@/lib/audit";
+import { recordAuditCore, stampFromRequest } from "@/lib/audit";
 import { chefs, clients, placements, shifts } from "@/lib/db/schema";
-import { assertChefDeployable } from "@/lib/domain/chef-deployability-gate";
-import { isChefBlockedByShiftClient } from "@/lib/domain/matching";
+import { gateBlockers, lockForPlacement, overrideReason, placementBlocks } from "@/lib/domain/placement-guard";
 import { recomputeShiftStatus } from "@/lib/domain/shift-status";
 import { recipientsForClient } from "@/lib/domain/client-recipients";
 import { sendReplacementHandover } from "@/lib/domain/replacement-handover";
@@ -32,7 +26,7 @@ type TransitionStatus = "accepted" | "confirmed" | "rejected" | "cancelled";
 
 export type TransitionResult =
   | { ok: true; changed: boolean }
-  /** reason==='blocked' → P3a-2 compliance gate refused a confirm; blockers are PII-free labels. */
+  /** reason==='blocked' → something stands in the way; blockers are Dutch labels for the office. */
   | { ok: false; reason: string; blockers?: string[] };
 
 export async function transitionPlacement(args: {
@@ -43,61 +37,53 @@ export async function transitionPlacement(args: {
    *  EXACTLY this status — a stale/double click (or an already-confirmed row) becomes a clean
    *  changed:false instead of re-firing the notify/email cascade. Optional for back-compat. */
   expectedStatus?: "proposed" | "accepted" | "confirmed";
-  /** P3a-2 compliance override: confirm a non-deployable chef WITH a reason (audited).
+  /** The office goes on although something stands in the way, WITH a reason (audited).
    *  overriddenBy is the auth-resolved actor — NEVER form data. */
   override?: { overriddenBy: string; reason: string };
 }): Promise<TransitionResult> {
   const now = new Date();
-  let changed = false;
+  const [target] = await db
+    .select({ chefId: placements.chefId, shiftId: placements.shiftId })
+    .from(placements)
+    .where(eq(placements.id, args.placementId))
+    .limit(1);
+  if (!target) return { ok: true, changed: false };
 
-  // P3a-2 compliance HARD-GATE at the financial commit (dark-launched). A chef whose
-  // deployability verdict is 'blocked' can't be CONFIRMED unless a human re-affirms WITH
-  // a reason (the confirm is the financial commitment, so re-affirming here is correct,
-  // not redundant). Only gates → confirmed; cancel/reject are never blocked. Flag off →
-  // no extra query, behaviour unchanged.
-  let overrodeBlock = false;
-  let overrideBlockers: string[] = [];
-  if (
-    (env.COMPLIANCE_HARDGATE_ENABLED === "true" || env.KLANT_BLACKLIST_GATE_ENABLED === "true") &&
+  // A confirm asks for the gates again, even if the propose was pushed through with a
+  // reason: it is the financial commitment.
+  const gates =
     args.newStatus === "confirmed"
-  ) {
-    const [pl] = await db
-      .select({ chefId: placements.chefId, shiftId: placements.shiftId })
-      .from(placements)
-      .where(eq(placements.id, args.placementId))
-      .limit(1);
-    if (pl?.chefId) {
-      const blockers: string[] = [];
-      if (env.COMPLIANCE_HARDGATE_ENABLED === "true") {
-        const gate = await assertChefDeployable(pl.chefId);
-        if (!gate.deployable) blockers.push(...gate.blockers);
-      }
-      // Klant-blacklist gate at the financial commit — same contract as P3a-2: the
-      // confirm re-affirms, so a klant-blocked chef needs an explicit human reason here
-      // even if the propose was pushed through earlier (or predates the blacklist).
-      if (env.KLANT_BLACKLIST_GATE_ENABLED === "true" && (await isChefBlockedByShiftClient(pl.shiftId, pl.chefId))) {
-        blockers.push("door deze klant geblokkeerd");
-      }
-      if (blockers.length > 0) {
-        const reason = args.override?.reason?.trim() ?? "";
-        if (!args.override || reason.length < 10) {
-          return { ok: false, reason: "blocked", blockers };
-        }
-        overrodeBlock = true;
-        overrideBlockers = blockers;
-      }
-    }
-  }
-  let priorStatus: string | null = null;
+      ? ((await gateBlockers(target.shiftId, [target.chefId])).get(target.chefId) ?? [])
+      : [];
+  const reason = overrideReason(args.override);
+  const audit = await stampFromRequest({
+    userId: args.actorUserId,
+    action: `placements.${args.newStatus}`,
+    resource: "placements",
+    resourceId: args.placementId,
+  });
 
-  await withTx(async (tx) => {
-    // Capture the prior status in-tx (for the replacement-handover decision).
+  const outcome = await withTx(async (tx): Promise<{ from: string } | { blockers: string[] } | null> => {
+    await lockForPlacement(tx, target);
     const [before] = await tx
       .select({ status: placements.status })
       .from(placements)
       .where(eq(placements.id, args.placementId))
       .limit(1);
-    priorStatus = before?.status ?? null;
+    if (
+      !before ||
+      ["completed", "cancelled"].includes(before.status) ||
+      (args.expectedStatus && before.status !== args.expectedStatus)
+    ) {
+      return null; // terminal/stale — no-op
+    }
+
+    const blockers = [...gates];
+    if (args.newStatus === "accepted" || args.newStatus === "confirmed") {
+      const found = (await placementBlocks(tx, target.shiftId, [target.chefId])).get(target.chefId);
+      blockers.push(...(found ?? []).map((b) => b.label));
+    }
+    if (blockers.length > 0 && !reason) return { blockers };
 
     const updated = await tx
       .update(placements)
@@ -108,43 +94,32 @@ export async function transitionPlacement(args: {
         cancelledAt: args.newStatus === "cancelled" ? now : undefined,
         updatedAt: now,
       })
-      .where(
-        and(
-          eq(placements.id, args.placementId),
-          sql`${placements.status} NOT IN ('completed', 'cancelled')`,
-          ...(args.expectedStatus ? [eq(placements.status, args.expectedStatus)] : []),
-        ),
-      )
-      .returning({ id: placements.id, shiftId: placements.shiftId });
-    if (updated.length === 0) return; // terminal/stale — no-op
-    changed = true;
-    await recordAuditCore(
-      {
-        userId: args.actorUserId,
-        action: `placements.${args.newStatus}`,
-        resource: "placements",
-        resourceId: args.placementId,
-      },
-      tx,
-    );
-    // P3a-2: a second audit row when a human confirmed a non-deployable chef with a
-    // reason (labels only, no PII) — same tx as the confirm.
-    if (overrodeBlock && args.override) {
+      .where(and(eq(placements.id, args.placementId), eq(placements.status, before.status)))
+      .returning({ id: placements.id });
+    if (updated.length === 0) return null;
+    await recordAuditCore(audit, tx);
+    if (blockers.length > 0) {
       await recordAuditCore(
         {
-          userId: args.override.overriddenBy,
+          ...audit,
+          userId: args.override!.overriddenBy,
           action: "placements.compliance_override",
-          resource: "placements",
-          resourceId: args.placementId,
-          after: { reason: args.override.reason.trim(), blockers: overrideBlockers, phase: "confirm" },
+          after: {
+            ...(audit.after as object | null | undefined),
+            reason,
+            blockers,
+            phase: args.newStatus === "confirmed" ? "confirm" : "accept",
+          },
         },
         tx,
       );
     }
-    await recomputeShiftStatus(updated[0]!.shiftId, tx);
+    await recomputeShiftStatus(target.shiftId, tx);
+    return { from: before.status };
   });
 
-  if (!changed) return { ok: true, changed: false };
+  if (!outcome) return { ok: true, changed: false };
+  if ("blockers" in outcome) return { ok: false, reason: "blocked", blockers: outcome.blockers };
 
   if (args.newStatus === "confirmed") {
     await sendPlacementConfirmedEmails(args.placementId).catch((e) => {
@@ -156,7 +131,7 @@ export async function transitionPlacement(args: {
   // tell them not to show up + stop arrival monitoring. Dark-launched + idempotent;
   // best-effort, never throws into the transition.
   if (args.newStatus === "cancelled") {
-    await sendReplacementHandover({ placementId: args.placementId, priorStatus }).catch((e) => {
+    await sendReplacementHandover({ placementId: args.placementId, priorStatus: outcome.from }).catch((e) => {
       console.error("[transitionPlacement] replacement handover failed:", e);
     });
   }
@@ -164,7 +139,7 @@ export async function transitionPlacement(args: {
 }
 
 /** The "placement confirmed" cascade: klant email + chef email + chef in-app note.
- *  Best-effort (post-commit); mirrors the admin shift page exactly. */
+ *  Best-effort (post-commit). */
 export async function sendPlacementConfirmedEmails(placementId: string): Promise<void> {
   const placement = await db.query.placements.findFirst({ where: eq(placements.id, placementId) });
   if (!placement) return;

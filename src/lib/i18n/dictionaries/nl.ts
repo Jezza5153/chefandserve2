@@ -311,6 +311,11 @@ export const nl = {
       not_found: "Dienst niet gevonden.",
       disabled: "Direct claimen is nu niet beschikbaar.",
       opted_out: "Je staat niet open voor spoeddiensten — pas dit aan bij je voorkeuren.",
+      level:
+        "Deze spoeddienst vraagt een ander of hoger niveau dan in je profiel staat. Klopt je niveau niet? Bel of mail Chef & Serve.",
+      documents:
+        "Je gegevens of documenten zijn niet compleet, of je ID-bewijs is verlopen. Vul ze aan bij Profiel en Mijn documenten. Daarna kun je spoeddiensten direct aannemen.",
+      inactive: "Je staat nu niet op actief bij ons. Bel of mail Chef & Serve als je weer wilt werken.",
     },
   },
   // CHEF-PR11e — the shift-detail interactive components (Arrival Trust, in-shift
@@ -369,9 +374,9 @@ export const nl = {
         anders: "Anders",
       },
       explanationLabel: "Toelichting (verplicht, min 5 tekens)",
-      explanationPlaceholder: "Bijv. ‘Ziek geworden’ of ‘familie-noodgeval’",
+      explanationPlaceholder: "Bijv. ‘Kan niet komen, bel me gerust’ of ‘trein valt uit’",
       explanationHint:
-        "De klant en Chef & Serve krijgen je toelichting per mail. Wij zoeken direct vervanging.",
+        "Alleen Chef & Serve leest je toelichting. De klant hoort dat je verhinderd bent, niet waarom. Wij zoeken direct vervanging.",
       submitUrgent: "Annuleer en bel daarna",
       submit: "Annuleer shift",
       abort: "Toch niet",
@@ -405,9 +410,16 @@ export const nl = {
     offerSent: "Verstuurd",
     offerSeen: "Gezien",
     offerRespondWithin: "{seen} · reageer binnen {hours} u",
-    errReasonRequired: "Geef een reden (minimaal 5 tekens).",
+    errReasonRequired: "Kies een reden en licht die kort toe (minimaal 5 tekens).",
     errCannotCancel: "Deze shift kun je niet meer annuleren.",
     errStale: "Status is in de tussentijd veranderd.",
+    errPast: "Deze dienst is al begonnen of voorbij. Je kunt hem niet meer aannemen.",
+    errExpired:
+      "De reactietijd voor dit aanbod is voorbij. Wil je de dienst toch? Bel of mail Chef & Serve: is hij nog vrij, dan krijg je een nieuw aanbod.",
+    errOverlap:
+      "Je hebt al een dienst op dit tijdstip. Kijk bij je shifts. Wil je ruilen? Bel of mail Chef & Serve, dan kijken we samen.",
+    errFull:
+      "Deze dienst is net door een andere chef ingevuld. Je hoeft niets te doen. Bij een volgende dienst hoor je van ons.",
     rowWhen: "Wanneer",
     rowLocation: "Locatie",
     rowCompensation: "Vergoeding",
@@ -466,9 +478,20 @@ export const nl = {
     confirmIntro: "Eén tik per dag — Maarten weet zeker dat hij je kan bellen én je staat hoger bij het matchen op die dagen.",
     confirmCta: "Bevestig mijn dagen",
     confirmSaved: "Opgeslagen! Je staat nu als beschikbaar gemarkeerd.",
+    confirmErrors: {
+      no_days: "Tik eerst de dagen aan waarop je kunt werken en bevestig ze daarna.",
+      failed: "Je dagen zijn niet opgeslagen. Probeer het zo nog een keer. Lukt het weer niet? Mail het kantoor.",
+    },
     confirmPayoff: "Je bent zichtbaar als beschikbaar voor {n} open dienst(en) in de komende 2 weken.",
     repeatLastWeek: "↻ Herhaal vorige week",
     unblockHint: "Weer beschikbaar maken? Tik de dag groen in de kalender hieronder.",
+    calendarTip:
+      "Tik op een dag om hem te blokkeren (rood) of weer beschikbaar te maken (groen). Vakantie? Kies ‘Periode blokkeren’ en tik op de eerste en de laatste dag. Op een computer kan dat ook met Shift-klik op die twee dagen.",
+    periodButton: "Periode blokkeren",
+    periodFirst: "Tik op de eerste dag dat je niet kunt.",
+    periodLast: "Eerste dag: {day}. Tik nu op de laatste dag.",
+    periodSaved: "Niet beschikbaar van {from} tot en met {to}. We stellen je dan niet voor.",
+    calendarError: "Je wijziging is niet opgeslagen. Kijk of je internet hebt en probeer het opnieuw.",
     prefsTitle: "Mijn voorkeuren",
     prefsSubtext: "Helpt ons betere shifts voor te stellen — geen harde blokkade.",
     likeLegend: "Dit doe ik graag",
@@ -533,7 +556,7 @@ export const nl = {
     feedbackOne: "{n} klant heeft feedback gegeven",
     feedbackMany: "{n} klanten hebben feedback gegeven",
     feedbackAvg: " · gemiddeld {avg} ★",
-    feedbackAvgPending: " · gemiddelde vanaf 5 feedbacks",
+    feedbackAvgPending: " · gemiddelde vanaf {min} feedbacks",
     pendingHeading: "In behandeling",
     pendingChip: "In behandeling",
     field: { fullName: "Naam", email: "E-mailadres", vakniveau: "Vakniveau", hourlyRate: "Uurtarief" },
@@ -558,9 +581,12 @@ export const nl = {
     // ProfileForm — directly editable
     directHeading: "Direct aanpassen",
     directIntro:
-      "Telefoon, plaats, talen, specialteiten, segmenten — wijzigingen zijn meteen actief.",
+      "Telefoon, plaats, vervoer, talen, specialteiten, segmenten — wijzigingen zijn meteen actief.",
     phone: "Telefoon",
     city: "Plaats",
+    transport: "Eigen vervoer",
+    transportChoose: "Kies je vervoer…",
+    transportOpts: { car: "Auto", motorbike: "Motor", ebike: "E-bike", none: "Geen (OV)" },
     languages: "Talen (gescheiden door komma's)",
     specialties: "Specialteiten (vrij veld)",
     specialtiesPlaceholder: "bijv. patisserie · banketkok · Frans",

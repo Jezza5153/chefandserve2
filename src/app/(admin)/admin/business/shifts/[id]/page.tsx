@@ -24,14 +24,16 @@ import { addPlacementComment, listVisibleComments } from "@/lib/domain/comments"
 import { listInterestedChefs } from "@/lib/domain/shift-interests";
 import { saveMatchIntel } from "@/lib/domain/intel";
 import { completePlacement } from "@/lib/domain/hours-admin";
+import { gateBlockers, placementBlocks } from "@/lib/domain/placement-guard";
 import { transitionPlacement } from "@/lib/domain/placement-transition";
 import { getChefCards } from "@/lib/domain/chef-cards";
 import { recordChefEvent } from "@/lib/chef-events";
 import {
+  chefsWithoutLevel,
   findMatchesForShift,
   proposePlacement,
 } from "@/lib/domain/matching";
-import { assertChefDeployable, assertChefsDeployable } from "@/lib/domain/chef-deployability-gate";
+import { assertChefsDeployable } from "@/lib/domain/chef-deployability-gate";
 import { env } from "@/lib/env";
 import {
   cancelShiftAndPlacements,
@@ -49,6 +51,7 @@ import {
 } from "@/lib/domain/staffing-intelligence";
 import { amsterdamDayKey } from "@/lib/roster-format";
 import { requirePermission } from "@/lib/permissions";
+import { OverrideDeployabilityBlock } from "@/components/OverrideDeployabilityBlock";
 import { DetailShell } from "@/components/ui/DetailShell";
 import { SummaryCard } from "./_components/SummaryCard";
 import { NotesForm } from "./_components/NotesForm";
@@ -73,12 +76,16 @@ export default async function ShiftDetailPage({
     sp.info === "al-voorgesteld"
       ? { tone: "info" as const, text: "Deze chef is al voorgesteld voor deze dienst." }
       : sp.info === "geblokkeerd" || sp.err === "geblokkeerd"
-        ? { tone: "err" as const, text: "Deze chef is geblokkeerd — door inzetbaarheid (VOG/ID/contract) of door de klant-blacklist. Zie het rode paneel bij de chef hieronder: geef daar vrij met reden, of los het blokkeerpunt op." }
+        ? { tone: "err" as const, text: "Niet doorgevoerd. Er staat iets in de weg: papieren of status van de chef, de klant-blacklist, een andere dienst op dat tijdstip, of de dienst is al vol. In het rode paneel bij de chef hieronder zie je wat. Los het op, of geef daar een reden om toch door te gaan." }
         : sp.ok === "cancelled"
           ? { tone: "ok" as const, text: "Dienst geannuleerd. Bevestigde chefs zijn op de hoogte gebracht." }
           : sp.err === "already-cancelled"
             ? { tone: "err" as const, text: "Deze dienst was al geannuleerd." }
-            : null;
+            : sp.err === "not-ended"
+              ? { tone: "err" as const, text: "Niets gewijzigd: afronden kan vanaf een uur na het einde van de dienst." }
+              : ["placement-terminal", "not-confirmed", "uitval"].includes(sp.err ?? "")
+                ? { tone: "err" as const, text: "Niets gewijzigd: deze plaatsing is intussen veranderd. Hieronder zie je de stand van nu." }
+                : null;
 
   const shift = await db.query.shifts.findFirst({
     where: eq(shifts.id, id),
@@ -108,9 +115,30 @@ export default async function ShiftDetailPage({
     confirmedCount < shift.headcount
       ? await findMatchesForShift(id, { limit: 10 })
       : [];
+  const listed = new Set([
+    ...matches.map((m) => m.chef.id),
+    ...existingPlacements.map((p) => p.chef.id),
+  ]);
+  const withoutLevel =
+    confirmedCount < shift.headcount
+      ? (await chefsWithoutLevel()).filter((c) => !listed.has(c.id))
+      : [];
 
   // CHEF-OPEN: chefs who raised their hand via "Open diensten" (express-interest).
   const interestedChefs = await listInterestedChefs(id);
+
+  // What stands between these chefs and this shift. Shown before the click, with a field
+  // for the reason to go on anyway.
+  const askedChefIds = [
+    ...interestedChefs.map((c) => c.chefId),
+    ...existingPlacements.map((p) => p.placement.chefId),
+  ];
+  const gatesByChef = await gateBlockers(id, askedChefIds);
+  const blocksByChef = await placementBlocks(db, id, askedChefIds);
+  const blockersFor = (chefId: string, step: "propose" | "accept" | "confirm") => [
+    ...(step === "accept" ? [] : (gatesByChef.get(chefId) ?? [])),
+    ...(blocksByChef.get(chefId) ?? []).map((b) => b.label),
+  ];
 
   // PR-1.5 "Vul deze dienst" — enrich candidates with proof signals (current
   // data only: full chef row for rate/contact/completeness + worked-here count
@@ -452,231 +480,19 @@ export default async function ShiftDetailPage({
     "use server";
     const session = await requirePermission("shifts", "write");
     const placementId = String(formData.get("placementId") ?? "").trim();
-    const newStatus = String(formData.get("newStatus") ?? "") as
-      | "accepted"
-      | "confirmed"
-      | "rejected"
-      | "cancelled";
+    const newStatus = String(formData.get("newStatus") ?? "");
+    if (newStatus !== "accepted" && newStatus !== "rejected" && newStatus !== "confirmed") return;
+    const reason = String(formData.get("overrideReason") ?? "").trim();
 
-    // Irreversible cancellation is destructive — blocked during "Bekijk als".
-    if (newStatus === "cancelled") {
-      await assertImpersonationAllowed();
-    }
-
-    // P3a-2 compliance gate (dark-launched) on this page's inline confirm path — mirrors
-    // the transitionPlacement gate so a non-deployable chef can't be confirmed here either,
-    // unless a human re-affirms with a reason. Only → confirmed. The override audit is
-    // stamped here (async, reads cookies) but RECORDED inside the tx below, so it commits
-    // atomically with the confirm — never an orphan row for a no-op confirm.
-    let overrideBase: Parameters<typeof recordAuditCore>[0] | null = null;
-    if (env.COMPLIANCE_HARDGATE_ENABLED === "true" && newStatus === "confirmed") {
-      const [pl] = await db
-        .select({ chefId: placements.chefId })
-        .from(placements)
-        .where(eq(placements.id, placementId))
-        .limit(1);
-      if (pl?.chefId) {
-        const gate = await assertChefDeployable(pl.chefId);
-        if (!gate.deployable) {
-          const reason = String(formData.get("overrideReason") ?? "").trim();
-          if (reason.length < 10) {
-            redirect(`/admin/business/shifts/${id}?err=geblokkeerd`);
-          }
-          overrideBase = await stampFromRequest({
-            userId: session.user.id,
-            action: "placements.compliance_override",
-            resource: "placements",
-            resourceId: placementId,
-            after: { reason, blockers: gate.blockers, phase: "confirm" },
-          });
-        }
-      }
-    }
-
-    const setMap: Record<string, Date> = {
-      accepted: new Date(),
-      confirmed: new Date(),
-      rejected: new Date(),
-      cancelled: new Date(),
-    };
-
-    const auditBase = await stampFromRequest({
-      userId: session.user.id,
-      action: `placements.${newStatus}`,
-      resource: "placements",
-      resourceId: placementId,
+    const res = await transitionPlacement({
+      placementId,
+      newStatus,
+      actorUserId: session.user.id,
+      expectedStatus: newStatus === "confirmed" ? "accepted" : "proposed",
+      override: reason ? { overriddenBy: session.user.id, reason } : undefined,
     });
-    // Atomic: status transition + audit (email + redirect stay post-commit).
-    // PR-AUDIT-8: guard the transition — never resurrect a terminal placement
-    // (completed/cancelled). 0 rows updated → stale form or double-submit; bail
-    // before the audit + confirmation email fire.
-    let changed = false;
-    await withTx(async (tx) => {
-      const updated = await tx
-        .update(placements)
-        .set({
-          status: newStatus,
-          respondedAt: ["accepted", "rejected"].includes(newStatus)
-            ? setMap[newStatus]
-            : undefined,
-          confirmedAt: newStatus === "confirmed" ? setMap[newStatus] : undefined,
-          cancelledAt: newStatus === "cancelled" ? setMap[newStatus] : undefined,
-          updatedAt: new Date(),
-        })
-        .where(
-          and(
-            eq(placements.id, placementId),
-            sql`${placements.status} NOT IN ('completed', 'cancelled')`,
-          ),
-        )
-        .returning({ id: placements.id });
-      if (updated.length === 0) return; // terminal/stale — no-op
-      changed = true;
-      await recordAuditCore(auditBase, tx);
-      // P3a-2: the compliance-override audit commits in the SAME tx as the confirm, so it
-      // never persists for a no-op (terminal/stale) confirm.
-      if (overrideBase) await recordAuditCore(overrideBase, tx);
-      // Backbone follows the placements: advance the shift to filled/open in the
-      // SAME tx so its status never drifts from reality.
-      await recomputeShiftStatus(id, tx);
-    });
-    if (!changed) {
-      redirect(`/admin/business/shifts/${id}?err=placement-terminal`);
-    }
-
-    // Send client-confirmation email when a placement reaches "confirmed"
-    if (newStatus === "confirmed") {
-      try {
-        const placement = await db.query.placements.findFirst({
-          where: eq(placements.id, placementId),
-        });
-        if (placement) {
-          const chef = await db.query.chefs.findFirst({
-            where: eq(chefs.id, placement.chefId),
-          });
-          const shift = await db.query.shifts.findFirst({
-            where: eq(shifts.id, placement.shiftId),
-          });
-          const clientRow = shift
-            ? await db.query.clients.findFirst({
-                where: eq(clients.id, shift.clientId),
-              })
-            : null;
-          if (chef && shift) {
-            const { sendEmail, formatShiftWhen } = await import("@/lib/email");
-            const { recordEmailMessage, createNotification } = await import(
-              "@/lib/integrations"
-            );
-            const { ShiftConfirmedClientEmail } = await import(
-              "@/emails/ShiftConfirmedClientEmail"
-            );
-            const { ShiftConfirmedChefEmail } = await import(
-              "@/emails/ShiftConfirmedChefEmail"
-            );
-            const shiftWhen = formatShiftWhen(shift.startsAt, shift.endsAt);
-
-            // KLANT email — route via recipientsForClient (single seam +
-            // billing/contact routing) on the dedicated "shift_confirmed" event
-            // (klant-mutable, role-routed). Mirrors sendPlacementConfirmedEmails.
-            if (clientRow) {
-              const { recipientsForClient } = await import(
-                "@/lib/domain/client-recipients"
-              );
-              const klantTo = await recipientsForClient(clientRow.id, "shift_confirmed");
-              if (klantTo.length > 0) {
-                const send = await sendEmail({
-                  to: klantTo,
-                  subject: `Chef bevestigd voor ${clientRow.companyName} — ${shift.roleNeeded}`,
-                  react: ShiftConfirmedClientEmail({
-                    clientContactName: clientRow.contactName,
-                    companyName: clientRow.companyName,
-                    chefName: chef.fullName,
-                    chefVakniveau: chef.vakniveau,
-                    chefYears: chef.yearsExperience,
-                    shiftWhen,
-                    shiftLocation: shift.location ?? shift.city,
-                    shiftRole: shift.roleNeeded,
-                    hubUrl: `${process.env.NEXT_PUBLIC_APP_URL}/client/shifts/${shift.id}`,
-                  }),
-                });
-                if (send.ok) {
-                  for (const to of klantTo) {
-                    await recordEmailMessage({
-                      providerMessageId: send.id,
-                      toEmail: to,
-                      template: "ShiftConfirmedClientEmail",
-                      eventKey: "shift_confirmed",
-                      entityType: "placement",
-                      entityId: placementId,
-                      userId: clientRow.userId ?? undefined,
-                    });
-                  }
-                }
-              }
-              // Klant in-app note — every user-visible event → createNotification()
-              // (was missing; only the chef got one). Always fires (bell = floor).
-              if (clientRow.userId) {
-                await createNotification({
-                  userId: clientRow.userId,
-                  type: "shift_confirmed",
-                  title: `Chef bevestigd voor ${shift.roleNeeded}`,
-                  body: `${chef.fullName} is bevestigd voor je shift.`,
-                  actionUrl: `/client/shifts/${shift.id}`,
-                  entityType: "placement",
-                  entityId: placementId,
-                });
-              }
-            }
-
-            // CHEF email (PR-CHEF-5 new — chef closes the loop too)
-            if (chef.email) {
-              const send = await sendEmail({
-                to: chef.email,
-                subject: `Shift bevestigd: ${shift.roleNeeded} bij ${clientRow?.companyName ?? "klant"}`,
-                react: ShiftConfirmedChefEmail({
-                  chefName: chef.fullName,
-                  clientName: clientRow?.companyName ?? "—",
-                  shiftWhen,
-                  shiftLocation: shift.location ?? shift.city,
-                  shiftRole: shift.roleNeeded,
-                  clientContactName: clientRow?.contactName,
-                  clientContactPhone: clientRow?.phone,
-                  placementUrl: `${process.env.NEXT_PUBLIC_APP_URL}/chef/shifts/${placementId}`,
-                }),
-              });
-              if (send.ok) {
-                await recordEmailMessage({
-                  providerMessageId: send.id,
-                  toEmail: chef.email,
-                  template: "ShiftConfirmedChefEmail",
-                  eventKey: "shift_confirmed",
-                  entityType: "placement",
-                  entityId: placementId,
-                  userId: chef.userId ?? undefined,
-                });
-              }
-            }
-
-            // In-app notification for the chef
-            if (chef.userId) {
-              await createNotification({
-                userId: chef.userId,
-                type: "shift_confirmed",
-                title: `Shift bevestigd bij ${clientRow?.companyName ?? "klant"}`,
-                body: shiftWhen,
-                actionUrl: `/chef/shifts/${placementId}`,
-                entityType: "placement",
-                entityId: placementId,
-              });
-            }
-          }
-        }
-      } catch (e) {
-        console.error("[confirmed] notification failed:", e);
-      }
-    }
-
-    redirect(`/admin/business/shifts/${id}`);
+    if (!res.ok) redirect(`/admin/business/shifts/${id}?err=geblokkeerd`);
+    redirect(`/admin/business/shifts/${id}${res.changed ? "" : "?err=placement-terminal"}`);
   }
 
   // Hours-ops: force-complete a CONFIRMED placement on demand (instead of
@@ -1007,6 +823,8 @@ export default async function ShiftDetailPage({
           existingPlacements={existingPlacements}
           commentsByPlacement={commentsByPlacement}
           setPlacementStatus={setPlacementStatus}
+          propose={propose}
+          blockersFor={blockersFor}
           chefValtUit={chefValtUit}
           cards={placementCards}
           replyComment={replyComment}
@@ -1028,7 +846,7 @@ export default async function ShiftDetailPage({
             {interestedChefs.map((c) => (
               <li
                 key={c.chefId}
-                className="flex items-center justify-between gap-3 rounded-lg border border-ink-200 bg-white p-3"
+                className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-ink-200 bg-white p-3"
               >
                 <Link
                   href={`/admin/business/chefs/${c.chefId}`}
@@ -1036,12 +854,21 @@ export default async function ShiftDetailPage({
                 >
                   {c.name}
                 </Link>
-                <form action={propose}>
-                  <input type="hidden" name="chefId" value={c.chefId} />
-                  <button className="rounded-full bg-burgundy px-4 py-1.5 font-ui text-[10px] font-medium uppercase tracking-[0.15em] text-white hover:bg-burgundy/90">
-                    Voorstel
-                  </button>
-                </form>
+                {blockersFor(c.chefId, "propose").length > 0 ? (
+                  <OverrideDeployabilityBlock
+                    action={propose}
+                    hidden={{ chefId: c.chefId }}
+                    blockers={blockersFor(c.chefId, "propose")}
+                    heading="Voorstellen kan alleen met reden"
+                  />
+                ) : (
+                  <form action={propose}>
+                    <input type="hidden" name="chefId" value={c.chefId} />
+                    <button className="rounded-full bg-burgundy px-4 py-1.5 font-ui text-[10px] font-medium uppercase tracking-[0.15em] text-white hover:bg-burgundy/90">
+                      Voorstel
+                    </button>
+                  </form>
+                )}
               </li>
             ))}
           </ul>
@@ -1067,6 +894,24 @@ export default async function ShiftDetailPage({
       )}
 
       {matches.length === 0 && existingPlacements.length === 0 && <EmptyState />}
+
+      {withoutLevel.length > 0 ? (
+        <p className="mt-4 rounded border border-amber-200 bg-amber-50 px-4 py-2 text-sm text-amber-800">
+          {withoutLevel.length === 1
+            ? "1 chef staat niet in de matches, omdat het vakniveau nog niet is ingevuld: "
+            : `${withoutLevel.length} chefs staan niet in de matches, omdat hun vakniveau nog niet is ingevuld: `}
+          {withoutLevel.slice(0, 10).map((c, i) => (
+            <span key={c.id}>
+              {i > 0 ? ", " : ""}
+              <Link href={`/admin/business/chefs/${c.id}`} className="underline underline-offset-2">
+                {c.fullName}
+              </Link>
+            </span>
+          ))}
+          {withoutLevel.length > 10 ? ` en nog ${withoutLevel.length - 10}` : ""}. Vul het in op hun
+          profiel, dan doen ze mee.
+        </p>
+      ) : null}
 
       {/* PR-INTEL-P5 — pair-intel for placed chefs at this klant (DICTATE) */}
       {client && (

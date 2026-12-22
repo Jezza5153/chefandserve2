@@ -38,9 +38,9 @@ export const placementsPropose = defineTool({
       return {
         data: { status: "blocked", blockers: result.blockers },
         summary:
-          "Niet voorgesteld — deze chef is op dit moment niet inzetbaar: " +
+          "Niet voorgesteld, want er staat iets in de weg: " +
           result.blockers.join(", ") +
-          ". Een mens moet dit met reden vrijgeven; ik kan dat niet zelf.",
+          ". Op de dienstpagina kan iemand van kantoor dit met een reden toch doen; ik kan dat niet.",
       };
     }
     const { placementId, status } = result;
@@ -81,9 +81,9 @@ export const placementsConfirm = defineTool({
       return {
         data: { id: input.placementId, status: "blocked", blockers: res.blockers ?? [] },
         summary:
-          "Niet bevestigd — deze chef is niet inzetbaar: " +
+          "Niet bevestigd, want er staat iets in de weg: " +
           (res.blockers ?? []).join(", ") +
-          ". Een mens moet dit met reden vrijgeven; ik kan dat niet zelf.",
+          ". Op de dienstpagina kan iemand van kantoor dit met een reden toch doen; ik kan dat niet.",
       };
     }
     if (!res.ok) throw new Error(res.reason);

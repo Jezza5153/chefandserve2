@@ -10,9 +10,10 @@
  * function signature stable — UI never changes when AI ships.
  */
 
-import { and, eq, inArray, isNull, ne, or, sql } from "drizzle-orm";
+import { and, eq, inArray, isNull, lte, ne, or, sql } from "drizzle-orm";
 
 import { db } from "@/lib/db/client";
+import { withTx, type TxConn } from "@/lib/db/tx";
 import {
   chefAvailability,
   chefs,
@@ -24,8 +25,8 @@ import {
 } from "@/lib/db/schema";
 import { getReliabilityForChefs, type ChefReliabilitySignal } from "@/lib/chef-events";
 import { recordAuditCore } from "@/lib/audit";
-import { assertChefDeployable } from "@/lib/domain/chef-deployability-gate";
 import { recipientsForClient } from "@/lib/domain/client-recipients";
+import { gateBlockers, lockForPlacement, overrideReason, placementBlocks } from "@/lib/domain/placement-guard";
 import { skillTagLabel, skillTagOverlap } from "@/lib/domain/skill-tags";
 import { getClientPrefsForChefs, type ChefClientPrefKind } from "@/lib/domain/chef-client-prefs";
 import { type LatLng } from "@/lib/domain/geo";
@@ -33,6 +34,7 @@ import { amsterdamCalendarDayUTC } from "@/lib/tz-day";
 import { estimateTravel } from "@/lib/domain/travel";
 import { sendEmail, formatShiftWhen } from "@/lib/email";
 import { env } from "@/lib/env";
+import { formatChefRole } from "@/lib/labels";
 import { createNotification, notifyUser, recordEmailMessage } from "@/lib/integrations";
 import { ChefProposedKlantEmail } from "@/emails/ChefProposedKlantEmail";
 import { ShiftProposedEmail } from "@/emails/ShiftProposedEmail";
@@ -57,6 +59,20 @@ const SPECIALISTS = [
   "roomservice",
 ] as const;
 
+/**
+ * Is the chef at the level the shift asks for, or above it on the same ladder?
+ * Specialists count for their own role only. No level known is a no.
+ */
+export function meetsLevel(chefLevel: string | null, shiftLevel: string): boolean {
+  if (!chefLevel) return false;
+  if (chefLevel === shiftLevel) return true;
+  for (const ladder of [VAKNIVEAU_LADDER, BEDIENING_LADDER] as (readonly string[])[]) {
+    const asked = ladder.indexOf(shiftLevel);
+    if (asked !== -1) return ladder.indexOf(chefLevel) > asked;
+  }
+  return false;
+}
+
 /* ----- scoring helpers --------------------------------------------- */
 
 function vakniveauScore(chefLevel: string | null, shiftLevel: string): number {
@@ -71,18 +87,17 @@ function vakniveauScore(chefLevel: string | null, shiftLevel: string): number {
   const bIdxChef = BEDIENING_LADDER.indexOf(chefLevel as typeof BEDIENING_LADDER[number]);
   const bIdxShift = BEDIENING_LADDER.indexOf(shiftLevel as typeof BEDIENING_LADDER[number]);
   if (bIdxChef !== -1 && bIdxShift !== -1) {
-    const gap = Math.abs(bIdxChef - bIdxShift);
-    return gap === 0 ? 1.0 : gap === 1 ? 0.7 : 0.4;
+    const gap = bIdxChef - bIdxShift;
+    return gap === 1 ? 0.7 : gap === -1 ? 0.5 : 0.4;
   }
 
   // Chef ladder
   const cIdxChef = VAKNIVEAU_LADDER.indexOf(chefLevel as typeof VAKNIVEAU_LADDER[number]);
   const cIdxShift = VAKNIVEAU_LADDER.indexOf(shiftLevel as typeof VAKNIVEAU_LADDER[number]);
   if (cIdxChef !== -1 && cIdxShift !== -1) {
-    const gap = cIdxShift - cIdxChef; // positive = chef is junior to shift need
-    if (gap === 0) return 1.0;
-    if (gap === 1) return 0.7; // overqualified by 1
-    if (gap === -1) return 0.5; // chef is 1 level more senior — usually still ok
+    const gap = cIdxChef - cIdxShift;
+    if (gap === 1) return 0.7; // one level above what is asked: can do the job
+    if (gap === -1) return 0.5; // one level below: possible, second choice
     return 0.2;
   }
 
@@ -351,12 +366,17 @@ function buildReasonsAndWarnings(
   const reasons: string[] = [];
   const warnings: string[] = [];
 
+  const [has, asked] = [formatChefRole(chef.vakniveau), formatChefRole(shift.roleNeeded)];
   if (chef.vakniveau === shift.roleNeeded) {
-    reasons.push(`Exacte match: ${chef.vakniveau}`);
+    reasons.push(`Precies het gevraagde niveau: ${has}`);
   } else if (v >= 0.7) {
-    reasons.push(`Aansluitend niveau (${chef.vakniveau} ↔ ${shift.roleNeeded})`);
-  } else if (v < 0.5) {
-    warnings.push(`Vakniveau-gap: chef is ${chef.vakniveau}, shift vraagt ${shift.roleNeeded}`);
+    reasons.push(`Eén niveau hoger dan gevraagd: ${has} (gevraagd: ${asked})`);
+  } else if (v === 0.5) {
+    warnings.push(`Eén niveau lager dan gevraagd: ${has} (gevraagd: ${asked})`);
+  } else if (chef.vakniveau) {
+    warnings.push(`Ander niveau dan gevraagd: ${has} (gevraagd: ${asked})`);
+  } else {
+    warnings.push("Vakniveau is nog niet ingevuld");
   }
 
   if (s === 1.0 && shift.segment) {
@@ -795,6 +815,21 @@ export async function findMatchesForShift(
 }
 
 /**
+ * Chefs who could work but have no level on file. They cannot be ranked, so
+ * `findMatchesForShift` leaves them out; show them next to the list so the office can
+ * fill in the level.
+ */
+export async function chefsWithoutLevel(): Promise<{ id: string; fullName: string }[]> {
+  return db
+    .select({ id: chefs.id, fullName: chefs.fullName })
+    .from(chefs)
+    .where(
+      and(isNull(chefs.deletedAt), isNull(chefs.vakniveau), inArray(chefs.status, ["active", "onboarding"])),
+    )
+    .orderBy(chefs.fullName);
+}
+
+/**
  * CHEF-PR4 "niet storen": is the chef working a shift RIGHT NOW? True when they
  * have an accepted/confirmed placement whose shift window contains `at`. Used to
  * mute non-urgent offer pushes during active service (the in-app bell still lands).
@@ -832,19 +867,30 @@ export async function isChefBlockedByShiftClient(shiftId: string, chefId: string
 }
 
 /** Outcome of {@link proposePlacement}. `already_proposed` means a live
- * (proposed/accepted/confirmed) row already exists — nothing changed, no
+ * (proposed/accepted/confirmed) or finished row already exists — nothing changed, no
  * second notification fires. `proposed` covers a fresh row AND a re-proposal
- * that reset a prior rejected/cancelled row back to `proposed`. */
+ * that reset a prior rejected/cancelled/expired row back to `proposed`. */
 export type ProposeResult =
   | { placementId: string; status: "proposed" | "already_proposed" }
-  /** P3a: the chef is not deployable (hard blockers) and no valid override was given.
-   *  No placement was created. `blockers` are PII-free Dutch labels. */
+  /** The chef cannot be proposed (documents, the client's block list, another shift at that
+   *  time, shift already full) and no valid override was given. No placement was created.
+   *  `blockers` are Dutch labels for the office. */
   | { status: "blocked"; blockers: string[] };
 
-/** P3a override: a human explicitly proposes a non-deployable chef WITH a reason
- *  (audited). overriddenBy is the auth-resolved actor — NEVER from form data. */
+/** P3a override: the office goes on anyway WITH a reason (audited).
+ *  overriddenBy is the auth-resolved actor — NEVER from form data. */
 export type ProposeOverride = { overriddenBy: string; reason: string };
-const OVERRIDE_MIN_REASON = 10;
+
+/** Only these may be turned into a new offer or a new draft. */
+const REOPENABLE: (typeof placements.$inferSelect)["status"][] = ["draft", "rejected", "cancelled"];
+
+/** Until when the chef can say yes, for in a message: "donderdag 1 juli 14:00". */
+function answerBefore(expiresAt: Date | null, startsAt: Date): string {
+  const last = expiresAt && expiresAt < startsAt ? expiresAt : startsAt;
+  const part = (options: Intl.DateTimeFormatOptions) =>
+    last.toLocaleString("nl-NL", { timeZone: "Europe/Amsterdam", ...options });
+  return `${part({ weekday: "long", day: "numeric", month: "long" })} ${part({ hour: "2-digit", minute: "2-digit" })}`;
+}
 
 /**
  * Propose a chef for a shift. IDEMPOTENT against the
@@ -855,6 +901,7 @@ const OVERRIDE_MIN_REASON = 10;
  *   - Prior rejected/cancelled row → RESET it back to `proposed` (clear the
  *     responded/confirmed/cancelled stamps, refresh proposedAt/proposedBy/
  *     matchScore/notes) via `onConflictDoUpdate`.
+ *   - Offer past its deadline → the same: the chef can no longer accept the old one.
  *   - Prior active row (proposed/accepted/confirmed) → no-op, returns
  *     `already_proposed` so the caller can show a friendly "al voorgesteld"
  *     message instead of throwing on the unique constraint.
@@ -868,7 +915,7 @@ export async function proposePlacement(
     proposedBy: string;
     matchScore?: number;
     notes?: string;
-    /** P3a compliance override (hard-gate). */
+    /** The office goes on although something stands in the way. */
     override?: ProposeOverride;
     /** P3c-2 margin override: a human knowingly proposes a NEGATIVE-margin placement WITH
      *  a reason. Audit-only (margin is a business prompt, not a security gate) — recorded
@@ -878,127 +925,121 @@ export async function proposePlacement(
 ): Promise<ProposeResult> {
   // Friendly guard: a still-active row means the chef is already on the table
   // for this shift. Don't reset it, don't notify twice — just report it back.
-  const existing = await db
-    .select({ id: placements.id, status: placements.status })
-    .from(placements)
-    .where(and(eq(placements.shiftId, shiftId), eq(placements.chefId, chefId)))
-    .limit(1);
-  if (
-    existing.length > 0 &&
-    ["proposed", "accepted", "confirmed"].includes(existing[0].status)
-  ) {
-    return { placementId: existing[0].id, status: "already_proposed" };
-  }
-
-  // P3a compliance HARD-GATE (dark-launched). A chef whose deployability verdict is
-  // 'blocked' (archived/inactive · ID verlopen · missing payroll-identity) can't be
-  // proposed unless a human overrides WITH a reason (audited below). Flag default off →
-  // no extra query, behaviour unchanged.
-  let overrodeBlock = false;
-  let overrideBlockers: string[] = [];
-  if (env.COMPLIANCE_HARDGATE_ENABLED === "true") {
-    const gate = await assertChefDeployable(chefId);
-    if (!gate.deployable) {
-      const reason = options.override?.reason?.trim() ?? "";
-      if (!options.override || reason.length < OVERRIDE_MIN_REASON) {
-        return { status: "blocked", blockers: gate.blockers };
-      }
-      overrodeBlock = true;
-      overrideBlockers = gate.blockers;
-    }
-  }
-
-  // Klant-blacklist HARD-GATE: same override contract as P3a — a human may push
-  // through WITH a reason (audited); the AI propose-tool passes no override and can
-  // therefore never bypass it.
-  if (env.KLANT_BLACKLIST_GATE_ENABLED === "true" && (await isChefBlockedByShiftClient(shiftId, chefId))) {
-    const reason = options.override?.reason?.trim() ?? "";
-    if (!options.override || reason.length < OVERRIDE_MIN_REASON) {
-      return { status: "blocked", blockers: ["door deze klant geblokkeerd"] };
-    }
-    overrodeBlock = true;
-    overrideBlockers = [...overrideBlockers, "door deze klant geblokkeerd"];
-  }
-
   const now = new Date();
+  const current = async (conn: typeof db | TxConn) => {
+    const [row] = await conn
+      .select({ id: placements.id, status: placements.status, expiresAt: placements.expiresAt })
+      .from(placements)
+      .where(and(eq(placements.shiftId, shiftId), eq(placements.chefId, chefId)))
+      .limit(1);
+    const expired = row?.status === "proposed" && row.expiresAt !== null && row.expiresAt <= now;
+    return row && !expired && !REOPENABLE.includes(row.status) ? row.id : null;
+  };
+  const existing = await current(db);
+  if (existing) return { placementId: existing, status: "already_proposed" };
+
+  const blockers = (await gateBlockers(shiftId, [chefId])).get(chefId) ?? [];
+  // A human may push through WITH a reason (audited); the AI propose-tool passes no
+  // override and can therefore never bypass a check.
+  const reason = overrideReason(options.override);
   // CHEF-PR2 offer lifecycle: the proposal stays open for OFFER_EXPIRY_HOURS
-  // (default 24); past that while still 'proposed' it reads as "verlopen".
+  // (default 24); past that while still 'proposed' it reads as "verlopen" and
+  // can no longer be accepted.
   const expiryHours = Math.max(1, Number(env.OFFER_EXPIRY_HOURS) || 24); // never instant-expired
   const expiresAt = new Date(now.getTime() + expiryHours * 3_600_000);
-  // Insert-or-reset on the unique (chefId, shiftId) target. A prior
-  // rejected/cancelled row is reset to a clean `proposed` state; concurrent
-  // inserts converge on the same row instead of throwing 23505.
-  const [placement] = await db
-    .insert(placements)
-    .values({
-      shiftId,
-      chefId,
-      status: "proposed",
-      proposedBy: options.proposedBy,
-      matchScore: options.matchScore ?? null,
-      notes: options.notes ?? null,
-      expiresAt,
-    })
-    .onConflictDoUpdate({
-      target: [placements.chefId, placements.shiftId],
-      set: {
+  const result = await withTx(async (tx): Promise<ProposeResult> => {
+    await lockForPlacement(tx, { chefId, shiftId });
+    const [shift] = await tx.select({ status: shifts.status }).from(shifts).where(eq(shifts.id, shiftId)).limit(1);
+    // Nobody works a cancelled shift, so no reason gets past this one.
+    if (shift?.status === "cancelled") return { status: "blocked", blockers: ["dienst is geannuleerd"] };
+    for (const block of (await placementBlocks(tx, shiftId, [chefId])).get(chefId) ?? []) {
+      blockers.push(block.label);
+    }
+    if (blockers.length > 0 && !reason) return { status: "blocked", blockers };
+
+    // Insert-or-reset on the unique (chefId, shiftId) target. A prior
+    // rejected/cancelled/expired row is reset to a clean `proposed` state.
+    const [placement] = await tx
+      .insert(placements)
+      .values({
+        shiftId,
+        chefId,
         status: "proposed",
-        proposedAt: now,
         proposedBy: options.proposedBy,
         matchScore: options.matchScore ?? null,
         notes: options.notes ?? null,
-        // Clear the prior lifecycle stamps so the timeline restarts cleanly.
-        respondedAt: null,
-        confirmedAt: null,
-        cancelledAt: null,
-        completedAt: null,
-        // A fresh offer is unseen again, with a fresh deadline.
-        seenAt: null,
         expiresAt,
-        updatedAt: now,
-      },
-    })
-    .returning({ id: placements.id });
+      })
+      .onConflictDoUpdate({
+        target: [placements.chefId, placements.shiftId],
+        set: {
+          status: "proposed",
+          proposedAt: now,
+          proposedBy: options.proposedBy,
+          matchScore: options.matchScore ?? null,
+          notes: options.notes ?? null,
+          // Clear the prior lifecycle stamps so the timeline restarts cleanly.
+          respondedAt: null,
+          confirmedAt: null,
+          cancelledAt: null,
+          completedAt: null,
+          // A fresh offer is unseen again, with a fresh deadline.
+          seenAt: null,
+          expiresAt,
+          updatedAt: now,
+        },
+        setWhere: or(
+          inArray(placements.status, REOPENABLE),
+          and(eq(placements.status, "proposed"), lte(placements.expiresAt, now)),
+        ),
+      })
+      .returning({ id: placements.id });
+    // Somebody else was first: the row went live after the check above.
+    if (!placement) return { placementId: (await current(tx))!, status: "already_proposed" };
 
-  // P3a: record the compliance override (a human proposed a blocked chef with a
-  // reason). A second audit row alongside the normal propose trail — never on the AI
-  // path (AI tools can't supply an override). Labels only, no PII.
-  if (overrodeBlock && options.override) {
-    await recordAuditCore({
-      userId: options.override.overriddenBy,
-      action: "placements.compliance_override",
-      resource: "placements",
-      resourceId: placement.id,
-      after: { reason: options.override.reason.trim(), blockers: overrideBlockers, phase: "propose" },
-    }).catch((e) => console.error("[propose] override audit failed:", e));
-  }
+    // Why the office went on anyway, next to the normal propose trail. Labels only, no PII.
+    if (blockers.length > 0) {
+      await recordAuditCore(
+        {
+          userId: options.override!.overriddenBy,
+          action: "placements.compliance_override",
+          resource: "placements",
+          resourceId: placement.id,
+          after: { reason, blockers, phase: "propose" },
+        },
+        tx,
+      );
+    }
+    // Move shift to "open" if it was still in "request"
+    await tx
+      .update(shifts)
+      .set({ status: "open", updatedAt: now })
+      .where(and(eq(shifts.id, shiftId), eq(shifts.status, "request")));
+    return { placementId: placement.id, status: "proposed" };
+  });
+  if (result.status !== "proposed") return result;
+  const { placementId } = result;
 
   // P3c-2: record a margin override (a human knowingly proposed at negative margin with a
   // reason). Audit-only — margin is a business judgement, not a hard gate; the propose
   // already happened. Creates the deliberate-loss trail. No PII.
-  if (options.marginOverride && options.marginOverride.reason.trim().length >= OVERRIDE_MIN_REASON) {
+  if (options.marginOverride && overrideReason(options.marginOverride)) {
     await recordAuditCore({
       userId: options.marginOverride.overriddenBy,
       action: "placements.margin_override",
       resource: "placements",
-      resourceId: placement.id,
+      resourceId: placementId,
       after: { reason: options.marginOverride.reason.trim(), phase: "propose" },
     }).catch((e) => console.error("[propose] margin override audit failed:", e));
   }
 
-  // Move shift to "open" if it was still in "request"
-  await db
-    .update(shifts)
-    .set({ status: "open", updatedAt: new Date() })
-    .where(and(eq(shifts.id, shiftId), eq(shifts.status, "request")));
-
   // Best-effort notifications, extracted to sendProposalNotifications() so the
   // planbord "Publiceer" path fires the EXACT same chef + klant mails on publish.
-  await sendProposalNotifications(placement.id).catch((e) =>
+  await sendProposalNotifications(placementId).catch((e) =>
     console.error("[propose] notification(s) failed:", e),
   );
 
-  return { placementId: placement.id, status: "proposed" };
+  return result;
 }
 
 /**
@@ -1030,7 +1071,8 @@ export async function sendProposalNotifications(placementId: string): Promise<vo
         shiftRole: shift.roleNeeded,
         shiftCity: shift.city,
         shiftRateEur: shift.chefRateCents ? shift.chefRateCents / 100 : null,
-        shiftNotes: shift.notes,
+        shiftNotes: shift.chefVisibleNotes,
+        answerBefore: answerBefore(placement.expiresAt, shift.startsAt),
         placementUrl,
       }),
     });
@@ -1132,21 +1174,26 @@ export async function sendProposalNotifications(placementId: string): Promise<vo
  * Same idempotent conflict-safety as proposePlacement (the unique (chefId,
  * shiftId) index) but: status = 'draft', NO notifications, NO shift recompute —
  * a draft is invisible to chef + klant and to shift-status until "Publiceer".
- * Refuses to overwrite a live (proposed/accepted/confirmed) row.
+ * Refuses to overwrite a live or finished row.
  */
-export type DraftResult = { placementId: string; status: "draft" | "already_active" };
+export type DraftResult =
+  | { placementId: string; status: "draft" | "already_active" }
+  | { placementId: null; status: "shift_cancelled" };
 
 export async function draftPlacement(
   shiftId: string,
   chefId: string,
   options: { proposedBy: string; matchScore?: number; notes?: string },
 ): Promise<DraftResult> {
+  const [shift] = await db.select({ status: shifts.status }).from(shifts).where(eq(shifts.id, shiftId)).limit(1);
+  if (shift?.status === "cancelled") return { placementId: null, status: "shift_cancelled" };
+
   const existing = await db
     .select({ id: placements.id, status: placements.status })
     .from(placements)
     .where(and(eq(placements.shiftId, shiftId), eq(placements.chefId, chefId)))
     .limit(1);
-  if (existing.length > 0 && ["proposed", "accepted", "confirmed"].includes(existing[0].status)) {
+  if (existing.length > 0 && !REOPENABLE.includes(existing[0].status)) {
     return { placementId: existing[0].id, status: "already_active" };
   }
 
@@ -1175,8 +1222,11 @@ export async function draftPlacement(
         completedAt: null,
         updatedAt: now,
       },
+      setWhere: inArray(placements.status, REOPENABLE),
     })
     .returning({ id: placements.id });
+  // Between the check and this write the chef got a live offer: leave that alone.
+  if (!placement) return draftPlacement(shiftId, chefId, options);
 
   return { placementId: placement.id, status: "draft" };
 }

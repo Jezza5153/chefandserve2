@@ -310,6 +310,11 @@ export const en: Dict = {
       not_found: "Shift not found.",
       disabled: "Instant claiming isn't available right now.",
       opted_out: "You're not open to urgent shifts — change this in your preferences.",
+      level:
+        "This urgent shift asks for a different or higher level than your profile shows. Is your level wrong? Call or email Chef & Serve.",
+      documents:
+        "Your details or documents are not complete, or your ID has expired. Complete them under Profile and My documents. After that you can take urgent shifts right away.",
+      inactive: "You are not active with us right now. Call or email Chef & Serve if you want to work again.",
     },
   },
   shiftDetail: {
@@ -366,9 +371,9 @@ export const en: Dict = {
         anders: "Other",
       },
       explanationLabel: "Explanation (required, min 5 characters)",
-      explanationPlaceholder: "E.g. ‘Fell ill’ or ‘family emergency’",
+      explanationPlaceholder: "E.g. ‘Can't make it, feel free to call’ or ‘train cancelled’",
       explanationHint:
-        "The client and Chef & Serve receive your explanation by email. We'll look for a replacement right away.",
+        "Only Chef & Serve reads your explanation. The client hears that you can't make it, not why. We'll look for a replacement right away.",
       submitUrgent: "Cancel, then call",
       submit: "Cancel shift",
       abort: "Never mind",
@@ -401,9 +406,16 @@ export const en: Dict = {
     offerSent: "Sent",
     offerSeen: "Seen",
     offerRespondWithin: "{seen} · respond within {hours} h",
-    errReasonRequired: "Give a reason (at least 5 characters).",
+    errReasonRequired: "Choose a reason and add a short explanation (at least 5 characters).",
     errCannotCancel: "You can no longer cancel this shift.",
     errStale: "The status changed in the meantime.",
+    errPast: "This shift has already started or is over. You can no longer accept it.",
+    errExpired:
+      "The time to respond to this offer has passed. Still want the shift? Call or email Chef & Serve: if it is still free, you'll get a new offer.",
+    errOverlap:
+      "You already have a shift at this time. Check your shifts. Want to swap? Call or email Chef & Serve and we'll look at it together.",
+    errFull:
+      "This shift was just filled by another chef. You don't need to do anything. We'll contact you for the next one.",
     rowWhen: "When",
     rowLocation: "Location",
     rowCompensation: "Pay",
@@ -462,9 +474,20 @@ export const en: Dict = {
     confirmIntro: "One tap per day — Maarten knows he can call you, and you rank higher in matching on those days.",
     confirmCta: "Confirm my days",
     confirmSaved: "Saved! You are now marked as available.",
+    confirmErrors: {
+      no_days: "First tap the days you can work, then confirm them.",
+      failed: "Your days were not saved. Please try again in a moment. Still not working? Email the office.",
+    },
     confirmPayoff: "You are visible as available for {n} open shift(s) in the next 2 weeks.",
     repeatLastWeek: "↻ Repeat last week",
     unblockHint: "Want to be available again? Tap the day green in the calendar below.",
+    calendarTip:
+      "Tap a day to block it (red) or make it available again (green). Holiday? Choose ‘Block a period’ and tap the first and the last day. On a computer you can also Shift-click those two days.",
+    periodButton: "Block a period",
+    periodFirst: "Tap the first day you can't work.",
+    periodLast: "First day: {day}. Now tap the last day.",
+    periodSaved: "Not available from {from} up to and including {to}. We won't propose you on those days.",
+    calendarError: "Your change was not saved. Check your connection and try again.",
     prefsTitle: "My preferences",
     prefsSubtext: "Helps us propose better shifts — not a hard block.",
     likeLegend: "I enjoy doing this",
@@ -529,7 +552,7 @@ export const en: Dict = {
     feedbackOne: "{n} client has given feedback",
     feedbackMany: "{n} clients have given feedback",
     feedbackAvg: " · average {avg} ★",
-    feedbackAvgPending: " · average from 5 feedbacks",
+    feedbackAvgPending: " · average from {min} feedbacks",
     pendingHeading: "In review",
     pendingChip: "In review",
     field: { fullName: "Name", email: "Email address", vakniveau: "Level", hourlyRate: "Hourly rate" },
@@ -553,9 +576,12 @@ export const en: Dict = {
   profileForm: {
     directHeading: "Edit directly",
     directIntro:
-      "Phone, city, languages, specialties, segments — changes take effect immediately.",
+      "Phone, city, transport, languages, specialties, segments — changes take effect immediately.",
     phone: "Phone",
     city: "City",
+    transport: "Own transport",
+    transportChoose: "Choose your transport…",
+    transportOpts: { car: "Car", motorbike: "Motorbike", ebike: "E-bike", none: "None (public transport)" },
     languages: "Languages (comma-separated)",
     specialties: "Specialties (free text)",
     specialtiesPlaceholder: "e.g. patisserie · banqueting chef · French",

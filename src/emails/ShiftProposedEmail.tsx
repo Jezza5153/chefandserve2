@@ -15,6 +15,7 @@ export function ShiftProposedEmail({
   shiftCity,
   shiftRateEur,
   shiftNotes,
+  answerBefore,
   placementUrl,
 }: {
   chefName: string;
@@ -23,7 +24,10 @@ export function ShiftProposedEmail({
   shiftRole: string;
   shiftCity?: string | null;
   shiftRateEur?: number | null;
+  /** `shifts.chefVisibleNotes`, never the office note `shifts.notes`. */
   shiftNotes?: string | null;
+  /** Pre-formatted. After this the chef can no longer accept. */
+  answerBefore?: string;
   placementUrl: string;
 }) {
   return (
@@ -64,6 +68,7 @@ export function ShiftProposedEmail({
       <Text style={styles.para}>
         Bekijk de shift in je portaal en laat weten of je 'm aanneemt of
         afwijst. Dan houden we de planning strak.
+        {answerBefore ? ` Aannemen kan tot ${answerBefore}.` : ""}
       </Text>
 
       <Section style={{ textAlign: "center", margin: "32px 0" }}>

@@ -3,16 +3,17 @@
  *
  * Walks every draft placement whose shift starts in [startUtc, endUtc):
  *   1. RE-VALIDATES at commit time (a concept built days ago can go stale): the
- *      chef must not be blocked that calendar day, and must not now overlap a
- *      LIVE (proposed/accepted/confirmed) placement on another shift.
+ *      chef must not be blocked that calendar day, must not now overlap a
+ *      LIVE (proposed/accepted/confirmed) placement on another shift, and the
+ *      shift must not be full.
  *   2. Atomically flips draft → proposed (guarded `WHERE status = 'draft'`, so a
- *      concurrent publish/remove can never double-fire the mails).
- *   3. Fires the EXACT proposal mails via sendProposalNotifications, recomputes
- *      the shift status, and audits the publish.
+ *      concurrent publish/remove can never double-fire the mails), recomputes the
+ *      shift status and audits the publish.
+ *   3. Sends one mail per chef and per klant for the whole period.
  *
  * Stale/conflicting drafts are SKIPPED (left as draft) and returned so the
- * planbord can surface "2 concepten conflicteren — fix eerst". neon-http has no
- * interactive tx, so this is sequential + atomic-per-row (CLAUDE.md hard rule).
+ * planbord can surface "2 concepten conflicteren — fix eerst". One transaction
+ * per draft, so one stale draft never holds back the rest.
  */
 import { and, eq, gte, inArray, lt, ne, sql } from "drizzle-orm";
 
@@ -21,9 +22,11 @@ import { KlantWeekPlanningEmail } from "@/emails/KlantWeekPlanningEmail";
 import { recordAuditCore } from "@/lib/audit";
 import { buildIcs, placementUid } from "@/lib/calendar/ics";
 import { db } from "@/lib/db/client";
+import { withTx } from "@/lib/db/tx";
 import { chefAvailability, chefs, clients, placements, shifts } from "@/lib/db/schema";
 import { recipientsForClient } from "@/lib/domain/client-recipients";
 import { isChefBlockedByShiftClient } from "@/lib/domain/matching";
+import { lockForPlacement, placementBlocks } from "@/lib/domain/placement-guard";
 import { recomputeShiftStatus } from "@/lib/domain/shift-status";
 import { transitionPlacement } from "@/lib/domain/placement-transition";
 import { amsterdamCalendarDayUTC } from "@/lib/tz-day";
@@ -35,7 +38,7 @@ import { formatChefRole } from "@/lib/labels";
 export type PublishSkip = {
   placementId: string;
   chefName: string;
-  reason: "blocked" | "conflict" | "klant_blocked";
+  reason: "blocked" | "conflict" | "klant_blocked" | "full" | "shift_cancelled";
 };
 
 export type PublishResult = {
@@ -129,24 +132,53 @@ export async function publishDraftsForPeriod(args: {
 
     // 2. Atomic flip draft → proposed. The WHERE guard means a concurrent
     //    publish/remove resolves to 0 rows here instead of double-notifying.
+    //    An offer from a published week has no deadline: a stamp left over from an
+    //    earlier offer to this chef would make the new one expired at once.
     const now = new Date();
-    const flipped = await db
-      .update(placements)
-      .set({ status: "proposed", proposedAt: now, proposedBy: args.actorUserId, updatedAt: now })
-      .where(and(eq(placements.id, d.placementId), eq(placements.status, "draft")))
-      .returning({ id: placements.id });
-    if (flipped.length === 0) continue; // concurrently published or removed
-
-    // 3. Recompute shift status + audit. Notifications go out as ONE weekly
-    //    digest per chef + per klant AFTER the loop — not N per-placement mails.
-    await recomputeShiftStatus(d.shiftId);
-    await recordAuditCore({
-      userId: args.actorUserId,
-      action: "placements.publish",
-      resource: "placements",
-      resourceId: d.placementId,
-      after: { shiftId: d.shiftId, chefId: d.chefId },
+    const outcome = await withTx(async (tx) => {
+      await lockForPlacement(tx, d);
+      const [shift] = await tx.select({ status: shifts.status }).from(shifts).where(eq(shifts.id, d.shiftId));
+      if (shift?.status === "cancelled") return "shift_cancelled";
+      const [block] = (await placementBlocks(tx, d.shiftId, [d.chefId])).get(d.chefId) ?? [];
+      if (block) return block.kind;
+      const flipped = await tx
+        .update(placements)
+        .set({
+          status: "proposed",
+          proposedAt: now,
+          proposedBy: args.actorUserId,
+          expiresAt: null,
+          seenAt: null,
+          updatedAt: now,
+        })
+        .where(and(eq(placements.id, d.placementId), eq(placements.status, "draft")))
+        .returning({ id: placements.id });
+      if (flipped.length === 0) return "gone"; // concurrently published or removed
+      await recomputeShiftStatus(d.shiftId, tx);
+      await recordAuditCore(
+        {
+          userId: args.actorUserId,
+          action: "placements.publish",
+          resource: "placements",
+          resourceId: d.placementId,
+          after: { shiftId: d.shiftId, chefId: d.chefId },
+        },
+        tx,
+      );
+      return "published";
     });
+    if (outcome === "gone") continue;
+    if (outcome !== "published") {
+      skipped.push({
+        placementId: d.placementId,
+        chefName: d.chefName,
+        reason: outcome === "overlap" ? "conflict" : outcome,
+      });
+      continue;
+    }
+
+    // 3. Notifications go out as ONE weekly digest per chef + per klant AFTER
+    //    the loop — not N per-placement mails.
     publishedIds.push(d.placementId);
     published++;
   }
@@ -233,8 +265,8 @@ export async function confirmAcceptedForPeriod(args: {
   let confirmed = 0;
   let blocked = 0;
   for (const a of accepted) {
-    // No override possible in a batch (no human reason) → P3a-2: a compliance-blocked
-    // chef returns ok:false reason:'blocked' and is SKIPPED (not auto-confirmed), counted
+    // No override possible in a batch (no human reason): a chef who is blocked (documents,
+    // block list, another shift at that time, shift already full) is SKIPPED, and counted
     // so the planner can see it rather than it vanishing silently.
     const res = await transitionPlacement({
       placementId: a.placementId,
@@ -330,7 +362,7 @@ async function sendWeekDigests(placementIds: string[], startUtc: Date): Promise<
     if (c0.chefEmail) {
       const send = await sendEmail({
         to: c0.chefEmail,
-        subject: `Je planning — ${weekLabel}`,
+        subject: `Laat weten of je kunt: je diensten voor ${weekLabel}`,
         react: ChefWeekPlanningEmail({
           chefName: c0.chefName,
           weekLabel,
@@ -364,7 +396,7 @@ async function sendWeekDigests(placementIds: string[], startUtc: Date): Promise<
         userId: c0.chefUserId,
         type: "week_published",
         title: `Je planning · ${weekLabel}`,
-        body: `${sorted.length} ${sorted.length === 1 ? "dienst" : "diensten"} ingepland — bevestig in het portaal.`,
+        body: `${sorted.length} ${sorted.length === 1 ? "dienst" : "diensten"} voorgesteld. Laat in het portaal weten of je kunt.`,
         actionUrl: "/chef",
         entityType: "chefs",
         entityId: chefId,

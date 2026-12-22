@@ -19,6 +19,7 @@ import {
   listOpenShiftsForChef,
   withdrawInterest,
 } from "@/lib/domain/shift-interests";
+import { meetsLevel } from "@/lib/domain/matching";
 import { formatEuro } from "@/lib/hours-labels";
 import { formatChefRole } from "@/lib/labels";
 import { getI18n } from "@/lib/i18n/server";
@@ -160,7 +161,11 @@ export default async function ChefOpenShiftsPage({
         ) : (
           open.map((s) => {
             const urgency = urgencyLabel(s.hoursUntilStart, t);
-            const claimable = s.isEmergency && emergencyOn && (chef.availableForEmergency ?? false);
+            const claimable =
+              s.isEmergency &&
+              emergencyOn &&
+              (chef.availableForEmergency ?? false) &&
+              meetsLevel(chef.vakniveau, s.role);
             return (
               <div
                 key={s.shiftId}
