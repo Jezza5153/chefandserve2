@@ -210,7 +210,7 @@ Source-to-bucket additions:
 | `client_contacts` (email, phone) | Restricted (tool only) | Klant-own + admin. Routing seam; don't put contact methods in RAG. |
 | `client_change_requests`, `client_shift_change_requests` | Access-filtered (admin + own klant) | Free-text reason/decision_notes; PII-tag per klant. |
 | `shift_templates` (`chef_rate_cents`, `client_rate_cents`) | Restricted (tool only, admin) | Financial. Klant projection omits rates. |
-| `ratings` (stars, tags, comment) | Restricted (tool only) | Internal-only V1. Admin full; chef own-average at N≥5; klant never. |
+| `ratings` (stars, tags, comment) | Restricted (tool only) | Internal-only V1. Admin full; chef own-average at N≥3 (`CHEF_AVERAGE_MIN_COUNT`); klant never. |
 
 ---
 
@@ -223,6 +223,6 @@ These SQL views do not exist yet (same status as `ai_hours_queue_view` et al. in
 | `ai_client_shift_summary_view` | One row per shift: `humanStatus`, `nextAction`, `proposedChefsSafeSummary` (clientVisible only), `confirmedChefs`, `hoursStatus`, `ratingStatus`, `allowedClientActions`. | Pre-redacted to clientVisible fields; never includes `placements.notes`, internal comments, or ratings. |
 | `ai_client_request_queue_view` | One row per submission / shift change request: `humanStatus`, `nextStep`, `canCancel`, `canRequestChange`. | Own-klant scoped. |
 | `ai_recurring_template_summary_view` | One row per template: `humanPattern`, `nextGeneratedDates`, `pendingChangeRequest`, `allowedActions`. | Klant projection omits `chef_rate_cents`/`client_rate_cents`. |
-| `ai_client_feedback_view` | One row per placement: `commentSummary`, `visibility`, `adminActionNeeded`. | Visibility-tagged; chef/klant rating exposure follows the N≥5 + internal-only rules. |
+| `ai_client_feedback_view` | One row per placement: `commentSummary`, `visibility`, `adminActionNeeded`. | Visibility-tagged; chef/klant rating exposure follows the N≥3 (`CHEF_AVERAGE_MIN_COUNT`) + internal-only rules. |
 
 When these views ship, the contract above is the test they must pass: a klant-scoped query through them must be incapable of returning `placements.notes`, an `internal`/`chef_visible` comment, or any chef rating.

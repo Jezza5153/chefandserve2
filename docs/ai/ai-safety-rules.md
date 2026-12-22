@@ -249,7 +249,7 @@ The hotel (klant) workflows add their own boundaries. These bind every klant-fac
 
 - **Rating tags are soft matching hints only** — never a hard signal.
 - **A single rating must never dominate** a chef's matchability (no one bad klant poisons a chef).
-- **`average_rating` is weak below `rating_count = 5`** and must not act as a strong signal until then; the chef themselves sees the average only at N≥5.
+- **`average_rating` is weak below `rating_count = 5`** and must not act as a strong signal until then; the chef themselves sees the average only at N≥3 (`CHEF_AVERAGE_MIN_COUNT` in `src/lib/rating-tags.ts`).
 - **Negative tags (`te_laat`, `tempo_te_langzaam`, `communicatie_kon_beter`) require human review** before they penalise a chef in matching — the AI surfaces them to an admin, it never auto-deranks.
 
 ### Klant additions to the forbidden list (autonomous, always)

@@ -13,15 +13,15 @@ The model is deliberately a *request*, not a self-service mutation: cancelling a
 ## Actors
 
 - **Klant** — files a change or cancel request from `/client/shifts/[shiftId]` (the hub).
-- **Admin (`owner`+)** — resolves the request in `/admin/business/inbox`; marks `in_progress` → `approved`/`rejected` with decision notes.
-- **System** — emails the admin routable group on file; emails the klant the outcome on decision.
+- **Admin (`inbox.triage`)** — decides the request in `/admin/business/inbox`: `approved` or `rejected`, with optional decision notes the klant reads.
+- **System** — emails the admin routable group on file; emails the klant the outcome on decision; on an approved cancellation it cancels the shift and tells the chefs.
 
 ---
 
 ## Source tables
 
 - `client_shift_change_requests` — the request record: `shift_id`, `client_id`, `requested_by`, `kind` enum (`change`/`cancel`), `reason` (required), `proposed_change jsonb` (e.g. `{ "startsAt": "...", "endsAt": "..." }`), `status` enum (`pending`/`in_progress`/`approved`/`rejected`), `decided_by`, `decision_notes`.
-- `shifts` / `placements` — context; the request does NOT mutate these directly.
+- `shifts` / `placements` — context. Only an approved cancellation changes them, in the same transaction as the decision.
 - `notifications`, `email_messages`, `email_events`.
 - `audit_log`.
 
@@ -35,9 +35,10 @@ The model is deliberately a *request*, not a self-service mutation: cancelling a
 
 | Backend | Dutch label |
 |---|---|
-| `pending` | "Verzoek ontvangen" |
+| `pending` | "Aangevraagd" |
 | `in_progress` | "In behandeling" |
-| `approved` | "Doorgevoerd" |
+| `approved`, cancellation | "Geannuleerd" (the mail says "Annulering doorgevoerd") |
+| `approved`, change | "Akkoord, wij passen het aan" |
 | `rejected` | "Niet doorgevoerd" |
 
 The hub renders an open request inline (label + filed-at) so the klant sees their request is being handled.
@@ -48,12 +49,13 @@ The hub renders an open request inline (label + filed-at) so the klant sees thei
 
 | From | To | Actor | Preconditions | Tool / action |
 |---|---|---|---|---|
-| (no row) | `pending` | klant (own) | shift belongs to caller's client; no open request of same `kind` for this shift; reason ≥ 5 chars | `requestShiftChange(shiftId, kind, reason, proposedChange)` |
-| `pending` | `in_progress` | admin (`owner`+) | admin picks it up | admin action |
-| `pending`/`in_progress` | `approved` | admin (`owner`+) | admin executes the underlying change/cancel via the proper shift/placement action, then marks the request | admin action + decision notes |
-| `pending`/`in_progress` | `rejected` | admin (`owner`+) | decision notes provided | admin action |
+| (no row) | `pending` | klant (own) | shift belongs to caller's client; shift not cancelled and not begun; no open request of same `kind` for this shift; reason ≥ 5 chars | `requestShiftChangeAction` → `createShiftChangeRequest()` |
+| `pending`/`in_progress` | `approved` | admin (`inbox.triage`) | a cancellation: the shift has not begun yet | `decideShiftRequest` → `decideShiftChangeRequest()` |
+| `pending`/`in_progress` | `rejected` | admin (`inbox.triage`) | — | `decideShiftRequest` → `decideShiftChangeRequest()` |
 
-The request row never mutates `shifts` or `placements` itself. When an admin **approves a cancel request**, they perform the real cancellation through the existing shift/placement cancellation action (which has its own atomic guard + audit + chef notification) — the request row is then marked `approved`. This keeps the chef-facing cancellation on its proper, audited path.
+When an admin **approves a cancel request**, the shift and its live placements are cancelled in the same transaction (`cancelShiftAndPlacements()`, audit `shifts.cancelled`). Chefs who were asked, accepted or confirmed get a mail and a bell; a chef who was only asked gets a neutral text without the reason.
+
+When an admin **approves a change request**, nothing on the shift changes. It means "akkoord": the klant reads "Akkoord met uw wijziging, wij passen het aan", and the office then does it by hand, after agreeing it with the chef.
 
 ---
 
@@ -88,9 +90,10 @@ The act of filing is the klant's click; the AI prepares the modal contents.
 
 ## AI must never do
 
-- **Cancel a confirmed shift autonomously.** This is a hard rule (`ai-safety-rules.md`). The AI may draft a *cancel request*; an admin executes the actual cancellation via the chef-facing path. The AI never flips a `placement` to `cancelled`.
+- **Cancel a confirmed shift autonomously.** This is a hard rule (`ai-safety-rules.md`). The AI may draft a *cancel request*; the shift is only cancelled when an admin approves it. The AI never flips a `placement` to `cancelled`.
 - **File a duplicate open request** of the same kind for a shift. It surfaces the existing one instead.
-- **Mutate `shifts`/`placements` directly** from this flow. The request is a message to Chef & Serve, not a state change.
+- **Mutate `shifts`/`placements` directly** from this flow. Filing a request is a message to Chef & Serve, not a state change.
+- **Say that an approved change is done.** "Akkoord, wij passen het aan" is right; the shift stays as it is until the office changes it.
 - **Promise an outcome.** "Je shift wordt geannuleerd" is wrong; "Chef & Serve neemt direct contact op" is right.
 - **Skip the reason.** A change/cancel request requires a reason (≥ 5 chars).
 
@@ -100,35 +103,35 @@ The act of filing is the klant's click; the AI prepares the modal contents.
 
 System:
 
-- `client_shift_change_requests.created`
-- `client_shift_change_requests.in_progress`
-- `client_shift_change_requests.approved`
-- `client_shift_change_requests.rejected`
-- (the actual cancellation, when an admin approves a cancel request, audits separately under the existing `placements.cancelled*` / shift-cancellation key)
+- `client_shift_change.change_requested` / `client_shift_change.cancel_requested`
+- `client_shift_change.approved`
+- `client_shift_change.rejected`
+- `shifts.cancelled` (next to `.approved`, when an admin approves a cancel request)
 
 AI-assisted:
 
-- `ai.client_request.submit_shift_change` (paired with `client_shift_change_requests.created`)
+- `ai.client_request.submit_shift_change` (paired with `client_shift_change.change_requested` / `.cancel_requested`)
 
 ---
 
 ## Notifications
 
-Reusing the `client_portal_request` / `client_shift_change_requested` routing event:
+The office mail uses the `client_portal_request` routing event, the klant mail the `client_shift_change_requested` key:
 
 | Event | In-app type | Email template | Recipients via |
 |---|---|---|---|
-| Klant files change/cancel request | `client_shift_change_requested` to admin recipients | `ClientChangeRequestAdminEmail` | admin routing |
+| Klant files change/cancel request | — (mail only, links to `/admin/business/inbox`) | `ClientChangeRequestAdminEmail` | `recipientsFor('client_portal_request')` |
 | Admin decides | `client_shift_change_decided` to klant | `ClientChangeRequestOutcomeKlantEmail` | `recipientsForClient(clientId, 'client_shift_change_requested')` |
-| (on approved cancel) chef notified | `shift_cancelled_*` to chef | the existing chef-cancellation email | chef routing |
+| Cancel approved | `shift_cancelled` to every chef who was asked, accepted or confirmed | `ShiftCancelledByAdminChefInline` (inline) | `chefs.email` |
 
 ---
 
 ## Edge cases
 
 - **Duplicate request**: the unique index (or a pre-check) blocks a second open request of the same kind. Modal shows "Je hebt al een wijzigingsverzoek openstaan voor deze shift." The hub then shows the existing open request inline. AI surfaces it, never offers to refile.
-- **Change request on an already-cancelled shift**: `allowedActions` won't include `change_request`; AI redirects to filing a fresh request (global action).
-- **Cancel request on a confirmed shift with a chef**: allowed to *request*; admin must contact the chef and execute the cancellation properly. AI emphasises Chef & Serve will reach out.
+- **Request on a cancelled shift, or one that has begun**: refused (error `closed`). For a cancelled shift the AI redirects to filing a fresh request (global action); for one that has begun, to phoning the office.
+- **Cancel request still open when the shift begins**: it can no longer be approved (error `started`); the office calls the klant and rejects it.
+- **Cancel request on a confirmed shift with a chef**: allowed to *request*; approving it cancels the shift and tells the chef. AI emphasises Chef & Serve will reach out.
 - **Klant files change, then wants to cancel instead**: `change` and `cancel` are different kinds, so both can be open simultaneously (the unique index is per-kind). AI clarifies which kind to file.
 - **`proposed_change` malformed**: server validates the jsonb shape; AI drafts a well-formed payload (start/end ISO timestamps, integer headcount).
 

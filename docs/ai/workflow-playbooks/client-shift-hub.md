@@ -4,7 +4,7 @@
 
 ## Purpose
 
-`/client/shifts/[shiftId]` is the one page a hotel ever needs to open about a shift. It answers, in fixed order: what is the status, **"Wat gebeurt er nu?"**, which chef(s) are proposed/confirmed, where the hours stand, whether feedback is due, and which actions are available right now. No raw backend status ever reaches this page — every status is rendered through `getClientShiftLabel()` from [`src/lib/client-shift-labels.ts`](../../../src/lib/client-shift-labels.ts), which returns `{ humanStatus, nextStep, allowedActions[] }`.
+`/client/shifts/[shiftId]` is the one page a hotel ever needs to open about a shift. It answers, in fixed order: what is the status, **"Wat gebeurt er nu?"**, which chef(s) are proposed/confirmed, where the hours stand, whether feedback is due, and which actions are available right now. No raw backend status ever reaches this page — every status is rendered through `clientShiftStatus()` from [`src/lib/client-shift-labels.ts`](../../../src/lib/client-shift-labels.ts), which picks the placement that decides and hands it to `getClientShiftLabel()`. That returns `{ humanStatus, nextStep, allowedActions[] }`.
 
 The hub is **canonical**: every shift-related dashboard card links here first. Only truly global actions (nieuwe aanvraag, agenda, profiel) bypass it. The AI's job on this surface is to explain the current state and the next step, and to deep-link the klant to the correct action — never to fabricate a status or invent a chef.
 
@@ -33,17 +33,19 @@ The hub is **canonical**: every shift-related dashboard card links here first. O
 
 ## Human status labels
 
-From `getClientShiftLabel()`. Hours lifecycle takes precedence once a `shift_hours` row exists; otherwise the placement lifecycle drives; otherwise the shift is "Wacht op planning".
+From `getClientShiftLabel()`. A cancelled shift comes first; then the hours lifecycle once a `shift_hours` row exists; otherwise the placement lifecycle drives; otherwise the shift is "Wacht op planning".
 
 | Backend source | Dutch label (`humanStatus`) | Who sees it |
 |---|---|---|
+| `shift.cancelled` | "Geannuleerd" | Klant + admin |
 | `shift.open` / no placement | "Wacht op planning" | Klant + admin |
 | `placement.proposed` | "Chef voorgesteld" | Klant + admin |
 | `placement.accepted` | "Chef heeft toegezegd" | Klant + admin |
 | `placement.confirmed` | "Shift bevestigd" | Klant + admin |
+| `placement.completed` | "Shift afgerond" | Klant + admin |
 | `placement.rejected` | "Chef niet beschikbaar" | Klant + admin |
 | `placement.no_show` | "Chef niet verschenen" | Klant + admin |
-| `placement.cancelled` | "Geannuleerd" | Klant + admin |
+| `placement.cancelled` (shift goes on) | "Chef valt uit" | Klant + admin |
 | `shift_hours.draft` | "Uren nog niet ingediend" | Klant + admin |
 | `shift_hours.submitted` | "Uren wachten op jouw akkoord" | Klant + admin |
 | `shift_hours.client_signed` | "Door jou akkoord" | Klant + admin |
@@ -51,6 +53,7 @@ From `getClientShiftLabel()`. Hours lifecycle takes precedence once a `shift_hou
 | `shift_hours.admin_approved` | "Goedgekeurd voor uitbetaling" | Klant + admin |
 | `shift_hours.admin_rejected` | "Uren in correctie" | Klant + admin |
 | `shift_hours.exported` | "Afgerond" | Klant + admin |
+| `shift_hours.void` | "Uren vervallen" | Klant + admin |
 
 **The AI MUST use these labels** and MUST always pair them with the `nextStep` line. Surfacing a raw enum (e.g. `'admin_approved'`, `'proposed'`) is a regression test in `ai-evaluation-set.md`.
 
@@ -58,7 +61,7 @@ From `getClientShiftLabel()`. Hours lifecycle takes precedence once a `shift_hou
 
 ## Allowed transitions
 
-The hub itself does not own state transitions — it is a read+route surface. Its `allowedActions[]` whitelist (per status) governs which buttons render. The actual mutations live in the linked workflows.
+The hub itself does not own state transitions — it is a read+route surface. Its `allowedActions[]` whitelist (per status) says what makes sense now. The change and cancel buttons stay on the page until the shift begins or is cancelled. The actual mutations live in the linked workflows.
 
 | Status | `allowedActions[]` | Maps to playbook |
 |---|---|---|
@@ -66,14 +69,14 @@ The hub itself does not own state transitions — it is a read+route surface. It
 | `placement.proposed` | `comment` · `change_request` · `cancel_request` | [`chef-preview-comment`](./chef-preview-comment.md), [`client-shift-change-request`](./client-shift-change-request.md) |
 | `placement.accepted` | `change_request` · `cancel_request` | [`client-shift-change-request`](./client-shift-change-request.md) |
 | `placement.confirmed` | `change_request` · `cancel_request` · `contact` | [`client-shift-change-request`](./client-shift-change-request.md) |
-| `placement.rejected` | `cancel_request` | [`client-shift-change-request`](./client-shift-change-request.md) |
+| `placement.rejected` / `cancelled` | `cancel_request` | [`client-shift-change-request`](./client-shift-change-request.md) |
 | `placement.no_show` / `completed` | `contact` | — |
-| `placement.cancelled` | (none) | — |
+| `shift.cancelled` | (none) | — |
 | `shift_hours.submitted` | `sign_hours` · `reject_hours` · `contact` | [`client-hours-signing`](./client-hours-signing.md) |
 | `shift_hours.admin_approved` / `exported` | `rate_chef` (+`contact`) | [`client-rating-feedback`](./client-rating-feedback.md) |
 | any other hours status | `contact` | — |
 
-`actionAllowed(label, action)` is the helper that gates each button. The hub never traps the klant: change/cancel-request is reachable on every non-final placement status.
+`actionAllowed(label, action)` is the helper that asks the whitelist. The hub never traps the klant: a change or cancel request is possible until the shift begins. After that the hub says to phone the office.
 
 ---
 
@@ -131,7 +134,7 @@ There is **no hub-level execute tool**. The hub is read + route.
 The hub is read-only, so system audit comes from the workflows it aggregates:
 
 - `placement_comments.created` (klant comment)
-- `client_shift_change_requests.created` (change/cancel request)
+- `client_shift_change.change_requested` / `.cancel_requested` (change/cancel request)
 - `shift_hours.client_signed` / `.client_rejected` (hours sub-page)
 - `ratings.created` (rate sub-page)
 
@@ -157,9 +160,9 @@ All klant emails resolve recipients via `recipientsForClient(clientId, eventKey)
 ## Edge cases
 
 - **No placement yet**: hub shows "Wacht op planning" + `cancel_request` only. AI explains Chef & Serve is sourcing a chef.
-- **Multiple placements on one shift** (e.g. one rejected, one proposed): `getClientShiftLabel` is driven by the most-progressed placement; the hub still renders a card per placement. AI describes the live one and mentions a prior rejection only as context.
+- **Multiple placements on one shift** (e.g. one rejected, one proposed): `clientShiftStatus` picks the most-progressed placement (completed, confirmed, accepted, proposed, no_show, cancelled, rejected; drafts are never shown); the hub still renders a card per placement. AI describes the live one and mentions a prior rejection only as context.
 - **Hours row exists but chef hasn't submitted** (`draft`): label is "Uren nog niet ingediend", no klant action. AI: "de chef vult de uren in na de shift".
-- **Shift cancelled with no placement**: label "Geannuleerd", `allowedActions=[]`. AI offers to draft a new request (global action), not a change-request on a dead shift.
+- **Shift cancelled**: label "Geannuleerd", whatever the placements say, `allowedActions=[]`. AI offers to draft a new request (global action), not a change-request on a dead shift.
 - **Open change-request already exists**: hub renders the existing request inline (status + filed-at) instead of a fresh form. AI surfaces it rather than offering to file a duplicate.
 - **Stale read**: a row may move while the LLM is thinking. AI refetches before asserting "live" status.
 

@@ -74,7 +74,7 @@ comments, or per-klant detail. Below 5: "nog te weinig beoordelingen (n van 5)".
 ## Cross-cutting invariants (this wave)
 - All three chat surfaces get the **time-context block** (Amsterdam now + ISO week) via the dynamic
   trailing message — never in the cached system-prompt prefix.
-- **AI_DAILY_BUDGET** (env, price-currency) hard-stops new turns at 100% (80% warning notification);
+- **AI_DAILY_BUDGET_USD** (env, dollars) hard-stops new turns at 100% (80% warning notification);
   **circuit breaker** (3 provider failures/10min → 5min pause) + **OPENAI_FALLBACK_MODEL** one-retry.
 - The eval (66 cases: 38 golden · 12 chaos · 4 multi-turn · 12 safety) runs in CI on every
   AI-touching PR (`.github/workflows/ai-eval.yml`, model pinned, paced).
