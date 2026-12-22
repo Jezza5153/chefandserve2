@@ -28,6 +28,22 @@ test("calendar apps reach the feeds without a login, and nothing else", async ()
   assert.equal(await sentTo("/admin/business/chefs/calendar.ics", null), "/login");
 });
 
+test("a public page is no portal, even when its address starts with the same letters", async () => {
+  for (const path of ["/chef-inhuren", "/chef-inhuren-hotel-amsterdam", "/clienten", "/administratie"]) {
+    assert.equal(await sentTo(path, null), null, path);
+  }
+  for (const path of ["/chef", "/chef/hours", "/client", "/client/week", "/admin", "/admin/system"]) {
+    assert.equal(await sentTo(path, null), "/login", path);
+  }
+});
+
+test("a chef can read the public pages and not the other portals", async () => {
+  const chef = { kind: "chef", roles: ["chef"] };
+  assert.equal(await sentTo("/clienten", chef), null);
+  assert.notEqual(await sentTo("/client", chef), null);
+  assert.notEqual(await sentTo("/admin/system", chef), null);
+});
+
 test("a colleague without 2FA only reaches the setup; a chef has none", async () => {
   const colleague = { kind: "internal", roles: ["owner"], hasPassword: true, totpEnabled: false };
   assert.equal(await sentTo("/admin/business", colleague), "/admin/account/setup");
