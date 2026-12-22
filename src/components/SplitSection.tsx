@@ -39,7 +39,7 @@ export function SplitSection({
         <div className={reverse ? "md:order-2" : ""}>
           {eyebrow && (
             <p
-              className={`mb-4 font-ui text-[11px] uppercase tracking-[0.3em] ${eyebrowClass}`}
+              className={`mb-4 font-ui text-xs uppercase tracking-[0.3em] ${eyebrowClass}`}
             >
               {eyebrow}
             </p>

@@ -1,4 +1,5 @@
 import Link from "next/link";
+import { withoutSlash } from "@/lib/seo";
 import { navigation, site } from "@/lib/site";
 
 export function Footer() {
@@ -20,7 +21,7 @@ export function Footer() {
             </p>
             <p className="mt-4 max-w-sm text-sm leading-relaxed text-white/60">
               Premium horeca uitzendbureau in Amsterdam. 100% loondienst, geen
-              ZZP-risico, Wet DBA 2026 compliant.
+              ZZP-risico, Wet DBA compliant.
             </p>
             <div className="mt-8 flex gap-4">
               {Object.entries(site.social).map(([name, url]) => (
@@ -29,7 +30,7 @@ export function Footer() {
                   href={url}
                   target="_blank"
                   rel="noopener noreferrer"
-                  className="font-ui text-[11px] uppercase tracking-[0.18em] text-white/60 transition-colors hover:text-cream"
+                  className="font-ui text-xs uppercase tracking-[0.18em] text-white/60 transition-colors hover:text-cream"
                   aria-label={`${site.name} op ${name}`}
                 >
                   {name === "linkedin"
@@ -46,14 +47,14 @@ export function Footer() {
 
           {/* Diensten */}
           <div className="md:col-span-3">
-            <p className="mb-5 font-ui text-[11px] uppercase tracking-[0.18em] text-cream">
+            <p className="mb-5 font-ui text-xs uppercase tracking-[0.18em] text-cream">
               Diensten
             </p>
             <ul className="space-y-3 font-serif text-base">
-              {navigation.services.slice(0, 6).map((s) => (
+              {navigation.services.map((s) => (
                 <li key={s.href}>
                   <Link
-                    href={s.href}
+                    href={withoutSlash(s.href)}
                     className="text-white/80 transition-colors hover:text-white"
                   >
                     {s.label}
@@ -65,14 +66,14 @@ export function Footer() {
 
           {/* Bedrijf */}
           <div className="md:col-span-2">
-            <p className="mb-5 font-ui text-[11px] uppercase tracking-[0.18em] text-cream">
+            <p className="mb-5 font-ui text-xs uppercase tracking-[0.18em] text-cream">
               Bedrijf
             </p>
             <ul className="space-y-3 font-serif text-base">
               {navigation.main.map((item) => (
                 <li key={item.href}>
                   <Link
-                    href={item.href}
+                    href={withoutSlash(item.href)}
                     className="text-white/80 transition-colors hover:text-white"
                   >
                     {item.label}
@@ -84,7 +85,7 @@ export function Footer() {
 
           {/* Contact */}
           <div className="md:col-span-2">
-            <p className="mb-5 font-ui text-[11px] uppercase tracking-[0.18em] text-cream">
+            <p className="mb-5 font-ui text-xs uppercase tracking-[0.18em] text-cream">
               Contact
             </p>
             <ul className="space-y-3 text-sm">
@@ -109,13 +110,13 @@ export function Footer() {
                 <br />
                 {site.address.postalCode} {site.address.locality}
               </li>
-              <li className="text-white/40">KvK {site.kvk}</li>
+              <li className="text-white/60">KvK {site.kvk}</li>
             </ul>
           </div>
         </div>
 
         {/* Bottom strip */}
-        <div className="mt-16 flex flex-col items-start justify-between gap-4 border-t border-white/10 pt-8 text-xs text-white/50 md:flex-row md:items-center">
+        <div className="mt-16 flex flex-col items-start justify-between gap-4 border-t border-white/10 pt-8 text-xs text-white/60 md:flex-row md:items-center">
           <p>
             © {new Date().getFullYear()} {site.name}. Alle rechten voorbehouden.
           </p>
@@ -123,7 +124,7 @@ export function Footer() {
             {navigation.footer.legal.map((item) => (
               <Link
                 key={item.href}
-                href={item.href}
+                href={withoutSlash(item.href)}
                 className="transition-colors hover:text-white"
               >
                 {item.label}

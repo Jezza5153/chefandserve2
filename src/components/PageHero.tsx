@@ -5,7 +5,7 @@ import Image from "next/image";
  *
  * Pattern:
  *   - Full-bleed dark photo background (object-cover) with subtle gradient overlay
- *   - Optional eyebrow (small caps, cream)
+ *   - Optional eyebrow (small caps)
  *   - Prata serif H1
  *   - Optional intro paragraph
  *   - Optional children slot (e.g. CTAs)
@@ -53,8 +53,8 @@ export function PageHero({
         sizes="100vw"
         className="object-cover"
       />
-      {/* Layered overlay: dark bottom for legibility, brand-tint at top */}
-      <div className="absolute inset-0 bg-gradient-to-b from-black/30 via-black/40 to-black/75" />
+      {/* Dark enough for white text on the lightest photo in use (4.5:1) */}
+      <div className="absolute inset-0 bg-gradient-to-b from-black/50 via-black/65 to-black/80" />
 
       <div
         className={`relative z-10 mx-auto flex h-full max-w-container flex-col justify-end px-4 pb-12 md:pb-20 ${alignClass}`}
@@ -63,7 +63,7 @@ export function PageHero({
           className={align === "center" ? "mx-auto max-w-3xl" : "max-w-3xl"}
         >
           {eyebrow && (
-            <p className="mb-4 font-ui text-[11px] uppercase tracking-[0.3em] text-cream">
+            <p className="mb-4 font-ui text-xs uppercase tracking-[0.3em] text-white">
               {eyebrow}
             </p>
           )}
@@ -95,7 +95,7 @@ export function SectionLabel({
   const toneClass = tone === "cream" ? "text-cream" : "text-burgundy";
   return (
     <p
-      className={`font-ui text-[11px] uppercase tracking-[0.3em] ${toneClass} ${className}`}
+      className={`font-ui text-xs uppercase tracking-[0.3em] ${toneClass} ${className}`}
     >
       {children}
     </p>

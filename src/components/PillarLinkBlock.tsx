@@ -1,5 +1,7 @@
 import Link from "next/link";
 
+import { withoutSlash } from "@/lib/seo";
+
 /**
  * Cross-link block for related-pillar references in body content.
  * Lighter visual than the trust banner. Used to send equity to pillar pages.
@@ -40,7 +42,7 @@ export function InlineLink({ href, children }: { href: string; children: React.R
     );
   }
   return (
-    <Link href={href} className="text-burgundy underline-offset-4 hover:underline">
+    <Link href={withoutSlash(href)} className="text-burgundy underline-offset-4 hover:underline">
       {children}
     </Link>
   );

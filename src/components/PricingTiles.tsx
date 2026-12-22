@@ -34,7 +34,7 @@ export function PricingTiles({ offers }: { offers: ServiceOffer[] }) {
               key={o.name}
               className="group rounded border border-gray-200 bg-white p-8 transition-shadow hover:shadow-lg"
             >
-              <p className="font-ui text-[11px] uppercase tracking-[0.18em] text-burgundy">
+              <p className="font-ui text-xs uppercase tracking-[0.18em] text-burgundy">
                 Rol
               </p>
               <h3 className="mt-2 font-serif text-xl text-ink-900 md:text-2xl">
@@ -48,7 +48,7 @@ export function PricingTiles({ offers }: { offers: ServiceOffer[] }) {
                   <span className="font-ui text-sm text-ink-700">/uur</span>
                 </div>
               )}
-              <p className="mt-2 text-xs text-ink-500">all-in payroll-tarief</p>
+              <p className="mt-2 text-xs text-ink-600">all-in payroll-tarief</p>
             </div>
           ))}
         </div>
