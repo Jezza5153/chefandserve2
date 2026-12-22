@@ -13,18 +13,18 @@
 
 import "../../../scripts/lib/test-db.mjs";
 
-import { eq, inArray, like, sql } from "drizzle-orm";
+import { eq, like, sql } from "drizzle-orm";
 import { drizzle } from "drizzle-orm/neon-http";
 import { neon } from "@neondatabase/serverless";
 
-import { chefs, clients, clientSubmissions, placements, ratings, shiftHourCorrections, shiftHours, shifts, users } from "./schema";
+import { clearDemoData, DEMO_MARKER } from "@/lib/domain/demo-data";
+
+import { chefs, clients, clientSubmissions, placements, ratings, shiftHours, shifts, users } from "./schema";
 
 const DB_URL = process.env.DATABASE_URL_UNPOOLED ?? process.env.DATABASE_URL;
 if (!DB_URL) throw new Error("DATABASE_URL_UNPOOLED or DATABASE_URL required");
 
 const dbClient = drizzle(neon(DB_URL));
-
-const DEMO_MARKER = "[demo-fixture]";
 
 /* ----- Amsterdam date helpers (for the rich roster spread) --------------- */
 const AMS_OFFSET = 2; // CEST (summer); demo data only, exactness not critical
@@ -183,32 +183,12 @@ const DEMO_CLIENTS = [
 
 /* ----- seed -------------------------------------------------------------- */
 
-async function clearDemoData() {
-  // Demo shifts now carry placements (which may have advanced to shift_hours via the
-  // complete-placements worker). placements CASCADE on shift-delete, but shift_hours,
-  // shift_hour_corrections and ratings are RESTRICT — so clear that chain first, in FK order:
-  //   corrections → shift_hours → shifts   and   ratings → placements → shifts.
-  const demoShiftIds = (await dbClient.select({ id: shifts.id }).from(shifts).where(like(shifts.notes, `%${DEMO_MARKER}%`))).map((r) => r.id);
-  if (demoShiftIds.length) {
-    const demoPlacementIds = (await dbClient.select({ id: placements.id }).from(placements).where(inArray(placements.shiftId, demoShiftIds))).map((r) => r.id);
-    const demoHoursIds = (await dbClient.select({ id: shiftHours.id }).from(shiftHours).where(inArray(shiftHours.shiftId, demoShiftIds))).map((r) => r.id);
-    if (demoHoursIds.length) await dbClient.delete(shiftHourCorrections).where(inArray(shiftHourCorrections.originalShiftHoursId, demoHoursIds));
-    await dbClient.delete(shiftHours).where(inArray(shiftHours.shiftId, demoShiftIds));
-    if (demoPlacementIds.length) await dbClient.delete(ratings).where(inArray(ratings.placementId, demoPlacementIds));
-  }
-  await dbClient.delete(shifts).where(like(shifts.notes, `%${DEMO_MARKER}%`)); // cascades placements
-  await dbClient.delete(clientSubmissions).where(like(clientSubmissions.notes, `%${DEMO_MARKER}%`));
-  await dbClient.delete(chefs).where(like(chefs.notes, `%${DEMO_MARKER}%`)); // chefs/clients.userId → set null on user delete
-  await dbClient.delete(clients).where(like(clients.notes, `%${DEMO_MARKER}%`));
-  // Demo login accounts last (chefs/clients above already released their userId FK).
-  await dbClient.delete(users).where(like(users.seedKey, `${DEMO_MARKER}%`));
-}
-
 async function seedDemo() {
   console.log("Seeding demo fixtures (marker: " + DEMO_MARKER + ")\n");
 
   console.log("  → clearing previous demo rows...");
-  await clearDemoData();
+  const { blockers } = await clearDemoData({ execute: true });
+  if (blockers.length) throw new Error(`Demo rows cannot be replaced: ${blockers.join(" ")}`);
 
   console.log(`  → inserting ${DEMO_CHEFS.length} demo chefs...`);
   const insertedChefs = await dbClient
@@ -453,11 +433,7 @@ async function seedDemo() {
   console.log(`  shifts:     ${insertedShifts.length} (today + week + month)`);
   console.log(`  placements: ${dedupPlace.length} (confirmed/accepted/proposed)`);
   console.log("\nVisit /admin/business to see the populated cockpit.");
-  console.log("\nTo remove: re-run this script (it clears demo rows first),");
-  console.log("or run in psql:");
-  console.log(`  DELETE FROM shifts WHERE notes LIKE '%${DEMO_MARKER}%';`);
-  console.log(`  DELETE FROM chefs WHERE notes LIKE '%${DEMO_MARKER}%';`);
-  console.log(`  DELETE FROM clients WHERE notes LIKE '%${DEMO_MARKER}%';`);
+  console.log("\nTo remove: npx tsx scripts/clear-demo-data.ts --execute");
 }
 
 seedDemo()
