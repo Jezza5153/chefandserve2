@@ -12,7 +12,8 @@
 behaviour, and its known gaps.
 **It does not own:** counts (→ [docs/STATE.generated.md](docs/STATE.generated.md)), which flags
 are on in production (→ MEMORY.md), per-tool contracts (→ [docs/ai/](docs/ai/)), or
-step-by-step user flows (→ WORKFLOW.md).
+step-by-step user flows (→ WORKFLOW.md), or what the assistant still has to learn
+(→ [AI-FUTURE.md](AI-FUTURE.md)).
 
 It replaces `AI_INTEGRATION.md`, which was a pre-launch plan document. Present tense only:
 if it is written here, it runs today.
@@ -103,7 +104,7 @@ defineTool({ name, title, description, risk, permission, input /* zod */, run })
 | Tier | Meaning | Confirm? |
 | --- | --- | --- |
 | `read` | no side effects | no |
-| `self` | changes only the owner's own scratch state (memory, reminders) | no |
+| `self` | meant for the owner's own scratch state (memory, reminders, agenda). Two tools go further today: `chefs.update_contact` changes a chef's phone, name or city at once, and `chefs.enrich_from_cv` stages profile suggestions | no |
 | `outbound` | something leaves the building — mail, a proposal to a klant | **yes** |
 | `financial` | money or payroll | **yes** |
 
@@ -205,14 +206,19 @@ tickers POSTing app-side routes.
 
 ## 10. Known gaps — what does not work today
 
-Documented here because a doc that only lists strengths is not a reference.
+Documented here because a doc that only lists strengths is not a reference. The full list of
+what it cannot do, with the build order, is [AI-FUTURE.md](AI-FUTURE.md).
+
+**Nothing that calls a model works since 27 July 2026.** The OpenAI account has no credit, and
+every model call is written for OpenAI. Tools, permissions, the confirm gate and the audit sink do not
+depend on it. The move to Claude is planned in
+[docs/ai/claude-build-spec.md](docs/ai/claude-build-spec.md).
 
 **Chef search is the weakest part of the system.**
 
-- `chefs.find` — the primary chef lookup — **throws on every non-empty query**.
-  `read-model/directory.ts` runs `ilike()` against `chefs.segments`, a `text[]` column;
-  Postgres answers `operator does not exist: text[] ~~* unknown`. The executor catches it, so
-  it surfaces as an apology rather than an error.
+- ~~`chefs.find` throws on every non-empty query.~~ **Fixed**: array columns now go through
+  `arrayText()` in `read-model/directory.ts`. No automatic test guards it; run
+  `scripts/smoke-chefs-find.ts` by hand after touching that file.
 - The admin chef directory search uses `like()` (case-**sensitive**) — `amsterdam` finds
   nothing, `Amsterdam` works — and searches only name/email/city.
 - **The base ranking formula is three variables**:

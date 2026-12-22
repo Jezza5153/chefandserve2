@@ -35,8 +35,10 @@ _Last verified against production: 2026-07-26 (flags re-verified after the eveni
 
 0. **⚠️ OpenAI quota exhausted (2026-07-27)** — the shared account hit its billing limit.
    The PRODUCTION assistant errors (circuit breaker serves the friendly fallback) and the
-   CI eval gate fails with "exceeded quota" until the account is topped up. Top up first,
-   then re-run any red eval before reading it as a regression.
+   CI eval gate fails with "exceeded quota".
+   **Decision 2026-12-22: move to Claude, do not top up OpenAI.** A Claude key alone does not
+   revive it: every model call is written for OpenAI. Plan: `docs/ai/claude-build-spec.md`,
+   scope and order: `AI-FUTURE.md`. Until then a red eval says nothing about the code.
 
 1. **`RESEND_INBOUND_SECRET`** — needs setting on the Resend dashboard webhook. The whole
    inbound-mail pipeline (svix webhook → `inbound_messages` → inbox UI → AI tool) is built
@@ -50,6 +52,9 @@ _Last verified against production: 2026-07-26 (flags re-verified after the eveni
    mist de sleutel. Pas als BEIDE opgelost zijn krijgen de chefs hun profielvector; de
    kennisbank (ai_embeddings) hangt alleen op (a) via de Vercel-cron `/api/cron/rag-ingest`.
    Daarna heelt het zichzelf 's nachts — handmatig forceren kan met `npm run embeddings:backfill`.
+   **Niet meer doen (22-12-2026):** we gaan naar Claude, dat geen vectoren levert; het voorstel is
+   zoeken zonder vectoren. Zet deze sleutel dus niet op Railway; `workers/embedding-refresh.ts` stuurt namen en notities door en
+   vervalt in de Claude-overstap.
 
 _Resolved 2026-07-26: migration `0076` applied to prod (verified via information_schema) and
 `AI_MEMORY_MINING_ENABLED=true` set + redeployed — memory mining is live. `I18N_ENABLED`,

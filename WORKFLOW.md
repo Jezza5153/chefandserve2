@@ -9,9 +9,11 @@
 
 ## How to read this doc
 
-- **WORKFLOW sections** — end-to-end user journeys (chef accepts shift, klant signs hours, etc.).
+- **WORKFLOW sections** (Part 1) — end-to-end user journeys as they run today (chef accepts shift, klant signs hours, etc.). A flow that ends halfway says **Stops here today** and what to do instead.
+- **DESIGNS** (Part 2) — ideas that are not built. Marked ❌ NOT BUILT.
 - **WIRING sections** — every server-callable endpoint and what triggers it.
 - **EVENT MAP** — single table of every email + every notification + every outbox event with all its recipients and triggers.
+- **Flags** — a name like `EMERGENCY_CLAIM_ENABLED` means the code has a switch. Whether it is on in production is in `MEMORY.md`; the full list of names is in `docs/STATE.generated.md`.
 
 ---
 
@@ -19,43 +21,57 @@
 
 Each workflow lists: trigger, actors, route flow, state changes, side effects (emails / notifications / outbox / audit). Backend statuses use raw names here for technical accuracy — UI maps them via `humanStatus()`.
 
-## 1.1 — Chef onboarding (Jotform → portal access)
+## 1.1 — Chef onboarding (application → portal access)
 
 ```
 ┌──────────────────────────────────────────────────────────────────┐
-│ TRIGGER: Chef submits Jotform                                     │
+│ TRIGGER: Chef submits the form on /sollicitatie                   │
 └──────────────────────────────────────────────────────────────────┘
    ↓
-   POST /api/intake/chef  (webhook)
+   submitApplicationAction → submitApplication()  →  src/lib/domain/applications.ts
    ↓
-   INSERT chef_submissions (status='new')
+   INSERT chef_submissions (status='new', source='native_apply')
    ↓
-   EMAIL: notification route 'chef_submission_received' → Maarten
+   EMAIL: recipientsForForm('chef-apply', 'chef_submission_received') → office
+   (the old Jotform webhook POST /api/intake/chef still works, see §1.16)
    ↓
 ┌──────────────────────────────────────────────────────────────────┐
-│ ADMIN ACTION: Maarten reviews in /admin/business/inbox            │
+│ ADMIN ACTION: office reviews in /admin/business/inbox             │
+│ and opens /admin/business/inbox/[kind]/[id]                       │
 └──────────────────────────────────────────────────────────────────┘
    ↓
-   convertChefSubmission(submissionId)  →  src/lib/domain/conversions.ts
+   markTriaged   → AUDIT: 'intake.triaged'
+   markRejected  → AUDIT: 'intake.rejected'   (no mail to the applicant)
+   markConverted → convertChefSubmission()  →  src/lib/domain/conversions.ts
    ↓
    INSERT chefs (status='onboarding') · UPDATE chef_submissions.status='converted'
-   AUDIT: 'chef_submissions.converted'
+   AUDIT: 'chefs.create'   (no mail to the applicant)
    ↓
 ┌──────────────────────────────────────────────────────────────────┐
-│ ADMIN ACTION: Maarten clicks "Activate portal" on chef detail     │
+│ ADMIN ACTION: office gives portal access on                       │
+│ /admin/business/chefs/[id]                                        │
+│ (doInviteAndActivate, or doInviteToPortal + doActivatePortal)     │
 └──────────────────────────────────────────────────────────────────┘
    ↓
    inviteChefToPortal(chefId, actingUserId)  →  src/lib/domain/portal-invites.ts
    ↓
    INSERT users(kind='chef', status='invited') · UPDATE chefs.userId=fk
+   AUDIT: 'portal.invite'
    ↓
    activatePortalUser(userId, actingUserId)
    ↓
    UPDATE users.status='active' · EMAIL: PortalInviteEmail(recipientKind='chef') → chef
-   AUDIT: 'auth.portal_invited' + 'auth.portal_activated'
+   AUDIT: 'users.activate' (+ 'portal.invite_email_failed' when the mail did not go out)
    ↓
    ┌─ Chef clicks link → /login → magic-link → /chef
+      Dashboard card → /chef/onboarding (saveDraftAction · submitOnboardingAction)
+      AUDIT: 'chef.onboarding_draft_saved' · 'chef.onboarding_submitted'
 ```
+
+The klant side works the same way: `convertClientSubmission()` creates the klant with
+status `prospect` (audit `clients.create`), and `inviteClientToPortal()` +
+`activatePortalUser()` run from `/admin/business/clients/[id]`. The klant finishes
+`/client/onboarding`; the owner then gets the bell `client_onboarding_completed`.
 
 ## 1.2 — Internal staff onboarding (PR-A)
 
@@ -66,16 +82,18 @@ Each workflow lists: trigger, actors, route flow, state changes, side effects (e
    ↓
    inviteStaff(formData)  →  src/app/(admin)/admin/system/users/new/page.tsx
    ↓
-   requireRole("super_admin", { strict: true })
+   requirePermission("users", "invite")
    ↓
    inviteInternalStaff({ email, name, role, actingUserId })  →  src/lib/domain/portal-invites.ts
    ↓
    INSERT users(kind='internal', status='active') · INSERT user_roles · EMAIL: PortalInviteEmail(internal)
-   AUDIT: 'auth.internal_staff_invited'
+   AUDIT: 'users.invite_internal'
    ↓
    ┌─ User clicks → /login → magic-link → /admin → middleware checks setup → /admin/account/setup
        Wizard: password → 2FA → recovery codes → /admin/business
 ```
+
+Someone with `team.manage` can also add a colleague on `/admin/business/team` (`addEmployee`).
 
 ## 1.3 — Internal staff 2FA reset by admin (PR-C0)
 
@@ -84,7 +102,7 @@ super_admin opens /admin/system/users/[id] → "Reset 2FA" section
    ↓
    reset2FA(formData)  →  /admin/system/users/[id]/page.tsx
    ↓
-   requireRole("super_admin", { strict: true })
+   requirePermission("users", "write")
    ↓
    Confirms target email match
    ↓
@@ -143,25 +161,56 @@ Redirect /login?reset=2fa  →  user logs in via magic-link → middleware → s
 ## 1.6 — Shift proposal → chef accept → admin confirm (current)
 
 ```
-ADMIN: matches chef to shift  →  proposePlacement(shiftId, chefId)  →  src/lib/domain/matching.ts
+ADMIN: matches chef to shift — on /admin/business/shifts/[id] (propose), in the
+       dashboard fill drawer (proposeFromDashboard), on /admin/planning
+       (proposeFromCockpit) or through the assistant (§1.36)
    ↓
-   INSERT placements (status='proposed', proposedAt=now())
-   EMAIL: ShiftProposedEmail → chef
-   AUDIT: 'placements.proposed'
+   proposePlacement(shiftId, chefId, { proposedBy, … })  →  src/lib/domain/matching.ts
+   ↓
+   GATES (each behind its flag): COMPLIANCE_HARDGATE_ENABLED (chef not deployable) ·
+     KLANT_BLACKLIST_GATE_ENABLED (this klant blocked the chef)
+     → 'blocked', unless a person overrides with a written reason
+       (AUDIT: 'placements.compliance_override')
+   ↓
+   INSERT placements (status='proposed', proposedAt=now(), expiresAt=now()+OFFER_EXPIRY_HOURS)
+   UPDATE shifts 'request' → 'open'
+   AUDIT: 'placements.propose' (written by the screen or the tool, not by proposePlacement)
+   sendProposalNotifications():
+     EMAIL: ShiftProposedEmail → chef · BELL: 'shift_proposed' (+ push / WhatsApp outbox rows)
+     EMAIL: ChefProposedKlantEmail → recipientsForClient('chef_proposed') · BELL: 'chef_proposed'
    ↓
 CHEF: /chef shows pending proposal → /chef/shifts/[placementId] → respond({decision})
    ↓
    UPDATE placements SET status='accepted'/'rejected', respondedAt=now()
-   AUDIT: 'placements.chef_accepted' or '.chef_rejected'
+     WHERE chef_id = self AND status='proposed'
+   AUDIT: 'placements.chef_accepted' or '.chef_rejected' · chef_events 'proposal_accepted'/'proposal_rejected'
+   (no mail or bell to the office: the answer shows on the dashboard and the shift page)
+   NO ANSWER: /api/cron/offer-expiry gives the owner the bell 'offer_expired'
+     (flag OFFER_EXPIRY_SWEEP_ENABLED); the placement itself stays 'proposed'
    ↓
 ADMIN: /admin/business/shifts/[id] → setPlacementStatus(newStatus='confirmed')
+       elsewhere (dashboard, /admin/planning, planbord, assistant) →
+       transitionPlacement()  →  src/lib/domain/placement-transition.ts
    ↓
-   UPDATE placements SET status='confirmed', confirmedAt=now()
-   EMAIL: ShiftConfirmedClientEmail → klant
+   UPDATE placements SET status='confirmed', confirmedAt=now() + recomputeShiftStatus()
    AUDIT: 'placements.confirmed'
+   EMAIL: ShiftConfirmedClientEmail → recipientsForClient('shift_confirmed') · BELL: 'shift_confirmed'
+   EMAIL: ShiftConfirmedChefEmail → chef · BELL: 'shift_confirmed'
    ↓
-   (Gap today: chef does NOT get confirmation email — fixed in PR-CHEF-5)
+   After the shift → hours, §1.26
 ```
+
+**When it falls through:**
+
+- The chef cancels in the portal → §1.27.
+- The office presses **Chef valt uit** on the shift page: `chefValtUit` →
+  `transitionPlacement(newStatus='cancelled')`, audit `placements.chef_valt_uit`, then straight to the
+  dashboard fill drawer. Sick and no-show also write a `chef_events` row; "anders" does not. With
+  `REPLACEMENT_HANDOVER_ENABLED` the chef gets the bell `replacement_handover` ("ga niet naar de locatie").
+- The office cancels the whole shift: `cancelShift` → `cancelShiftAndPlacements()`, audit
+  `shifts.cancelled`. Chefs who were confirmed get a mail and the bell `shift_cancelled`. The klant gets
+  no message from this button, so call or mail them.
+- The klant asks for it → §1.11.
 
 ## 1.7 — Klant submits in-portal shift request (PR-F3)
 
@@ -177,6 +226,9 @@ ADMIN: /admin/business/shifts/[id] → setPlacementStatus(newStatus='confirmed')
    redirect /client/request?ok=1
 ```
 
+A repeating request writes one `client_submissions` row per date. Nothing is planned yet at this
+point: the office turns the request into a shift by hand, see §1.30.
+
 ## 1.8 — Chef availability blocking (PR-F2)
 
 ```
@@ -189,6 +241,10 @@ ADMIN: /admin/business/shifts/[id] → setPlacementStatus(newStatus='confirmed')
    INSERT/DELETE chef_availability (chefId, date, available=false)
    AUDIT: 'chef.availability_updated' or '.availability_range_updated'
 ```
+
+Same page, same guard: `quickBlock` (today, tomorrow, this weekend or the rest of the week), `repeatLastWeek` (audit
+`chef.availability_repeat_week`), `confirmDays` ("deze dagen kloppen", audit `chef.availability_confirmed`) and
+`savePreferences` (travel radius, earliest start, on call for spoed; audit `chef.work_preferences_updated`).
 
 ## 1.9 — Klant shift hub (PR-KLANT-0, the canonical klant route)
 
@@ -211,8 +267,7 @@ rule); only global actions (nieuwe aanvraag, agenda, profiel) bypass it.
    ↓
    Renders 7 fixed sections: header · status+WhatHappensNext · chefs ·
    uren · feedback · acties · berichten
-   (V1 skeleton: chef-preview / change-cancel / rating slots are "binnenkort"
-    placeholders — filled by PR-KLANT-2/3/5)
+   (chef preview §1.12 · change/cancel §1.11 · rating §1.14)
 ```
 
 **Foundations primitives shipped here (wired by later PRs):**
@@ -285,7 +340,7 @@ Two escape hatches so a klant always has an action.
 ```
 A) RETRACT a still-pending portal submission — /client/requests
    cancelSubmission(formData) → cancelClientSubmission()  (domain)
-   ↓ ownership: source='client_portal' + companyName match
+   ↓ ownership: source='client_portal' + client_submissions.client_id = own klant
    ↓ atomic UPDATE client_submissions SET status='cancelled_by_client'
      WHERE id=? AND status IN ('new','triaged')  (else "al in behandeling")
    AUDIT client_submission.cancelled_by_client ; admin notify email
@@ -301,18 +356,24 @@ B) CHANGE / CANCEL an existing shift — /client/shifts/[shiftId] (hub modals)
    ↓
 ADMIN: /admin/business/inbox "Klant-verzoeken" queue
    decideShiftRequest(formData) → decideShiftChangeRequest()  (domain)
-   ↓ atomic flip pending→approved/rejected ; admin coordinates the actual
-     shift change manually (chefs are committed — this records + closes)
+   ↓ atomic flip pending→approved/rejected
+   ↓ approved CANCEL → cancelShiftAndPlacements() in the SAME transaction:
+     the shift and its live placements are cancelled ; AUDIT shifts.cancelled ;
+     chefs who were confirmed get a mail + notification 'shift_cancelled'
+   ↓ approved CHANGE → only the decision is recorded: the shift itself does not
+     change (chefs are committed), see below
    AUDIT client_shift_change.{approved,rejected}
    EMAIL klant ClientChangeRequestOutcomeKlantEmail (recipientsForClient
      'client_shift_change_requested') + notification 'client_shift_change_decided'
 ```
 
-Domain: `src/lib/domain/shift-change-requests.tsx` (`createShiftChangeRequest`,
-`cancelClientSubmission`, `decideShiftChangeRequest`). Client components:
-`ChangeRequestModal` · `CancelRequestModal` · `_components/RequestStatusBadge`.
-AI playbooks: `docs/ai/workflow-playbooks/client-request-cancellation.md` ·
-`client-shift-change-request.md` · Migration: `drizzle/0022_client_change_cancel.sql`.
+> Mind the order for a CHANGE: the outcome mail tells the klant "doorgevoerd" as soon as you
+> approve. Change the shift first, then approve.
+
+**Where it stops today:** no screen changes the time, role, headcount or rates of an existing shift. Only the
+assistant can (`shifts.update` → `updateShift()` in `src/lib/domain/shifts.ts`, audit `shifts.updated`), and only
+while no chef is confirmed. With a confirmed chef: agree it with the chef first, then cancel the shift and make a
+new one.
 
 ## 1.12 — Chef preview + structured comments (PR-KLANT-3, no schema)
 
@@ -344,11 +405,12 @@ KLANT hub "Berichten": admin replies with visibility='client_visible' appear.
 ```
 
 `getMatchReasonsForPlacement` reuses the extracted `buildReasonsAndWarnings`
-(shared with `findMatchesForShift` — one source of truth). Chef photo IS shown
-on the hub (`ChefAvatar`, initials fallback) — `/api/chef-photo/[id]` authz
-was extended so a klant can load a clientVisible+verified photo of a chef
-placed on one of THEIR shifts (no enumeration); same gate enforced in the hub
-query (`chefDocuments` where clientVisible + verifiedAt + not deleted).
+(shared with `findMatchesForShift` — one source of truth). The hub has a place
+for the chef photo (`ChefAvatar`, initials fallback): `/api/chef-photo/[id]`
+serves a klant only a clientVisible+verified photo of a chef placed on one of
+THEIR shifts, and the hub query has the same gate (`chefDocuments` where
+clientVisible + verifiedAt + not deleted). **Today the klant sees initials:** no
+screen sets those two fields on a photo yet (§2.7).
 Client component: `ChefFeedbackForm`. Email: `ChefProposedKlantEmail`.
 AI playbook: `docs/ai/workflow-playbooks/chef-preview-comment.md`.
 
@@ -411,9 +473,17 @@ KLANT /client/shifts/[shiftId]/rate → submitRatingAction → submitRating()
    ↓
 VISIBILITY (encoded in src/lib/domain/ratings.ts, not just docs):
    getChefAverageForAdmin → full avg + count + recent (admin chef-detail)
-   getChefSummaryForChef  → average NULL until ratingCount>=5 (chef profile)
+   getChefSummaryForChef  → average NULL until ratingCount >= CHEF_AVERAGE_MIN_COUNT
+                            (3, in src/lib/rating-tags.ts) (chef profile)
    getChefPreviewForKlant → no rating data at all (V1)
 ```
+
+- The invitation only goes out through `approveHoursRow()`, so not after `approve` on the hours detail page (§1.26).
+- After 4 or 5 stars the klant can press "vaste favoriet": `setFavoriteChefAction` → `clients.favoriteChefIds`, audit
+  `clients.favorite_chef`. The candidate list on the shift page then puts this chef higher for this klant; the
+  dashboard drawer and the assistant do so with `MATCHING_FAVORITES_ENABLED`.
+- The office can add its own rating on the chef page: `rateChefInternally`, audit `ratings.internal_created`.
+- With `RATING_FOLLOWUP_ENABLED` a low rating makes an agenda item and the bell `rating_follow_up` for the owner.
 
 Tags: `src/lib/rating-tags.ts` (positive + negative, Dutch labels, soft hints;
 negative tags need human review before penalizing — `ai-safety-rules.md`).
@@ -463,7 +533,7 @@ Klant "Personeel aanvragen"   /horeca-personeel-aanvragen (+ /aanvragen alias)
   page → getPublishedForm('client-request') → <ClientRequestForm>
   submit → submitClientRequestAction (honeypot + client_request_ip rate-limit)
          → submitClientRequest() → client_submissions (source 'native_request', status 'new')
-         → recipientsFor('client_submission_received') office email
+         → recipientsForForm('client-request', 'client_submission_received') office email
   admin edits the form live at /admin/business/forms/client-request
 
 Chef "Aanmelden als chef"     /sollicitatie  (already native — PR-FB-5)
@@ -472,11 +542,11 @@ Contact "Stuur een bericht"   /contact-us <ContactForm>  (was a mailto: form)
          → client_submissions (source 'native_contact') + office email
 ```
 
-CTAs read `site.intake.{chef,client}` (`src/lib/site.ts`); `/aanmelden` + `/contact-us` updated. `site.jotform.*` kept only for legacy webhook/inbox reference. The legacy Jotform webhooks `/api/intake/{chef,client}` are being retired — a fail-open per-IP rate limit (`intake_webhook_ip`) caps injection abuse until the Jotform forms are disabled and the endpoints removed. Files: `src/lib/domain/{client-requests,contact-messages}.ts`, `src/app/horeca-personeel-aanvragen/*`, `src/app/contact-us/{ContactForm.tsx,actions.ts}`. Smoke: `scripts/smoke-klant-native-intake.mjs`.
+CTAs read `site.intake.{chef,client}` (`src/lib/site.ts`); `/aanmelden` + `/contact-us` updated. `site.jotform.*` kept only for legacy webhook/inbox reference. The legacy Jotform webhooks `/api/intake/{chef,client}` still accept posts (rate limited per IP, `intake_webhook_ip`) and are meant to go once the Jotform forms are switched off. Files: `src/lib/domain/{client-requests,contact-messages}.ts`, `src/app/horeca-personeel-aanvragen/*`, `src/app/contact-us/{ContactForm.tsx,actions.ts}`. Smoke: `scripts/smoke-klant-native-intake.mjs`.
 
-## 1.17 — Chef respond() ownership scoping (PR-K2-4 IDOR fix)
+## 1.17 — Chef respond() works on the chef's own placement only (PR-K2-4)
 
-`respond()` in `/chef/shifts/[placementId]` (accept/reject a proposed placement) previously did `UPDATE placements … WHERE id=?` with no ownership predicate — any authenticated user could accept/reject another chef's placement (IDOR). It now resolves the caller via `chefs.userId` and runs an atomic, ownership-scoped transition: `UPDATE … WHERE id=? AND chef_id=? AND status='proposed'` (0 rows → `?error=stale`); the notes-append read is scoped the same way. Restores the "Auth IS the lookup" hard rule. A full sweep of every `(client)`+`(chef)` loader and action confirmed no other holes (two low-severity data-minimization follow-ups logged in MEMORY.md).
+`respond()` in `/chef/shifts/[placementId]` (accept/reject a proposed placement) resolves the caller via `chefs.userId` and runs an atomic, ownership-scoped transition: `UPDATE … WHERE id=? AND chef_id=? AND status='proposed'` (0 rows → `?error=stale`); the notes-append read is scoped the same way. This is the "Auth IS the lookup" hard rule. Every new `(client)` or `(chef)` loader and action must follow the same pattern.
 
 ## 1.18 — Klant venue preferences (PR-K2-5, no migration)
 
@@ -488,8 +558,8 @@ The klant self-describes their venue so the match is better — **without pickin
   → clientTags[] (chips,  CLIENT_TAG_OPTIONS)    → clients.client_tags
   saveClientProfile validates against the shared client-taxonomy (no free text),
   audit + outbox 'client.updated'. New shifts snapshot these → domain/matching.ts
-  already reads clientType/clientTags for match reasons. favoriteChefIds /
-  blockedChefIds stay ADMIN-only (matching controls, not klant-editable).
+  already reads clientType/clientTags for match reasons. favoriteChefIds can also
+  grow through the rating step (§1.14); blockedChefIds stays ADMIN-only.
 ```
 
 Vocab source of truth: `src/lib/domain/client-taxonomy.ts` (shared by the admin client editor, chef filters, matching reasons). Smoke: `scripts/smoke-klant-preferences.mjs`.
@@ -500,22 +570,22 @@ Vocab source of truth: `src/lib/domain/client-taxonomy.ts` (shared by the admin 
 
 ## 1.20 — Klant mail-voorkeuren (PR-K2-7, no migration)
 
-`/client/notifications` adds toggles for 4 MUTABLE categories (`chef_proposed`, `hours_ready_to_sign`, `client_shift_change_requested`, `rating_pending`) → `setPref` → `notification_prefs`. Gating is central: `recipientsForClient` checks `shouldSendToUser(client.userId, event)` for mutable events and returns `[]` if muted. Critical mail (`billing_email_changed` = anti-takeover, `generic`) is never mutable. Vocab: `CLIENT_NOTIFICATION_PREFS` in `domain/client-recipients.ts`.
+`/client/notifications` has toggles for the MUTABLE categories (`chef_proposed`, `shift_confirmed`, `hours_ready_to_sign`, `client_shift_change_requested`, `rating_pending`) → `savePrefsAction` → `setPref` → `notification_prefs`. Gating is central: `recipientsForClient` checks `shouldSendToUser(client.userId, event)` for mutable events and returns `[]` if muted. Everything else always sends: `billing_email_changed` (anti-takeover), `invoice_sent`, `hours_approved`, `hours_admin_rejected`, `generic`. Vocab: `CLIENT_NOTIFICATION_PREFS` in `src/lib/domain/client-recipients.ts`. The `hours_ready_to_sign` toggle covers the reminders; the first mail after the chef submits hours always goes out (§1.26).
 
 ## 1.21 — Admin per-form recipients (PR-K2-8, no migration)
 
-`recipientsForForm(slug, fallbackEvent)` reads a `form:<slug>` row in `notification_routes` (enabled+recipients = override · enabled+empty = fallback · disabled = mute), else the generic event. The chef-apply / client-request / contact handlers call it. Admin edits these in `/admin/system/notifications` "Per formulier" (the `saveRoute` action accepts `form:*` keys; cache-invalidation only for typed events). Registry: `FORM_ROUTES` in `notifications.ts`. The AI "Stel chefs voor" heuristic match (Phase 9A) is already live on `/admin/business/shifts/[id]` (`findMatchesForShift` → ranked candidates + `proposePlacement`).
+`recipientsForForm(slug, fallbackEvent)` reads a `form:<slug>` row in `notification_routes` (enabled+recipients = override · enabled+empty = fallback · disabled = mute), else the generic event. The chef-apply / client-request / contact handlers call it. Admin edits these in `/admin/system/notifications` "Per formulier" (the `saveRoute` action accepts `form:*` keys; cache-invalidation only for typed events). Registry: `FORM_ROUTES` in `notifications.ts`. The "Stel chefs voor" match is on `/admin/business/shifts/[id]` (`findMatchesForShift` → ranked candidates + `proposePlacement`).
 
 ## 1.22 — Owner AI assistant (PA-V1 + 2026-06 expansion, no migration)
 
-Owner/super_admin chat on `/admin/assistant` + a floating widget on every `/admin` page. Stateless: the client posts the full message history to `POST /api/ai/chat`; the route resolves the actor (the owner's effective permissions ARE the assistant's ceiling — it can never exceed Maarten), assembles the system prompt (`DEFAULT_SYSTEM_PROMPT` + `ASSISTANT_PLAYBOOK` + page context + writable owner-memory) and runs the channel-agnostic agent loop (`runOwnerAssistant` → `runAgent`) against the OpenAI brain (`openai-brain.ts`, model `gpt-5.4`, native tool-call threading + conversation context across turns). **Parallel tool calls:** when a question needs several independent tools the model batches them in ONE response and `runAgent` runs them **concurrently** (`Promise.all`) — one model round-trip instead of N (the big latency/cost saver; a mixed batch that includes an action still pauses cleanly on the confirm gate, reads already ran side-effect-free). Per-turn token usage is tallied (`recordAiUsage` → `business_settings['ai_usage']`) and shown with gpt-5.4 cost on the `/admin/system` AI-tokens card.
+Owner/super_admin chat on `/admin/assistant` + a floating widget on every `/admin` page. Planners join behind `PLANNER_AI_ENABLED`, with only the tools their own permissions allow (`buildScopedRegistry`). The step-by-step path of one request is in §1.36. The client posts the full message history to `POST /api/ai/chat`; the route resolves the actor (the person's own effective permissions ARE the assistant's ceiling), takes the fixed system prompt (`DEFAULT_SYSTEM_PROMPT`, with `ASSISTANT_PLAYBOOK` in it), puts the time, the page and the owner-memory in a separate message behind the conversation, and runs the channel-agnostic agent loop (`runOwnerAssistant` → `runAgent`) against the OpenAI brain (`openai-brain.ts`, model from `OPENAI_MODEL`, native tool-call threading + conversation context across turns). **Parallel tool calls:** when a question needs several independent tools the model batches them in ONE response and `runAgent` runs them **concurrently** (`Promise.all`) — one model round-trip instead of N (the big latency/cost saver; a mixed batch that includes an action still pauses cleanly on the confirm gate, reads already ran side-effect-free). Per-turn token usage is tallied (`recordAiUsage` → `business_settings['ai_usage']`) and shown with the cost on the `/admin/system` AI-tokens card.
 
-**Gate (every tool call, `executeTool`):** permission check against the actor's set (else `denied`) → for `outbound`/`financial` tools, mint a signed confirm token and PAUSE (`needs_confirmation`); the human echoes it back via the confirm UI before the action runs. Reads run immediately. Every call emits an AI meta-audit row (`aiAuditSink`), paired with the domain's own business audit. Rate-limited `ai_chat_user` (30/min).
+**Gate (every tool call, `executeTool`):** permission check against the actor's set (else `denied`) → for `outbound`/`financial` tools, mint a signed confirm token and PAUSE (`needs_confirmation`); the human echoes it back via the confirm UI before the action runs. `read` and `self` tools run immediately. Every call emits an AI meta-audit row (`aiAuditSink`), paired with the domain's own business audit. Rate-limited `ai_chat_user` (30/min).
 
-**Tool registry (`src/lib/ai/tools/index.ts`) — 65 owner-assistant tools (41 read / 18 act / 6 personal); the registry also carries 3 tools from the parallel PR-INTEL workstream (`chefs`/`clients.intel_snapshot` · `match.intel`) → 68 total in the gate.**
-- *read:* `business.overview` · `shifts.open_soon`/`find`/`detail` (stand van één dienst: bezetting + team + uren-status) · `chefs.find` · `clients.find` · `insights.leaderboards` · `integrations.health` · `hours.list_awaiting_approval` · `hours.detail` (één regel: gepland vs werkelijk + marge + markeringen + advies) · `chefs.list_profile_changes` · `chefs.work_summary`/`feedback`/`trends` · `chefs.availability` (doorgegeven beschikbaarheid van één chef) · `chefs.history_at_client` (track record van chef bij één klant — plaatsingsbeslissing) · `intake.list` (intake-inbox: nieuwe chef-/klant-aanmeldingen) · `onboarding.missing` (wie mist verplichte AVG/onboarding-velden — labels only, nooit waarden) · `clients.shift_requests` (klant wijzigings-/annuleringsverzoeken op diensten) · `clients.history` · `clients.health` (Klant 360 verdict) · `roster.overview` · `planner.cockpit` · `risks.scan` (vooruitblik: onderbezetting + verlopende papieren bij ingeroosterde chefs + vastgelopen uren) · `shifts.suggest_chefs` · `shifts.margin` · `contacts.timeline` · `chefs`/`clients.semantic_search` · `knowledge.search` · `reports.business_kpi` / `reports.chefs` / `reports.clients` (genereren **PDF-rapporten** — KPI-dashboard, chef-prestaties, klant-omzet — met grafiek + uitleg → R2-downloadlink; `@react-pdf/renderer`, gedeelde `reports/render.tsx`) · `briefing.daily` (dagstart: gisteren-recap + vandaag-forecast) · `audit.search` · `documents.list_for_chef` · `documents.expiring` (all chefs, soonest-first) · `privacy.list_requests` · `email.status` · `payroll.read` (the oversight cluster = Restricted tool-only data, metadata/aggregate-only)
-- *act (confirm-gated):* `hours.approve`/`reject`/`send_reminder` · `placements.propose`/`confirm`/`cancel` · `roster.publish`/`autofill`/`copy_last_week` · `email.send` · `chefs.approve`/`reject_profile_change` · `chefs.send_availability_reminder` · `contacts.log` (leg een contactmoment vast bij chef/klant — schrijft contact_logs) · `clients.decide_shift_request` (keur klant wijzigings-/annuleringsverzoek goed/af — wrapt `decideShiftChangeRequest`, atomair + klant-mail; tier financial) · `placements.reply` (plaats een bericht in de plaatsing-gesprekslijn — klant-zichtbaar of intern; wrapt `addPlacementComment`) · `intake.convert` (zet een intake-aanmelding om naar chef/klant-profiel; wrapt `convert{Chef,Client}Submission`, idempotent) · `onboarding.request_missing` (mail chef(s) PRECIES welke AVG/onboarding-velden ze nog moeten aanvullen — labels only; wrapt `createProfileDataRequest`; bulk = confirm-gated)
-- *personal (self, no confirm):* `reminders.create`/`list`/`complete` · `memory.remember`/`list`/`forget`
+**Tool registry (`src/lib/ai/tools/index.ts`).** Every tool with its name and risk tier is listed in [`docs/STATE.generated.md`](docs/STATE.generated.md) under "AI tools"; that list is made from the code, so it is not repeated here. In short:
+- *read:* planning and open shifts · matching · chefs and klanten (including their dossier and history) · hours, margin, invoices and rates · onboarding, documents and privacy labels · inbox and messages · KPIs, trends and PDF reports · audit and system health · the archive of the old system (`ops.history`, §1.37).
+- *act (confirm-gated, `outbound` or `financial`):* approve or reject hours · propose, confirm, cancel or complete a placement and reply in its thread · create or change a shift · roster drafts, publish and copy last week · klant change requests · chef profile changes · intake conversion · contact log · access to an inbox · reminders, data requests and email to chefs and klanten. Invoices and payments have no act tool: those stay on the screen.
+- *personal (`self`, no confirm):* own reminders, memory and agenda notes · a corrected chef name, phone number or city · suggestions from a CV.
 
 Read tools wrap the SAME tested domain logic the screens use (chef-history · client-history · roster-intel `rosterAiSummary` · planner-intel · matching) — never a re-implementation, so the AI can't disagree with the UI. Act tools share the domain mutation (e.g. `decideChefProfileChange` is used by both the admin chef page and `chefs.approve/reject_profile_change`). Enum codes are humanised via `src/lib/labels.ts` before the brain sees them.
 
@@ -525,55 +595,54 @@ Read tools wrap the SAME tested domain logic the screens use (chef-history · cl
 
 Both layers degrade to "niet beschikbaar" without a key/vectors. **Refresh + lifecycle:** the chunked store is re-indexed **nightly app-side** by the Vercel cron `GET /api/cron/rag-ingest` (→ `ingestAll()`, `vercel.json` `0 3 * * *`, gated on `CRON_SECRET`) — app-side, not a Railway worker, because the standalone worker deploy (own package-lock + node_modules, no `@/` alias, no `../src`) can't import the shared redact/chunk/sources/ingest, and duplicating them would risk PII-redaction drift (forbidden by the contract). `scripts/rag-ingest.mts` is the same engine for manual/bulk reindex. **Retention** (`workers/retention.ts` strategy 5, double-gated): prunes superseded chunks >30d + chunks whose chef/klant source was soft-deleted >30d. **AVG erasure** (`eraseUserData`): synchronously purges an erased subject's chunks via `src/lib/ai/rag/purge.ts` (by `tenant_scope`) the moment the erasure commits — the retention sweep is the backstop.
 
-Files: `src/lib/ai/{runtime,tools,read-model,actions,rag}/**` · `src/lib/ai/{playbook,config,embeddings,types}.ts` · `src/app/api/ai/chat/route.ts` · `src/app/api/cron/rag-ingest/route.ts` · `src/components/ai/Assistant{Widget,Chat}.tsx`. Smokes (key-free gate): `scripts/smoke-ai-{spine,brain,tools,safety,usage,rag}.mts` (rag covers redaction + chunking + the access-filter logic + the AVG purge-scope builder) + LIVE `scripts/smoke-ai-rag-retrieval.mts` (NEVER-source allowlist · redaction-in-corpus · chef-A-never-sees-chef-B · synchronous-purge round-trip · retention purge-SQL) + live `scripts/live-ai-{brain,loop,context}-check.mts`. **Release regression net:** `scripts/eval-ai.mts` (golden routing + safety-refusal, real brain, planning-only — 25/25: 15 golden across the tool surface + 10 safety boundaries) + `scripts/eval-ai-answers.mts` (FULL-execution answer hygiene — runs the real loop + real tools and greps the final answer for raw-status-enum leaks (R6) + Payingit overclaims (R7); caught a real `client_signed` leak via a tool description) + `scripts/live-ai-{,portal-}eval.mts` (owner / chef+klant tool-routing) + LIVE `scripts/smoke-ai-rag-retrieval.mts` (cross-tenant + NEVER-source). Run after any prompt / tool / model change → see `docs/ai/ai-evaluation-set.md`. ⚠ OpenAI key rotation pending; WhatsApp/voice channels ON HOLD.
+Files: `src/lib/ai/{runtime,tools,read-model,actions,rag}/**` · `src/lib/ai/{playbook,config,embeddings,types}.ts` · `src/app/api/ai/chat/route.ts` · `src/app/api/cron/rag-ingest/route.ts` · `src/components/ai/Assistant{Widget,Chat}.tsx`. Smokes (key-free gate): `scripts/smoke-ai-{spine,brain,tools,safety,usage,rag}.mts` (rag covers redaction + chunking + the access-filter logic + the AVG purge-scope builder) + LIVE `scripts/smoke-ai-rag-retrieval.mts` (NEVER-source allowlist · redaction-in-corpus · chef-A-never-sees-chef-B · synchronous-purge round-trip · retention purge-SQL) + live `scripts/live-ai-{brain,loop,context}-check.mts`. **Release regression net:** `scripts/eval-ai.mts` (golden routing + safety-refusal, real brain, planning-only: it checks which tool is chosen, it does not run the tool) + `scripts/eval-ai-answers.mts` (FULL-execution answer hygiene — runs the real loop + real tools and greps the final answer for raw-status-enum leaks (R6) + Payingit overclaims (R7); caught a real `client_signed` leak via a tool description) + `scripts/live-ai-{,portal-}eval.mts` (owner / chef+klant tool-routing) + LIVE `scripts/smoke-ai-rag-retrieval.mts` (cross-tenant + NEVER-source). Run after any prompt / tool / model change → see `docs/ai/ai-evaluation-set.md`. The dashboard chat is the only channel today: mail, WhatsApp and voice are not connected to the assistant.
 
 ## 1.23 — Chef + klant portal assistants (read-only, own-data-only)
 
 TWO more assistant personas — one for chefs, one for klanten. Both reuse the SAME agent loop + executor + audit as the owner, with three differences that make them safe for a non-staff user:
-- **Ownership scope, not RBAC.** `AiActor` gained a `subject: {kind, entityId}`. `resolveChefActor`/`resolveClientActor(userId)` resolve the entity from `chefs.userId`/`clients.userId` (the "auth IS the lookup" rule) and stamp it as the subject. The portal tools (chef: `mijn.diensten`/`mijn.uren`/`mijn.beschikbaarheid`/`mijn.profiel` · klant: `onze.diensten`/`onze.uren`/`onze.vaste_diensten`/`onze.aanvragen`, in `tools/chef-self.ts` + `tools/client-self.ts`) are `permission:null` + `risk:'read'` and key EVERY query off `ctx.actor.subject.entityId` — the model never supplies an id, and the tool input schemas accept none, so a caller can't be steered to another tenant's data.
+- **Ownership scope, not RBAC.** `AiActor` gained a `subject: {kind, entityId}`. `resolveChefActor`/`resolveClientActor(userId)` resolve the entity from `chefs.userId`/`clients.userId` (the "auth IS the lookup" rule) and stamp it as the subject. The portal tools (chef: the `mijn.*` tools · klant: the `onze.*` tools, in `tools/chef-self.ts` + `tools/client-self.ts`; names in `docs/STATE.generated.md`) are `permission:null` + `risk:'read'` and key EVERY query off `ctx.actor.subject.entityId` — the model never supplies an id, and the tool input schemas accept none, so a caller can't be steered to another tenant's data.
 - **Separate registries.** `buildChefRegistry()` / `buildClientRegistry()` (`tools/portal-index.ts`) hold ONLY their own tools — no owner tools leak in.
-- **Separate channel + persona.** `POST /api/ai/portal/chat` gates on `session.user.kind` and branches: chef → `runChefAssistant` + `CHEF_SYSTEM_PROMPT`, klant → `runClientAssistant` + `CLIENT_SYSTEM_PROMPT` (`runtime/portal-prompts.ts`). Floating widgets on both portals reuse `AssistantChat`/`AssistantWidget` (now take an `endpoint` prop). Read-only V1 — the prompt steers concrete actions (accept a proposal, sign hours) back to the portal UI. Smoke: `scripts/smoke-ai-portal.mts` (both personas: read-only + no-id-injection + live scoped execution + clean no-subject error).
+- **Separate channel + persona.** `POST /api/ai/portal/chat` gates on `session.user.kind` and branches: chef → `runChefAssistant` + `CHEF_SYSTEM_PROMPT`, klant → `runClientAssistant` + `CLIENT_SYSTEM_PROMPT` (`runtime/portal-prompts.ts`). The chef widget needs `CHEF_AI_CHAT_ENABLED` next to `AI_ENABLED`; the klant widget only `AI_ENABLED`. Floating widgets on both portals reuse `AssistantChat`/`AssistantWidget` (now take an `endpoint` prop). Read-only V1 — the prompt steers concrete actions (accept a proposal, sign hours) back to the portal UI. Smoke: `scripts/smoke-ai-portal.mts` (both personas: read-only + no-id-injection + live scoped execution + clean no-subject error).
 
 ## 1.24 — Planbord: concept-rooster bouwen + publiceren (PR-PLANBORD-1, migration 0039)
 
-Route `/admin/business/roster/planbord` (gate `shifts:write`; **Rooster** = overzicht/read-only, **Planbord** = bouwen). 7 dag-kolommen × shift-kaarten met N slots als drop-targets; chef-pool rail rechts. Focus een shift (zoek-knop) → `matchesForShiftAction` → `findMatchesForShift` rangschikt de chefs met score + reden + waarschuwing (de "waarom"). **Of "Vul de week"** (`autofillWeekAction` → `autofillWeek`, PR-PLANBORD-3): greedy autofill zet de best passende beschikbare chef als concept op élke open plek — per slot her-query zodat een net-geplaatste chef uit een overlappende plek valt (géén dubbele boekingen, niet 2× op één dienst), met een lichte fairness-spreiding. Concepten dus; daarna gewoon controleren + Publiceren. Een **"Per chef"-lens** (toggle) draait het bord om naar chef-rijen × 7 dagen (`ChefWeekGrid`, PR-PLANBORD-4): wie staat waar, ieders weekbelasting (badge) en **wie nog vrij is** — geblokkeerde dagen uit `chef_availability` tonen als "niet beschikbaar", dus "vrij" = écht vrij (PR-PLANBORD-5) — read-only inzicht.
+Route `/admin/business/roster/planbord` (gate `shifts.write`; **Rooster** = overzicht/read-only, **Planbord** = bouwen). 7 dag-kolommen × shift-kaarten met N slots als drop-targets; chef-pool rail rechts. Focus een shift (zoek-knop) → `matchesForShiftAction` → `findMatchesForShift` rangschikt de chefs met score + reden + waarschuwing (de "waarom"). **Of "Vul de week"** (`autofillWeekAction` → `autofillWeek`, PR-PLANBORD-3): greedy autofill zet de best passende beschikbare chef als concept op élke open plek — per slot her-query zodat een net-geplaatste chef uit een overlappende plek valt (géén dubbele boekingen, niet 2× op één dienst), met een lichte fairness-spreiding. Concepten dus; daarna gewoon controleren + Publiceren. Een **"Per chef"-lens** (toggle) draait het bord om naar chef-rijen × 7 dagen (`ChefWeekGrid`, PR-PLANBORD-4): wie staat waar, ieders weekbelasting (badge) en **wie nog vrij is** — geblokkeerde dagen uit `chef_availability` tonen als "niet beschikbaar", dus "vrij" = écht vrij (PR-PLANBORD-5) — read-only inzicht.
+
+**Kopieer vorige week** (`copyLastWeekAction` → `copyLastWeek`) zet op open plekken als concept de chef die vorige week bij dezelfde klant, weekdag en rol stond. **Concepten wissen** = `clearDraftsAction`.
 
 1. **Sleep chef → open slot** → `draftChefAction` → `draftPlacement()` maakt een **DRAFT**-plaatsing (`placement_status='draft'`, enum via migration 0039). Stil: géén mail, géén `recomputeShiftStatus`. **Onzichtbaar** voor chef + klant (status-allowlists), voor de ICS-feeds (`status != 'draft'`), en telt niet mee in shift-status/fill (`recomputeShiftStatus` sluit draft uit). `draftPlacement` weigert een live rij (proposed/accepted/confirmed) te overschrijven.
 2. **Concept terugtrekken** → `removeDraftAction` → `removeDraftPlacement()` — atomair `DELETE WHERE status='draft'`, raakt dus NOOIT een gepubliceerde plaatsing (dat is het change/cancel-REQUEST-pad, §1.11).
-3. **Publiceer week** → `publishWeekAction(weekStart)` → `publishDraftsForPeriod()`: per concept **her-valideren** (chef geblokkeerd op die dag, of nu dubbel geboekt tegen een live plaatsing → **overslaan + terugmelden**), dan atomair `draft→proposed` (`WHERE status='draft'`), `recomputeShiftStatus` + audit `placements.publish`, dan **ÉÉN weekoverzicht-mail per chef én per klant** (`sendWeekDigests`, ná de loop — géén N losse voorstel-mails): de **chef** krijgt zijn week met **adres + contactpersoon + telefoon + chef-zichtbare details** (`chef_visible_notes`, AVG-veilig), de **klant** de voorgestelde chef **met telefoonnummer**; beide met een **`.ics`-bijlage** (hele week in de agenda) + in-app notificatie. **Dit is het enige moment dat chef + klant bericht krijgen.** (weekdigests = PR-PLANBORD-2: `emails/{Chef,Klant}WeekPlanningEmail.tsx`, `sendEmail` attachments)
-4. Daarna loopt alles via de bestaande pijplijn (§1.6): chef accepteert → admin bevestigt → uren.
+3. **Publiceer week** → `publishWeekAction(weekStart)` → `publishDraftsForPeriod()`: per concept **her-valideren** (chef geblokkeerd op die dag, door deze klant geblokkeerd (vlag `KLANT_BLACKLIST_GATE_ENABLED`), of nu dubbel geboekt tegen een live plaatsing → **overslaan + terugmelden**), dan atomair `draft→proposed` (`WHERE status='draft'`), `recomputeShiftStatus` + audit `placements.publish`, dan **ÉÉN weekoverzicht-mail per chef én per klant** (`sendWeekDigests`, ná de loop — géén N losse voorstel-mails): de **chef** krijgt zijn week met **adres + contactpersoon + telefoon + chef-zichtbare details** (`chef_visible_notes`, AVG-veilig), de **klant** de voorgestelde chef **met telefoonnummer**; beide met een **`.ics`-bijlage** (hele week in de agenda) + in-app notificatie. **Tot dit moment krijgen chef en klant geen bericht.** (weekdigests = PR-PLANBORD-2: `emails/{Chef,Klant}WeekPlanningEmail.tsx`, `sendEmail` attachments)
+4. Daarna loopt alles via de bestaande pijplijn (§1.6): chef accepteert → admin bevestigt → uren (§1.26). **Bevestig geaccepteerde** (`confirmWeekAction` → `confirmAcceptedForPeriod()`) bevestigt in één keer elke geaccepteerde plaatsing van de week, met per plaatsing de gewone mails. Een chef die niet inzetbaar is wordt overgeslagen en geteld; dat los je op de dienst zelf op.
 
-**AI (owner PA):** `roster.autofill` (confirm-gated) vult de week met concepten ("vul de week voor volgende week"); `roster.publish` (confirm-gated, `risk:outbound`) doet stap 3 ("publiceer maar"); `roster.overview` meldt `draftsPending` ("X concepten staan klaar, nog niet gepubliceerd"). Alle drie owner-only, smoke-gedekt (`smoke-ai-tools` 162/0). Engine: `domain/roster-publish.ts` + `domain/matching.ts` (`draftPlacement`/`sendProposalNotifications`). UI: `roster/planbord/{page,actions,_components/Planbord}.tsx` · dep `@dnd-kit/core`. Verified: `scripts/smoke-planbord.mts` **13/0** (draft onzichtbaar · recompute negeert draft · publish flipt + her-valideert conflict wég · removeDraft-guard).
+**AI (owner PA):** `roster.autofill` (confirm-gated) vult de week met concepten ("vul de week voor volgende week"); `roster.publish` (confirm-gated, `risk:outbound`) doet stap 3 ("publiceer maar"); `roster.overview` meldt `draftsPending` ("X concepten staan klaar, nog niet gepubliceerd"). `roster.copy_last_week` (confirm-gated) kopieert vorige week. De drie acties vragen het recht `shifts.write`, `roster.overview` vraagt `roster.read`. Engine: `domain/roster-publish.ts` + `domain/matching.ts` (`draftPlacement`/`sendProposalNotifications`). UI: `roster/planbord/{page,actions,_components/Planbord}.tsx` · dep `@dnd-kit/core`. Smoke: `scripts/smoke-planbord.mts` (draft onzichtbaar · recompute negeert draft · publish flipt + her-valideert conflict wég · removeDraft-guard).
 
 ## 1.25 — Facturatie: factuur genereren → versturen → betaald (PR-OPS-4AREAS, migratie 0040/0041)
 
-De klant-kant van de uren-keten (payroll = de chef-uitbetaalkant, §2.1). Route `/admin/business/invoices` (gate `invoices.read`, owner-class). Domein `src/lib/domain/invoicing.ts`; tabellen `invoices` + `invoice_lines` (cents, 21% btw, billing-snapshot). Klantroute `/client/invoices`.
+De klant-kant van de uren-keten (payroll = de chef-uitbetaalkant, §1.26). Van aanvraag tot betaling, met vrije regels, toeslagen, ouderdom en aanmaningen: §1.30. Route `/admin/business/invoices` (gate `invoices.read`, owner-class; vrije regels `invoices.write`). Bovenaan staat "Te factureren": goedgekeurde uren zonder factuur, per klant (`getUnbilledHoursByClient`). Domein `src/lib/domain/invoicing.ts`; tabellen `invoices` + `invoice_lines` (cents, btw per regel, billing-snapshot). Klantroute `/client/invoices`.
 
-1. **Genereer** (`generateInvoiceAction` → `generateInvoiceForPeriod({clientId, period})`): factureert élke `admin_approved` `shift_hours` waarvan de **dienst** (`shifts.startsAt`) in de periode valt en die nog **niet** op een factuur staat (géén dubbele facturatie via left-join-guard). Regelbedrag = `computeChefAmountCents(minuten, client_rate)`; 21% btw op de factuur. **Idempotent** per (klant, periode) via **partiële** unique index (`WHERE status≠void`); billing-gegevens (naam/adres/KVK/BTW) **gesnapshot** uit `clients`. Nummer `YYYY-NNNN` (sequentieel/jaar, race-veilig via retry op de unieke `number`). Header + regels + audit `invoices.generated` committen **atomair** (`withTx`). Geen uren → status `empty`.
+1. **Genereer** (`generateInvoiceAction` → `generateInvoiceForPeriod({clientId, period})`): factureert élke `admin_approved` `shift_hours` waarvan de **dienst** (`shifts.startsAt`) in de periode valt en die nog **niet** op een factuur staat (géén dubbele facturatie via left-join-guard). Regelbedrag = `computeChefAmountCents(minuten, client_rate)`; gegenereerde regels krijgen 21% btw. Goedgekeurde declaraties met een verkoopprijs gaan als regel mee (`getDoorTeBelastenDeclaraties`), maar geen scherm vult die prijs in (§1.32). Alleen uren met status `admin_approved` tellen: factureer dus vóór je de payroll-batch op geëxporteerd zet (§1.26). **Idempotent** per (klant, periode) via **partiële** unique index (`WHERE status≠void`); billing-gegevens (naam/adres/KVK/BTW) **gesnapshot** uit `clients`. Nummer `YYYY-NNNN` (sequentieel/jaar, race-veilig via retry op de unieke `number`). Header + regels + audit `invoices.generated` committen **atomair** (`withTx`). Geen uren en geen declaraties → status `empty`.
 2. **Verstuur** (`sendInvoiceAction` → `sendInvoice`): **mail eerst, dan flippen** — pas "verstuurd" als Resend de mail accepteert (mislukt → blijft `draft`). Ontvanger via `recipientsForClient(clientId, 'invoice_sent')` (finance-contact / `billingEmail`, nooit hard-coded); `InvoiceKlantEmail` (regeloverzicht + btw + vervaldatum + portaal-knop) + `recordEmailMessage` + `createNotification`; daarna atomair `draft→sent` + `sentAt` + audit `invoices.sent`.
-3. **Betaald** (`markPaidAction` → `markInvoicePaid`): atomair `sent→paid` + `paidAt` + audit. **Annuleren** (`voidInvoiceAction` → `voidInvoice`): `draft|sent → void`, ontkoppelt de regels (`shiftHoursId=null`) zodat de uren weer factureerbaar zijn; een **betaalde** factuur kan niet ge-void (creditfactuur i.p.v.).
+3. **Betaald** (`markPaidAction` → `markInvoicePaid`): atomair `sent→paid` + `paidAt` + audit. **Annuleren** (`voidInvoiceAction` → `voidInvoice`): `draft|sent → void`, ontkoppelt de regels (`shiftHoursId=null`) zodat de uren weer factureerbaar zijn (zolang ze niet in een geëxporteerde payroll-batch zitten); een **betaalde** factuur kan niet ge-void. Een creditfactuur maken kan nog niet: de status `credit` bestaat, maar niets in de app zet hem.
 4. **Klant ziet** `/client/invoices` (alleen `sent`/`paid`/`credit` — concept/void lekken nooit; eigendom via `clients.userId`). Status + "wat gebeurt er nu?" via `src/lib/invoice-labels.ts` (`invoiceStatusView`; hard rule: geen rauwe status).
 
-Verified: `scripts/smoke-invoicing.mts` **29/0** (btw-afronding · dubbel-factuur-guard · void-vrij-de-periode-én-uren · void-betaald geweigerd · send happy-path via Resend-simulator `delivered@resend.dev` · nummers uniek). Migraties 0040/0041 op prod (`ep-icy-scene`) vóór deploy.
+Smoke: `scripts/smoke-invoicing.mts` (btw-afronding · dubbel-factuur-guard · void-vrij-de-periode-én-uren · void-betaald geweigerd · verzenden · nummers uniek).
 
----
-
-# Part 2 — Planned workflows (per active plan)
-
-These are documented HERE before the code lands so we don't forget the linkage when we build.
-
-## 2.1 — Hours chain (PR-CHEF-1, depends on PR-CHEF-0 outbox)
+## 1.26 — Hours chain: shift done → signed → approved → payroll (PR-CHEF-1/3/7, was §2.1)
 
 ```
 ┌──────────────────────────────────────────────────────────────────┐
 │ TRIGGER: shift.endsAt + 1h passes                                 │
 └──────────────────────────────────────────────────────────────────┘
    ↓
-   Worker: workers/complete-placements.ts (30 min cron)
+   Worker: workers/complete-placements.ts (every 30 min)
    ↓
    UPDATE placements SET status='completed' WHERE status='confirmed' AND endsAt < now()-1h
    INSERT shift_hours (status='draft', placementId=...) — idempotent on placementId UNIQUE
-   AUDIT: 'placements.completed_auto' · 'shift_hours.draft_created'
+   AUDIT: 'shift_hours.draft_created' · 'shift.completed'
+   BELL: 'hours_ready_to_submit' → chef (flag CLOCK_OUT_RECOVERY_ENABLED)
+   (by hand: completePlacementAction on the shift page → completePlacement(),
+    src/lib/domain/hours-admin.ts, AUDIT 'placement.completed')
    ↓
 ┌──────────────────────────────────────────────────────────────────┐
 │ CHEF: /chef shows "Uren in te dienen" → /chef/hours/[placementId]│
@@ -581,96 +650,124 @@ These are documented HERE before the code lands so we don't forget the linkage w
    ↓
    submitHours(formData) — startedAt/endedAt/breakMinutes/notes
    ↓
-   UPDATE shift_hours WHERE id=? AND status IN ('draft','client_rejected')
+   UPDATE shift_hours WHERE id=? AND status IN ('draft','client_rejected','admin_rejected')
      SET status='submitted', submittedAt=now(), ...
-   AUDIT: 'shift_hours.submit'
-   enqueueIntegrationEvent({ eventType: 'hours.submitted', entityId, idempotencyKey })
-   createNotification(klant.user, type='hours_to_sign', actionUrl='/client/shifts/.../hours')
-   sendEmail(HoursSubmittedKlantEmail) + recordEmailMessage(...)
+   AUDIT: 'shift_hours.submit' · OUTBOX: 'hours.submitted'
+   BELL: 'hours_to_sign' → klant · EMAIL: HoursSubmittedKlantEmail → clients.email
+   then optional: submitReview → a short clock-out review (bell 'clockout_issue' → owner
+   when something needs a look)
    ↓
 ┌──────────────────────────────────────────────────────────────────┐
-│ KLANT: /client/shifts/[id]/hours — receipt-style page              │
+│ KLANT: /client/shifts/[shiftId]/hours — receipt-style page        │
 └──────────────────────────────────────────────────────────────────┘
    ↓
-   sign(hoursId) OR reject(hoursId, reason)
+   sign(formData) OR reject(formData, reason >= 5)
    ↓
    requireClientSelf() + ownership check
    UPDATE shift_hours WHERE id=? AND status='submitted'
      SET status='client_signed'|'client_rejected', clientSignedAt=..., clientSignedBy=user.id
    AUDIT: 'shift_hours.client_signed' or '.client_rejected'
-   ON sign: enqueueIntegrationEvent('hours.client_signed'),
-            createNotification(chef.user, 'hours_signed'),
-            createNotification(admin recipients, 'hours_ready_to_approve'),
-            sendEmail(HoursSignedChefEmail) + recordEmailMessage,
-            sendEmail(HoursSignedAdminEmail) → recipientsFor('hours_signed')
-   ON reject: createNotification(chef.user, 'hours_rejected_by_klant'),
-              sendEmail(HoursRejectedByKlantChefEmail)
+   OUTBOX: 'hours.client_signed' or 'hours.client_rejected'
+   ON sign:   BELL 'hours_signed' → chef · EMAIL HoursSignedChefEmail → chef
+              EMAIL HoursSignedAdminEmail → recipientsFor('hours_signed')
+   ON reject: BELL 'hours_rejected_by_klant' → chef · EMAIL HoursRejectedByKlantChefEmail → chef
+              (the chef corrects and submits again)
    ↓
 ┌──────────────────────────────────────────────────────────────────┐
-│ ADMIN: /admin/business/hours — queue + bulk-approve (PR-CHEF-3)   │
+│ ADMIN: /admin/business/hours — queue + bulk-approve               │
 └──────────────────────────────────────────────────────────────────┘
    ↓
-   approveHours(hoursId)
+   approveOne / bulkApprove (one row at a time, no shared transaction) ·
+   approveHoursFromDashboard · the assistant
+   → approveHoursRow()  →  src/lib/domain/hours.ts   (refuses a row without rates)
    ↓
-   requireRole("owner" | "super_admin")
-   UPDATE shift_hours WHERE id=? AND status='client_signed'
-     SET status='admin_approved', adminApprovedAt=now(), adminApprovedBy=user.id
-   AUDIT: 'shift_hours.admin_approved'
-   enqueueIntegrationEvent({ provider: 'payroll', eventType: 'hours.approved',
-                              idempotencyKey: 'hours.approved:' + hoursId })
-   createNotification(chef.user, 'hours_approved')
-   sendEmail(HoursApprovedChefEmail) + sendEmail(HoursApprovedKlantEmail)
+   UPDATE shift_hours SET status='admin_approved', adminApprovedAt=now(), adminApprovedBy=user.id
+   INSERT shift_hour_surcharges (only when surcharge rules are switched on, §1.30 step 6)
+   AUDIT: 'shift_hours.admin_approved' · OUTBOX: 'hours.approved' (provider payroll)
+   BELL: 'hours_approved' → chef · EMAIL: HoursApprovedChefEmail → chef
+   EMAIL: HoursApprovedKlantEmail → recipientsForClient('hours_approved')
+   then the rating invitation, §1.14
    ↓
 ┌──────────────────────────────────────────────────────────────────┐
-│ PAYROLL: /admin/business/payroll — batch CSV export (PR-CHEF-7)   │
+│ PAYROLL: /admin/business/payroll — batch + CSV                    │
 └──────────────────────────────────────────────────────────────────┘
    ↓
-   createPayrollBatch({ periodStart, periodEnd }) — picks all admin_approved rows in window
+   createBatch(formData: periodStart, periodEnd) — admin_approved rows not exported yet, by shift start
+   INSERT payroll_batches (status='draft', provider='csv') + payroll_batch_lines
+   AUDIT: 'payroll_batches.created'
    ↓
-   INSERT payroll_batches (status='draft')
-   INSERT payroll_batch_lines (one per shift_hours)
+   GET /admin/business/payroll/[id]/export.csv — the CSV is built at the moment you download it
    ↓
-   exportPayrollBatch(batchId) — generates CSV, uploads to R2, computes sha256
-   ↓
-   UPDATE payroll_batches SET status='exported', fileUrl=..., fileChecksum=..., exportedAt, exportedBy
-   UPDATE shift_hours SET status='exported', payingitExportedAt=now() FOR each line
-   AUDIT: 'payroll_batches.exported'
-   enqueueIntegrationEvent('payroll_batch.exported')
+   markExported(formData: batchId)
+   UPDATE payroll_batches, payroll_batch_lines, shift_hours SET status='exported', payingitExportedAt=now()
+   AUDIT: 'payroll_batches.exported' · OUTBOX: 'payroll_batch.exported'
 ```
 
-## 2.2 — Cancel-shift severity (PR-CHEF-5)
+**The detail page `/admin/business/hours/[id]`** (guard `hours.approve`):
+
+- `approve` has its own copy of the approval. It does not check for missing rates, does not freeze surcharges and
+  does not send the rating invitation. Use the queue when you need those.
+- `reject` (reason of at least 5 characters, only from `client_signed`) → `admin_rejected`, audit
+  `shift_hours.admin_rejected`, bell `hours_rejected_by_admin` + HoursRejectedByAdminEmail to chef and klant.
+- From this page the klant mails go to `recipientsForClient('generic')`, so to the main address. `approveHoursRow()`
+  uses `hours_approved` and the assistant's reject uses `hours_admin_rejected`; both try the contact persons first.
+- `editHours` → `adminEditHours()`, audit `shift_hours.admin_edited`. Not possible once approved, exported or void.
+- `finalizeHours` approves without the klant's signature, through `approveHoursRow()`. `voidHours` (reason of at least 3 characters, not
+  after export) → `void`, audit `shift_hours.voided`.
+
+**Reminders:** `workers/hours-reminders.ts` (daily 09:00) nudges the chef after 24h and 72h, the klant after
+5 days, and warns the office after 10 days. The switch is on `/admin/business/instellingen`.
+
+**Order matters:** the invoice (§1.25) only picks up hours with status `admin_approved`. Make the klant's
+invoice before you press `markExported`, because exported hours no longer show up for invoicing.
+
+**Where it stops today:** the CSV goes to the payroll party by hand. `workers/payingit-sync.ts` only counts
+what is waiting and mails a summary. Correcting hours after export is not built, see §2.4.
+
+## 1.27 — Chef cancels a shift, with severity (PR-CHEF-5, was §2.2)
 
 ```
-/chef/shifts/[id] → "Annuleren" — tier UI based on hours-until-shift
+/chef/shifts/[placementId] → "Annuleren" (CancelShiftSection) — copy depends on hours until the shift:
+   more than 48h · 24–48h · less than 24h   →  src/lib/cancellation-severity.ts
+   (less than 24h: the copy says to phone the office too, with a tel: link)
    ↓
-   cancel(reason) — server action
+   cancel(formData) — cancelReason from the list + reason (>= 5)
    ↓
-   requireAuth() + ownership check
-   UPDATE placements WHERE id=? AND status IN ('accepted','confirmed')
-     SET status='cancelled', cancelledAt=now(), cancelledReason=reason
-   AUDIT: 'placements.chef_cancelled'
-   enqueueIntegrationEvent('placement.cancelled_by_chef')
-   createNotification(admin recipients, 'shift_cancelled_by_chef')
-   createNotification(klant.user, 'shift_cancelled_by_chef')
-   sendEmail(ShiftCancelledByChefClientEmail) → klant
-   sendEmail(ShiftCancelledByChefAdminEmail) → recipientsFor('placement_chef_cancelled')
+   requireAuth() + own placement, only from 'accepted' or 'confirmed'
+   UPDATE placements SET status='cancelled', cancelledAt=now(), cancelReason=...
+     (the typed reason is appended to placements.notes, which is office-only)
+   AUDIT: 'placements.chef_cancelled' · OUTBOX: 'placement.cancelled_by_chef'
+   chef_events: 'shift_cancelled_by_chef'
+   EMAIL: ShiftCancelledByChefClientEmail → recipientsForClient('generic')
+   EMAIL: office, inline React (template name 'AdminChefCancellationEmail')
+          → recipientsFor('chef_submission_received')
+   BELL: 'shift_cancelled_by_chef' → klant
    ↓
-   (Tier 3 only: copy includes [Bel Maarten] tel: link)
+   OFFICE: finds a replacement on the shift page or in the dashboard fill drawer (§1.6, §1.33)
 ```
 
-## 2.3 — Profile change request (PR-CHEF-4) — ✅ SHIPPED (admin review added post-klant-phase)
+**Where it stops today:** the office gets the mail but no bell, and the shift status is not recomputed: a
+shift that was `filled` stays `filled` until the next placement action on it. Check the placements, not the
+status label.
+
+## 1.28 — Chef profile change request (PR-CHEF-4, was §2.3)
 
 ```
+/chef/profile → DIRECT fields → saveProfile(formData)
+   UPDATE chefs · AUDIT: 'chef.profile_updated' · OUTBOX: 'chef.updated'
+
 /chef/profile → "Verzoek wijziging" on locked field (hourlyRate / vakniveau / fullName / email)
    ↓
    requestChange(field, proposedValue, reason)   src/app/(chef)/chef/profile/page.tsx
    ↓
    INSERT profile_change_requests (status='pending')
-   AUDIT: 'chef.profile_change_requested' ; admin notify email
+   AUDIT: 'chef.profile_change_requested'
+   EMAIL: office, inline React → recipientsFor('chef_submission_received')
    ↓
 ADMIN: /admin/business/chefs/[id] → "Wijzigingsverzoeken" section → Goedkeuren/Afwijzen
    ↓
-   approveProfileChange / rejectProfileChange (→ decideProfileChange helper)
+   approveProfileChange / rejectProfileChange → decideProfileChange
+   → decideChefProfileChange()  →  src/lib/domain/chef-profile-changes.tsx  (shared with the assistant)
    ↓
    ON approve: apply field → chefs column(s) — hourlyRate writes BOTH
      hourlyRateMinCents + hourlyRateMaxCents from proposedValue {min,max}
@@ -680,96 +777,321 @@ ADMIN: /admin/business/chefs/[id] → "Wijzigingsverzoeken" section → Goedkeur
    ON reject: status='rejected', no chef field change
 ```
 
-(The chef-request side shipped in PR-CHEF-4; the admin review UI was a gap
-closed afterwards — mirrors the klant Wijzigingsverzoeken flow §1.10.)
+(Mirrors the klant Wijzigingsverzoeken flow §1.10. There is no bell for this flow, only mail.)
 
-## 2.4 — Hours correction after export (PR-CHEF-7)
-
-```
-/admin/business/payroll/[batchId] OR /admin/business/hours/[id] → "Maak correctie"
-   ↓
-   createCorrection(originalHoursId, type, deltaWorked, deltaChef, deltaClient, reason)
-   ↓
-   requireRole("owner"|"super_admin")
-   INSERT shift_hour_corrections (status='pending', createdBy)
-   AUDIT: 'shift_hour_corrections.created'
-   createNotification(other admins, 'correction_to_review')
-   ↓
-   DIFFERENT admin opens correction → approveCorrection(corrId, decisionNotes)
-   ↓
-   UPDATE shift_hour_corrections SET status='approved', approvedBy, approvedAt
-   AUDIT: 'shift_hour_corrections.approved'
-   enqueueIntegrationEvent('correction.ready')  ← picked up by next payroll batch
-   ↓
-   Next batch picks this up as a new line (positive or negative delta).
-```
-
-## 2.5 — AVG consent gate (PR-CHEF-10)
+## 1.29 — AVG consent gate (PR-CHEF-10, was §2.5)
 
 ```
-Chef logs in for first time (or after consent version bump)
+Chef or klant opens any page of their portal
    ↓
-   Middleware: hasCurrentConsent(userId, 'gegevensgebruik_chef_v1')?
+   src/app/(chef)/layout.tsx · src/app/(client)/layout.tsx:
+     hasCurrentConsent({ userId, kind })  →  src/lib/consent.ts
    ↓
-   If NO:
-     IF AVG_CONSENT_ENFORCED=true → redirect to /chef/_consent (blocking modal page)
-     ELSE → modal shown but dismissable (V1 dev safety)
+   NO → <ConsentGate> (src/components/ConsentGate.tsx) over the page
+     AVG_CONSENT_ENFORCED="true" → cannot be closed without accepting
+     otherwise                   → can be closed, comes back after a reload
    ↓
    User clicks "Akkoord en doorgaan"
    ↓
-   acceptConsent('gegevensgebruik_chef_v1')
+   acceptChefConsent / acceptClientConsent → recordConsent()
    ↓
    INSERT consent_log (userId, documentKey, acceptedAt, ip, userAgent)
-   AUDIT: 'consent.accepted'
-   createNotification(user, 'consent_acknowledged') — optional, low-noise
-   ↓
-   redirect to original target
+     documentKey: 'gegevensgebruik_chef_v1' | 'gegevensgebruik_klant_v1'
 ```
 
-## 2.6 — Privacy request (PR-CHEF-10)
+The proof of consent is the `consent_log` row itself: there is no `audit_log` row and no notification. A new
+version of the text means a new document key, and then everyone is asked again. Texts: `/privacy-chef` and
+`/privacy-klant`. The onboarding forms store their own consent keys in the same table.
 
-```
-/chef/privacy or /client/privacy → "Vraag inzage / correctie / verwijdering / export"
-   ↓
-   createPrivacyRequest(type, reason)
-   ↓
-   INSERT privacy_requests (status='pending', dueDate=now()+30d)
-   AUDIT: 'privacy.request_created'
-   createNotification(admin super_admin, 'privacy_request')
-   sendEmail(PrivacyRequestAdminEmail) → super_admin recipients
-   ↓
-ADMIN: /admin/system/privacy/[id] → handles + uploads response PDF + marks fulfilled
-   ↓
-   UPDATE privacy_requests SET status='fulfilled', responseFileUrl, handledBy, decisionNotes
-   sendEmail(PrivacyResponseUserEmail) → requester
-   AUDIT: 'privacy.request_fulfilled'
-```
+**Where it stops today:** both texts are still placeholders that wait for the legal wording.
 
-## 2.7 — Document verification (PR-CHEF-12)
+## 1.30 — From request to paid invoice (end to end)
 
-```
-CHEF uploads document → POST /api/chef-documents/upload (presigned R2)
-   ↓
-   INSERT chef_documents (status='needs_review', uploadedBy=chef.userId)
-   AUDIT: 'chef_documents.uploaded'
-   createNotification(admin recipients, 'document_needs_review')
-   ↓
-ADMIN: /admin/business/chefs/[id] documents tab → verify/reject/toggle visibility/set expiry
-   ↓
-   verifyDocument(docId) OR rejectDocument(docId, reason) OR setVisibility(docId, visible)
-       OR setExpiry(docId, expiresAt)
-   ↓
-   UPDATE chef_documents SET status='verified'|'rejected'|..., verifiedAt, verifiedBy
-   AUDIT: 'chef_documents.verified' / '.rejected' / '.visibility_changed' / '.expiry_set'
-   createNotification(chef.user, 'document_verified' or '_rejected')
-   ↓
-CRON workers/document-expiry.ts (daily):
-   FIND docs WHERE expiresAt < now()+30d AND status='verified' AND no expiry-notif sent in 30d
-   FOREACH:
-     createNotification(chef.user, 'document_expiring_soon')
-     sendEmail(DocumentExpiryWarningChefEmail)
-     AUDIT: 'chef_documents.expiry_warned'
-```
+There is no quote (offerte) in the system. A price is agreed outside it; the klant can only type a rate
+wish in the portal request. The flow therefore starts at the request.
+
+1. **Klant asks for a chef.** Public form `/horeca-personeel-aanvragen` (`submitClientRequestAction` →
+   `submitClientRequest()`, §1.16) or, for an existing klant, `/client/request` (`submitPortalRequest`, §1.7).
+   Written: `client_submissions`. Mail to the office through `recipientsForForm('client-request', …)` or
+   `recipientsFor('client_portal_request')`.
+2. **Office opens the request** on `/admin/business/inbox/[kind]/[id]` (guard `inbox.triage`). New klant:
+   `markConverted` → `convertClientSubmission()` (`src/lib/domain/conversions.ts`) makes the klant with status
+   `prospect`, audit `clients.create`. Existing klant: go to step 3.
+3. **Office makes the shift by hand** on `/admin/business/shifts/new` (guard `shifts.write`) →
+   `createShift()` in `src/lib/domain/shifts.ts`. Written: `shifts` with status `open`, audit `shifts.create`.
+   Rates left empty are filled from the rate card (`/admin/business/tarieven`, stored in `business_settings`
+   under `rate_card`); a rate that was typed is never changed. The form does not take over the request, so
+   copy date, role and number yourself.
+4. **Office closes the request**: `markFulfilledByShift` on the same inbox page, with the shift id if there is
+   one. Written: `client_submissions.status='converted'`, audit `intake.fulfilled_by_shift`. The klant gets the
+   bell `request_fulfilled`, no mail.
+5. **Chef, shift, hours**: propose and confirm (§1.6), then hours up to `admin_approved` (§1.26).
+6. **Surcharges (toeslagen).** Rules live on `/admin/business/toeslagen` (guard `settings.write`, audits
+   `surcharge_rules.upserted` / `.deleted`): time window, weekday, holiday or short notice, with one percentage
+   for the klant and one for the chef. At approval `approveHoursRow()` calculates them once and stores them in
+   `shift_hour_surcharges` (`src/lib/domain/surcharges.ts`), so a later rule change does not touch old hours.
+   **Stops here today:** nothing reads those stored amounts. They are on no invoice and in no payroll CSV.
+   Until that is built, add a surcharge as a free line (step 8).
+7. **Office generates the invoice** on `/admin/business/invoices`. "Te factureren" lists approved hours that
+   are on no invoice (`getUnbilledHoursByClient()`); `generateInvoiceAction` → `generateInvoiceForPeriod()`
+   (§1.25). Written: `invoices` (`draft`) + `invoice_lines`, audit `invoices.generated`. Generated lines all
+   carry 21% VAT.
+8. **Office adds free lines** while the invoice is a draft, on `/admin/business/invoices/[id]`: `addLineAction` /
+   `removeLineAction` → `addInvoiceLine()` / `deleteInvoiceLine()` in `src/lib/domain/invoice-lines.ts`. Kinds:
+   passed-on cost, fee, discount (the only negative one), other. VAT is chosen per line (21%, 9% or 0%) and
+   rounded per line; the totals are added up again from all lines. An hours line cannot be removed here.
+   Audits `invoices.line_added` / `invoices.line_removed`. Guard `invoices.write`: that permission is not in
+   the catalogue (`src/lib/rbac/catalog.ts`), so today only a super_admin gets through.
+9. **Office sends it**: `sendInvoiceAction` → `sendInvoice()`. InvoiceKlantEmail to
+   `recipientsForClient('invoice_sent')`, bell `invoice_sent`, status `sent`, audit `invoices.sent`. The mail
+   carries the lines and a link to `/client/invoices/[id]`; there is no PDF.
+10. **Who is late?** "Openstaand & ouderdom" on the invoices page: `getDebiteurenOuderdom()` in
+    `src/lib/domain/invoice-aging.ts` groups every sent invoice by days past the due date and lists the oldest
+    first. Read only. The assistant has the same numbers (`invoicing.open`). Bookkeeping export:
+    `/admin/business/invoices/export.csv`.
+11. **Payment reminders.** `GET /api/cron/invoice-reminders` (logic in `src/lib/domain/invoice-reminders.ts`,
+    flag `INVOICE_REMINDERS_ENABLED`): first reminder 3 days after the due date, then every 7 days, with a
+    firmer text each time; after three it stops and leaves the invoice to a person. Written:
+    `invoices.lastReminderAt` and `reminderCount`, before the mail leaves. OwnerMessageEmail to
+    `recipientsForClient('invoice_sent')`, bell `invoice.reminder`. `?dryRun=1` shows who would get one.
+    **Stops here today:** no scheduler calls this route (not `workers/supervisor.ts`, not `vercel.json`), so no
+    reminder goes out by itself. The office chases with the list from step 10.
+12. **Paid.** The office checks the bank and presses `markPaidAction` → `markInvoicePaid()`: `sent` → `paid`,
+    audit `invoices.paid`. No mail. There is no link with the bank or with accounting software.
+
+A correction on a sent invoice: `voidInvoiceAction` and make a new one. That only works while the hours are not in an
+exported payroll batch, because exported hours are not picked up again (§1.26). The
+status `credit` exists, but nothing in the app makes a credit note.
+
+## 1.31 — Paying a zzp-chef (chef invoice → approval → SEPA batch → paid)
+
+For chefs with employment type `zzp` or `both`. Payroll chefs are paid through the CSV in §1.26.
+
+1. **Chef sends an invoice** on `/chef/facturen`: amount, period, reference, optional file.
+   `submitInvoice` → `createChefInvoice()` in `src/lib/domain/chef-invoices.ts`. Written: `chef_invoices`
+   (`submitted`), audit `chef_invoice.submitted`. Bell `chef_invoice` → owner. No mail.
+2. **Office decides** on `/admin/business/chef-invoices` (guard `cockpit.read`): `decide` →
+   `decideChefInvoice()`, `submitted` → `approved` or `rejected`, audit `chef_invoice.approved` / `.rejected`.
+   Bell `chef_invoice_decision` → chef. The app does not compare the amount with the approved hours; do that
+   yourself. An invoice paid another way can be set to `paid` here as well.
+3. **Office makes a payment batch** on `/admin/business/betalingen` (guard `payroll.write`). The page lists
+   approved, unpaid chef invoices that are in no batch yet, and shows separately which ones cannot be paid
+   because the chef has no valid account number. `batchAanmaken` → `maakBetaalbatch()` in
+   `src/lib/domain/betaalbatch.ts`. Written: `betaalbatches` (`concept`, number BET-year-sequence) +
+   `betaalbatch_regels` with an encrypted copy of the account number, audit `betaalbatches.created`. An invoice
+   fits in one batch only.
+4. **Office downloads the bank file**: `GET /admin/business/betalingen/[id]/sepa.xml` → `genereerSepa()`
+   (SEPA credit transfer, pain.001). Batch → `generated`, audit `betaalbatches.file_generated`. A file is not a
+   payment yet.
+5. **Office uploads the file at the bank and approves it there.** This happens outside the app.
+6. **Office confirms**: `betaaldMarkeren` → `markeerBetaald()`, only from `generated`. Batch and its chef
+   invoices → `paid`, audit `betaalbatches.marked_paid`. The chef gets no message from this step.
+
+**Where it stops today:** step 4 needs the agency's own account number (`companyIban`), and there is no way to give
+it one: no screen asks for it, and `getMoneyAssumptions()` in `src/lib/business-settings.ts` only passes on its
+fixed list of numbers. So the file is always refused with "Het eigen rekeningnummer staat nog niet in de
+bedrijfsinstellingen", and step 6 cannot be reached. This needs a code change. Until then: pay at the bank by hand
+and set the invoice to `paid` in step 2. A batch cannot be cancelled in the app either. `payroll.write` is not in the
+permission catalogue, so only a super_admin can open this page.
+
+## 1.32 — Expense claims and holiday requests of chefs
+
+1. **Chef asks** on `/chef/declaraties`: `submitExpense` → `createExpenseClaim()` (category, amount, description,
+   optional receipt photo) or `submitVacation` → `createVacationRequest()` (pay out holiday money).
+   Code: `src/lib/domain/chef-requests.ts`. Written: `chef_expense_claims` /
+   `chef_vacation_requests` (`pending`), audits `chef_expense_claim.created` / `chef_vacation_request.created`.
+   Bell `chef_request` → owner. No mail.
+2. **Office decides** on `/admin/business/chef-requests` (guard `cockpit.read`): `decideExpense` →
+   `decideExpenseClaim()` / `decideVacation` → `decideVacationRequest()`. Status `approved` or `rejected`,
+   audits `chef_expense_claim.approved` / `.rejected` and `chef_vacation_request.approved` / `.rejected`.
+   Bell `chef_request_decision` → chef.
+
+**Where it stops today:** after the approval nothing happens by itself.
+
+- *To the chef:* the payroll CSV can print an expense line, but nothing adds a claim to a batch. Pay it by hand.
+- *To the klant:* invoice generation picks up approved claims that carry a selling price
+  (`getDoorTeBelastenDeclaraties()` in `src/lib/domain/expense-claims.ts`), but the screen approves without one.
+  The function that does set a price and a klant, `approveExpenseClaim()`, has no screen. Pass a cost on with a
+  free invoice line (§1.30 step 8).
+- *Shift:* the form does not ask which shift the cost belongs to, so the office asks the chef.
+- *Time off:* the table knows the kind `time_off`, but the form only sends a payout request. For days off the chef
+  blocks the days on `/chef/availability`.
+
+## 1.33 — Emergency (spoed) shift and claim
+
+1. **Office needs someone now.** Red **Spoed** button on the dashboard → `/admin/business/spoed` (guard
+   `shifts.write`): klant (active only), role, date, times. `createSpoed` → `createShift()` with
+   `isEmergency=true`. Written: `shifts` (`open`), audit `shifts.create`; rates come from the rate card (§1.30
+   step 3), so check them on the shift page.
+2. **Straight to the fill drawer** `/admin/business?drawer=open-shift&shiftId=…`: ranked chefs, a WhatsApp link
+   per chef, and "Stel voor" → `proposeFromDashboard` → `proposePlacement()`. From here it is the normal flow of
+   §1.6: the chef accepts, the office confirms.
+3. **Or a chef claims it.** With `CHEF_OPEN_SHIFTS_ENABLED` and `EMERGENCY_CLAIM_ENABLED`, a chef who ticked
+   "oproepbaar voor spoeddiensten" on `/chef/availability` sees "Accepteer nu" on `/chef/open`. `claimAction` →
+   `claimEmergencyShift()` in `src/lib/domain/shift-interests.ts` checks: emergency shift, still open, chef opted
+   in, day not blocked, not blocked by this klant (`KLANT_BLACKLIST_GATE_ENABLED`), no overlapping shift. Then one
+   guarded INSERT: the first chef gets the place, directly as `confirmed`.
+   Written: `placements` (`confirmed`), `shifts` → `filled` when all places are taken.
+   Bells: `emergency_claimed` → owner, `shift_confirmed` (with push) → chef, `shift_filled` → chefs who had
+   raised their hand.
+4. **Watching for trouble** (`EMERGENCY_MODE_ENABLED`): opening the dashboard runs `syncEmergencies()` in
+   `src/lib/domain/emergencies.ts`. It opens an `escalations` row when a confirmed chef pulls out within 24h, a
+   shift within 12h is not full, an accepted chef is not confirmed within 4h of the start, or a chef sends an
+   urgent signal (also needs `SHIFT_SIGNALS_ENABLED`). The emergency drawer closes it:
+   `resolveEscalationFromDashboard` or `standDownFromDashboard` (guard `shifts.write`), audits
+   `escalation.resolved` and `escalation.stood_down`. Opening one writes no audit row: the `escalations` row is the
+   record.
+
+**Where it stops today:** making a spoed shift alerts nobody; a chef only sees it after opening `/chef/open`, so
+keep calling or use a group message (§1.35). After a claim the klant gets no mail or bell, so tell them
+yourself. A claim writes no audit row. Only `/admin/business/spoed` sets the emergency mark: a planned shift that
+loses its chef cannot be claimed this way. Detection runs when someone opens the dashboard, not in the
+background.
+
+## 1.34 — Open shifts: a chef raises a hand
+
+Behind `CHEF_OPEN_SHIFTS_ENABLED`. This is interest, not self-assignment: the office still chooses.
+
+1. **Chef looks** at `/chef/open`: `listOpenShiftsForChef()` in `src/lib/domain/shift-interests.ts` shows shifts in
+   the next four weeks with a free place, without days the chef blocked and without klanten who blocked the chef.
+   Each card has the match, the reasons, the distance and an estimate of the pay.
+2. **Chef raises a hand**: `interestAction` → `expressInterest()`. Written: `shift_interests`. Bell
+   `shift_interest` → owner. Take it back: `withdrawAction` → `withdrawInterest()` (sets `withdrawnAt`, no
+   message).
+3. **Or asks a question first**: `askAction` → `askAboutOpenShift()`. Only a bell `shift_question` → owner with
+   the text; it is not stored as a message thread, so answer by phone or WhatsApp.
+4. **Office chooses**: "Chefs met interesse" on `/admin/business/shifts/[id]` (guard `shifts.write`) → "Voorstel" →
+   `propose` → the normal proposal of §1.6. The chef still has to accept. The assistant can list the same people
+   (`shifts.interested_chefs`).
+
+**Where it stops today:** chefs who are not chosen hear nothing, except on an emergency claim (§1.33). Interest
+writes no audit row; `shift_interests` itself is the record.
+
+## 1.35 — Group message to chefs
+
+1. **Office filters the group** on `/admin/business/chefs/bericht` (guard `chefs.write`): search word, city, level.
+   `previewBulkMessage()` in `src/lib/domain/bulk-message.ts` uses the same `findChefs()` as the assistant and
+   shows every name, plus who cannot be reached (no mail address and no portal account).
+2. **Office writes and sends**: subject + message, `versturen` → `sendBulkMessage()`. It refuses when
+   `BULK_MESSAGE_ENABLED` is off, the message is very short, the group is larger than the ceiling in the code
+   (`MAX_ONTVANGERS`), or the number of reachable chefs is not the number from the preview.
+3. **What goes out**: per chef a bell `chef.bulk_message` (portal account) and OwnerMessageEmail (mail address),
+   with an `email_messages` row. One audit row `chefs.bulk_message_sent` with the filter, the number and the text.
+
+**Where it stops today:** mail and bell only, no WhatsApp and no push. Sending cannot be undone. Replies come back
+as ordinary mail or phone calls, not in the app.
+
+## 1.36 — How the assistant prepares and confirms an action
+
+The background is in §1.22. This is the path of one request, from question to change.
+
+1. **A person asks** on `/admin/assistant` or in the widget. `POST /api/ai/chat` checks who it is (owner,
+   super_admin, or planner behind `PLANNER_AI_ENABLED`), the rate limit, `AI_ENABLED`, the daily budget and the
+   circuit breaker.
+2. **The model picks tools.** `runOwnerAssistant()` → `runAgent()` in `src/lib/ai/runtime/`. The model never writes
+   to the database; it can only call a registered tool.
+3. **Every tool call goes through `executeTool()`** (`src/lib/ai/runtime/execute.ts`): check the input, check the
+   permission of the person who asks, then look at the risk tier.
+   - `read` and `self` run at once. `self` is internal bookkeeping that reaches nobody outside, such as
+     a reminder, a note to remember or a corrected phone number.
+   - `outbound` (something leaves the building) and `financial` (money or a commitment) stop here.
+4. **The person sees a card** with what will happen, in plain Dutch, and the buttons Bevestig and Annuleer. The card
+   carries a signed token for exactly this tool, this input and this person (`confirm-token.ts`). It works for
+   ten to twenty minutes. Annuleer, or doing nothing, means nothing happens.
+5. **Bevestig** sends the token back to the same route → `confirmOwnerAction()` → `executeTool()` again: token and
+   permission are checked, then the tool runs. Most act tools use the same domain function as the button on the
+   screen, with the same mails, bells and audit row.
+6. **The trail**: `ai.tool_invoked`, `ai.tool_completed`, `ai.tool_blocked` or `ai.tool_failed`
+   (`audit-sink.ts`), under the user of the person who asked and marked with `_ai`. The assistant has no account of
+   its own yet. Next to it stands the normal business row, for example `placements.confirmed`.
+7. **Follow-up**: the result goes back into the conversation, so "stuur hem nu een bericht" works. That is a new
+   action with its own card.
+
+**Shortcut:** with `AI_SHORTLIST_ACTIONS_ENABLED` a list of suggested chefs gets "Stel voor" buttons. The click is the
+confirmation: `POST /api/ai/shortlist/propose` (guard `shifts.write`) → `proposePlacement()`. A blocked chef is
+refused there; overriding with a reason only works on the shift page or in the fill drawer.
+
+**Working ahead, never sending:** the nightly routes (`ai-preplan` drafts, `cv-profiling` suggestions,
+`ai-memory-mining` proposals, `ai-watchdog` signals) only prepare. A person publishes, accepts or sends.
+
+**Where it stops today:** the chef and klant assistants (§1.23) only read. Mail that a chef or klant sends in does not
+reach the assistant as an instruction, only as text to read.
+
+## 1.37 — The old planning system next to the new one
+
+The old system (ShiftManager) still runs and still takes bookings. This app does not talk to it: no link, no sync, in
+either direction. "Not in this app" therefore does not by itself mean "lost klant".
+
+1. **People and knowledge were copied by hand**, with scripts that show what they would do first and only write with
+   `--execute`: `scripts/import-medewerkers.ts` (chefs), `scripts/import-debiteuren.ts` (klanten + contacts),
+   `scripts/import-shiftmanager-*.ts` (profiles, notes, briefings, photos, who worked where). The input files stay
+   outside the repository. Existing profiles are skipped or only filled where empty. Audits `chefs.import`,
+   `clients.import`, `profiles.import_knowledge`, `chefs.import_profiles`, `chefs.import_photos`,
+   `chefs.import_pair_history`, `clients.import_briefings`.
+2. **History came over as totals, not as shifts**: `scripts/import-legacy-archive.ts` → `legacy_ops_months` (per
+   month) and `legacy_client_totals` (per klant), audit `ops.import_legacy_archive`. It can be run again; it updates
+   the same rows.
+3. **Where you see it**: a reference line on the dashboard, the klant page and the chef page, always labelled "oude
+   systeem". The assistant has `ops.history`, `chefs.dossier` and `clients.dossier`. Code:
+   `src/lib/domain/legacy-ops.ts`.
+4. **Two rules for reading it**: do not add the archive totals to the numbers of this app, because the systems count
+   differently. And do not compare the newest month with a full one: the archive holds bookings that still had to
+   happen when it was copied.
+5. **Day to day until the switch**: a shift booked in the old system does not exist here. It has no placement, no
+   hours, no invoice and no reminders in this app, and a chef who is busy there looks free here. Whoever plans in
+   both checks both.
+
+**Where it stops today:** the archive is a snapshot; without a new import run it gets older while the old system keeps
+booking. A klant without a profile here who was still booking when the archive was copied comes up in `ops.history`
+(view `per_klant`) as still to be moved; one who had stopped months before shows as gone, or as
+continued under a newer name. There is no written switch-over plan in the repository: nothing says on which day
+booking in the old system stops, or how running bookings move over.
+
+---
+
+# Part 2 — Designs that are not built
+
+Everything here is a design. No screen, action, event or audit key in this part exists in the code, unless the
+text says so. The flows that used to stand here and did ship have moved:
+
+| Old number | Workflow | Now |
+|---|---|---|
+| 2.1 | Hours chain | §1.26 |
+| 2.2 | Cancel-shift severity | §1.27 |
+| 2.3 | Profile change request | §1.28 |
+| 2.5 | AVG consent gate | §1.29 |
+| 2.6 | Privacy request | §1.15 |
+
+## 2.4 — ❌ NOT BUILT: hours correction after export (PR-CHEF-7)
+
+**The idea:** hours that were already exported stay as they are. One admin writes a correction (plus or minus, with
+a reason), a different admin approves it, and the next payroll batch takes it along as an extra line.
+
+**What exists:** only the table `shift_hour_corrections`. No screen writes to it, and the payroll batch does not read
+it.
+
+**What to do meanwhile:**
+
+- Not approved yet → `editHours` or `reject` on `/admin/business/hours/[id]` (§1.26).
+- Approved but not exported → `voidHours` with a reason. The row cannot be edited any more.
+- Exported → the app cannot change it. Settle the difference by hand with the payroll party. For the klant: put
+  the difference on the next draft invoice as a free line (§1.30 step 8). Do not void the old invoice for this:
+  exported hours cannot be invoiced again (§1.26).
+
+## 2.7 — ❌ NOT BUILT: document approval (PR-CHEF-12)
+
+**The idea:** a chef uploads a document, the office approves or rejects it, sets an expiry date and decides whether
+the klant may see it. The chef then gets a warning 30 days before it expires.
+
+**What exists:** upload and delete, in `src/lib/domain/chef-documents.ts`. The chef does it on `/chef/documenten`
+(`requestUpload`, `deleteDoc`), the office on `/admin/business/chefs/[id]` (`uploadRequest`, `deleteDocument`). Audits
+`chef_documents.upload_requested` and `chef_documents.deleted`. Downloading goes through `/api/chef-document/[id]`.
+
+**What is missing:** no button sets a document to approved or rejected, none sets an expiry date, and none makes it
+visible to the klant. So `workers/document-expiry.ts` runs every day but finds nothing (it only looks at approved
+documents), and the klant sees initials instead of a chef photo (§1.12).
+
+**What to do meanwhile:** open the document on the chef page and keep the expiry date in the agenda or in a reminder.
 
 ---
 
@@ -777,67 +1099,150 @@ CRON workers/document-expiry.ts (daily):
 
 ## 3.1 — App Router server actions
 
+**How to read the guard.** `shifts.write` means `requirePermission("shifts", "write")` from `src/lib/permissions.ts`.
+Which role has which permission: `src/lib/rbac/catalog.ts` and `/admin/system/roles`. A super_admin always passes.
+Two guards are not in that catalogue, `invoices.write` and `payroll.write`, so only a super_admin passes those.
+"own chef" and "own klant" mean: `requireAuth()` (or `requireChefSelf()` / `requireClientSelf()`) and then the entity
+is looked up through `session.user.id`, never through an id from the form.
+
+### Sign-in and own account
+
 | Action | File | Auth | Mutation |
 |---|---|---|---|
 | `passwordLogin` | `(auth)/login/page.tsx` | none | signIn("password-totp") |
 | `sendMagicLink` | `(auth)/login/page.tsx` | none | signIn("resend") |
-| `requestRecovery` submit | `(auth)/login/forgot-password/page.tsx` | none | createIntent + sendEmail |
-| `requestRecovery` submit | `(auth)/login/lost-2fa/page.tsx` | none | createIntent + sendEmail |
+| `submit` → `requestRecovery` | `(auth)/login/forgot-password/page.tsx` | none | createIntent + sendEmail |
+| `submit` → `requestRecovery` | `(auth)/login/lost-2fa/page.tsx` | none | createIntent + sendEmail |
 | `submit` (consume) | `(auth)/recover/password/page.tsx` | token | consumeIntent + UPDATE users |
 | `submit` (consume) | `(auth)/recover/2fa/page.tsx` | token | consumeIntent + wipe TOTP |
+| `submit` | `(auth)/verify-2fa/page.tsx` | password step done | verify TOTP or recovery code |
 | `setPassword` | `(admin)/admin/account/setup/password/page.tsx` | requireAuth | UPDATE users.password |
-| `confirm2FA` | `(admin)/admin/account/setup/2fa/page.tsx` | requireAuth | UPDATE users + generate recovery codes |
-| `startTotpSetup` | same | requireAuth | cookie write |
-| `inviteStaff` | `(admin)/admin/system/users/new/page.tsx` | requireRole(super_admin, strict) | INSERT users + user_roles |
-| `reset2FA` | `(admin)/admin/system/users/[id]/page.tsx` | requireRole(super_admin, strict) | resetInternalUser2FA |
-| `respond` | `(chef)/chef/shifts/[placementId]/page.tsx` | requireAuth + ownership | UPDATE placements |
-| `submitPortalRequest` | `(client)/client/request/page.tsx` | requireAuth + clientSelf | INSERT client_submissions |
-| `toggleDate` / `setRange` | `(chef)/chef/availability/page.tsx` | requireAuth + chefSelf | INSERT/DELETE chef_availability |
-| `setPlacementStatus` | `(admin)/admin/business/shifts/[id]/page.tsx` | requireRole(owner) | UPDATE placements + email |
-| `convertChefSubmission` | (admin chef submissions) | requireRole(owner) | INSERT chefs + UPDATE submissions |
-| `inviteChefToPortal` / `inviteClientToPortal` | (admin chef/client detail) | requireRole(owner) | INSERT users + UPDATE chefs/clients |
-| `activatePortalUser` | (admin) | requireRole(owner) | UPDATE users.status + sendEmail |
-| `saveClientProfile` | `(client)/client/profile/page.tsx` | requireAuth + own client | UPDATE clients · audit · outbox · (billing-email-changed mail to OLD addr) |
-| `requestClientChange` | `(client)/client/profile/page.tsx` | requireAuth + own client | INSERT client_change_requests · admin email |
-| `approveClientChange` / `rejectClientChange` | `(admin)/admin/business/clients/[id]/page.tsx` | requireRole(owner) | atomic UPDATE client_change_requests · apply value · outbox · klant outcome email |
-| `cancelSubmission` | `(client)/client/requests/page.tsx` | requireAuth + own client | atomic UPDATE client_submissions → cancelled_by_client · admin notify |
-| `requestShiftChangeAction` | `(client)/client/shifts/[shiftId]/page.tsx` | requireAuth + own client | INSERT client_shift_change_requests (dup-guarded) · admin email |
-| `decideShiftRequest` | `(admin)/admin/business/inbox/page.tsx` | requireRole(owner) | atomic decide client_shift_change_requests · klant outcome email + notification |
-| `sendChefComment` | `(client)/client/shifts/[shiftId]/page.tsx` | requireAuth + own shift | addPlacementComment(client/client_visible) · admin email |
-| `replyComment` | `(admin)/admin/business/shifts/[id]/page.tsx` | requireRole(owner) | addPlacementComment(admin, visibility selectable) |
-| `createTemplate` | `(admin)/admin/business/templates/new/page.tsx` | requireRole(owner) | INSERT shift_templates · audit |
-| `addException` / `removeException` / `toggleActive` | `(admin)/admin/business/templates/[id]/page.tsx` | requireRole(owner) | mutate shift_template_exceptions / shift_templates.active · audit |
-| `requestTemplateChange` | `(client)/client/templates/page.tsx` | requireAuth + own template | INSERT client_change_requests field='template:<id>' · admin email |
-| `submitRatingAction` | `(client)/client/shifts/[shiftId]/rate/page.tsx` | requireAuth + own shift | submitRating() · INSERT ratings + recompute chefs rollup |
-| `submit` (privacy) | `(chef)/chef/privacy/page.tsx` · `(client)/client/privacy/page.tsx` | requireAuth (self) | createPrivacyRequest(channel=portal, identity=verified) · admin email |
-| `create` (manual privacy intake) | `(admin)/admin/system/privacy-requests/new/page.tsx` | requireRole(super_admin, strict) | createPrivacyRequest(off-portal, identity=not_started) · audit |
-| `doClaim` / `doSetIdentity` / `doLogMessage` / `doExtendSla` / `doWithdraw` / `doDecide` | `(admin)/admin/system/privacy-requests/[id]/page.tsx` | requireRole(super_admin, strict) | atomic UPDATE privacy_requests / INSERT privacy_request_messages · audit · requester email (extension/outcome) |
-| `doBuildExport` / `doApplyCorrection` / `doErase` (PR-AVG-2) | `(admin)/admin/system/privacy-requests/[id]/page.tsx` | requireRole(super_admin, strict) + identity verified + typed-confirm (erase) | buildUserDataExport (zip→R2) · applyCorrection (allow-listed field, before/after audit) · eraseUserData (anonymise + R2 purge + legal-hold-aware + tombstone) |
-| `GET` download | `(admin)/admin/system/privacy-requests/[id]/download/route.ts` | requireRole(super_admin, strict) | createExportDownloadLink → 302 to presigned R2 link (~7d) · audit export_download_link_created |
-| `updatePolicy` (PR-AVG-3) | `(admin)/admin/system/retention/page.tsx` | requireRole(super_admin, strict) | UPDATE retention_policies (period/basis/desc) · audit retention_policies.updated |
+| `startTotpSetup` / `confirm2FA` / `acknowledge` | `(admin)/admin/account/setup/{2fa,codes}/page.tsx` | requireAuth | cookie write · UPDATE users + generate recovery codes |
+| `startTotpSetup` / `confirmEnrollment` / `disable2FA` / `acknowledge` | `(admin)/admin/account/2fa/**` | account.settings | same, for someone who is already set up |
+| `saveRoster` / `saveMeldingen` | `(admin)/admin/account/instellingen/page.tsx` | account.settings | UPSERT user_settings / notification_prefs |
+| `markReadAction` / `markAllReadAction` | `/admin/notifications` · `/chef/notifications` · `/client/notifications` | notifications.read (admin) · requireAuth (portals), own rows only | UPDATE notifications.readAt |
+| `subscribePushAction` | `/chef/notifications` · `/client/notifications` | requireAuth | UPSERT push_subscriptions |
+| `savePrefsAction` | `/client/notifications` | requireAuth | notification_prefs (§1.20) |
+| `acceptChefConsent` / `acceptClientConsent` | `(chef)/layout.tsx` · `(client)/layout.tsx` | requireAuth | INSERT consent_log (§1.29) |
 
-### Planned (per active plan)
+### Public forms
 
-| Action | File (planned) | Auth | Mutation |
+| Action | File | Auth | Mutation |
 |---|---|---|---|
-| `submitHours` | `(chef)/chef/hours/[placementId]/page.tsx` | requireAuth + chefSelf + placement ownership | INSERT/UPDATE shift_hours · outbox · notification · email |
-| `signHours` / `rejectHours` | `(client)/client/shifts/[shiftId]/hours/page.tsx` | requireAuth + clientSelf | UPDATE shift_hours · outbox · notif · email |
-| `approveHours` / `rejectHours` (admin) | `(admin)/admin/business/hours/[id]/page.tsx` | requireRole(owner) | UPDATE shift_hours · outbox · notif · email |
-| `bulkApproveHours` | `(admin)/admin/business/hours/page.tsx` | requireRole(owner) | LOOP approveHours per id (NOT one tx) |
-| `manualAddHours` | `(admin)/admin/business/shifts/[id]/page.tsx` | requireRole(owner) | INSERT shift_hours with status, audit reason |
-| `saveProfile` (direct) | `(chef)/chef/profile/page.tsx` | requireAuth + chefSelf | UPDATE chefs · audit |
-| `requestChange` | same | requireAuth + chefSelf | INSERT profile_change_requests |
-| `approveProfileChange` / `rejectProfileChange` (→ `decideProfileChange`) | `(admin)/admin/business/chefs/[id]/page.tsx` | requireRole(owner) | apply field → chefs · atomic UPDATE profile_change_requests · chef outcome email — ✅ SHIPPED |
-| `cancelShift` (chef) | `(chef)/chef/shifts/[placementId]/page.tsx` | requireAuth + chefSelf | UPDATE placements · outbox · 2 emails |
-| `logContact` | (admin shift/chef detail) | requireRole(owner) | INSERT contact_logs |
-| `acceptConsent` | `(chef)/chef/_components/ConsentGate.tsx` server action | requireAuth | INSERT consent_log |
-| `createPrivacyRequest` | `(chef)/chef/privacy/page.tsx` · `(client)/client/privacy/page.tsx` · admin intake | requireAuth / super_admin | INSERT privacy_requests — ✅ SHIPPED (PR-AVG-1, see §1.15) |
-| `verifyDocument` etc. | admin chef detail | requireRole(owner) | UPDATE chef_documents |
-| `createPayrollBatch` / `exportPayrollBatch` | `(admin)/admin/business/payroll/page.tsx` | requireRole(owner) | INSERT batches + lines · CSV to R2 · UPDATE statuses |
-| `createCorrection` | (admin) | requireRole(owner) | INSERT shift_hour_corrections |
-| `approveCorrection` | (admin) | requireRole(owner) | UPDATE corrections · outbox |
-| `retryOutboxRow` | `(admin)/admin/business/integrations/outbox/page.tsx` | requireRole(owner) | UPDATE integration_outbox · re-queue |
-| `markNotificationRead` | (chef|client|admin) | requireAuth + ownership | UPDATE notifications.readAt |
+| `submitApplicationAction` | `src/app/sollicitatie/actions.ts` | none (rate limit) | INSERT chef_submissions · office email (§1.1) |
+| `submitClientRequestAction` | `src/app/horeca-personeel-aanvragen/actions.ts` | none (rate limit) | INSERT client_submissions · office email (§1.16) |
+| `submitContactAction` | `src/app/contact-us/actions.ts` | none (rate limit) | INSERT client_submissions · office email (§1.16) |
+
+### Office: planning
+
+| Action | File | Auth | Mutation |
+|---|---|---|---|
+| `markTriaged` / `markRejected` / `markConverted` / `markFulfilledByShift` | `(admin)/admin/business/inbox/[kind]/[id]/page.tsx` | inbox.triage | UPDATE submission · INSERT chefs / clients (§1.1, §1.30) |
+| `decideShiftRequest` | `(admin)/admin/business/inbox/page.tsx` | inbox.triage | atomic decide client_shift_change_requests; approving a cancel also cancels the shift · klant outcome email + notification |
+| `createShift` | `(admin)/admin/business/shifts/new/page.tsx` | shifts.write | INSERT shifts (rates from the rate card when empty) |
+| `createSpoed` | `(admin)/admin/business/spoed/page.tsx` | shifts.write | INSERT shifts with is_emergency (§1.33) |
+| `propose` / `setPlacementStatus` / `chefValtUit` / `completePlacementAction` / `cancelShift` | `(admin)/admin/business/shifts/[id]/page.tsx` | shifts.write | INSERT / UPDATE placements, shifts · emails + notifications (§1.6, §1.26) |
+| `replyComment` | same | shifts.write | addPlacementComment(admin, visibility selectable) |
+| `logContact` / `updateShiftNotes` / `saveMatchIntelAction` / `toggleClientChef` | same | shifts.write | INSERT contact_logs · UPDATE shifts notes · match_intel · klant favourites and blocks |
+| `proposeFromDashboard` / `confirmFromDashboard` / `logChefContactFromDashboard` | `(admin)/admin/business/_actions.ts` | shifts.write | same domain functions as the shift page |
+| `resolveEscalationFromDashboard` / `standDownFromDashboard` | same | shifts.write | UPDATE escalations (§1.33) |
+| `snoozeSignal` / `dismissSignal` | same | cockpit.read | UPSERT dashboard_signal_state |
+| `quickBelofte` | `(admin)/admin/business/page.tsx` | planning.write | INSERT agenda_events |
+| `createAgendaEventAction` / `completeAgendaEventAction` / `cancelAgendaEventAction` / `toggleChecklistItemAction` | `(admin)/admin/business/agenda/_actions.ts` | cockpit.read | INSERT / UPDATE agenda_events |
+| `proposeFromCockpit` / `confirmFromCockpit` / `autofillFromCockpit` | `(admin)/admin/planning/page.tsx` | shifts.write | same domain functions as the shift page and the planbord |
+| `draftChefAction` / `removeDraftAction` / `clearDraftsAction` / `autofillWeekAction` / `copyLastWeekAction` / `publishWeekAction` / `confirmWeekAction` / `matchesForShiftAction` | `(admin)/admin/business/roster/planbord/actions.ts` | shifts.write | placements (§1.24) |
+| `createTemplate` | `(admin)/admin/business/templates/new/page.tsx` | templates.write | INSERT shift_templates · audit |
+| `addException` / `removeException` / `toggleActive` | `(admin)/admin/business/templates/[id]/page.tsx` | templates.write | mutate shift_template_exceptions / shift_templates.active · audit |
+
+### Office: chefs, klanten and communication
+
+| Action | File | Auth | Mutation |
+|---|---|---|---|
+| `doInviteToPortal` / `doActivatePortal` / `doInviteAndActivate` / `doDisablePortal` | `(admin)/admin/business/chefs/[id]/page.tsx` · `clients/[id]/page.tsx` | chefs.write · clients.write | INSERT / UPDATE users, chefs.userId / clients.userId · PortalInviteEmail (§1.1) |
+| `approveProfileChange` / `rejectProfileChange` (→ `decideProfileChange`) | `(admin)/admin/business/chefs/[id]/page.tsx` | chefs.write | apply field → chefs · atomic UPDATE profile_change_requests · chef outcome email (§1.28) |
+| `updateBasics` / `saveChefIntel` / `saveOwnerTags` / `toggleWhatsapp` / `rateChefInternally` / `doRequestData` / `acceptCvSuggestion` / `dismissCvSuggestion` | same | chefs.write | UPDATE chefs · INSERT ratings (internal) / profile_data_requests · decide profile_suggestions |
+| `uploadRequest` / `deleteDocument` | same | chefs.write | chef_documents + R2 (§2.7) |
+| `saveCurrentSearch` / `removeSavedSearch` | `(admin)/admin/business/chefs/_actions.ts` | chefs.read | saved_searches |
+| `versturen` (group message) | `(admin)/admin/business/chefs/bericht/page.tsx` | chefs.write | notification + email per chef (§1.35) |
+| `approveClientChange` / `rejectClientChange` (→ `decideClientChange`) | `(admin)/admin/business/clients/[id]/page.tsx` | clients.write | atomic UPDATE client_change_requests · apply value · outbox · klant outcome email |
+| `updateBasics` / `updateBriefing` / `updateClientType` / `saveClientIntel` / `removeClientChef` | same | clients.write | UPDATE clients · audit |
+| `toggleHandled` | `(admin)/admin/business/berichten/page.tsx` | clients.write | UPDATE inbound_messages |
+| `createPostAction` / `deletePostAction` / `togglePinAction` / `presignBoardImageAction` | `(admin)/admin/business/board/actions.ts` | board.write | board_posts · board_post_images · notification to chefs |
+| section, field and `publishForm` actions | `(admin)/admin/business/forms/[slug]/actions.ts` | forms.write | forms · form_sections · form_fields |
+| `createRule` / `updateRule` / `toggleRule` / `deleteRule` | `(admin)/admin/business/reminders/actions.ts` | reminders.write | reminder_rules |
+
+### Office: hours and money
+
+| Action | File | Auth | Mutation |
+|---|---|---|---|
+| `approveOne` / `bulkApprove` | `(admin)/admin/business/hours/page.tsx` | hours.read | LOOP `approveHoursRow()` per id (NOT one tx) (§1.26) |
+| `approve` / `reject` / `editHours` / `finalizeHours` / `voidHours` | `(admin)/admin/business/hours/[id]/page.tsx` | hours.approve | UPDATE shift_hours · outbox · notif · email |
+| `approveHoursFromDashboard` | `(admin)/admin/business/_actions.ts` | hours.approve | `approveHoursRow()` |
+| `createBatch` / `markExported` | `(admin)/admin/business/payroll/page.tsx` | payroll.read | INSERT batches + lines · UPDATE statuses · outbox |
+| `generateInvoiceAction` / `sendInvoiceAction` / `markPaidAction` / `voidInvoiceAction` | `(admin)/admin/business/invoices/actions.ts` | invoices.read | invoices + invoice_lines · klant email (§1.25) |
+| `addLineAction` / `removeLineAction` | same | invoices.write | invoice_lines + invoice totals (§1.30) |
+| `decide` | `(admin)/admin/business/chef-invoices/page.tsx` | cockpit.read | UPDATE chef_invoices · notification (§1.31) |
+| `decideExpense` / `decideVacation` | `(admin)/admin/business/chef-requests/page.tsx` | cockpit.read | UPDATE chef_expense_claims / chef_vacation_requests · notification (§1.32) |
+| `batchAanmaken` / `betaaldMarkeren` | `(admin)/admin/business/betalingen/page.tsx` | payroll.write | betaalbatches + regels · chef_invoices → paid (§1.31) |
+| `opslaan` | `(admin)/admin/business/tarieven/page.tsx` | settings.write | business_settings `rate_card` |
+| `opslaan` / `verwijderen` | `(admin)/admin/business/toeslagen/page.tsx` | settings.write | surcharge_rules |
+| `save` | `(admin)/admin/business/money-assumptions/page.tsx` | settings.write | business_settings money assumptions |
+| `saveHoursReminders` / `saveAvailabilityReminders` / `saveDailyBriefing` | `(admin)/admin/business/instellingen/page.tsx` | settings.write | business_settings switches |
+
+### System and access
+
+| Action | File | Auth | Mutation |
+|---|---|---|---|
+| `inviteStaff` | `(admin)/admin/system/users/new/page.tsx` | users.invite | INSERT users + user_roles (§1.2) |
+| `reset2FA` / `activateAccount` / `disableAccount` / `changeEmail` / `manageRoles` / `setOverride` | `(admin)/admin/system/users/[id]/page.tsx` | users.write | UPDATE users · user_roles · user_permissions (§1.3) |
+| `savePerms` / `addRole` | `(admin)/admin/system/roles/page.tsx` | roles.write | roles · role_permissions |
+| `addEmployee` / `manageRoles` / `setOverride` | `(admin)/admin/business/team/page.tsx` · `team/[id]/page.tsx` | team.manage | INSERT users · user_roles · user_permissions |
+| `saveRoute` | `(admin)/admin/system/notifications/page.tsx` | notifications.routes | UPSERT notification_routes (Part 4.4) |
+| `createAction` / `deleteAction` / `grantAction` / `revokeAction` | `(admin)/admin/system/inboxen/page.tsx` | system.write | inboxes · inbox_access |
+| `retry` | `(admin)/admin/business/integrations/outbox/page.tsx` | integrations.write | UPDATE integration_outbox · re-queue |
+| `replay` | `(admin)/admin/system/webhooks/[id]/page.tsx` | webhooks.replay | re-process webhooks_received |
+| `create` (manual privacy intake) | `(admin)/admin/system/privacy-requests/new/page.tsx` | privacy.process | createPrivacyRequest(off-portal, identity=not_started) · audit |
+| `doClaim` / `doSetIdentity` / `doLogMessage` / `doExtendSla` / `doWithdraw` / `doDecide` | `(admin)/admin/system/privacy-requests/[id]/page.tsx` | privacy.process | atomic UPDATE privacy_requests / INSERT privacy_request_messages · audit · requester email (extension/outcome) |
+| `doBuildExport` · `doApplyCorrection` / `doErase` (PR-AVG-2) | same | privacy.export · privacy.process, + identity verified + typed-confirm (erase) | buildUserDataExport (zip→R2) · applyCorrection (allow-listed field, before/after audit) · eraseUserData (anonymise + R2 purge + legal-hold-aware + tombstone) |
+| `updatePolicy` (PR-AVG-3) | `(admin)/admin/system/retention/page.tsx` | retention.run | UPDATE retention_policies (period/basis/desc) · audit retention_policies.updated |
+
+### Chef portal
+
+| Action | File | Auth | Mutation |
+|---|---|---|---|
+| `respond` / `cancel` | `(chef)/chef/shifts/[placementId]/page.tsx` | own chef + own placement | UPDATE placements · cancel: outbox + 2 emails (§1.17, §1.27) |
+| `recordSignal` / `recordReturnSignal` / `setClientPref` | same | own chef + own placement | shift_signals · chef_events · chef_client_prefs |
+| `submitHours` / `submitReview` | `(chef)/chef/hours/[placementId]/page.tsx` | own chef + own placement | UPDATE shift_hours · outbox · notification · email / INSERT shift_hour_reviews |
+| `toggleDate` / `setRange` / `quickBlock` / `repeatLastWeek` / `confirmDays` / `savePreferences` | `(chef)/chef/availability/page.tsx` | own chef | INSERT/DELETE chef_availability · UPDATE chefs (§1.8) |
+| `interestAction` / `withdrawAction` / `askAction` / `claimAction` | `(chef)/chef/open/page.tsx` | own chef | shift_interests · placements (§1.33, §1.34) |
+| `saveProfile` / `requestChange` | `(chef)/chef/profile/page.tsx` | own chef | UPDATE chefs · audit / INSERT profile_change_requests (§1.28) |
+| `acceptAction` / `dismissAction` | `(chef)/chef/profile/compleet/page.tsx` | own chef | decide profile_suggestions |
+| `submitExpense` / `submitVacation` / `requestReceiptUpload` | `(chef)/chef/declaraties/page.tsx` | own chef | chef_expense_claims / chef_vacation_requests (§1.32) |
+| `submitInvoice` / `requestInvoiceUpload` | `(chef)/chef/facturen/page.tsx` | own chef | chef_invoices (§1.31) |
+| `requestUpload` / `deleteDoc` | `(chef)/chef/documenten/page.tsx` | own chef | chef_documents + R2 (§2.7) |
+| `saveDraftAction` / `submitOnboardingAction` / `requestOnboardingUpload` | `(chef)/chef/onboarding/actions.ts` | own chef | UPDATE chefs · chef_field_values · consent_log |
+| `toggleReactionAction` | `(chef)/chef/board/page.tsx` | requireAuth | board_reactions |
+| `setLocale` | `src/lib/i18n/set-locale.ts` | none (own browser only) | language cookie, nothing in the database (flag `I18N_ENABLED`) |
+
+### Klant portal
+
+| Action | File | Auth | Mutation |
+|---|---|---|---|
+| `submitPortalRequest` | `(client)/client/request/page.tsx` | own klant | INSERT client_submissions (§1.7) |
+| `cancelSubmission` | `(client)/client/requests/page.tsx` | own klant | atomic UPDATE client_submissions → cancelled_by_client · admin notify |
+| `requestShiftChangeAction` | `(client)/client/shifts/[shiftId]/page.tsx` | own klant | INSERT client_shift_change_requests (dup-guarded) · admin email |
+| `sendChefComment` | same | own klant + own shift | addPlacementComment(client/client_visible) · admin email |
+| `setFavoriteChefAction` | same | own klant + own rating | UPDATE clients.favoriteChefIds (§1.14) |
+| `sign` / `reject` | `(client)/client/shifts/[shiftId]/hours/page.tsx` | own klant | UPDATE shift_hours · outbox · notif · email (§1.26) |
+| `submitRatingAction` | `(client)/client/shifts/[shiftId]/rate/page.tsx` | own klant + own shift | submitRating() · INSERT ratings + recompute chefs rollup |
+| `saveClientProfile` | `(client)/client/profile/page.tsx` | own klant | UPDATE clients · audit · outbox · (billing-email-changed mail to OLD addr) |
+| `requestClientChange` | same | own klant | INSERT client_change_requests · admin email |
+| `requestTemplateChange` | `(client)/client/templates/page.tsx` | own klant + own template | INSERT client_change_requests field='template:<id>' · admin email |
+| `saveDraftAction` / `submitOnboardingAction` / `requestOnboardingUpload` | `(client)/client/onboarding/actions.ts` | own klant | UPDATE clients · consent_log |
+
+Both portals also have `submit` on `/chef/privacy` and `/client/privacy` (→ `createPrivacyRequest`, §1.15) and
+`rotateSecret` on the calendar pages (a new link for the calendar feed; the office has the same on
+`/admin/business/agenda`).
 
 ## 3.2 — API routes
 
@@ -847,46 +1252,91 @@ CRON workers/document-expiry.ts (daily):
 |---|---|---|
 | `/api/health` | GET | Status JSON for uptime monitors |
 | `/api/csp-report` | POST | CSP Report-Only collector |
-| `/api/intake/chef` | POST | Jotform webhook (chef form) |
-| `/api/intake/client` | POST | Jotform webhook (client form) |
+| `/api/intake/chef` | POST | Jotform webhook (chef form), legacy, see §1.16 |
+| `/api/intake/client` | POST | Jotform webhook (client form), legacy, see §1.16 |
+| `/api/webhooks/resend` | POST | Resend delivery webhooks (signed) → email_events table |
+| `/api/webhooks/resend-inbound` | POST | Inbound mail (signed) → inbound_messages + notification `inbound_message`. Answers 503 until its secret is set |
 
 ### Auth-gated
 
 | Route | Method | Auth | Purpose |
 |---|---|---|---|
 | `/api/auth/[...nextauth]` | * | none/jwt | Auth.js endpoints (signin/callback) |
-| `/api/chef-photo/[id]` | GET | chef-self · super_admin · **klant** (clientVisible+verified photo of a chef on their shift — PR-KLANT-3) | Presigned R2 image |
-| `/api/admin/r2/upload-url` | POST | requireRole(owner) | Presigned PUT URL |
+| `/api/chef-photo/[id]` | GET | chef-self · chefs.read · **klant** (clientVisible+verified photo of a chef on their shift — PR-KLANT-3) | Presigned R2 image |
+| `/api/chef-document/[id]` | GET | chef-self · owner / super_admin · klant (clientVisible+verified, chef on their shift) | Ownership-gated download (any type, not just photo) |
+| `/api/chef/arrival` | POST | own chef + own shift | "Ik ben er bijna / ik ben er" (flag `ARRIVAL_TRUST_ENABLED`) |
+| `/api/ai/chat` | POST | owner · super_admin · planner (flag) | Office assistant, §1.22 and §1.36 |
+| `/api/ai/portal/chat` | POST | chef · klant | Portal assistants, §1.23 |
+| `/api/ai/conversation` | GET · PUT · DELETE | requireAuth, own conversation | Keep, save or wipe the chat history |
+| `/api/ai/feedback` | POST | requireAuth | Thumbs up / down on an answer |
+| `/api/ai/memory-proposals` | GET · POST | owner · super_admin | Accept or dismiss a proposed memory |
+| `/api/ai/shortlist/propose` | POST | shifts.write | "Stel voor" under a list of chefs, §1.36 |
+| `/api/admin/emails/[template]` | GET | super_admin | Preview of an email template |
+| `/api/impersonate/[userId]` · `/api/impersonate/stop` | POST | super_admin | View the app as another user, audited |
 
-### Planned
+### Downloads and calendar feeds (outside `/api`)
 
-| Route | Method | Purpose |
+| Route | Auth | Purpose |
 |---|---|---|
-| `/api/chef-document/[id]` | GET | Ownership-gated download (any type, not just photo) |
-| `/api/webhooks/resend` | POST | Resend delivery webhooks → email_events table |
-| `/chef/calendar.ics` | GET | ICS feed for chef (token-authenticated, NOT session) |
-| `/client/calendar.ics` | GET | ICS feed for klant |
-| `/api/admin/integrations/retry/[outboxId]` | POST | Manual retry button for failed outbox row |
-| `/api/admin/payroll/export/[batchId]` | GET | Stream CSV download (admin-only) |
+| `/chef/calendar.ics` · `/client/calendar.ics` · `/admin/business/calendar.ics` | token in the link, NOT session | ICS feed |
+| `/admin/business/payroll/[id]/export.csv` | payroll.export | Payroll CSV, built on download (§1.26) |
+| `/admin/business/invoices/export.csv` | invoices.read | Invoice export for the bookkeeper |
+| `/admin/business/betalingen/[id]/sepa.xml` | payroll.write | SEPA bank file (§1.31) |
+| `/admin/system/privacy-requests/[id]/download` | privacy.export | 302 to a presigned R2 link (~7d) · audit export_download_link_created |
+
+### Cron routes
+
+All are `GET` with `Authorization: Bearer <CRON_SECRET>`. Who calls them, and when: §3.3.
+`ai-memory-mining` · `ai-preplan` · `ai-watchdog` · `clockout-digest` · `cv-profiling` · `daily-briefing` ·
+`deliver-push` · `invoice-reminders` · `offer-expiry` · `onboarding-nudge` · `rag-ingest` · `shift-reminders`
+(each under `/api/cron/`).
 
 ## 3.3 — Workers (Railway cron)
 
-| Worker | Schedule | Purpose | Reads | Writes |
-|---|---|---|---|---|
-| `workers/embedding-refresh.ts` | nightly | pgvector embeddings (currently no-op) | chefs, clients | (future) embeddings |
-| `workers/error-digest.ts` | daily | Summarizes error_log → email Jezza | error_log | sendEmail |
-| `workers/weekly-digest.ts` | Monday 08:00 | KPI digest → Maarten | placements, shifts | sendEmail |
-| `workers/payingit-sync.ts` | TBD | (stub) Payroll API call | placements, hours | external |
-| `workers/retention.ts` ✅ (supervisor JOBS, Sun 02:00 Amsterdam — PR-AVG-3) | weekly | AVG storage-limitation purge. **DOUBLE-GATED**: RETENTION_ENABLED!=="true" → disabled/exit; else RETENTION_DRY_RUN!=="false" → dry-run report; else live. Purges soft-deleted chef_documents (+ R2 bytes) / orphan chefs / clients past retention_policies period, skipping legal holds | retention_policies, chef_documents, chefs, clients, shift_hours | DELETE + R2 deleteObject + audit retention.purge_executed |
-| `workers/supervisor.ts` | hourly | Health checks | * | error_log |
-| `workers/generate-recurring-shifts.ts` | daily 04:00 Amsterdam (in supervisor JOBS) | Materialize recurring-template shifts (overnight-aware, idempotent) | shift_templates, shift_template_exceptions, clients | shifts |
-| `workers/complete-placements.ts` ✅ (supervisor JOBS, every 30 min) | 30 min | Flip placement.confirmed → completed when endsAt+1h past, create draft shift_hours | placements, shifts | placements, shift_hours |
-| `workers/document-expiry.ts` ✅ (supervisor JOBS, daily 06:00) | daily | 30d-out expiry warnings | chef_documents | notifications + sendEmail |
-| `workers/deliver-outbox.ts` ✅ (supervisor JOBS, every 5 min — PR-AUDIT-5) | 5 min | Drain integration_outbox: atomically ack `internal` breadcrumbs (pending→sent) + write an integration_runs row; external providers (payroll/csv) left pending until their handler lands | integration_outbox, integration_runs | UPDATE + audit |
-| `workers/hours-reminders.ts` ✅ (supervisor JOBS, daily 09:00 Amsterdam — PR-AUDIT-6) | daily | Chef 24/72h nudge (draft hours), klant 5d sign-reminder, admin 10d force-approve alert. **GATED**: HOURS_REMINDERS_ENABLED!=="true" → disabled/exit (no sends on demo data). Idempotent via audit_log stage markers | shift_hours, chefs, clients, shifts | notifications + sendPlainEmail |
-| `workers/payroll-export.ts` (PLANNED) | manual | CSV batch generation | payroll_batches | R2 + payroll_batches |
-| `scripts/backup-neon.sh` (PLANNED) | Monday 03:00 local launchd | pg_dump + age encrypt | (DB) | local .age file + backup_runs |
-| `scripts/restore-drill.sh` (PLANNED) | first Monday monthly | Restore last backup to Neon dev branch | local backup | restore_drills |
+`workers/supervisor.ts` is one process that starts every job below on its schedule (Europe/Amsterdam). The full list
+with cron times, plus the Vercel crons, is in [`docs/STATE.generated.md`](docs/STATE.generated.md) under "Scheduled
+work". This table only says what each job does. "Switch" is the flag or setting in the code; whether it is on in
+production is in [`MEMORY.md`](MEMORY.md).
+
+**Jobs that do the work themselves**
+
+| Worker | Purpose | Writes | Switch |
+|---|---|---|---|
+| `workers/generate-recurring-shifts.ts` | Materialize recurring-template shifts (overnight-aware, idempotent, §1.13) | shifts · audit shift_templates.generated | — |
+| `workers/complete-placements.ts` | Confirmed placement → completed when endsAt+1h is past, draft hours, shift → completed (§1.26) | placements · shift_hours · shifts | — |
+| `workers/hours-reminders.ts` | Chef 24/72h nudge (draft hours), klant 5d sign-reminder, admin 10d alert. Idempotent via audit_log stage markers | notifications + email | `/admin/business/instellingen` (`HOURS_REMINDERS_ENABLED="false"` = hard stop) |
+| `workers/availability-reminder.ts` | Weekly nudge to chefs to fill in availability | notifications + email + audit availability_reminder.sent | `/admin/business/instellingen` (`AVAILABILITY_REMINDERS_ENABLED="false"` = hard stop) |
+| `workers/reminders.ts` | Runs the office's own rules from `/admin/business/reminders` | reminder_sends · notifications · audit reminder.* | `REMINDERS_ENABLED` |
+| `workers/document-expiry.ts` | Bell 30 days before a document expires, and on the day. Finds nothing today, see §2.7 | notifications · chef_documents | — |
+| `workers/deliver-outbox.ts` | Drain integration_outbox: atomically ack `internal` breadcrumbs (pending→sent) + write an integration_runs row; payroll rows are left pending until their handler lands | integration_outbox · integration_runs · audit integration.outbox_delivered | — |
+| `workers/payingit-sync.ts` | Dry run: counts approved hours that are not exported and mails a summary. No API call | email · audit worker.payingit_sync_dryrun | — |
+| `workers/metrics-snapshot.ts` | One row per chef and per klant per day for the KPI pages | chef_metrics_daily · client_metrics_daily | — |
+| `workers/embedding-refresh.ts` | Per-row vectors for `chefs`/`clients.semantic_search`; without an OpenAI key it only reports | chefs.embedding · clients.embedding | `OPENAI_API_KEY` |
+| `workers/error-digest.ts` | Summarizes error_log → email to the super_admin address | email | — |
+| `workers/weekly-digest.ts` | KPI digest → owner | email | — |
+| `workers/retention.ts` (PR-AVG-3) | AVG storage-limitation purge. **DOUBLE-GATED**: RETENTION_ENABLED!=="true" → disabled/exit; else RETENTION_DRY_RUN!=="false" → dry-run report; else live. Purges soft-deleted chef_documents (+ R2 bytes) / orphan chefs / clients past retention_policies period, skipping legal holds, and prunes old outbox rows and vectors | DELETE + R2 deleteObject + audit retention.* | `RETENTION_ENABLED` + `RETENTION_DRY_RUN` |
+
+**Tickers that call a route in the app** (the route does the work and checks the same flag again)
+
+| Worker | Route | What it does | Switch |
+|---|---|---|---|
+| `workers/daily-briefing.ts` | `/api/cron/daily-briefing` | Morning briefing for the owner, at the hour chosen in the settings | `/admin/business/instellingen` |
+| `workers/onboarding-nudge.ts` | `/api/cron/onboarding-nudge` | Bell to chefs and klanten with missing onboarding fields + summary to the owner | `ONBOARDING_NUDGE_ENABLED` |
+| `workers/ai-watchdog.ts` | `/api/cron/ai-watchdog` | Bell to the owner about stale shifts, silent chefs, low ratings | `AI_WATCHDOG_ENABLED` |
+| `workers/ai-memory-mining.ts` | `/api/cron/ai-memory-mining` | Proposes things to remember from yesterday's chats | `AI_MEMORY_MINING_ENABLED` |
+| `workers/ai-preplan.ts` | `/api/cron/ai-preplan` | Fills the coming week with drafts nobody sees until they are published | `AI_PREPLAN_ENABLED` |
+| `workers/cv-profiling.ts` | `/api/cron/cv-profiling` | Suggests profile fields from uploaded CVs | `CV_AI_PROFILING_ENABLED` |
+| `workers/push-deliver.ts` | `/api/cron/deliver-push` | Sends the `web_push` and `whatsapp` outbox rows | `WEB_PUSH_ENABLED` · `CHEF_WHATSAPP_ENABLED` |
+| `workers/offer-expiry.ts` | `/api/cron/offer-expiry` | Bell to the owner when a proposal gets no answer (§1.6) | `OFFER_EXPIRY_SWEEP_ENABLED` |
+| `workers/clockout-digest.ts` | `/api/cron/clockout-digest` | One bell a day about finished shifts that need a second look | `CLOCKOUT_DIGEST_ENABLED` |
+| `workers/shift-reminders.ts` | `/api/cron/shift-reminders` | Bell (and push) to the chef 24 hours, 2 hours and 15 minutes before a shift | `SHIFT_REMINDERS_ENABLED` |
+
+`/api/cron/rag-ingest` has no worker: a Vercel cron calls it every night (§1.22). `shift-reminders` and
+`clockout-digest` are called twice, by the worker above and by a Vercel cron (`vercel.json`); each remembers what it
+already sent. `/api/cron/invoice-reminders` has no scheduler at all yet (§1.30 step 11).
+
+**On the Mac, not on Railway:** `scripts/backup-neon.sh` (weekly database dump via launchd, writes `backup_runs`) and
+`scripts/restore-drill.sh` (restores the last dump into a test database, writes `restore_drills`).
 
 ---
 
@@ -897,62 +1347,134 @@ The point of this map: **when wiring a new server action, check this table to se
 
 ## 4.1 — Emails (every send must create an `email_messages` row — PR-CHEF-8 enforcement)
 
+"Routable" = the office can change the recipients on `/admin/system/notifications` (Part 4.4). "Klant seam" =
+`recipientsForClient()` (Part 4.5). The audit column shows the row the action writes next to the mail.
+
 | Template | Trigger | Recipient | Routable? | Audit action |
 |---|---|---|---|---|
 | MagicLinkEmail | signIn("resend") | identifier | no | (Auth.js) |
-| PortalInviteEmail (chef) | activatePortalUser | chef.email | no | auth.portal_activated |
-| PortalInviteEmail (client) | activatePortalUser | client.email | no | auth.portal_activated |
-| PortalInviteEmail (internal) | inviteInternalStaff | user.email | no | auth.internal_staff_invited |
-| RecoveryEmail (password) | requestRecovery 'password' | user.email | no | auth.recovery_requested |
-| RecoveryEmail (totp) | requestRecovery 'totp' | user.email | no | auth.recovery_requested |
-| ShiftProposedEmail | proposePlacement | chef.email | no | placements.proposed |
-| ShiftConfirmedClientEmail | setPlacementStatus → confirmed | klant.email | no | placements.confirmed |
-| **(planned)** ShiftConfirmedChefEmail | same | chef.email | no | placements.confirmed |
-| **(planned)** ShiftCancelledByChefClientEmail | chef cancel | klant.email | no | placements.chef_cancelled |
-| **(planned)** ShiftCancelledByChefAdminEmail | chef cancel | recipientsFor('placement_chef_cancelled') | YES | placements.chef_cancelled |
-| **(planned)** HoursSubmittedKlantEmail | chef submitHours | klant.email | no | shift_hours.submit |
-| **(planned)** HoursSignedChefEmail | klant signHours | chef.email | no | shift_hours.client_signed |
-| **(planned)** HoursSignedAdminEmail | klant signHours | recipientsFor('hours_signed') | YES | shift_hours.client_signed |
-| **(planned)** HoursRejectedByKlantChefEmail | klant rejectHours | chef.email | no | shift_hours.client_rejected |
-| **(planned)** HoursApprovedChefEmail | admin approveHours | chef.email | no | shift_hours.admin_approved |
-| **(planned)** HoursApprovedKlantEmail | admin approveHours | klant.email | no | shift_hours.admin_approved |
-| **(planned)** HoursRejectedByAdminEmail | admin rejectHours | chef + klant | no (2 sends) | shift_hours.admin_rejected |
-| HoursReminderChef (worker HTML) ✅ | hours-reminders 24/72h on draft | chef.email | no | shift_hours.reminder_chef (stage 24h/72h) |
-| HoursReminderKlant (worker HTML) ✅ | hours-reminders 5d on submitted | klant.email | no | shift_hours.reminder_klant (stage klant_5d) |
-| HoursForceApproveAdmin (worker HTML) ✅ | hours-reminders 10d on submitted | recipientsFor('hours_admin_force_approve_needed') | YES | shift_hours.reminder_klant (stage admin_10d) |
-| **(planned)** ProfileChangeRequestAdminEmail | requestChange | recipientsFor('profile_change_request') | YES | chef.profile_change_requested |
-| **(planned)** ProfileChangeApprovedChefEmail | approveChangeRequest | chef.email | no | chef.profile_change_approved |
-| **(planned)** DocumentExpiryWarningChefEmail | cron document-expiry | chef.email | no | chef_documents.expiry_warned |
-| **(planned)** PrivacyRequestAdminEmail | createPrivacyRequest | recipientsFor('privacy_request') | YES (super_admin) | privacy.request_created |
-| **(planned)** PrivacyResponseUserEmail | admin fulfills | requester.email | no | privacy.request_fulfilled |
+| PortalInviteEmail (chef) | activatePortalUser | users.email | no | users.activate |
+| PortalInviteEmail (client) | activatePortalUser | users.email | no | users.activate |
+| PortalInviteEmail (internal) | inviteInternalStaff | user.email | no | users.invite_internal |
+| RecoveryEmail (password / totp) | requestRecovery | user.email | no | auth.recovery_requested |
+| ShiftProposedEmail | proposePlacement | chef.email | no | placements.propose |
+| ChefProposedKlantEmail | proposePlacement | klant seam `chef_proposed` | klant can mute | placements.propose |
+| ChefWeekPlanningEmail / KlantWeekPlanningEmail (+ .ics) | publishDraftsForPeriod (§1.24) | chef.email / klant seam `chef_proposed` | klant can mute | placements.publish |
+| ShiftConfirmedClientEmail | placement → confirmed | klant seam `shift_confirmed` | klant can mute | placements.confirmed |
+| ShiftConfirmedChefEmail | placement → confirmed | chef.email | no | placements.confirmed |
+| ShiftCancelledByChefClientEmail | chef cancel (§1.27) | klant seam `generic` | no | placements.chef_cancelled |
+| AdminChefCancellationEmail (inline) | chef cancel (§1.27) | recipientsFor('chef_submission_received') | YES | placements.chef_cancelled |
+| ShiftCancelledByAdminChefInline (inline) | cancelShift, or approving a klant cancel request | chef.email (confirmed chefs) | no | shifts.cancelled |
+| HoursSubmittedKlantEmail | chef submitHours | clients.email | no | shift_hours.submit |
+| HoursSignedChefEmail | klant signs | chef.email | no | shift_hours.client_signed |
+| HoursSignedAdminEmail | klant signs | recipientsFor('hours_signed') | YES | shift_hours.client_signed |
+| HoursRejectedByKlantChefEmail | klant rejects | chef.email | no | shift_hours.client_rejected |
+| HoursApprovedChefEmail | admin approves | chef.email | no | shift_hours.admin_approved |
+| HoursApprovedKlantEmail | admin approves | klant seam `hours_approved` (detail page: `generic`) | no | shift_hours.admin_approved |
+| HoursRejectedByAdminEmail | admin rejects | chef.email + klant seam `hours_admin_rejected` (detail page: `generic`) | no | shift_hours.admin_rejected |
+| Hours reminder chef (worker HTML) | hours-reminders 24/72h on draft | chef.email | no | shift_hours.reminder_chef (stage 24h/72h) |
+| Hours reminder klant (worker HTML) | hours-reminders 5d on submitted | clients.email, else billing_email | klant can mute | shift_hours.reminder_klant (stage klant_5d) |
+| Hours force-approve alert (worker HTML) | hours-reminders 10d on submitted | `hours_admin_force_approve_needed` | YES | shift_hours.reminder_klant (stage admin_10d) |
+| HoursReminderChefEmail / HoursReminderKlantEmail | assistant tool `hours.send_reminder` | chef.email / klant seam `hours_ready_to_sign` | klant can mute | ai.tool_completed |
+| RatingPendingKlantEmail | approveHoursRow | klant seam `rating_pending` | klant can mute | shift_hours.admin_approved |
+| InvoiceKlantEmail | sendInvoice (§1.25) | klant seam `invoice_sent` | no | invoices.sent |
+| OwnerMessageEmail | assistant `email.send` / `email.send_to_chef` / `email.send_to_client` · group message · daily briefing · invoice reminders | the person written to | no | chefs.bulk_message_sent (group message) |
+| ProfileDataRequestEmail | doRequestData, or the assistant | chef.email | no | profile_data_request.created |
+| AvailabilityReminderInline (inline) + worker HTML | assistant `chefs.send_availability_reminder` / worker | chef.email | no | availability_reminder.sent (worker) |
+| ChefProfileChangeOutcomeInline (inline) | decideChefProfileChange (§1.28) | chef.email | no | chef.profile_change_approved / .rejected |
+| Chef change request (inline) | requestChange (§1.28) | recipientsFor('chef_submission_received') | YES | chef.profile_change_requested |
+| ClientChangeRequestAdminInline (inline) | requestClientChange (§1.10) | recipientsFor('client_portal_request') | YES | client.change_requested |
+| ClientChangeOutcomeInline (inline) | decideClientChange (§1.10) | klant seam `generic` | no | client.change_approved / .rejected |
+| BillingEmailChangedKlantEmail | saveClientProfile | the OLD billing address | no | client.profile_updated |
+| ClientChangeRequestAdminEmail | createShiftChangeRequest (§1.11) | recipientsFor('client_portal_request') | YES | client_shift_change.change_requested / .cancel_requested |
+| ClientChangeRequestOutcomeKlantEmail | decideShiftChangeRequest (§1.11) | klant seam `client_shift_change_requested` | klant can mute | client_shift_change.approved / .rejected |
+| ClientSubmissionCancelledInline (inline) | cancelClientSubmission | recipientsFor('client_portal_request') | YES | client_submission.cancelled_by_client |
+| ClientCommentAdminInline (inline) | sendChefComment | recipientsFor('client_portal_request') | YES | placement_comments.created |
+| ClientTemplateChangeAdminInline (inline) | requestTemplateChange | recipientsFor('client_portal_request') | YES | client.template_change_requested |
+| New submission (inline) | public forms, portal request, Jotform webhook | recipientsForForm(…) or recipientsFor(…) | YES | (row in `*_submissions`) |
+| PrivacyRequestReceivedAdminEmail | createPrivacyRequest | recipientsFor('privacy_request') | YES | privacy.request_created |
+| PrivacyRequestExtensionEmail / PrivacyRequestOutcomeEmail | extendSla / decidePrivacyRequest | requester | no | privacy.request_extended / privacy.fulfilled / privacy.rejected |
+| Digests (worker HTML) | weekly-digest · payingit-sync · error-digest | owner (the first two) · super_admin address | no | worker.weekly_digest · worker.payingit_sync_dryrun |
+| Own reminder rule (worker HTML) | workers/reminders.ts | whoever the rule names | on `/admin/business/reminders` | reminder.fired |
+| ErasedResubmissionAdminNotice (inline) | a form comes in from someone who was erased earlier | recipientsFor('privacy_request') | YES | — |
+
+Not in line with the rule in the heading yet, these write no `email_messages` row: every mail sent by a worker (plain HTML),
+the sign-in link, RecoveryEmail, the new-submission mails to the office, the chef change request and the three
+`email.*` tools of the assistant.
 
 ## 4.2 — In-app notifications (table `notifications`, PR-CHEF-0 creates, PR-CHEF-9 builds UI)
 
 Each notification has: `userId`, `type`, `title`, `body`, `actionUrl`, `entityType`, `entityId`.
+Written by `createNotification()` or, when it may also reach the phone, `notifyUser()`
+(`src/lib/integrations/notifications.ts`). "owner" is the owner account; there is no bell for the whole office.
 
-| Type | Recipient | Triggered by | actionUrl |
-|---|---|---|---|
-| `shift_proposed` | chef | proposePlacement | /chef/shifts/[placementId] |
-| `shift_confirmed` | chef | setPlacementStatus→confirmed | /chef/shifts/[placementId] |
-| `hours_to_log` | chef | worker creates draft | /chef/hours/[placementId] |
-| `hours_to_sign` | klant | chef submitHours | /client/shifts/[shiftId]/hours |
-| `hours_signed` | chef | klant signs | /chef/hours/[placementId] |
-| `hours_rejected_by_klant` | chef | klant rejects | /chef/hours/[placementId] |
-| `hours_ready_to_approve` | admin recipients | klant signs | /admin/business/hours |
-| `hours_approved` | chef | admin approves | /chef/hours/[placementId] |
-| `hours_rejected_by_admin` | chef | admin rejects | /chef/hours/[placementId] |
-| `shift_cancelled_by_chef` | klant + admin | chef cancels | /client/shifts/[id] / /admin/business/shifts/[id] |
-| `profile_change_request` | admin | chef requests | /admin/business/chefs/[id] |
-| `profile_change_approved` | chef | admin approves | /chef/profile |
-| `correction_to_review` | other admin | one admin creates | /admin/business/hours/[id] |
-| `document_needs_review` | admin | chef uploads | /admin/business/chefs/[id] |
-| `document_verified` / `_rejected` | chef | admin verifies | /chef/profile |
-| `document_expiring_soon` | chef | cron 30d-out | /chef/profile |
-| `email_bounce` | admin | Resend webhook bounce | /admin/business/chefs/[id] or clients |
-| `privacy_request` | super_admin | user creates | /admin/system/privacy/[id] |
-| `consent_acknowledged` | user (low-noise) | acceptConsent | / |
-| `payroll_batch_ready` | admin | createPayrollBatch | /admin/business/payroll/[id] |
-| `payroll_batch_exported` | admin | exportPayrollBatch | /admin/business/payroll/[id] |
+**Chef**
+
+| Type | Triggered by | actionUrl |
+|---|---|---|
+| `shift_proposed` | proposePlacement | /chef/shifts/[placementId] |
+| `week_published` | publishDraftsForPeriod | /chef |
+| `shift_confirmed` | placement → confirmed, or a spoed claim | /chef/shifts/[placementId] |
+| `shift_reminder_<tier>` | cron shift-reminders (24 h, 2 h, 15 min) | /chef/shifts/[placementId] |
+| `shift_cancelled` | cancelShift, or an approved klant cancel request | /chef/shifts |
+| `replacement_handover` | chefValtUit | /chef |
+| `shift_filled` | someone else claimed the spoed shift | /chef/open |
+| `hours_ready_to_submit` | worker creates draft hours | /chef/hours/[placementId] |
+| `hours_signed` / `hours_rejected_by_klant` | klant signs / rejects | /chef/hours |
+| `hours_approved` / `hours_rejected_by_admin` | admin approves / rejects | /chef/hours |
+| `hours_reminder` / `hours_reminder_chef` | assistant / worker | /chef/hours/[placementId] |
+| `chef_invoice_decision` | decideChefInvoice (§1.31) | /chef/facturen |
+| `chef_request_decision` | decideExpenseClaim / decideVacationRequest (§1.32) | /chef/declaraties |
+| `chef.bulk_message` | group message (§1.35) | /chef |
+| `board_new_post` | announceBoardPost | /chef/board |
+| `availability_reminder` | assistant / worker | /chef/availability |
+| `document_expiring_soon` / `document_expired` | worker document-expiry (finds nothing today, §2.7) | chef portal |
+| `onboarding_nudge` | cron onboarding-nudge | /chef/onboarding |
+
+**Klant**
+
+| Type | Triggered by | actionUrl |
+|---|---|---|
+| `chef_proposed` | proposePlacement | /client/shifts/[shiftId] |
+| `week_published` | publishDraftsForPeriod | /client |
+| `shift_confirmed` | placement → confirmed | /client/shifts/[shiftId] |
+| `shift_cancelled_by_chef` | chef cancels | /client/shifts |
+| `arrival_nearby` | chef is close by (flag) | /client/shifts/[shiftId] |
+| `hours_to_sign` | chef submitHours | /client/shifts/[shiftId]/hours |
+| `hours_reminder` / `hours_reminder_klant` | assistant / worker | /client/shifts/[shiftId]/hours |
+| `hours_rejected_by_admin` | admin rejects | — |
+| `rating_pending` | approveHoursRow | /client/shifts/[shiftId]/rate |
+| `client_shift_change_decided` | decideShiftChangeRequest | /client/shifts/[shiftId] |
+| `request_fulfilled` | markFulfilledByShift (§1.30) | /client/shifts/[shiftId] or /client/requests |
+| `invoice_sent` / `invoice.reminder` | sendInvoice / cron invoice-reminders | /client/invoices/[id] · /client/invoices |
+| `client_onboarding_nudge` | cron onboarding-nudge | /client/onboarding |
+
+**Owner / office**
+
+| Type | Triggered by | actionUrl |
+|---|---|---|
+| `offer_expired` | cron offer-expiry (§1.6) | /admin/business/shifts/[id] |
+| `shift_interest` / `shift_question` | chef on /chef/open (§1.34) | /admin/business/shifts/[id] |
+| `emergency_claimed` | claimEmergencyShift (§1.33) | /admin/business/shifts/[id] |
+| `shift_signal` | chef sends a signal during a shift | /admin/business/shifts/[id] |
+| `arrival_nearby` | chef is close by (flag) | /admin/business/shifts/[id] |
+| `clockout_issue` / `clockout_digest` | submitReview / cron clockout-digest | /admin/business/shifts/[id] · /admin/business/hours |
+| `rating_follow_up` | low klant rating (flag `RATING_FOLLOWUP_ENABLED`) | /admin/business/shifts/[id] |
+| `chef_invoice` | chef sends an invoice | /admin/business/chef-invoices |
+| `chef_request` | chef sends an expense or holiday request | /admin/business/chef-requests |
+| `client_onboarding_completed` | klant finishes onboarding | /admin/business/clients/[id] |
+| `onboarding_nudge_summary` | cron onboarding-nudge | /admin/business |
+| `inbound_message` | inbound mail webhook | /admin/business/berichten |
+| `reminder` | worker reminders (own rules) | /admin/business or the chef page |
+| `daily_briefing` | cron daily-briefing | /admin/business |
+| `ai_preplan` | cron ai-preplan | /admin/business/roster/planbord |
+| `ai_memory_proposal` | cron ai-memory-mining | /admin/assistant |
+| `watchdog_stale_shift` / `watchdog_silent_chef` / `watchdog_low_rating` | cron ai-watchdog | the shift or the chef page |
+| `ai_breaker_alert` / `ai_budget_alert` | assistant paused, or budget nearly used | /admin/system |
+| `erasure_r2_failure` | a file could not be removed during an erasure (to the person who ran it) | /admin/system/privacy-requests/[id] |
+
+No bell exists for: a chef answering a proposal, hours that wait for approval, a chef cancelling (the office gets
+mail), a profile change request, a privacy request (mail) and a new document. Look on the dashboard or the page itself.
 
 ## 4.3 — Outbox events (table `integration_outbox`, PR-CHEF-0)
 
@@ -960,55 +1482,70 @@ Event types double as future webhook event names (PR-CHEF-FUT).
 
 | eventType | Provider | Trigger | Idempotency key format |
 |---|---|---|---|
-| `chef.created` | payroll, accounting | INSERT chefs | `chef.created:<chefId>` |
-| `chef.updated` | payroll | approveChangeRequest | `chef.updated:<chefId>:<v>` |
-| `client.created` | accounting | INSERT clients | `client.created:<clientId>` |
-| `shift.created` | calendar | INSERT shifts | `shift.created:<shiftId>` |
-| `shift.confirmed` | calendar | setPlacementStatus→confirmed | `shift.confirmed:<placementId>` |
-| `placement.cancelled_by_chef` | calendar, alerting | cancelShift | `placement.cancelled_by_chef:<placementId>` |
-| `hours.submitted` | (internal) | submitHours | `hours.submitted:<hoursId>` |
-| `hours.client_signed` | (internal) | signHours | `hours.client_signed:<hoursId>` |
-| `hours.approved` | payroll | approveHours | `hours.approved:<hoursId>` |
-| `correction.ready` | payroll | approveCorrection | `correction.ready:<corrId>` |
-| `payroll_batch.exported` | payroll | exportPayrollBatch | `payroll_batch.exported:<batchId>` |
-| `email.sent` | (internal) | sendEmail | `email.sent:<providerMessageId>` |
+| `chef.updated` | internal | saveProfile (chef) | `chef.updated:<chefId>:<timestamp>` |
+| `client.updated` | internal | saveClientProfile · approved change request | `client.updated:<clientId>:<timestamp>` · `client.updated:<clientId>:change:<requestId>` |
+| `placement.cancelled_by_chef` | internal | chef cancels | `placement.cancelled_by_chef:<placementId>` |
+| `hours.submitted` | internal | submitHours | `hours.submitted:<hoursId>:<timestamp>` |
+| `hours.client_signed` | internal | klant signs | `hours.client_signed:<hoursId>` |
+| `hours.client_rejected` | internal | klant rejects | `hours.client_rejected:<hoursId>:<timestamp>` |
+| `hours.approved` | payroll | approveHoursRow · approve on the detail page | `hours.approved:<hoursId>` |
+| `payroll_batch.exported` | payroll | markExported | `payroll_batch.exported:<batchId>` |
+| `board.new_post` | web_push | announceBoardPost | `board.new_post:<postId>` |
+| `notify.push` | web_push | notifyUser with push | `notify.push:<notificationId>` |
+| `notify.whatsapp` | whatsapp | notifyUser with a WhatsApp template | `notify.whatsapp:<notificationId>` |
+
+Who empties it: `workers/deliver-outbox.ts` marks `internal` rows as sent (they are breadcrumbs, nothing is called),
+`/api/cron/deliver-push` sends `web_push` and `whatsapp`. `payroll` rows stay pending: there is no payroll link yet.
+Failed rows: `/admin/business/integrations/outbox`.
 
 ## 4.4 — Notification routing (`notification_routes` table, PR-F1 — admin events only)
 
-Current event keys:
-- `chef_submission_received` · `client_submission_received` · `client_portal_request` · `weekly_digest` · `error_critical` · `totp_lockout` · `erasure_r2_failure`
+Event keys (`src/lib/notifications.ts`), all editable on `/admin/system/notifications`:
+- Intake: `chef_submission_received` · `client_submission_received` · `client_portal_request`
+- Hours: `hours_signed` · `hours_klant_timeout` · `hours_admin_force_approve_needed`
+- Privacy: `privacy_request` · `erasure_r2_failure`
+- System: `weekly_digest` · `error_critical` · `totp_lockout`
+- Per form (§1.21): `form:client-request` · `form:contact` · `form:chef-apply`
 
-Planned additions (PR-CHEF-N):
-- `hours_signed` · `hours_klant_timeout` · `hours_admin_force_approve_needed` (PR-CHEF-1)
-- `placement_chef_cancelled` (PR-CHEF-5)
-- `profile_change_request` (PR-CHEF-4)
-- `privacy_request` (PR-CHEF-10)
-- `document_needs_review` · `document_expiring_soon` (PR-CHEF-12)
+Two flows borrow a key: a chef cancelling (§1.27) and a chef profile change request (§1.28) both go to the recipients
+of `chef_submission_received`. `hours_klant_timeout`, `weekly_digest`,
+`error_critical` and `totp_lockout` are in the list, but nothing sends on them yet: the weekly digest and the error digest
+use the owner's and the super_admin's own address. The recipients of `erasure_r2_failure` are only counted in the
+audit row `privacy.erasure_partial`; they get no mail (the person who ran the erasure gets a bell).
 
 ## 4.5 — Klant email routing seam (`recipientsForClient()`, PR-KLANT-0)
 
-The single path for EVERY klant transactional email. No call site in
-PR-KLANT-1…5 may hard-code `client.email` — all route through here.
-`src/lib/domain/client-recipients.ts`.
+The single path for klant transactional email. No new call site may hard-code
+`client.email` — all route through here. `src/lib/domain/client-recipients.ts`.
 
 ```
 recipientsForClient(clientId, eventKey): Promise<string[]>
-  V1 → [client.email]  (or [client.billingEmail] for finance events)
-  V2 → resolve by client_contacts.role with fallback to client.email
+  1. klant muted this event (§1.20)?          → []
+  2. client_contacts with the right role and receives_notifications = true → those addresses
+  3. nobody found                             → [client.email], else [client.billingEmail]
+     (finance events the other way round: billingEmail first)
 ```
 
-| eventKey | V2 role(s) | V1 fallback |
-|---|---|---|
-| `chef_proposed` | planning, onsite | client.email |
-| `hours_ready_to_sign` | hours_approval | client.email |
-| `billing_email_changed` | finance | client.billingEmail |
-| `client_shift_change_requested` | planning, emergency | client.email |
-| `rating_pending` | planning | client.email |
-| `generic` | planning | client.email |
+| eventKey | Contact role(s) | Fallback | Klant can mute |
+|---|---|---|---|
+| `chef_proposed` | planning, onsite | client.email | yes |
+| `shift_confirmed` | planning, onsite | client.email | yes |
+| `hours_ready_to_sign` | hours_approval | client.email | yes |
+| `hours_approved` | hours_approval, finance | client.email | no |
+| `hours_admin_rejected` | hours_approval | client.email | no |
+| `billing_email_changed` | finance | client.billingEmail | no |
+| `invoice_sent` | finance | client.billingEmail | no |
+| `client_shift_change_requested` | planning, emergency | client.email | yes |
+| `rating_pending` | planning | client.email | yes |
+| `generic` | — | client.email | no |
 
-`client_contacts` table (roles: planning · onsite · finance ·
-hours_approval · emergency) exists from migration 0020 with NO UI in V1 —
-it's the seam so V2 multi-recipient routing needs no migration.
+Three mails do not go through the seam: BillingEmailChangedKlantEmail (to the OLD address, on purpose),
+HoursSubmittedKlantEmail (straight to `clients.email`) and the 5-day reminder of `workers/hours-reminders.ts`, which
+checks the mute itself.
+
+`client_contacts` (roles: planning · onsite · finance · hours_approval · emergency) exists from migration 0020. It is
+filled by the klant on `/client/onboarding` and by `scripts/import-debiteuren.ts`. The office has no screen yet to view
+or change the contacts.
 AI playbook: `docs/ai/workflow-playbooks/client-contact-routing.md`.
 
 ## 4.6 — Comment visibility model (`placement_comments`, PR-KLANT-0)
@@ -1036,7 +1573,7 @@ for all multi-actor comments. Each row carries an explicit `visibility`.
 
 ## ☐ Adding a new server action that mutates state
 
-- [ ] Place under a route that already has `requireAuth()` / `requireRole()` — auth lookup pattern (session → entity ownership)
+- [ ] First line = the guard: `requirePermission(resource, action)` for the office (the permission must exist in `src/lib/rbac/catalog.ts`), `requireAuth()` + entity via `session.user.id` for the portals
 - [ ] Use atomic `UPDATE … WHERE id=? AND status='<expected>'` — reject if 0 rows
 - [ ] INSERT into `audit_log` with a stable action key (`<resource>.<action>`)
 - [ ] If state change should trigger external system → `enqueueIntegrationEvent()` with idempotency key
@@ -1045,7 +1582,7 @@ for all multi-actor comments. Each row carries an explicit `visibility`.
 - [ ] If admin routable email → `recipientsFor(eventKey)` then loop
 - [ ] Add to WORKFLOW.md Part 3 (Wiring map)
 - [ ] Add new audit/notification/outbox keys to Part 4 (Event map)
-- [ ] If new workflow → add Part 1 or Part 2 entry
+- [ ] If new workflow → add a Part 1 entry (Part 2 only for a design that is not built)
 - [ ] If new tool the AI should later use → add to `docs/ai/tool-contracts/`
 
 ## ☐ Adding a new email template
@@ -1069,12 +1606,13 @@ for all multi-actor comments. Each row carries an explicit `visibility`.
 
 ## ☐ Adding a new worker
 
-- [ ] Place in `workers/` directory (Railway picks them up)
+- [ ] Place in `workers/` directory
 - [ ] Use `_lib.ts` patterns for DB connection
 - [ ] Idempotent — running twice must be safe
 - [ ] Logs structured (JSON) to stdout
-- [ ] Add to Railway cron schedule
-- [ ] Add to MEMORY.md workers table
+- [ ] Add to `JOBS` in `workers/supervisor.ts` — a job or cron route that nothing calls never runs
+- [ ] Needs `@/` code? Put the work in `/api/cron/<name>` and let the worker only call it
+- [ ] Run `npm run docs:state` so `docs/STATE.generated.md` shows it
 - [ ] Add to WORKFLOW.md Part 3.3
 
 ## ☐ Adding a new integration
@@ -1091,115 +1629,163 @@ for all multi-actor comments. Each row carries an explicit `visibility`.
 
 # Part 6 — Quick-reference indexes
 
-## All current routes (post PR-D)
+Tables, scheduled jobs, AI tools, smokes and feature flags are not listed here: they are generated from the code into
+[`docs/STATE.generated.md`](docs/STATE.generated.md).
+
+## All current routes
 
 ```
 Public marketing:
-  / · /work-with-us · /contact-us · /aanmelden · /privacybeleid
-  /<17 service pages>
+  / · /sollicitatie · /horeca-personeel-aanvragen · /contact-us · /aanmelden · /aanvragen · /work-with-us
+  /privacybeleid · /privacy-chef · /privacy-klant · /algemene-voorwaarden · /<service pages> (folders in src/app/)
 
 Auth:
   /login · /verify · /verify-2fa
   /login/forgot-password · /login/lost-2fa
   /recover/password · /recover/2fa
 
-Admin (super_admin + owner):
-  /admin · /admin/business · /admin/business/inbox
-  /admin/business/chefs[/id] · /admin/business/clients[/id]
-  /admin/business/shifts[/id] · /admin/business/roster
-  /admin/account/{2fa,setup,setup/password,setup/2fa,setup/codes,2fa/codes,2fa/disable}
-  /admin/system/{users,users/new,users/[id],roles,errors,audit,webhooks,emails,notifications,health}
-
-Chef portal:
-  /chef · /chef/profile · /chef/availability · /chef/hours · /chef/shifts · /chef/shifts/[id]
-
-Klant portal:
-  /client · /client/profile · /client/shifts · /client/shifts/[shiftId] (hub)
-  /client/shifts/[shiftId]/hours · /client/requests · /client/templates · /client/request
-  /client/privacy · /chef/privacy (AVG request capture, PR-AVG-1)
+Office (each page checks its own permission, Part 3.1):
+  /admin · /admin/notifications · /admin/assistant · /admin/planning
+  /admin/account/{2fa,setup,setup/password,setup/2fa,setup/codes,2fa/codes,2fa/disable,instellingen}
+  /admin/business · /admin/business/inbox[/kind/id] · /admin/business/agenda · /admin/business/berichten
+  /admin/business/chefs[/id] · /admin/business/chefs/bericht · /admin/business/clients[/id]
+  /admin/business/shifts[/id] · /admin/business/shifts/new · /admin/business/shifts/[id]/dispute
+  /admin/business/spoed · /admin/business/roster · /admin/business/roster/planbord · /admin/business/overpromise
+  /admin/business/hours[/id] · /admin/business/payroll · /admin/business/invoices[/id]
+  /admin/business/chef-invoices · /admin/business/chef-requests · /admin/business/betalingen
+  /admin/business/tarieven · /admin/business/toeslagen · /admin/business/money-assumptions
+  /admin/business/insights · /admin/business/reporting
+  /admin/business/{board,forms,forms/[slug],reminders,instellingen,team,team/[id],integrations,integrations/outbox}
 
 Admin templates (PR-KLANT-4):
   /admin/business/templates · /admin/business/templates/new · /admin/business/templates/[id]
 
-Admin privacy (PR-AVG-1/2/3, super_admin):
+System (super_admin):
+  /admin/system
+  /admin/system/{users,users/new,users/[id],roles,errors,audit,webhooks,webhooks/[id],emails,inboxen,notifications,health}
   /admin/system/privacy-requests · /admin/system/privacy-requests/new · /admin/system/privacy-requests/[id]
-  /admin/system/privacy-requests/[id]/download (PR-AVG-2) · /admin/system/retention (PR-AVG-3)
+  /admin/system/retention
 
-API:
-  /api/health · /api/csp-report
-  /api/auth/[...nextauth]
-  /api/intake/chef · /api/intake/client
-  /api/chef-photo/[id]
-  /api/admin/r2/upload-url
+Chef portal:
+  /chef · /chef/shifts · /chef/shifts/[placementId] · /chef/open · /chef/availability · /chef/calendar
+  /chef/hours · /chef/hours/[placementId] · /chef/earnings · /chef/money · /chef/declaraties · /chef/facturen
+  /chef/profile · /chef/profile/compleet · /chef/documenten · /chef/onboarding
+  /chef/board · /chef/notifications · /chef/privacy
+
+Klant portal:
+  /client · /client/shifts · /client/shifts/[shiftId] (hub) · /client/week · /client/calendar
+  /client/shifts/[shiftId]/hours · /client/shifts/[shiftId]/rate
+  /client/request · /client/requests · /client/templates · /client/invoices · /client/invoices/[id]
+  /client/profile · /client/onboarding · /client/notifications · /client/privacy
+
+API routes, downloads and calendar feeds: Part 3.2.
 ```
 
 ## All current emails
 
+Templates in `src/emails/`. Who gets them and when: Part 4.1.
+
 ```
-MagicLinkEmail · PortalInviteEmail · RecoveryEmail
-ShiftProposedEmail · ShiftConfirmedClientEmail
-Hours* (9 templates, PR-CHEF-1) · ShiftConfirmedChefEmail · ShiftCancelledByChefClientEmail
-BillingEmailChangedKlantEmail (PR-KLANT-1, → OLD billing address)
-ClientChangeRequestAdminEmail · ClientChangeRequestOutcomeKlantEmail (PR-KLANT-2)
-ChefProposedKlantEmail (PR-KLANT-3, → klant on propose)
-RatingPendingKlantEmail (PR-KLANT-5, → klant after hours approved)
-PrivacyRequestReceivedAdminEmail · PrivacyRequestOutcomeEmail · PrivacyRequestExtensionEmail (PR-AVG-1)
-+ inline-React: client change-request admin notify · klant change outcome · submission-cancelled admin notify · klant-comment admin notify · template-change admin notify
+Sign-in:   MagicLinkEmail · PortalInviteEmail · RecoveryEmail
+Planning:  ShiftProposedEmail · ChefProposedKlantEmail · ChefWeekPlanningEmail · KlantWeekPlanningEmail
+           ShiftConfirmedChefEmail · ShiftConfirmedClientEmail · ShiftCancelledByChefClientEmail
+           ClientChangeRequestAdminEmail · ClientChangeRequestOutcomeKlantEmail
+Hours:     HoursSubmittedKlantEmail · HoursSignedChefEmail · HoursSignedAdminEmail · HoursRejectedByKlantChefEmail
+           HoursApprovedChefEmail · HoursApprovedKlantEmail · HoursRejectedByAdminEmail
+           HoursReminderChefEmail · HoursReminderKlantEmail · RatingPendingKlantEmail
+Money:     InvoiceKlantEmail · BillingEmailChangedKlantEmail (→ OLD billing address)
+Privacy:   PrivacyRequestReceivedAdminEmail · PrivacyRequestOutcomeEmail · PrivacyRequestExtensionEmail
+Other:     OwnerMessageEmail · ProfileDataRequestEmail
++ inline-React, written in the action itself: see the rows marked "(inline)" in Part 4.1
 ```
 
 ## All current audit actions
 
-```
-auth.signin · auth.portal_invited · auth.portal_activated · auth.password_set
-auth.totp_enrolled · auth.totp_verified · auth.totp_verify_failed
-auth.totp_rate_limited · auth.totp_reset_by_admin · auth.recovery_requested
-auth.password_reset · auth.totp_recovery_used · auth.internal_staff_invited
-auth.invite_rejected · auth.setup_incomplete_blocked
-auth.rate_limited
-chef_submissions.created · chef_submissions.converted
-client_submissions.created · client_submissions.converted
-chefs.created · chefs.updated · clients.created · clients.updated
-shifts.created · shifts.updated
-placements.proposed · placements.chef_accepted · placements.chef_rejected · placements.confirmed
-chef.availability_updated · chef.availability_range_updated
-client.portal_request_submitted
-client.profile_updated · client.change_requested · client.change_approved · client.change_rejected (PR-KLANT-1)
-client_submission.cancelled_by_client (PR-KLANT-2)
-client_shift_change.change_requested · .cancel_requested · .approved · .rejected (PR-KLANT-2)
-placement_comments.created (PR-KLANT-0 helper, wired PR-KLANT-3: klant comment + admin reply)
-shift_templates.created · .generated · .exception_added · .exception_removed · .activated · .paused (PR-KLANT-4)
-client.template_change_requested (PR-KLANT-4)
-ratings.created (PR-KLANT-5)
-privacy.request_created · .claimed · .identity_verified · .message_logged · .request_extended · .request_withdrawn · .fulfilled · .rejected (PR-AVG-1)
-privacy.export_generated · .export_download_link_created · .correction_applied · .erasure_executed · .erasure_partial (PR-AVG-2)
-retention.purge_executed · retention_policies.updated (PR-AVG-3)
-```
-
-## Planned audit actions
+Checked against the code. To list them yourself: search `src/` and `workers/` for `action: "` and `` action: ` ``.
 
 ```
-shift_hours.draft_created · shift_hours.submit
-shift_hours.client_signed · shift_hours.client_rejected
-shift_hours.admin_approved · shift_hours.admin_rejected
-shift_hours.admin_created (manual) · shift_hours.void
-shift_hour_corrections.created · shift_hour_corrections.approved
-placements.completed_auto · placements.chef_cancelled
-chef.profile_updated · chef.profile_change_requested · chef.profile_change_approved / .rejected
-chef_documents.uploaded · .verified · .rejected · .visibility_changed · .expiry_set · .expiry_warned
-consent.accepted
-privacy.request_created · privacy.request_fulfilled
-payroll_batches.created · .exported · .voided
-contact_log.created
-integration.outbox_enqueued · .outbox_retried · .outbox_failed
-email.message_recorded · email.event_recorded
-notification.created · notification.read · notification.suppressed
-backup_runs.created · backup_runs.failed
-restore_drills.created
-ratings.created (PR-KLANT-5)
-privacy.request_created · .claimed · .identity_verified · .message_logged · .request_extended · .request_withdrawn · .fulfilled · .rejected (PR-AVG-1)
-privacy.export_generated · .export_download_link_created · .correction_applied · .erasure_executed · .erasure_partial (PR-AVG-2)
-retention.purge_executed · retention_policies.updated (PR-AVG-3)
+Sign-in and accounts
+  auth.signin · auth.password_signin · auth.password_set · auth.password_reset · auth.rate_limited
+  auth.totp_enrolled · auth.totp_verified · auth.totp_verify_failed · auth.totp_rate_limited
+  auth.totp_disabled · auth.totp_disable_rejected · auth.totp_reset_by_admin · auth.totp_recovery_used
+  auth.recovery_requested · auth.recovery_code_failed · auth.setup_incomplete_blocked · auth.invite_rejected
+  portal.invite · portal.invite_email_failed · users.activate · users.disable · users.invite_internal
+  users.email_changed_by_admin · user.roles_updated · user.permission_set · role.created
+  role.permissions_updated · rbac.escalation_blocked · impersonation.start · impersonation.stop
+  user_settings.updated
+
+Intake, chefs, klanten
+  intake.triaged · intake.rejected · intake.fulfilled_by_shift · client.portal_request_submitted
+  client_submission.cancelled_by_client
+  chefs.create · chefs.update · chefs.contact_updated · chefs.intel_updated · chefs.owner_tags_updated
+  chefs.whatsapp_toggled · chefs.bulk_message_sent
+  chef.profile_updated · chef.profile_change_requested · chef.profile_change_approved · .profile_change_rejected
+  chef.onboarding_draft_saved · chef.onboarding_submitted
+  chef.availability_updated · .availability_range_updated · .availability_repeat_week · .availability_confirmed
+  chef.work_preferences_updated
+  chef_documents.upload_requested · .deleted · .expiry_warned · .expired_auto · client_documents.upload_requested
+  clients.create · clients.update · clients.update_type · clients.briefing_updated · clients.intel_updated
+  clients.favorite_chef · clients.unfavorite_chef · clients.block_chef · clients.unblock_chef
+  client.profile_updated · client.change_requested · client.change_approved
+  client.change_rejected · client.template_change_requested · client.onboarding_draft_saved
+  client.onboarding_submitted
+  contact_logs.created · profile_data_request.created · saved_search.created · saved_search.deleted
+
+Shifts and placements
+  shifts.create · shifts.updated · shifts.update_notes · shifts.cancelled · shift.completed
+  placements.propose · placements.publish · placements.chef_accepted · placements.chef_rejected
+  placements.confirmed (also .accepted · .rejected · .cancelled when the office sets it)
+  placements.chef_cancelled · placements.chef_valt_uit · placements.chef_return_signal
+  placements.compliance_override · placements.margin_override · placement.completed · placement.shift_reminder
+  placement_comments.created · match_intel.upsert
+  client_shift_change.change_requested · .cancel_requested · .approved · .rejected
+  shift_templates.created · .generated · .exception_added · .exception_removed · .activated · .paused
+  escalation.resolved · escalation.stood_down
+  agenda_event.created · .completed · .cancelled · agenda.quick_belofte
+  dashboard.signal.snooze · dashboard.signal.dismiss · ratings.created · ratings.internal_created
+
+Hours and money
+  shift_hours.draft_created · .submit · .client_signed · .client_rejected · .admin_approved · .admin_rejected
+  shift_hours.admin_edited · .voided · .reminder_chef · .reminder_klant
+  payroll_batches.created · payroll_batches.exported
+  invoices.generated · .line_added · .line_removed · .sent · .paid · .voided
+  chef_invoice.submitted · .approved · .rejected · .paid
+  betaalbatches.created · .file_generated · .marked_paid
+  chef_expense_claim.created · .approved · .rejected · chef_vacation_request.created · .approved · .rejected
+  surcharge_rules.upserted · surcharge_rules.deleted
+  business_settings.rate_card_updated · .money_assumptions_updated · .updated · settings.update
+
+Privacy and retention
+  privacy.request_created · .request_claimed · .identity_verified · .message_logged · .request_extended
+  privacy.request_withdrawn · .fulfilled · .rejected (PR-AVG-1)
+  privacy.export_generated · .export_download_link_created · .correction_applied · .erasure_executed
+  privacy.erasure_partial (PR-AVG-2)
+  retention.purge_executed · retention.outbox_pruned · retention.ai_embeddings_pruned
+  retention_policies.updated (PR-AVG-3)
+
+Assistant, messages, system
+  ai.tool_invoked · ai.tool_completed · ai.tool_blocked · ai.tool_failed · ai.cv_suggestions_written
+  ai.indexing_completed · ai.embeddings_purged · memory.proposal_accepted · memory.proposal_dismissed
+  inbound_messages.handled · inbound_messages.reopened · board_post.created · .deleted · .pin
+  forms.section_created · .section_deleted · .field_created · .field_updated · .field_deleted · .published
+  notification.route_updated · inboxes.created · .deleted · .access_granted · .access_revoked
+  reminder_rule.created · .updated · .toggled · .deleted
+  reminder.fired · .delivery_failed · .skipped_empty · .error · availability_reminder.sent
+  integration.outbox_delivered · integration.outbox_retried · webhook.replay · metrics_snapshot.run
+  worker.embedding_refresh · worker.payingit_sync_dryrun · worker.weekly_digest
+
+One-off scripts (imports: §1.37)
+  chefs.import · chefs.import_profiles · chefs.import_photos · chefs.import_pair_history · chefs.backfill_joined_at
+  clients.import · clients.import_briefings · profiles.import_knowledge · ops.import_legacy_archive
+  privacy.rawpayload_redacted
+
+In the code, but no screen or job reaches them today
+  escalation.opened (§1.33) · chef_expense_claims.approved (§1.32) · chef_invoice.concept_created
 ```
+
+No audit row today: accepting the data-use text (`consent_log` is the record, §1.29), claiming a spoed shift and raising a
+hand (`placements` / `shift_interests` are the record, §1.33 and §1.34) and the payment reminders
+(`invoices.reminderCount`, §1.30).
 
 ---
 
@@ -1207,8 +1793,8 @@ retention.purge_executed · retention_policies.updated (PR-AVG-3)
 
 The one-stop map: **workflow ↔ route ↔ server action ↔ email ↔ notification ↔
 migration ↔ AI playbook**. Use it to find where to fix or extend a behavior.
-Klant phase + the hours spine are fully indexed; older chef-phase workflows
-are covered by Parts 1–4 above.
+The klant phase is indexed here; for every other workflow, start at its section in
+Part 1 (each one names its route, function, mails and audit keys).
 
 ## 7.1 — Klant phase (PR-KLANT-0…5)
 
@@ -1221,11 +1807,11 @@ are covered by Parts 1–4 above.
 | Chef preview + comments §1.12 | hub + admin `shifts/[id]` | `proposePlacement` · `sendChefComment` · `replyComment` · `addPlacementComment` · `getMatchReasonsForPlacement` | ChefProposedKlantEmail + inline | chef_proposed | (0020 comments) | chef-preview-comment.md |
 | Recurring templates §1.13 | admin `templates[/new,/[id]]` · `/client/templates` | `createTemplate` · `add/removeException` · `toggleActive` · `requestTemplateChange` · worker `generate-recurring-shifts` | template-change inline | — | 0023 | recurring-shift-template-change.md |
 | Rating loop §1.14 | `/client/shifts/[shiftId]/rate` | `submitRatingAction` → `submitRating` (+ `approveHoursRow` trigger) | RatingPendingKlantEmail | rating_pending | 0024 | client-rating-feedback.md |
-| Privacy fulfillment §1.15 | admin `/admin/system/privacy-requests[/new,/[id]]` · `/chef/privacy` · `/client/privacy` | `createPrivacyRequest` · `claim/setIdentity/logMessage/extendSla/withdraw/decidePrivacyRequest` | PrivacyRequest{Received,Outcome,Extension}Email | privacy_request | 0025 | privacy-request.md |
+| Privacy fulfillment §1.15 | admin `/admin/system/privacy-requests[/new,/[id]]` · `/chef/privacy` · `/client/privacy` | `createPrivacyRequest` · `claim/setIdentity/logMessage/extendSla/withdraw/decidePrivacyRequest` | PrivacyRequest{ReceivedAdmin,Outcome,Extension}Email | — (mail only) | 0025 | privacy-request.md |
 | Privacy export/correct/erase §1.15 (PR-AVG-2) | admin `/admin/system/privacy-requests/[id][/download]` | `previewUserDataExport` · `buildUserDataExport` · `createExportDownloadLink` · `previewCorrection`/`applyCorrection` · `previewUserErasure`/`eraseUserData` · `getLegalHoldsForUser` · tombstones | (reuses Outcome email) | erasure_r2_failure | 0026 | privacy-request.md |
 | Retention purge §1.15 (PR-AVG-3) | worker `workers/retention.ts` · admin `/admin/system/retention` | retention worker (double-gated) · `updatePolicy` · `scripts/{seed-retention-policies,replay-erasure-tombstones}.mjs` | — | — | (uses 0026 tombstones) | retention-matrix.md · backup-erasure-policy.md |
-| Roster + intelligence (Cockpit PR-1) | admin `/admin/business/roster` | `roster-format` (`getShiftHealth`/`getShiftNextAction`/`getShiftWarnings`/`getFillState` + Amsterdam-DST bucketing, tunable `DEFAULT_ROSTER_SETTINGS`) · `RosterShiftCard` | — | — | (no migration) | plan: goofy-moseying-truffle |
-| Instellingen hub (Cockpit PR-1.7) | admin `/admin/account/instellingen` | `domain/user-settings` (getRosterSettings/saveRosterSettings, merge-over-defaults) · `integrations/prefs` setPref (Meldingen) · feeds roster intel + defaultView | — | (per-user notification_prefs toggles) | 0027 user_settings | plan: goofy-moseying-truffle |
+| Roster + intelligence (Cockpit PR-1) | admin `/admin/business/roster` | `roster-format` (`getShiftHealth`/`getShiftNextAction`/`getShiftWarnings`/`getFillState` + Amsterdam-DST bucketing, tunable `DEFAULT_ROSTER_SETTINGS`) · `RosterShiftCard` | — | — | (no migration) | — |
+| Instellingen hub (Cockpit PR-1.7) | admin `/admin/account/instellingen` | `domain/user-settings` (getRosterSettings/saveRosterSettings, merge-over-defaults) · `integrations/prefs` setPref (Meldingen) · feeds roster intel + defaultView | — | (per-user notification_prefs toggles) | 0027 user_settings | — |
 | Contact routing (seam) | (no UI V1) | `recipientsForClient` | (all klant mail) | — | 0020 | client-contact-routing.md |
 
 ## 7.2 — Seam helpers (one source of truth — touch these, not call sites)
@@ -1236,13 +1822,13 @@ are covered by Parts 1–4 above.
 | Visibility-scoped comments | `src/lib/domain/comments.ts` | hub thread + admin reply + chef view |
 | Klant shift status labels | `src/lib/client-shift-labels.ts` | hub + dashboard |
 | Match reasons | `src/lib/domain/matching.ts` `buildReasonsAndWarnings` | admin scoring + klant "Waarom voorgesteld?" |
-| Rating visibility | `src/lib/domain/ratings.ts` | admin (all) · chef (N≥5) · klant (none) |
+| Rating visibility | `src/lib/domain/ratings.ts` | admin (all) · chef (from `CHEF_AVERAGE_MIN_COUNT` ratings) · klant (none) |
 | Template date math | `src/lib/shift-template-format.ts` + worker `AT TIME ZONE` | admin preview + klant view + generation |
 
 ## 7.3 — AI assistant tool layer (LIVE — see §1.22)
 
-The owner AI assistant is **live** (PA-V1 + 2026-06 expansion + notes-RAG + Klant 360 + oversight + parallel tool calls): 47 tools in
-`src/lib/ai/tools/index.ts`, runtime in `src/lib/ai/runtime/**`, full flow in §1.22.
+The owner AI assistant is **live**: tools in `src/lib/ai/tools/index.ts` (names and risk tiers in
+`docs/STATE.generated.md`), runtime in `src/lib/ai/runtime/**`, background in §1.22, the path of one action in §1.36.
 Design contracts: `docs/ai/tool-contracts/` (client-tools · client-request-tools ·
 client-template-tools · rating-tools) · safety envelope `docs/ai/ai-safety-rules.md` ·
 RAG source rules `docs/ai/rag-source-catalog.md` (NEVER read `placements.notes` for
@@ -1254,6 +1840,8 @@ klant-facing answers) · RAG ingestion spec `docs/ai/rag-ingestion-contract.md`
 ## How to update this file
 
 - **Before** opening a PR: add new wiring rows here so reviewers can see linkage.
-- **After** PR merges: update Part 1/2/3 with shipped vs planned tag.
+- **After** PR merges: Part 1 describes what runs. A design that is not built stays in Part 2 with ❌ NOT BUILT; when it ships, move it to Part 1 and leave its old number in the table at the top of Part 2.
+- **Section numbers stay**: other documents point to them ("WORKFLOW §1.6"). Add new flows at the end of Part 1.
+- **No counts and no lists that the code can produce**: tables, jobs, tools, smokes and flags are in `docs/STATE.generated.md` (`npm run docs:state`).
 - **When** an audit action is renamed or removed: search this file + update.
 - The "Linkage checklists" (Part 5) are your pre-flight before adding anything new.

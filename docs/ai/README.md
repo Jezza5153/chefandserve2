@@ -1,7 +1,8 @@
 # `docs/ai/` — AI readiness for Chef & Serve
 
-> **The AI layer is LIVE** (since 2026-06): agent loop + ~90 registered tools (79 owner +
-> 10 portal, count via `scripts/smoke-ai-tools.mts`), RAG (nightly ingest + `knowledge.search`),
+> **The AI layer is built** (since 2026-06) but **no model call has worked since 27 July 2026**:
+> the OpenAI account has no credit. Built: agent loop + registered tools
+> (counts in [`../STATE.generated.md`](../STATE.generated.md)), RAG (nightly ingest + `knowledge.search`),
 > chat surfaces for owner/chef/klant, a 66-case eval that gates AI-touching PRs in CI, and the
 > proactive tier (watchdog · onboarding-nudge · daily briefing · inbound e-mail capture).
 > This folder is the contract + safety documentation FOR that live layer — read it before any
@@ -9,6 +10,7 @@
 
 **Companion docs (do not duplicate, link only):**
 - [`../../AI.md`](../../AI.md) — how the assistant works today: agent loop, tools, confirm gate, RAG, proactive jobs, known gaps. **Read that first.** This folder is the operational underbelly (per-tool contracts, safety rules, playbooks).
+- [`../../AI-FUTURE.md`](../../AI-FUTURE.md) — what the assistant must learn to do, in which order. [`claude-build-spec.md`](./claude-build-spec.md) — the move to Claude. Where a May plan in this folder says something else, these two win.
 - Counts of any kind (tools, eval cases, workers) live in [`../STATE.generated.md`](../STATE.generated.md) — never restate them here.
 - [`../../MEMORY.md`](../../MEMORY.md) — single source of truth for "what is currently shipped".
 - [`../../WORKFLOW.md`](../../WORKFLOW.md) — process map. Every workflow playbook here cites a section in WORKFLOW.md.
