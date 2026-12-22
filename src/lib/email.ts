@@ -1,63 +1,70 @@
 /**
- * Email sending helper — wraps Resend with consistent error handling +
- * best-effort logging to console (Phase 7 polish: log to messages table).
+ * Mail from the app: renders a React template and hands it to `mailer.ts`, which decides where it
+ * goes. Never call the mail service from anywhere else.
  *
- * All transactional emails route through here so we have one place to:
- *   - Switch sending domains (jezzacooks.com → chefandserve.nl at launch)
- *   - Add rate limiting if Resend quota becomes a concern
- *   - Add bounce/complaint webhook handling later
+ * Everybody the mail was for, copies too, gets a row in `email_messages` with what became of it.
+ * The caller's recordEmailMessage() adds what the mail was about.
  */
 
-import { Resend } from "resend";
+import { render } from "@react-email/components";
 
-import { env } from "@/lib/env";
-
-const resend = new Resend(env.RESEND_API_KEY);
-
-export type EmailAttachment = {
-  filename: string;
-  /** Raw bytes (Buffer) or base64 string — Resend accepts both. */
-  content: Buffer | string;
-  contentType?: string;
-};
+import { db } from "@/lib/db/client";
+import { errorLog } from "@/lib/db/schema";
+import { recordRecipients } from "@/lib/integrations/email";
+import { deliver, type MailAttachment } from "@/lib/mailer";
+import { officePhone, site } from "@/lib/site";
 
 export type SendEmailArgs = {
   to: string | string[];
   subject: string;
   react: React.ReactElement;
-  /** Optional reply-to (e.g. Maarten's email so chefs reply to him not noreply) */
+  /** Who gets the answer (e.g. Maarten). Left out: the office. */
   replyTo?: string;
   /** Optional CC (e.g. the owner, so Maarten keeps a copy of assistant-sent mail). */
   cc?: string | string[];
   /** Optional attachments (e.g. a week .ics so recipients add it to their calendar). */
-  attachments?: EmailAttachment[];
+  attachments?: MailAttachment[];
 };
 
-export type SendEmailResult =
-  | { ok: true; id: string }
-  | { ok: false; error: string };
+export type SendEmailResult = ({ ok: true; id: string } | { ok: false; error: string }) & {
+  /** Set when the mail did not go to the person: what happened to it instead. */
+  diverted?: string;
+};
+
+/** How a reader reaches the office: the number from the settings, or else the published one. */
+export function officeContact(): { email: string; phone: string | null } {
+  const phone = officePhone();
+  return { email: site.email, phone: phone === site.phone ? site.phoneDisplay : phone };
+}
 
 export async function sendEmail(args: SendEmailArgs): Promise<SendEmailResult> {
   try {
-    const result = await resend.emails.send({
-      from: env.RESEND_FROM_EMAIL,
-      to: Array.isArray(args.to) ? args.to : [args.to],
-      cc: args.cc ? (Array.isArray(args.cc) ? args.cc : [args.cc]) : undefined,
-      subject: args.subject,
-      react: args.react,
-      replyTo: args.replyTo,
-      attachments: args.attachments,
-    });
-    if (result.error) {
-      console.error("[email] Resend error:", result.error);
-      return { ok: false, error: result.error.message };
+    const { react, ...mail } = args;
+    const result = await deliver({ ...mail, html: await render(react), office: officeContact() });
+    if (result.ok || result.diverted) await recordRecipients([args.to, args.cc ?? []].flat(), result);
+    const diverted = result.diverted ? { diverted: result.diverted } : {};
+    if (!result.ok) {
+      console.error("[email] not sent:", result.error);
+      return { ok: false, error: result.error, ...diverted };
     }
-    return { ok: true, id: result.data?.id ?? "unknown" };
+    if (result.missed?.length) await logMissed(result.missed.length);
+    return { ok: true, id: result.id, ...diverted };
   } catch (e) {
     const msg = e instanceof Error ? e.message : "unknown send error";
     console.error("[email] send threw:", msg);
     return { ok: false, error: msg };
   }
+}
+
+/** Without the addresses: the error log is read by more people than the recipient lists. */
+async function logMissed(count: number): Promise<void> {
+  await db
+    .insert(errorLog)
+    .values({
+      message: `Mail geweigerd voor ${count} van de ontvangers, de anderen hebben hem wel gekregen`,
+      severity: "warning",
+    })
+    .catch(() => {});
 }
 
 /** Format a Date range as "Maandag 15 juni, 18:00–23:00". */

@@ -2,7 +2,7 @@
  * Native /contact-us message submission (PR-K2-2). Replaces the old `mailto:`
  * form so the message stays inside our system. Lands a client_submissions row
  * (source 'native_contact') — it shows in /admin/business/inbox alongside
- * staffing requests — and notifies the office (best-effort).
+ * staffing requests — and mails the office; if that mail fails the owners are told.
  *
  * Fixed-shape (NOT the form builder): it's a general "stuur een bericht", not a
  * structured intake. Mirrors the validation/insert/notify shape of
@@ -11,6 +11,9 @@
 
 import { db } from "@/lib/db/client";
 import { clientSubmissions } from "@/lib/db/schema";
+import { mailOfficeAboutLead, type Lead } from "@/lib/domain/lead-mail";
+import { isUrgent } from "@/lib/domain/urgent-words";
+import { recipientsForForm } from "@/lib/notifications";
 
 const MAX = 2000;
 function s(v: string | null | undefined): string | null {
@@ -64,33 +67,28 @@ export async function submitContactMessage(
     })
     .returning({ id: clientSubmissions.id });
 
-  // Best-effort office notification (mirrors the native-request notify).
-  try {
-    const { recipientsForForm } = await import("@/lib/notifications");
-    const to = await recipientsForForm("contact", "client_submission_received");
-    if (to.length > 0) {
-      const { sendEmail } = await import("@/lib/email");
-      const { createElement } = await import("react");
-      await sendEmail({
-        to,
-        subject: `✉️ Nieuw bericht via contact: ${name}`,
-        react: createElement(
-          "div",
-          null,
-          createElement("p", null, "Nieuw bericht via /contact-us."),
-          createElement("p", null, `Naam: ${name}`),
-          createElement("p", null, `Bedrijf: ${company ?? "—"}`),
-          createElement("p", null, `E-mail: ${email}`),
-          createElement("p", null, `Telefoon: ${phone ?? "—"}`),
-          createElement("p", null, `Rol: ${role ?? "—"}`),
-          createElement("p", null, `Bericht: ${message}`),
-          createElement("p", null, "Bekijk in de inbox (/admin/business/inbox)."),
-        ),
-      });
-    }
-  } catch {
-    // best-effort — the message already lives in the inbox
-  }
+  const lead: Lead = {
+    kind: "client",
+    submissionId: row.id,
+    name: company ?? name!,
+    source: "/contact-us",
+  };
+  await mailOfficeAboutLead({
+    lead,
+    recipients: () => recipientsForForm("contact", "client_submission_received"),
+    subject: `${isUrgent("", message!) ? "SPOED: " : ""}✉️ Nieuw bericht via contact: ${name}`,
+    lines: [
+      "Nieuw bericht via /contact-us.",
+      `Naam: ${name}`,
+      `Bedrijf: ${company ?? "—"}`,
+      `E-mail: ${email}`,
+      `Telefoon: ${phone ?? "—"}`,
+      `Rol: ${role ?? "—"}`,
+      `Bericht: ${message}`,
+      "Bekijk in de inbox (/admin/business/inbox).",
+    ],
+    eventKey: "client_submission_received",
+  });
 
   return { ok: true, submissionId: row.id };
 }

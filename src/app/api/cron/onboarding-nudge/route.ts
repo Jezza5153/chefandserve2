@@ -3,12 +3,12 @@
  *
  * Sweeps incomplete CHEF + CLIENT onboarding (read-model/onboarding + read-model/client-onboarding,
  * which return MISSING FIELD LABELS only — never PII), nudges each one in-app to finish, and sends
- * Maarten a "wie mist wat" summary. In-app notifications ONLY (no outbound email) — safe to
+ * the office a "wie mist wat" summary. In-app notifications ONLY (no outbound email) — safe to
  * dark-launch. Per-user throttle (6 days) so re-runs or a manual hit never spam the same person.
  *
  * WHY app-side (not a pure Railway worker): it reuses the shared read-models behind the `@/` alias,
  * which the standalone workers/ deploy can't import (same reason as daily-briefing / rag-ingest).
- * The scheduler is a thin ticker (workers/onboarding-nudge.ts) that POSTs this endpoint weekly.
+ * The scheduler is workers/supervisor.ts, which calls this endpoint weekly.
  *
  * Dark-launched: no-op unless ONBOARDING_NUDGE_ENABLED=true. Auth: Bearer CRON_SECRET (→ 401/503).
  */
@@ -20,9 +20,10 @@ import { and, eq, gt, inArray } from "drizzle-orm";
 import { sweepClientOnboarding } from "@/lib/ai/read-model/client-onboarding";
 import { sweepChefOnboarding } from "@/lib/ai/read-model/onboarding";
 import { db } from "@/lib/db/client";
-import { chefs, clients, notifications, users } from "@/lib/db/schema";
+import { chefs, clients, notifications } from "@/lib/db/schema";
 import { env } from "@/lib/env";
 import { createNotification } from "@/lib/integrations/notifications";
+import { officeUserIds, tellOffice } from "@/lib/notifications";
 
 export const dynamic = "force-dynamic";
 export const maxDuration = 60;
@@ -128,35 +129,26 @@ export async function GET(req: Request): Promise<Response> {
     }
   }
 
-  // --- OWNER: a "wie mist wat" summary for Maarten (throttled like the rest) ---
+  // --- OFFICE: a "wie mist wat" summary (throttled like the rest) ---
   let ownerNotified = false;
-  if (env.MAARTEN_EMAIL && (chefSweep.length || clientSweep.length)) {
-    const [owner] = await db
-      .select({ id: users.id })
-      .from(users)
-      .where(eq(users.email, env.MAARTEN_EMAIL))
-      .limit(1);
-    if (owner) {
-      const skip = await recentlyNudged([owner.id], OWNER_SUMMARY);
-      if (!skip.has(owner.id)) {
-        const parts: string[] = [];
-        if (chefSweep.length) parts.push(`${chefSweep.length} chef(s)`);
-        if (clientSweep.length) parts.push(`${clientSweep.length} klant(en)`);
-        const detail = [
-          chefSweep[0] ? `minst compleet: ${chefSweep[0].chef}` : "",
-          clientSweep[0] ? `klant: ${clientSweep[0].client}` : "",
-        ]
-          .filter(Boolean)
-          .join(" · ");
-        const res = await createNotification({
-          userId: owner.id,
-          type: OWNER_SUMMARY,
-          title: "Onboarding: openstaande gegevens",
-          body: `${parts.join(" en ")} missen nog verplichte gegevens${detail ? ` (${detail})` : ""}.`,
-          actionUrl: "/admin/business",
-        });
-        ownerNotified = res.ok;
-      }
+  if (chefSweep.length || clientSweep.length) {
+    const skip = await recentlyNudged(await officeUserIds("client_signal"), OWNER_SUMMARY);
+    if (skip.size === 0) {
+      const parts: string[] = [];
+      if (chefSweep.length) parts.push(`${chefSweep.length} chef(s)`);
+      if (clientSweep.length) parts.push(`${clientSweep.length} klant(en)`);
+      const detail = [
+        chefSweep[0] ? `minst compleet: ${chefSweep[0].chef}` : "",
+        clientSweep[0] ? `klant: ${clientSweep[0].client}` : "",
+      ]
+        .filter(Boolean)
+        .join(" · ");
+      ownerNotified = await tellOffice("client_signal", {
+        type: OWNER_SUMMARY,
+        title: "Onboarding: openstaande gegevens",
+        body: `${parts.join(" en ")} missen nog verplichte gegevens${detail ? ` (${detail})` : ""}.`,
+        actionUrl: "/admin/business",
+      });
     }
   }
 

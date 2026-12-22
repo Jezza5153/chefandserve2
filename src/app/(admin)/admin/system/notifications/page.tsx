@@ -1,9 +1,9 @@
 /**
  * /admin/system/notifications — per-event routing config.
  *
- * Super_admin only. Each event row shows current recipients (comma-separated
- * input), enabled toggle, last updater. Saves write the table + invalidate
- * the 60s cache.
+ * Super_admin only. Each event row shows the saved recipients (comma-separated
+ * input), who gets it now, enabled toggle, last updater. Saves write the table +
+ * invalidate the 60s cache.
  */
 
 import { eq } from "drizzle-orm";
@@ -18,6 +18,7 @@ import {
   FORM_ROUTES,
   invalidateCache,
   routeFor,
+  whoByDefault,
   type NotificationEvent,
 } from "@/lib/notifications";
 import { requirePermission } from "@/lib/permissions";
@@ -94,6 +95,9 @@ async function saveRoute(formData: FormData) {
   redirect(`/admin/system/notifications?saved=${event}`);
 }
 
+const labelOf = (key: string) =>
+  FORM_ROUTES.find((f) => f.key === key)?.label ?? EVENT_LABELS[key as NotificationEvent] ?? "deze route";
+
 export default async function NotificationsPage({
   searchParams,
 }: {
@@ -113,6 +117,7 @@ export default async function NotificationsPage({
   const dbRows = await db
     .select({
       event: notificationRoutes.event,
+      recipients: notificationRoutes.recipients,
       updatedAt: notificationRoutes.updatedAt,
       updatedByEmail: users.email,
     })
@@ -121,7 +126,7 @@ export default async function NotificationsPage({
   const meta = new Map(
     dbRows.map((r) => [
       r.event,
-      { updatedAt: r.updatedAt, email: r.updatedByEmail },
+      { recipients: r.recipients, updatedAt: r.updatedAt, email: r.updatedByEmail },
     ]),
   );
 
@@ -154,15 +159,20 @@ export default async function NotificationsPage({
         Notificatie-routes
       </h1>
       <p className="mt-4 max-w-2xl text-sm leading-relaxed text-ink-700 md:text-base">
-        Per gebeurtenis een lijst van ontvangers. Lege of uitgeschakelde
-        routes versturen niets — events worden wel ge-audit. Standaardwaarden
-        (uit env-vars) worden gebruikt zolang er geen rij in de tabel staat.
-        Wijzigingen actief binnen 60 seconden.
+        Hier staat per gebeurtenis wie op kantoor het hoort. Leeg = de mensen die
+        eronder staan, meestal alle actieve eigenaren. Uit = niemand. Een wijziging
+        werkt binnen 60 seconden.
+      </p>
+      <p className="mt-2 max-w-2xl text-sm leading-relaxed text-ink-700">
+        Een bericht in de app kan alleen naar iemand met een account. Heeft niemand in
+        de lijst een account, dan krijgen de eigenaren het. En een nieuwe aanmelding of
+        aanvraag die niet per mail weg kan, ook als de mail uit staat, melden we altijd
+        in de app aan de eigenaren.
       </p>
 
       {params.saved ? (
         <p className="mt-6 rounded border border-emerald-200 bg-emerald-50 px-4 py-2 text-sm text-emerald-800">
-          ✓ Opgeslagen voor <strong>{params.saved}</strong>.
+          ✓ Opgeslagen voor <strong>{labelOf(params.saved)}</strong>.
         </p>
       ) : null}
       {params.error === "bad-email" ? (
@@ -199,7 +209,7 @@ export default async function NotificationsPage({
                   </p>
                 ) : (
                   <span className="rounded-full bg-bg-gray px-2 py-0.5 text-[9px] font-medium uppercase tracking-wider text-ink-500">
-                    Standaard (env)
+                    Nog niet ingesteld
                   </span>
                 )}
               </div>
@@ -212,8 +222,8 @@ export default async function NotificationsPage({
                   <input
                     type="text"
                     name="recipients"
-                    defaultValue={r.recipients.join(", ")}
-                    placeholder="maarten@chefandserve.nl, gina@chefandserve.nl"
+                    defaultValue={m?.recipients.join(", ")}
+                    placeholder={`leeg = ${whoByDefault(r.event)}`}
                     className="w-full rounded border border-ink-200 bg-white px-3 py-2 font-mono text-xs text-ink-900 placeholder-ink-500 focus:border-burgundy focus:outline-none focus:ring-1 focus:ring-burgundy"
                   />
                 </label>
@@ -230,6 +240,9 @@ export default async function NotificationsPage({
 
               <div className="mt-4 flex items-center justify-between">
                 <p className="text-xs text-ink-500">
+                  {r.enabled && r.recipients.length > 0
+                    ? `Krijgt het nu: ${r.recipients.join(", ")}.`
+                    : "Nu krijgt niemand dit."}{" "}
                   Komma of spatie als scheiding tussen adressen.
                 </p>
                 <button
@@ -246,8 +259,8 @@ export default async function NotificationsPage({
 
       <h2 className="mt-12 font-serif text-2xl text-ink-900">Per formulier</h2>
       <p className="mt-2 max-w-2xl text-sm text-ink-700">
-        Stel afwijkende ontvangers in per formulier. Aan + leeg = gebruikt de
-        standaardroute van het event. Uit = stuurt niets voor dit formulier.
+        Alleen nodig als een formulier naar iemand anders moet. Leeg = dezelfde mensen
+        als bij de gebeurtenis hierboven. Uit = geen mail over dit formulier.
       </p>
       <div className="mt-4 space-y-4">
         {formRouteRows.map((f) => (
@@ -266,7 +279,7 @@ export default async function NotificationsPage({
               </div>
               {!f.hasRow ? (
                 <span className="rounded-full bg-bg-gray px-2 py-0.5 text-[9px] font-medium uppercase tracking-wider text-ink-500">
-                  Valt terug op {f.fallback}
+                  Volgt: {EVENT_LABELS[f.fallback]}
                 </span>
               ) : null}
             </div>
@@ -279,7 +292,7 @@ export default async function NotificationsPage({
                   type="text"
                   name="recipients"
                   defaultValue={f.recipients.join(", ")}
-                  placeholder="leeg = standaardroute"
+                  placeholder="leeg = zoals hierboven ingesteld"
                   className="w-full rounded border border-ink-200 bg-white px-3 py-2 font-mono text-xs text-ink-900 placeholder-ink-500 focus:border-burgundy focus:outline-none focus:ring-1 focus:ring-burgundy"
                 />
               </label>

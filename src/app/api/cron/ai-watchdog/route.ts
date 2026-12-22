@@ -2,14 +2,14 @@
  * GET /api/cron/ai-watchdog — the §6 decision-point watchdog (AI proposes work unprompted).
  *
  * Runs the three deterministic detectors (read-model/watchdog.ts) and turns each finding into an
- * owner notification WITH a ready-to-use draft/next step:
+ * office notification WITH a ready-to-use draft/next step:
  *   - stale open shift  → "overweeg tarief verhogen / selectie verbreden" + link to the shift
  *   - silent chef       → a check-in draft Maarten can send (or have the assistant polish)
  *   - low rating (≤2★)  → an apology/follow-up draft + link to the chef's page
  *
  * No auto-sends — drafts only; Maarten stays the actor (rollout step E/F boundary). Per-entity
- * throttle (6 days) so the same finding doesn't re-nag daily. Thin Railway ticker:
- * workers/ai-watchdog.ts. Dark-launched: no-op unless AI_WATCHDOG_ENABLED=true.
+ * throttle (6 days) so the same finding doesn't re-nag daily. Called by the job in
+ * workers/supervisor.ts. Dark-launched: no-op unless AI_WATCHDOG_ENABLED=true.
  * Auth: Bearer CRON_SECRET (503 without secret, 401 on mismatch).
  */
 import { timingSafeEqual } from "node:crypto";
@@ -19,9 +19,9 @@ import { and, eq, gt, inArray } from "drizzle-orm";
 
 import { runWatchdog } from "@/lib/ai/read-model/watchdog";
 import { db } from "@/lib/db/client";
-import { notifications, users } from "@/lib/db/schema";
+import { notifications } from "@/lib/db/schema";
 import { env } from "@/lib/env";
-import { createNotification } from "@/lib/integrations/notifications";
+import { tellOffice } from "@/lib/notifications";
 
 export const dynamic = "force-dynamic";
 export const maxDuration = 60;
@@ -43,8 +43,8 @@ function authorized(req: Request): boolean {
   return a.length === b.length && timingSafeEqual(a, b);
 }
 
-/** entityIds already notified for `type` within the throttle window. */
-async function recentlyNotified(ownerId: string, type: string, entityIds: string[]): Promise<Set<string>> {
+/** entityIds the office already heard about for `type` within the throttle window. */
+async function recentlyNotified(type: string, entityIds: string[]): Promise<Set<string>> {
   if (entityIds.length === 0) return new Set();
   const since = new Date(Date.now() - THROTTLE_DAYS * 24 * 60 * 60 * 1000);
   const rows = await db
@@ -52,7 +52,6 @@ async function recentlyNotified(ownerId: string, type: string, entityIds: string
     .from(notifications)
     .where(
       and(
-        eq(notifications.userId, ownerId),
         eq(notifications.type, type),
         gt(notifications.createdAt, since),
         inArray(notifications.entityId, entityIds),
@@ -74,11 +73,6 @@ export async function GET(req: Request): Promise<Response> {
   if (process.env.AI_WATCHDOG_ENABLED !== "true") {
     return NextResponse.json({ ok: true, skipped: "disabled" }, { status: 200 });
   }
-  if (!env.MAARTEN_EMAIL) {
-    return NextResponse.json({ ok: true, skipped: "no owner configured" }, { status: 200 });
-  }
-  const [owner] = await db.select({ id: users.id }).from(users).where(eq(users.email, env.MAARTEN_EMAIL)).limit(1);
-  if (!owner) return NextResponse.json({ ok: true, skipped: "owner not found" }, { status: 200 });
 
   const now = new Date();
   const findings = await runWatchdog(now);
@@ -86,11 +80,10 @@ export async function GET(req: Request): Promise<Response> {
 
   // 1) Stale open shifts → tariff/selection suggestion
   {
-    const skip = await recentlyNotified(owner.id, TYPES.staleShift, findings.staleOpenShifts.map((s) => s.shiftId));
+    const skip = await recentlyNotified(TYPES.staleShift, findings.staleOpenShifts.map((s) => s.shiftId));
     for (const s of findings.staleOpenShifts) {
       if (skip.has(s.shiftId)) continue;
-      const res = await createNotification({
-        userId: owner.id,
+      const told = await tellOffice("shift_alert", {
         type: TYPES.staleShift,
         title: `Dienst staat al ${s.openForHours} uur open`,
         body: `${s.role} bij ${s.client} (${fmtDay(s.startsAt)}) heeft nog ${s.openSlots} open plek(ken). Overweeg het tarief te verhogen of de selectie te verbreden — of vraag de assistent: "stel chefs voor voor deze dienst".`,
@@ -98,18 +91,17 @@ export async function GET(req: Request): Promise<Response> {
         entityType: "shifts",
         entityId: s.shiftId,
       });
-      if (res.ok) notified.staleShifts++;
+      if (told) notified.staleShifts++;
     }
   }
 
   // 2) Silent chefs → check-in draft
   {
-    const skip = await recentlyNotified(owner.id, TYPES.silentChef, findings.silentChefs.map((c) => c.chefId));
+    const skip = await recentlyNotified(TYPES.silentChef, findings.silentChefs.map((c) => c.chefId));
     for (const c of findings.silentChefs) {
       if (skip.has(c.chefId)) continue;
       const ago = c.lastSeenDays == null ? "nog nooit" : `${c.lastSeenDays} dagen geleden`;
-      const res = await createNotification({
-        userId: owner.id,
+      const told = await tellOffice("shift_alert", {
         type: TYPES.silentChef,
         title: `Al even geen contact met ${c.chef}`,
         body: `Laatste activiteit: ${ago}. Concept-checkin: "Hoi ${firstName(c.chef)}, alles goed? We hebben weer mooie diensten aankomen — heb je binnenkort weer zin en tijd? Groet, Maarten." Stuur 'm via de assistent of bel even.`,
@@ -117,17 +109,16 @@ export async function GET(req: Request): Promise<Response> {
         entityType: "chefs",
         entityId: c.chefId,
       });
-      if (res.ok) notified.silentChefs++;
+      if (told) notified.silentChefs++;
     }
   }
 
   // 3) Low ratings → apology/follow-up draft
   {
-    const skip = await recentlyNotified(owner.id, TYPES.lowRating, findings.lowRatings.map((r) => r.ratingId));
+    const skip = await recentlyNotified(TYPES.lowRating, findings.lowRatings.map((r) => r.ratingId));
     for (const r of findings.lowRatings) {
       if (skip.has(r.ratingId)) continue;
-      const res = await createNotification({
-        userId: owner.id,
+      const told = await tellOffice("client_signal", {
         type: TYPES.lowRating,
         title: `Lage beoordeling (${r.stars}★)${r.client ? ` van ${r.client}` : ""}`,
         body: `${r.chef ?? "Een chef"} kreeg ${r.stars}★. Concept-reactie: "Vervelend dat het niet aan de verwachting voldeed — we pakken dit intern op en denken voor de volgende keer graag mee over een passender match." Bel de klant even na en bekijk de feedback.`,
@@ -135,7 +126,7 @@ export async function GET(req: Request): Promise<Response> {
         entityType: "ratings",
         entityId: r.ratingId,
       });
-      if (res.ok) notified.lowRatings++;
+      if (told) notified.lowRatings++;
     }
   }
 

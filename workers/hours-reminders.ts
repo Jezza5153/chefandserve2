@@ -28,7 +28,7 @@
  * Run: `npx tsx workers/hours-reminders.ts`  (default → "disabled", exits 0)
  */
 
-import { audit, log, sendPlainEmail, sql } from "./_lib";
+import { audit, log, officeRecipients, sendPlainEmail, sql } from "./_lib";
 
 const APP = process.env.NEXT_PUBLIC_APP_URL ?? "https://chefandserve2.vercel.app";
 
@@ -46,19 +46,6 @@ async function isEnabled(): Promise<boolean> {
 }
 
 /* ---------- helpers ------------------------------------------------------- */
-
-/** recipientsFor() in raw SQL: the admin route row (if enabled) else MAARTEN_EMAIL. */
-async function adminRecipients(event: string): Promise<string[]> {
-  const rows = (await sql`
-    SELECT recipients, enabled FROM notification_routes WHERE event = ${event} LIMIT 1
-  `) as Array<{ recipients: string[]; enabled: boolean }>;
-  const row = rows[0];
-  if (row && row.enabled && Array.isArray(row.recipients) && row.recipients.length > 0) {
-    return row.recipients;
-  }
-  const m = process.env.MAARTEN_EMAIL?.trim();
-  return m ? [m] : [];
-}
 
 /** Has a reminder already fired for this hours row at this stage? (idempotency) */
 async function alreadySent(hoursId: string, action: string, stage: string): Promise<boolean> {
@@ -173,15 +160,18 @@ async function klantAndAdmin(): Promise<{ klant: number; admin: number }> {
   // LEFT JOIN the klant's notification_prefs so the 5d email honors the
   // 'hours_ready_to_sign' opt-out (AI_INTEGRATION: every worker send path
   // inherits the opt-out — same rule as recipientsForClient/shouldSendToUser).
+  // Same address as the first mail too: the contact for hours, else the main one.
   const rows = (await sql`
     SELECT sh.id, sh.shift_id, sh.submitted_at,
-           cl.email AS klant_email, cl.billing_email, cl.user_id AS klant_user_id,
+           COALESCE(hc.email, cl.email, cl.billing_email) AS klant_email, cl.user_id AS klant_user_id,
            cl.company_name, c.full_name AS chef_name,
            (np.prefs->>'hours_ready_to_sign') AS klant_hours_pref
     FROM shift_hours sh
     INNER JOIN clients cl ON cl.id = sh.client_id
     INNER JOIN chefs c    ON c.id = sh.chef_id
     LEFT JOIN notification_prefs np ON np.user_id = cl.user_id
+    LEFT JOIN client_contacts hc
+      ON hc.client_id = cl.id AND hc.role = 'hours_approval' AND hc.receives_notifications
     WHERE sh.status = 'submitted'
       AND sh.submitted_at < now() - interval '5 days'
     ORDER BY sh.submitted_at ASC
@@ -190,14 +180,13 @@ async function klantAndAdmin(): Promise<{ klant: number; admin: number }> {
     shift_id: string;
     submitted_at: string;
     klant_email: string | null;
-    billing_email: string | null;
     klant_user_id: string | null;
     company_name: string | null;
     chef_name: string;
     klant_hours_pref: string | null;
   }>;
 
-  const adminTo = await adminRecipients("hours_admin_force_approve_needed");
+  const adminTo = await officeRecipients("hours_admin_force_approve_needed");
   let klant = 0;
   let admin = 0;
 
@@ -207,6 +196,7 @@ async function klantAndAdmin(): Promise<{ klant: number; admin: number }> {
 
     // TIER 3 first — once a row crosses 10 days, escalate to admin (not the klant).
     if (ageD >= 10) {
+      if (adminTo.length === 0) continue;
       if (await alreadySent(r.id, "shift_hours.reminder_klant", "admin_10d")) continue;
       const subject = `Actie nodig: uren ${company} ${Math.floor(ageD)} dagen niet getekend`;
       const html = shell(
@@ -217,9 +207,11 @@ async function klantAndAdmin(): Promise<{ klant: number; admin: number }> {
         ],
         { href: `${APP}/admin/business/hours`, label: "Naar urenbeheer" },
       );
-      for (const to of adminTo) {
-        const res = await sendPlainEmail(to, subject, html);
-        if (!res.ok) log(`hours-reminders: admin email failed (${r.id}): ${res.error}`);
+      const res = await sendPlainEmail(adminTo, subject, html);
+      if (!res.ok) {
+        // Not written down as sent: tomorrow's run tries again.
+        log(`hours-reminders: admin email failed (${r.id}): ${res.error}`);
+        continue;
       }
       await audit("shift_hours.reminder_klant", "shift_hours", r.id, {
         stage: "admin_10d",
@@ -231,7 +223,7 @@ async function klantAndAdmin(): Promise<{ klant: number; admin: number }> {
 
     // TIER 2 — 5–10 day window: remind the klant to sign.
     if (await alreadySent(r.id, "shift_hours.reminder_klant", "klant_5d")) continue;
-    const to = r.klant_email ?? r.billing_email;
+    const to = r.klant_email;
     // Honor the klant's 'hours_ready_to_sign' email opt-out (mute = explicit
     // 'false'). The in-app notification + 10d admin escalation still fire.
     const emailMuted = r.klant_hours_pref === "false";

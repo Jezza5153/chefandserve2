@@ -6,18 +6,16 @@
  *
  * Idempotent by design: covered slots (incl. existing concepts) are skipped, so re-fires are
  * harmless. Dark-launched: no-op unless AI_PREPLAN_ENABLED=true. Auth: Bearer CRON_SECRET.
- * Thin Railway ticker: workers/ai-preplan.ts (daily 05:30 Amsterdam).
+ * Called by workers/supervisor.ts (daily 05:30 Amsterdam).
  */
 import { timingSafeEqual } from "node:crypto";
 
 import { NextResponse } from "next/server";
-import { eq } from "drizzle-orm";
 
-import { db } from "@/lib/db/client";
-import { users } from "@/lib/db/schema";
 import { autofillWeek } from "@/lib/domain/roster-autofill";
 import { env } from "@/lib/env";
 import { createNotification } from "@/lib/integrations/notifications";
+import { firstOwner } from "@/lib/notifications";
 
 export const dynamic = "force-dynamic";
 export const maxDuration = 120;
@@ -40,10 +38,7 @@ export async function GET(req: Request): Promise<Response> {
   if (process.env.AI_PREPLAN_ENABLED !== "true") {
     return NextResponse.json({ ok: true, skipped: "disabled" }, { status: 200 });
   }
-  if (!env.MAARTEN_EMAIL) {
-    return NextResponse.json({ ok: true, skipped: "no owner configured" }, { status: 200 });
-  }
-  const [owner] = await db.select({ id: users.id }).from(users).where(eq(users.email, env.MAARTEN_EMAIL)).limit(1);
+  const owner = await firstOwner();
   if (!owner) return NextResponse.json({ ok: true, skipped: "owner not found" }, { status: 200 });
 
   const start = new Date();

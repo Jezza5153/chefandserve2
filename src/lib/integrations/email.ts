@@ -7,15 +7,49 @@
  *   - Bouncing addresses surface on /admin/business/integrations
  *   - The product never silently misses a comms failure
  *
- * recordEmailMessage() runs right after every sendEmail() call site. The
- * providerMessageId is Resend's id from the send response. The webhook
- * handler later looks rows up by that id to update status.
+ * One row per person. sendEmail() writes the rows, with what became of the mail for each of them
+ * (recordRecipients). recordEmailMessage() runs right after every sendEmail() call site and adds
+ * what the mail was about. The webhook handler later looks the rows up by Resend's id.
  */
 
-import { and, desc, eq, gt, sql } from "drizzle-orm";
+import { and, desc, eq, gt, inArray, or, sql } from "drizzle-orm";
 
 import { db } from "@/lib/db/client";
 import { emailEvents, emailMessages } from "@/lib/db/schema";
+import type { MailResult } from "@/lib/mailer";
+
+/**
+ * One mail to several people has one id at Resend, and that column is unique. The first person
+ * has the id itself, the others the id with a number behind it.
+ */
+const keyOf = (id: string, place: number) => (place === 0 ? id : `${id}#${place + 1}`);
+/** More people than Resend takes in one mail, so this finds them all. */
+const ofMail = (id: string) =>
+  inArray(emailMessages.providerMessageId, Array.from({ length: 100 }, (_, place) => keyOf(id, place)));
+
+/** The name of a mail whose sender did not say what it was about (yet). */
+const UNNAMED = "Overig";
+
+const clean = (address: string) => address.trim().toLowerCase();
+
+/** Write down for everybody a mail was for what became of it. Never throws. */
+export async function recordRecipients(addresses: string[], result: MailResult): Promise<void> {
+  const missed = new Map((result.ok ? (result.missed ?? []) : []).map((m) => [clean(m.address), m.error]));
+  // The id belongs to the mail of somebody who did get it.
+  const people = [...new Set(addresses.map(clean))].sort((a, b) => Number(missed.has(a)) - Number(missed.has(b)));
+  await db
+    .insert(emailMessages)
+    .values(
+      people.map((toEmail, place) => ({
+        providerMessageId: result.ok ? keyOf(result.id, place) : null,
+        toEmail,
+        template: UNNAMED,
+        status: result.diverted ? ("suppressed" as const) : missed.has(toEmail) ? ("failed" as const) : ("sent" as const),
+        error: result.diverted ?? missed.get(toEmail),
+      })),
+    )
+    .catch((err) => console.error("[email] recordRecipients failed:", err instanceof Error ? err.message : "unknown"));
+}
 
 export type RecordEmailMessageArgs = {
   providerMessageId: string;
@@ -30,20 +64,46 @@ export type RecordEmailMessageArgs = {
   userId?: string;
 };
 
-/** Insert one row right after sendEmail() resolves with a providerMessageId. */
+/**
+ * Say what a mail was about, right after sendEmail(). Call it for one of the people or for each of
+ * them: whoever is not named yet gets the same subject. The status stays what sendEmail() saw.
+ */
 export async function recordEmailMessage(
   args: RecordEmailMessageArgs,
 ): Promise<{ ok: boolean; messageId?: string }> {
+  const toEmail = clean(args.toEmail);
+  const about = {
+    template: args.template,
+    eventKey: args.eventKey,
+    entityType: args.entityType,
+    entityId: args.entityId,
+  };
   try {
+    const named = await db
+      .update(emailMessages)
+      .set({
+        ...about,
+        userId: args.userId
+          ? sql`CASE WHEN ${emailMessages.toEmail} = ${toEmail} THEN ${args.userId} ELSE ${emailMessages.userId} END`
+          : undefined,
+      })
+      .where(
+        and(
+          ofMail(args.providerMessageId),
+          or(eq(emailMessages.toEmail, toEmail), eq(emailMessages.template, UNNAMED)),
+        ),
+      )
+      .returning({ id: emailMessages.id, toEmail: emailMessages.toEmail });
+    const own = named.find((row) => row.toEmail === toEmail);
+    if (own) return { ok: true, messageId: own.id };
+
+    // The row was not written when the mail left.
     const [row] = await db
       .insert(emailMessages)
       .values({
+        ...about,
         providerMessageId: args.providerMessageId,
-        toEmail: args.toEmail.trim().toLowerCase(),
-        template: args.template,
-        eventKey: args.eventKey,
-        entityType: args.entityType,
-        entityId: args.entityId,
+        toEmail,
         userId: args.userId,
         status: "sent", // Resend accepted; webhook will upgrade to delivered.
       })
@@ -115,21 +175,27 @@ export async function recordEmailEventFromWebhook(payload: {
     return { ok: false };
   }
 
-  const [msg] = await db
-    .select({ id: emailMessages.id, currentStatus: emailMessages.status })
+  const rows = await db
+    .select({ id: emailMessages.id, toEmail: emailMessages.toEmail })
     .from(emailMessages)
-    .where(eq(emailMessages.providerMessageId, providerMessageId))
-    .limit(1);
+    .where(ofMail(providerMessageId))
+    .orderBy(emailMessages.providerMessageId);
+  const [msg] = rows;
 
   if (!msg) {
-    // We didn't record the send (e.g. Auth.js sent it directly). Log and
+    // We didn't record the send (e.g. a worker sent it). Log and
     // skip — nothing to update.
     return { ok: false };
   }
 
+  // The report is about the people it names. When it names nobody we know: the first.
+  const named = [payload.data.to ?? []].flat().map((address) => clean(String(address)));
+  const about = rows.filter((row) => named.includes(row.toEmail));
+  const ids = (about.length > 0 ? about : [msg]).map((row) => row.id);
+
   // Always append the raw event for audit/debug.
   await db.insert(emailEvents).values({
-    messageId: msg.id,
+    messageId: ids[0]!,
     providerEventType: payload.type,
     payloadJson: payload as unknown as Record<string, unknown>,
   });
@@ -139,15 +205,15 @@ export async function recordEmailEventFromWebhook(payload: {
     await db
       .update(emailMessages)
       .set({ status: newStatus, lastEventAt: new Date() })
-      .where(eq(emailMessages.id, msg.id));
+      .where(inArray(emailMessages.id, ids));
   } else {
     await db
       .update(emailMessages)
       .set({ lastEventAt: new Date() })
-      .where(eq(emailMessages.id, msg.id));
+      .where(inArray(emailMessages.id, ids));
   }
 
-  return { ok: true, messageId: msg.id };
+  return { ok: true, messageId: ids[0] };
 }
 
 /** Bounces in the last N days (admin home + integrations control room). */

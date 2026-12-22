@@ -1,19 +1,19 @@
 /**
  * Weekly digest — Monday 8am.
  *
- * Emails Maarten a summary of:
+ * Emails the office a summary of:
  *   - New chef/client submissions in the last 7 days
  *   - Shifts confirmed
  *   - Open shifts needing chefs
  *   - Hours waiting approval
  */
-import { sql, sendPlainEmail, audit, log, fmtDate } from "./_lib";
+import { sql, sendPlainEmail, officeRecipients, audit, log, fmtDate } from "./_lib";
 
 async function main() {
   log("weekly-digest start");
-  const recipient = process.env.MAARTEN_EMAIL;
-  if (!recipient) {
-    log("MAARTEN_EMAIL not set — skipping");
+  const recipients = await officeRecipients("weekly_digest");
+  if (recipients.length === 0) {
+    log("nobody gets the weekly mail — skipping");
     process.exit(0);
   }
 
@@ -42,7 +42,7 @@ async function main() {
   `;
 
   // Money + KPIs from the nightly metrics snapshot (client_metrics_daily) +
-  // the "te factureren" backlog (approved hours not yet on an invoice).
+  // the "te factureren" backlog (approved hours, in payroll or not, that are on no live invoice).
   const thisWeek = await sql`
     SELECT COALESCE(SUM(spend_cents),0)::bigint AS rev,
            COALESCE(SUM(margin_cents),0)::bigint AS margin,
@@ -58,8 +58,9 @@ async function main() {
   const unbilled = await sql`
     SELECT COALESCE(SUM(ROUND(sh.worked_minutes / 60.0 * sh.client_rate_cents)),0)::bigint AS cents
     FROM shift_hours sh
-    LEFT JOIN invoice_lines il ON il.shift_hours_id = sh.id
-    WHERE sh.status = 'admin_approved' AND il.id IS NULL
+    LEFT JOIN invoice_lines il
+      ON il.shift_hours_id = sh.id AND il.kind = 'hours' AND il.released_at IS NULL
+    WHERE sh.status IN ('admin_approved', 'exported') AND il.id IS NULL
   `;
   const topClient = await sql`
     SELECT c.company_name AS name, COALESCE(SUM(cmd.spend_cents),0)::bigint AS rev
@@ -133,21 +134,21 @@ async function main() {
       </p>
 
       <p style="margin-top: 32px; font-size: 11px; color: #888;">
-        Verstuurd door de weekly-digest worker · ${new Date().toLocaleString("nl-NL")}
+        Verstuurd door de weekly-digest worker · ${new Date().toLocaleString("nl-NL", { timeZone: "Europe/Amsterdam" })}
       </p>
     </div>
   `;
 
   const result = await sendPlainEmail(
-    recipient,
+    recipients,
     "Chef & Serve — weekoverzicht",
     html,
   );
 
   if (result.ok) {
-    log(`digest sent to ${recipient}`);
+    log(`digest sent to ${recipients.length} people`);
     await audit("worker.weekly_digest", "system", null, {
-      recipient,
+      recipients: recipients.length,
       newChefs: newChefs[0]?.n,
       newClients: newClients[0]?.n,
       revenueCents: revNow,

@@ -4,7 +4,8 @@
  */
 import { config } from "dotenv";
 import { neon, type NeonQueryFunction } from "@neondatabase/serverless";
-import { Resend } from "resend";
+
+import { deliver, type MailResult } from "./_mailer";
 
 config({ path: ".env.local" });
 
@@ -16,15 +17,12 @@ export const sql: NeonQueryFunction<false, false> = neon(
   process.env.DATABASE_URL_UNPOOLED,
 );
 
-export const resend = process.env.RESEND_API_KEY
-  ? new Resend(process.env.RESEND_API_KEY)
-  : null;
-
 export function fmtDate(d: Date | string): string {
   return new Date(d).toLocaleDateString("nl-NL", {
     weekday: "short",
     day: "numeric",
     month: "short",
+    timeZone: "Europe/Amsterdam",
   });
 }
 
@@ -67,27 +65,61 @@ export async function logError(args: {
   `;
 }
 
-export async function sendPlainEmail(
-  to: string,
-  subject: string,
-  html: string,
-): Promise<{ ok: boolean; error?: string }> {
-  if (!resend) return { ok: false, error: "RESEND_API_KEY not set" };
-  if (!process.env.RESEND_FROM_EMAIL) {
-    return { ok: false, error: "RESEND_FROM_EMAIL not set" };
+/**
+ * Who at the office gets the mail about an event: recipientsFor() of src/lib/notifications.ts in
+ * SQL, for the events that workers mail about. Change both. Empty: switched off on
+ * /admin/system/notifications, or nobody to send it to, and that last one is in the error log.
+ */
+export async function officeRecipients(event: string): Promise<string[]> {
+  const [route] = await sql`SELECT recipients, enabled FROM notification_routes WHERE event = ${event}`;
+  if (route?.enabled === false) return [];
+
+  const chosen = cleanAddresses(route?.recipients ?? []);
+  const left = await sql`SELECT lower(email) AS email FROM users WHERE status = 'disabled' AND lower(email) = ANY(${chosen})`;
+  const working = chosen.filter((address) => !left.some((user) => user.email === address));
+  if (working.length > 0) return working;
+
+  const technical = event === "error_critical";
+  for (const role of technical ? ["super_admin", "owner"] : ["owner"]) {
+    const people = await sql`
+      SELECT email FROM users u
+      WHERE status = 'active' AND EXISTS (
+        SELECT 1 FROM user_roles ur JOIN roles r ON r.id = ur.role_id WHERE ur.user_id = u.id AND r.key = ${role}
+      )
+      ORDER BY created_at, id
+    `;
+    if (people.length > 0) return cleanAddresses(people.map((person) => person.email));
   }
-  try {
-    const r = await resend.emails.send({
-      from: process.env.RESEND_FROM_EMAIL,
-      to: [to],
-      subject,
-      html,
-    });
-    if (r.error) return { ok: false, error: r.error.message };
-    return { ok: true };
-  } catch (e) {
-    return { ok: false, error: e instanceof Error ? e.message : "send failed" };
+
+  const { MAARTEN_EMAIL, JEZZA_EMAIL } = process.env;
+  const fromSettings = cleanAddresses([technical ? JEZZA_EMAIL : MAARTEN_EMAIL]);
+  if (fromSettings.length === 0) {
+    await logError({ message: `Niemand op kantoor krijgt de mail "${event}": er is geen ontvanger en geen actieve eigenaar` });
   }
+  return fromSettings;
+}
+
+function cleanAddresses(addresses: (string | undefined)[]): string[] {
+  const clean = addresses.map((address) => address?.trim().toLowerCase() ?? "");
+  return [...new Set(clean.filter((address) => /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(address)))];
+}
+
+/** As in src/lib/site.ts, which this deploy cannot read. */
+const OFFICE = { email: "info@chefandserve.nl", phone: "+31 6 25 18 23 59" };
+
+/**
+ * Held back means that this deploy does not know it is production. Then the job stops with an
+ * error, so the health page says why, and nobody is written down as reminded.
+ */
+export async function sendPlainEmail(to: string | string[], subject: string, html: string): Promise<MailResult> {
+  const result = await deliver({ to, subject, html, office: OFFICE });
+  if (!result.ok && result.diverted) {
+    console.error(`MailError: ${result.error} Is dit de echte omgeving? Zet dan APP_ENV=production op Railway.`);
+    process.exit(1);
+  }
+  if (result.diverted) log(result.diverted);
+  if (result.ok && result.missed?.length) log(`mail geweigerd voor ${result.missed.length} van de ontvangers`);
+  return result;
 }
 
 export function log(...args: unknown[]) {

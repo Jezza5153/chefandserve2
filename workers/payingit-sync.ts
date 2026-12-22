@@ -5,20 +5,20 @@
  * until Maarten has their integration call — this worker never sends anything
  * to Payingit. It exists to give an accurate weekly picture of what IS waiting
  * to be paid out, so:
- *   1. Selects admin-approved hours not yet exported to Payingit
- *   2. Logs them to console (so we can see what WOULD be pushed)
- *   3. Sends Maarten an email summary
+ *   1. Selects approved hours that are in no live payroll batch. Not those of a chef who
+ *      sends their own invoice: they are paid through /admin/business/betalingen
+ *   2. Logs how many there are
+ *   3. Sends the office an email summary
  *   4. Audit-logs the dry-run
  *
- * SOURCE OF TRUTH: the `shift_hours` table (status='admin_approved' +
- * payingit_exported_at IS NULL) — the same rows the /admin/business/payroll
- * batch builder picks up. (Earlier this queried completed placements as a proxy
- * because the hours table didn't exist yet; it does now, so the summary is real.)
+ * SOURCE OF TRUTH: the `shift_hours` table, with the same conditions as
+ * getPayrollPreview() behind /admin/business/payroll. That page asks what to do with a chef
+ * who works both ways; this mail counts those hours.
  *
  * When the real Payingit integration ships, add the actual push where the
  * "ACTUAL PUSH" comment is below.
  */
-import { sql, sendPlainEmail, audit, log } from "./_lib";
+import { sql, sendPlainEmail, officeRecipients, audit, log } from "./_lib";
 
 async function main() {
   log("payingit-sync start (DRY-RUN)");
@@ -34,6 +34,11 @@ async function main() {
     INNER JOIN clients cl ON cl.id = h.client_id
     WHERE h.status = 'admin_approved'
       AND h.payingit_exported_at IS NULL
+      AND c.employment_type IS DISTINCT FROM 'zzp'
+      AND NOT EXISTS (
+        SELECT 1 FROM payroll_batch_lines l
+        WHERE l.shift_hours_id = h.id AND l.status <> 'void'
+      )
     ORDER BY s.starts_at DESC
   ` as Array<{
     id: string;
@@ -55,17 +60,10 @@ async function main() {
   }
 
   // ACTUAL PUSH TO PAYINGIT WOULD HAPPEN HERE (deferred — no real push yet).
-  // For now we just log + email a summary.
-  const summary = pending
-    .map(
-      (r) =>
-        `  ${r.chef_name} @ ${r.company_name} · ${new Date(r.starts_at).toLocaleDateString("nl-NL")} · ${r.role_needed}`,
-    )
-    .join("\n");
-  log("Dry-run summary:\n" + summary);
-
-  const recipient = process.env.MAARTEN_EMAIL;
-  if (recipient) {
+  // For now we just email a summary.
+  const recipients = await officeRecipients("weekly_digest");
+  let mailed = true;
+  if (recipients.length > 0) {
     const html = `
       <div style="font-family: -apple-system, sans-serif; max-width: 560px; margin: 0 auto; padding: 20px;">
         <h1 style="font-family: Georgia, serif; color: #29292A;">Payingit sync (dry-run)</h1>
@@ -81,18 +79,19 @@ async function main() {
           ${pending
             .map(
               (r) =>
-                `<li><strong>${r.chef_name}</strong> @ ${r.company_name} — ${new Date(r.starts_at).toLocaleDateString("nl-NL")} · ${r.role_needed}</li>`,
+                `<li><strong>${r.chef_name}</strong> @ ${r.company_name} — ${new Date(r.starts_at).toLocaleDateString("nl-NL", { timeZone: "Europe/Amsterdam" })} · ${r.role_needed}</li>`,
             )
             .join("")}
         </ul>
       </div>
     `;
     const sendResult = await sendPlainEmail(
-      recipient,
+      recipients,
       `[Dry-run] Payingit-sync: ${pending.length} uren wachten op uitbetaling`,
       html,
     );
-    log(`email send: ${sendResult.ok ? "ok" : `fail ${sendResult.error}`}`);
+    log(sendResult.ok ? "email send: ok" : `email send FAILED: ${sendResult.error}`);
+    mailed = sendResult.ok;
   }
 
   await audit("worker.payingit_sync_dryrun", "system", null, {
@@ -100,7 +99,7 @@ async function main() {
     mode: "DRY_RUN",
   });
 
-  process.exit(0);
+  process.exit(mailed ? 0 : 1);
 }
 
 main().catch((e) => {

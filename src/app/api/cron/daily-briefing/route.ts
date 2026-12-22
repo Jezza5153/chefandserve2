@@ -1,15 +1,13 @@
 /**
  * GET /api/cron/daily-briefing — assembles the owner's "dagstart" (yesterday recap + today
  * forecast, see read-model/briefing.ts) and delivers it: in-app notification + e-mail to
- * Maarten, plus a gated WhatsApp hook (lights up once a Meta-approved template lands).
+ * the first owner, plus a gated WhatsApp hook (lights up once a Meta-approved template lands).
  *
  * WHY app-side and not a Railway worker: the briefing reuses the shared read-model (shifts /
  * shift_hours / placement_comments / documents) behind the `@/` alias, which the standalone
- * `workers/` deploy can't import (same reason rag-ingest lives here). So the SCHEDULER is a thin
- * Railway ticker (`workers/daily-briefing.ts`, hourly, Europe/Amsterdam) that reads the owner's
- * chosen hour from business_settings and POSTs THIS endpoint at that hour. The endpoint does the
- * work and is idempotent — `lastSentDate` guards against a double-fire (so a manual hit + the
- * ticker can't double-send on the same day).
+ * `workers/` deploy can't import (same reason rag-ingest lives here). The worker supervisor calls
+ * THIS endpoint every hour. It sends from the owner's chosen hour on (Europe/Amsterdam). When
+ * nothing arrived it tries again an hour later; `lastSentDate` keeps it at one a day.
  *
  * Auth: Vercel-Cron-style `Authorization: Bearer <CRON_SECRET>`. No secret → 503. The send is
  * gated on the owner's opt-in (business_settings 'daily_briefing'.enabled, default OFF).
@@ -17,16 +15,14 @@
 import { timingSafeEqual } from "node:crypto";
 
 import { NextResponse } from "next/server";
-import { eq } from "drizzle-orm";
 
 import { env } from "@/lib/env";
-import { db } from "@/lib/db/client";
-import { users } from "@/lib/db/schema";
 import { getDailyBriefingConfig, setSettingValue, SETTING_KEYS } from "@/lib/business-settings";
 import { buildDailyBriefing } from "@/lib/ai/read-model/briefing";
 import { createNotification } from "@/lib/integrations/notifications";
 import { sendEmail } from "@/lib/email";
 import { recordEmailMessage } from "@/lib/integrations";
+import { firstOwner } from "@/lib/notifications";
 import { OwnerMessageEmail } from "@/emails/OwnerMessageEmail";
 
 export const dynamic = "force-dynamic";
@@ -40,14 +36,6 @@ function authorized(req: Request): boolean {
   const a = Buffer.from(header);
   const b = Buffer.from(expected);
   return a.length === b.length && timingSafeEqual(a, b);
-}
-
-/** Resolve Maarten's user id by the configured MAARTEN_EMAIL (env-required + his account
- *  exists in prod). Null → the endpoint reports "no owner to brief" and no-ops gracefully. */
-async function resolveOwnerUserId(): Promise<string | null> {
-  if (!env.MAARTEN_EMAIL) return null;
-  const [u] = await db.select({ id: users.id }).from(users).where(eq(users.email, env.MAARTEN_EMAIL)).limit(1);
-  return u?.id ?? null;
 }
 
 export async function GET(req: Request): Promise<Response> {
@@ -64,6 +52,11 @@ export async function GET(req: Request): Promise<Response> {
   }
 
   const now = new Date();
+  const hour = Number(
+    new Intl.DateTimeFormat("en-GB", { hour: "2-digit", hourCycle: "h23", timeZone: "Europe/Amsterdam" }).format(now),
+  );
+  if (hour < cfg.hour) return NextResponse.json({ ok: true, waitsUntilHour: cfg.hour }, { status: 200 });
+
   try {
     const briefing = await buildDailyBriefing(now);
 
@@ -72,9 +65,9 @@ export async function GET(req: Request): Promise<Response> {
       return NextResponse.json({ ok: true, skipped: "already_sent", date: briefing.date }, { status: 200 });
     }
 
-    const ownerId = await resolveOwnerUserId();
-    if (!ownerId) {
-      return NextResponse.json({ ok: false, error: "no owner user to brief" }, { status: 200 });
+    const owner = await firstOwner();
+    if (!owner) {
+      return NextResponse.json({ ok: false, error: "no owner user to brief" }, { status: 500 });
     }
 
     const subject = `Je dagstart — ${now.toLocaleDateString("nl-NL", { weekday: "long", day: "numeric", month: "long" })}`;
@@ -82,7 +75,7 @@ export async function GET(req: Request): Promise<Response> {
 
     if (cfg.channels.app) {
       const r = await createNotification({
-        userId: ownerId,
+        userId: owner.id,
         type: "daily_briefing",
         title: "Je dagstart staat klaar",
         body: briefing.text,
@@ -90,9 +83,9 @@ export async function GET(req: Request): Promise<Response> {
       });
       sent.app = r.ok;
     }
-    if (cfg.channels.email && env.MAARTEN_EMAIL) {
+    if (cfg.channels.email) {
       const r = await sendEmail({
-        to: env.MAARTEN_EMAIL,
+        to: owner.email,
         subject,
         react: OwnerMessageEmail({ title: subject, body: briefing.text }),
       });
@@ -102,7 +95,7 @@ export async function GET(req: Request): Promise<Response> {
       if (r.ok && r.id) {
         await recordEmailMessage({
           providerMessageId: r.id,
-          toEmail: env.MAARTEN_EMAIL,
+          toEmail: owner.email,
           template: "OwnerMessageEmail",
           eventKey: "daily_briefing",
         }).catch(() => {});
@@ -112,6 +105,12 @@ export async function GET(req: Request): Promise<Response> {
     if (cfg.channels.whatsapp) {
       // Hook is ready; actual send is gated on a Meta-approved template (sent.dm).
       sent.whatsapp = cfg.whatsappTo ? "gated:awaiting_template_approval" : "skipped:no_recipient";
+    }
+
+    const results = [sent.app, sent.email].filter((r) => r !== undefined);
+    const refused = results.some((r) => r !== true);
+    if (refused && !results.includes(true)) {
+      return NextResponse.json({ ok: false, error: "dagstart niet verstuurd", sent }, { status: 502 });
     }
 
     // Record the dedup marker (preserves the rest of the config).
@@ -124,10 +123,15 @@ export async function GET(req: Request): Promise<Response> {
         whatsappTo: cfg.whatsappTo,
         lastSentDate: briefing.date,
       },
-      ownerId,
+      owner.id,
     );
 
-    return NextResponse.json({ ok: true, date: briefing.date, hasUrgent: briefing.hasUrgent, sent }, { status: 200 });
+    return NextResponse.json(
+      refused
+        ? { ok: false, error: "dagstart niet helemaal verstuurd", sent }
+        : { ok: true, date: briefing.date, hasUrgent: briefing.hasUrgent, sent },
+      { status: refused ? 502 : 200 },
+    );
   } catch (e) {
     return NextResponse.json(
       { ok: false, error: e instanceof Error ? e.message : "briefing failed" },
