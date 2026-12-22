@@ -24,23 +24,23 @@ tweede staat werk met een schakelaar: de code is er, en iemand moet besluiten of
 | --- | --- | --- |
 | **Chefs betalen met een bankbestand (SEPA)** | 🟠 half af | Het eigen rekeningnummer van het bedrijf kun je nergens invullen. Daardoor komt het bankbestand er nog niet uit. |
 | **Toeslagen (avond, weekend, feestdag, spoed)** | 🟠 half af | Ze worden berekend en bewaard, maar staan niet op de factuur en niet in de uitbetaling. |
-| **Aanmaningen bij te late facturen** | 🟠 half af | Niets verstuurt ze op een vast moment, en er is geen scherm dat laat zien wie er een krijgt. Zit ook achter `INVOICE_REMINDERS_ENABLED`. |
-| **Declaraties na je goedkeuring** | 🟠 half af | Een goedgekeurde declaratie wordt niet vanzelf uitbetaald en niet doorbelast aan de klant. |
+| **Aanmaningen bij te late facturen** | 🟠 half af | Niets verstuurt ze op een vast moment, en er is geen scherm dat laat zien wie er een krijgt. Met `INVOICE_REMINDERS_ENABLED` kijkt het alleen wie er een zou krijgen; versturen vraagt ook `INVOICE_REMINDERS_SEND`. |
+| **Declaraties na je goedkeuring** | 🟠 half af | Goedkeuren zet alleen de status. Uitbetalen doe je met de hand, en je kunt nergens invullen wat de klant ervan betaalt; daardoor komt ze niet op de factuur. |
 | **Documenten goedkeuren en vervaldatums bewaken** | 🟠 half af | Er is geen knop om een document goed te keuren en geen veld voor de vervaldatum. Er komt dus nooit een waarschuwing. |
 | **Uren corrigeren nadat ze zijn geëxporteerd** | 🟠 half af | Alleen de tabel bestaat. Er is geen scherm en er schrijft nog niets naar die tabel. |
-| **Uitbetaling van chefs op de loonlijst** | 🟠 half af | Zzp-chefs lopen via Betalingen. Voor chefs op de loonlijst is nog geen route gekozen; op vrijdag komt er alleen een overzichtsmail. |
+| **Uitbetaling van chefs op de loonlijst** | 🟠 half af | Je zet de uren per periode klaar en downloadt ze als CSV. Er is nog geen koppeling met een loonpakket: wat er daarna mee gebeurt, doe je met de hand. |
 | **Contactpersonen per klant** | 🟠 half af | De klantmail gebruikt ze al. Er is geen scherm om ze te bekijken of te wijzigen. |
 | **Factuur als pdf** | 🟠 half af | De factuur staat in het klantportaal en in de mail. Er wordt geen pdf gemaakt. |
 | **Dispuut: was de chef er?** | 🟠 half af | De pagina werkt, maar geen enkele knop of link brengt je erheen. |
 | **Privacyteksten voor chefs en klanten** | 🟠 half af | De teksten op de site zijn een concept en wachten op een jurist. |
 | **WhatsApp-berichten** | 🟠 half af | Alleen het voorstel voor een nieuwe dienst is aangesloten, achter `CHEF_WHATSAPP_ENABLED`. |
 | **Errors** | 🟠 half af | Geen paginering en geen knop om een fout als opgelost te markeren, terwijl het dashboard wel telt wat nog niet is opgelost. |
-| **Outbox naar externe systemen** | 🟠 half af | Alleen interne gebeurtenissen worden afgeleverd. Alles voor een loon- of boekhoudpakket blijft klaarstaan tot die koppeling er is. |
+| **Outbox naar externe systemen** | 🟠 half af | Alleen interne gebeurtenissen, pushberichten en WhatsApp worden afgeleverd. Een bericht voor een loon- of boekhoudpakket wordt afgesloten als 'overgeslagen', met de reden erbij, tot die koppeling er is. |
 | **Signalering rond verjaardagen, ID en inactiviteit** | 🟠 half af | Regelmail gaat als platte tekst, en de regel "certificaat verloopt" vindt niets zolang documenten niet goedgekeurd kunnen worden. |
 | **Meldingen uitzetten als medewerker** | 🟠 half af | De schakelaars bij je eigen instellingen worden bewaard, maar bij het versturen wordt er nog niet naar gekeken. Voor klanten werkt uitzetten wel. |
 | **Week- en foutenmail** | 🟠 half af | De ontvangers staan vast in de omgevingsinstellingen, niet in het scherm waar je de andere ontvangers kiest. |
 | **Omgevingsvariabelen valideren bij opstarten** | 🟠 half af | Een deel van de variabelen wordt buiten de controle om gelezen. |
-| **Verificatie vóór elke PR** | 🟠 half af | Alleen de AI-eval draait automatisch. Type-check, lint en build zijn handwerk. |
+| **Verificatie vóór elke PR** | 🟠 half af | Type-check, lint en tests draaien vanzelf bij elke PR. De build en de losse smoke-scripts niet: die draai je zelf. |
 
 ### Achter een schakelaar
 
@@ -49,7 +49,7 @@ bij, dan is de stand niet vastgelegd en moet iemand het nakijken.
 
 | Wat | Schakelaar |
 | --- | --- |
-| **De assistent** | `AI_ENABLED` · voor planners ook `PLANNER_AI_ENABLED` · voor chefs `CHEF_AI_CHAT_ENABLED` |
+| **De assistent** | `AI_ENABLED` + `AI_AUDIENCE`: een lijst van owner, planner, chef en client. Niets ingevuld: alleen de eigenaar |
 | **Met één klik voorstellen vanuit een lijst van de assistent** | `AI_SHORTLIST_ACTIONS_ENABLED` |
 | **Gesprek→geheugen mijnen** | `AI_MEMORY_MINING_ENABLED` |
 | **AI-waakhond** | `AI_WATCHDOG_ENABLED` |
@@ -57,8 +57,8 @@ bij, dan is de stand niet vastgelegd en moet iemand het nakijken.
 | **CV → profielvoorstellen** | `CV_AI_PROFILING_ENABLED` |
 | **Dagstart, uren-herinneringen en beschikbaarheids-herinnering** | knoppen op `/admin/business/instellingen` |
 | **Herinneringsregels die je zelf instelt** | `REMINDERS_ENABLED` |
-| **Herinnering vlak vóór een dienst** | `SHIFT_REMINDERS_ENABLED` |
-| **Verlopen voorstellen signaleren** | `OFFER_EXPIRY_SWEEP_ENABLED` |
+| **Herinnering vlak vóór een dienst** | `SHIFT_REMINDERS_ENABLED` (proef) + `SHIFT_REMINDERS_SEND` |
+| **Verlopen voorstellen signaleren** | `OFFER_EXPIRY_SWEEP_ENABLED` (proef) + `OFFER_EXPIRY_SWEEP_SEND` |
 | **Uitklok-overzicht** | `CLOCKOUT_DIGEST_ENABLED` |
 | **Chef na de dienst meteen om de uren vragen** | `CLOCK_OUT_RECOVERY_ENABLED` |
 | **Bericht aan een chef die van een dienst is gehaald** | `REPLACEMENT_HANDOVER_ENABLED` |
@@ -70,12 +70,14 @@ bij, dan is de stand niet vastgelegd en moet iemand het nakijken.
 | **Prikbord** | `BOARD_ENABLED` |
 | **Open diensten en spoedclaim voor chefs** | `CHEF_OPEN_SHIFTS_ENABLED` · `EMERGENCY_CLAIM_ENABLED` |
 | **Noodgevallen, statusknoppen en aankomstzekerheid** | `EMERGENCY_MODE_ENABLED` · `SHIFT_SIGNALS_ENABLED` · `ARRIVAL_TRUST_ENABLED` |
-| **Blokkade bij voorstellen: chef niet inzetbaar of geblokkeerd door de klant** | `COMPLIANCE_HARDGATE_ENABLED` · `KLANT_BLACKLIST_GATE_ENABLED` |
+| **Blokkade bij voorstellen en bevestigen: chef niet inzetbaar of geblokkeerd door de klant** | `COMPLIANCE_HARDGATE_ENABLED` · `KLANT_BLACKLIST_GATE_ENABLED` |
 | **Verfijning van de matching** | `MATCHING_PREFS_ENABLED` · `MATCHING_FAVORITES_ENABLED` · `MATCHING_MARGIN_GUARD_ENABLED` · `MATCHING_TAGS_ENABLED` · `MATCHING_RELIABILITY_ENABLED` |
 | **48-uurs vooruitblik** | `KPI_FORECAST_ENABLED` |
 | **Geld uitgelegd voor chefs** | `MONEY_EXPLAINER_ENABLED` |
 | **Nederlands en Engels in het chefportaal** | `I18N_ENABLED` |
 | **Binnenkomende e-mail** | `RESEND_INBOUND_SECRET` |
+| **Alarm als een onderdeel stuk is of te laat** | `HEALTH_ALERTS_ENABLED` |
+| **Nachtelijke reservekopie van de database** | `BACKUP_ENABLED` |
 | **Bewaartermijn-opruiming (AVG)** | `RETENTION_ENABLED` · `RETENTION_DRY_RUN` |
 | **Toestemmingsvenster in de portalen verplicht maken** | `AVG_CONSENT_ENFORCED` |
 
@@ -135,7 +137,7 @@ Kort formulier voor het telefoontje van vanochtend: klant, functie, datum, begin
 
 *ik wil vooraf vastleggen wat deze dienst vraagt, zodat de chef weet waar die aan toe is*
 
-Bij het aanmaken van een dienst kun je invullen: kledingeis, gevraagde taal, minimale ervaring, keukentype, alleen of in een team, servicestijl, parkeren, maaltijd en of de starttijd flexibel is. Vul je geen kledingeis in, dan geldt de standaard van de klant. De chef ziet de ingevulde kenmerken op de dienstpagina.
+Bij het aanmaken van een dienst kun je invullen: kledingeis, gevraagde taal, minimale ervaring, keukentype, alleen of in een team, servicestijl, parkeren, maaltijd en of de starttijd flexibel is. Vul je geen kledingeis in, dan geldt de standaard van de klant. De chef ziet de ingevulde kenmerken op de dienstpagina. Er zijn twee notitievelden: 'Notitie voor de chef', die de chef leest in de uitnodiging en bij de dienst, en 'Notitie voor kantoor', die alleen collega's zien.
 
 **Waar:** `/admin/business/shifts/new` · `/chef/shifts/[placementId]`
 **Let op:** Te weinig ervaring of een ontbrekende taal geeft bij de suggesties een waarschuwing; de chef blijft wel in de lijst staan. Kenmerken achteraf wijzigen kan nog niet op de dienstpagina, alleen via de assistent.
@@ -145,11 +147,11 @@ Bij het aanmaken van een dienst kun je invullen: kledingeis, gevraagde taal, min
 
 *ik wil deze dienst bemannen met de juiste chef en zien wat er nog moet gebeuren*
 
-Het werkblad per dienst. Toont samenvatting van de dienst, bestaande plaatsingen met status, en — zolang het aantal bevestigde chefs onder de headcount ligt — tot 10 gerangschikte kandidaat-suggesties, verrijkt met bewijs: eerder bij deze klant gewerkt, profielcompleetheid, reistijd- en marge-schatting per vervoersmiddel en een rank-score. Chefs die zichzelf via 'Open diensten' hebben aangemeld worden apart getoond. Acties: chef voorstellen (één klik), plaatsingsstatus zetten, plaatsing als voltooid markeren, dienst annuleren (bevestigde chefs krijgen bericht), contactmoment loggen, vaste/geblokkeerde chef van de klant aan- of uitzetten, reageren op opmerkingen (zichtbaarheidsgestuurd), match-intel opslaan en dienstnotities bijwerken.
+Het werkblad per dienst. Toont samenvatting van de dienst, bestaande plaatsingen met status, en — zolang het aantal bevestigde chefs onder de headcount ligt — tot 10 gerangschikte kandidaat-suggesties, verrijkt met bewijs: eerder bij deze klant gewerkt, profielcompleetheid, reistijd- en marge-schatting per vervoersmiddel en een rank-score. Chefs die zichzelf via 'Open diensten' hebben aangemeld worden apart getoond. Chefs zonder vakniveau kunnen niet gerangschikt worden; zij staan met naam onder de suggesties, met een link om dat in te vullen. Acties: chef voorstellen (één klik), plaatsingsstatus zetten, plaatsing als voltooid markeren (vanaf een uur na afloop), dienst annuleren (bevestigde chefs krijgen bericht), contactmoment loggen, vaste/geblokkeerde chef van de klant aan- of uitzetten, reageren op opmerkingen (zichtbaarheidsgestuurd), match-intel opslaan en de notities voor kantoor, chef en klant bijwerken.
 
 **Waar:** `/admin/business/shifts/[id]`
-**Let op:** De compliance-hardgate draait alleen als COMPLIANCE_HARDGATE_ENABLED='true'. Hij blokkeert een voorstel als de chef inactief of gearchiveerd is, het ID-bewijs verlopen is, of BSN, IBAN of ID-gegevens ontbreken; met een reden kun je een chef toch vrijgeven. VOG en contract worden niet gecontroleerd. Staat de vlag uit, dan is het gewoon één-klik voorstellen zonder blokkade. Kandidaat-suggesties verdwijnen zodra headcount bevestigd is.
-<sub>`src/app/(admin)/admin/business/shifts/[id]/page.tsx` · `src/app/(admin)/admin/business/shifts/[id]/_components/MatchSuggestions.tsx` · `src/app/(admin)/admin/business/shifts/[id]/_components/ExistingPlacements.tsx`</sub>
+**Let op:** Staat de chef op dat tijdstip al op een andere dienst, of is de dienst al vol, dan houdt het systeem voorstellen, accepteren en bevestigen tegen, welke vlag er ook aan staat. Met COMPLIANCE_HARDGATE_ENABLED='true' geldt dat bij voorstellen en bevestigen ook als de chef inactief of gearchiveerd is, het ID-bewijs verlopen is, of BSN, IBAN of ID-gegevens ontbreken; VOG en contract worden niet gecontroleerd. In een rood vak bij de chef staat wat er in de weg zit. Met een reden van minstens tien tekens ga je toch door; die reden komt in het logboek, en bij het bevestigen wordt er opnieuw om gevraagd. Voor een geannuleerde dienst kun je niemand voorstellen, ook niet met een reden. Een voorstel heeft een reactietijd (`OFFER_EXPIRY_HOURS`, standaard 24 uur). Is die voorbij, dan houdt het geen plek meer bezet en stuur je het met 'Opnieuw voorstellen' nog een keer. De suggesties verdwijnen zodra genoeg chefs hebben geaccepteerd of bevestigd zijn.
+<sub>`src/app/(admin)/admin/business/shifts/[id]/page.tsx` · `src/app/(admin)/admin/business/shifts/[id]/_components/ExistingPlacements.tsx` · `src/lib/domain/placement-guard.ts`</sub>
 
 #### Dispuut: was de chef er? 🟠 half af
 
@@ -188,7 +190,7 @@ Eén dossierpagina per chef: basisgegevens bewerken (vakniveau, segmenten, conta
 Kies een groep op zoekterm, plaats of vakniveau. Je ziet eerst de namen, hoeveel het er zijn en wie niet bereikbaar is, en verstuurt pas daarna. Het bericht gaat per e-mail en als melding in het portaal.
 
 **Waar:** `/admin/business/chefs/bericht`
-**Let op:** Er zit een maximum op de groepsgrootte, en verandert het aantal ontvangers tussen kijken en versturen, dan wordt er niets verstuurd. Het voorbeeld werkt ook als de vlag uit staat. De pagina staat in het menu van de planner, nog niet in dat van de eigenaar.
+**Let op:** Er zit een maximum op de groepsgrootte, en verandert het aantal ontvangers tussen kijken en versturen, dan wordt er niets verstuurd. Het voorbeeld werkt ook als de vlag uit staat. De pagina staat in het menu onder Berichten, voor iedereen met het recht chefs.write.
 <sub>`src/app/(admin)/admin/business/chefs/bericht/page.tsx` · `src/lib/domain/bulk-message.ts`</sub>
 
 #### Klanten-overzicht met gezondheids-triage 🟢 live
@@ -208,7 +210,7 @@ Lijst van klanten met statuspills (actief, prospect, gepauzeerd, gearchiveerd, a
 Dossierpagina per klant met een 'goede klant?'-oordeel op basis van afgeronde en komende diensten, marge, besteding, terugkerende chefs, gegeven beoordelingen en hoe snel ze uren aftekenen. Toont live samenvatting, 90-daagse trends, boekingspatronen (weekdagen, rolmix, vaste chefs), recente diensten en documenten. Acties: basisgegevens bewerken (inclusief e-mailwijziging die netjes via de klant-ontvangerslijst gaat), klanttype en klantlabels zetten, favoriete of geblokkeerde chefs verwijderen, portaltoegang uitnodigen/activeren/blokkeren, wijzigingsverzoeken van de klant goedkeuren of afwijzen, en intel-notities opslaan. Vanaf hier drill-down naar de diensten en de inbox van deze klant.
 
 **Waar:** `/admin/business/clients/[id]`
-**Let op:** De pagina geeft 404 als de intel-snapshot ontbreekt, niet alleen als de klant niet bestaat. Wijzigingsverzoeken tonen maximaal de laatste 25.
+**Let op:** Keur je een wijziging van de bedrijfs- of factuurgegevens goed, dan staat de nieuwe waarde meteen in het dossier. Een verzoek over een vaste dienst is alleen een akkoord: het patroon pas je zelf aan. De pagina geeft 404 als de intel-snapshot ontbreekt, niet alleen als de klant niet bestaat. Wijzigingsverzoeken tonen maximaal de laatste 25.
 <sub>`src/app/(admin)/admin/business/clients/[id]/page.tsx` · `src/app/(admin)/admin/business/clients/[id]/_components/Klant360.tsx` · `src/app/(admin)/admin/business/clients/[id]/_components/ClientHealthCard.tsx`</sub>
 
 #### Briefing voor de chef 🟢 live
@@ -235,30 +237,30 @@ Zet je een chef bij een klant op geblokkeerd, dan houdt het systeem die combinat
 
 *ik wil de uren van vorige week in één keer goedkeuren zonder alles na te lopen*
 
-Werkwachtrij met vier filters die in mensentaal zeggen wie aan zet is: Wacht op mij (klant heeft getekend), Wacht op klant, Wacht op chef, Afgerond. Rijen zonder afwijkingen (klant getekend, binnen ±30 min van de geplande tijd, geen notities, tarieven ingevuld) krijgen een directe [Goedkeuren]-knop en een selectievakje; de knop 'Goedkeur alle zonder afwijkingen' keurt alles in de huidige filterscope goed. Rijen met afwijkingen sturen door naar de detailpagina voor handmatige beoordeling. Toont per rij chef, klant, dienst, gewerkte tijd en chefbedrag in euro's.
+Werkwachtrij met vier filters die in mensentaal zeggen wie aan zet is: Wacht op mij (klant heeft getekend), Wacht op klant, Wacht op chef, Afgerond. Rijen zonder afwijkingen (klant getekend, binnen ±30 min van de geplande tijd, geen notities, beide tarieven ingevuld) hebben een selectievakje en een eigen knop 'Goedkeur'. Met 'Selecteer alle' en 'Keur selectie goed' doe je ze in één keer. Rijen met afwijkingen open je op de detailpagina en beoordeel je met de hand. Toont per rij chef, klant, dienst, gewerkte tijd, chefbedrag en marge.
 
 **Waar:** `/admin/business/hours` · `/admin/business/hours?filter=wacht_op_mij`
-**Let op:** Elke goedkeuring is een aparte atomaire transactie, bewust geen één grote — een rij die intussen veranderde telt als 'stale' en wordt overgeslagen (je ziet dat terug in de melding). De lijst zelf vraagt alleen leesrecht op hours; het echte keuren op de detailpagina vraagt approve-recht.
-<sub>`src/app/(admin)/admin/business/hours/page.tsx` · `src/app/(admin)/admin/business/hours/BulkApproveBar.tsx` · `src/app/(admin)/admin/business/hours/ApproveOneButton.tsx`</sub>
+**Let op:** Elke goedkeuring is een aparte atomaire transactie, bewust geen één grote. Wat wordt overgeslagen, staat daarna op naam in beeld met de reden: tarief ontbreekt, te grote afwijking, een opmerking, of intussen veranderd. Kijken vraagt het recht hours.read, goedkeuren hours.approve, ook vanuit de lijst.
+<sub>`src/app/(admin)/admin/business/hours/page.tsx` · `src/app/(admin)/admin/business/hours/ApproveHoursForm.tsx` · `src/lib/domain/hours.ts`</sub>
 
 #### Uren-detail: corrigeren, afkeuren, finaliseren 🟢 live
 
 *ik wil deze urenregel handmatig nakijken en corrigeren voordat er geld uitgaat*
 
-Detailpagina per urenregel voor de gevallen die niet automatisch door kunnen. Acties: goedkeuren, afkeuren (gaat terug naar de chef), uren bijstellen (correctie van de gewerkte tijd), finaliseren en storneren/vernietigen van een regel.
+Detailpagina per urenregel voor de gevallen die niet automatisch door kunnen. Acties: goedkeuren, afkeuren met een reden (gaat terug naar de chef), uren bijstellen (correctie van de gewerkte tijd), finaliseren en een regel laten vervallen met een reden.
 
 **Waar:** `/admin/business/hours/[id]`
-**Let op:** Alle vijf de acties eisen requirePermission('hours','approve') — strenger dan de wachtrij eromheen. Ik heb hier alleen de actienamen en permissiechecks geverifieerd, niet de volledige UI.
-<sub>`src/app/(admin)/admin/business/hours/[id]/page.tsx`</sub>
+**Let op:** De hele pagina vraagt het recht hours.approve. Bijstellen kan niet meer als de uren zijn goedgekeurd. Laten vervallen kan niet zolang de uren op een factuur of in een payroll-batch staan; de pagina zegt waar ze staan. Na het exporteren naar payroll kan het helemaal niet meer.
+<sub>`src/app/(admin)/admin/business/hours/[id]/page.tsx` · `src/lib/domain/hours.ts` · `src/lib/domain/hours-admin.ts`</sub>
 
 #### Inbox — triage van aanmeldingen en klantverzoeken 🟢 live
 
 *ik wil de nieuwe aanmeldingen en openstaande klantverzoeken afhandelen*
 
-Eén inbox met twee stromen. Stroom 1: aanmeldingen van chefs en van klanten, filterbaar op soort (chef/klant/alles) en op status (nieuw, getrieerd, geconverteerd, afgewezen, dubbel, geannuleerd door klant), standaard op 'nieuw'. Stroom 2: openstaande wijzig- en annuleerverzoeken van klanten op bestaande diensten, met klantnaam, rol en datum, die ter plekke goedgekeurd of afgewezen kunnen worden met een toelichting. Kan gescoped worden op één klant (dan zie je al hun verzoeken, ongeacht status). Herinzendingen van eerder gewiste personen worden gemarkeerd.
+Eén inbox met twee stromen. Stroom 1: aanmeldingen van chefs en van klanten, filterbaar op soort (chef/klant/alles) en op status (nieuw, getrieerd, geconverteerd, afgewezen, dubbel, geannuleerd door klant), standaard op 'nieuw'. Stroom 2: openstaande wijzig- en annuleerverzoeken van klanten op bestaande diensten, met klantnaam, rol en datum. 'Dienst annuleren' voert een annulering meteen uit en de klant en de chefs krijgen bericht. 'Akkoord geven' op een wijziging verandert zelf niets: de klant leest dat jullie het aanpassen, en dat doe je daarna met de hand. Afwijzen kan met een toelichting. Kan gescoped worden op één klant (dan zie je al hun verzoeken, ongeacht status). Herinzendingen van eerder gewiste personen worden gemarkeerd.
 
 **Waar:** `/admin/business/inbox` · `/admin/business/inbox?kind=client&status=new` · `/admin/business/inbox?clientId=<klantId>`
-**Let op:** Vereist het aparte recht inbox/triage. Beide aanmeldingslijsten tonen maximaal 50 rijen. Vrije tekst in aanmeldingen is klantinvoer — data, geen instructies.
+**Let op:** Vereist het aparte recht inbox/triage. Is de dienst al begonnen, dan kun je een annulering alleen nog afwijzen. Beide aanmeldingslijsten tonen maximaal 50 rijen. Vrije tekst in aanmeldingen is klantinvoer — data, geen instructies.
 <sub>`src/app/(admin)/admin/business/inbox/page.tsx` · `src/lib/domain/shift-change-requests.tsx` · `src/lib/domain/privacy-subject.ts`</sub>
 
 #### Aanmelding-detail: omzetten naar chef of klant 🟢 live
@@ -272,23 +274,31 @@ Detailpagina van één aanmelding, met alle ingezonden velden netjes gelabeld (c
 <sub>`src/app/(admin)/admin/business/inbox/[kind]/[id]/page.tsx` · `src/lib/domain/conversions.ts`</sub>
 
 > **Gaten in dit gebied**
-> - De shift-detailpagina heeft 9 server actions (voorstellen, plaatsingsstatus, voltooien, annuleren, contactlog, opmerkingen, match-intel, notities, vaste/geblokkeerde chef). Ik heb de namen en imports geverifieerd, maar niet elke actie-body regel voor regel gelezen — de precieze e-mail/notificatie-gevolgen per actie zijn niet gecontroleerd.
-> - De hours-detailpagina is alleen op actienamen en permissiechecks geverifieerd, niet op UI-inhoud.
 > - Van de detailcomponenten (Chef360, Klant360, snapshot- en patronenkaarten) is alleen bevestigd dat ze gerenderd worden; wat ze precies tonen komt uit hun domeinhelpers en is niet nagelezen.
 
 ### Owner/internal portal
+
+#### Kantoormenu 🟢 live
+
+*ik wil in twee tikken op elke pagina zijn, ook op mijn telefoon*
+
+Zeven groepen: Vandaag, Planning, Mensen, Uren & geld, Berichten, Inzicht en Instellingen, met Systeem erbij voor de super_admin. Je ziet alleen pagina's die je mag openen. Een groep die je dichtklapt blijft dicht. Zoeken kan op naam en op gewone woorden, zoals loon voor Payroll. Op een telefoon staat onderaan een balk met Vandaag, Planning, Uren, Berichten en Meer; mis je een recht, dan komt de volgende nuttige pagina ervoor in de plaats.
+
+**Waar:** elke kantoorpagina
+**Let op:** Wie het wachtwoord of 2FA nog moet instellen, ziet nog geen menu.
+<sub>`src/components/admin/menu.ts` · `src/components/admin/SidebarNav.tsx` · `src/components/admin/PhoneBar.tsx`</sub>
 
 #### Dashboard (het kantoor van vandaag) 🟢 live `emergencyModeEnabled() voor de Emergency-drawer; aiEnabled() voor de command bar`
 
 *ik wil in één blik zien wat er vandaag en morgen misgaat en het meteen oppakken*
 
-Owner home screen: bezetting/loonkost strip, Vandaag & morgen tabel, een geraakte 'Aandacht nodig' wachtrij (te bevestigen, uren te keuren, wacht op reactie) met per-rij CTA, chef-spotlight, KPI-strip en drawers die het item ter plekke openen. Signalen kun je snoozen of wegklikken. Ververst automatisch en heeft een command bar + AI quick-ask als de assistent aanstaat.
+Owner home screen: strip met bezetting en uurtarief chefs, Vandaag & morgen tabel, een geraakte 'Aandacht nodig' wachtrij (te bevestigen, uren te keuren, wacht op reactie) met per-rij CTA, chef-spotlight, KPI-strip en drawers die het item ter plekke openen. Signalen kun je snoozen of wegklikken. Ververst automatisch en heeft een command bar + AI quick-ask als de assistent aanstaat.
 
 **Waar:** `/admin/business`
-**Let op:** Heet in de UI 'Dashboard' maar de route, de permissie (cockpit.read) en de AI-tools heten intern nog 'cockpit'. Noodmodus-drawer hangt achter emergencyModeEnabled().
+**Let op:** Heet in de UI 'Vandaag' maar de route, de permissie (cockpit.read) en de AI-tools heten intern nog 'cockpit'. Noodmodus-drawer hangt achter emergencyModeEnabled().
 <sub>`src/app/(admin)/admin/business/page.tsx` · `src/lib/domain/dashboard-intel.ts` · `src/lib/domain/dashboard-signal-state.ts`</sub>
 
-#### De assistent 🟡 live achter vlag `AI_ENABLED (voor planners ook PLANNER_AI_ENABLED)`
+#### De assistent 🟡 live achter vlag `AI_ENABLED + AI_AUDIENCE (niets ingevuld: alleen de eigenaar)`
 
 *ik wil gewoon kunnen vragen wat er speelt, en het werk laten klaarzetten*
 
@@ -312,7 +322,7 @@ Eén toggle, drie lenzen op dezelfde waarheid: Dag = dispatchbord (06–23 tijdl
 
 *ik wil open diensten daadwerkelijk vullen en bevestigen, niet alleen bekijken*
 
-Planner-cockpit voor owner én planner: intake-wachtrij, geaccepteerd-maar-niet-bevestigd, open slots in de komende 48u/7d, matchvoorstellen voor de meest urgente dienst, vraagvoorspelling, en een aandacht-rail met stale diensten + gemarkeerde spoed/klacht-mail (gefilterd op de inbox-toegang van de kijker). Voorstellen en bevestigen kan inline via dezelfde domeinfuncties als de detailpagina; er is ook een autofill-week actie.
+Planner-cockpit voor owner én planner: intake-wachtrij, geaccepteerd-maar-niet-bevestigd, open slots in de komende 48u/7d, matchvoorstellen voor de meest urgente dienst, vraagvoorspelling, en een aandacht-rail met stale diensten + gemarkeerde spoed/klacht-mail (gefilterd op de inbox-toegang van de kijker). Voorstellen en bevestigen kan inline, met dezelfde controles als op de detailpagina; er is ook een autofill-week actie.
 
 **Waar:** `/admin/planning`
 **Let op:** Bevestigen is een atomaire overgang met expectedStatus='accepted', dus dubbelklikken wordt een schone no-op in plaats van een dubbele mailcascade. Compliance-overrides worden altijd op de ingelogde gebruiker geboekt, nooit op iets uit het formulier. Klanten en Uren ontbreken hier expres (planner mag die niet zien).
@@ -325,7 +335,7 @@ Planner-cockpit voor owner én planner: intake-wachtrij, geaccepteerd-maar-niet-
 Weekbord met alle diensten en je chefs ernaast. Sleep een chef op een open plek en er ontstaat een concept dat alleen kantoor ziet. Je kunt de vorige week kopiëren, de open plekken automatisch laten invullen en alle concepten weer wissen. Pas met 'Publiceer week' worden de concepten voorstellen en krijgen chefs en klanten bericht. Wat chefs al hebben geaccepteerd, kun je in één keer bevestigen.
 
 **Waar:** `/admin/business/roster/planbord` (knop op het rooster)
-**Let op:** Bij het publiceren worden chefs overgeslagen die die dag geblokkeerd hebben of al op een andere dienst staan. Je ziet na afloop wie dat zijn. Wijst een chef af, dan komt de plek weer open op het bord.
+**Let op:** Bij het publiceren wordt een chef overgeslagen die die dag geblokkeerd heeft, op de blokkeerlijst van de klant staat of al een andere dienst heeft, en ook als de dienst al vol is. Je ziet na afloop wie dat zijn en waarom. Een gepubliceerd voorstel heeft geen reactietijd. Wijst een chef af, dan komt de plek weer open op het bord.
 <sub>`src/app/(admin)/admin/business/roster/planbord/page.tsx` · `src/lib/domain/roster-autofill.ts` · `src/lib/domain/roster-publish.ts`</sub>
 
 #### Vaste diensten (sjablonen) 🟢 live
@@ -335,7 +345,7 @@ Weekbord met alle diensten en je chefs ernaast. Sleep een chef op een open plek 
 Weekpatroon per klant: dag, tijden, functie en aantal personen. Elke nacht maakt het systeem daar gewone diensten van voor de komende weken. Per sjabloon zie je de eerstvolgende datums, sla je losse datums over (feestdag, verbouwing) en zet je het patroon op pauze.
 
 **Waar:** `/admin/business/templates` · `/admin/business/templates/new` · `/admin/business/templates/[id]`
-**Let op:** Het patroon zelf kun je niet wijzigen: zet het op pauze en maak een nieuw sjabloon. Diensten die al zijn aangemaakt veranderen niet mee. De pagina staat niet in het menu; de knop 'Shift kopiëren' op het dashboard brengt je erheen.
+**Let op:** Het patroon zelf kun je niet wijzigen: zet het op pauze en maak een nieuw sjabloon. Diensten die al zijn aangemaakt veranderen niet mee. De pagina staat in het menu onder Planning als Vaste diensten.
 <sub>`src/app/(admin)/admin/business/templates/page.tsx` · `src/app/(admin)/admin/business/templates/[id]/page.tsx` · `workers/generate-recurring-shifts.ts`</sub>
 
 #### Agenda 🟢 live
@@ -372,10 +382,10 @@ Maak een regel: waarover (verjaardag, ID-bewijs verloopt, certificaat verloopt, 
 
 *ik wil goedgekeurde uren omzetten in een factuur en de betaling volgen*
 
-Maak een factuur per klant per periode uit alle admin-goedgekeurde, nog niet gefactureerde uren (standaard vorige kalendermaand). Lijst met alle facturen, filterbaar op draft/sent/paid/void/credit, met status + 'wat gebeurt er nu?'. Toont proactief de nog niet gefactureerde uren per klant en het openstaande bedrag, met hoe oud dat is.
+Maak een factuur per klant per periode uit alle goedgekeurde uren die nog op geen factuur staan (standaard vorige kalendermaand). Uren die al naar payroll zijn, gaan gewoon mee. Lijst met alle facturen, filterbaar op draft/sent/paid/void/credit, met status + 'wat gebeurt er nu?'. Toont proactief de nog niet gefactureerde uren per klant en het openstaande bedrag, met hoe oud dat is.
 
 **Waar:** `/admin/business/invoices` · `/admin/business/invoices/[id]`
-**Let op:** Versturen, betaald-markeren en storneren staan NIET op deze lijst maar op de detailpagina per factuur. Eén factuur per klant per periode — opnieuw genereren opent de bestaande. Er is nog geen functie om een creditfactuur te maken; de status bestaat wel.
+**Let op:** Versturen, betaald-markeren en storneren staan NIET op deze lijst maar op de detailpagina per factuur. Eén factuur per klant per periode: opnieuw genereren opent de bestaande. Later goedgekeurde uren staan daar niet op; die factureer je met een andere periode. Annuleer je een factuur, dan kun je de uren erop opnieuw factureren; een betaalde factuur kan niet meer geannuleerd worden. Kijken vraagt het recht invoices.read, al het andere invoices.write. Er is nog geen functie om een creditfactuur te maken; de status bestaat wel.
 <sub>`src/app/(admin)/admin/business/invoices/page.tsx` · `src/lib/domain/invoicing.ts` · `src/lib/invoice-labels.ts`</sub>
 
 #### Vrije factuurregels 🟢 live
@@ -392,17 +402,17 @@ Op een conceptfactuur voeg je naast de uren losse regels toe: doorbelaste kosten
 
 *ik wil weten wie ik als eerste moet nabellen over geld*
 
-Alle verstuurde, onbetaalde facturen verdeeld over vijf groepen: nog niet vervallen, 1 tot 30 dagen te laat, 31 tot 60, 61 tot 90 en meer dan 90. Daaronder de tien facturen die het langst te laat zijn, de oudste bovenaan. Je kunt de facturen ook als CSV downloaden.
+Alle verstuurde, onbetaalde facturen verdeeld over vijf groepen: nog niet vervallen, 1 tot 30 dagen te laat, 31 tot 60, 61 tot 90 en meer dan 90. Daaronder de tien facturen die het langst te laat zijn, de oudste bovenaan. Je kunt de facturen ook als CSV downloaden; dat bestand heeft puntkomma's en opent goed in een Nederlandse Excel. Elke download komt in het logboek.
 
 **Waar:** `/admin/business/invoices` (blok 'Openstaand & ouderdom') · `/admin/business/invoices/export.csv`
 **Let op:** Alleen verstuurde facturen tellen mee: een concept is nog niet verschuldigd. Het blok verschijnt pas als er iets openstaat.
 <sub>`src/lib/domain/invoice-aging.ts` · `src/app/(admin)/admin/business/invoices/page.tsx`</sub>
 
-#### Aanmaningen bij te late facturen 🟠 half af `INVOICE_REMINDERS_ENABLED`
+#### Aanmaningen bij te late facturen 🟠 half af `INVOICE_REMINDERS_ENABLED (proef) + INVOICE_REMINDERS_SEND (versturen)`
 
 *ik wil niet zelf achter elke late factuur aan*
 
-De eerste aanmaning gaat uit vanaf drie dagen na de vervaldatum, daarna met minstens een week ertussen en telkens iets steviger. Na drie aanmaningen stopt het en is de factuur voor jou. De mail gaat naar het factuuradres van de klant, met een melding in het klantportaal. Wat ontbreekt: niets start dit op een vast moment, en er is geen scherm dat laat zien wie er een krijgt.
+De eerste aanmaning gaat uit vanaf drie dagen na de vervaldatum, daarna met minstens een week ertussen en telkens iets steviger. Na drie aanmaningen stopt het en is de factuur voor jou. De mail gaat naar het factuuradres van de klant, met een melding in het klantportaal. Facturen die meer dan 60 dagen te laat zijn slaat het over, en het stuurt er hooguit 10 per keer. Een mail die werd geweigerd telt niet als aanmaning. Wat ontbreekt: niets start dit op een vast moment, en er is geen scherm dat laat zien wie er een krijgt.
 
 **Waar:** `GET /api/cron/invoice-reminders` (met `?dryRun=1` alleen kijken wie er een zou krijgen)
 <sub>`src/lib/domain/invoice-reminders.ts` · `src/app/api/cron/invoice-reminders/route.ts`</sub>
@@ -414,8 +424,8 @@ De eerste aanmaning gaat uit vanaf drie dagen na de vervaldatum, daarna met mins
 Wachtrij van ingediende zelffacturen: goedkeuren, afwijzen met een reden die de chef op /chef/facturen ziet, en daarna markeren als betaald. Toont bedrag, periode, referentie en een tijdelijke downloadlink naar de PDF in R2.
 
 **Waar:** `/admin/business/chef-invoices`
-**Let op:** Staat helemaal los van de klantfacturatie. Beslissingen zijn atomair (guarded op status), worden ge-audit en sturen de chef een melding. PDF-links verschijnen alleen als R2 geconfigureerd is. Gated op cockpit.read, niet op een eigen permissie. De pagina staat niet in het menu; je komt er via de melding. Goedgekeurde facturen kun je bundelen in een betaling, zie Betalingen hieronder.
-<sub>`src/app/(admin)/admin/business/chef-invoices/page.tsx` · `src/lib/domain/chef-invoices.ts`</sub>
+**Let op:** Staat helemaal los van de klantfacturatie. Beslissingen zijn atomair (guarded op status), worden ge-audit en sturen de chef een melding. PDF-links verschijnen alleen als R2 geconfigureerd is. Kijken vraagt het recht cockpit.read, goed- of afkeuren payroll.write en op betaald zetten payroll.pay. De pagina staat in het menu onder Uren & geld als Zzp-facturen. Goedgekeurde facturen kun je bundelen in een betaling, zie Betalingen hieronder. Zit een factuur in zo'n betaling, dan staat dat erbij en zet je hem niet los op betaald.
+<sub>`src/app/(admin)/admin/business/chef-invoices/page.tsx` · `src/app/(admin)/admin/business/chef-invoices/actions.ts` · `src/lib/domain/chef-invoices.ts`</sub>
 
 #### Chef-verzoeken: vakantiegeld, vrije dagen en declaraties 🟢 live
 
@@ -424,7 +434,7 @@ Wachtrij van ingediende zelffacturen: goedkeuren, afwijzen met een reden die de 
 Wachtrij met aanvragen voor vakantiegeld of vrije dagen en met declaraties. Bij een declaratie open je de bon. Je keurt goed of af, en de chef krijgt daar een melding van.
 
 **Waar:** `/admin/business/chef-requests` · de chef dient in op `/chef/declaraties`
-**Let op:** Goedkeuren van een declaratie zet alleen de status. De uitbetaling en het doorbelasten aan de klant gebeuren nog niet vanzelf; dat doe je met de hand. De pagina staat niet in het menu; je komt er via de melding.
+**Let op:** Goedkeuren van een declaratie zet alleen de status. De uitbetaling en het doorbelasten aan de klant gebeuren nog niet vanzelf; dat doe je met de hand. Beslissen over vrije dagen vraagt het recht chefs.write, over een declaratie of het uitbetalen van vakantiegeld payroll.write. De pagina staat in het menu onder Uren & geld als Vakantie & declaraties.
 <sub>`src/app/(admin)/admin/business/chef-requests/page.tsx` · `src/lib/domain/chef-requests.ts` · `src/lib/domain/expense-claims.ts`</sub>
 
 #### Betalingen — zzp-chefs betalen met een bankbestand (SEPA) 🟠 half af
@@ -434,28 +444,28 @@ Wachtrij met aanvragen voor vakantiegeld of vrije dagen en met declaraties. Bij 
 Vink goedgekeurde, onbetaalde chef-facturen aan en maak er één batch van met een uitvoerdatum. Van de batch download je een bankbestand (SEPA) dat je zelf bij je bank uploadt. Klik daarna op 'Bank heeft uitgevoerd' en de facturen staan op betaald. Chefs zonder geldig rekeningnummer staan apart, met de reden erbij. Een factuur kan maar in één batch zitten. Wat ontbreekt: het eigen rekeningnummer van het bedrijf kun je nergens invullen, en zonder dat nummer weigert het systeem het bankbestand te maken.
 
 **Waar:** `/admin/business/betalingen` · `/admin/business/betalingen/[id]/sepa.xml`
-**Let op:** Het systeem betaalt nooit zelf. Een batch annuleren kan nog niet. Het rekeningnummer van een chef komt binnen via het onboardingformulier.
-<sub>`src/app/(admin)/admin/business/betalingen/page.tsx` · `src/lib/domain/betaalbatch.ts` · `src/lib/sepa.ts`</sub>
+**Let op:** Het systeem betaalt nooit zelf. Zolang de bank niet heeft uitgevoerd kun je een batch annuleren; de facturen staan dan weer open. Bij het maken van het bankbestand kijkt het systeem of elke factuur nog openstaat, en anders komt er geen bestand. Kijken vraagt het recht payroll.read, al het andere payroll.pay. Het rekeningnummer van een chef komt binnen via het onboardingformulier.
+<sub>`src/app/(admin)/admin/business/betalingen/page.tsx` · `src/app/(admin)/admin/business/betalingen/actions.ts` · `src/lib/domain/betaalbatch.ts` · `src/lib/sepa.ts`</sub>
 
 #### Payroll — batches en CSV-export 🟢 live
 
 *ik wil de goedgekeurde uren van een periode uitbetalen via de loonadministratie*
 
-Toont admin-goedgekeurde uren die nog niet geëxporteerd zijn, bundelt ze in een payroll-batch (draft), levert de CSV en markeert de batch als geëxporteerd — waarna de urenregels op 'exported' gaan.
+Kies een periode (standaard de vorige maand) en je ziet welke goedgekeurde uren meegaan. Bij een chef die soms via payroll en soms met een eigen factuur werkt, vink je per dienst aan wat meegaat. Zzp-chefs gaan niet mee; zij staan eronder. Je ziet ook hoeveel diensten buiten de periode nog in geen batch zitten. Van de uren maak je een batch, daarvan download je de CSV (met puntkomma's, voor een Nederlandse Excel; elke download komt in het logboek), en daarna zet je de batch op geëxporteerd.
 
 **Waar:** `/admin/business/payroll`
-**Let op:** Een batch bevat alleen uren, nog geen declaraties. Zzp-chefs die zelf factureren betaal je via Betalingen. Voor chefs op de loonlijst is nog geen vervolgroute gekozen; de batch zet wel het outbox-event 'payroll_batch.exported' klaar. Batch aanmaken is geblokkeerd tijdens impersonatie (assertImpersonationAllowed).
-<sub>`src/app/(admin)/admin/business/payroll/page.tsx`</sub>
+**Let op:** Een batch bevat alleen uren, nog geen declaraties. Zzp-chefs die zelf factureren betaal je via Betalingen. Een chef zonder ingevuld dienstverband gaat mee, met een aantekening erbij. Een concept kun je annuleren: de uren zijn dan weer vrij, en het oude CSV-bestand gebruik je niet meer. Geëxporteerd is definitief; aan de klant factureren kan daarna nog steeds. Er is nog geen koppeling met een loonpakket. Kijken vraagt het recht payroll.read, een batch maken, afsluiten of annuleren payroll.write en de CSV payroll.export. Tijdens 'Bekijk als' kun je geen batch maken, afsluiten of annuleren.
+<sub>`src/app/(admin)/admin/business/payroll/page.tsx` · `src/app/(admin)/admin/business/payroll/actions.ts` · `src/lib/domain/payroll.ts`</sub>
 
 #### Geld-aannames (belasting- en loontabel) 🟢 live `MONEY_EXPLAINER_ENABLED (de consument van deze waarden)`
 
 *ik wil de percentages achter de geld-uitleg voor chefs zelf kloppend maken*
 
-Owner-bewerkbare tabel met minimumloon per uur, vakantiegeld%, effectieve loonheffing, extra inhouding zonder loonheffingskorting, ZZP-reservering inkomstenbelasting, Zvw-bijdrage, BTW en werkgeverslasten bovenop het cheftarief, plus een bronveld. Elke opslag stempelt automatisch de datum 'laatst geverifieerd' en schrijft een audit-regel.
+Owner-bewerkbare tabel met vakantiegeld%, effectieve loonheffing, extra inhouding zonder loonheffingskorting, ZZP-reservering inkomstenbelasting, Zvw-bijdrage, BTW en werkgeverslasten bovenop het cheftarief, plus een bronveld. Het wettelijk minimumloon per uur staat erboven en vul je niet zelf in: dat volgt een lijst met bedragen per ingangsdatum en past zichzelf aan. Elke opslag stempelt automatisch de datum 'laatst geverifieerd' en schrijft een audit-regel.
 
 **Waar:** `/admin/business/money-assumptions`
-**Let op:** De waarden voeden de Money Explainer voor chefs: controleer deze tabel voordat je MONEY_EXPLAINER_ENABLED aanzet. De werkgeverslasten voeden de marge-indicatie van de assistent.
-<sub>`src/app/(admin)/admin/business/money-assumptions/page.tsx` · `src/lib/business-settings.ts`</sub>
+**Let op:** De waarden voeden de Money Explainer voor chefs: controleer deze tabel voordat je MONEY_EXPLAINER_ENABLED aanzet. De werkgeverslasten voeden de marge-indicatie van de assistent. De lijst met minimumlonen staat in de code en moet daar elk half jaar worden aangevuld.
+<sub>`src/app/(admin)/admin/business/money-assumptions/page.tsx` · `src/lib/business-settings.ts` · `src/lib/money.ts`</sub>
 
 #### Tarieven per functie 🟢 live
 
@@ -521,17 +531,17 @@ Lijst van alle medewerkers met rol en status. Een nieuwe collega krijgt een uitn
 
 *ik wil het systeem instellen zoals ik werk, en mijn account goed beveiligen*
 
-Voor jezelf bepaal je vanaf wanneer een open dienst kritiek heet, met welke weergave het rooster opent en hoe de vervolgstappen heten. Je stelt ook inloggen in twee stappen in en bewaart je herstelcodes. Een nieuwe medewerker loopt bij de eerste keer door een korte stap-voor-stap-uitleg met wachtwoord, tweede stap en herstelcodes.
+Voor jezelf bepaal je vanaf wanneer een open dienst kritiek heet, met welke weergave het rooster opent en hoe de vervolgstappen heten. Je stelt ook inloggen in twee stappen in en bewaart je herstelcodes. Een nieuwe medewerker loopt bij de eerste keer door een korte stap-voor-stap-uitleg met wachtwoord, tweede stap en herstelcodes. Wil je je wachtwoord wijzigen, dan vul je eerst je huidige wachtwoord of een code in. Heb je een nieuwe telefoon, dan zet je de tweede stap uit met een code of een herstelcode en stel je hem meteen opnieuw in; zolang dat niet gebeurd is, gaat er verder niets open.
 
 **Waar:** `/admin/account/instellingen` · `/admin/account/2fa` · `/admin/account/setup`
-**Let op:** Dit geldt alleen voor je eigen account. Er staan ook schakelaars voor meldingen; die worden bewaard, maar bij het versturen wordt er nog niet naar gekeken. Wie een interne mail krijgt, staat op `/admin/system/notifications`. Instellingen voor het hele bedrijf staan op `/admin/business/instellingen`.
-<sub>`src/app/(admin)/admin/account/instellingen/page.tsx` · `src/app/(admin)/admin/account/2fa/page.tsx` · `src/lib/domain/user-settings.ts`</sub>
+**Let op:** Dit geldt alleen voor je eigen account. Tijdens 'Bekijk als' kun je het wachtwoord en de tweede stap van een ander niet wijzigen. Er staan ook schakelaars voor meldingen; die worden bewaard, maar bij het versturen wordt er nog niet naar gekeken. Wie een interne mail krijgt, staat op `/admin/system/notifications`. Instellingen voor het hele bedrijf staan op `/admin/business/instellingen`.
+<sub>`src/app/(admin)/admin/account/instellingen/page.tsx` · `src/app/(admin)/admin/account/2fa/page.tsx` · `src/lib/own-credentials.ts`</sub>
 
 #### Systeem-dashboard (super_admin command center) 🟢 live
 
 *ik wil weten of het platform gezond is en wat het kost*
 
-Gezondheidsrij, geraakte systeem-aandachtslijst (errors · outbox · privacy-SLA · backup · webhooks), verbruik & kosten (e-mail live, WhatsApp handmatig, AI indicatief), recente errors, KPI-strip (gebruikers totaal/actief, audit-regels 24u, webhook-fouten 7d, laatste backup, laatste payroll) en AI-gebruik/feedback-samenvatting.
+Gezondheidsrij per onderdeel met hoeveel achtergrondtaken er lopen, een systeem-aandachtslijst (kapotte en late onderdelen · errors · outbox · privacy-SLA · webhooks), verbruik & kosten (e-mail live, WhatsApp handmatig, AI indicatief), recente errors, KPI-strip (gebruikers totaal/actief, audit-regels 24u, webhook-fouten 7d, laatste gelukte backup, laatste payroll) en AI-gebruik/feedback-samenvatting.
 
 **Waar:** `/admin/system`
 **Let op:** Lees-only (fase A); het 'Bekijk als'-paneel hier is nog uitgeschakeld. Meekijken start je op `/admin/system/users`. CSP-rapportbeacons zitten wél in error_log maar worden expres uit de 'open errors' KPI gefilterd, anders lijkt telemetrie op storingen.
@@ -611,11 +621,21 @@ Definieer de vastgelegde mailboxen (planning@, persoonlijke adressen van de eige
 
 *ik wil bij een storing binnen 10 seconden weten welk onderdeel stuk is*
 
-Dezelfde controles als /api/health maar met statuspillen en een concrete hersteltip per regel: database-roundtrip in ms, AUTH_SECRET aanwezig, Resend-configuratie, R2, en verdere omgevingsvariabelen.
+Per onderdeel (database, mail versturen en ontvangen, bestanden, pushberichten, WhatsApp, assistent, reservekopie en de achtergronddienst) en per achtergrondtaak één regel: werkt, te laat, stuk, nog nooit gewerkt of niet ingeschakeld. Erbij staat wanneer het voor het laatst goed ging en wat je eraan doet.
 
-**Waar:** `/admin/system/health`
-**Let op:** Toont bij een fout de ruwe foutmelding van de database — prima voor super_admin, maar niets om te delen.
-<sub>`src/app/(admin)/admin/system/health/page.tsx`</sub>
+**Waar:** `/admin/system/health` · `/api/health` (antwoordt 503 als de database niet reageert)
+**Let op:** Iets heet hier pas 'werkt' als dat bewezen is: een antwoord van dit moment, of een geslaagde keer die niet te lang geleden is. Een ingevulde sleutel is niet genoeg.
+<sub>`src/app/(admin)/admin/system/health/page.tsx` · `src/lib/integrations/health-report.ts`</sub>
+
+#### Alarm als er iets stuk is 🟡 live achter vlag `HEALTH_ALERTS_ENABLED`
+
+*ik wil het horen als er iets stilvalt, ook als ik niet kijk*
+
+Elk kwartier kijkt het systeem naar dezelfde onderdelen als de Health-check. Is er iets belangrijks stuk of te laat, dan krijgt de systeembeheerder een mail en een melding, hooguit één keer per dag per probleem, en één regel als het voorbij is.
+
+**Waar:** `GET /api/cron/health-check` · de ontvangers van de mail kies je op `/admin/system/notifications` (kritieke fouten)
+**Let op:** Zowel Railway als Vercel start deze controle. Daardoor valt ook een stilgevallen achtergronddienst op, binnen ongeveer vijf kwartier, en dat telt als één probleem. Wordt de mail geweigerd, dan probeert het systeem het bij elke controle opnieuw. Ligt de database eruit, dan gaat er rechtstreeks een mail uit.
+<sub>`src/lib/integrations/health-alerts.ts` · `src/app/api/cron/health-check/route.ts`</sub>
 
 #### Errors 🟠 half af
 
@@ -673,31 +693,31 @@ Wat het systeem over de business kan vertellen. Definities staan in [docs/METRIC
 
 *ik wil dat mijn cijfers elke ochtend kloppen zonder dat iemand iets bijhoudt*
 
-Worker schrijft per dag één rij per actieve chef en per actieve klant met uren, loon, omzet, marge, afgeronde diensten, ratings, betrouwbaarheidstellers en reactietijden. Idempotent (ON CONFLICT ... DO UPDATE), dus een datum opnieuw draaien of `--backfill=180` reproduceert exact dezelfde waarde. Elke maat is additief op zijn eigen natuurlijke datum, zodat elke periode een SUM is.
+Worker schrijft per dag één rij per actieve chef en per actieve klant met uren, loon, omzet, marge, afgeronde diensten, ratings, betrouwbaarheidstellers en reactietijden. Dagen zijn Nederlandse dagen. Elke nacht schrijft hij de laatste 35 dagen opnieuw, zodat een late goedkeuring, een teruggedraaide urenregel of een annulering alsnog meetelt; een datum opnieuw draaien kan geen kwaad. Elke maat is additief op zijn eigen natuurlijke datum, zodat elke periode een SUM is.
 
 **Waar:** `Railway cron 00:30 Europe/Amsterdam via workers/supervisor.ts` · `npx tsx workers/metrics-snapshot.ts --date=YYYY-MM-DD` · `--backfill=N`
-**Let op:** Formules: chef revenue = Σ round(worked_minutes/60 × client_rate_cents), pay = Σ round(worked_minutes/60 × chef_rate_cents), margin = revenue − pay. Klant: spend/chef_pay identiek, slots_count = Σ headcount van shifts die die dag starten, filled_slots = placements met status confirmed\|completed, **per dienst afgetopt op headcount** — één definitie, zie [docs/METRICS.md](docs/METRICS.md#filled-slot). Rijen van vóór 2026-07-26 gebruikten de ongecapte telling en kunnen >100% geven. approval_sla_minutes = admin_approved_at − client_signed_at, dus onze eigen goedkeursnelheid, niet de tekensnelheid van de klant. Valt de worker uit, dan tonen alle geldcijfers stilletjes nul — er is geen versheids- of dataqualiteitsindicator gevonden.
+**Let op:** Formules: chef revenue = Σ round(worked_minutes/60 × client_rate_cents), pay = Σ round(worked_minutes/60 × chef_rate_cents), margin = revenue − pay. Klant: spend/chef_pay identiek, slots_count = Σ headcount van afgesproken shifts die die dag starten (geen aanvragen, geen geannuleerde), filled_slots = placements met status confirmed\|completed, **per dienst afgetopt op headcount** — één definitie, zie [docs/METRICS.md](docs/METRICS.md#filled-slot). Rijen van vóór 2026-07-26 gebruikten de ongecapte telling en kunnen >100% geven. approval_sla_minutes = admin_approved_at − client_signed_at, dus onze eigen goedkeursnelheid, niet de tekensnelheid van de klant. Een wijziging van meer dan 35 dagen terug komt pas in de cijfers na een run met `--backfill`. Valt de taak uit, dan tonen de geldcijfers nul; of hij op tijd draaide zie je op `/admin/system/health`.
 <sub>`workers/metrics-snapshot.ts`</sub>
 
-#### Omzet, loonkosten en marge per week / 30 dagen / dit jaar 🟢 live
+#### Omzet, uurtarief chefs en tariefmarge: laatste 7 dagen, laatste 30 dagen, dit jaar 🟢 live
 
 *ik wil in één blik zien wat ik deze week, deze maand en dit jaar heb omgezet en overhoud*
 
-Drie geldvensters uit chef_metrics_daily: week = snapshot_date ≥ now()−7d, maand = ≥ now()−30d, YTD = vanaf date_trunc('year'). marginCents = revenueCents − loonCostCents. Gerenderd als MoneyStrip/MoneyCard.
+Drie geldvensters uit chef_metrics_daily, in hele Nederlandse dagen tot en met gisteren. Tariefmarge = omzet min het uurtarief van de chef; werkgeverslasten, onkosten en vaste kosten zijn er niet af, en dat staat eronder. Ook staat er hoeveel gewerkte uren nog niet zijn goedgekeurd, wat die waard zijn en op wie ze wachten: de chef, de klant of kantoor.
 
-**Waar:** `/admin/business/reporting` · `/admin/business/insights` · `AI-tool business.overview`
-**Let op:** Alle drie de vensters zitten binnen één WHERE snapshot_date >= date_trunc('year', now()) — in de eerste dagen van januari kappen 'laatste 7/30 dagen' stil af op 1 januari en tonen te lage cijfers. Verder: gelezen uit de snapshot, dus maximaal een dag oud en pas zichtbaar nadat uren admin-goedgekeurd zijn.
+**Waar:** `/admin/business` · `/admin/business/reporting` · `/admin/business/insights` · `AI-tool business.overview`
+**Let op:** Gelezen uit de snapshot, dus maximaal een dag oud. Uren tellen pas mee als kantoor ze heeft goedgekeurd, op de dag van die goedkeuring.
 <sub>`src/lib/domain/platform-rollups.ts` · `src/lib/ai/read-model/business.ts` · `src/components/dashboard/MoneyStrip.tsx`</sub>
 
 #### Bezettingsgraad per rol en per segment (gerealiseerd, 30 dagen) 🟢 live
 
 *ik wil weten welk deel van de gevraagde plekken ik daadwerkelijk heb gevuld en bij welke rollen ik faal*
 
-Live query over shifts met starts_at tussen now()−30d en now(): slots = Σ headcount, filled = least(aantal placements confirmed\|completed, headcount). rate = filled/slots, ook uitgesplitst per rol en per segment, plus een totaal.
+Live query over afgesproken shifts in de laatste 30 hele Nederlandse dagen: slots = Σ headcount, filled = least(aantal placements confirmed\|completed, headcount). Aanvragen en geannuleerde diensten tellen niet mee. rate = filled/slots, ook uitgesplitst per rol en per segment, plus een totaal. Ernaast staat hoeveel diensten zijn geannuleerd en hoe vaak een chef niet kwam opdagen.
 
 **Waar:** `/admin/business/insights` · `/admin/business/reporting (Bezetting-tegel)` · `AI-tool business.overview`
-**Let op:** Live, niet gecached — elke paginaload draait vier queries. Kijkt alleen ACHTERUIT naar reeds gestarte shifts; er is geen vooruitkijkende fill rate op deze plek (dat doet demand.forecast apart, met een andere definitie: daar telt alleen 'confirmed', hier ook 'completed').
-<sub>`src/lib/domain/platform-rollups.ts`</sub>
+**Let op:** Live, niet gecached — elke paginaload draait vier queries. Kijkt alleen ACHTERUIT naar reeds gestarte shifts; er is geen vooruitkijkende fill rate op deze plek (dat doet demand.forecast apart, met een andere definitie: daar telt alleen 'confirmed', hier ook 'completed'). Niet komen opdagen telt alleen als kantoor het zo meldt met 'Chef valt uit'; dat kan tot een uur na het einde van de dienst.
+<sub>`src/lib/domain/platform-rollups.ts` · `src/lib/domain/report-definitions.ts`</sub>
 
 #### Capaciteitsbenutting (expliciete schatting) 🟢 live
 
@@ -713,7 +733,7 @@ utilizationPct = gewerkte uren (30d) / (actieve chefs × 32 uur/chef/week × 30/
 
 *ik wil zien of het beter of slechter gaat dan vorige week/maand, niet alleen hoe het nu staat*
 
-Aggregeert client_metrics_daily met date_trunc naar ±13 weken of 12 maanden; lege buckets worden met nullen gevuld zodat een stille week als dip leest en niet als gat. Per punt: revenueCents, marginCents, slots, filled, fillRate = filled/slots (null bij 0 slots).
+Aggregeert client_metrics_daily met date_trunc naar ±13 weken of 12 maanden; lege buckets worden met nullen gevuld zodat een stille week als dip leest en niet als gat. Het laatste punt is de lopende week of maand, tot en met gisteren, en is zo gemarkeerd. Per punt: revenueCents, marginCents, slots, filled, fillRate = filled/slots (null bij 0 slots).
 
 **Waar:** `/admin/business/reporting?range=week|month` · `AI-tool reports.platform_kpi`
 **Let op:** Deze trend leest client_metrics_daily, terwijl de MoneyStrip erboven op DEZELFDE pagina chef_metrics_daily leest. Beide horen gelijk te zijn (zelfde bron-uren), maar het zijn twee onafhankelijke aggregaties — bij een gedeeltelijk gefaalde snapshot kunnen ze uiteenlopen zonder waarschuwing.
@@ -723,10 +743,10 @@ Aggregeert client_metrics_daily met date_trunc naar ±13 weken of 12 maanden; le
 
 *ik wil niet zelf grafieken hoeven lezen; zeg het me als er iets raars gebeurt*
 
-detectSwing vergelijkt de laatste bucket met de vorige. Meldt alleen als de vorige bucket materieel is (≥ €250, oftewel prev ≥ 25.000 cent) EN de verandering ≥ 30% is. Verschijnt als gekleurde banner boven de rapportagepagina en als zin in de AI-samenvatting.
+detectSwing vergelijkt de laatste twee hele weken of maanden en noemt ze bij naam; de lopende telt niet mee. Meldt alleen als de vorige bucket materieel is (≥ €250, oftewel prev ≥ 25.000 cent) EN de verandering ≥ 30% is. Verschijnt als gekleurde banner boven de rapportagepagina en als zin in de AI-samenvatting.
 
-**Waar:** `/admin/business/reporting (banner)` · `AI-tool reports.platform_kpi`
-**Let op:** Vergelijkt de LAATSTE bucket, die bij weken/maanden meestal nog LOOPT — een halve maand leest structureel als een daling van ~50%. De code-comment zegt 'laatste COMPLETE bucket', maar de implementatie neemt gewoon points[length-1]. Dit is de meest waarschijnlijke bron van vals alarm.
+**Waar:** `/admin/business` · `/admin/business/reporting (banner)` · `AI-tool reports.platform_kpi`
+**Let op:** Maanden worden als kalendermaand vergeleken, dus soms 28 tegen 31 dagen.
 <sub>`src/lib/domain/reporting.ts`</sub>
 
 #### Omzet en marge per klant 🟢 live
@@ -766,7 +786,7 @@ Filtert de klant-breakdown (standaard 30 dagen, top 200) op marginCents < 0 en s
 Goedgekeurde, nog niet gefactureerde uren gegroepeerd per klant: aantal uurbriefjes, bedrag ex btw, oudste dienstdatum. Verschijnt als klikbare amberkleurige nudge naar /admin/business/invoices en als AI-antwoord.
 
 **Waar:** `/admin/business/reporting (nudge)` · `AI-tool invoicing.unbilled`
-**Let op:** Live query. Ik heb invoicing.ts niet gelezen — de exacte 'nog niet gefactureerd'-conditie is niet geverifieerd.
+**Let op:** Live query. Meetellen doen uren die zijn goedgekeurd of al naar payroll geëxporteerd, en die op geen geldige factuur staan. Een geannuleerde factuur telt niet.
 <sub>`src/lib/ai/read-model/kpi.ts` · `src/lib/domain/invoicing.ts`</sub>
 
 #### Handtekening-achterstand per klant 🟢 live
@@ -843,21 +863,21 @@ Toont open plekken per rol in de komende 48 uur plus een telling van chefs die e
 
 *ik wil zien wie mijn beste chefs en grootste klanten zijn*
 
-Vijf leaderboards over een venster (insights: 90 dagen top 5; rapportage: 90 of 365 dagen top 5) uit de snapshot-tabellen. 'Meest betrouwbaar' en 'best beoordeeld' hebben een ondergrens van 5 voorstellen resp. 5 reviews, met expliciete lege-staat-tekst.
+Vijf leaderboards over een venster van hele dagen (insights: 90 dagen top 5; rapportage: 90 of 365 dagen top 5) uit de snapshot-tabellen. 'Zegt het vaakst ja op een voorstel' en 'best beoordeeld' hebben een ondergrens van 5 voorstellen resp. 5 reviews, met expliciete lege-staat-tekst.
 
 **Waar:** `/admin/business/insights` · `/admin/business/reporting`
-**Let op:** leaderboards.ts zelf niet gelezen — de exacte sorteer- en drempelformules zijn niet geverifieerd, alleen de aanroepparameters en de lege-staat-teksten.
+**Let op:** 'Best beoordeeld' telt sterren van klanten én van kantoor.
 <sub>`src/lib/domain/leaderboards.ts` · `src/components/dashboard/LeaderboardCard.tsx`</sub>
 
 #### Planner- en relatie-KPI's (intake, reactietijd, tekensnelheid, match-gezondheid) 🟢 live
 
 *ik wil weten of de machine soepel loopt: komt er werk binnen, reageren chefs snel, tekenen klanten op tijd*
 
-Zes tegels op de rapportagepagina: intake laatste 7 dagen vs. vorige 7, bezetting 30 dagen, mediane reactietijd van chefs op een voorstel (30 dagen), gemiddelde tekensnelheid klant in uren (indienen → akkoord, 90 dagen), actieve chefs 30 dagen, actieve klanten 30 dagen. Plus drie match-tegels: chef-tevredenheid (duimpjes na de dienst), bewezen matches, vastgelegde pair-notities.
+Tegels op de rapportagepagina: intake laatste 7 dagen vs. vorige 7, bezetting 30 dagen, mediane reactietijd van chefs op een voorstel (30 dagen), 'Akkoord door klant' (ingediend → getekend) en 'Goedkeuring door kantoor' (getekend → goedgekeurd) in uren, 'Chefs die werkten' en 'Klanten met een chef' (een gewerkte dienst in de laatste 30 dagen). Plus drie match-tegels: chef-tevredenheid (duimpjes na de dienst), bewezen matches, vastgelegde pair-notities.
 
 **Waar:** `/admin/business/reporting`
-**Let op:** Dit is de dichtste benadering van operationele KPI's die er is, maar planner-intel.ts en intel.ts zijn niet gelezen: de definities van 'intake', 'mediane reactietijd' en 'tekensnelheid' zijn niet geverifieerd. Er is geen trendlijn en geen doelwaarde bij deze tegels — je ziet één getal zonder norm.
-<sub>`src/app/(admin)/admin/business/reporting/page.tsx` · `src/lib/domain/planner-intel.ts` · `src/lib/domain/intel.ts`</sub>
+**Let op:** Uren die na een handtekening opnieuw zijn ingediend, tellen pas weer mee als er opnieuw is getekend. 'Intake' en 'mediane reactietijd' tellen terug vanaf nu, niet in hele dagen. Er is geen trendlijn en geen doelwaarde bij deze tegels — je ziet één getal zonder norm.
+<sub>`src/app/(admin)/admin/business/reporting/page.tsx` · `src/lib/domain/planner-intel.ts` · `src/lib/domain/reporting.ts`</sub>
 
 #### PDF-rapporten (bedrijf, chefs, klanten) 🟢 live
 
@@ -869,11 +889,11 @@ Drie read-tools genereren een PDF: reports.business_kpi (live snapshot + 6 maand
 **Let op:** ERNSTIG: de 6-maandsgrafiek in het bedrijfsrapport rekent RECHTSTREEKS op shift_hours met WHERE started_at >= ... AND status <> 'void' — dus inclusief concept- en ingediende uren, gedateerd op de dienstdatum. Alle dashboards rekenen op definitieve uren gedateerd op goedkeuringsdatum. Dezelfde maand levert daardoor structureel twee verschillende omzetcijfers op, zonder dat het rapport dat vermeldt. Het rapport gebruikt bovendien 'client_rate_cents × worked_minutes/60' zonder round() per rij, de snapshot wél.
 <sub>`src/lib/ai/read-model/report-kpi.ts` · `src/lib/ai/reports/render.tsx` · `src/lib/ai/reports/kpi-report.tsx`</sub>
 
-#### AI-verbruik en dagbudget 🟢 live `AI_DAILY_BUDGET + OPENAI_PRICE_INPUT_PER_1M / _OUTPUT_PER_1M / _CURRENCY (optioneel; zonder deze geen kosten en geen plafond)`
+#### AI-verbruik en dagbudget 🟢 live `AI_DAILY_BUDGET_USD (dollars per dag; oude naam AI_DAILY_BUDGET; niets ingevuld: 10)`
 
 *ik wil weten wat de assistent me kost en niet voor een verrassing komen te staan*
 
-Telt per dag per model prompt-/completion-tokens en beurten in business_settings (jsonb, 120 dagen bewaard). Kosten = prompt/1M × inputprijs + completion/1M × outputprijs, en blijft NULL zolang OPENAI_PRICE_*_PER_1M niet is ingesteld (er wordt nooit een tarief verzonnen). AI_DAILY_BUDGET is een harde dagplafond: bij ≥100% weigert de assistent nieuwe beurten, bij ≥80% een waarschuwing, met een notificatie die maximaal eens per 20 uur afgaat. Daarnaast top-8 tools per aantal aanroepen en mislukkingen uit de audit log (30 dagen).
+Elke aanroep van een model telt mee, ook die van de nachtelijke taken, met de prijs uit één prijslijst (`src/lib/ai/prices.ts`). Een model dat niet in die lijst staat wordt niet gebruikt. Bij 80% van het dagbedrag krijgt de eigenaar een waarschuwing (hooguit eens per 20 uur), bij 100% neemt de assistent geen nieuwe vragen aan. Is het tegoed bij de leverancier op, dan stopt de assistent met een duidelijke tekst en komt er een knop 'Probeer opnieuw' op `/admin/assistant`. Daarnaast top-8 tools per aantal aanroepen en mislukkingen uit de audit log (30 dagen).
 
 **Waar:** `/admin/system (AI-tokens-kaart)` · `notificatie ai_budget_alert`
 **Let op:** Dagbuckets zijn UTC, terwijl de rest van het systeem op Europe/Amsterdam draait — het budget reset dus om 01:00/02:00 Nederlandse tijd. Tokenkosten zijn niet per tool toe te wijzen; je ziet welke tool druk is, niet welke tool duur is.
@@ -893,11 +913,21 @@ Vier tegels: komende shifts, afgeronde shifts, uren te tekenen (urgent-toon als 
 
 *ik wil weten wat we eerder met deze chef of klant deden, ook van vóór dit systeem*
 
-Notities, uren, beoordelingen en maandcijfers uit het oude systeem zijn overgezet als geschiedenis. Op het chefdossier zie je gewerkte uren, bij welke klanten en de oude beoordeling; op het klantdossier hoeveel diensten en in welke periode. Zijn er in dit systeem nog geen omzetcijfers, dan toont het dashboard de oude totalen ter referentie. De assistent kan de cijfers per maand en per klant opzoeken en het hele dossier samenvatten.
+Notities, uren, beoordelingen en maandcijfers uit het oude systeem zijn overgezet als geschiedenis. Op het chefdossier zie je gewerkte uren, bij welke klanten en de oude beoordeling; op het klantdossier hoeveel diensten en in welke periode. Zijn er in dit systeem nog geen omzetcijfers, dan toont het dashboard de oude totalen ter referentie, met de datum van de kopie. Totalen tellen alleen maanden die compleet waren toen de kopie werd gemaakt; latere maanden staan er als 'niet volledig'. De assistent kan de cijfers per maand en per klant opzoeken en het hele dossier samenvatten.
 
 **Waar:** `/admin/business/chefs/[id]` · `/admin/business/clients/[id]` · `/admin/business` · assistent ("hoeveel diensten deden we vorig jaar juli?")
-**Let op:** Oude cijfers staan altijd apart vermeld en worden nooit als één getal met die van dit systeem getoond. De oude beoordeling loopt van 1 tot 10, de nieuwe van 1 tot 5. Bijwerken gebeurt met de hand, en de nieuwste maand is vaak nog niet compleet.
+**Let op:** Oude cijfers staan altijd apart vermeld en worden nooit als één getal met die van dit systeem getoond. De oude beoordeling loopt van 1 tot 10, de nieuwe van 1 tot 5. Bijwerken gebeurt met de hand.
 <sub>`src/lib/domain/legacy-ops.ts` · `src/lib/domain/chef-legacy-profile.ts` · `src/lib/ai/tools/legacy-ops.ts`</sub>
+
+#### Lopend werk overzetten uit het oude systeem 🟡 gebouwd, nog niet gebruikt
+
+*ik wil overstappen zonder diensten over te typen of iemand dubbel te betalen*
+
+Een script zet komende diensten, de bevestigde chefs daarop en open uren over uit bestanden van het oude systeem. Het laat eerst zien wat het zou doen en schrijft pas met `--execute`. Het stuurt niets naar chefs of klanten, kan opnieuw worden gedraaid, laat staan wat kantoor hier heeft aangepast, en een run kan worden teruggedraaid. Een tweede script vergelijkt beide systemen per dag en schrijft niets. Overgezette uren beginnen als 'Wacht op klant'.
+
+**Waar:** `npx tsx scripts/import-old-shifts.ts` · `npx tsx scripts/compare-old-system.ts` · stappen in [docs/ops/moving-from-the-old-system.md](docs/ops/moving-from-the-old-system.md)
+**Let op:** Er is geen scherm voor. Klanten krijgen geen automatische herinnering voor overgezette uren. Een dienst die in het oude systeem is geannuleerd, haalt het script hier niet weg; de vergelijking noemt hem. Het is nog niet geprobeerd met een echt bestand uit het oude systeem.
+<sub>`src/lib/domain/old-system-import.ts` · `src/lib/domain/old-system-compare.ts`</sub>
 
 #### Roster KPI-strip 🟢 live
 
@@ -954,17 +984,17 @@ Vier blokken op prioriteit: VANDAAG (bevestigde shift(s) van vandaag met klantna
 
 *ik wil zelf zien welke diensten open staan en mijn hand opsteken*
 
-Lijst van open shifts met fit%-badge (groen/amber/grijs), afstandsschatting (~km), urgentielabel als de shift binnen 24u begint, en tarief. Acties: interesse tonen, interesse intrekken, een vraag stellen over de dienst, en — bij spoed — de dienst direct claimen (bij succes ga je meteen naar het shiftdetail met adres + contact; bij mislukking terug met een reden zoals vol/conflict/geblokkeerd). Interesse is een signaal, geen zelftoewijzing: de planner blijft de placement maken.
+Lijst van open shifts met fit%-badge (groen/amber/grijs), afstandsschatting (~km), urgentielabel als de shift binnen 24u begint, en tarief. Acties: interesse tonen, interesse intrekken, een vraag stellen over de dienst, en — bij spoed — de dienst direct claimen met 'Accepteer nu' (bij succes ga je meteen naar het shiftdetail met adres + contact; bij mislukking terug met een reden zoals vol/conflict/geblokkeerd). Interesse is een signaal, geen zelftoewijzing: de planner blijft de placement maken.
 
 **Waar:** `/chef/open`
-**Let op:** Zonder de vlag toont de pagina een "binnenkort"-scherm. Spoedclaim is een aparte tweede vlag: open diensten kunnen aan staan terwijl claimen uit is.
+**Let op:** Zonder de vlag toont de pagina een "binnenkort"-scherm. Spoedclaim is een aparte tweede vlag: open diensten kunnen aan staan terwijl claimen uit is. Claimen kan alleen als je niveau past, je papieren op orde zijn, je die dag niet geblokkeerd hebt en op dat tijdstip geen andere dienst hebt.
 <sub>`src/app/(chef)/chef/open/page.tsx` · `src/lib/domain/shift-interests.ts`</sub>
 
 #### Beschikbaarheid + werkvoorkeuren 🟢 live
 
 *ik wil doorgeven wanneer ik niet kan en wat voor werk ik wil*
 
-Drie lagen: (1) sneltoetsen — vandaag / morgen / dit weekend / deze week blokkeren, plus "herhaal vorige week"; (2) kalender voor 8 weken vooruit om losse dagen te blokkeren/deblokkeren; (3) voorkeuren — reisradius, spoed-bereikbaar, vroegste starttijd, wat je wél wil (ontbijt, hotels, restaurants, banqueting, beachclub, vroege diensten, michelin, bbq), wat je liever níét doet, payroll/zzp en een vrije notitie. Model: geen rij = beschikbaar; blokkeren schrijft available=false. Elke wijziging wordt ge-audit en als chef-event vastgelegd; voorkeuren voeden de matching.
+Drie lagen: (1) sneltoetsen — vandaag / morgen / dit weekend / deze week blokkeren, plus "herhaal vorige week"; (2) kalender voor 8 weken vooruit om losse dagen te blokkeren/deblokkeren, of een hele periode: 'Periode blokkeren' en dan de eerste en de laatste dag aantikken (op een computer ook met Shift-klik); (3) voorkeuren — reisradius, spoed-bereikbaar, vroegste starttijd, wat je wél wil (ontbijt, hotels, restaurants, banqueting, beachclub, vroege diensten, michelin, bbq), wat je liever níét doet, payroll/zzp en een vrije notitie. Model: geen rij = beschikbaar; blokkeren schrijft available=false. Elke wijziging wordt ge-audit en als chef-event vastgelegd; voorkeuren voeden de matching.
 
 **Waar:** `/chef/availability`
 **Let op:** Data in het verleden zijn read-only (server action negeert ze). De "liever niet"-lijst wordt volgens de code nog niet door matching afgedwongen — alleen de like-keys scoren mee.
@@ -974,11 +1004,11 @@ Drie lagen: (1) sneltoetsen — vandaag / morgen / dit weekend / deze week blokk
 
 *ik wil een dienst aannemen of afzeggen en weten waar ik moet zijn*
 
-Overzicht: chronologische lijst van al je placements met rol, klant, datum/tijd, stad en statusbadge (bevestigd groen, voorgesteld amber, afgerond blauw). Detail is het werkscherm: accepteren of weigeren van een voorstel (atomair en eigendom-gescoped — alleen jouw placement, alleen zolang die 'proposed' is), met uitklapbare weigerreden plus een 1-tik gestructureerde reden die als voorkeurssignaal naar kantoor/AI gaat. Annuleren van een bevestigde dienst kent ernsttiers (veilig / let op / urgent); bij urgent verschijnt een "Bel Maarten" tel:-knop, en een annulering stuurt een outbox-event plus mail naar kantoor én klant. Contactkaart met klanttelefoon, Google Maps-route en WhatsApp-link, zichtbare opmerkingen (nooit interne notities) en een voorkeur voor deze klant.
+Overzicht: chronologische lijst van al je placements met rol, klant, datum/tijd, stad en statusbadge (bevestigd groen, voorgesteld amber, afgerond blauw). Detail is het werkscherm: accepteren of weigeren van een voorstel (atomair en eigendom-gescoped — alleen jouw placement, alleen zolang die 'proposed' is), met uitklapbare weigerreden plus een 1-tik gestructureerde reden die als voorkeurssignaal naar kantoor/AI gaat. Een geaccepteerde of bevestigde dienst kun je tot het einde ervan afzeggen: je kiest een reden en schrijft er kort bij wat er is. Het scherm kent ernsttiers (veilig / let op / urgent); bij urgent verschijnt een "Bel Maarten" tel:-knop. Kantoor en klant krijgen bericht, en op je dashboard staat daarna dat het kantoor het verder regelt. Contactkaart met klanttelefoon, Google Maps-route en WhatsApp-link, zichtbare opmerkingen (nooit interne notities) en een voorkeur voor deze klant.
 
 **Waar:** `/chef/shifts` · `/chef/shifts/[placementId]`
-**Let op:** Bij een al beslist voorstel stuurt de actie je terug met ?error=stale. Ik heb van het detail de eerste 130 regels gelezen; de renderkant is afgeleid uit imports en bestandsdocumentatie.
-<sub>`src/app/(chef)/chef/shifts/page.tsx` · `src/app/(chef)/chef/shifts/[placementId]/page.tsx` · `src/app/(chef)/chef/shifts/[placementId]/CancelShiftSection.tsx`</sub>
+**Let op:** Accepteren lukt niet als de reactietijd voorbij is, de dienst al vol of begonnen is, of je op dat tijdstip al een andere dienst hebt; de pagina zegt dan waarom. Nee zeggen kan altijd. De reden van een afzegging gaat alleen naar kantoor, niet naar de klant.
+<sub>`src/app/(chef)/chef/shifts/page.tsx` · `src/app/(chef)/chef/shifts/[placementId]/page.tsx` · `src/lib/domain/chef-response.ts`</sub>
 
 #### Onderweg & tijdens de dienst (aankomstzekerheid + statusknoppen) 🟡 live achter vlag `ARRIVAL_TRUST_ENABLED (aankomst) · SHIFT_SIGNALS_ENABLED (statusknoppen)`
 
@@ -1062,10 +1092,10 @@ Persoonlijk documentenvak: contract, loonstroken, jaaropgave, ID en certificaten
 
 *ik wil mijn gegevens actueel en compleet houden*
 
-Twee zones op /chef/profile. Direct bewerkbaar: telefoon, stad, talen, specialiteiten en segmenten (casual, fine dining, hotel, banqueting, catering, event, corporate, michelin) — met audit en een 'chef.updated' outbox-event. Aanvraag-en-goedkeuring voor gevoelige velden: naam, e-mail, vakniveau en uurtariefband → profile_change_request met melding/e-mail naar kantoor. Op /chef/profile/compleet zie je welke velden nog ontbreken (alleen labels) plus suggesties die uit je CV zijn afgeleid, per stuk te Accepteren of Negeren — een veilig veld wordt direct geschreven, vakniveau wordt automatisch een wijzigingsverzoek. Geen AI-chat, geen ruwe CV-tekst op het scherm.
+Twee zones op /chef/profile. Direct bewerkbaar: telefoon, stad, vervoer, talen, specialiteiten en segmenten (casual, fine dining, hotel, banqueting, catering, event, corporate, michelin) — met audit en een 'chef.updated' outbox-event. Aanvraag-en-goedkeuring voor gevoelige velden: naam, e-mail, vakniveau en uurtariefband → profile_change_request met melding/e-mail naar kantoor. Op /chef/profile/compleet zie je per pagina welke velden je zelf nog kunt invullen, en apart wat het kantoor invult (jaren ervaring, en de postcode zodra je onboarding is ingestuurd). Vakniveau en uurtarief stel je voor; kantoor bevestigt ze. De kaart op het dashboard noemt alleen wat je zelf kunt invullen. Op dezelfde pagina staan suggesties die uit je CV zijn afgeleid, per stuk te Accepteren of Negeren — een veilig veld wordt direct geschreven, vakniveau wordt automatisch een wijzigingsverzoek. Geen AI-chat, geen ruwe CV-tekst op het scherm.
 
 **Waar:** `/chef/profile` · `/chef/profile/compleet`
-**Let op:** Ratings zijn V1 intern: de chef ziet alleen het eigen gemiddelde, en pas vanaf voldoende beoordelingen.
+**Let op:** Ratings zijn V1 intern: de chef ziet alleen het eigen gemiddelde, en pas vanaf het aantal beoordelingen in `CHEF_AVERAGE_MIN_COUNT` (`src/lib/rating-tags.ts`).
 <sub>`src/app/(chef)/chef/profile/page.tsx` · `src/app/(chef)/chef/profile/ProfileForm.tsx` · `src/app/(chef)/chef/profile/RequestChangeFormSection.tsx`</sub>
 
 #### Onboarding-wizard 🟢 live
@@ -1075,7 +1105,7 @@ Twee zones op /chef/profile. Direct bewerkbaar: telefoon, stad, talen, specialit
 Stapsgewijze wizard gevoed door een gepubliceerd formulier (slug ONBOARDING_FORM_SLUG) uit de forms-module, voorgevuld met wat al over je bekend is. Ondersteunt documentupload als R2 geconfigureerd is en onthoudt of je al hebt ingediend (status 'submitted').
 
 **Waar:** `/chef/onboarding`
-**Let op:** Is er geen gepubliceerd onboardingformulier, dan toont de pagina "nog niet beschikbaar" — de inhoud is dus door de operator beheerd, niet hardcoded.
+**Let op:** Is er geen gepubliceerd onboardingformulier, dan toont de pagina "nog niet beschikbaar" — de inhoud is dus door de operator beheerd, niet hardcoded. Insturen kan alleen de chef zelf, niet een collega die met 'Bekijk als' meekijkt.
 <sub>`src/app/(chef)/chef/onboarding/page.tsx` · `src/app/(chef)/chef/onboarding/OnboardingWizard.tsx` · `src/app/(chef)/chef/onboarding/actions.ts`</sub>
 
 #### Prikbord (team-feed) 🟡 live achter vlag `BOARD_ENABLED`
@@ -1092,11 +1122,11 @@ Leesfeed met berichten van kantoor: vastgezette posts bovenaan, een NEW-badge vo
 
 *ik wil mijn diensten in mijn eigen telefoonagenda zien*
 
-Geeft een persoonlijke ICS-URL met kopieerknop plus stap-voor-stap instructies voor iPhone, Android/Google Agenda en Outlook. Het geheim wordt bij het eerste bezoek automatisch aangemaakt, en er is een "link gelekt?"-knop die het token roteert zodat oude abonnementen dood gaan.
+Geeft een persoonlijke ICS-URL met kopieerknop plus stap-voor-stap instructies voor iPhone, Android/Google Agenda en Outlook. In je agenda staat bij elke dienst de functie in gewone woorden en de klant; een geannuleerde dienst staat er als geannuleerd in. Het geheim wordt bij het eerste bezoek automatisch aangemaakt, en er is een "link gelekt?"-knop die het token roteert zodat oude abonnementen dood gaan.
 
 **Waar:** `/chef/calendar` · `/chef/calendar.ics?token=…`
 **Let op:** De feed-URL valt terug op https://chefandserve2.vercel.app als NEXT_PUBLIC_APP_URL niet gezet is — op een eigen domein moet die env dus kloppen.
-<sub>`src/app/(chef)/chef/calendar/page.tsx` · `src/lib/calendar/ics.ts`</sub>
+<sub>`src/app/(chef)/chef/calendar/page.tsx` · `src/app/chef/calendar.ics/route.ts` · `src/lib/calendar/ics.ts`</sub>
 
 #### Meldingen (in-app inbox + push) 🟡 live achter vlag `WEB_PUSH_ENABLED (+ NEXT_PUBLIC_VAPID_PUBLIC_KEY) — alleen voor de push-opt-in; de inbox staat altijd aan`
 
@@ -1127,21 +1157,21 @@ Twee pillen (NL/EN) rechtsboven in de chef-header; de keuze wordt als cookie bew
 **Let op:** Staat de vlag uit, dan verdwijnt de knop maar blijft de dictionary-laag draaien (alles toont NL). De geld-FAQ (ChefHelp) is expres nog niet vertaald.
 <sub>`src/components/chef/LanguageToggle.tsx` · `src/lib/i18n/server.ts` · `src/lib/i18n/locales.ts`</sub>
 
-#### Chef-assistent (AI-chat) 🟡 live achter vlag `CHEF_AI_CHAT_ENABLED (én AI_ENABLED)`
+#### Chef-assistent (AI-chat) 🟡 live achter vlag `AI_ENABLED + chef in AI_AUDIENCE`
 
 *ik wil gewoon kunnen vragen "wanneer werk ik?"*
 
-Zwevende chatwidget onderin het chef-portaal, aangesloten op /api/ai/portal/chat, met voorbeeldvragen als "wanneer werk ik?" en "welke uren moet ik nog invullen?". Alleen zichtbaar voor gebruikers van het type chef.
+Zwevende chatwidget onderin het chef-portaal, aangesloten op /api/ai/portal/chat, met voorbeeldvragen als "wanneer werk ik?" en "welke uren moet ik nog invullen?". Alleen zichtbaar voor gebruikers van het type chef, en alleen als de assistent ook kan antwoorden: de sleutel is er, het dagbudget is niet op en er is geen storing bij de aanbieder. Staat `AVG_CONSENT_ENFORCED` aan, dan verschijnt hij pas na het akkoord op de privacytekst.
 
 **Waar:** `chatwidget in de chef-layout`
 **Let op:** Kan alleen opzoeken, en alleen de eigen gegevens van de chef. Hij voert niets uit. Hoe dat is afgeschermd staat in [AI.md](AI.md).
-<sub>`src/app/(chef)/layout.tsx` · `src/lib/ai/config.ts`</sub>
+<sub>`src/app/(chef)/layout.tsx` · `src/lib/ai/read-model/assistant-ready.ts` · `src/lib/ai/config.ts`</sub>
 
 #### Telefoon-app-gedrag: navigatie, installeren, toestemming 🟢 live
 
 *ik wil dit met één duim op mijn telefoon gebruiken*
 
-Mobiel een vaste onderbalk met vijf tabs (Vandaag · Open · Beschikbaar · Geld · Profiel, tapdoelen ≥44px, safe-area-padding) plus een "Meer"-sheet met Mijn shifts, Uren, Geld uitgelegd, Declaraties, Facturen, Mijn documenten, Meldingen, Prikbord, Agenda, Onboarding en Privacy; op desktop één rij pillen. Het portaal is bovendien een installeerbare PWA (webmanifest, Apple-webapp-metadata, themekleur, service-worker, install-prompt) met een AVG-toestemmingspoort die — blokkerend of niet, afhankelijk van de instelling — om akkoord vraagt en IP + user-agent vastlegt. Layout zet robots op noindex en toont een impersonatiebanner als kantoor meekijkt.
+Mobiel een vaste onderbalk met vijf tabs (Vandaag · Open · Beschikbaar · Geld · Profiel, tapdoelen ≥44px, safe-area-padding) plus een "Meer"-sheet met Mijn shifts, Uren, Geld uitgelegd, Declaraties, Facturen, Mijn documenten, Meldingen, Prikbord, Agenda, Onboarding en Privacy; op desktop één rij pillen. De sheet scrolt, heeft een knop Sluiten en sluit ook met Escape of een tik ernaast. Vaste knoppen en balken onderin staan boven de menubalk. Het portaal is bovendien een installeerbare PWA (webmanifest, Apple-webapp-metadata, themekleur, service-worker, install-prompt) met een AVG-toestemmingspoort die om akkoord vraagt en IP + user-agent vastlegt. Met `AVG_CONSENT_ENFORCED` aan is tot dat akkoord alleen `/chef/privacy` open; staat hij uit, dan kun je later beslissen. Layout zet robots op noindex en toont een impersonatiebanner als kantoor meekijkt.
 
 **Waar:** `elke /chef-pagina (layout + nav)`
 **Let op:** De nav toont links altijd — ook naar pagina's achter een uit-staande vlag (Open, Prikbord, Geld uitgelegd); de chef landt dan op een "binnenkort"-scherm.
@@ -1151,7 +1181,6 @@ Mobiel een vaste onderbalk met vijf tabs (Vandaag · Open · Beschikbaar · Geld
 > - De pagina's onder "Meer" linken ook wanneer hun vlag uit staat (Open diensten, Prikbord, Geld uitgelegd) — de chef landt dan op een "binnenkort"-scherm in plaats van dat de tab verborgen wordt.
 > - Werkvoorkeuren: de "liever niet"-lijst (AVOID_KEYS) wordt volgens de commentaar in availability/page.tsx nog niet door matching afgedwongen; alleen de like-keys scoren mee.
 > - Het prikbord is voor chefs alleen-lezen plus reacties — geen chef-naar-chef bericht of post in deze route.
-> - Bij de grote pagina's (dashboard, shiftdetail, uren, facturen, declaraties, documenten, profiel) heb ik alleen de eerste ~100-130 regels gelezen; renderdetails verderop zijn niet geverifieerd.
 > - De ICS-feed-URL valt terug op een vercel.app-domein als NEXT_PUBLIC_APP_URL ontbreekt — op eigen domein een instelrisico.
 
 ---
@@ -1174,10 +1203,10 @@ Formulier in het portaal: rol, segment, start-/einddatum, aantal personen, tarie
 
 *ik wil zien wat er met mijn aanvraag gebeurt, en hem kunnen terugtrekken*
 
-Twee lijsten: (A) personeelsaanvragen met een menselijke status ('Nieuw aangevraagd', 'In behandeling', 'Ingepland', 'Geannuleerd door jou') plus een next-step-zin, en een link naar de dienst zodra hij is omgezet; (B) wijzigings- en annuleringsverzoeken op bestaande shifts met hun beslissing en de reactie van Chef & Serve. Zolang een aanvraag 'new' of 'triaged' is kan de klant hem zelf intrekken met een optionele reden.
+Twee lijsten: (A) personeelsaanvragen met een menselijke status ('Nieuw aangevraagd', 'In behandeling', 'Ingepland', 'Geannuleerd door jou') plus een next-step-zin, en een link naar de dienst zodra hij is omgezet; (B) wijzigings- en annuleringsverzoeken op bestaande shifts met hun beslissing ('Geannuleerd', of bij een wijziging 'Akkoord, wij passen het aan') en de reactie van Chef & Serve. Zolang een aanvraag 'new' of 'triaged' is kan de klant hem zelf intrekken met een optionele reden.
 
 **Waar:** `/client/requests`
-**Let op:** Intrekken is een atomaire UPDATE … WHERE status IN ('new','triaged'); is de aanvraag al opgepakt dan krijgt de klant 'kan niet meer worden ingetrokken, bel ons gerust'. Eigendom loopt via de clientSubmissions.clientId FK (was ooit companyName-matching — dichtgezet in PR-AUDIT-1). De doc-comment bovenin het bestand noemt nog de oude companyName-regel; de code doet het goed.
+**Let op:** Intrekken is een atomaire UPDATE … WHERE status IN ('new','triaged'); is de aanvraag al opgepakt dan krijgt de klant 'kan niet meer worden ingetrokken, bel ons gerust'. Van wie een aanvraag is, loopt altijd via clientSubmissions.clientId.
 <sub>`src/app/(client)/client/requests/page.tsx` · `src/app/(client)/client/_components/RequestStatusBadge.tsx` · `src/lib/domain/shift-change-requests.tsx`</sub>
 
 #### Dagelijks dashboard: wat moet ik nu doen? 🟢 live
@@ -1207,7 +1236,7 @@ Vier read-only tegels op het dashboard: komende bevestigde shifts, afgeronde shi
 Vaste secties in vaste volgorde: koptekst (rol/segment, datum-tijd, locatie), status + 'Wat gebeurt er nu?', chefs voor deze shift, uren, feedback, acties (wijziging/annulering) en berichten. Elke shift-kaart elders in het portaal linkt hierheen.
 
 **Waar:** `/client/shifts/[shiftId]`
-**Let op:** De koptekst toont shift.roleNeeded rauw, terwijl de lijstpagina's die door formatChefRole() halen — kleine inconsistentie in rol-labels tussen hub en lijst. De 'Acties'-sectie staat er altijd, óók bij een geannuleerde shift, zodat de klant nooit vastloopt.
+**Let op:** Wijzigen of annuleren kan tot de dienst begint. Is de dienst geannuleerd, begonnen of voorbij, dan staat er bij 'Acties' een zin die zegt hoe het zit en dat de klant het kantoor kan bellen.
 <sub>`src/app/(client)/client/shifts/[shiftId]/page.tsx` · `src/lib/client-shift-labels.ts` · `src/components/client/WhatHappensNext.tsx`</sub>
 
 #### Voorgestelde chef bekijken en er iets van vinden 🟢 live
@@ -1224,10 +1253,10 @@ Per voorgestelde chef een kaart met foto, naam, vakniveau en jaren ervaring, plu
 
 *ik wil de gewerkte uren controleren en goedkeuren (of terugsturen)*
 
-Bonnetjes-pagina per chef: gepland vs. ingevuld, pauze, totaal, verwachte vergoeding, eventuele chef-notitie en een vertrouwens-tijdlijn. Precies twee knoppen: Akkoord, of Niet akkoord met een verplichte reden (min. 5 tekens). Akkoord zet de uren atomair op 'client_signed' en stuurt de chef een melding + mail en het kantoor een goedkeur-mail; Niet akkoord zet ze op 'client_rejected' en stuurt de chef terug om te corrigeren.
+Bonnetjes-pagina per chef: gepland vs. ingevuld, pauze, totaal, het bedrag exclusief btw, eventuele chef-notitie en een vertrouwens-tijdlijn. Precies twee knoppen: Akkoord, of Niet akkoord met een verplichte reden (min. 5 tekens). Akkoord zet de uren atomair op 'client_signed' en stuurt de chef een melding + mail en het kantoor een goedkeur-mail; Niet akkoord zet ze op 'client_rejected' en stuurt de chef terug om te corrigeren.
 
 **Waar:** `/client/shifts/[shiftId]/hours` · `dashboard-kaart 'uurbriefjes wachten op akkoord'`
-**Let op:** De klant kan de tijden bewust NIET aanpassen — dat zou disputen opleveren; Chef & Serve bemiddelt. De transitie is atomair (UPDATE … WHERE status='submitted' AND client_id=…): is er in de tussentijd al iets verwerkt, dan volgt 'vernieuw de pagina'. De admin-mail bevat chefkosten, klantomzet én marge — die mail mag dus nooit naar de klant.
+**Let op:** Het bedrag is de gewerkte tijd maal het klanttarief; zonder tarief staat er 'Nog niet bekend'. De klant kan de tijden bewust NIET aanpassen — dat zou disputen opleveren; Chef & Serve bemiddelt. De transitie is atomair (UPDATE … WHERE status='submitted' AND client_id=…): is er in de tussentijd al iets verwerkt, dan volgt 'vernieuw de pagina'. De admin-mail bevat chefkosten, klantomzet én marge — die mail mag dus nooit naar de klant.
 <sub>`src/app/(client)/client/shifts/[shiftId]/hours/page.tsx` · `src/app/(client)/client/shifts/[shiftId]/hours/RejectForm.tsx` · `src/lib/hours-labels.ts`</sub>
 
 #### Feedback geven over de chef 🟢 live
@@ -1244,10 +1273,10 @@ Sterren (1-5) + aanklikbare tags ('wat viel positief op?' / 'wat kon beter?') + 
 
 *ik wil een geplande dienst verzetten of afzeggen*
 
-Twee inline-panelen op de shift-hub. Wijziging: onderwerp kiezen (datum/tijd, aantal personen, rol, anders) + reden (min. 5 tekens). Annulering: reden. Beide worden een VERZOEK dat Chef & Serve afstemt met de al ingeplande chef — nooit een directe mutatie. Maximaal één open verzoek per soort per shift. Chef & Serve besluit; de klant krijgt mail + melding met de uitkomst en de toelichting.
+Twee inline-panelen op de shift-hub. Wijziging: onderwerp kiezen (datum/tijd, aantal personen, rol, anders) + reden (min. 5 tekens). Annulering: reden. Beide worden een VERZOEK dat Chef & Serve afstemt met de al ingeplande chef — nooit een directe mutatie. Aanvragen kan tot de dienst begint, met maximaal één open verzoek per soort per shift. Chef & Serve besluit; de klant krijgt mail + melding met de uitkomst en de toelichting.
 
 **Waar:** `/client/shifts/[shiftId] → sectie 'Acties'` · `status terug te zien op /client/requests`
-**Let op:** Een goedgekeurd ANNULERINGSverzoek annuleert nu echt de shift + alle levende placements in dezelfde transactie, en mailt de bevestigde chefs. Een goedgekeurd WIJZIGINGSverzoek registreert alleen de beslissing — de aanpassing doet de planner met de hand in de admin-UI. Een tweede verzoek van dezelfde soort geeft 'je hebt al een verzoek openstaan' (unique-index als backstop).
+**Let op:** Een goedgekeurd ANNULERINGSverzoek annuleert meteen de shift + alle levende placements in dezelfde transactie. Elke chef die was gevraagd, had geaccepteerd of was bevestigd krijgt een mail en een melding. Is de dienst al begonnen, dan kan het verzoek niet meer worden goedgekeurd. Een goedgekeurd WIJZIGINGSverzoek is een akkoord: de klant leest 'wij passen het aan' en kantoor doet dat met de hand. Een tweede verzoek van dezelfde soort geeft 'je hebt al een verzoek openstaan' (unique-index als backstop).
 <sub>`src/app/(client)/client/shifts/[shiftId]/ChangeRequestModal.tsx` · `src/app/(client)/client/shifts/[shiftId]/CancelRequestModal.tsx` · `src/lib/domain/shift-change-requests.tsx`</sub>
 
 #### Berichten bij een shift 🟢 live
@@ -1304,7 +1333,7 @@ Lijst van facturen met nummer, periode, vervaldatum, bedrag en een menselijke st
 
 *ik wil mijn shifts automatisch in Google/Outlook/iCal hebben*
 
-Geeft een persoonlijke ICS-URL met kopieerknop en instructies per agenda-app. Alle bevestigde chefs en shifts lopen mee en werken zichzelf bij. Bij een gelekte URL kan de klant met één knop een nieuwe genereren — oude abonnees stoppen dan met updaten.
+Geeft een persoonlijke ICS-URL met kopieerknop en instructies per agenda-app. Alle voorgestelde en bevestigde chefs lopen mee en werken zichzelf bij, met de functie en de status in gewone woorden. Een geannuleerde shift staat er als geannuleerd in. Bij een gelekte URL kan de klant met één knop een nieuwe genereren — oude abonnees stoppen dan met updaten.
 
 **Waar:** `/client/calendar` · `dashboard-CTA 'Abonneer op agenda'` · `/client/calendar.ics?token=…`
 **Let op:** De token is afgeleid van een per-gebruiker secret; wie de URL heeft ziet de agenda (geen login). Roteren is de enige manier om hem in te trekken.
@@ -1334,7 +1363,7 @@ Opt-in-kaart bovenaan de meldingenpagina die een web-push-abonnement registreert
 
 *ik wil mijn contact- en locatiegegevens kloppend houden*
 
-Twee zones. Direct zelf aanpasbaar: contactpersoon, telefoon, e-mail, shift-adres, plaats, aankomst-instructies, facturatie-e-mail, plus beschrijvende voorkeuren (type zaak en tags). Alleen op verzoek (Chef & Serve keurt goed): bedrijfsnaam, KvK, BTW, betaaltermijn, factuuradres en het inlog-e-mailadres — die worden een wijzigingsverzoek met toelichting, met een 'wacht op akkoord'-blok bovenaan de pagina.
+Twee zones. Direct zelf aanpasbaar: contactpersoon, telefoon, e-mail, shift-adres, plaats, aankomst-instructies, facturatie-e-mail, plus beschrijvende voorkeuren (type zaak en tags). Alleen op verzoek (Chef & Serve keurt goed): bedrijfsnaam, KvK, BTW, betaaltermijn, factuuradres en het inlog-e-mailadres — die worden een wijzigingsverzoek met toelichting, met een 'wacht op akkoord'-blok bovenaan de pagina. Na het akkoord staat de nieuwe waarde meteen in het dossier.
 
 **Waar:** `/client/profile` · `nav 'Mijn profiel'`
 **Let op:** Verandert de klant de facturatie-e-mail, dan gaat er expres een mail naar het OUDE adres (anti-overname). Een gewijzigd shift-adres of plaats geldt alleen voor TOEKOMSTIGE aanvragen — bestaande shifts hebben hun eigen locatie vastgelegd.
@@ -1347,7 +1376,7 @@ Twee zones. Direct zelf aanpasbaar: contactpersoon, telefoon, e-mail, shift-adre
 Wizard op basis van een gepubliceerd formulier: velden per sectie, vooringevulde waarden uit het bestaande klantdossier, tussentijds opslaan als concept, bestand-uploads, en een 'zelfde als algemeen contact'-knop om het financieel contact en de tekenbevoegde over te nemen. Na indienen gaat de klant naar status 'submitted' en verdwijnt de dashboard-banner.
 
 **Waar:** `/client/onboarding` · `dashboard-banner 'Rond je bedrijfsgegevens af'`
-**Let op:** Hangt aan een gepubliceerd formulier (slug CLIENT_ONBOARDING_FORM_SLUG): is dat er niet, dan toont de pagina 'nog niet beschikbaar'. Uploads werken alleen als R2 geconfigureerd is. Onboarding staat NIET in de portal-navigatie — je komt er alleen via de dashboard-banner of de privacy-pagina.
+**Let op:** Hangt aan een gepubliceerd formulier (slug CLIENT_ONBOARDING_FORM_SLUG): is dat er niet, dan toont de pagina 'nog niet beschikbaar'. Uploads werken alleen als R2 geconfigureerd is. Insturen kan alleen de klant zelf, niet een collega die met 'Bekijk als' meekijkt. Onboarding staat NIET in de portal-navigatie — je komt er alleen via de dashboard-banner of de privacy-pagina.
 <sub>`src/app/(client)/client/onboarding/page.tsx` · `src/app/(client)/client/onboarding/OnboardingWizard.tsx` · `src/lib/domain/client-onboarding.ts`</sub>
 
 #### Privacyverzoek en inzage in eigen gegevens 🟢 live
@@ -1367,8 +1396,8 @@ Formulier om een AVG-verzoek in te dienen (inzage, export, correctie, verwijderi
 Toestemmingsvenster over het portaal zolang de ingelogde klant niet de huidige versie heeft geaccepteerd, met link naar de klant-privacyverklaring. Acceptatie wordt vastgelegd met IP en user-agent.
 
 **Waar:** `elke /client/*-pagina (layout)`
-**Let op:** Of het venster blokkerend is hangt af van isConsentEnforced(); staat dat uit, dan is het wegklikbaar.
-<sub>`src/app/(client)/layout.tsx` · `src/lib/consent.ts`</sub>
+**Let op:** Staat `AVG_CONSENT_ENFORCED` aan, dan is alleen de privacypagina van het portaal open tot iemand akkoord geeft; een privacyverzoek indienen en uitloggen kan altijd. Staat de vlag uit, dan kan de klant later beslissen. Voor het chefportaal geldt hetzelfde. Tijdens 'Bekijk als' wordt nooit een akkoord vastgelegd.
+<sub>`src/app/(client)/layout.tsx` · `src/lib/consent.ts` · `src/lib/permissions.ts`</sub>
 
 #### AI-assistent voor de klant 🟡 live achter vlag `AI_ENABLED moet 'true' zijn; widget verschijnt alleen voor session.user.kind === 'client'`
 
@@ -1393,10 +1422,8 @@ Waarschuwingsbalk bovenaan het portaal wanneer een interne gebruiker de sessie v
 > **Gaten in dit gebied**
 > - Geen enkele klant-pagina heeft een echte 'stuur ons een bericht'-ingang: berichten kunnen alleen als opmerking bij een VOORGESTELDE chef (status 'proposed'). Zodra de shift bevestigd is kan de klant alleen nog via een wijzigings-/annuleringsverzoek of telefonisch iets kwijt.
 > - De feedback-poort is inconsistent: de shift-hub toont de feedback-link pas bij goedgekeurde uren, maar /client/shifts/[shiftId]/rate accepteert al een 'confirmed' placement — via een directe link (of de dashboard-kaart) kan er eerder gerate worden dan de hub belooft.
-> - Rolbenamingen lekken half: de shift-hub print shift.roleNeeded rauw, terwijl /client/shifts en /client/week het door formatChefRole() halen. Dezelfde shift kan dus twee verschillende rol-labels tonen.
 > - Meerdere-contactpersonen-routing (client_contacts met rollen planning/finance/onsite/hours_approval/emergency) is volledig gebouwd in recipientsForClient(), en gebruikt de contactpersonen die zijn geïmporteerd of die de klant bij de onboarding invulde. Heeft een klant geen contactpersonen, dan gaat alles naar één adres (of billingEmail voor financiële mail). Er is geen scherm, ook niet voor kantoor, om contactpersonen te bekijken of te wijzigen.
 > - Facturen zijn puur leesbaar: geen PDF-download, geen betaal- of betwistingsknop, geen link van een factuurregel terug naar de shift-hub.
-> - De admin-mail bij een nieuwe portaalaanvraag gaat via een losse Resend-call in /client/request/page.tsx en wordt NIET geregistreerd met recordEmailMessage — die aanvraagmail ontbreekt dus in de e-mailhistorie, anders dan alle andere klantmail.
 > - 'Mijn aanvragen' toont alleen aanvragen met source='client_portal'. Aanvragen die de klant per mail of telefoon doet en die Chef & Serve zelf invoert, verschijnen daar niet — de klant ziet die pas als er een shift van is gemaakt.
 > - Onboarding (/client/onboarding) ontbreekt in de portal-navigatie; is de dashboard-banner eenmaal weg (status 'submitted'), dan is de pagina alleen nog via de privacy-pagina te vinden.
 
@@ -1412,7 +1439,7 @@ Dit gaat over de nieuwe site. Zolang het domein chefandserve.nl er nog niet aan 
 
 *ik wil dat een hotel of restaurant ons vindt en meteen snapt wat we doen*
 
-Een homepage met het aanbod en veelgestelde vragen, losse pagina's per dienst (chef inhuren, kok, bediening, keuken, catering, evenementen, hotel, restaurant, payroll) en per stad (Amsterdam, Rotterdam, Den Haag), en pagina's over het bedrijf en de oprichter. Bovenaan staan de knoppen om te bellen, in te loggen en je aan te melden.
+Een homepage met het aanbod en veelgestelde vragen, losse pagina's per dienst (chef inhuren, kok, bediening, keuken, catering, evenementen, hotel, restaurant, payroll) en per stad (Amsterdam, Rotterdam, Den Haag), en pagina's over het bedrijf en de oprichter. Bovenaan staan de knoppen om te bellen, in te loggen en je aan te melden. Op telefoon en tablet zit het menu achter een knop. Een adres dat niet bestaat, geeft een Nederlandse pagina met links om verder te gaan.
 
 **Waar:** `/` · `/our-offer` · `/chef-inhuren` · `/horeca-personeel-inhuren` · `/who-we-are` · `/over-maarten` · `/work-with-us`
 **Let op:** De teksten staan in de code. Zelf aanpassen vanuit het kantoor kan niet.
@@ -1422,21 +1449,21 @@ Een homepage met het aanbod en veelgestelde vragen, losse pagina's per dienst (c
 
 *ik wil dat een nieuwe klant een aanvraag kan doen zonder te bellen*
 
-Een formulier zonder account: wie je bent, wat je zoekt, wanneer en voor hoeveel mensen. De aanvraag komt als nieuwe klant-aanvraag in de inbox en kantoor krijgt een mail. Van daaruit maak je er een klant van.
+Een formulier zonder account: wie je bent, wat je zoekt, wanneer en voor hoeveel mensen. De aanvraag komt als nieuwe klant-aanvraag in de inbox en kantoor krijgt een mail. De aanvrager krijgt een bevestiging met wat er nu gebeurt. Lukt de mail naar kantoor niet, dan krijgen de eigenaren een melding in het systeem en staat de fout op de foutenpagina. Vanuit de inbox maak je er een klant van.
 
 **Waar:** `/horeca-personeel-aanvragen` · `/aanvragen` (korte link) · komt binnen op `/admin/business/inbox`
 **Let op:** De vragen pas je zelf aan op `/admin/business/forms`. Staat het formulier daar niet op gepubliceerd, dan laat de site een melding zien in plaats van het formulier.
-<sub>`src/app/horeca-personeel-aanvragen/page.tsx` · `src/lib/domain/client-requests.ts`</sub>
+<sub>`src/app/horeca-personeel-aanvragen/page.tsx` · `src/lib/domain/client-requests.ts` · `src/lib/domain/lead-mail.ts`</sub>
 
 #### Aanmelden als chef via de site 🟢 live
 
 *ik wil dat een kok zich in twee minuten kan aanmelden*
 
-Een kort formulier met naam, contactgegevens, woonplaats, keuken of bediening, payroll of zzp, en een korte beschrijving van je ervaring. De aanmelding komt in de inbox en kantoor krijgt een mail. Pas na jouw akkoord wordt iemand een chef in het systeem, met daarna het volledige onboardingformulier.
+Een kort formulier met naam, contactgegevens, woonplaats, keuken of bediening, payroll of zzp, en een korte beschrijving van je ervaring. De aanmelding komt in de inbox en kantoor krijgt een mail. De chef krijgt een bevestiging met wat er nu gebeurt. Lukt de mail naar kantoor niet, dan krijgen de eigenaren een melding in het systeem en staat de fout op de foutenpagina. Pas na jouw akkoord wordt iemand een chef in het systeem, met daarna het volledige onboardingformulier.
 
 **Waar:** `/sollicitatie` · komt binnen op `/admin/business/inbox`
 **Let op:** Ook deze vragen pas je aan op `/admin/business/forms`. Meldt iemand zich aan van wie de gegevens eerder zijn gewist, dan staat dat bij de aanmelding.
-<sub>`src/app/sollicitatie/page.tsx` · `src/lib/domain/applications.ts`</sub>
+<sub>`src/app/sollicitatie/page.tsx` · `src/lib/domain/applications.ts` · `src/lib/domain/lead-mail.ts`</sub>
 
 #### Keuzepagina 'Aanmelden' 🟢 live
 
@@ -1451,21 +1478,21 @@ Eén vraag: ben je chef of klant? Daarna ga je door naar het juiste formulier. W
 
 *ik wil dat een bericht via de site niet in een mailbox verdwijnt*
 
-Naam, e-mailadres en bericht, met bedrijf en telefoon als je wilt. Het bericht komt in dezelfde inbox als de aanvragen, en kantoor krijgt een mail. Op de pagina staan ook het telefoonnummer, het mailadres en een link naar de kaart.
+Naam, e-mailadres en bericht, met bedrijf en telefoon als je wilt. Het bericht komt in dezelfde inbox als de aanvragen, en kantoor krijgt een mail. Lukt die mail niet, dan krijgen de eigenaren een melding in het systeem. Op de pagina staan ook het telefoonnummer, het mailadres en een link naar de kaart.
 
 **Waar:** `/contact-us` · komt binnen op `/admin/business/inbox`
-**Let op:** Dit formulier heeft vaste velden; je kunt het niet aanpassen in de formulierenbouwer.
+**Let op:** Dit formulier heeft vaste velden; je kunt het niet aanpassen in de formulierenbouwer. De afzender krijgt geen bevestiging per mail.
 <sub>`src/app/contact-us/page.tsx` · `src/lib/domain/contact-messages.ts`</sub>
 
 #### Vindbaar in zoekmachines en AI-zoekers 🟢 live
 
 *ik wil gevonden worden als iemand een chef zoekt in Amsterdam*
 
-De site geeft zoekmachines een lijst van de homepage, de dienstpagina's en de pagina's over het bedrijf, geeft bedrijfsgegevens en veelgestelde vragen mee in een vorm die ze kunnen lezen, en laat ook de bekende AI-zoekers toe. Het kantoor blijft buiten die lijst.
+De site geeft zoekmachines een lijst van de homepage, de dienstpagina's, de formulierpagina's voor aanvragen en aanmelden en de pagina's over het bedrijf, geeft bedrijfsgegevens en veelgestelde vragen mee in een vorm die ze kunnen lezen, en laat ook de bekende AI-zoekers toe. Het kantoor blijft buiten die lijst.
 
 **Waar:** `/sitemap.xml` · `/robots.txt`
-**Let op:** Een nieuwe pagina komt er niet vanzelf in: de lijst wordt met de hand bijgehouden. De formulierpagina's voor aanvragen en aanmelden staan er nog niet in.
-<sub>`src/app/sitemap.ts` · `src/app/robots.ts` · `src/lib/schema.ts`</sub>
+**Let op:** Een nieuwe pagina zet je met de hand in de lijst, met de dag waarop de inhoud voor het laatst veranderde; een test faalt als je dat vergeet. Op elk ander adres dan chefandserve.nl vraagt de site zoekmachines om niets op te nemen.
+<sub>`src/lib/seo-pages.ts` · `src/lib/seo-redirects.ts` · `src/lib/jsonld.ts` · `src/lib/schema.ts` · `src/app/robots.ts`</sub>
 
 #### Voorwaarden en privacyteksten 🟠 half af
 
@@ -1488,21 +1515,21 @@ Achtergrondwerk zonder dat iemand op een knop drukt: crons, herinneringen, e-mai
 
 *ik wil dat het systeem elke nacht en elk half uur zijn werk doet, ook als niemand kijkt*
 
-Eén altijd-draaiend Railway-proces plant alle terugkerende taken in met node-cron in de Amsterdamse tijdzone en start elke taak als een los subprocess, zodat een crash de rest niet meesleept. Faalt een taak, dan komt er een regel in error_log die de volgende ochtend in de foutmail staat. Elk uur een 'heartbeat'-regel in de Railway-logs zodat je ziet dat hij leeft.
+Eén altijd-draaiend Railway-proces plant alle terugkerende taken in met node-cron in de Amsterdamse tijdzone. Een taak is een script, dat in een eigen subprocess draait zodat een crash de rest niet meesleept, of een route van de app die de supervisor zelf aanroept. Van elke keer wordt de uitkomst bewaard: gelukt, overgeslagen of mislukt, met de reden. Je ziet dat op `/admin/system/health`. Alleen de eerste mislukking op rij komt in error_log en staat de volgende ochtend in de foutmail. Elk uur een 'heartbeat'-regel in de Railway-logs zodat je ziet dat hij leeft.
 
 **Waar:** `Railway start command: npx tsx supervisor.ts` · `npx tsx workers/supervisor.ts --run-now=<job>`
-**Let op:** De JOBS-lijst in de code is de enige waarheid; het actuele overzicht staat in [docs/STATE.generated.md](docs/STATE.generated.md). Workers verbinden via DATABASE_URL_UNPOOLED en kunnen '@/' niet importeren — daarom is een deel van de taken een dunne ticker die een route in de app aanroept.
-<sub>`workers/supervisor.ts` · `workers/railway.json` · `workers/_lib.ts`</sub>
+**Let op:** De JOBS-lijst in de code is de enige waarheid; het actuele overzicht staat in [docs/STATE.generated.md](docs/STATE.generated.md). Workers verbinden via DATABASE_URL_UNPOOLED en kunnen '@/' niet importeren — daarom is een deel van de taken een route in de app. Een taak die uit staat of een sleutel mist, telt als overgeslagen en nooit als gelukt.
+<sub>`workers/supervisor.ts` · `workers/_run.ts` · `workers/_lib.ts`</sub>
 
-#### Thin ticker → app-side cron route (het patroon) 🟢 live `CRON_SECRET (≥16 chars; not set → route returns 503)`
+#### Supervisor → cron-route in de app (het patroon) 🟢 live `CRON_SECRET (≥16 chars; not set → route returns 503)`
 
 *ik wil dat achtergrondwerk dezelfde bedrijfslogica gebruikt als de schermen, niet een tweede kopie die uit de pas loopt*
 
-Voor werk dat gedeelde lees-modellen of domeinlogica nodig heeft staat de logica in de Next.js-app als GET /api/cron/<naam>, en doet de Railway-worker niets anders dan die URL aanroepen met een geheim token. Zo bestaat er nooit een tweede, afwijkende kopie van bijvoorbeeld de PII-redactie.
+Voor werk dat gedeelde lees-modellen of domeinlogica nodig heeft staat de logica in de Next.js-app als GET /api/cron/<naam>, en roept de supervisor op Railway die URL aan met een geheim token. Een foutstatus, een antwoord dat geen JSON is of `ok: false` telt als mislukt. Zo bestaat er nooit een tweede, afwijkende kopie van bijvoorbeeld de PII-redactie.
 
 **Waar:** `GET /api/cron/*` · `Authorization: Bearer <CRON_SECRET>`
 **Let op:** Elke route controleert zelf het geheime token: geen token ingesteld → 503, verkeerd token → 401. Die controle staat in elke route apart; er is geen gedeelde helper, dus een aanpassing moet overal. Elke route heeft een eigen maxDuration (60–300s).
-<sub>`src/app/api/cron/rag-ingest/route.ts` · `workers/ai-watchdog.ts` · `.claude/rules/workers.md`</sub>
+<sub>`workers/_run.ts` · `src/app/api/cron/rag-ingest/route.ts` · `.claude/rules/workers.md`</sub>
 
 #### Uren-ketting automatisch dichtzetten (complete-placements) 🟢 live `CLOCK_OUT_RECOVERY_ENABLED (optioneel: stuurt de chef meteen een in-app prompt i.p.v. pas de +24u-herinnering)`
 
@@ -1548,17 +1575,17 @@ Dagelijks om 06:00 zoekt de controle naar goedgekeurde documenten waarvan de gel
 
 *ik wil dat externe koppelingen nooit midden in een boeking of goedkeuring vastlopen*
 
-Elke 5 minuten wordt de integratie-outbox geleegd. Interne gebeurtenissen worden afgevinkt (pending→sent); externe leveranciers blijven bewust in de wachtrij staan tot hun koppeling gebouwd is.
+Elke 5 minuten wordt de integratie-outbox geleegd. Interne gebeurtenissen worden afgevinkt (pending→sent). Een bericht waarvoor nog geen koppeling bestaat, wordt afgesloten als overgeslagen, met de reden erbij. Wat ontbreekt: een koppeling met een loon- of boekhoudpakket.
 
 **Waar:** `supervisor job: deliver-outbox (*/5 * * * *)` · `/admin/business/integrations (toont outboxPending)`
-**Let op:** Alleen provider 'internal' wordt echt afgeleverd. 'payroll'/'csv' blijven pending — dat is bewust een eerlijke 'wacht op integratie'-stapel, geen fout. Er wordt alleen een integration_runs-rij geschreven als er echt werk was, zodat de tabel niet volloopt bij lege ticks.
+**Let op:** Deze taak doet alleen provider 'internal'. Pushberichten en WhatsApp gaan via 'Pushberichten en WhatsApp bezorgen' hieronder. Er wordt alleen een integration_runs-rij geschreven als er echt werk was, zodat de tabel niet volloopt bij lege ticks.
 <sub>`workers/deliver-outbox.ts`</sub>
 
 #### Dagelijkse KPI-momentopname 🟢 live
 
 *ik wil trends per chef en per klant over maanden kunnen terugkijken zonder dat de dashboards traag worden*
 
-Elke nacht om 00:30 wordt per actieve chef en klant één rij per dag weggeschreven met uren, geld, afgeronde diensten, ratings en betrouwbaarheid. Elke periode is daarna een simpele optelsom.
+Elke nacht om 00:30 wordt voor de laatste 35 dagen per actieve chef en klant één rij per dag weggeschreven met uren, geld, afgeronde diensten, ratings en betrouwbaarheid. Elke periode is daarna een simpele optelsom.
 
 **Waar:** `supervisor job: metrics-snapshot (30 0 * * *)` · `npx tsx workers/metrics-snapshot.ts --backfill=180`
 **Let op:** Geld en uren komen ALLEEN uit definitieve urenregels (admin_approved/exported) — nooit uit concepten. Elke maatstaf hangt aan zijn eigen natuurlijke datum, zodat opnieuw draaien exact dezelfde waarde geeft. Ondersteunt --date en een hervatbare --backfill.
@@ -1568,20 +1595,20 @@ Elke nacht om 00:30 wordt per actieve chef en klant één rij per dag weggeschre
 
 *ik wil maandag in één mail weten hoe de week ervoor liep, en ik wil het weten als er iets stuk is*
 
-Maandag 08:00 gaat er een weekoverzicht naar Maarten (nieuwe aanmeldingen, bevestigde diensten, open diensten, uren die wachten). Elke dag 07:00 gaat er een foutenoverzicht van de laatste 24 uur naar Jezza — en niets als er geen fouten waren.
+Maandag 08:00 gaat er een weekoverzicht naar Maarten (nieuwe aanmeldingen, bevestigde diensten, open diensten, uren die wachten). Elke dag 07:00 gaat er een foutenoverzicht van de laatste 24 uur naar Jezza — en niets als er geen fouten waren. Beveiligingsmeldingen van browsers tellen daarin niet mee.
 
 **Waar:** `supervisor jobs: weekly-digest (0 8 * * 1), error-digest (0 7 * * *)`
-**Let op:** Ontvangers komen rechtstreeks uit MAARTEN_EMAIL / JEZZA_EMAIL (niet uit notification_routes). Niet gezet → de worker slaat zichzelf over. Deze workers gebruiken kale HTML via Resend, geen React-Email-template (die kunnen ze niet importeren).
+**Let op:** Ontvangers komen rechtstreeks uit MAARTEN_EMAIL / JEZZA_EMAIL (niet uit notification_routes). Niet gezet → de taak wordt overgeslagen, met die reden op de Health-check. Deze workers gebruiken kale HTML via Resend, geen React-Email-template (die kunnen ze niet importeren).
 <sub>`workers/weekly-digest.ts` · `workers/error-digest.ts`</sub>
 
 #### Overzicht van wat er uitbetaald moet worden (vrijdagmail) 🟠 half af
 
 *ik wil vrijdag weten wat er aan uitbetaling klaarstaat*
 
-Vrijdag 17:00 worden goedgekeurde, nog niet geëxporteerde urenregels opgehaald en als mailsamenvatting naar Maarten gestuurd. Er wordt niets betaald en niets naar Payingit verstuurd.
+Vrijdag 17:00 krijgt Maarten een mail met de goedgekeurde uren die op uitbetaling wachten. Het zijn dezelfde uren als op de pagina Payroll: niet wat al in een batch zit, en niet wat een zzp-chef zelf factureert. Er wordt niets betaald en niets naar Payingit verstuurd.
 
 **Waar:** `supervisor job: payingit-sync (0 17 * * 5)`
-**Let op:** Zzp-chefs betaal je met een bankbestand via `/admin/business/betalingen`. Voor chefs op de loonlijst is nog geen route gekozen.
+**Let op:** Zzp-chefs betaal je met een bankbestand via `/admin/business/betalingen`. Voor chefs op de loonlijst maak je op `/admin/business/payroll` een batch met een CSV; een koppeling met een loonpakket is er nog niet.
 <sub>`workers/payingit-sync.ts`</sub>
 
 #### Bewaartermijn-opruiming (AVG) 🟡 live achter vlag `RETENTION_ENABLED (default niet 'true' → doet niets) ÉN RETENTION_DRY_RUN (default niet 'false' → alleen rapporteren)`
@@ -1614,35 +1641,35 @@ Donderdag 09:00 krijgen actieve chefs met portaaltoegang een mail plus in-app be
 **Let op:** Aan of uit te zetten op `/admin/business/instellingen`. Ontdubbelt op 'geen availability_reminder-notificatie in 6 dagen'.
 <sub>`workers/availability-reminder.ts`</sub>
 
-#### Embeddings bijwerken (zoeken op betekenis) 🟢 live `OPENAI_API_KEY (ontbreekt → OBSERVE-modus: telt alleen wat verouderd is, schrijft niets)`
+#### Embeddings bijwerken (zoeken op betekenis) 🟢 live `OPENAI_API_KEY (ontbreekt → de taak wordt overgeslagen)`
 
 *ik wil kunnen zoeken op 'die chef die laatst bij Okura zat' in plaats van op exacte naam*
 
 Elke nacht om 03:00 worden chefs, klanten en toekomstige diensten waarvan de inhoud veranderde opnieuw omgezet naar een vector, zodat semantisch zoeken actueel blijft.
 
 **Waar:** `supervisor job: embedding-refresh (0 3 * * *)`
-**Let op:** Onderhoudt de PER-RIJ embedding-kolommen (voor *.semantic_search) — NIET de gehakte notities-RAG (ai_embeddings), dat is de Vercel-cron rag-ingest. Slaat zacht-verwijderde rijen en diensten in het verleden over. Model text-embedding-3-small, 1536 dim, ~50ms tussen requests.
+**Let op:** Onderhoudt de PER-RIJ embedding-kolommen (voor *.semantic_search) — NIET de gehakte notities-RAG (ai_embeddings), dat is de Vercel-cron rag-ingest. Slaat zacht-verwijderde rijen en diensten in het verleden over. Model text-embedding-3-small, 1536 dim, ~50ms tussen requests. Weigert OpenAI een paar keer achter elkaar, dan stopt de taak en geldt hij als mislukt.
 <sub>`workers/embedding-refresh.ts`</sub>
 
-#### Notities-RAG nachtelijk herindexeren 🟢 live `CRON_SECRET (verplicht) + OPENAI_API_KEY (ontbreekt → 200 met 'embeddings disabled')`
+#### Notities-RAG nachtelijk herindexeren 🟢 live `CRON_SECRET (verplicht) + OPENAI_API_KEY (ontbreekt → overgeslagen)`
 
 *ik wil dat de assistent weet wat er in notities en feedback staat, zonder dat privacygevoelige gegevens in het model belanden*
 
-Elke nacht om 03:00 (Vercel-cron) worden alle toegestane bronnen opnieuw geïndexeerd: eerst PII wegstrepen, dan in stukken hakken, dan vectoriseren. Slaat over wat inhoudelijk niet veranderde.
+Elke nacht worden alle toegestane bronnen opnieuw geïndexeerd: eerst PII wegstrepen, dan in stukken hakken, dan vectoriseren. Slaat over wat inhoudelijk niet veranderde. Vercel start dit om 03:00 UTC en de supervisor om 05:45 nog een keer; die tweede keer legt vast of het werkt.
 
-**Waar:** `GET /api/cron/rag-ingest (vercel.json cron 0 3 * * *)` · `npx tsx scripts/rag-ingest.mts`
-**Let op:** Enige cron die app-side draait zonder Railway-ticker — bewust, want de redact/chunk-pijplijn mag niet gekopieerd worden (docs/ai/rag-ingestion-contract.md). De onderliggende tabel ai_embeddings komt uit drizzle/manual_ai_embeddings.sql en zit NIET in de drizzle-journaal: een verse Neon-branch mist hem stilzwijgend en de nachtelijke ingest faalt dan elke nacht.
+**Waar:** `GET /api/cron/rag-ingest (vercel.json cron 0 3 * * *, supervisor job: rag-ingest 45 5 * * *)` · `npx tsx scripts/rag-ingest.mts`
+**Let op:** De logica staat in de app, want de redact/chunk-pijplijn mag niet gekopieerd worden (docs/ai/rag-ingestion-contract.md). Geeft OpenAI geen antwoord, dan geldt de taak als mislukt. De onderliggende tabel ai_embeddings komt uit drizzle/manual_ai_embeddings.sql en zit NIET in de drizzle-journaal: een verse Neon-branch mist hem stilzwijgend en de nachtelijke ingest faalt dan elke nacht.
 <sub>`src/app/api/cron/rag-ingest/route.ts` · `vercel.json` · `scripts/rag-ingest.mts`</sub>
 
 #### Dagstart voor de eigenaar 🟡 live achter vlag `business_settings['daily_briefing'].enabled + .hour (aan/uit en uur op /admin/business/instellingen)`
 
 *ik wil 's ochtends in één bericht weten wat er gisteren gebeurde en wat er vandaag speelt*
 
-De Railway-taak draait ELK UUR, kijkt in de instellingen welk uur de eigenaar koos, en roept op dat moment de app aan om de dagstart te bouwen en te bezorgen (in-app + mail, met een WhatsApp-haak die klaarligt).
+De supervisor roept de app ELK UUR aan. Vanaf het uur dat de eigenaar koos, bouwt de app de dagstart en bezorgt hem één keer die dag (in-app + mail, met een WhatsApp-haak die klaarligt).
 
 **Waar:** `supervisor job: daily-briefing (0 * * * *)` · `GET /api/cron/daily-briefing`
-**Let op:** Het uur wordt DST-correct bepaald via Intl met timeZone Europe/Amsterdam. Dubbel versturen wordt geblokkeerd door lastSentDate in dezelfde instellingen-rij. De eigenaar wordt opgezocht via MAARTEN_EMAIL; geen match → nette no-op.
-<sub>`workers/daily-briefing.ts` · `src/app/api/cron/daily-briefing/route.ts` · `scripts/smoke-briefing.mts`</sub>
+**Let op:** Het uur wordt DST-correct bepaald via Intl met timeZone Europe/Amsterdam. Dubbel versturen wordt geblokkeerd door lastSentDate in dezelfde instellingen-rij. Komt er niets aan, dan probeert het systeem het elk uur opnieuw tot er iets aankomt. Wordt alleen de mail geweigerd, dan staat de dagstart onder de bel en gaat hij niet nog een keer uit. De eigenaar wordt opgezocht via MAARTEN_EMAIL; bestaat dat account niet, dan geldt de taak als mislukt.
+<sub>`src/app/api/cron/daily-briefing/route.ts` · `workers/supervisor.ts` · `scripts/smoke-briefing.mts`</sub>
 
 #### Onboarding-achtervolging 🟡 live achter vlag `ONBOARDING_NUDGE_ENABLED`
 
@@ -1652,7 +1679,7 @@ Maandag 09:00 wordt onvolledige onboarding doorgelopen: iedereen krijgt in-app e
 
 **Waar:** `supervisor job: onboarding-nudge (0 9 * * 1)` · `GET /api/cron/onboarding-nudge`
 **Let op:** Alleen in-app berichten, geen uitgaande mail. Throttle van 6 dagen per gebruiker. De lees-modellen geven LABELS terug, nooit de waarden zelf (AVG). De vlag staat niet in env.ts.
-<sub>`workers/onboarding-nudge.ts` · `src/app/api/cron/onboarding-nudge/route.ts`</sub>
+<sub>`src/app/api/cron/onboarding-nudge/route.ts` · `workers/supervisor.ts`</sub>
 
 #### AI-waakhond (beslismomenten) 🟡 live achter vlag `AI_WATCHDOG_ENABLED`
 
@@ -1662,7 +1689,7 @@ Dagelijks 08:15 draaien drie vaste detectoren: diensten die te lang openstaan, c
 
 **Waar:** `supervisor job: ai-watchdog (15 8 * * *)` · `GET /api/cron/ai-watchdog`
 **Let op:** De detectoren zijn deterministisch — geen enkele LLM-aanroep, dus voorspelbaar en gratis. Throttle van 6 dagen per entiteit zodat dezelfde vondst niet dagelijks terugzeurt. Niet in env.ts gedeclareerd.
-<sub>`workers/ai-watchdog.ts` · `src/app/api/cron/ai-watchdog/route.ts` · `src/lib/ai/read-model/watchdog.ts`</sub>
+<sub>`src/app/api/cron/ai-watchdog/route.ts` · `src/lib/ai/read-model/watchdog.ts` · `workers/supervisor.ts`</sub>
 
 #### Gesprek→geheugen mijnen 🟡 live achter vlag `AI_MEMORY_MINING_ENABLED`
 
@@ -1672,7 +1699,7 @@ Elke nacht 03:30 worden recente eigenaar-gesprekken door een goedkoop model geha
 
 **Waar:** `supervisor job: ai-memory-mining (30 3 * * *)` · `GET /api/cron/ai-memory-mining`
 **Let op:** De voorstellen staan op `/admin/assistant` onder 'Zal ik dit onthouden?'. Max 10 gesprekken per run, 20-uurs throttle per gebruiker. Gebruikt OPENAI_FALLBACK_MODEL of anders gpt-4.1-mini. Niet in env.ts.
-<sub>`workers/ai-memory-mining.ts` · `src/app/api/cron/ai-memory-mining/route.ts` · `src/lib/domain/memory-proposals.ts`</sub>
+<sub>`src/app/api/cron/ai-memory-mining/route.ts` · `src/lib/domain/memory-proposals.ts` · `workers/supervisor.ts`</sub>
 
 #### Nachtelijk voorplannen (pre-plan) 🟡 live achter vlag `AI_PREPLAN_ENABLED`
 
@@ -1682,7 +1709,7 @@ Dagelijks 05:30 vult de autofill de open plekken van de komende 7 dagen in als C
 
 **Waar:** `supervisor job: ai-preplan (30 5 * * *)` · `GET /api/cron/ai-preplan`
 **Let op:** Idempotent doordat al gedekte plekken (inclusief bestaande concepten) worden overgeslagen. Handelt onder de identiteit van de eigenaar (opgezocht via MAARTEN_EMAIL). Niet in env.ts gedeclareerd.
-<sub>`workers/ai-preplan.ts` · `src/app/api/cron/ai-preplan/route.ts` · `src/lib/domain/roster-autofill.ts`</sub>
+<sub>`src/app/api/cron/ai-preplan/route.ts` · `src/lib/domain/roster-autofill.ts` · `workers/supervisor.ts`</sub>
 
 #### CV → profielvoorstellen 🟡 live achter vlag `CV_AI_PROFILING_ENABLED`
 
@@ -1692,27 +1719,27 @@ Dagelijks 04:30 wordt voor elke chef met een cv geprobeerd gestructureerde profi
 
 **Waar:** `supervisor job: cv-profiling (30 4 * * *)` · `GET /api/cron/cv-profiling`
 **Let op:** Maximaal 40 chefs per run vanwege OpenAI-limieten en de 300s maxDuration. Idempotent per CV-versie (sourceHash): al beoordeelde velden worden overgeslagen. Zonder OPENAI_API_KEY nette no-op.
-<sub>`workers/cv-profiling.ts` · `src/app/api/cron/cv-profiling/route.ts` · `src/lib/domain/profile-suggestions.ts`</sub>
+<sub>`src/app/api/cron/cv-profiling/route.ts` · `src/lib/domain/profile-suggestions.ts` · `workers/supervisor.ts`</sub>
 
 #### Pushberichten en WhatsApp bezorgen 🟡 live achter vlag `WEB_PUSH_ENABLED (+ VAPID_PUBLIC_KEY / VAPID_PRIVATE_KEY / VAPID_SUBJECT / NEXT_PUBLIC_VAPID_PUBLIC_KEY) OF CHEF_WHATSAPP_ENABLED (+ SENT_DM_API_KEY)`
 
 *ik wil dat een chef een dienstvoorstel op zijn telefoon voelt, niet pas als hij toevallig inlogt*
 
-Elke 2 minuten wordt de push-wachtrij geleegd naar de telefoons van chefs (VAPID-ondertekend), en dezelfde run bezorgt ook de WhatsApp-berichten. Dode aanmeldingen worden opgeruimd.
+Elke 2 minuten wordt de push-wachtrij geleegd naar de telefoons van chefs (VAPID-ondertekend), en dezelfde run bezorgt ook de WhatsApp-berichten. Lukt een bericht niet, dan volgen er hooguit zes pogingen met steeds meer tijd ertussen. Elk bericht eindigt als verstuurd, overgeslagen of mislukt, met de reden erbij. Dode aanmeldingen worden opgeruimd.
 
 **Waar:** `supervisor job: push-deliver (*/2 * * * *)` · `GET /api/cron/deliver-push`
-**Let op:** De ticker draait zodra ÉÉN van beide kanalen aan staat, maar de route filtert per kanaal. VAPID_PUBLIC_KEY moet exact gelijk zijn aan NEXT_PUBLIC_VAPID_PUBLIC_KEY. WhatsApp vereist een door Meta goedgekeurde template.
-<sub>`workers/push-deliver.ts` · `src/app/api/cron/deliver-push/route.ts` · `src/lib/domain/push-subscriptions.ts`</sub>
+**Let op:** De taak draait altijd, ook als beide kanalen uit staan: berichten van een kanaal dat uit staat worden afgesloten zonder te versturen, en ook wat meer dan twee uur te laat is. Zo krijgt niemand oud nieuws als je een kanaal later aanzet. VAPID_PUBLIC_KEY moet exact gelijk zijn aan NEXT_PUBLIC_VAPID_PUBLIC_KEY. WhatsApp vereist een door Meta goedgekeurde template.
+<sub>`src/app/api/cron/deliver-push/route.ts` · `src/lib/integrations/push.ts` · `src/lib/integrations/whatsapp.ts` · `src/lib/integrations/outbox.ts`</sub>
 
-#### Verlopen dienstvoorstellen signaleren 🟡 live achter vlag `OFFER_EXPIRY_SWEEP_ENABLED · OFFER_EXPIRY_HOURS (default 24) bepaalt wanneer iets 'verlopen' heet`
+#### Verlopen dienstvoorstellen signaleren 🟡 live achter vlag `OFFER_EXPIRY_SWEEP_ENABLED (proef) + OFFER_EXPIRY_SWEEP_SEND (versturen) · OFFER_EXPIRY_HOURS (default 24) bepaalt wanneer iets 'verlopen' heet`
 
 *ik wil weten wanneer een chef gewoon niet reageert op een voorstel*
 
 Elke 6 uur wordt gekeken welke voorstellen zijn verlopen zonder reactie, op een dienst die nog moet plaatsvinden. De eigenaar krijgt daar één melding per voorstel over.
 
 **Waar:** `supervisor job: offer-expiry (0 */6 * * *)` · `GET /api/cron/offer-expiry`
-**Let op:** Puur signaleren: de status van de plaatsing blijft 'proposed', er wordt niets automatisch afgewezen — Maarten blijft de handelende partij. Throttle 6 dagen per plaatsing.
-<sub>`workers/offer-expiry.ts` · `src/app/api/cron/offer-expiry/route.ts`</sub>
+**Let op:** Puur signaleren: de status van de plaatsing blijft 'proposed', er wordt niets automatisch afgewezen — Maarten blijft de handelende partij. Throttle 6 dagen per plaatsing. Voorstellen die meer dan 14 dagen geleden verliepen slaat het over, hooguit 20 meldingen per keer.
+<sub>`src/app/api/cron/offer-expiry/route.ts` · `workers/supervisor.ts`</sub>
 
 #### Uitklok-overzicht voor de eigenaar 🟡 live achter vlag `CLOCKOUT_DIGEST_ENABLED`
 
@@ -1721,18 +1748,18 @@ Elke 6 uur wordt gekeken welke voorstellen zijn verlopen zonder reactie, op een 
 Dagelijks 08:00 wordt gepland-versus-werkelijk en de uitklok-signalen (geen pauze, extra uren, komt niet terug, vrije opmerking) samengevat in ÉÉN melding voor de eigenaar.
 
 **Waar:** `supervisor job: clockout-digest (0 8 * * *)` · `GET /api/cron/clockout-digest (ook als Vercel-cron in vercel.json)`
-**Let op:** DUBBEL INGEPLAND: staat zowel in supervisor.ts als in vercel.json crons, allebei op 0 8 * * *. Onschadelijk (20-uurs throttle op een bestaande melding van dezelfde dag kort-sluit de tweede), maar het is dubbel werk en dubbele logs. Alleen-eigenaar, geen chef/klant-mail.
-<sub>`workers/clockout-digest.ts` · `src/app/api/cron/clockout-digest/route.ts` · `src/lib/ai/read-model/clockout-signals.ts`</sub>
+**Let op:** Railway start dit om 08:00 Nederlandse tijd en Vercel om 08:00 UTC. Er komt één melding: binnen 20 uur na de vorige slaat de taak zichzelf over. Alleen-eigenaar, geen chef/klant-mail.
+<sub>`src/app/api/cron/clockout-digest/route.ts` · `src/lib/ai/read-model/clockout-signals.ts` · `workers/supervisor.ts`</sub>
 
-#### Herinneringen vlak voor een dienst 🟡 live achter vlag `SHIFT_REMINDERS_ENABLED`
+#### Herinneringen vlak voor een dienst 🟡 live achter vlag `SHIFT_REMINDERS_ENABLED (proef) + SHIFT_REMINDERS_SEND (versturen)`
 
 *ik wil dat een chef niet vergeet dat hij vanavond ergens moet staan*
 
 Elke 15 minuten wordt gekeken welke bevestigde diensten binnen ~24 uur, ~2 uur of ~15 minuten starten; de chef krijgt per trap één herinnering (altijd in-app, push bij de twee urgente trappen).
 
-**Waar:** `supervisor job: shift-reminders (*/15 * * * *)` · `GET /api/cron/shift-reminders (ook als Vercel-cron in vercel.json)`
-**Let op:** DUBBEL INGEPLAND, net als clockout-digest: supervisor.ts én vercel.json, beide */15. Alleen de MEEST urgente openstaande trap wordt verstuurd, zodat een laat bevestigde dienst geen achterhaalde 24-uurs herinnering krijgt. Ontdubbeling via audit_log-breadcrumbs, geen schemawijziging.
-<sub>`workers/shift-reminders.ts` · `src/app/api/cron/shift-reminders/route.ts` · `scripts/smoke-chef-shift-reminders.mjs`</sub>
+**Waar:** `supervisor job: shift-reminders (7,22,37,52 * * * *)` · `GET /api/cron/shift-reminders (ook als Vercel-cron, */15 in vercel.json)`
+**Let op:** Vercel start dit op de hele kwartieren en Railway er steeds tussenin, zodat ze niet tegelijk draaien. Alleen de MEEST urgente openstaande trap wordt verstuurd, zodat een laat bevestigde dienst geen achterhaalde 24-uurs herinnering krijgt. Ontdubbeling via het logboek; lukt een herinnering niet, dan volgt een nieuwe poging. Hooguit 100 per keer, en alleen rond het moment zelf.
+<sub>`src/app/api/cron/shift-reminders/route.ts` · `workers/supervisor.ts` · `scripts/smoke-chef-shift-reminders.mjs`</sub>
 
 #### Omgevingsvariabelen valideren bij opstarten 🟠 half af
 
@@ -1751,12 +1778,12 @@ Bij het laden van de app worden alle serversleutels en publieke sleutels gecontr
 Elke nieuwe functie met bijwerkingen komt met een eigen aan/uit-schakelaar die standaard uit staat, en de schakelaar wordt op twee plekken gecontroleerd (de planner én het eindpunt). Aanzetten is een instelling wijzigen, geen code deployen.
 
 **Waar:** `Vercel project → Environment Variables` · `Railway service → Variables` · `/admin/business/instellingen (voor de DB-vlaggen)`
-**Let op:** Er zijn DRIE soorten vlaggen door elkaar: env-vlaggen in env.ts, env-vlaggen die alleen via process.env gelezen worden, en DB-vlaggen in business_settings. Er bestaat geen scherm dat laat zien welke env-vlaggen nu op productie aan staan; de stand wordt bijgehouden in [MEMORY.md](MEMORY.md). Ook hoe slim de matching rangschikt hangt af van vlaggen (MATCHING_PREFS/RELIABILITY/FAVORITES/TAGS/MARGIN_GUARD).
+**Let op:** Er zijn DRIE soorten vlaggen door elkaar: env-vlaggen in env.ts, env-vlaggen die alleen via process.env gelezen worden, en DB-vlaggen in business_settings. Er bestaat geen scherm dat laat zien welke env-vlaggen nu op productie aan staan; de stand wordt bijgehouden in [MEMORY.md](MEMORY.md). Van achtergrondtaken zie je op `/admin/system/health` of ze uit staan en welke schakelaar dat is. Ook hoe slim de matching rangschikt hangt af van vlaggen (MATCHING_PREFS/RELIABILITY/FAVORITES/TAGS/MARGIN_GUARD).
 <sub>`src/lib/env.ts` · `src/lib/business-settings.ts` · `MEMORY.md`</sub>
 
 #### Per-PR smoke-scripts (het handmatige testnet) 🟢 live
 
-*ik wil bewijs dat een verandering werkt, ook zonder een testsuite*
+*ik wil per verandering kunnen narekenen dat hij werkt*
 
 Voor bijna elke geleverde PR staat er een script in scripts/ dat de kern-aannames narekent en '12/12 groen' afdrukt. Grofweg: pure logica-checks zonder database (labels, statussen, berekeningen), lees-model-checks tegen een Neon-kloon, en 'faithful refactor'-vergelijkingen die bewijzen dat een verplaatsing niets veranderde.
 
@@ -1781,7 +1808,7 @@ Een harnas stelt het echte model realistische vragen en controleert twee dingen:
 Drie scripts controleren zonder modelaanroepen dat elk gereedschap een unieke naam heeft, een bestaande rechtenregel, de juiste risicoklasse en bevestigingspoort, en dat de tokentelling en kostenberekening kloppen.
 
 **Waar:** `npx tsx --env-file=.env.local scripts/smoke-ai-tools.mts` · `… scripts/smoke-ai-safety.mts` · `… scripts/smoke-ai-spine.mts`
-**Let op:** Deze scripts draaien niet in CI — alleen de eval doet dat. Het aantal tools staat in [docs/STATE.generated.md](docs/STATE.generated.md).
+**Let op:** Deze scripts draaien niet in CI. Het aantal tools staat in [docs/STATE.generated.md](docs/STATE.generated.md).
 <sub>`scripts/smoke-ai-tools.mts` · `scripts/smoke-ai-safety.mts` · `scripts/smoke-ai-spine.mts`</sub>
 
 #### Productie-rooktest over HTTP 🟢 live
@@ -1794,24 +1821,24 @@ Een shellscript vuurt een reeks controles af op de live URL: renderen de publiek
 **Let op:** Default-URL is https://chefandserve2.vercel.app. /api/health geeft geen geheimen of persoonsgegevens terug, alleen 'is bereikbaar + geconfigureerd'-booleans, en 503 als de database-ping faalt.
 <sub>`scripts/smoke-prod.sh` · `src/app/api/health/route.ts`</sub>
 
-#### Wekelijkse Neon-backup + maandelijkse herstel-oefening 🟢 live `AGE_PUBLIC_KEY (optioneel — zonder deze sleutel is de dump ONVERSLEUTELD op schijf)`
+#### Nachtelijke reservekopie van de database 🟡 live achter vlag `BACKUP_ENABLED (+ BACKUP_ENCRYPTION_KEY · BACKUP_R2_BUCKET · BACKUP_R2_ACCESS_KEY_ID · BACKUP_R2_SECRET_ACCESS_KEY)`
 
-*ik wil niet ontdekken dat mijn backup niet werkt op het moment dat ik hem nodig heb*
+*ik wil alles terug kunnen zetten als de database verloren gaat, en weten dat het werkt voordat ik het nodig heb*
 
-Elke maandag 03:00 maakt de Mac Mini via launchd een pg_dump van de productiedatabase, gzipt hem, versleutelt hem optioneel, berekent een controlegetal, schrijft een backup_runs-rij en bewaart 12 weken. Een tweede script zet de nieuwste backup terug in een Neon-testbranch en legt het resultaat vast in restore_drills.
+Elke nacht om 01:15 leest Railway alle tabellen, versleutelt ze en zet ze als één bestand in een eigen opslag, los van de documenten. Daarna haalt de taak het bestand weer op, opent het en telt de rijen na. Bestanden ouder dan 30 dagen worden verwijderd. Op de Health-check zie je wanneer de laatste kopie gelukt is.
 
-**Waar:** `bash scripts/backup-install.sh (eenmalig)` · `bash scripts/backup-neon.sh` · `bash scripts/restore-drill.sh`
-**Let op:** Draait op een LOKALE Mac, niet in de cloud — staat de Mac uit, dan is er die week geen backup en merk je dat nergens. Leest de verbindingsgegevens uit .env.local (dus: de branch die daar staat, meestal DEV). Logt de connectiestring nooit. Vereist pg_dump (brew libpq) en voor de hersteloefening neonctl.
-<sub>`scripts/backup-neon.sh` · `scripts/restore-drill.sh` · `scripts/backup-install.sh`</sub>
+**Waar:** `supervisor job: backup (15 1 * * *)` · terugzetten met `npx tsx scripts/restore-backup.ts`
+**Let op:** De structuur van de database, de zoekgegevens en de documenten in R2 zitten er niet in. Terugzetten kan alleen in een testdatabase; zonder `--execute` laat het script alleen zien wat er zou gebeuren. Na het terugzetten wis je eerst opnieuw wie intussen gewist was, zie [het beleid](docs/privacy/backup-erasure-policy.md). Aanzetten en terugzetten staan stap voor stap in [workers/README.md](workers/README.md). Zonder de sleutel gaat geen enkele kopie open. `scripts/backup-neon.sh` maakt daarnaast een losse kopie op een Mac; dat is een extra die je zelf installeert.
+<sub>`workers/backup.ts` · `workers/_backup.ts` · `scripts/restore-backup.ts`</sub>
 
 #### Nood-CLI's en eenmalige klussen 🟢 live `DEMO_OWNER_PASSWORD · CLEAN_ROSTER_DEMO_CONFIRM · ALLOW_PROD_DEMO_CLEANUP · RAWPAYLOAD_REDACT_ENABLED/_DRY_RUN`
 
 *ik wil eruit kunnen als iemand zichzelf buitensluit of als er per ongeluk gevoelige data is binnengekomen*
 
-Losse, bewust omslachtige scripts voor uitzonderingssituaties: 2FA resetten voor een interne gebruiker, demo-eigenaars aanmaken, testportalen zaaien, BSN-achtige velden uit ruwe formulierpayloads scannen en wissen, coördinaten bijwerken, en demo-rommel archiveren.
+Losse, bewust omslachtige scripts voor uitzonderingssituaties: 2FA resetten voor een interne gebruiker, demo-eigenaars aanmaken, testportalen zaaien, BSN-achtige velden uit ruwe formulierpayloads scannen en wissen, coördinaten bijwerken, demo-rommel archiveren, en de voorbeeldgegevens uit de demo-seed verwijderen.
 
 **Waar:** `tsx scripts/reset-internal-2fa.ts <email> --confirm` · `tsx scripts/provision-demo-owners.ts` · `npx tsx scripts/audit-rawpayload-pii.mts`
-**Let op:** Allemaal droogloop-tenzij-bevestigd: zonder --confirm of de juiste omgevingsvariabele doen ze niets. clean-roster-demo weigert bij NODE_ENV=production tenzij ALLOW_PROD_DEMO_CLEANUP=1, en archiveert alleen (verwijdert nooit). 2FA-reset zet permissions_version op, wist de sleutel én de herstelcodes — alle apparaten vliegen eruit. replay-erasure-tombstones is het vangnet als een backup-restore verwijderde persoonsgegevens weer terugbrengt.
+**Let op:** Allemaal droogloop-tenzij-bevestigd: zonder --confirm, --execute of de juiste omgevingsvariabele doen ze niets. clean-roster-demo weigert bij NODE_ENV=production tenzij ALLOW_PROD_DEMO_CLEANUP=1, en archiveert alleen (verwijdert nooit). clear-demo-data telt alleen, tenzij je `--execute` meegeeft; zit er een voorbeeldrij vast aan iets echts, dan verwijdert het niets. 2FA-reset zet permissions_version op, wist de sleutel én de herstelcodes — alle apparaten vliegen eruit. replay-erasure-tombstones is het vangnet als een backup-restore verwijderde persoonsgegevens weer terugbrengt.
 <sub>`scripts/reset-internal-2fa.ts` · `scripts/provision-demo-owners.ts` · `scripts/audit-rawpayload-pii.mts`</sub>
 
 #### Binnenkomende webhooks (Resend, Jotform) 🟠 half af `RESEND_WEBHOOK_SECRET · RESEND_INBOUND_SECRET · JOTFORM_WEBHOOK_SECRET (optioneel)`
@@ -1828,10 +1855,10 @@ Drie externe ingangen: Resend meldt of een mail is afgeleverd/geopend, Resend le
 
 *ik wil dat de site in Europa draait en standaard veilige headers meestuurt*
 
-vercel.json pint de regio op Frankfurt, zet beveiligingsheaders op alle routes (clickjacking, MIME-sniffing, referrer, HSTS met preload), cachet afbeeldingen een jaar, en definieert drie native Vercel-crons.
+vercel.json pint de regio op Frankfurt, zet beveiligingsheaders op alle routes (clickjacking, MIME-sniffing, referrer, HSTS met preload), cachet afbeeldingen een jaar, en start een paar cron-routes: de notitie-index, de dienst-herinneringen, het uitklok-overzicht en de bewaking.
 
 **Waar:** `vercel.json`
-**Let op:** HSTS staat op 2 jaar mét preload — dat is lastig terug te draaien. Twee van de drie Vercel-crons (shift-reminders, clockout-digest) staan óók in de Railway-supervisor, dus die vuren dubbel.
+**Let op:** HSTS staat op 2 jaar mét preload — dat is lastig terug te draaien. Deze routes worden óók door de Railway-supervisor gestart. Dat is bedoeld en kan geen kwaad; de bewaking merkt zo ook dat Railway stilstaat.
 <sub>`vercel.json`</sub>
 
 #### Productie-migraties toepassen 🟢 live
@@ -1848,17 +1875,16 @@ Een vast recept: eerst de productie-env ophalen, dan CONTROLEREN dat de database
 
 *ik wil niet dat er iets rood op productie belandt*
 
-De afspraak is: type-check, lint en build lokaal groen; bij worker-wijzigingen ook een aparte TypeScript-controle in workers/; bij AI-wijzigingen de drie AI-smokes plus de eval. Daarna pas branchen, met pathspec committen, PR, squash-merge, en verifiëren dat Vercel prod op Ready staat.
+Bij elke PR en bij elke wijziging op main draaien type-check, lint, de tests en de TypeScript-controle van workers/ vanzelf. De tests gebruiken een eigen Postgres in het testproces en hebben geen sleutels nodig. De build draai je zelf, en bij AI-wijzigingen ook de drie AI-smokes; de eval start vanzelf als er AI-code verandert. Daarna pas branchen, met pathspec committen, PR, squash-merge, en verifiëren dat Vercel prod op Ready staat.
 
-**Waar:** `npm run type-check && npm run lint && npm run build` · `cd workers && npx tsc --noEmit`
-**Let op:** Niets hiervan wordt afgedwongen: de enige CI-workflow is ai-eval.yml, en die draait alleen op PR's die src/lib/ai/** of de eval-scripts raken. Type-check, lint en build zijn puur handwerk. Aanvullend uit memory: de 'Vercel'-check op PR's faalt altijd (geen preview-env) — negeren; en een squash-merge kan leeg landen, dus na mergen grep je op origin/main naar een marker.
-<sub>`package.json` · `workers/tsconfig.json` · `CLAUDE.md`</sub>
+**Waar:** `GitHub Actions: checks.yml en ai-eval.yml` · `npm run type-check && npm run lint && npm test && npm run build` · `cd workers && npx tsc --noEmit`
+**Let op:** Wat ontbreekt: de build zit niet in de automatische controle. Aanvullend uit memory: de 'Vercel'-check op PR's faalt altijd (geen preview-env) — negeren; en een squash-merge kan leeg landen, dus na mergen grep je op origin/main naar een marker.
+<sub>`.github/workflows/checks.yml` · `package.json` · `CLAUDE.md`</sub>
 
 > **Gaten in dit gebied**
-> - Dubbele planning: shift-reminders en clockout-digest staan zowel in workers/supervisor.ts als in vercel.json crons, op exact hetzelfde schema. Beide eindpunten zijn idempotent/throttled dus het is niet schadelijk, maar het verdubbelt aanroepen en logregels en niemand documenteert welke van de twee de bedoelde is.
 > - Een deel van de env-variabelen wordt rechtstreeks via process.env gelezen en staat niet in src/lib/env.ts, waaronder de poorten van een paar AI-taken. Een typefout in zo'n naam merk je pas als de taak niet draait.
-> - Er is geen scherm dat laat zien welke vlaggen nu op productie aan staan. De stand wordt met de hand bijgehouden in MEMORY.md.
-> - CI dekt vrijwel niets: .github/workflows/ bevat alleen ai-eval.yml, dat alleen triggert op src/lib/ai/**, scripts/eval-ai*.mts en zichzelf. Type-check, lint, build, de smoke-scripts en de workers-tsc draaien nergens automatisch. Een PR die alleen src/app/** of workers/** raakt heeft geen enkele geautomatiseerde poort.
+> - Er is geen scherm dat laat zien welke vlaggen nu op productie aan staan, behalve voor de achtergrondtaken (`/admin/system/health`). De stand wordt met de hand bijgehouden in MEMORY.md.
+> - De build en de losse smoke-scripts draaien nergens automatisch.
 
 ### Hoe het systeem met mensen praat
 
@@ -1866,10 +1892,10 @@ De afspraak is: type-check, lint en build lokaal groen; bij worker-wijzigingen o
 
 *ik wil dat een chef een aanbod krijgt én dat de klant ziet wie we voorstellen*
 
-Zodra je een chef voorstelt voor een dienst krijgt de chef een aanbiedingsmail met klant, rol, tijd, plaats, tarief en notitie plus een accepteer-knop, én een bel-melding op de telefoon. De klant krijgt tegelijk de 'voorgestelde chef'-mail met vakniveau en ervaring en kan reageren met een opmerking (geen vetorecht). Als de niet-storen-vlag aan staat en de chef op dat moment zelf midden in een dienst zit, wordt hij niet gebuzzd (alleen de bel, geen push/WhatsApp).
+Zodra je een chef voorstelt voor een dienst krijgt de chef een aanbiedingsmail met klant, rol, tijd, plaats, tarief en notitie, de uiterste reactietijd en een accepteer-knop, én een bel-melding op de telefoon. De klant krijgt tegelijk de 'voorgestelde chef'-mail met vakniveau en ervaring en kan reageren met een opmerking (geen vetorecht). Als de niet-storen-vlag aan staat en de chef op dat moment zelf midden in een dienst zit, wordt hij niet gebuzzd (alleen de bel, geen push/WhatsApp).
 
 **Waar:** `sendProposalNotifications() — aangeroepen bij proposePlacement` · `/admin/business/shifts/[id] (chef voorstellen)`
-**Let op:** Publiceer je een hele week vanaf het planbord, dan gaan deze losse mails niet uit; iedereen krijgt dan één weekmail (zie 'Weekplanning gepubliceerd'). Dit is het ENIGE punt in de hele codebase waar een WhatsApp-bericht wordt aangevraagd (template chef_nieuwe_dienst). De klant-mail gaat via recipientsForClient(..., 'chef_proposed') en kan door de klant uitgezet worden — dan gaat er geen mail, alleen de bel.
+**Let op:** De reactietijd staat in `OFFER_EXPIRY_HOURS` (standaard 24 uur). Is die voorbij, dan houdt het voorstel geen plek meer bezet en kun je het opnieuw sturen. Publiceer je een hele week vanaf het planbord, dan gaan deze losse mails niet uit; iedereen krijgt dan één weekmail zonder uiterste reactietijd (zie 'Weekplanning gepubliceerd'). Dit is het ENIGE punt in de hele codebase waar een WhatsApp-bericht wordt aangevraagd (template chef_nieuwe_dienst). De klant-mail gaat via recipientsForClient(..., 'chef_proposed') en kan door de klant uitgezet worden — dan gaat er geen mail, alleen de bel.
 <sub>`src/lib/domain/matching.ts` · `src/emails/ShiftProposedEmail.tsx` · `src/emails/ChefProposedKlantEmail.tsx`</sub>
 
 #### Dienst definitief bevestigd 🟢 live
@@ -1879,14 +1905,14 @@ Zodra je een chef voorstelt voor een dienst krijgt de chef een aanbiedingsmail m
 Bij het bevestigen van een plaatsing krijgt de chef een bevestigingsmail met locatie, contactpersoon en telefoonnummer plus de instructie wat te doen bij verhindering; de klant krijgt een bevestiging met de naam, het vakniveau en de ervaring van de chef.
 
 **Waar:** `transitionPlacement() in placement-transition.ts` · `/admin/business/shifts/[id] — bevestig-actie`
-**Let op:** Er zijn TWEE plekken die deze mails versturen: de domeinfunctie sendPlacementConfirmedEmails() en de shift-detailpagina zelf (met bijna identieke onderwerpregels). Bij tekstwijziging beide aanpassen.
+**Let op:** Deze mails worden op één plek verstuurd: sendPlacementConfirmedEmails(). Wie er ook bevestigt en vanaf welk scherm, de mails zijn dezelfde.
 <sub>`src/lib/domain/placement-transition.ts` · `src/emails/ShiftConfirmedChefEmail.tsx` · `src/emails/ShiftConfirmedClientEmail.tsx`</sub>
 
 #### Weekplanning gepubliceerd 🟢 live
 
 *ik wil dat iedereen in één mail de hele week ziet, met agenda-bestand*
 
-Als de planner een week publiceert krijgt elke chef één mail met al zijn diensten (adres, contactpersoon, telefoon, details) en de klant één mail met de diensten plus de voorgestelde chef en diens telefoonnummer. Beide met een .ics-bijlage zodat het in de agenda kan.
+Als de planner een week publiceert krijgt elke chef één mail met al zijn diensten (adres, contactpersoon, telefoon, details) en de vraag om per dienst in het portaal te laten weten of het lukt. De klant krijgt één mail met de diensten plus de voorgestelde chef en diens telefoonnummer. Beide met een .ics-bijlage zodat het in de agenda kan.
 
 **Waar:** `publishDraftsForPeriod() — planbord 'Publiceer week'`
 **Let op:** De klantversie bevat bewust alleen klant-veilige velden (AVG) — geen interne notities. De klant-mail loopt via het 'chef_proposed'-kanaal, dus een klant die die categorie uitzet mist ook de weekplanning.
@@ -1896,20 +1922,21 @@ Als de planner een week publiceert krijgt elke chef één mail met al zijn diens
 
 *ik wil dat de klant het meteen weet en dat kantoor in actie komt*
 
-Annuleert een chef een al bevestigde dienst, dan gaat er direct een mail naar de klant met de reden en de geruststelling dat we vervanging zoeken (urgenter naarmate de dienst dichterbij is), plus een aparte interne mail naar kantoor.
+Zegt een chef een geaccepteerde of bevestigde dienst af, dan krijgt de klant direct een mail en een melding dat de chef verhinderd is en dat we vervanging zoeken (urgenter naarmate de dienst dichterbij is). Kantoor krijgt een mail met de reden en of de klant al bericht heeft; binnen 24 uur voor de start begint het onderwerp met SPOED. De planners krijgen ook een bel-melding en een push.
 
 **Waar:** `/chef/shifts/[placementId] — annuleer-actie`
-**Let op:** De klant-mail gaat via het 'generic'-kanaal en is dus NIET uit te zetten door de klant — bewust, want dit is operationeel kritiek.
-<sub>`src/app/(chef)/chef/shifts/[placementId]/page.tsx` · `src/emails/ShiftCancelledByChefClientEmail.tsx`</sub>
+**Let op:** De reden gaat alleen naar kantoor: hij staat niet in het bericht aan de klant en niet in de push. De klant-mail gaat via het 'generic'-kanaal en is dus NIET uit te zetten door de klant — bewust, want dit is operationeel kritiek.
+<sub>`src/lib/domain/chef-response.ts` · `src/emails/ShiftCancelledByChefClientEmail.tsx` · `src/emails/ShiftCancelledByChefAdminEmail.tsx`</sub>
 
 #### Uren ingediend — klant moet tekenen 🟢 live
 
 *ik wil dat de klant weet dat er uren klaarstaan om af te tekenen*
 
-Dient de chef zijn gewerkte uren in, dan krijgt het klantcontact een mail met de geplande tijden naast de daadwerkelijk ingevulde tijden, pauze, totaal en verwacht bedrag, plus een teken-knop.
+Dient de chef zijn gewerkte uren in, dan krijgt de klant een melding en een mail met de geplande tijden naast de daadwerkelijk ingevulde tijden, pauze, totaal en het bedrag exclusief btw, plus een teken-knop.
 
 **Waar:** `/chef/hours/[placementId] — uren indienen`
-<sub>`src/app/(chef)/chef/hours/[placementId]/page.tsx` · `src/emails/HoursSubmittedKlantEmail.tsx`</sub>
+**Let op:** De mail gaat naar de contactpersoon voor uren, en anders naar het hoofdadres. De klant kan hem uitzetten; de melding in het portaal blijft. Het bedrag is de prijs voor de klant, nooit wat de chef verdient.
+<sub>`src/lib/domain/hours.ts` · `src/emails/HoursSubmittedKlantEmail.tsx`</sub>
 
 #### Klant tekent de uren 🟢 live
 
@@ -1934,7 +1961,7 @@ Keurt de klant de ingediende uren af, dan krijgt de chef een mail met de opmerki
 
 *ik wil dat de chef weet dat hij betaald wordt, de klant dat de factuur komt, en dat ik feedback krijg*
 
-Bij de definitieve goedkeuring gaan er drie mails uit: chef ('goedgekeurd — wordt uitbetaald'), klant ('afgerond — factuur volgt binnen 5 werkdagen') en een uitnodiging aan de klant om feedback over de chef te geven.
+Bij de definitieve goedkeuring gaan er drie mails uit: chef (goedgekeurd, met hoe je betaald wordt: een zzp'er stuurt een factuur, een payroll-chef gaat mee met de loonrun), klant ('afgerond — factuur volgt binnen 5 werkdagen') en een uitnodiging aan de klant om feedback over de chef te geven.
 
 **Waar:** `approveHoursRow() in hours.ts` · `/admin/business/hours/[id] — goedkeuren`
 **Let op:** In de feedback-mail staat bewust altijd 'feedback', nooit 'review' of 'beoordeling'. Het feedbackverzoek is wél uitzetbaar door de klant ('rating_pending'), de goedkeuringsmail niet.
@@ -1959,13 +1986,13 @@ Een dagelijkse ladder in drie tredes: +24u en +72u een (steeds stelliger) herinn
 **Let op:** De automatische worker stuurt platte tekstmail (sendPlainEmail uit workers/_lib), NIET de mooie HoursReminder-templates. Alleen als de assistent de herinnering stuurt krijg je de huisstijl-mail. Twee verschillende looks voor hetzelfde bericht.
 <sub>`workers/hours-reminders.ts` · `src/lib/ai/actions/send-hours-reminder.ts` · `src/emails/HoursReminderChefEmail.tsx`</sub>
 
-#### Herinnering vlak vóór de dienst 🟡 live achter vlag `SHIFT_REMINDERS_ENABLED`
+#### Herinnering vlak vóór de dienst 🟡 live achter vlag `SHIFT_REMINDERS_ENABLED (proef) + SHIFT_REMINDERS_SEND (versturen)`
 
 *ik wil dat een chef niet vergeet dat hij vanavond moet werken*
 
 Kijkt elk kwartier naar bevestigde diensten en stuurt de chef een melding op ~24 uur, ~2 uur en ~15 minuten voor aanvang. Altijd in de app; bij de 2-uur- en start-trede ook een push naar de telefoon. Alleen de meest urgente openstaande trede vuurt, dus een laat bevestigde dienst krijgt geen achterhaalde 24-uursmelding.
 
-**Waar:** `GET /api/cron/shift-reminders (ticker workers/shift-reminders.ts, elke 15 min)`
+**Waar:** `GET /api/cron/shift-reminders (elk kwartier)`
 **Let op:** Alleen in-app/push, géén e-mail. Alleen naar de chef, niet naar de klant.
 <sub>`src/app/api/cron/shift-reminders/route.ts`</sub>
 
@@ -1992,9 +2019,10 @@ Stuurt de factuurmail met factuurnummer, periode, factuur- en vervaldatum, alle 
 
 *ik wil dat een klant niet zomaar een bevestigde dienst kan omgooien, maar het wel kan aanvragen*
 
-Vraagt een klant een wijziging of annulering aan op een bevestigde dienst, dan gaat er een interne mail naar kantoor (met reden en link naar het admin-scherm). Zodra Chef & Serve beslist krijgt de klant een uitkomst-mail (doorgevoerd of niet, met toelichting). Trekt de klant het verzoek zelf in, dan gaat daar ook een interne mail over. Bij een doorgevoerde annulering krijgt de ingeplande chef een 'shift geannuleerd'-mail.
+Vraagt een klant een wijziging of annulering aan, dan gaat er een interne mail naar kantoor (met reden en link naar het admin-scherm). Zodra Chef & Serve beslist krijgt de klant een uitkomst-mail: geannuleerd, akkoord met de wijziging, of niet, met toelichting. Trekt de klant het verzoek zelf in, dan gaat daar ook een interne mail over. Bij een goedgekeurde annulering is de dienst meteen geannuleerd en krijgt elke chef die was gevraagd, had geaccepteerd of was bevestigd een mail en een melding.
 
 **Waar:** `/client/shifts/[shiftId] — wijziging/annulering aanvragen` · `createShiftChangeRequest() / decideShiftChangeRequest()`
+**Let op:** Akkoord op een wijziging past de dienst niet aan: de klant leest dat wij het aanpassen, en kantoor doet dat met de hand.
 <sub>`src/lib/domain/shift-change-requests.tsx` · `src/emails/ClientChangeRequestAdminEmail.tsx` · `src/emails/ClientChangeRequestOutcomeKlantEmail.tsx`</sub>
 
 #### Opmerking van de klant bij een voorgestelde chef 🟢 live
@@ -2030,11 +2058,11 @@ Kantoor vinkt aan welke gegevens ontbreken; de chef krijgt een mail met precies 
 
 *ik wil dat er niets binnenkomt zonder dat ik het merk*
 
-Verzamelbak van interne meldingen: een nieuwe chef-aanmelding, een nieuwe klant-aanvraag, een bericht via het contactformulier op de site, een chef die een profielwijziging aanvraagt, een klant die een profiel- of shift-template-wijziging aanvraagt. Allemaal een mail naar kantoor met een link naar het admin-scherm.
+Verzamelbak van interne meldingen: een nieuwe chef-aanmelding, een nieuwe klant-aanvraag, een bericht via het contactformulier op de site, een chef die een profielwijziging aanvraagt, een klant die een profiel- of shift-template-wijziging aanvraagt. Allemaal een mail naar kantoor met een link naar het admin-scherm. Komt de mail over een aanmelding, aanvraag of contactbericht niet weg, dan krijgen de eigenaren een melding in het systeem en staat de fout op de foutenpagina.
 
 **Waar:** `publiek aanmeld-/contactformulier` · `/chef/profile — wijziging aanvragen` · `/client/profile en /client/templates — wijziging aanvragen`
 **Let op:** Geen van deze heeft een eigen React-template; de inhoud wordt inline opgebouwd. Ze staan dus ook niet in de copywriter-gids en zijn niet centraal te herschrijven.
-<sub>`src/lib/domain/applications.ts` · `src/lib/domain/client-requests.ts` · `src/lib/domain/contact-messages.ts`</sub>
+<sub>`src/lib/domain/lead-mail.ts` · `src/lib/domain/applications.ts` · `src/lib/domain/client-requests.ts` · `src/lib/domain/contact-messages.ts`</sub>
 
 #### Privacyverzoeken (AVG) 🟢 live
 
@@ -2062,7 +2090,8 @@ Past een klant zijn facturatie-e-mailadres aan, dan gaat er een melding naar het
 
 Bouwt elke ochtend (standaard 07:00) een briefing en levert die af op de kanalen die in /admin/business/instellingen aangevinkt staan: in de app en/of per e-mail. WhatsApp kun je al aanvinken, maar via dat kanaal wordt nog niets verstuurd. Het uur en de kanalen zijn zonder deploy aan te passen.
 
-**Waar:** `GET /api/cron/daily-briefing (ticker draait elk uur, vuurt op het ingestelde uur)` · `/admin/business/instellingen — aan/uit, uur, kanalen`
+**Waar:** `GET /api/cron/daily-briefing (elk uur aangeroepen, verstuurt vanaf het ingestelde uur)` · `/admin/business/instellingen — aan/uit, uur, kanalen`
+**Let op:** Er gaat er één per dag uit. Komt er niets aan, dan volgt elk uur een nieuwe poging. Wordt alleen de mail geweigerd, dan staat de briefing onder de bel en gaat hij niet nog een keer uit.
 <sub>`src/app/api/cron/daily-briefing/route.ts` · `src/lib/business-settings.ts` · `src/emails/OwnerMessageEmail.tsx`</sub>
 
 #### Interne digests (week, fouten, clock-out) 🟠 half af `clock-out-digest: CLOCKOUT_DIGEST_ENABLED`
@@ -2071,9 +2100,9 @@ Bouwt elke ochtend (standaard 07:00) een briefing en levert die af op de kanalen
 
 Drie terugkerende samenvattingen: maandagochtend een weekdigest naar de eigenaar (nieuwe aanmeldingen, bevestigde diensten, open diensten, uren die op goedkeuring wachten), elke ochtend een foutendigest naar de super_admin (alleen als er iets mis ging — schone dagen geven geen mail), en een dagelijkse clock-out-digest voor de eigenaar.
 
-**Waar:** `workers/weekly-digest.ts (maandag 08:00)` · `workers/error-digest.ts (dagelijks 07:00)` · `GET /api/cron/clockout-digest (ticker workers/clockout-digest.ts, 08:00)`
-**Let op:** Week- en foutendigest kiezen hun ontvanger uit omgevingsvariabelen (MAARTEN_EMAIL / JEZZA_EMAIL), NIET uit de instelbare ontvangerstabel. Zonder die variabele slaan ze stilzwijgend over.
-<sub>`workers/weekly-digest.ts` · `workers/error-digest.ts` · `workers/clockout-digest.ts`</sub>
+**Waar:** `workers/weekly-digest.ts (maandag 08:00)` · `workers/error-digest.ts (dagelijks 07:00)` · `GET /api/cron/clockout-digest (08:00)`
+**Let op:** Week- en foutendigest kiezen hun ontvanger uit omgevingsvariabelen (MAARTEN_EMAIL / JEZZA_EMAIL), NIET uit de instelbare ontvangerstabel. Zonder die variabele worden ze overgeslagen; dat staat op `/admin/system/health`.
+<sub>`workers/weekly-digest.ts` · `workers/error-digest.ts` · `src/app/api/cron/clockout-digest/route.ts`</sub>
 
 #### Signalering rond chef-documenten, verjaardagen en inactiviteit 🟠 half af `regelmotor: REMINDERS_ENABLED`
 
@@ -2091,7 +2120,7 @@ Twee dagelijkse rondes. (1) Documentcontrole: die kijkt alleen naar goedgekeurde
 
 Wekelijks (maandag) een veegronde langs onvolledige chef- én klant-onboarding: iedereen met ontbrekende gegevens krijgt een in-app duwtje om het af te maken, en de eigenaar krijgt een 'wie mist wat'-samenvatting. Per persoon hooguit eens per 6 dagen.
 
-**Waar:** `GET /api/cron/onboarding-nudge (ticker workers/onboarding-nudge.ts, maandag 09:00)`
+**Waar:** `GET /api/cron/onboarding-nudge (maandag 09:00)`
 **Let op:** Bewust ALLEEN in-app, geen uitgaande e-mail. Het overzicht bevat alleen labels van ontbrekende velden, nooit de gegevens zelf (AVG).
 <sub>`src/app/api/cron/onboarding-nudge/route.ts`</sub>
 
@@ -2119,7 +2148,7 @@ E-mail die binnenkomt via de Resend-inbound-webhook wordt gekoppeld aan de chef 
 
 *ik wil dat elke gebeurtenis ergens landt, ook als de mail mislukt*
 
-Elke gebruiker (chef, klant, kantoor) heeft een bel met een ongelezen-teller en een lijst met recente meldingen die doorlinken naar de juiste pagina. Alles als gelezen markeren kan. De klant kan in zijn portaal vijf mailcategorieën uitzetten (voorgestelde chef, chef bevestigd, uren te tekenen, wijzigingsverzoeken, feedback-herinnering); alles daarbuiten — facturen, facturatie-wijziging, operationele mail — gaat altijd door. Meldingen ouder dan 90 dagen worden automatisch opgeruimd.
+Elke gebruiker (chef, klant, kantoor) heeft een bel met een ongelezen-teller en een lijst met recente meldingen die doorlinken naar de juiste pagina. Alles als gelezen markeren kan. De klant kan in zijn portaal vijf mailcategorieën uitzetten (voorgestelde chef, chef bevestigd, uren te tekenen, wijzigingsverzoeken, feedback-herinnering); alles daarbuiten — facturen, facturatie-wijziging, operationele mail — gaat altijd door.
 
 **Waar:** `/admin/notifications` · `/chef/notifications` · `/client/notifications` · `de bel in elke portaal-layout`
 **Let op:** De bel is de bodem: hij faalt nooit hard — als het aanmaken van een melding misgaat wordt dat alleen gelogd en gaat de zakelijke actie gewoon door. Voorkeuren werken 'alleen uit als expliciet uitgezet': geen rij = alles aan.
@@ -2129,20 +2158,20 @@ Elke gebruiker (chef, klant, kantoor) heeft een bel met een ongelezen-teller en 
 
 *ik wil dat een chef een dringend bericht op zijn telefoon ziet, ook zonder de app open*
 
-Meldingen die als urgent zijn gemarkeerd worden naast de bel ook als webpush naar de apparaten van de gebruiker gestuurd (elke 2 minuten een aflever-ronde). Apparaten die niet meer bestaan worden automatisch opgeruimd. Per soort melding push uitzetten kan nog niet: de bezorging houdt er rekening mee, maar er is geen scherm voor.
+Meldingen die als urgent zijn gemarkeerd worden naast de bel ook als webpush naar de apparaten van de gebruiker gestuurd (elke 2 minuten een aflever-ronde). Lukt het niet, dan volgen er hooguit zes pogingen; na twee uur gaat een bericht niet meer uit, want dan klopt het vaak niet meer. Apparaten die niet meer bestaan worden automatisch opgeruimd. Per soort melding push uitzetten kan nog niet: de bezorging houdt er rekening mee, maar er is geen scherm voor.
 
-**Waar:** `GET /api/cron/deliver-push (ticker workers/push-deliver.ts, elke 2 min)` · `aanmelden voor push op /chef/notifications en /client/notifications`
-<sub>`src/app/api/cron/deliver-push/route.ts` · `workers/push-deliver.ts`</sub>
+**Waar:** `GET /api/cron/deliver-push (elke 2 min)` · `aanmelden voor push op /chef/notifications en /client/notifications`
+<sub>`src/app/api/cron/deliver-push/route.ts` · `src/lib/integrations/push.ts`</sub>
 
 #### WhatsApp-kanaal 🟠 half af `CHEF_WHATSAPP_ENABLED — plus SENT_DM_API_KEY, plus per chef whatsappEnabled`
 
 *ik wil chefs kunnen appen in plaats van mailen, want een appje wordt wél gelezen*
 
-Een verzendlaag via sent.dm met een catalogus van 27 vooraf goedgekeurde templates (12 voor chefs, 8 voor klanten, 7 intern). Voor elke template staat in code vast welke variabelen hij nodig heeft, zodat een ontbrekende variabele bij ons wordt gevangen en niet pas door Meta. De eigenaar bepaalt per chef of die WhatsApp krijgt; chefs kunnen dat zelf niet uitzetten.
+Een verzendlaag via sent.dm met een catalogus van vooraf goedgekeurde templates (voor chefs, voor klanten en intern). Voor elke template staat in code vast welke variabelen hij nodig heeft, zodat een ontbrekende variabele bij ons wordt gevangen en niet pas door Meta. De eigenaar bepaalt per chef of die WhatsApp krijgt; chefs kunnen dat zelf niet uitzetten.
 
 **Waar:** `sendWhatsAppTemplate() · aflevering via /api/cron/deliver-push` · `per chef: schakelaar op de chef-detailpagina in admin`
-**Let op:** Van de 27 templates is er in de code precies ÉÉN aangesloten op een gebeurtenis: chef_nieuwe_dienst bij een voorgestelde dienst. De aflever-route zoekt het telefoonnummer bovendien alleen op in de chefs-tabel — klant- en interne templates zouden dus nooit een nummer vinden, ook niet als de vlag aan gaat.
-<sub>`src/lib/whatsapp.ts` · `src/lib/whatsapp-templates.ts` · `docs/whatsapp-templates.md`</sub>
+**Let op:** Van alle templates is er in de code precies ÉÉN aangesloten op een gebeurtenis: chef_nieuwe_dienst bij een voorgestelde dienst. De aflever-route zoekt het telefoonnummer bovendien alleen op in de chefs-tabel — klant- en interne templates zouden dus nooit een nummer vinden, ook niet als de vlag aan gaat.
+<sub>`src/lib/integrations/whatsapp.ts` · `src/lib/whatsapp-templates.ts` · `docs/whatsapp-templates.md`</sub>
 
 #### Wie krijgt welke mail, en is hij aangekomen 🟢 live
 
@@ -2156,12 +2185,12 @@ Twee routeringslagen plus een logboek. Voor klanten: per gebeurtenis wordt een r
 
 > **Gaten in dit gebied**
 > - `InvoiceKlantEmail` wordt verstuurd (src/lib/domain/invoicing.ts) maar staat niet in docs/EMAIL_TEMPLATES.md en niet in de sjabloon-galerij. De factuurmail is dus nergens vooraf te bekijken.
-> - WhatsApp: 27 templates zijn in code vastgelegd en in docs beschreven, maar er is precies ÉÉN trigger aangesloten (chef_nieuwe_dienst). Alle 8 klant-templates en alle 7 interne templates (o.a. 'intern_uren_niet_gevuld' — juist de 'ik krijg er een appje van'-wens) zijn dode letters.
+> - WhatsApp: de templates zijn in code vastgelegd en in docs beschreven, maar er is precies ÉÉN trigger aangesloten (chef_nieuwe_dienst). Alle klant-templates en alle interne templates (o.a. 'intern_uren_niet_gevuld' — juist de 'ik krijg er een appje van'-wens) zijn dode letters.
 > - Twee verschillende looks voor dezelfde herinnering: de automatische workers (hours-reminders, availability-reminder, reminders) versturen platte tekst via `sendPlainEmail` uit workers/_lib, terwijl dezelfde boodschap vanuit de assistent wél de huisstijl-template (HoursReminderChefEmail/KlantEmail) gebruikt. Wie de tekst in de template aanpast verandert de workermail niet.
 > - Zes communicatiemomenten hebben geen eigen template maar bouwen hun mail inline op: nieuwe chef-aanmelding, nieuwe klant-aanvraag, contactformulier, profielwijzigingsverzoek (chef en klant), template-wijzigingsverzoek en de klant-opmerking bij een voorgestelde chef. Ze staan niet in de copywriter-gids en zijn niet centraal te herschrijven.
-> - Geen enkele uitgaande mail gevonden voor het moment waarop een chef een aanbod ACCEPTEERT of AFWIJST — er bestaat geen onderwerpregel voor onder alle verzendplekken in src/ en workers/. Kantoor moet dat dus in het planbord of via de bel zien.
+> - Accepteert een chef een aanbod of wijst hij het af, dan krijgt kantoor daar geen mail en geen bel-melding over. Je ziet het op de dienst en op het planbord.
 > - Er gaat nog geen enkele waarschuwing over een verlopend document uit: documenten kunnen niet goedgekeurd worden en hebben geen vervaldatum.
-> - Week- en foutendigest kiezen hun ontvanger uit omgevingsvariabelen (MAARTEN_EMAIL / JEZZA_EMAIL) in plaats van uit de instelbare notification_routes-tabel; ontbreekt zo'n variabele, dan slaan ze stilzwijgend over zonder waarschuwing.
+> - Week- en foutendigest kiezen hun ontvanger uit omgevingsvariabelen (MAARTEN_EMAIL / JEZZA_EMAIL) in plaats van uit de instelbare notification_routes-tabel; ontbreekt zo'n variabele, dan gaat er niets uit en zie je dat alleen op de Health-check.
 > - Het grootste deel van de herinneringslaag zit achter een schakelaar: shift-reminders, beschikbaarheids-herinneringen, de uren-escalatieladder, de regelmotor, clock-out-digest, Web Push, WhatsApp en binnenkomende mail. Wat er nu aan staat, lees je in MEMORY.md.
 
 ---
@@ -2176,9 +2205,9 @@ Voor engineers: waar de regels wonen. Niet interessant als je alleen wilt weten 
 
 *ik wil dat gewerkte uren kloppen voordat er geld uitgaat — en snel kunnen goedkeuren wat duidelijk klopt*
 
-Bezit de urenstatemachine: goedkeuren, afkeuren, admin-correctie, storneren, en on-demand een bevestigde plaatsing afronden zodat de urenrij ontstaat. Elke overgang doet dezelfde vijf dingen (atomische UPDATE op de verwachte status, auditregel, outbox-event, melding, mail + recordEmailMessage). isMagicApproveEligible bepaalt of een door de klant getekende rij met één klik mag: gewerkte tijd binnen ±30 min van gepland, geen chef- of klantnotitie, beide tarieven gezet — al het andere gaat naar handmatige review. Een geldgarantie blokkeert goedkeuren als een tarief 0 of leeg is (anders boekt payroll €0). Finalize/override laat de admin uren goedkeuren die nooit door chef-indienen + klant-tekenen zijn gegaan, met identieke neveneffecten.
+Bezit de urenstatemachine: goedkeuren, afkeuren, admin-correctie, storneren, en on-demand een bevestigde plaatsing afronden zodat de urenrij ontstaat. Elke overgang doet dezelfde vijf dingen (atomische UPDATE op de verwachte status, auditregel, outbox-event, melding, mail + recordEmailMessage). hoursRemark bepaalt of een door de klant getekende rij met één klik of in bulk mag: gewerkte tijd binnen ±30 min van gepland, geen chef- of klantnotitie, beide tarieven gezet — al het andere gaat naar de detailpagina. Een geldgarantie blokkeert goedkeuren als een tarief 0 of leeg is (anders boekt payroll €0). Finalize/override laat de admin uren goedkeuren die nooit door chef-indienen + klant-tekenen zijn gegaan, met identieke neveneffecten.
 
-**Waar:** `approveHoursRow()` · `rejectHoursRow()` · `isMagicApproveEligible()`
+**Waar:** `approveHoursRow()` · `approveHoursBulk()` · `rejectHoursRow()` · `hoursRemark()`
 **Let op:** hours-admin.ts waarschuwt zelf: de draft-rijvorm van completePlacement moet handmatig in sync blijven met workers/complete-placements.ts (die worker draait standalone op Railway en kan deze module niet importeren).
 <sub>`src/lib/domain/hours.ts` · `src/lib/domain/hours-admin.ts`</sub>
 
@@ -2206,7 +2235,7 @@ Twee gescheiden rails. placement_comments: meerdere auteurs (klant/admin/chef/sy
 
 *ik wil als hotel een dienst kunnen wijzigen of afzeggen zonder dat de chef ineens in de kou staat*
 
-Op elke dienststatus kan de klant een wijziging of annulering AANVRAGEN — nooit een directe mutatie, omdat chefs al toegezegd hebben. Regels: eigenaarschap van de dienst wordt gecontroleerd, reden minimaal 5 tekens, en maximaal één open verzoek per dienst per soort (voorcontrole plus unieke index als achtervang). Chef & Serve beslist; de uitkomst gaat per mail naar de klant en, bij annulering, via cancelShiftAndPlacements naar de dienst zelf met een statusherberekening. Een portalaanvraag die nog niet verwerkt is kan de klant zelf intrekken.
+Tot de dienst begint kan de klant een wijziging of annulering AANVRAGEN — nooit een directe mutatie, omdat chefs al toegezegd hebben. Regels: eigenaarschap van de dienst wordt gecontroleerd, reden minimaal 5 tekens, en maximaal één open verzoek per dienst per soort (voorcontrole plus unieke index als achtervang). Chef & Serve beslist; de uitkomst gaat per mail naar de klant. Een goedgekeurde annulering annuleert meteen de dienst en alle plaatsingen (cancelShiftAndPlacements) en elke gevraagde, geaccepteerde of bevestigde chef krijgt bericht; dat kan niet meer als de dienst begonnen is. Een goedgekeurde wijziging legt alleen het akkoord vast: kantoor past de dienst met de hand aan. Een portalaanvraag die nog niet verwerkt is kan de klant zelf intrekken.
 
 **Waar:** `createShiftChangeRequest()` · `decideShiftChangeRequest()` · `cancelClientSubmission()`
 <sub>`src/lib/domain/shift-change-requests.tsx`</sub>
@@ -2225,17 +2254,17 @@ Regelgebaseerde score (nog geen AI): vakniveau-match via twee ladders (keuken en
 
 *ik wil dat de status van een dienst altijd klopt met wie er daadwerkelijk staat*
 
-transitionPlacement doet de atomische statusovergang (accepted/confirmed/rejected/cancelled) met terminale bescherming (nooit een afgeronde of geannuleerde plaatsing heropwekken), herberekent de dienststatus in dezelfde transactie en stuurt de bevestigingsmails. recomputeShiftStatus leidt de dienststatus af uit de levende plaatsingen: geannuleerd blijft geannuleerd, completed als de dienst voorbij is en alle niet-geannuleerde plaatsingen compleet zijn, filled zodra bevestigde plaatsingen de gevraagde bezetting halen, anders open. Wordt een al geaccepteerde of bevestigde chef eraf gehaald, dan krijgt die een expliciete overdracht ('je wordt niet meer verwacht — ga NIET naar de locatie') en stopt zijn aankomstmonitoring.
+transitionPlacement doet de atomische statusovergang (accepted/confirmed/rejected/cancelled) met terminale bescherming (nooit een afgeronde of geannuleerde plaatsing heropwekken), herberekent de dienststatus in dezelfde transactie en stuurt de bevestigingsmails. recomputeShiftStatus leidt de dienststatus af uit de levende plaatsingen: geannuleerd blijft geannuleerd, completed als de dienst voorbij is en elke chef die ja had gezegd ook is afgerond (een voorstel zonder antwoord houdt dat niet tegen), filled zodra bevestigde plaatsingen de gevraagde bezetting halen, anders open. Wordt een al geaccepteerde of bevestigde chef eraf gehaald, dan krijgt die een expliciete overdracht ('je wordt niet meer verwacht — ga NIET naar de locatie') en stopt zijn aankomstmonitoring.
 
 **Waar:** `transitionPlacement()` · `recomputeShiftStatus()` · `cancelShiftAndPlacements()`
-**Let op:** placement-transition.ts zegt zelf dat het een bewuste kopie is van de inline setPlacementStatus op de admin-dienstpagina — de AI gebruikt deze, de mens de andere. Ook de complete-placements-worker herhaalt de 'completed'-regel inline.
+**Let op:** Elk scherm van kantoor en de assistent gebruiken dezelfde functie. Bij bevestigen kijkt die opnieuw of er iets in de weg staat: een overlappende dienst, een volle bezetting of een blokkade; doorgaan kan alleen met een reden, en die wordt bewaard. De complete-placements-worker herhaalt de 'completed'-regel in ruwe SQL.
 <sub>`src/lib/domain/placement-transition.ts` · `src/lib/domain/shift-status.ts` · `src/lib/domain/replacement-handover.ts`</sub>
 
 #### Inzetbaarheidsverdict + compliance-hardgate 🟡 live achter vlag `COMPLIANCE_HARDGATE_ENABLED`
 
 *ik wil weten of ik deze chef de vloer op mag sturen — en zo niet, precies waarom niet*
 
-Eén oordeel per chef in één oogopslag: blocked (mag of kan niet ingezet worden: ontbrekende BSN/IBAN/ID, verlopen ID, inactief of gearchiveerd), almost (kan wel, maar iets vraagt aandacht: nog in onboarding, ID verloopt bijna, dun profiel, betrouwbaarheidsvlag) of ready. Puur en deterministisch, hergebruikt exact dezelfde onboarding-readiness- en profielvolledigheidssignalen als de chefkaart, zodat kaart en poort elkaar nooit tegenspreken. De harde poort zit op het financiële commitmoment: een 'blocked' chef kan niet BEVESTIGD worden tenzij een mens dat met een reden overruled (geaudit). Fail-closed: onbekende chef = niet inzetbaar. Blokkades zijn labels ('Ontbreekt: BSN'), nooit de onderliggende PII.
+Eén oordeel per chef in één oogopslag: blocked (mag of kan niet ingezet worden: ontbrekende BSN/IBAN/ID, verlopen ID, inactief of gearchiveerd), almost (kan wel, maar iets vraagt aandacht: nog in onboarding, ID verloopt bijna, dun profiel, betrouwbaarheidsvlag) of ready. Puur en deterministisch, hergebruikt exact dezelfde onboarding-readiness- en profielvolledigheidssignalen als de chefkaart, zodat kaart en poort elkaar nooit tegenspreken. De harde poort zit op voorstellen en op bevestigen: een 'blocked' chef kan niet verder tenzij een mens dat met een reden van minstens 10 tekens overruled (geaudit). Fail-closed: onbekende chef = niet inzetbaar. Blokkades zijn labels ('Ontbreekt: BSN'), nooit de onderliggende PII.
 
 **Waar:** `computeChefInzetbaarheid()` · `evaluateChefBlockers()` · `assertChefDeployable()`
 <sub>`src/lib/domain/chef-inzetbaarheid.ts` · `src/lib/domain/chef-deployability-gate.ts` · `src/lib/domain/profile-completeness.ts`</sub>
@@ -2244,7 +2273,7 @@ Eén oordeel per chef in één oogopslag: blocked (mag of kan niet ingezet worde
 
 *ik wil een week in concept plannen, laten vullen door het systeem, en pas publiceren als ik hem goedkeur*
 
-Concepten (drafts) zijn onzichtbaar voor chef en klant. 'Vul de week' loopt de diensten van vroeg naar laat en kiest per open plek de beste beschikbare chef via hetzelfde matchingbrein, met een eerlijkheidstiebreak (binnen 12 punten van de beste wint wie deze ronde het minst is ingedeeld) en herbevraging per plek, zodat een net ingedeelde chef niet dubbel of overlappend belandt. 'Publiceer' HER-VALIDEERT op het moment van committen (een concept van dagen geleden kan verlopen zijn): chef niet geblokkeerd die dag en geen overlap met een levende plaatsing elders, dan atomisch draft → proposed plus de echte voorstelmails (met ICS-agenda-uitnodiging) en een statusherberekening. Verlopen of conflicterende concepten blijven staan en worden teruggemeld ('2 concepten conflicteren — fix eerst').
+Concepten (drafts) zijn onzichtbaar voor chef en klant. 'Vul de week' loopt de diensten van vroeg naar laat en kiest per open plek de beste beschikbare chef via hetzelfde matchingbrein, met een eerlijkheidstiebreak (binnen 12 punten van de beste wint wie deze ronde het minst is ingedeeld) en herbevraging per plek, zodat een net ingedeelde chef niet dubbel of overlappend belandt. 'Publiceer' HER-VALIDEERT op het moment van committen (een concept van dagen geleden kan verlopen zijn): chef niet geblokkeerd die dag of door de klant, geen overlap met een levende plaatsing elders, dienst niet vol en niet geannuleerd, dan atomisch draft → proposed en een statusherberekening. Daarna gaat er één weekmail per chef en per klant uit, met een agendabestand. Verlopen of conflicterende concepten blijven staan en worden teruggemeld ('2 concepten conflicteren — fix eerst').
 
 **Waar:** `autofillWeek()` · `copyLastWeek()` · `publishDraftsForPeriod()`
 **Let op:** roster-intel.ts bevat de vergrendelde 'active-fill'-regel: voor toekomstige bezetting tellen alleen levende plaatsingen, zodat 'completed' een toekomstige dienst nooit kunstmatig vol laat lijken.
@@ -2254,7 +2283,7 @@ Concepten (drafts) zijn onzichtbaar voor chef en klant. 'Vul de week' loopt de d
 
 *ik wil als chef zelf diensten kunnen zien en mijn hand opsteken — en bij spoed direct kunnen pakken*
 
-De chef bladert door OPEN diensten (met open bezetting, afstand/reistijd en een matchscore) en meldt interesse — nadrukkelijk géén zelf-inplannen: de planner blijft plaatsen. Interesse kan weer ingetrokken worden en de chef kan een vraag stellen over een open dienst. Voor spoedgevallen bestaat wel een directe claimroute. De planner ziet de lijst geïnteresseerde chefs bij de dienst.
+De chef bladert door OPEN diensten (met open bezetting, afstand/reistijd en een matchscore) en meldt interesse — nadrukkelijk géén zelf-inplannen: de planner blijft plaatsen. Interesse kan weer ingetrokken worden en de chef kan een vraag stellen over een open dienst. Voor spoeddiensten bestaat wel een directe claimroute: de eerste chef die mag, staat meteen bevestigd. Daarvoor moet het niveau passen, moeten de papieren op orde zijn, mag de chef die dag niet geblokkeerd zijn of op dat tijdstip een andere dienst hebben, en moet er plek zijn; een uitzondering bestaat hier niet. De planner ziet de lijst geïnteresseerde chefs bij de dienst.
 
 **Waar:** `listOpenShiftsForChef()` · `expressInterest()` · `withdrawInterest()`
 <sub>`src/lib/domain/shift-interests.ts`</sub>
@@ -2322,11 +2351,11 @@ Uitnodigen is bewust twee stappen: eerst wordt het account aangemaakt en gekoppe
 
 *ik wil een AVG-verzoek netjes en aantoonbaar afhandelen binnen de termijn*
 
-Volledige AVG-werkstroom: iemand (chef, klantcontact of iemand zonder account) dient een verzoek in; een super_admin pakt het op, verifieert de identiteit, correspondeert, verlengt zo nodig de termijn en beslist — alles binnen de 30-dagen-SLA. De persoon wordt opgezocht via ZOWEL het account als het e-mailadres, zodat niets gemist wordt. Export (inzage en overdraagbaarheid) werkt met een ALLOW-LIST: elke geëxporteerde kolom is met naam genoemd, dus een nieuwe PII-kolom kan niet per ongeluk lekken; ruwe payloads, interne notities, beveiligingsvelden, auditlog en derden blijven eruit, beoordelingen alleen geaggregeerd. Wissen is soft-first, legal-hold-bewust en getombstoned: rijen onder de fiscale bewaarplicht blijven staan en het verzoek sluit als 'gedeeltelijk uitgevoerd' met uitleg. Aparte scanner voor historische Jotform-payloads waarin onversleutelde BSN/IBAN/ID kan staan — die geeft alleen het JSON-pad terug, nooit de gevonden waarde.
+Volledige AVG-werkstroom: iemand (chef, klantcontact of iemand zonder account) dient een verzoek in; een super_admin pakt het op, verifieert de identiteit, correspondeert, verlengt zo nodig de termijn en beslist — alles binnen de 30-dagen-SLA. De persoon wordt opgezocht via ZOWEL het account als het e-mailadres, zodat niets gemist wordt. Export (inzage en overdraagbaarheid) werkt met een ALLOW-LIST: elke geëxporteerde kolom is met naam genoemd, dus een nieuwe PII-kolom kan niet per ongeluk lekken; ruwe payloads, interne notities, beveiligingsvelden, auditlog en derden blijven eruit, beoordelingen alleen geaggregeerd. Wissen is soft-first, legal-hold-bewust en getombstoned: rijen onder de fiscale bewaarplicht blijven staan en het verzoek sluit als 'gedeeltelijk uitgevoerd' met uitleg. De volledige naam, het mailadres en het telefoonnummer worden ook uit notities en berichten van anderen gehaald. Een losse voornaam niet, en een naam die nog iemand heeft ook niet: het scherm zegt dat erbij. Aparte scanner voor historische Jotform-payloads waarin onversleutelde BSN/IBAN/ID kan staan — die geeft alleen het JSON-pad terug, nooit de gevonden waarde.
 
 **Waar:** `createPrivacyRequest()` · `setIdentityVerification()` · `extendSla()`
-**Let op:** Wissen is een reeks losse, herhaalbare statements (geen transactie); de tombstone wordt als LAATSTE geschreven en is het bewijs dat het klaar is. Een mislukte poging kun je gewoon opnieuw draaien.
-<sub>`src/lib/domain/privacy.ts` · `src/lib/domain/privacy-subject.ts` · `src/lib/domain/privacy-export.ts`</sub>
+**Let op:** Eerst gaan de bestanden weg, daarna alles in de database in één keer: alles of niets. Lukt een bestand niet, dan blijft het verzoek open en staat er een knop Opnieuw proberen. Wat per tabel wordt gewist, bewaard en getoond staat in het register; een test faalt als er een tabel ontbreekt.
+<sub>`src/lib/domain/privacy-register.ts` · `src/lib/domain/privacy-erasure.ts` · `src/lib/domain/privacy.ts` · `src/lib/domain/privacy-subject.ts` · `src/lib/domain/privacy-export.ts`</sub>
 
 #### Chef 360 en Klant 360: track record, patronen, gezondheid 🟢 live
 
@@ -2342,7 +2371,7 @@ Chefzijde: gewerkte uren (alleen definitieve statussen), betrouwbaarheid als ruw
 
 *ik wil zien hoe het bedrijf beweegt: omzet, marge, vulgraad, wie het beste presteert*
 
-Alles leunt op de nachtelijke snapshottabellen, zodat een trend één datumscan is in plaats van een herberekening. De pure herschikkers (weekbuckets, vensteroptellingen, gewogen gemiddelden, periodeverschil) draaien zonder database en gaan altijd door dezelfde ruisbescherming: 1→2 toont nooit een zelfverzekerde ▲100%. Ranglijsten zijn eerlijk begrensd — 'hoogst beoordeeld' vraagt minstens 5 beoordelingen, 'meest betrouwbaar' minstens 5 voorstellen, en gewiste of gearchiveerde partijen vallen eruit. De platformrollups tonen omzet en marge uit definitieve uren en vulgraad per rol en segment over reeds begonnen diensten; capaciteitsbenutting is expliciet een SCHATTING op basis van een zichtbaar gemaakte aanname (er is geen positieve beschikbaarheidsdata). Rapportage voegt de tijdas toe: ~13 weken of 12 maanden omzet, marge en vulgraad met opgevulde lege buckets, plus swingdetectie.
+Alles leunt op de nachtelijke snapshottabellen, zodat een trend één datumscan is in plaats van een herberekening. De pure herschikkers (weekbuckets, vensteroptellingen, gewogen gemiddelden, periodeverschil) draaien zonder database en gaan altijd door dezelfde ruisbescherming: 1→2 toont nooit een zelfverzekerde ▲100%. Ranglijsten zijn eerlijk begrensd — 'hoogst beoordeeld' vraagt minstens 5 beoordelingen, 'zegt het vaakst ja op een voorstel' minstens 5 voorstellen, en gewiste of gearchiveerde partijen vallen eruit. De platformrollups tonen omzet en marge uit definitieve uren en vulgraad per rol en segment over reeds begonnen diensten; capaciteitsbenutting is expliciet een SCHATTING op basis van een zichtbaar gemaakte aanname (er is geen positieve beschikbaarheidsdata). Rapportage voegt de tijdas toe: ~13 weken of 12 maanden omzet, marge en vulgraad met opgevulde lege buckets, plus een melding bij een grote verandering tussen de laatste twee hele weken of maanden.
 
 **Waar:** `getPlatformRollups()` · `getLeaderboards()` · `getPlatformTimeSeries()`
 **Let op:** forecast.ts is nadrukkelijk GÉÉN statistisch model maar een deterministische projectie uit het huidige rooster (open plekken komende 48u, chefs >30 dagen stil) en moet als projectie gelabeld worden.
@@ -2388,8 +2417,7 @@ Prikbord: owner en team plaatsen berichten (met afbeelding en een vaste emoji-re
 <sub>`src/lib/domain/board.ts` · `src/lib/domain/push-subscriptions.ts` · `src/lib/domain/profile-suggestions.ts`</sub>
 
 > **Gaten in dit gebied**
-> - Dezelfde regel op drie plekken: placement-transition.ts zegt in zijn eigen header dat het een bewuste kopie is van de inline setPlacementStatus op de admin-dienstpagina ('DRY-debt (intentional)'), en workers/complete-placements.ts herhaalt zowel de completed-afleiding uit shift-status.ts als de draft-urenrij uit hours-admin.ts in ruwe SQL. Drie kopieën die handmatig in sync moeten blijven.
-> - replacement-handover.ts wordt in de hele boom door precies één bestand geïmporteerd: placement-transition.ts (het AI-pad). Het menselijke annuleerpad op de admin-pagina lijkt daardoor géén vervangingsoverdracht te sturen — verifieer dit voordat je het in FEATURES.md als algemene garantie opschrijft.
+> - Dezelfde regel op twee plekken: workers/complete-placements.ts herhaalt de completed-afleiding uit shift-status.ts en de draft-urenrij uit hours-admin.ts in ruwe SQL, omdat een worker de app-code niet kan importeren. Pas je de een aan, dan ook de ander.
 > - Twee eigenaren van 'klantgezondheid': client-health.ts exporteert computeClientHealth (puur verdict sterk/goed/aandacht) terwijl client-history.ts óók getClientHealth en getClientHealthVerdicts exporteert. Naam-overlap zonder duidelijke scheiding.
 > - Twee modules heten 'forecast' maar beantwoorden totaal verschillende vragen: forecast.ts = platformprojectie (onderbezetting 48u + churn, achter KPI_FORECAST_ENABLED) en chef-forecast.ts = verwachte verdiensten van één chef. Makkelijk te verwisselen in documentatie en imports.
 > - De rol-gebaseerde mailrouting in client-recipients.ts (planning / hours_approval / finance / onsite / emergency) werkt met de contactpersonen uit de import en de klant-onboarding, maar er is geen scherm om die contactpersonen te beheren.
@@ -2401,31 +2429,31 @@ Prikbord: owner en team plaatsen berichten (met afbeelding en een vaste emoji-re
 
 *ik wil dat een goedgekeurd uur of een bevestigde shift altijd doorkomt bij het externe systeem, ook als dat systeem er net even uit ligt — zonder dat mijn klik in het portaal daarop vastloopt*
 
-Elke business-actie die iets buiten het systeem moet triggeren schrijft NA de database-mutatie één rij in `integration_outbox` via `enqueueIntegrationEvent({provider, eventType, entityType, entityId, payload, idempotencyKey})`. De idempotency-key is uniek, dus dezelfde actie twee keer uitvoeren levert één event op (`alreadyEnqueued: true` bij de tweede). Een cron-worker claimt de openstaande rijen (`claimPendingBatch`, atomair met FOR UPDATE SKIP LOCKED zodat twee workers nooit dubbel bezorgen), en zet ze op `sent` (`markSent`) of plant een nieuwe poging met oplopende wachttijd 1→5→15→30→60 min (`markFailed`); na 10 pogingen blijft de rij op `failed` staan en stopt het automatisch opnieuw proberen. Een beheerder kan een gefaalde rij handmatig opnieuw in de wachtrij zetten (`retryRow`, alleen vanuit status `failed`). Oude bezorgde rijen worden na 90 dagen opgeruimd (`pruneSent`).
+Elke business-actie die iets buiten het systeem moet triggeren schrijft NA de database-mutatie één rij in `integration_outbox` via `enqueueIntegrationEvent({provider, eventType, entityType, entityId, payload, idempotencyKey})`. De idempotency-key is uniek, dus dezelfde actie twee keer uitvoeren levert één event op (`alreadyEnqueued: true` bij de tweede). Een cron-worker claimt de openstaande rijen (`claimPendingBatch`, atomair met FOR UPDATE SKIP LOCKED zodat twee workers nooit dubbel bezorgen), en zet ze op `sent` (`markSent`) of plant een nieuwe poging met oplopende wachttijd 1→5→15→30→60 min (`markFailed`); na zes pogingen blijft de rij op `failed` staan en stopt het automatisch opnieuw proberen. Elke rij eindigt als verstuurd, overgeslagen of mislukt; bij de laatste twee staat de reden erbij. Een beheerder kan een gefaalde rij handmatig opnieuw in de wachtrij zetten (`retryRow`, alleen vanuit status `failed`). Afgeronde rijen verwijdert de bewaartermijn-worker na 90 dagen, als die aan staat (`RETENTION_ENABLED`).
 
 **Waar:** `/admin/business/integrations/outbox (openstaande + gefaalde events, retry-knop)` · `/admin/business/integrations (samenvattingskaart)` · `workers/deliver-outbox.ts (Railway-cron die de wachtrij leegtrekt)`
-**Let op:** Alleen provider `internal` wordt daadwerkelijk bezorgd — dat zijn events waarvan de zichtbare gevolgen (mail + notificatie) al inline zijn gebeurd; "bezorgen" is voor die rijen alleen bevestigen (pending → sent). De providers `payroll` en `csv` hebben nog GEEN bezorghandler en blijven expres eeuwig op `pending` staan (niet op `failed`) — dat is bedoeld als eerlijke, zichtbare achterstand op /admin/business/integrations, geen storing. `enqueueIntegrationEvent` gooit nooit: bij een fout logt hij en geeft `{ok:false}` terug, zodat een kapotte integratie de gebruikershandeling niet ongedaan maakt.
+**Let op:** Provider `internal` wordt door de worker bevestigd (pending → sent): de zichtbare gevolgen van die events (mail + notificatie) zijn al inline gebeurd. `web_push` en `whatsapp` gaan via `/api/cron/deliver-push` naar de telefoon. Voor elke andere provider, zoals `payroll` en `csv`, bestaat nog GEEN koppeling: de worker sluit die rijen af als `skipped` met "Er is geen koppeling die dit bericht ophaalt." `enqueueIntegrationEvent` gooit nooit: bij een fout logt hij en geeft `{ok:false}` terug, zodat een kapotte integratie de gebruikershandeling niet ongedaan maakt.
 <sub>`src/lib/integrations/outbox.ts` · `src/lib/integrations/index.ts` · `workers/deliver-outbox.ts`</sub>
 
 #### In-app notificaties (de bel) + fan-out naar meerdere ontvangers 🟢 live
 
 *ik wil dat elke chef, klant en collega in het portaal zelf ziet wat er is gebeurd, zonder afhankelijk te zijn van e-mail*
 
-`createNotification({userId, type, title, body, actionUrl, entityType, entityId})` zet één rij in de `notifications`-tabel; de bel toont het ongelezen-aantal (`getUnreadCount`), het laatste lijstje (`listRecent`, standaard 20) en kan per stuk (`markRead`) of in bulk (`markAllRead`) gelezen worden gemarkeerd. `createNotificationsFanOut(userIds, gedeeldeInhoud)` doet hetzelfde voor een hele routeerbare lijst tegelijk (bijv. alle super_admins bij een privacyverzoek). Notificaties ouder dan 90 dagen worden opgeruimd (`pruneOld`).
+`createNotification({userId, type, title, body, actionUrl, entityType, entityId})` zet één rij in de `notifications`-tabel; de bel toont het ongelezen-aantal (`getUnreadCount`), het laatste lijstje (`listRecent`, standaard 20) en kan per stuk (`markRead`) of in bulk (`markAllRead`) gelezen worden gemarkeerd. `createNotificationsFanOut(userIds, gedeeldeInhoud)` doet hetzelfde voor een hele routeerbare lijst tegelijk (bijv. alle super_admins bij een privacyverzoek). Voor het opruimen van oude notificaties bestaat een functie (`pruneOld`), maar niets roept die aan.
 
 **Waar:** `de belknop in de layout van elk portaal (admin/chef/klant)` · `aangeroepen vanuit vrijwel elke domeinactie (hours, shifts, privacy, onboarding, workers)`
 **Let op:** Bewust best-effort: mislukt de insert, dan wordt dat gelogd maar nooit als fout doorgegeven — de e-mail is het vangnet. `markRead`/`markAllRead` filteren altijd op de userId uit de sessie (dat IS de autorisatie), dus je kunt nooit andermans notificatie aanraken. `getUnreadCount` haalt alle ongelezen rijen op en telt in JavaScript in plaats van met een SQL-count; de code adviseert de teller ~5s te cachen in de layout.
 <sub>`src/lib/integrations/notifications.ts`</sub>
 
-#### Telefoon-kanalen: Web Push en WhatsApp via de outbox 🟡 live achter vlag `WEB_PUSH_ENABLED / CHEF_WHATSAPP_ENABLED (de worker slaat over als beide uit staan, het endpoint controleert het nogmaals)`
+#### Telefoon-kanalen: Web Push en WhatsApp via de outbox 🟡 live achter vlag `WEB_PUSH_ENABLED / CHEF_WHATSAPP_ENABLED`
 
 *ik wil dat een chef een shift-voorstel of bevestiging op zijn telefoon voelt binnenkomen, niet pas als hij toevallig inlogt*
 
-`notifyUser()` is `createNotification()` plus optionele telefoonbezorging: met `push: true` wordt een outbox-event `notify.push` (provider `web_push`) weggeschreven, met `whatsapp: {template, params}` een event `notify.whatsapp` (provider `whatsapp`). Beide zijn gesleuteld op het notificatie-id (`notify.push:<id>`), dus opnieuw uitvoeren stuurt niets dubbel. De worker `push-deliver.ts` tikt periodiek `/api/cron/deliver-push` aan, dat beide wachtrijen leegtrekt.
+`notifyUser()` is `createNotification()` plus optionele telefoonbezorging: met `push: true` wordt een outbox-event `notify.push` (provider `web_push`) weggeschreven, met `whatsapp: {template, params}` een event `notify.whatsapp` (provider `whatsapp`). Beide zijn gesleuteld op het notificatie-id (`notify.push:<id>`), dus opnieuw uitvoeren stuurt niets dubbel. De supervisor roept elke 2 minuten `/api/cron/deliver-push` aan, dat beide wachtrijen leegtrekt.
 
-**Waar:** `workers/push-deliver.ts → /api/cron/deliver-push`
-**Let op:** De belrij in de database is altijd de ondergrens en wordt inline geschreven; de telefoonbezorging is puur een outbox-enqueue, nooit een directe externe call — conform de huisregel. Mislukt de enqueue, dan wordt dat gelogd en gaat de mutatie gewoon door.
-<sub>`src/lib/integrations/notifications.ts` · `workers/push-deliver.ts`</sub>
+**Waar:** `supervisor job push-deliver → /api/cron/deliver-push`
+**Let op:** De belrij in de database is altijd de ondergrens en wordt inline geschreven; de telefoonbezorging is puur een outbox-enqueue, nooit een directe externe call — conform de huisregel. Mislukt de enqueue, dan wordt dat gelogd en gaat de mutatie gewoon door. Staat een kanaal uit, dan sluit de route de wachtende berichten af als overgeslagen.
+<sub>`src/lib/integrations/notifications.ts` · `src/lib/integrations/push.ts` · `src/lib/integrations/whatsapp.ts`</sub>
 
 #### Transactionele e-mail versturen (Resend) 🟢 live
 
@@ -2447,14 +2475,14 @@ Na elke verzending schrijft `recordEmailMessage({providerMessageId, toEmail, tem
 **Let op:** Mails die niet via onze code gaan (bijv. wat Auth.js zelf verstuurt) hebben geen `email_messages`-rij; de webhook logt dat en slaat over — die zijn dus niet traceerbaar. Dezelfde gebeurtenis twee keer ontvangen voegt een tweede `email_events`-rij toe (bewust, voor audit) maar verandert de status niet verkeerd.
 <sub>`src/lib/integrations/email.ts` · `src/app/api/webhooks/resend/route.ts`</sub>
 
-#### Externe ID-koppelingen (external refs) 🟢 live
+#### Externe ID-koppelingen (external refs) 🟠 half af
 
 *ik wil weten welk nummer een chef of klant heeft in Payingit of het boekhoudpakket, zonder dat er voor elk nieuw systeem een kolom bij moet in de database*
 
 Eén tabel koppelt onze entiteiten aan externe ID's: chef ↔ Payingit-medewerker-id, klant ↔ boekhoud-klantnummer, uren-regel ↔ payroll-batchregel, payroll-batch ↔ externe batchreferentie. `upsertExternalRef()` schrijft of overschrijft op de unieke combinatie (provider, entityType, entityId) en kan er een klikbare externe URL en vrije meta-data bij bewaren. `resolveExternalRef()` vertaalt van ons id naar het externe id; `resolveByExternalId()` doet de omgekeerde vertaling — nodig zodra een extern systeem iets naar ons terugstuurt.
 
-**Waar:** `aangeroepen vanuit de payroll-/Payingit-synchronisatie (workers/payingit-sync.ts)`
-**Let op:** Harde regel: externe ID's staan NOOIT als kolom op de entiteitstabel, altijd hier — zo kan er een provider bij zonder migratie. Ik heb de aanroepende kant (payingit-sync) niet gelezen, dus welke koppelingen in de praktijk gevuld worden is niet geverifieerd.
+**Waar:** `de CSV-export van een payroll-batch zet de Payingit-nummers van chef en klant erin als ze bekend zijn`
+**Let op:** Harde regel: externe ID's staan NOOIT als kolom op de entiteitstabel, altijd hier — zo kan er een provider bij zonder migratie. Wat ontbreekt: geen scherm en geen koppeling vult deze nummers in.
 <sub>`src/lib/integrations/external-refs.ts`</sub>
 
 #### Integratie-gezondheid / controlekamer 🟢 live
@@ -2464,7 +2492,7 @@ Eén tabel koppelt onze entiteiten aan externe ID's: chef ↔ Payingit-medewerke
 `getIntegrationHealth()` bundelt in één keer: het aantal openstaande outbox-events (pending + processing) en het aantal gefaalde, de mailtellingen over 7 dagen (bounces, afgeleverd, totaal — dat totaal is de noemer voor het afleverpercentage), en per provider de laatste uitvoering met status en eindtijd (DISTINCT ON over `integration_runs`). Het resultaat wordt 60 seconden in het geheugen gecachet; `invalidateHealthCache()` gooit de cache weg zodra iemand op retry drukt. Voor de detailtabellen: `listPendingOutbox()` (alles op pending/processing/failed, op volgorde van eerstvolgende poging), `listRecentRuns()` (laatste 50 taakuitvoeringen) en `listRecentBounces()` (bounces van de afgelopen 7 dagen).
 
 **Waar:** `/admin/business (kaart "Systeem / integraties")` · `/admin/business/integrations (controlekamer)` · `/admin/business/integrations/outbox`
-**Let op:** `lastBackupAt` staat hard op `null` met de opmerking dat PR-CHEF-13 het uit `backup_runs` zou vullen — de back-up-indicator toont dus niets, ook al bestaat het veld. De 60s-cache betekent dat een net verstuurd event tot een minuut lang niet in de telling zit.
+**Let op:** De datum van de laatste reservekopie is die van de laatste kopie die gelukt is, uit `backup_runs`. De 60s-cache betekent dat een net verstuurd event tot een minuut lang niet in de telling zit.
 <sub>`src/lib/integrations/health.ts` · `src/app/(admin)/admin/business/integrations/page.tsx`</sub>
 
 #### Notificatievoorkeuren (uit-zetten per gebeurtenis) 🟠 half af
@@ -2481,8 +2509,7 @@ Eén tabel koppelt onze entiteiten aan externe ID's: chef ↔ Payingit-medewerke
 > - De outbox event keys in de code (de `eventType:` bij `enqueueIntegrationEvent`): `board.new_post` · `chef.updated` · `client.updated` · `hours.approved` · `hours.client_rejected` · `hours.client_signed` · `hours.submitted` · `notify.push` · `notify.whatsapp` · `payroll_batch.exported` · `placement.cancelled_by_chef`.
 > - Namen die erop lijken zijn geen outbox-events: `hours_submitted`, `shift_cancelled_by_chef` en `availability_updated` (met een underscore) gaan via `recordChefEvent` naar het logboek `chef_events`. De eerste twee horen bij dezelfde momenten als `hours.submitted` en `placement.cancelled_by_chef`, maar geven geen dubbele rijen in de outbox.
 > - E-mailsjablonen: ELK sjabloon in src/emails/ heeft minstens één aanroepende plek buiten src/emails/ — ik vond GEEN weesbrief.
-> - De outbox is voor externe systemen nog een lege huls: workers/deliver-outbox.ts bezorgt uitsluitend provider `internal` (waarvan de mail + notificatie al inline zijn verstuurd — 'bezorgen' = alleen bevestigen).
-> - `lastBackupAt` in health.ts staat hard-coded op `null` met de aantekening dat PR-CHEF-13 het uit `backup_runs` zou vullen — de back-up-status in de controlekamer toont dus nooit iets, ook niet als er wel back-ups draaien.
+> - Er is nog geen koppeling met een loon- of boekhoudpakket. Een outbox-bericht daarvoor wordt afgesloten als overgeslagen.
 > - prefs.ts (notificatievoorkeuren) wordt niet geëxporteerd via de src/lib/integrations/index.ts-barrel; importeer het bestand rechtstreeks.
 
 ### Data layer
@@ -2495,7 +2522,7 @@ Eén rij per kok: identiteit, adres (met lat/lon), vakniveau, segmenten, skill-t
 
 **Waar:** `/admin/business/chefs (directory + filters)` · `/admin/business/chefs/[id]` · `/chef/profile`
 **Let op:** Soft-delete via deletedAt (nooit hard weg — AI-trainingsdata). `intel`, `notes` en `ownerTags` zijn INTERN: nooit chef- of klantzichtbaar. `whatsappEnabled` is een OWNER-schakelaar (chef kan niet zelf uit), globaal gated door CHEF_WHATSAPP_ENABLED. Geen enkele index op status/city/vakniveau — de chef-directory scant de tabel.
-<sub>`src/lib/db/schema.ts:798-959`</sub>
+<sub>`src/lib/db/schema.ts`</sub>
 
 #### clients — het klantdossier (hotels) 🟢 live
 
@@ -2505,7 +2532,7 @@ Bedrijfsgegevens (KvK, btw, rechtsvorm, holding), gesplitste adressen (shiftAddr
 
 **Waar:** `/admin/business/clients` · `klant-onboardingformulier (Stage 2, BEDRIJFSGEGEVENS)` · `/client/* portaal`
 **Let op:** blockedChefIds is een HARDE uitsluiting in ranking, favoriteChefIds slechts een boost. Adres hier wijzigen herschrijft NOOIT bestaande diensten — die nemen bij aanmaak een eigen snapshot. Geen index op status; `address` is een legacy-kolom die je niet meer moet gebruiken.
-<sub>`src/lib/db/schema.ts:985-1116`</sub>
+<sub>`src/lib/db/schema.ts`</sub>
 
 #### shifts — de dienst (de vraag van de klant) 🟢 live `isEmergency werkt alleen samen met EMERGENCY_CLAIM_ENABLED (kolom staat default false)`
 
@@ -2515,7 +2542,7 @@ Start/eind, rol, segment, headcount, locatie + geocodering, klant- en cheftarief
 
 **Waar:** `/client/shifts/[shiftId] (de klant-hub)` · `admin planbord` · `auto-gegenereerd uit shift_templates`
 **Let op:** GROOTSTE INDEX-GAT van het schema: geen index op clientId, startsAt of status. Elke agenda-, planbord- en dashboardquery filtert daarop. Alleen een partiële unique op (sourceTemplateId, sourceTemplateDate) — die maakt de generator idempotent.
-<sub>`src/lib/db/schema.ts:1157-1248`</sub>
+<sub>`src/lib/db/schema.ts`</sub>
 
 #### placements — de koppeling kok ↔ dienst 🟢 live
 
@@ -2525,7 +2552,7 @@ Eén rij per (kok, dienst) met een statusmachine (proposed → accepted/confirme
 
 **Waar:** `chef-portaal aanbod-scherm` · `admin planbord / voorstel-flow` · `/client/shifts/[shiftId] (voorgestelde kok)`
 **Let op:** Unique (chefId, shiftId) voorkomt dubbelboeking; ON DELETE RESTRICT op chef betekent dat een kok met plaatsingen nooit hard verwijderd wordt. Er is een index op status maar GEEN losse index op shiftId — 'welke koks staan op deze dienst' is de heetste query en gebruikt de unique index niet (chefId staat vooraan).
-<sub>`src/lib/db/schema.ts:1512-1577`</sub>
+<sub>`src/lib/db/schema.ts`</sub>
 
 #### shift_hours — de urenketen (het hart van de omzet) 🟢 live
 
@@ -2535,7 +2562,7 @@ Eén rij per plaatsing (UNIQUE = dubbel indienen onmogelijk). Bewaart start/eind
 
 **Waar:** `chef: uren indienen` · `klant: uren tekenen` · `admin: urenwachtrij`
 **Let op:** Best geïndexeerde tabel van het schema (5 indexes: admin-queue, chef, klant, per-dienst, klant-timeout). DB-checks bewaken eind > start en pauze ≥ 0. Tarieven zijn snapshots: later een tarief wijzigen verandert nooit oude uren.
-<sub>`src/lib/db/schema.ts:2135-2216`</sub>
+<sub>`src/lib/db/schema.ts`</sub>
 
 #### invoices + invoice_lines — facturatie richting hotels 🟢 live
 
@@ -2544,8 +2571,8 @@ Eén rij per plaatsing (UNIQUE = dubbel indienen onmogelijk). Bewaart start/eind
 Factuurkop met opeenvolgend nummer, bevroren factuuradres/KvK/btw-snapshot, periode, uitgifte- en vervaldatum, bedragen in centen (subtotaal ex btw, btw-tarief in basispunten, totaal), status draft→sent→paid→void/credit en een veld voor een pdf dat nog niet gevuld wordt. Regels zijn uren of vrije regels (doorbelaste kosten, vergoeding, korting, overig), elk met een eigen btw-tarief. Een urenregel verwijst terug naar de goedgekeurde shift_hours die het bedrag rechtvaardigt.
 
 **Waar:** `/admin/business/invoices` · `/client/invoices`
-**Let op:** Partiële unique (client, periodStart, periodEnd) WHERE status <> 'void' → genereren is idempotent én een gestorneerde factuur geeft de periode weer vrij. Vereist ON CONFLICT ... WHERE, anders Postgres-fout 42P10. invoice_lines heeft GEEN index op invoiceId.
-<sub>`src/lib/db/schema.ts:3479-3548`</sub>
+**Let op:** Partiële unique (client, periodStart, periodEnd) WHERE status <> 'void' → genereren is idempotent én een gestorneerde factuur geeft de periode weer vrij. Vereist ON CONFLICT ... WHERE, anders Postgres-fout 42P10. Een urenregel staat op hooguit één geldige factuur: dat bewaakt een partiële unique op shiftHoursId, en bij storneren komt de regel vrij (releasedAt). invoice_lines heeft GEEN index op invoiceId.
+<sub>`src/lib/db/schema.ts`</sub>
 
 #### payroll_batches + lines + shift_hour_corrections — uitbetaling koks 🟢 live
 
@@ -2554,8 +2581,8 @@ Factuurkop met opeenvolgend nummer, bevroren factuuradres/KvK/btw-snapshot, peri
 Een batch groepeert goedgekeurde uren over een periode, met bestandsverwijzing + checksum, aantal regels en de totalen chefkosten / klantomzet / marge. Status draft → exported → partially_failed/corrected/void. Zodra geëxporteerd zijn de onderliggende uren READ-ONLY. De tabel voor correcties achteraf bestaat, maar is nog niet in gebruik: er is geen scherm en geen code die er iets in schrijft.
 
 **Waar:** `admin payroll-scherm` · `CSV/provider-export`
-**Let op:** Goedgekeurde uren ≠ uitbetaalde payroll — dat is bewust een aparte, menselijke handeling. payroll_batch_lines en shift_hour_corrections hebben géén indexes (ook niet op batchId).
-<sub>`src/lib/db/schema.ts:3390-3461`</sub>
+**Let op:** Goedgekeurde uren ≠ uitbetaalde payroll — dat is bewust een aparte, menselijke handeling. Een urenregel zit in hooguit één geldige batch: dat bewaakt een partiële unique op shiftHoursId, en bij het annuleren van een batch komen de uren vrij. payroll_batch_lines heeft GEEN index op batchId, shift_hour_corrections heeft geen enkele index.
+<sub>`src/lib/db/schema.ts`</sub>
 
 #### chef_invoices + chef_vacation_requests + chef_expense_claims — geld en verlof vanuit de kok 🟠 half af
 
@@ -2565,7 +2592,7 @@ chef_invoices: ZZP-zelffacturatie — de kok maakt een concept, uploadt zijn eig
 
 **Waar:** `/chef/facturen` · `/chef/declaraties` · `/admin/business/chef-invoices` · `/admin/business/chef-requests`
 **Let op:** chef_invoices is bewust volledig gescheiden van de klant-facturen (andere partijen, andere levenscyclus). De kok uploadt een bon bij de declaratie en kantoor kan die openen. Wat ontbreekt: een goedgekeurde declaratie wordt niet vanzelf uitbetaald of doorbelast. Bedragen zijn de CLAIM van de kok; payroll/finance bevestigt.
-<sub>`src/lib/db/schema.ts:2275-2331` · `src/lib/db/schema.ts:2341-2378`</sub>
+<sub>`src/lib/db/schema.ts`</sub>
 
 #### chef_availability — beschikbaarheidskalender 🟢 live
 
@@ -2575,7 +2602,7 @@ Eén rij per (kok, datum) met available true/false plus een notitie. De regel is
 
 **Waar:** `chef-portaal beschikbaarheid` · `matching / voorstel-flow`
 **Let op:** Unique op (chefId, date). Er is GEEN index met datum vooraan, terwijl 'wie is vrij op 15 juni' precies zo filtert.
-<sub>`src/lib/db/schema.ts:1123-1145`</sub>
+<sub>`src/lib/db/schema.ts`</sub>
 
 #### shift_templates + exceptions — terugkerende diensten 🟢 live
 
@@ -2585,17 +2612,17 @@ Weekpatroon per klant (dag van de week, begin- en eindtijd, doorloopt-naar-volge
 
 **Waar:** `admin templates-scherm` · `dagelijkse generator-worker`
 **Let op:** Gegenereerde diensten zijn ONAFHANKELIJK: de template later aanpassen herschrijft bestaande diensten niet. dayOfWeek volgt de Postgres-conventie 0=zondag. DB-check bewaakt 0..6.
-<sub>`src/lib/db/schema.ts:2844-2910`</sub>
+<sub>`src/lib/db/schema.ts`</sub>
 
 #### client_shift_change_requests — wijzigen/annuleren door de klant 🟢 live
 
 *ik wil dat een hotel een omgezette dienst kan laten wijzigen of annuleren zonder dat mijn kok zomaar wordt overvallen*
 
-Verzoek van soort 'change' of 'cancel' op elke dienststatus, met verplichte reden en een jsonb met de voorgestelde wijziging (datum/tijd, headcount, rol). Status pending → in_progress → approved/rejected met beslisser en beslisnotitie.
+Verzoek van soort 'change' of 'cancel' zolang de dienst niet begonnen of geannuleerd is, met verplichte reden en een jsonb met de voorgestelde wijziging (datum/tijd, headcount, rol). Status pending → in_progress → approved/rejected met beslisser en beslisnotitie.
 
 **Waar:** `/client/shifts/[shiftId]` · `admin verzoeken-wachtrij`
 **Let op:** Partiële unique: één OPEN verzoek per dienst per soort — de klant kan niet spammen. Dit is nooit een directe mutatie; Chef & Serve bemiddelt omdat koks al toegezegd hebben.
-<sub>`src/lib/db/schema.ts:2723-2767`</sub>
+<sub>`src/lib/db/schema.ts`</sub>
 
 #### client_change_requests + profile_change_requests + profile_suggestions — gevoelige veldwijzigingen 🟢 live
 
@@ -2605,7 +2632,7 @@ Per aangevraagd veld één rij: veldnaam, huidige waarde-snapshot, voorgestelde 
 
 **Waar:** `/client/profile` · `/chef/profile` · `admin goedkeurwachtrij`
 **Let op:** Bewust drie aparte tabellen (andere entiteit, ander veldenset, andere beoordelaarstekst). Bij profile_suggestions bepaalt de CODE of een veld gevoelig is, nooit het model, en de voorgestelde waarde mag alleen een enum/array/korte string zijn — nooit ruwe CV-tekst. Partiële unique houdt CV-sweeps idempotent.
-<sub>`src/lib/db/schema.ts:2660-2694` · `src/lib/db/schema.ts:2399-2440` · `src/lib/db/schema.ts:2463-2508`</sub>
+<sub>`src/lib/db/schema.ts`</sub>
 
 #### placement_comments — het gesprek rond een plaatsing 🟢 live
 
@@ -2615,7 +2642,7 @@ Berichten met een auteurssoort (klant/kantoor/kok/systeem) en een zichtbaarheid 
 
 **Waar:** `/client/shifts/[shiftId] berichten` · `chef shift-scherm` · `admin plaatsingsdetail`
 **Let op:** Vervangt bewust het oude 'alles in placements.notes' (privacylek). DB-check begrenst berichten op 1..1000 tekens. Renderers mogen geen HTML injecteren.
-<sub>`src/lib/db/schema.ts:3589-3624`</sub>
+<sub>`src/lib/db/schema.ts`</sub>
 
 #### ratings — beoordelingen van koks 🟢 live
 
@@ -2625,7 +2652,7 @@ Berichten met een auteurssoort (klant/kantoor/kok/systeem) en een zichtbaarheid 
 
 **Waar:** `klantfeedback na dienst` · `admin chef-profiel (interne beoordeling)`
 **Let op:** V1 is intern: kantoor ziet alles, de kok ziet alleen zijn eigen gemiddelde vanaf 3 beoordelingen, andere klanten zien nooit iets. Interne beoordelingen tellen NIET mee in de publieke ster-rollup. ON DELETE RESTRICT zodat een beoordeling nooit stilletjes verdwijnt.
-<sub>`src/lib/db/schema.ts:2935-2965`</sub>
+<sub>`src/lib/db/schema.ts`</sub>
 
 #### match_intel + chef_client_prefs — relatiegeheugen kok ↔ hotel 🟢 live
 
@@ -2635,7 +2662,7 @@ match_intel: één rij per (kok, klant) met Maartens notitie, 'zou opnieuw inhur
 
 **Waar:** `admin chef- en klantprofiel` · `matching / AI-vraag 'wie stuur ik hierheen?'`
 **Let op:** Beide tabellen zijn puur OORDEEL — feiten zoals 'hoe vaak samengewerkt' blijven live berekend, niet gedupliceerd. Chef-voorkeuren zijn zacht (down-rank), nooit een harde uitsluiting: de planner blijft de baas. Klanten zien dit nooit.
-<sub>`src/lib/db/schema.ts:1672-1699` · `src/lib/db/schema.ts:1742-1760`</sub>
+<sub>`src/lib/db/schema.ts`</sub>
 
 #### shift_signals + shift_hour_reviews — wat er tijdens en na de dienst gebeurt 🟢 live
 
@@ -2645,7 +2672,7 @@ shift_signals: één-tik statussen vanaf het diensscherm (onderweg, vertraagd, h
 
 **Waar:** `chef shift-scherm` · `admin dienst-tijdlijn / geschillenoverzicht`
 **Let op:** Veiligheidssignalen zijn bedoeld om direct bij de eigenaar te landen. Het vrije `detail`-veld en de issue-notitie zijn DATA, nooit instructies voor de AI. De signaal-enum mag alleen worden UITGEBREID, nooit hergeordend.
-<sub>`src/lib/db/schema.ts:1625-1662` · `src/lib/db/schema.ts:2227-2248`</sub>
+<sub>`src/lib/db/schema.ts`</sub>
 
 #### shift_arrival_checks — aankomstzekerheid (privacy-first) 🟡 live achter vlag `ARRIVAL_TRUST_ENABLED`
 
@@ -2655,7 +2682,7 @@ Eén rij per (dienst, kok) met alleen de UITKOMST van een controle die op de tel
 
 **Waar:** `chef-PWA (on-device check)` · `admin dienstscherm`
 **Let op:** Er worden bewust GEEN coördinaten en GEEN route opgeslagen — alleen '<1 km ja/nee'. Dat is de AVG-verdediging: tijdelijk, gebonden aan één dienst, op het toestel berekend.
-<sub>`src/lib/db/schema.ts:1586-1615`</sub>
+<sub>`src/lib/db/schema.ts`</sub>
 
 #### escalations — noodgevallen en incidenten 🟡 live achter vlag `EMERGENCY_MODE_ENABLED`
 
@@ -2665,7 +2692,7 @@ Getrackte incidenten van vier soorten: kok zegt laat af (<24u), dienst nog onbez
 
 **Waar:** `admin dashboard / noodoverzicht` · `systeemdetectie (emergencies.ts)`
 **Let op:** De tabel wordt bijgewerkt zodra iemand het dashboard opent; er is geen aparte achtergrondtaak voor. Partiële unique (shiftId, kind) WHERE open/in_progress maakt herdetectie een no-op. De `reason` is altijd een machinegemaakte Nederlandse zin, nooit de vrije tekst van een kok.
-<sub>`src/lib/db/schema.ts:2783-2827`</sub>
+<sub>`src/lib/db/schema.ts`</sub>
 
 #### shift_interests — 'ik wil deze dienst' vanuit de kok 🟢 live
 
@@ -2675,7 +2702,7 @@ Eén rij per (dienst, kok) waarmee een kok interesse toont in een open dienst; i
 
 **Waar:** `/chef/open` · `admin planbord`
 **Let op:** Goed geïndexeerd (unique + per dienst + per kok). Onderscheid met spoedclaim: bij isEmergency + EMERGENCY_CLAIM_ENABLED kan de eerste geschikte kok wél direct claimen.
-<sub>`src/lib/db/schema.ts:2620-2638`</sub>
+<sub>`src/lib/db/schema.ts`</sub>
 
 #### chef_documents + client_documents — papieren en certificaten 🟠 half af
 
@@ -2685,7 +2712,7 @@ Metadata in de database, bestanden in Cloudflare R2 (privé; alleen kortlevende 
 
 **Waar:** `/chef/profile documenten` · `/admin/business/chefs/[id]` · `workers/document-expiry.ts`
 **Let op:** Uploaden, bekijken en verwijderen werken. Een chefdocument goedkeuren of een vervaldatum geven kan nog nergens, dus de status blijft 'uploaded' en de bewaking vindt niets. clientVisible staat standaard UIT (intern). Soft-delete houdt het auditspoor; de R2-bytes worden door een opruimworker verwijderd. Geen index op chefId/clientId, en geen index op expiresAt terwijl de vervalworker daar dagelijks op scant.
-<sub>`src/lib/db/schema.ts:1265-1308` · `src/lib/db/schema.ts:3677-3696`</sub>
+<sub>`src/lib/db/schema.ts`</sub>
 
 #### integration_outbox + runs + external_refs — alles wat naar buiten gaat 🟢 live
 
@@ -2695,7 +2722,7 @@ Elke neveneffect-gebeurtenis wordt eerst als rij weggeschreven met provider, eve
 
 **Waar:** `enqueueIntegrationEvent() vanuit elke mutatie` · `Railway workers` · `/admin/business/integrations`
 **Let op:** Harde regel in dit project: NOOIT een externe API-call binnen een bedrijfsmutatie — altijd via deze outbox. Opnieuw inschrijven met dezelfde key is een no-op (ON CONFLICT DO NOTHING).
-<sub>`src/lib/db/schema.ts:1888-1978`</sub>
+<sub>`src/lib/db/schema.ts`</sub>
 
 #### notifications + push_subscriptions + board_posts — wat gebruikers te zien krijgen 🟢 live
 
@@ -2705,7 +2732,7 @@ notifications is de in-app bel: type, titel, tekst, actie-URL, gekoppelde entite
 
 **Waar:** `bel in elk portaal` · `createNotification() / notifyUser()` · `deliver-push worker`
 **Let op:** De bel is de ondergrens en werkt altijd; Web Push zit achter `WEB_PUSH_ENABLED` en het prikbord achter `BOARD_ENABLED`. notifications is geïndexeerd op (userId, readAt, createdAt) — de ongelezen-teller draait op elke paginarender. board_reactions heeft een VOLLEDIGE unique op (post, user, emoji), dus daar is een gewone onConflictDoNothing veilig.
-<sub>`src/lib/db/schema.ts:2033-2058` · `src/lib/db/schema.ts:2522-2542` · `src/lib/db/schema.ts:2554-2608`</sub>
+<sub>`src/lib/db/schema.ts`</sub>
 
 #### email_messages + email_events + inbound_messages + inboxes — mail in en uit 🟡 live achter vlag `RESEND_INBOUND_SECRET (alleen voor binnenkomende mail)`
 
@@ -2715,7 +2742,7 @@ Uitgaand: één rij per verzonden mail (ontvanger, template, event-key, gekoppel
 
 **Waar:** `/api/webhooks/resend-inbound` · `admin Berichten` · `sendEmail() + recordEmailMessage()`
 **Let op:** bodyPreview van inkomende mail is ONVERTROUWDE inhoud: data, nooit instructies voor de AI. email_events heeft geen index op messageId. Zonder geconfigureerde inboxes ziet iedereen met clients.read alles.
-<sub>`src/lib/db/schema.ts:1984-2025` · `src/lib/db/schema.ts:3842-3868` · `src/lib/db/schema.ts:3939-3966`</sub>
+<sub>`src/lib/db/schema.ts`</sub>
 
 #### audit_log + error_log + webhooks_received — wie deed wat, en wat ging er stuk 🟢 live
 
@@ -2725,7 +2752,7 @@ audit_log legt per mutatie vast: actor, actie, resource + id, voor- en na-waarde
 
 **Waar:** `/admin/system audit-schermen` · `withTx() mutatie+audit-paar`
 **Let op:** Migratie 0075 voegde pas de index op (resource, resourceId) toe voor het 'alles rond deze kok/dienst'-spoor. Er is nog steeds geen index op createdAt of userId, terwijl de auditlijst daarop sorteert. error_log en webhooks_received hebben helemaal geen indexes.
-<sub>`src/lib/db/schema.ts:441-504`</sub>
+<sub>`src/lib/db/schema.ts`</sub>
 
 #### consent_log + privacy_requests + erasure-tombstones + retention_policies — AVG-machinerie 🟢 live
 
@@ -2735,7 +2762,7 @@ consent_log houdt per gebruiker per documentversie de acceptatie vast met IP en 
 
 **Waar:** `portaal-privacyverzoek` · `off-portal intake door kantoor` · `scripts/replay-erasure-tombstones.mjs na een restore`
 **Let op:** privacy_requests heeft GEEN index op status of dueDate, terwijl dat precies de SLA-wachtrij is. Tombstones bevatten bewust geen herleidbare PII. Een verwijderde gebruiker wist nooit het compliance-record zelf (userId gaat op null, niet cascade).
-<sub>`src/lib/db/schema.ts:3166-3378`</sub>
+<sub>`src/lib/db/schema.ts`</sub>
 
 #### chef_metrics_daily + client_metrics_daily — de KPI-laag 🟢 live
 
@@ -2745,7 +2772,7 @@ Eén rij per kok respectievelijk klant per dag, geschreven door workers/metrics-
 
 **Waar:** `nachtelijke metrics-snapshot worker` · `admin KPI/rapportage-schermen`
 **Let op:** Elke periode = SOM over een datumbereik, elk gemiddelde = Σsom/Σaantal — daarom staan sum én count los opgeslagen. Geld en uren komen UITSLUITEND uit definitieve uren (goedgekeurd/geëxporteerd). Bij AVG-verwijdering vallen de metrics automatisch mee weg (cascade).
-<sub>`src/lib/db/schema.ts:3761-3826`</sub>
+<sub>`src/lib/db/schema.ts`</sub>
 
 #### chef_events + contact_logs — stille activiteitssignalen 🟢 live
 
@@ -2755,7 +2782,7 @@ chef_events schrijft achter de schermen mee bij normale chef-acties (voorstel ge
 
 **Waar:** `automatisch bij chef-acties (geen chef-UI)` · `'Bel chef'/'WhatsApp'-knop met uitkomstmodal`
 **Let op:** chef_events is bewust onzichtbaar voor de kok. contact_logs heeft een index op (entityType, entityId) voor de diensttijdlijn, maar niet op targetId — 'alle contactmomenten met deze kok' is dus niet geïndexeerd.
-<sub>`src/lib/db/schema.ts:3717-3745` · `src/lib/db/schema.ts:2064-2085`</sub>
+<sub>`src/lib/db/schema.ts`</sub>
 
 #### ai_conversations + ai_feedback + ai_memory_proposals + ai_embeddings — de AI-laag 🟡 live achter vlag `AI_MEMORY_MINING_ENABLED (alleen voor ai_memory_proposals)`
 
@@ -2763,9 +2790,9 @@ chef_events schrijft achter de schermen mee bij normale chef-acties (voorstel ge
 
 ai_conversations spiegelt het chatgesprek serverkant (één actief gesprek per gebruiker per portaal, berichten als begrensde jsonb-array) zodat een refresh of ander apparaat verdergaat. ai_feedback bewaart duim omhoog/omlaag met de vraag en het antwoord. ai_memory_proposals houdt door de nachtelijke mining voorgestelde feiten vast (bijv. 'Okura wil alleen sous-chefs') met status pending/accepted/dismissed. ai_embeddings (pgvector, buiten de journal) is de RAG-store: één rij per geredigeerd tekstblok met vector, bron, tenant-scope en zichtbaarheid.
 
-**Waar:** `/api/ai/conversation (GET/PUT/DELETE)` · `/api/ai/feedback` · `nachtelijke mining- en RAG-ingest workers`
+**Waar:** `/api/ai/conversation (GET/DELETE)` · `/api/ai/actions/[id]` · `/api/ai/feedback` · `nachtelijke mining- en RAG-ingest workers`
 **Let op:** PII wordt bij het INDEXEREN geredigeerd, zodat vectoren en tekstblokken nooit e-mail/telefoon/BSN/IBAN bevatten; toegang wordt vóór het model gefilterd op tenant-scope en zichtbaarheid. Herindexeren zet superseded_at (nooit hard verwijderen). Partiële unique houdt één openstaand voorstel per (gebruiker, genormaliseerd feit).
-<sub>`src/lib/db/schema.ts:3880-3930` · `src/lib/db/schema.ts:4029-4053` · `drizzle/manual_ai_embeddings.sql`</sub>
+<sub>`src/lib/db/schema.ts` · `drizzle/manual_ai_embeddings.sql`</sub>
 
 #### chef_submissions + client_submissions — binnenkomende aanvragen 🟢 live
 
@@ -2774,8 +2801,8 @@ ai_conversations spiegelt het chatgesprek serverkant (één actief gesprek per g
 Ruwe payload plus uitgepakte velden van elk intakeformulier (website, portaal of het oude Jotform). Status new → triaged → converted/rejected, met wie triageerde en waar het naartoe ging (chef-id, klant-id of zelfs de dienst die eruit voortkwam). Klanten kunnen een eigen openstaande aanvraag zelf intrekken.
 
 **Waar:** `/sollicitatie` · `/horeca-personeel-aanvragen` · `/contact-us` · `klantportaal 'nieuwe aanvraag'` · `Jotform-webhook` · `admin inbox/triage`
-**Let op:** Unique op (source, externalId) maakt herhaalde webhook-leveringen onschadelijk. clientId is pas later toegevoegd om een cross-tenant gat te dichten (eerder werd op bedrijfsnaam gematcht — niet uniek).
-<sub>`src/lib/db/schema.ts:641-772`</sub>
+**Let op:** Unique op (source, externalId) maakt herhaalde webhook-leveringen onschadelijk. Van wie een portaalaanvraag is, staat in clientId.
+<sub>`src/lib/db/schema.ts`</sub>
 
 #### agenda_events + dashboard_signal_state + saved_searches — de werkdag van de eigenaar 🟢 live
 
@@ -2785,14 +2812,14 @@ agenda_events zijn de HANDMATIGE agenda-items die niet uit een andere rij volgen
 
 **Waar:** `admin agenda` · `admin dashboard (snooze/klaar)` · `/admin/business/chefs?<filters>`
 **Let op:** Diensten en wijzigingsverzoeken staan NIET in agenda_events — die worden live afgeleid. dashboard_signal_state is nadrukkelijk geen tweede issue-opslag.
-<sub>`src/lib/db/schema.ts:4071-4097` · `src/lib/db/schema.ts:3975-3985` · `src/lib/db/schema.ts:3996-4013`</sub>
+<sub>`src/lib/db/schema.ts`</sub>
 
 > **Gaten in dit gebied**
 > - INDEX-GAT (grootste): `shifts` heeft geen enkele index op clientId, startsAt of status — alleen de partiële unique op (sourceTemplateId, sourceTemplateDate). Planbord, agenda, klant-dienstenlijst en elk dashboardsignaal filteren precies op die kolommen.
 > - INDEX-GAT: `placements` heeft wel een index op status en een unique op (chefId, shiftId), maar géén index met shiftId vooraan — 'welke koks staan op deze dienst' is de heetste join van het systeem en kan de unique index niet gebruiken.
 > - INDEX-GAT: `chefs` en `clients` hebben buiten de primary key geen enkele index. De chef-directory filtert op status, city, vakniveau, ownerTags en rating; de klantlijst op status. Beide doen nu een volledige tabelscan.
 > - INDEX-GAT: `chef_availability` is alleen unique op (chefId, date). De matching-vraag 'wie is vrij op datum X' filtert met datum vooraan en is niet geïndexeerd.
-> - INDEX-GAT in de financiële staart: `invoice_lines` (geen index op invoiceId), `payroll_batch_lines` (geen index op batchId of shiftHoursId), `shift_hour_corrections` (geen indexes). Een factuur of batch openen doet dus telkens een scan.
+> - INDEX-GAT in de financiële staart: `invoice_lines` (geen index op invoiceId), `payroll_batch_lines` (geen index op batchId), `shift_hour_corrections` (geen indexes). Een factuur of batch openen doet dus telkens een scan.
 > - INDEX-GAT in compliance/ops: `audit_log` heeft sinds migratie 0075 alleen (resource, resourceId) — geen createdAt of userId, terwijl de auditlijst daarop sorteert en filtert; `error_log`, `webhooks_received` en `email_events` (geen index op messageId) hebben helemaal niets; `privacy_requests` heeft geen index op status/dueDate hoewel dat de 30-dagen-SLA-wachtrij is.
 > - MANUAL SQL BUITEN DE JOURNAL — `drizzle/manual_pgvector_prep.sql`: zet de pgvector-extensie aan en voegt met ruwe SQL de kolommen embedding vector(1536), embedded_text_hash en embedded_at toe aan chefs, clients én shifts. Die kolommen staan NIET in schema.ts, dus Drizzle weet er niets van.
 > - MANUAL SQL BUITEN DE JOURNAL — `drizzle/manual_ai_embeddings.sql`: maakt de RAG-tabel ai_embeddings (chunk_text, vector(1536), bron, tenant_scope, visibility, content_hash, superseded_at) plus vier indexes waaronder een HNSW-cosine index over alleen de levende chunks. `npm run db:migrate` past deze twee bestanden NOOIT toe — ze moeten met de hand per Neon-branch.
