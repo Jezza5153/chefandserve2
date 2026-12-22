@@ -28,7 +28,7 @@ export function NotificationsPage({
 
   return (
     <div>
-      <p className="font-ui text-[11px] uppercase tracking-[0.18em] text-burgundy">
+      <p className="font-ui text-xs uppercase tracking-[0.18em] text-burgundy">
         Meldingen
       </p>
       <div className="mt-2 flex items-baseline justify-between gap-3">
@@ -39,7 +39,7 @@ export function NotificationsPage({
           <form action={markAllReadAction}>
             <button
               type="submit"
-              className="rounded-full border border-burgundy/40 bg-white px-4 py-2 font-ui text-[10px] font-medium uppercase tracking-[0.15em] text-burgundy hover:bg-burgundy/5"
+              className="min-h-11 shrink-0 rounded-full border border-burgundy/40 bg-white px-4 font-ui text-xs font-medium uppercase tracking-[0.15em] text-burgundy hover:bg-burgundy/5"
             >
               Markeer alles gelezen
             </button>
@@ -48,14 +48,14 @@ export function NotificationsPage({
       </div>
 
       {rows.length === 0 ? (
-        <p className="mt-10 rounded-lg border border-ink-200 bg-white p-8 text-center text-sm text-ink-500">
+        <p className="mt-10 rounded-lg border border-ink-200 bg-white p-8 text-center text-sm text-ink-700">
           Geen meldingen — alles is bijgewerkt.
         </p>
       ) : (
         <div className="mt-8 space-y-6">
           {unread.length > 0 ? (
             <section>
-              <h2 className="font-ui text-[10px] uppercase tracking-[0.18em] text-burgundy">
+              <h2 className="font-ui text-xs uppercase tracking-[0.18em] text-burgundy">
                 Ongelezen
               </h2>
               <ul className="mt-2 space-y-2">
@@ -72,7 +72,7 @@ export function NotificationsPage({
 
           {read.length > 0 ? (
             <section>
-              <h2 className="font-ui text-[10px] uppercase tracking-[0.18em] text-ink-500">
+              <h2 className="font-ui text-xs uppercase tracking-[0.18em] text-ink-600">
                 Eerder
               </h2>
               <ul className="mt-2 space-y-1">
@@ -105,15 +105,15 @@ function NotificationRow({
   const body = (
     <>
       <div className="min-w-0 flex-1">
-        <p className={muted ? "text-sm text-ink-500" : "font-serif text-base text-ink-900"}>
+        <p className={muted ? "text-sm text-ink-600" : "font-serif text-base text-ink-900"}>
           {n.title}
         </p>
         {n.body ? (
-          <p className={muted ? "text-xs text-ink-500" : "mt-0.5 text-sm text-ink-700"}>
+          <p className={muted ? "text-xs text-ink-600" : "mt-0.5 text-sm text-ink-700"}>
             {n.body}
           </p>
         ) : null}
-        <p className="mt-1 text-[11px] text-ink-500">
+        <p className="mt-1 text-xs text-ink-600">
           {timeAgo(n.createdAt)}
         </p>
       </div>
@@ -124,36 +124,21 @@ function NotificationRow({
     ? "flex items-center justify-between gap-3 rounded border border-ink-200 bg-white px-4 py-2"
     : "flex items-center justify-between gap-3 rounded-lg border-2 border-burgundy/30 bg-burgundy/5 p-4";
 
-  if (n.actionUrl) {
-    return (
-      <li className={cls}>
+  return (
+    <li className={cls}>
+      {n.actionUrl ? (
         <Link href={n.actionUrl} className="block min-w-0 flex-1">
           {body}
         </Link>
-        {!muted ? (
-          <form action={markReadAction}>
-            <input type="hidden" name="notificationId" value={n.id} />
-            <button
-              type="submit"
-              className="shrink-0 rounded-full bg-burgundy px-3 py-1 font-ui text-[10px] font-medium uppercase tracking-[0.15em] text-white hover:bg-burgundy-900"
-            >
-              Open →
-            </button>
-          </form>
-        ) : null}
-      </li>
-    );
-  }
-
-  return (
-    <li className={cls}>
-      {body}
+      ) : (
+        body
+      )}
       {!muted ? (
         <form action={markReadAction}>
           <input type="hidden" name="notificationId" value={n.id} />
           <button
             type="submit"
-            className="shrink-0 rounded-full border border-burgundy/40 bg-white px-3 py-1 font-ui text-[10px] font-medium uppercase tracking-[0.15em] text-burgundy hover:bg-burgundy/5"
+            className="min-h-11 shrink-0 rounded-full border border-burgundy/40 bg-white px-4 font-ui text-xs font-medium uppercase tracking-[0.15em] text-burgundy hover:bg-burgundy/5"
           >
             Gelezen
           </button>
