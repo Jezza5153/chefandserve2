@@ -5,13 +5,8 @@ import { PageHero, SectionLabel } from "@/components/PageHero";
 import { PricingTiles, type ServiceOffer as PricingOffer } from "@/components/PricingTiles";
 import { TrustBanner } from "@/components/TrustBanner";
 import type { FAQ } from "@/lib/faqs";
-import {
-  breadcrumbNode,
-  buildGraph,
-  faqPageNode,
-  serviceNode,
-  webpageNode,
-} from "@/lib/schema";
+import { serviceNode } from "@/lib/jsonld";
+import { breadcrumbNode, buildGraph, faqPageNode, webpageNode } from "@/lib/schema";
 import { site } from "@/lib/site";
 
 export type ServiceOffer = PricingOffer;
@@ -39,7 +34,7 @@ export type ServicePageData = {
 };
 
 export function ServicePage({ data }: { data: ServicePageData }) {
-  const url = `${site.url}/${data.slug}/`;
+  const url = `${site.url}/${data.slug}`;
   const heroImage = data.heroImage ?? "/images/service-werving.jpg";
   const heroEyebrow = data.heroEyebrow ?? "Premium hospitality staffing";
 
@@ -52,6 +47,7 @@ export function ServicePage({ data }: { data: ServicePageData }) {
     serviceNode({
       url,
       name: data.title,
+      type: data.breadcrumbLabel,
       description: data.description,
       offers: data.offers,
     }),
@@ -135,7 +131,7 @@ export function HotelPillarLink() {
       <InlineLink href="/chef-inhuren-hotel-amsterdam/">
         chef inhuren voor uw hotel in Amsterdam
       </InlineLink>{" "}
-      — met payroll-only model, Wet DBA 2026 compliant, inclusief transparante
+      — met payroll-only model, Wet DBA compliant, inclusief transparante
       tarieven per rol.
     </PillarLinkBlock>
   );

@@ -12,10 +12,12 @@ import {
 } from "@/lib/schema";
 import { site } from "@/lib/site";
 
+const DESCRIPTION =
+  "100% loondienst horeca uitzendbureau Amsterdam. 200+ koks en chefs in netwerk, geen ZZP-risico, Wet DBA compliant. Binnen 24 uur inzetbaar.";
+
 export const metadata: Metadata = {
   title: `${site.name} — Premium Horeca Uitzendbureau Amsterdam`,
-  description:
-    "100% loondienst horeca uitzendbureau Amsterdam. 200+ koks en chefs in netwerk, geen ZZP-risico, Wet DBA 2026 compliant. Binnen 24 uur inzetbaar.",
+  description: DESCRIPTION,
   alternates: { canonical: "/" },
 };
 
@@ -88,7 +90,7 @@ export default function HomePage() {
     webpageNode({
       url,
       name: `${site.name} — Premium Horeca Uitzendbureau Amsterdam`,
-      description: site.description,
+      description: DESCRIPTION,
     }),
     breadcrumbNode([{ name: site.name, url }]),
     faqPageNode({ url, faqs: homepageFaqs }),
