@@ -19,6 +19,7 @@ import {
   shiftTemplateExceptions,
   shiftTemplates,
 } from "@/lib/db/schema";
+import { clientChangeLabels } from "@/lib/domain/client-changes";
 import { sendEmail } from "@/lib/email";
 import { recordEmailMessage } from "@/lib/integrations";
 import { recipientsFor } from "@/lib/notifications";
@@ -80,23 +81,24 @@ async function requestTemplateChange(formData: FormData) {
     after: { templateId, reason },
   });
 
+  const what = (await clientChangeLabels([`template:${templateId}`])).get(`template:${templateId}`);
   const adminEmails = await recipientsFor("client_portal_request");
   if (adminEmails.length > 0) {
     const send = await sendEmail({
       to: adminEmails,
-      subject: `Template-wijziging aangevraagd door ${c.companyName}`,
+      subject: `Wijziging van een vaste dienst aangevraagd door ${c.companyName}`,
       react: (
         <div>
-          <h1>{`${c.companyName} wil een vaste-shift template wijzigen`}</h1>
+          <h1>{`${c.companyName} wil een vaste dienst wijzigen`}</h1>
           <p>
-            <strong>Template:</strong> {templateId}
+            {what}
             <br />
             <strong>Reden:</strong> {reason}
           </p>
           <p>
             Open in admin:{" "}
             <a href={`${process.env.NEXT_PUBLIC_APP_URL}/admin/business/templates/${templateId}`}>
-              template-detail
+              de vaste dienst
             </a>
             .
           </p>

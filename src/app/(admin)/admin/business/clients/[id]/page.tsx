@@ -1,11 +1,10 @@
-import { and, desc, eq, inArray, ne } from "drizzle-orm";
+import { desc, eq, inArray } from "drizzle-orm";
 import Link from "next/link";
 import { revalidatePath } from "next/cache";
 import { notFound, redirect } from "next/navigation";
 
 import { db } from "@/lib/db/client";
-import { recordAuditCore, recordAuditFromRequest, stampFromRequest } from "@/lib/audit";
-import { withTx } from "@/lib/db/tx";
+import { recordAuditFromRequest } from "@/lib/audit";
 import {
   chefs,
   clientChangeRequests,
@@ -13,8 +12,7 @@ import {
   clients,
   users,
 } from "@/lib/db/schema";
-import { isValidEmail } from "@/lib/forms/validation";
-import { recipientsForClient } from "@/lib/domain/client-recipients";
+import { clientChangeLabels, decideClientChange } from "@/lib/domain/client-changes";
 import { buildClientTrends, getClientRecentShifts, getClientSummary } from "@/lib/domain/client-history";
 import { clientDocTypes, listClientDocuments } from "@/lib/domain/client-documents";
 import { computeClientHealth } from "@/lib/domain/client-health";
@@ -27,8 +25,6 @@ import {
   disablePortalUser,
   inviteClientToPortal,
 } from "@/lib/domain/portal-invites";
-import { sendEmail } from "@/lib/email";
-import { enqueueIntegrationEvent, recordEmailMessage } from "@/lib/integrations";
 import { requirePermission } from "@/lib/permissions";
 import { DetailShell } from "@/components/ui/DetailShell";
 import { BasicsForm } from "./_components/BasicsForm";
@@ -50,11 +46,15 @@ export const metadata = { title: "Klant" };
 
 export default async function ClientDetailPage({
   params,
+  searchParams,
 }: {
   params: Promise<{ id: string }>;
+  searchParams: Promise<{ ok?: string; err?: string }>;
 }) {
   await requirePermission("clients", "write");
   const { id } = await params;
+  const sp = await searchParams;
+  const changeResult = CHANGE_RESULT[sp.ok ?? sp.err ?? ""];
 
   const client = await db.query.clients.findFirst({ where: eq(clients.id, id) });
   if (!client) notFound();
@@ -78,6 +78,7 @@ export default async function ClientDetailPage({
     .limit(25);
   const pendingChanges = changeRequests.filter((r) => r.status === "pending");
   const decidedChanges = changeRequests.filter((r) => r.status !== "pending");
+  const changeLabels = await clientChangeLabels(changeRequests.map((r) => r.field));
 
   // PR-2B: resolve favorite/blocked chef names for display.
   const relatedChefIds = [
@@ -292,190 +293,34 @@ export default async function ClientDetailPage({
     redirect(`/admin/business/clients/${id}`);
   }
 
-  // PR-KLANT-1: which clients column each requestable field maps to.
-  const CLIENT_FIELD_COLUMN: Record<string, keyof typeof clients.$inferInsert> = {
-    companyName: "companyName",
-    kvk: "kvk",
-    btw: "btw",
-    paymentTermsDays: "paymentTermsDays",
-    billingAddress: "billingAddress",
-  };
-
-  async function decideClientChange(formData: FormData, decision: "approved" | "rejected") {
+  async function decideRequest(formData: FormData, decision: "approved" | "rejected") {
     "use server";
     const session = await requirePermission("clients", "write");
     const requestId = String(formData.get("requestId") ?? "");
-    const decisionNotes = String(formData.get("decisionNotes") ?? "").trim() || null;
     if (!requestId) return;
-
-    const [req] = await db
-      .select()
-      .from(clientChangeRequests)
-      .where(eq(clientChangeRequests.id, requestId))
-      .limit(1);
-    if (!req || req.clientId !== id || req.status !== "pending") {
-      redirect(`/admin/business/clients/${id}?err=request-gone`);
-    }
-
-    // Validate the proposed value BEFORE applying (no raw DB throw on bad input).
-    // authEmail is the klant login address — validate format + uniqueness.
-    const proposedEmail =
-      decision === "approved" && req.field === "authEmail"
-        ? String(req.proposedValue ?? "").trim().toLowerCase()
-        : null;
-    if (decision === "approved" && req.field === "authEmail") {
-      if (!proposedEmail || !isValidEmail(proposedEmail)) {
-        redirect(`/admin/business/clients/${id}?err=ongeldig-emailadres`);
-      }
-      // users.email is UNIQUE — a clash would 500 inside the tx. Exclude the
-      // klant's own linked user.
-      const clash = await db
-        .select({ id: users.id })
-        .from(users)
-        .where(
-          client!.userId
-            ? and(eq(users.email, proposedEmail), ne(users.id, client!.userId))
-            : eq(users.email, proposedEmail),
-        )
-        .limit(1);
-      if (clash.length > 0) {
-        redirect(`/admin/business/clients/${id}?err=emailadres-in-gebruik`);
-      }
-    }
-
-    // Atomic: apply the field change + flip the status in ONE tx (so a partial
-    // apply can't outlive a failed/stale transition). Audit commits in the same
-    // tx. redirect() stays OUTSIDE (it throws → would roll back).
-    const auditBase = await stampFromRequest({
-      userId: session.user.id,
-      action: decision === "approved" ? "client.change_approved" : "client.change_rejected",
-      resource: "client_change_requests",
-      resourceId: requestId,
-      after: { field: req.field, decision, decisionNotes },
+    const res = await decideClientChange({
+      requestId,
+      clientId: id,
+      decidedBy: session.user.id,
+      decision,
+      decisionNotes: String(formData.get("decisionNotes") ?? ""),
     });
-    const result = await withTx(async (tx) => {
-      // Guard first: only a still-pending request flips. Zero rows → stale.
-      const flipped = await tx
-        .update(clientChangeRequests)
-        .set({
-          status: decision,
-          decidedAt: new Date(),
-          decidedBy: session.user.id,
-          decisionNotes,
-          updatedAt: new Date(),
-        })
-        .where(
-          and(
-            eq(clientChangeRequests.id, requestId),
-            eq(clientChangeRequests.status, "pending"),
-          ),
-        )
-        .returning({ id: clientChangeRequests.id });
-      if (flipped.length === 0) return { ok: false as const };
-
-      // Apply the validated field change (only when approved).
-      if (decision === "approved") {
-        if (req.field === "authEmail") {
-          // Auth email lives on users — update it (klant logs in with new email).
-          if (client!.userId && proposedEmail) {
-            await tx
-              .update(users)
-              .set({ email: proposedEmail, updatedAt: new Date() })
-              .where(eq(users.id, client!.userId));
-          }
-        } else if (req.field === "paymentTermsDays") {
-          await tx
-            .update(clients)
-            .set({ paymentTermsDays: Number(req.proposedValue), updatedAt: new Date() })
-            .where(eq(clients.id, id));
-        } else {
-          const col = CLIENT_FIELD_COLUMN[req.field];
-          if (col) {
-            await tx
-              .update(clients)
-              .set({ [col]: String(req.proposedValue), updatedAt: new Date() })
-              .where(eq(clients.id, id));
-          }
-        }
-      }
-
-      await recordAuditCore(auditBase, tx);
-      return { ok: true as const };
-    });
-    if (!result.ok) redirect(`/admin/business/clients/${id}?err=request-gone`);
-
-    if (decision === "approved") {
-      await enqueueIntegrationEvent({
-        provider: "internal",
-        eventType: "client.updated",
-        entityType: "client",
-        entityId: id,
-        payload: { field: req.field, value: req.proposedValue },
-        idempotencyKey: `client.updated:${id}:change:${requestId}`,
-      });
-    }
-
-    // Outcome email to the klant — routes through recipientsForClient (the
-    // single klant email seam), never a hard-coded client.email.
-    const to = await recipientsForClient(id, "generic");
-    if (to.length > 0) {
-      const fieldLabel = clientChangeFieldLabel(req.field);
-      const send = await sendEmail({
-        to,
-        subject:
-          decision === "approved"
-            ? `Wijziging doorgevoerd: ${fieldLabel}`
-            : `Wijzigingsverzoek niet doorgevoerd: ${fieldLabel}`,
-        react: (
-          <div>
-            <h1>
-              {decision === "approved"
-                ? "Je wijziging is doorgevoerd"
-                : "Je wijzigingsverzoek is niet doorgevoerd"}
-            </h1>
-            <p>
-              <strong>Onderdeel:</strong> {fieldLabel}
-              <br />
-              {decision === "approved" ? (
-                <>
-                  <strong>Nieuwe waarde:</strong> {String(req.proposedValue)}
-                </>
-              ) : null}
-              {decisionNotes ? (
-                <>
-                  <br />
-                  <strong>Toelichting van Chef &amp; Serve:</strong> {decisionNotes}
-                </>
-              ) : null}
-            </p>
-            <p>Vragen? Mail of bel het kantoor — we helpen je graag.</p>
-          </div>
-        ),
-      });
-      if (send.ok) {
-        for (const addr of to) {
-          await recordEmailMessage({
-            providerMessageId: send.id,
-            toEmail: addr,
-            template: "ClientChangeOutcomeInline",
-            eventKey: "generic",
-            entityType: "client_change_requests",
-            entityId: requestId,
-          });
-        }
-      }
-    }
-
-    redirect(`/admin/business/clients/${id}?ok=change-${decision}`);
+    redirect(
+      `/admin/business/clients/${id}?${
+        !res.ok
+          ? `err=${res.reason}`
+          : `ok=change-${decision === "approved" && !res.applied ? "agreed" : decision}`
+      }`,
+    );
   }
 
   async function approveClientChange(formData: FormData) {
     "use server";
-    await decideClientChange(formData, "approved");
+    await decideRequest(formData, "approved");
   }
   async function rejectClientChange(formData: FormData) {
     "use server";
-    await decideClientChange(formData, "rejected");
+    await decideRequest(formData, "rejected");
   }
 
   return (
@@ -487,6 +332,11 @@ export default async function ClientDetailPage({
       title={client.companyName}
       actions={<StatusBadge status={client.status} />}
     >
+      {changeResult ? (
+        <p className="mb-4 rounded border border-amber-300 bg-amber-50 px-4 py-2 text-sm text-amber-800">
+          {changeResult}
+        </p>
+      ) : null}
       <p className="mt-1 text-xs text-ink-500">
         Toegevoegd{" "}
         {new Date(client.joinedAt).toLocaleDateString("nl-NL", {
@@ -562,7 +412,7 @@ export default async function ClientDetailPage({
         decidedChanges={decidedChanges}
         approveClientChange={approveClientChange}
         rejectClientChange={rejectClientChange}
-        clientChangeFieldLabel={clientChangeFieldLabel}
+        clientChangeFieldLabel={(field) => changeLabels.get(field)!}
       />
 
       {/* K2: live drill-down — recent/upcoming shifts + documents & onboarding readiness.
@@ -602,15 +452,12 @@ function StatusBadge({ status }: { status: string }) {
   );
 }
 
-function clientChangeFieldLabel(field: string): string {
-  return (
-    {
-      companyName: "Bedrijfsnaam",
-      kvk: "KvK-nummer",
-      btw: "BTW-nummer",
-      paymentTermsDays: "Betaaltermijn",
-      billingAddress: "Factuuradres",
-      authEmail: "Inlog-e-mailadres",
-    } as Record<string, string>
-  )[field] ?? field;
-}
+/** What a decision on a change request did, by the `ok` or `err` in the address. */
+const CHANGE_RESULT: Record<string, string> = {
+  "change-approved": "Wijziging doorgevoerd.",
+  "change-agreed": "Akkoord gegeven. Er is nog niets veranderd: pas het nu zelf aan.",
+  "change-rejected": "Verzoek afgewezen. Er is niets veranderd.",
+  "request-gone": "Er is niets veranderd: dit verzoek is al behandeld of bestaat niet meer.",
+  "ongeldig-emailadres": "Er is niets veranderd: het nieuwe e-mailadres klopt niet.",
+  "emailadres-in-gebruik": "Er is niets veranderd: dat e-mailadres is al in gebruik.",
+};

@@ -228,16 +228,16 @@ async function requestClientChange(formData: FormData) {
   if (adminEmails.length > 0) {
     const send = await sendEmail({
       to: adminEmails,
-      subject: `Wijzigingsverzoek van ${c.companyName}: ${field}`,
+      subject: `Wijzigingsverzoek van ${c.companyName}: ${labelForField(field)}`,
       react: (
         <div>
           <h1>{`Wijzigingsverzoek van ${c.companyName}`}</h1>
           <p>
-            <strong>Veld:</strong> {field}
+            <strong>Wat:</strong> {labelForField(field)}
             <br />
-            <strong>Huidige waarde:</strong> {JSON.stringify(currentValue)}
+            <strong>Huidige waarde:</strong> {String(currentValue ?? "niet ingevuld")}
             <br />
-            <strong>Voorgesteld:</strong> {JSON.stringify(proposedValue)}
+            <strong>Voorgesteld:</strong> {String(proposedValue)}
             <br />
             <strong>Toelichting:</strong> {reason}
           </p>
