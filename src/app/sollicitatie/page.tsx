@@ -19,7 +19,7 @@ export default async function SollicitatiePage() {
   const form = await getPublishedForm(APPLY_FORM_SLUG);
 
   return (
-    <main className="bg-bg-gray py-16 md:py-24">
+    <div className="bg-bg-gray py-16 md:py-24">
       <div className="mx-auto max-w-xl px-4">
         <p className="font-ui text-[11px] uppercase tracking-[0.18em] text-burgundy">Aanmelden</p>
         <h1 className="mt-2 font-serif text-3xl text-ink-900 md:text-4xl">
@@ -37,12 +37,16 @@ export default async function SollicitatiePage() {
               Het aanmeldformulier is tijdelijk niet beschikbaar. Mail ons gerust via{" "}
               <a href={`mailto:${site.email}`} className="font-medium underline-offset-4 hover:underline">
                 {site.email}
+              </a>{" "}
+              of bel{" "}
+              <a href={`tel:${site.phone}`} className="font-medium underline-offset-4 hover:underline">
+                {site.phoneDisplay}
               </a>
               .
             </div>
           )}
         </div>
       </div>
-    </main>
+    </div>
   );
 }
