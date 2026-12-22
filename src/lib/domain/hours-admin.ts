@@ -24,12 +24,20 @@
  * runs standalone on Railway off raw env, not src/lib/env).
  */
 
-import { and, eq, notInArray } from "drizzle-orm";
+import { and, eq, ne, notExists, notInArray } from "drizzle-orm";
 
 import { db } from "@/lib/db/client";
 import { recordAuditCore, stampFromRequest } from "@/lib/audit";
 import { withTx } from "@/lib/db/tx";
-import { placements, shiftHours, shifts } from "@/lib/db/schema";
+import {
+  invoiceLines,
+  invoices,
+  payrollBatches,
+  payrollBatchLines,
+  placements,
+  shiftHours,
+  shifts,
+} from "@/lib/db/schema";
 
 /** Worked minutes = ended − started − break, floored at 0. */
 function computeWorkedMinutes(startedAt: Date, endedAt: Date, breakMinutes: number): number {
@@ -164,8 +172,7 @@ export async function completePlacement(args: {
  * schema treats it as READ-ONLY (it has, or is about to, become a payroll
  * obligation): post-approval changes must go through a `shift_hour_corrections`
  * row, not an in-place mutation. That corrections subsystem is future work
- * (PR-CHEF-7) — until it exists, an admin who needs to change approved hours
- * must reject the row back first. Audits before→after.
+ * (PR-CHEF-7): until it exists, approved hours can only be voided. Audits before→after.
  */
 export async function adminEditHours(args: {
   hoursId: string;
@@ -243,15 +250,55 @@ export async function adminEditHours(args: {
   return { ok: true };
 }
 
+/** Where hours are already billed or paid. `cancellable`: that invoice or batch can still be cancelled. */
+export type HoursClaim =
+  | { kind: "invoice"; number: string; cancellable: boolean }
+  | { kind: "payroll"; cancellable: boolean };
+
+// These two only build a query, so `voidHours` can use them inside its own statement.
+const liveInvoiceOf = (hoursId: string | typeof shiftHours.id) =>
+  db
+    .select({ number: invoices.number, status: invoices.status })
+    .from(invoiceLines)
+    .innerJoin(invoices, eq(invoices.id, invoiceLines.invoiceId))
+    .where(and(eq(invoiceLines.shiftHoursId, hoursId), ne(invoices.status, "void")));
+const livePayrollBatchOf = (hoursId: string | typeof shiftHours.id) =>
+  db
+    .select({ status: payrollBatches.status })
+    .from(payrollBatchLines)
+    .innerJoin(payrollBatches, eq(payrollBatches.id, payrollBatchLines.batchId))
+    .where(
+      and(
+        eq(payrollBatchLines.shiftHoursId, hoursId),
+        ne(payrollBatchLines.status, "void"),
+        ne(payrollBatches.status, "void"),
+      ),
+    );
+
+/** The live invoice or payroll batch these hours are on, or null. */
+export async function findHoursClaim(hoursId: string): Promise<HoursClaim | null> {
+  const [invoice] = await liveInvoiceOf(hoursId).limit(1);
+  if (invoice) {
+    const cancellable = invoice.status === "draft" || invoice.status === "sent";
+    return { kind: "invoice", number: invoice.number, cancellable };
+  }
+  const [batch] = await livePayrollBatchOf(hoursId).limit(1);
+  return batch ? { kind: "payroll", cancellable: batch.status === "draft" } : null;
+}
+
 /**
- * Void a hours row (no-show / cancelled after completion). Refuses 'exported'.
+ * Void a hours row (no-show / cancelled after completion). Refuses 'exported', a row
+ * that is void already, and hours on a live invoice or in a payroll batch: those would still be billed or paid.
  * Audits the reason.
  */
 export async function voidHours(args: {
   hoursId: string;
   actorUserId: string;
   reason: string;
-}): Promise<{ ok: true } | { ok: false; reason: "reason-too-short" | "stale-or-exported" }> {
+}): Promise<
+  | { ok: true }
+  | { ok: false; reason: "reason-too-short" | "stale-or-exported" | "on-invoice" | "in-payroll" }
+> {
   const reason = args.reason.trim();
   if (reason.length < 3) return { ok: false, reason: "reason-too-short" };
 
@@ -268,7 +315,12 @@ export async function voidHours(args: {
       .update(shiftHours)
       .set({ status: "void", adminNotes: reason, updatedAt: new Date() })
       .where(
-        and(eq(shiftHours.id, args.hoursId), notInArray(shiftHours.status, ["exported"])),
+        and(
+          eq(shiftHours.id, args.hoursId),
+          notInArray(shiftHours.status, ["exported", "void"]),
+          notExists(liveInvoiceOf(shiftHours.id)),
+          notExists(livePayrollBatchOf(shiftHours.id)),
+        ),
       )
       .returning({ id: shiftHours.id });
     if (u.length === 0) return u;
@@ -276,6 +328,10 @@ export async function voidHours(args: {
     return u;
   });
 
-  if (updated.length === 0) return { ok: false, reason: "stale-or-exported" };
+  if (updated.length === 0) {
+    const claim = await findHoursClaim(args.hoursId);
+    if (!claim) return { ok: false, reason: "stale-or-exported" };
+    return { ok: false, reason: claim.kind === "invoice" ? "on-invoice" : "in-payroll" };
+  }
   return { ok: true };
 }
