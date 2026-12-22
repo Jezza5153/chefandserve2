@@ -1,6 +1,7 @@
 /**
  * /admin/business/chef-requests — CHEF-PR9b. The owner's queue of chef vacation +
- * expense requests, with one-tap approve/reject. Owner/ops only (cockpit.read).
+ * expense requests, with one-tap approve/reject. Looking needs cockpit.read, deciding on
+ * time off chefs.write, on an expense or a payout of holiday money also payroll.write.
  * Decisions are atomic (guarded on status='pending'), audited under the actor, and
  * notify the chef. Reached from the "chef_request" notification's deep link.
  */
@@ -13,7 +14,7 @@ import {
   listPendingChefRequests,
 } from "@/lib/domain/chef-requests";
 import { formatEuro } from "@/lib/hours-labels";
-import { requirePermission } from "@/lib/permissions";
+import { hasPermission, requirePermission } from "@/lib/permissions";
 import { getDownloadUrl, r2IsConfigured } from "@/lib/r2";
 
 export const metadata = { title: "Chef-verzoeken" };
@@ -29,17 +30,18 @@ const CATEGORY_LABEL: Record<string, string> = {
 
 async function decideVacation(formData: FormData) {
   "use server";
-  const session = await requirePermission("cockpit", "read");
+  const session = await requirePermission("chefs", "write");
   const id = String(formData.get("id") ?? "");
   const decision = String(formData.get("decision") ?? "");
   if (!id || (decision !== "approved" && decision !== "rejected")) return;
-  await decideVacationRequest({ id, decidedBy: session.user.id, decision });
+  const mayDecidePayout = await hasPermission(session, "payroll", "write");
+  await decideVacationRequest({ id, decidedBy: session.user.id, decision, mayDecidePayout });
   revalidatePath("/admin/business/chef-requests");
 }
 
 async function decideExpense(formData: FormData) {
   "use server";
-  const session = await requirePermission("cockpit", "read");
+  const session = await requirePermission("payroll", "write");
   const id = String(formData.get("id") ?? "");
   const decision = String(formData.get("decision") ?? "");
   if (!id || (decision !== "approved" && decision !== "rejected")) return;
@@ -75,7 +77,9 @@ function DecideButtons({
 }
 
 export default async function AdminChefRequestsPage() {
-  await requirePermission("cockpit", "read");
+  const session = await requirePermission("cockpit", "read");
+  const mayDecideTimeOff = await hasPermission(session, "chefs", "write");
+  const mayDecideMoney = await hasPermission(session, "payroll", "write");
   const { vacation, expenses } = await listPendingChefRequests();
   const total = vacation.length + expenses.length;
 
@@ -127,7 +131,7 @@ export default async function AdminChefRequestsPage() {
                         {r.note ? ` · ${r.note}` : ""}
                       </p>
                     </div>
-                    <DecideButtons id={r.id} action={decideVacation} />
+                    {(r.kind === "payout" ? mayDecideMoney : mayDecideTimeOff) ? <DecideButtons id={r.id} action={decideVacation} /> : null}
                   </li>
                 ))}
               </ul>
@@ -164,7 +168,7 @@ export default async function AdminChefRequestsPage() {
                         ) : null}
                       </p>
                     </div>
-                    <DecideButtons id={c.id} action={decideExpense} />
+                    {mayDecideMoney ? <DecideButtons id={c.id} action={decideExpense} /> : null}
                   </li>
                 ))}
               </ul>
