@@ -9,6 +9,7 @@
  * Imports the real tool chain (loads env.ts), so pass --env-file:
  *   npx tsx --env-file=.env.local scripts/smoke-ai-safety.mts
  */
+import "./lib/test-db.mjs";
 import type { AiActor, AiAuditEvent, ToolContext } from "@/lib/ai/types";
 
 const { buildRegistry } = await import("@/lib/ai/tools/index");

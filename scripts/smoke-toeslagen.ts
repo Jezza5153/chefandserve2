@@ -10,6 +10,8 @@
  * paid. The "no rules = no money" assert protects the launch state: this ships empty and
  * must change nothing until finance fills it in.
  */
+import "./lib/ops-db.mjs";
+
 export {};
 
 let ok = 0;

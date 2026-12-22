@@ -1,13 +1,15 @@
 /**
  * Smoke for invoice reminders (src/lib/domain/invoice-reminders.ts).
  *
- *   scripts/with-prod-env.sh scripts/smoke-aanmaningen.ts
+ *   npx tsx --env-file=.env.local scripts/smoke-aanmaningen.ts
  *
  * Sends nothing — it exercises the claim, which is the part that must be exactly right.
  * The claim is what makes a retried cron harmless: if it were a read-then-write, two runs
  * could both decide to send and a klant gets two demands for the same invoice on the same
  * morning. Everything else about this feature is recoverable; that is not.
  */
+import "./lib/test-db.mjs";
+
 export {};
 
 let ok = 0;

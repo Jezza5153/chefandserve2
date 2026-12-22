@@ -8,6 +8,7 @@
  * Raw neon driver (mirrors scripts/_verify-0043.mts) — no drizzle/path-alias deps.
  * Self-cleaning: inserts a throwaway submission, asserts, deletes it.
  */
+import "./lib/test-db.mjs";
 import { neon } from "@neondatabase/serverless";
 
 const url = process.env.DATABASE_URL_UNPOOLED || process.env.DATABASE_URL;

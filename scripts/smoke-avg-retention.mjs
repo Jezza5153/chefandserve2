@@ -15,6 +15,7 @@
  * fixture (true for this fresh app), so it can never delete real data.
  */
 
+import "./lib/test-db.mjs";
 import { execFileSync } from "node:child_process";
 import { config } from "dotenv";
 config({ path: ".env.local" });

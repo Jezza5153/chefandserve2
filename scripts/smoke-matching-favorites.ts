@@ -6,6 +6,7 @@
  *   npx tsx --env-file=.env.local scripts/smoke-matching-favorites.ts
  * (No DB query runs — only the pure helper is exercised.)
  */
+import "./lib/test-db.mjs";
 import { applyFavoriteBlockedOrder } from "@/lib/domain/matching";
 
 let pass = 0;

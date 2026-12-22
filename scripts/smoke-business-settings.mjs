@@ -3,6 +3,7 @@
 // Non-destructive: cleans up its business_settings row in finally. Run:
 //   node scripts/smoke-business-settings.mjs
 
+import "./lib/test-db.mjs";
 import { config } from "dotenv";
 config({ path: ".env.local" });
 

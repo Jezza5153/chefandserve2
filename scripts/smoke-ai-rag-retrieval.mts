@@ -15,6 +15,7 @@
  * Degrades: no DATABASE_URL → skip all (exit 0). No OPENAI_API_KEY → run corpus checks 1-3
  * (DB-only), skip the retrieval checks 4-5.
  */
+import "./lib/test-db.mjs";
 import { config } from "dotenv";
 config({ path: ".env.local" });
 

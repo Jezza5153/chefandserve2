@@ -9,6 +9,7 @@
  *   npx tsx --env-file=.env.local scripts/rag-ingest.mts
  * Idempotent (content-hash skip). Needs OPENAI_API_KEY + DATABASE_URL.
  */
+import "./lib/ops-db.mjs";
 import { readFileSync, readdirSync, existsSync } from "node:fs";
 import { join } from "node:path";
 

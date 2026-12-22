@@ -8,6 +8,7 @@
  *
  * Manual (needs OPENAI_API_KEY + costs ~1 call/case); not part of the key-free gate.
  */
+import "./lib/test-db.mjs";
 import type { ToolSpec } from "@/lib/ai/tools/registry";
 
 const { env } = await import("@/lib/env");

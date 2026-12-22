@@ -4,6 +4,7 @@
  *   npx tsx --env-file=.env.local scripts/smoke-ai-usage.mts
  * (env-file because importing the read-model loads config/env at module init.)
  */
+import "./lib/test-db.mjs";
 import type { OpenAiTransport, TokenUsage } from "@/lib/ai/runtime/openai-brain";
 
 const { aggregateUsage, computeCost, dayKey } = await import("@/lib/ai/read-model/ai-usage");

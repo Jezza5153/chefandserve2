@@ -1,7 +1,7 @@
 /**
  * Smoke for shift requirements (the nine columns that had no writers).
  *
- *   scripts/with-prod-env.sh scripts/smoke-dienst-kenmerken.ts
+ *   npx tsx --env-file=.env.local scripts/smoke-dienst-kenmerken.ts
  *
  * Creates its own shift and removes it again.
  *
@@ -11,6 +11,8 @@
  * so. These asserts prove each of the three write paths actually lands a value, and that
  * an update leaves alone what it was not asked to change.
  */
+import "./lib/test-db.mjs";
+
 export {};
 
 let ok = 0;

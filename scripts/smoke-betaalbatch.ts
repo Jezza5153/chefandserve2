@@ -1,7 +1,7 @@
 /**
  * Smoke for payment batches (src/lib/sepa.ts + domain/betaalbatch.ts).
  *
- *   scripts/with-prod-env.sh scripts/smoke-betaalbatch.ts
+ *   npx tsx --env-file=.env.local scripts/smoke-betaalbatch.ts
  *
  * Creates its own chef invoice and batch and removes them again. No file is uploaded
  * anywhere; the SEPA XML only ever exists in memory here.
@@ -12,6 +12,8 @@
  * invoice. The IBAN asserts matter for the same reason — a transposed pair of digits gives
  * a valid-looking account number that pays a stranger.
  */
+import "./lib/test-db.mjs";
+
 export {};
 
 let ok = 0;

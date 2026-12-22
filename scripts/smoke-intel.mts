@@ -10,6 +10,7 @@
  *
  * Throwaway user/client/chef/shifts/hours, far-future, torn down in finally.
  */
+import "./lib/test-db.mjs";
 import { config } from "dotenv";
 config({ path: ".env.local" });
 

@@ -4,6 +4,7 @@
 // mutate real chef columns (the apply step is type-checked Drizzle). Cleans
 // up after itself. Safe to re-run.
 
+import "./lib/test-db.mjs";
 import { config } from "dotenv";
 config({ path: ".env.local" });
 

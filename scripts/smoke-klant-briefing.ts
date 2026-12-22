@@ -1,13 +1,15 @@
 /**
  * Smoke for the klant briefing (src/lib/domain/klant-briefing.ts).
  *
- *   scripts/with-prod-env.sh scripts/smoke-klant-briefing.ts
+ *   npx tsx --env-file=.env.local scripts/smoke-klant-briefing.ts
  *
  * The leak asserts are why this exists. The extractor reads the owner's internal notes —
  * which quote conflicts, name other klanten and record rates — and offers lines for
  * promotion to a CHEF-VISIBLE field. A rate that slips through is one click from a chef's
  * screen, so lines mentioning money, blacklists or conflicts must never be offered at all.
  */
+import "./lib/test-db.mjs";
+
 export {};
 
 let ok = 0;

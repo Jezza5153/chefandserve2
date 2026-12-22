@@ -7,6 +7,7 @@
  * templates, not dynamic strings). Keep these in lock-step with the .sql file;
  * all are idempotent (CREATE … IF NOT EXISTS), so this is safe to re-run.
  */
+import "./lib/ops-db.mjs";
 import { config } from "dotenv";
 config({ path: ".env.local" });
 

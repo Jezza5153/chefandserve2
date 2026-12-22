@@ -5,6 +5,8 @@
  * Imports the real tool chain (which loads env.ts at init), so pass --env-file:
  *   npx tsx --env-file=.env.local scripts/smoke-ai-tools.mts
  */
+import "./lib/test-db.mjs";
+
 const { buildRegistry } = await import("@/lib/ai/tools/index");
 const { permKeyExists } = await import("@/lib/rbac/catalog");
 

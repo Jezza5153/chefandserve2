@@ -4,6 +4,7 @@
  * 2. The "arrived signal y/n" + "hours submitted y/n" derivation (mirror the page).
  * Run (dev only): node --env-file=.env.local scripts/smoke-admin-dispute.mjs
  */
+import "./lib/test-db.mjs";
 import { neon } from "@neondatabase/serverless";
 const url = process.env.DATABASE_URL_UNPOOLED ?? process.env.DATABASE_URL ?? "";
 if (!/ep-green-mouse/.test(url)) throw new Error("dev only");

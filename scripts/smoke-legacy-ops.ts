@@ -12,6 +12,8 @@
  * venue simply re-registered under a shorter name and never stopped booking. These asserts
  * pin the four statuses apart so that mistake cannot come back silently.
  */
+import "./lib/ops-db.mjs";
+
 export {};
 
 let ok = 0;

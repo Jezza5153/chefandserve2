@@ -14,6 +14,7 @@
  *   node scripts/replay-erasure-tombstones.mjs --dry-run  # report only
  */
 
+import "./lib/ops-db.mjs";
 import { config } from "dotenv";
 config({ path: ".env.local" });
 

@@ -1,12 +1,14 @@
 /**
  * Smoke for the group message (src/lib/domain/bulk-message.ts).
  *
- *   scripts/with-prod-env.sh scripts/smoke-bulkbericht.ts
+ *   npx tsx --env-file=.env.local scripts/smoke-bulkbericht.ts
  *
  * Sends NOTHING. Every assert here is about the guards, because that is where the risk is:
  * a message to the wrong group cannot be recalled. The flag is checked first so that even
  * if this smoke were ever run somewhere careless, the send path refuses on its own.
  */
+import "./lib/test-db.mjs";
+
 export {};
 
 let ok = 0;

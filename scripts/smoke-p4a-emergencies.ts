@@ -5,6 +5,7 @@
  *   npx tsx --env-file=.env.local scripts/smoke-p4a-emergencies.ts
  * The pure block runs with no DB; the round-trip creates + cleans up throwaway fixtures.
  */
+import "./lib/test-db.mjs";
 import { eq } from "drizzle-orm";
 
 import { db } from "@/lib/db/client";

@@ -8,6 +8,7 @@
  * count, accepted-not-confirmed, and that match suggestions target the most urgent
  * open shift. Intake is a trivial count(status='new') — sanity-checked only.
  */
+import "./lib/test-db.mjs";
 import { config } from "dotenv";
 config({ path: ".env.local" });
 

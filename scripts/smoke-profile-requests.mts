@@ -5,6 +5,7 @@
  * contact_logs link, then closes the loop via markCompletedByEmail. Self-cleaning.
  */
 
+import "./lib/test-db.mjs";
 import { config } from "dotenv";
 config({ path: ".env.local" });
 

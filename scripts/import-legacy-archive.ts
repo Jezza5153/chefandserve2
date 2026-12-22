@@ -30,6 +30,7 @@
  *
  * Idempotent: months keyed on the month, klanten on the name; re-running updates.
  */
+import "./lib/ops-db.mjs";
 import { readFileSync } from "node:fs";
 
 import { isNull } from "drizzle-orm";

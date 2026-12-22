@@ -20,6 +20,7 @@
  * (parkeren/parking/OV/km/reception/uniform/knives/passport) and copied VERBATIM. No
  * paraphrasing — a brief that invents a rule is worse than no brief.
  */
+import "./lib/ops-db.mjs";
 import { readFileSync } from "node:fs";
 
 import { eq, isNull } from "drizzle-orm";

@@ -32,6 +32,7 @@
  * Idempotent: a profile whose notes already contain the "ShiftManager" marker is skipped
  * wholesale. Never overwrites: notes append; scalars only fill NULL; arrays merge.
  */
+import "./lib/ops-db.mjs";
 import { readFileSync } from "node:fs";
 
 import { eq, isNull, sql as dsql } from "drizzle-orm";

@@ -13,6 +13,7 @@
  *
  * Run from project root with .env.local populated.
  */
+import "./lib/test-db.mjs";
 import { config } from "dotenv";
 import { eq, like } from "drizzle-orm";
 

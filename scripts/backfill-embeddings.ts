@@ -18,6 +18,7 @@
  * It PROBES the API first with one tiny embedding call, so an exhausted account fails in
  * one second with a plain message instead of thousands of retried 429s.
  */
+import "./lib/ops-db.mjs";
 import { sql } from "drizzle-orm";
 
 import { db } from "@/lib/db/client";

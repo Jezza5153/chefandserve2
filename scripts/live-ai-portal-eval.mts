@@ -5,6 +5,7 @@
  *   npx tsx --env-file=.env.local scripts/live-ai-portal-eval.mts
  * Manual (needs OPENAI_API_KEY); not part of the key-free gate.
  */
+import "./lib/test-db.mjs";
 import type { ToolSpec } from "@/lib/ai/tools/registry";
 
 const { env } = await import("@/lib/env");

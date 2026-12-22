@@ -3,6 +3,7 @@
 // average/count recompute. Cleans up fully (restores the chef rollup).
 // Safe to re-run.
 
+import "./lib/test-db.mjs";
 import { config } from "dotenv";
 config({ path: ".env.local" });
 

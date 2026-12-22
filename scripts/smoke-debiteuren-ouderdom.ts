@@ -9,6 +9,8 @@
  * assert pins the bug this replaces — the page summed its outstanding total over the 100
  * rows it happened to display, so filtering to "paid" showed € 0 owed.
  */
+import "./lib/ops-db.mjs";
+
 export {};
 
 let ok = 0;

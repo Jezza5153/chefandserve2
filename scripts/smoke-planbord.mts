@@ -9,6 +9,7 @@
  * Throwaway client + chef (email=null, so publish sends NO mail) + shifts, all
  * marked + torn down in finally. Needs DB env (.env.local = dev branch).
  */
+import "./lib/test-db.mjs";
 import { config } from "dotenv";
 config({ path: ".env.local" });
 

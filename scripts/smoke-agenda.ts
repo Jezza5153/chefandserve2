@@ -4,6 +4,7 @@
  * the module (pulls in env), so run with an env file:
  *   npx tsx --env-file=.env.local scripts/smoke-agenda.ts
  */
+import "./lib/test-db.mjs";
 import { eq } from "drizzle-orm";
 
 import {

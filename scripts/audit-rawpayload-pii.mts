@@ -11,6 +11,7 @@
  * Remediation is a separate, double-gated script: scripts/redact-rawpayload-pii.mts.
  */
 
+import "./lib/ops-db.mjs";
 import { config } from "dotenv";
 
 import type { PiiKind } from "@/lib/domain/rawpayload-pii";

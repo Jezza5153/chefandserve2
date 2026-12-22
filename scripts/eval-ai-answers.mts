@@ -15,6 +15,7 @@
  * an owner account. Manual (a handful of multi-call turns):
  *   npx tsx --env-file=.env.local scripts/eval-ai-answers.mts
  */
+import "./lib/test-db.mjs";
 import type { AiActor, ToolContext } from "@/lib/ai/types";
 
 const { eq, inArray } = await import("drizzle-orm");

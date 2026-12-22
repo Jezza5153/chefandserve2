@@ -12,6 +12,7 @@
  * Fixtures use null emails so no notification/email is ever sent (best-effort + no
  * recipients). .ts (not .mts) because it imports the db client.
  */
+import "./lib/test-db.mjs";
 import { and, eq } from "drizzle-orm";
 
 import { db } from "@/lib/db/client";

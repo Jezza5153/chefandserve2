@@ -4,35 +4,23 @@
  *
  * Run with: npm run db:seed:demo
  *
- * NEVER auto-runs in production. Guards against running unless the
- * connection string clearly points at a non-prod branch (matches
- * "/dev" or "/branch" in the URL), unless --force is passed.
+ * Runs on a test database only (scripts/lib/databases.mjs). There is no way around that.
  *
  * Idempotency: every demo row carries a constant marker in `notes`
  * (`DEMO_MARKER`). Re-running deletes-by-marker first, then re-inserts.
  * Real (non-demo) records are never touched.
  */
 
-import { config } from "dotenv";
+import "../../../scripts/lib/test-db.mjs";
+
 import { eq, inArray, like, sql } from "drizzle-orm";
 import { drizzle } from "drizzle-orm/neon-http";
 import { neon } from "@neondatabase/serverless";
-
-config({ path: ".env.local" });
 
 import { chefs, clients, clientSubmissions, placements, ratings, shiftHourCorrections, shiftHours, shifts, users } from "./schema";
 
 const DB_URL = process.env.DATABASE_URL_UNPOOLED ?? process.env.DATABASE_URL;
 if (!DB_URL) throw new Error("DATABASE_URL_UNPOOLED or DATABASE_URL required");
-
-const force = process.argv.includes("--force");
-if (!force && !/dev|preview|branch|localhost/i.test(DB_URL)) {
-  console.error(
-    "\n⛔ Demo seed refused: DATABASE_URL does not look like a dev branch.\n" +
-      "   Pass --force if you really mean it.\n",
-  );
-  process.exit(1);
-}
 
 const dbClient = drizzle(neon(DB_URL));
 

@@ -4,6 +4,7 @@
  * checks it chose a tool. Throwaway / not part of the gate.
  *   npx tsx --env-file=.env.local scripts/live-ai-brain-check.mts
  */
+import "./lib/test-db.mjs";
 import type { ToolSpec } from "@/lib/ai/tools/registry";
 
 const { env } = await import("@/lib/env");

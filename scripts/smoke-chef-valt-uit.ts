@@ -10,6 +10,7 @@
  *
  *   npx tsx --env-file=.env.local scripts/smoke-chef-valt-uit.ts
  */
+import "./lib/test-db.mjs";
 import { and, eq } from "drizzle-orm";
 
 import { db } from "@/lib/db/client";

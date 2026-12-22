@@ -50,4 +50,5 @@ if ! grep -q 'ep-icy-scene' "$TMP"; then
   exit 2
 fi
 
-npx tsx --env-file="$TMP" "$@"
+# Read by scripts/lib/ops-db.mjs. Set for this one command only.
+ALLOW_PRODUCTION_SCRIPT=1 npx tsx --env-file="$TMP" "$@"

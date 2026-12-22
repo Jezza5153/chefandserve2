@@ -8,6 +8,7 @@
  *
  *   npx tsx --env-file=.env.local scripts/smoke-chef-cards.ts
  */
+import "./lib/test-db.mjs";
 import { isNull } from "drizzle-orm";
 
 import { db } from "@/lib/db/client";

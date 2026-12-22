@@ -8,6 +8,7 @@
  *   node scripts/seed-retention-policies.mjs
  */
 
+import "./lib/ops-db.mjs";
 import { config } from "dotenv";
 config({ path: ".env.local" });
 

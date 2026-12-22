@@ -13,11 +13,10 @@
  * never duplicates and never clobbers planner edits made in the builder.
  */
 
-import { config } from "dotenv";
+import "../../../scripts/lib/ops-db.mjs";
+
 import { drizzle } from "drizzle-orm/neon-http";
 import { neon } from "@neondatabase/serverless";
-
-config({ path: ".env.local" });
 
 import { formFields, formSections, forms } from "./schema";
 import type { FieldOption, FieldType, FieldValidation } from "@/lib/forms/types";

@@ -6,6 +6,7 @@
  * Idempotent: only touches rows that have an address/city but no coords yet.
  */
 
+import "./lib/ops-db.mjs";
 import { config } from "dotenv";
 config({ path: ".env.local" });
 

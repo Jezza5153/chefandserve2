@@ -1,7 +1,7 @@
 /**
  * Smoke for free invoice lines (src/lib/domain/invoice-lines.ts).
  *
- *   scripts/with-prod-env.sh scripts/smoke-factuurregels.ts
+ *   npx tsx --env-file=.env.local scripts/smoke-factuurregels.ts
  *
  * Runs against a throwaway DRAFT invoice it creates and removes again — it never touches a
  * real one, because the whole point of the feature is that a sent invoice is frozen.
@@ -10,6 +10,8 @@
  * € 230,00, not € 234,00. Rounding the invoice total at one rate instead of summing the
  * lines is exactly the cent a klant's bookkeeper finds.
  */
+import "./lib/test-db.mjs";
+
 export {};
 
 let ok = 0;

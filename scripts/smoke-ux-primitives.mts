@@ -14,6 +14,7 @@
  *  - getPlatformRollups() (dev DB) returns the {week,month,ytd} MoneyWindow shape
  *    the cockpit strip consumes.
  */
+import "./lib/test-db.mjs";
 import { config } from "dotenv";
 config({ path: ".env.local" });
 

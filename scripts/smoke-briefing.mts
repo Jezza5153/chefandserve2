@@ -3,6 +3,7 @@
  *   npx tsx --env-file=.env.local scripts/smoke-briefing.mts
  * Read-only (no sends). Asserts the briefing shape/sections + the settings-config defaults.
  */
+import "./lib/test-db.mjs";
 import { config } from "dotenv";
 config({ path: ".env.local" });
 

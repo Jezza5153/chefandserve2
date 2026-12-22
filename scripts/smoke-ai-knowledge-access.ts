@@ -9,6 +9,8 @@
  * The routing eval never executes a tool, so only running it proves the path works —
  * and it also proves the AVG contract (PII redacted before the text leaves the tool).
  */
+import "./lib/test-db.mjs";
+
 export {}; // module-marker: zonder top-level import ziet tsc dit als globaal script
 
 async function main() {

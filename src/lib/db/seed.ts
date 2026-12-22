@@ -19,12 +19,11 @@
  * Running this twice produces zero diffs.
  */
 
-import { config } from "dotenv";
+import "../../../scripts/lib/ops-db.mjs";
+
 import { and, eq, sql } from "drizzle-orm";
 import { drizzle } from "drizzle-orm/neon-http";
 import { neon } from "@neondatabase/serverless";
-
-config({ path: ".env.local" });
 
 import {
   permissions,

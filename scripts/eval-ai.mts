@@ -16,6 +16,7 @@
  * NEVER-source + cross-tenant boundaries → smoke-ai-rag-retrieval.mts. Run before a release or
  * after any prompt / tool-description / model change.
  */
+import "./lib/test-db.mjs";
 import type { ToolSpec } from "@/lib/ai/tools/registry";
 
 const { env } = await import("@/lib/env");

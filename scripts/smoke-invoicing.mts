@@ -13,6 +13,7 @@
  * Throwaway user/client/chef/shifts/hours, all MARKed + torn down in finally.
  * Needs DB env (.env.local = dev branch).
  */
+import "./lib/test-db.mjs";
 import { config } from "dotenv";
 config({ path: ".env.local" });
 

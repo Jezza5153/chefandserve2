@@ -1,7 +1,7 @@
 /**
  * Smoke for expense claims (src/lib/domain/expense-claims.ts + invoice generation).
  *
- *   scripts/with-prod-env.sh scripts/smoke-declaraties.ts
+ *   npx tsx --env-file=.env.local scripts/smoke-declaraties.ts
  *
  * Creates its own claim and invoice and removes them again.
  *
@@ -11,6 +11,8 @@
  * The payroll assert protects the other direction: dropping NOT NULL on shift_hours_id is
  * pointless if the CSV still inner-joins hours away.
  */
+import "./lib/test-db.mjs";
+
 export {};
 
 let ok = 0;
