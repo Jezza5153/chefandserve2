@@ -8,9 +8,9 @@
 import { and, eq } from "drizzle-orm";
 
 import { db } from "@/lib/db/client";
-import { chefs, clients, placements, shiftHourReviews, shifts, users } from "@/lib/db/schema";
-import { env } from "@/lib/env";
-import { createNotification } from "@/lib/integrations";
+import { chefs, clients, placements, shiftHourReviews, shifts } from "@/lib/db/schema";
+import { createNotificationsFanOut } from "@/lib/integrations";
+import { officeUserIds } from "@/lib/notifications";
 import { amsterdamDayKey } from "@/lib/roster-format";
 
 export type ClockOutAnswers = {
@@ -76,13 +76,6 @@ async function notifyOwnerOfReviewIssue(
   a: ClockOutAnswers,
   issueNote: string | null,
 ): Promise<void> {
-  if (!env.MAARTEN_EMAIL) return;
-  const [owner] = await db
-    .select({ id: users.id })
-    .from(users)
-    .where(eq(users.email, env.MAARTEN_EMAIL))
-    .limit(1);
-  if (!owner) return;
   const shift = await db.query.shifts.findFirst({ where: eq(shifts.id, shiftId) });
   const chef = await db.query.chefs.findFirst({ where: eq(chefs.id, chefId) });
   const client = shift ? await db.query.clients.findFirst({ where: eq(clients.id, shift.clientId) }) : null;
@@ -95,8 +88,7 @@ async function notifyOwnerOfReviewIssue(
     .filter(Boolean)
     .join(" · ");
 
-  await createNotification({
-    userId: owner.id,
+  await createNotificationsFanOut(await officeUserIds("client_signal"), {
     type: "clockout_issue",
     title: `Aandachtspunt na shift — ${chef?.fullName ?? "een chef"} bij ${client?.companyName ?? "een klant"}`,
     body: `${shift ? amsterdamDayKey(shift.startsAt) : ""}: ${flags}`,

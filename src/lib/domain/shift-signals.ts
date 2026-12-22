@@ -14,9 +14,10 @@
 import { and, eq, gt } from "drizzle-orm";
 
 import { db } from "@/lib/db/client";
-import { chefs, clients, placements, shiftSignals, shifts, users } from "@/lib/db/schema";
+import { chefs, clients, placements, shiftSignals, shifts } from "@/lib/db/schema";
 import { env } from "@/lib/env";
-import { createNotification, notifyUser } from "@/lib/integrations";
+import { notifyUser } from "@/lib/integrations";
+import { officeUserIds } from "@/lib/notifications";
 import { amsterdamDayKey } from "@/lib/roster-format";
 
 export type ShiftSignalKind =
@@ -92,16 +93,6 @@ export const SHIFT_SIGNAL_UI: {
 const VALID_KINDS = new Set(SHIFT_SIGNAL_UI.map((o) => o.kind));
 const THROTTLE_HOURS = 4;
 
-async function ownerUserId(): Promise<string | null> {
-  if (!env.MAARTEN_EMAIL) return null;
-  const [owner] = await db
-    .select({ id: users.id })
-    .from(users)
-    .where(eq(users.email, env.MAARTEN_EMAIL))
-    .limit(1);
-  return owner?.id ?? null;
-}
-
 const NOTIF_TYPE = "shift_signal";
 
 /** Was this exact signal kind already sent for this placement recently? (anti-spam,
@@ -170,9 +161,6 @@ async function notifyOwner(
   kind: ShiftSignalKind,
   detail: string | null,
 ): Promise<void> {
-  const owner = await ownerUserId();
-  if (!owner) return;
-
   const ui = SHIFT_SIGNAL_UI.find((o) => o.kind === kind);
   const urgent = ui?.urgent ?? false;
 
@@ -205,7 +193,6 @@ async function notifyOwner(
   const body = `${when}${detailLabel ? ` · ${detailLabel}` : ""}`;
 
   const payload = {
-    userId: owner,
     type: NOTIF_TYPE,
     title,
     body,
@@ -214,10 +201,8 @@ async function notifyOwner(
     entityId: placementId,
   } as const;
 
-  if (urgent) {
-    await notifyUser({ ...payload, push: true });
-  } else {
-    await createNotification(payload);
+  for (const userId of await officeUserIds("shift_alert")) {
+    await notifyUser({ ...payload, userId, push: urgent });
   }
 }
 

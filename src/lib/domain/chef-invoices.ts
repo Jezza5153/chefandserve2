@@ -7,24 +7,18 @@
  * caller passes the session-resolved chefId. Owner notified on submit; chef
  * notified on every decision. Amounts are the chef's claim; finance confirms.
  */
-import { and, desc, eq, inArray } from "drizzle-orm";
+import { and, desc, eq, inArray, ne, notExists } from "drizzle-orm";
 
 import { db } from "@/lib/db/client";
-import { chefInvoices, chefs, users } from "@/lib/db/schema";
-import { env } from "@/lib/env";
+import { betaalbatches, betaalbatchRegels, chefInvoices, chefs } from "@/lib/db/schema";
 import { recordAuditFromRequest } from "@/lib/audit";
-import { createNotification } from "@/lib/integrations";
+import { createNotification, createNotificationsFanOut } from "@/lib/integrations";
+import { officeUserIds } from "@/lib/notifications";
 
 export type ChefInvoiceStatus = "concept" | "submitted" | "approved" | "paid" | "rejected";
 
 const clamp = (s: string | null | undefined, n = 500): string | null =>
   (s ?? "").trim().slice(0, n) || null;
-
-async function ownerUserId(): Promise<string | null> {
-  if (!env.MAARTEN_EMAIL) return null;
-  const [o] = await db.select({ id: users.id }).from(users).where(eq(users.email, env.MAARTEN_EMAIL)).limit(1);
-  return o?.id ?? null;
-}
 
 export type CreateChefInvoiceInput = {
   chefId: string;
@@ -74,19 +68,15 @@ export async function createChefInvoice(
   }).catch(() => {});
 
   if (input.submit) {
-    const owner = await ownerUserId();
     const chef = await db.query.chefs.findFirst({ where: eq(chefs.id, input.chefId) });
-    if (owner) {
-      await createNotification({
-        userId: owner,
-        type: "chef_invoice",
-        title: `Factuur ontvangen — ${chef?.fullName ?? "een ZZP-chef"}`,
-        body: `€${(cents / 100).toFixed(2)} ingediend ter goedkeuring.`,
-        actionUrl: "/admin/business/chef-invoices",
-        entityType: "chef_invoices",
-        entityId: row.id,
-      }).catch(() => {});
-    }
+    await createNotificationsFanOut(await officeUserIds("chef_request"), {
+      type: "chef_invoice",
+      title: `Factuur ontvangen — ${chef?.fullName ?? "een ZZP-chef"}`,
+      body: `€${(cents / 100).toFixed(2)} ingediend ter goedkeuring.`,
+      actionUrl: "/admin/business/chef-invoices",
+      entityType: "chef_invoices",
+      entityId: row.id,
+    });
   }
   return { ok: true, id: row.id };
 }
@@ -123,22 +113,23 @@ export async function submitChefInvoice(args: {
     resource: "chef_invoices",
     resourceId: args.id,
   }).catch(() => {});
-  const owner = await ownerUserId();
-  if (owner) {
-    await createNotification({
-      userId: owner,
-      type: "chef_invoice",
-      title: "Factuur ingediend",
-      body: "Een ZZP-chef heeft een factuur ingediend ter goedkeuring.",
-      actionUrl: "/admin/business/chef-invoices",
-      entityType: "chef_invoices",
-      entityId: args.id,
-    }).catch(() => {});
-  }
+  await createNotificationsFanOut(await officeUserIds("chef_request"), {
+    type: "chef_invoice",
+    title: "Factuur ingediend",
+    body: "Een ZZP-chef heeft een factuur ingediend ter goedkeuring.",
+    actionUrl: "/admin/business/chef-invoices",
+    entityType: "chef_invoices",
+    entityId: args.id,
+  });
   return { ok: true };
 }
 
-/** Office decision (approve / reject / mark paid). Atomic guarded transitions. */
+/**
+ * Office decision (approve / reject / mark paid). Atomic guarded transitions.
+ *
+ * "Paid" by hand is for money that left outside this system. An invoice in a live payment
+ * batch becomes paid when that batch does, or the bank would pay it a second time.
+ */
 export async function decideChefInvoice(args: {
   id: string;
   decidedBy: string;
@@ -148,6 +139,11 @@ export async function decideChefInvoice(args: {
   // approve/reject only from 'submitted'; paid only from 'approved'.
   const from: ChefInvoiceStatus[] = args.decision === "paid" ? ["approved"] : ["submitted"];
   const now = new Date();
+  const liveBatch = db
+    .select({ id: betaalbatches.id })
+    .from(betaalbatchRegels)
+    .innerJoin(betaalbatches, eq(betaalbatches.id, betaalbatchRegels.batchId))
+    .where(and(eq(betaalbatchRegels.chefInvoiceId, args.id), ne(betaalbatches.status, "cancelled")));
   const updated = await db
     .update(chefInvoices)
     .set({
@@ -158,9 +154,18 @@ export async function decideChefInvoice(args: {
       paidAt: args.decision === "paid" ? now : undefined,
       updatedAt: now,
     })
-    .where(and(eq(chefInvoices.id, args.id), inArray(chefInvoices.status, from)))
+    .where(
+      and(
+        eq(chefInvoices.id, args.id),
+        inArray(chefInvoices.status, from),
+        args.decision === "paid" ? notExists(liveBatch) : undefined,
+      ),
+    )
     .returning({ id: chefInvoices.id, chefId: chefInvoices.chefId });
-  if (updated.length === 0) return { ok: false, reason: "wrong-state" };
+  if (updated.length === 0) {
+    const inBatch = args.decision === "paid" && (await liveBatch).length > 0;
+    return { ok: false, reason: inBatch ? "in-payment-batch" : "wrong-state" };
+  }
 
   await recordAuditFromRequest({
     userId: args.decidedBy,
@@ -196,7 +201,7 @@ export async function decideChefInvoice(args: {
 
 /** Admin: invoices awaiting action (submitted + approved-but-unpaid). */
 export async function listPendingChefInvoices(): Promise<
-  Array<{ id: string; chefName: string; status: string; amountCents: number; periodFrom: string | null; periodTo: string | null; reference: string | null; invoiceR2Key: string | null; submittedAt: Date | null }>
+  Array<{ id: string; chefName: string; status: string; amountCents: number; periodFrom: string | null; periodTo: string | null; reference: string | null; invoiceR2Key: string | null; submittedAt: Date | null; paymentBatch: string | null }>
 > {
   return db
     .select({
@@ -209,9 +214,15 @@ export async function listPendingChefInvoices(): Promise<
       reference: chefInvoices.reference,
       invoiceR2Key: chefInvoices.invoiceR2Key,
       submittedAt: chefInvoices.submittedAt,
+      paymentBatch: betaalbatches.nummer,
     })
     .from(chefInvoices)
     .innerJoin(chefs, eq(chefs.id, chefInvoices.chefId))
+    .leftJoin(betaalbatchRegels, eq(betaalbatchRegels.chefInvoiceId, chefInvoices.id))
+    .leftJoin(
+      betaalbatches,
+      and(eq(betaalbatches.id, betaalbatchRegels.batchId), ne(betaalbatches.status, "cancelled")),
+    )
     .where(inArray(chefInvoices.status, ["submitted", "approved"]))
     .orderBy(desc(chefInvoices.submittedAt));
 }

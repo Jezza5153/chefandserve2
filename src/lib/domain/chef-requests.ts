@@ -8,46 +8,31 @@
  * notified on every new request. Free text (note / description) is DATA — trimmed
  * + capped, never interpreted.
  */
-import { and, desc, eq } from "drizzle-orm";
+import { and, desc, eq, ne } from "drizzle-orm";
 
 import { db } from "@/lib/db/client";
 import {
   chefExpenseClaims,
   chefVacationRequests,
   chefs,
-  users,
 } from "@/lib/db/schema";
-import { env } from "@/lib/env";
 import { recordAuditFromRequest } from "@/lib/audit";
-import { createNotification } from "@/lib/integrations";
+import { createNotification, createNotificationsFanOut } from "@/lib/integrations";
+import { officeUserIds } from "@/lib/notifications";
 
 const NOTE_MAX = 1000;
 const clamp = (s: string | null | undefined): string | null =>
   (s ?? "").trim().slice(0, NOTE_MAX) || null;
 
-/** Resolve the owner's user id (for the new-request notification). */
-async function ownerUserId(): Promise<string | null> {
-  if (!env.MAARTEN_EMAIL) return null;
-  const [owner] = await db
-    .select({ id: users.id })
-    .from(users)
-    .where(eq(users.email, env.MAARTEN_EMAIL))
-    .limit(1);
-  return owner?.id ?? null;
-}
-
 async function notifyOwnerNewRequest(title: string, body: string, entityId: string): Promise<void> {
-  const owner = await ownerUserId();
-  if (!owner) return;
-  await createNotification({
-    userId: owner,
+  await createNotificationsFanOut(await officeUserIds("chef_request"), {
     type: "chef_request",
     title,
     body,
     actionUrl: "/admin/business/chef-requests",
     entityType: "chef_requests",
     entityId,
-  }).catch((e) => console.error("[chef-requests] owner notify failed:", e));
+  });
 }
 
 /* -------------------------------------------------------------------------- */
@@ -119,6 +104,8 @@ export async function decideVacationRequest(args: {
   decidedBy: string;
   decision: "approved" | "rejected";
   decisionNote?: string | null;
+  /** Paying out holiday money is a decision about money, unlike time off. */
+  mayDecidePayout: boolean;
 }): Promise<{ ok: boolean; reason?: string }> {
   // Atomic: only a still-pending request can be decided (reject on 0 rows).
   const updated = await db
@@ -130,7 +117,13 @@ export async function decideVacationRequest(args: {
       decisionNote: clamp(args.decisionNote),
       updatedAt: new Date(),
     })
-    .where(and(eq(chefVacationRequests.id, args.id), eq(chefVacationRequests.status, "pending")))
+    .where(
+      and(
+        eq(chefVacationRequests.id, args.id),
+        eq(chefVacationRequests.status, "pending"),
+        args.mayDecidePayout ? undefined : ne(chefVacationRequests.kind, "payout"),
+      ),
+    )
     .returning({ id: chefVacationRequests.id, chefId: chefVacationRequests.chefId });
   if (updated.length === 0) return { ok: false, reason: "not-pending" };
 

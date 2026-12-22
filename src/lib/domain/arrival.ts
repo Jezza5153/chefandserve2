@@ -14,9 +14,10 @@
 import { and, eq } from "drizzle-orm";
 
 import { db } from "@/lib/db/client";
-import { chefs, clients, placements, shiftArrivalChecks, shifts, users } from "@/lib/db/schema";
+import { chefs, clients, placements, shiftArrivalChecks, shifts } from "@/lib/db/schema";
 import { env } from "@/lib/env";
-import { createNotification } from "@/lib/integrations";
+import { createNotification, createNotificationsFanOut } from "@/lib/integrations";
+import { officeUserIds } from "@/lib/notifications";
 import { amsterdamDayKey } from "@/lib/roster-format";
 
 export type ArrivalEvent = "monitoring" | "nearby" | "no_signal" | "permission_missing" | "stopped";
@@ -109,24 +110,14 @@ async function notifyNearby(chefId: string, shiftId: string): Promise<void> {
   const chefName = chef?.fullName ?? "De chef";
 
   // Owner — full detail (no map, no coords).
-  if (env.MAARTEN_EMAIL) {
-    const [owner] = await db
-      .select({ id: users.id })
-      .from(users)
-      .where(eq(users.email, env.MAARTEN_EMAIL))
-      .limit(1);
-    if (owner) {
-      await createNotification({
-        userId: owner.id,
-        type: "arrival_nearby",
-        title: `${chefName} is binnen 1 km van ${client?.companyName ?? "de locatie"}`,
-        body: `${shift.roleNeeded} — ${when}. Aankomstsignaal ontvangen.`,
-        actionUrl: `/admin/business/shifts/${shiftId}`,
-        entityType: "shifts",
-        entityId: shiftId,
-      });
-    }
-  }
+  await createNotificationsFanOut(await officeUserIds("shift_alert"), {
+    type: "arrival_nearby",
+    title: `${chefName} is binnen 1 km van ${client?.companyName ?? "de locatie"}`,
+    body: `${shift.roleNeeded} — ${when}. Aankomstsignaal ontvangen.`,
+    actionUrl: `/admin/business/shifts/${shiftId}`,
+    entityType: "shifts",
+    entityId: shiftId,
+  });
   // Klant — reassuring, no detail/coords.
   if (client?.userId) {
     await createNotification({
