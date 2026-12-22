@@ -27,6 +27,7 @@ import { useRouter } from "next/navigation";
 import { useMemo, useState, useTransition } from "react";
 
 import { Icon } from "@/components/admin/icons";
+import { PUBLISH_SKIP_LABEL } from "@/lib/publish-skip-label";
 import {
   autofillWeekAction,
   clearDraftsAction,
@@ -217,6 +218,7 @@ export function Planbord({
     startTransition(async () => {
       const res = await draftChefAction({ shiftId, chefId, ...(match ? { matchScore: match.score } : {}) });
       if (res.status === "already_active") setMsg(`${chef?.fullName ?? "Chef"} staat al live op deze dienst.`);
+      if (res.status === "shift_cancelled") setMsg("Deze dienst is geannuleerd.");
       router.refresh();
     });
   }
@@ -240,7 +242,7 @@ export function Planbord({
       const skip =
         res.skipped.length > 0
           ? ` ${res.skipped.length} overgeslagen (${res.skipped
-              .map((s) => `${s.chefName}: ${s.reason === "blocked" ? "geblokkeerd" : s.reason === "klant_blocked" ? "klant-blacklist" : "dubbel"}`)
+              .map((s) => `${s.chefName}: ${PUBLISH_SKIP_LABEL[s.reason]}`)
               .join("; ")}).`
           : "";
       setMsg(

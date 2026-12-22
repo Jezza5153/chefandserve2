@@ -99,7 +99,7 @@ export async function approveHoursFromDashboard(formData: FormData) {
   if (!hoursId) throw new Error("hoursId ontbreekt");
 
   const res = await approveHoursRow({ hoursId, approverUserId: session.user.id });
-  redirect(`/admin/business?done=${res.ok ? "uren-goedgekeurd" : "uren-mislukt"}`);
+  redirect(`/admin/business?done=${res.ok ? "uren-goedgekeurd" : res.reason === "no_rate" ? "uren-geen-tarief" : "uren-veranderd"}`);
 }
 
 /**

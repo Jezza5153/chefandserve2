@@ -27,7 +27,8 @@ const ACTION_LABELS: Record<string, string> = {
   "escalation.opened": "Spoedsituatie geopend",
   "escalation.resolved": "Spoedsituatie opgelost",
   "escalation.stood_down": "Spoedsituatie stilgelegd",
-  "placements.compliance_override": "Compliance-override (met reden)",
+  "placements.compliance_override": "Toch doorgezet (met reden)",
+  "placements.emergency_claimed": "Spoeddienst gepakt door de chef",
   "placements.margin_override": "Marge-override (met reden)",
 };
 

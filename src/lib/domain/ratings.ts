@@ -3,7 +3,7 @@
  *
  * Visibility rules are ENCODED here, not just documented:
  *   - getChefAverageForAdmin → full average + count + recent feedback (always)
- *   - getChefSummaryForChef  → averageRating NULL until ratingCount >= 5
+ *   - getChefSummaryForChef  → averageRating NULL until ratingCount >= CHEF_AVERAGE_MIN_COUNT
  *   - getChefPreviewForKlant → NO rating data at all (internal-only V1)
  *
  * submitRating recomputes chefs.averageRating + ratingCount in the SAME tx as
