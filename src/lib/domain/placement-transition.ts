@@ -5,7 +5,7 @@
  * An atomic transition with the terminal guard (never resurrect completed/cancelled), the
  * checks that can stop an accept or a confirm, the shift-status recompute and the audit row
  * in the same tx; plus the agreement with the client and the mails (placement-confirmation.ts)
- * when a placement reaches "confirmed".
+ * when a placement reaches "confirmed", and the news (shift-news.tsx) when a chef is taken off.
  */
 import { and, eq } from "drizzle-orm";
 
@@ -13,15 +13,23 @@ import { db } from "@/lib/db/client";
 import { withTx } from "@/lib/db/tx";
 import { recordAuditCore, stampFromRequest } from "@/lib/audit";
 import { placements } from "@/lib/db/schema";
+import { stopArrivalMonitoring } from "@/lib/domain/arrival";
 import { recordAgreement, sendChefConfirmation, sendClientConfirmation } from "@/lib/domain/placement-confirmation";
-import { gateBlockers, lockForPlacement, overrideReason, placementBlocks } from "@/lib/domain/placement-guard";
+import { checkPlacement, lockForPlacement, officeVerdict, overrideReason } from "@/lib/domain/placement-guard";
+import { takenOffNews, tellShiftNews, type ShiftNewsReport } from "@/lib/domain/shift-news";
 import { recomputeShiftStatus } from "@/lib/domain/shift-status";
-import { sendReplacementHandover } from "@/lib/domain/replacement-handover";
 
 type TransitionStatus = "accepted" | "confirmed" | "rejected" | "cancelled";
 
 export type TransitionResult =
-  | { ok: true; changed: boolean }
+  | {
+      ok: true;
+      changed: boolean;
+      /** What the office should know but need not solve, in Dutch. */
+      warnings?: string[];
+      /** A chef was taken off: who has heard it and who has not. See `newsInWords`. */
+      news?: ShiftNewsReport;
+    }
   /** reason==='blocked' → something stands in the way; blockers are Dutch labels for the office. */
   | { ok: false; reason: string; blockers?: string[] };
 
@@ -36,6 +44,8 @@ export async function transitionPlacement(args: {
   /** The office goes on although something stands in the way, WITH a reason (audited).
    *  overriddenBy is the auth-resolved actor — NEVER form data. */
   override?: { overriddenBy: string; reason: string };
+  /** With "cancelled": the chef did not turn up, so there is nothing to tell the chef. */
+  noShow?: boolean;
 }): Promise<TransitionResult> {
   const now = new Date();
   const [target] = await db
@@ -45,12 +55,6 @@ export async function transitionPlacement(args: {
     .limit(1);
   if (!target) return { ok: true, changed: false };
 
-  // A confirm asks for the gates again, even if the propose was pushed through with a
-  // reason: it is the financial commitment.
-  const gates =
-    args.newStatus === "confirmed"
-      ? ((await gateBlockers(target.shiftId, [target.chefId])).get(target.chefId) ?? [])
-      : [];
   const reason = overrideReason(args.override);
   const audit = await stampFromRequest({
     userId: args.actorUserId,
@@ -59,7 +63,7 @@ export async function transitionPlacement(args: {
     resourceId: args.placementId,
   });
 
-  const outcome = await withTx(async (tx): Promise<{ from: string } | { blockers: string[] } | null> => {
+  const outcome = await withTx(async (tx): Promise<{ from: string; warnings: string[] } | { blockers: string[] } | null> => {
     await lockForPlacement(tx, target);
     const [before] = await tx
       .select({ status: placements.status })
@@ -74,12 +78,12 @@ export async function transitionPlacement(args: {
       return null; // terminal/stale — no-op
     }
 
-    const blockers = [...gates];
-    if (args.newStatus === "accepted" || args.newStatus === "confirmed") {
-      const found = (await placementBlocks(tx, target.shiftId, [target.chefId])).get(target.chefId);
-      blockers.push(...(found ?? []).map((b) => b.label));
-    }
-    if (blockers.length > 0 && !reason) return { blockers };
+    // Asked again at every step, also when the propose was pushed through with a reason: a day
+    // off or a full shift can have come in between, and the confirm is the financial commitment.
+    const goesOn = args.newStatus === "accepted" || args.newStatus === "confirmed";
+    const found = goesOn ? await checkPlacement(tx, target.shiftId, [target.chefId]) : null;
+    const { refused, blockers, warnings } = officeVerdict(found?.get(target.chefId) ?? [], reason);
+    if (refused) return { blockers };
 
     const updated = await tx
       .update(placements)
@@ -115,7 +119,7 @@ export async function transitionPlacement(args: {
       );
     }
     await recomputeShiftStatus(target.shiftId, tx);
-    return { from: before.status };
+    return { from: before.status, warnings };
   });
 
   if (!outcome) return { ok: true, changed: false };
@@ -131,13 +135,22 @@ export async function transitionPlacement(args: {
     });
   }
 
-  // CHEF-PR2 (R2#13): a committed chef (accepted/confirmed) just got pulled off →
-  // tell them not to show up + stop arrival monitoring. Dark-launched + idempotent;
-  // best-effort, never throws into the transition.
-  if (args.newStatus === "cancelled") {
-    await sendReplacementHandover({ placementId: args.placementId, priorStatus: outcome.from }).catch((e) => {
-      console.error("[transitionPlacement] replacement handover failed:", e);
-    });
+  const event = goesOff(args.newStatus) ? takenOffNews(outcome.from, args.noShow) : null;
+  if (event === "chef_off" || event === "chef_no_show") {
+    await stopArrivalMonitoring(target).catch((e) => console.error("[transitionPlacement] stop monitoring failed:", e));
   }
-  return { ok: true, changed: true };
+  const news = event
+    ? await tellShiftNews(event, {
+        shiftId: target.shiftId,
+        placements: [{ id: args.placementId, was: outcome.from }],
+      })
+    : null;
+  return {
+    ok: true,
+    changed: true,
+    ...(outcome.warnings.length > 0 ? { warnings: outcome.warnings } : {}),
+    ...(news ? { news } : {}),
+  };
 }
+
+const goesOff = (status: TransitionStatus) => status === "cancelled" || status === "rejected";

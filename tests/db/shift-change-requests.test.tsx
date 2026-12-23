@@ -12,6 +12,8 @@ import ClientShiftHubPage from "@/app/(client)/client/shifts/[shiftId]/page";
 import { db } from "@/lib/db/client";
 import {
   auditLog,
+  clientContacts,
+  clients,
   clientShiftChangeRequests,
   clientSubmissions,
   notifications,
@@ -25,6 +27,7 @@ import {
   decideShiftChangeRequest,
 } from "@/lib/domain/shift-change-requests";
 import { env } from "@/lib/env";
+import { setPref } from "@/lib/integrations/prefs";
 
 import { useDatabase } from "../_support/db";
 import { makeChef, makeClient, makePlacement, makeShift, makeUser, redirectOf, signIn } from "../_support/factories";
@@ -160,9 +163,41 @@ test("a mail service that refuses does not stop the cancellation or the bells", 
   const asked = await s.ask("cancel");
   assert.ok(asked.ok);
   mailService.refuse = "limit";
-  assert.ok((await decideShiftChangeRequest({ requestId: asked.id, decidedBy: s.clientUser.id, decision: "approved" })).ok);
+  const res = await decideShiftChangeRequest({ requestId: asked.id, decidedBy: s.clientUser.id, decision: "approved" });
+  assert.ok(res.ok);
+  assert.deepEqual(res.news.told, []);
+  assert.deepEqual(res.news.notTold.map((p) => [p.kind, p.why]), [["chef", "failed"], ["client", "failed"]]);
   assert.equal((await s.readShift()).status, "cancelled");
   assert.equal((await bellsOf(chef.userId)).length, 1);
+});
+
+test("a client who switched these mails off gets the bell, and the office reads why there was no mail", async () => {
+  const s = await setup();
+  await setPref({ userId: s.clientUser.id, eventKey: "client_shift_change_requested", enabled: false });
+  const res = await s.decide("cancel", "rejected");
+  assert.ok(res.ok);
+  assert.equal(mailsTo(s.client.email!).length, 0);
+  assert.equal((await bellsOf(s.clientUser.id)).length, 1);
+  assert.deepEqual(res.news.notTold.map((p) => [p.kind, p.why]), [["client", "off"]]);
+
+  await db.update(clients).set({ email: null }).where(eq(clients.id, s.client.id));
+  const none = await s.decide("change", "rejected");
+  assert.ok(none.ok);
+  assert.deepEqual(none.news.notTold.map((p) => [p.kind, p.why]), [["client", "no_address"]]);
+});
+
+test("a client with three contacts gets the answer once, at the ones who plan", async () => {
+  const s = await setup();
+  const contact = (role: "planning" | "emergency" | "finance") => ({
+    clientId: s.client.id,
+    name: role,
+    role,
+    email: `${role}@test.invalid`,
+  });
+  await db.insert(clientContacts).values([contact("planning"), contact("emergency"), contact("finance")]);
+  assert.ok((await s.decide("change", "approved")).ok);
+  const answers = mails.filter((m) => /Akkoord met uw wijziging/.test(m.subject));
+  assert.deepEqual(answers.map((m) => [...m.to].sort()), [["emergency@test.invalid", "planning@test.invalid"]]);
 });
 
 test("a shift that has begun or is over can no longer be changed or cancelled by request", async () => {

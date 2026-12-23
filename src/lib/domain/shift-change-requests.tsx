@@ -20,16 +20,12 @@ import {
   stampFromRequest,
 } from "@/lib/audit";
 import { withTx } from "@/lib/db/tx";
+import { cancelShiftIn } from "@/lib/domain/shift-cancel";
+import { tellShiftNews, type NotToldWhy, type ShiftNewsReport } from "@/lib/domain/shift-news";
 import {
-  cancelShiftAndPlacements,
-  recomputeShiftStatus,
-} from "@/lib/domain/shift-status";
-import {
-  chefs,
   clientShiftChangeRequests,
   clientSubmissions,
   clients,
-  placements,
   shifts,
 } from "@/lib/db/schema";
 import { ClientChangeRequestAdminEmail } from "@/emails/ClientChangeRequestAdminEmail";
@@ -309,7 +305,8 @@ export async function cancelClientSubmission(args: {
 }
 
 type DecideResult =
-  | { ok: true; kind: ShiftChangeKind; shiftId: string }
+  /** `news`: who has heard it and who has not, for the person who decided (`newsInWords`). */
+  | { ok: true; kind: ShiftChangeKind; shiftId: string; news: ShiftNewsReport }
   | { ok: false; error: "not_found" | "wrong_status" | "started" };
 
 /**
@@ -319,7 +316,7 @@ type DecideResult =
  * APPROVING a `cancel` request ACTUALLY cancels the shift (+ all live
  * placements) in the SAME transaction as the decision stamp, and tells every
  * chef who was asked or on it. Shares the cancel logic with the admin
- * "Dienst annuleren" action (`cancelShiftAndPlacements`). APPROVING a `change`
+ * "Dienst annuleren" action (`shift-cancel.ts`). APPROVING a `change`
  * request changes nothing on the shift: a person agrees it with the chef and
  * does it by hand. So the klant reads "akkoord, wij passen het aan", never
  * "doorgevoerd".
@@ -371,7 +368,27 @@ export async function decideShiftChangeRequest(args: {
   // Atomic: decision stamp + (when approving a cancel) the shift+placements
   // cancel + both audits, all-or-nothing. Email/notify stay post-commit.
   const result = await withTx(async (tx) => {
-    const u = await tx
+    const [open] = await tx
+      .select({ id: clientShiftChangeRequests.id })
+      .from(clientShiftChangeRequests)
+      .where(
+        and(
+          eq(clientShiftChangeRequests.id, args.requestId),
+          inArray(clientShiftChangeRequests.status, ["pending", "in_progress"]),
+        ),
+      )
+      .for("update");
+    if (!open) return { ok: false as const, error: "wrong_status" as const };
+
+    let onShift: { id: string; was: string }[] = [];
+    if (cancelAudit) {
+      const cancelled = await cancelShiftIn(tx, { shiftId: req.shiftId, reason: notes, audit: cancelAudit });
+      if (cancelled.ok) onShift = cancelled.onShift;
+      // Somebody has worked: the client hears nothing and the request stays open.
+      // A shift that was cancelled already is no reason not to answer the client.
+      else if (cancelled.error !== "already-cancelled") return { ok: false as const, error: "started" as const };
+    }
+    await tx
       .update(clientShiftChangeRequests)
       .set({
         status: args.decision,
@@ -380,49 +397,16 @@ export async function decideShiftChangeRequest(args: {
         decisionNotes: notes,
         updatedAt: new Date(),
       })
-      .where(
-        and(
-          eq(clientShiftChangeRequests.id, args.requestId),
-          inArray(clientShiftChangeRequests.status, ["pending", "in_progress"]),
-        ),
-      )
-      .returning({ id: clientShiftChangeRequests.id });
-    if (u.length === 0) return { decided: false as const };
-
+      .where(eq(clientShiftChangeRequests.id, args.requestId));
     await recordAuditCore(decisionAudit, tx);
-
-    let chefsToTell: ChefOnShift[] = [];
-    if (shouldCancelShift && cancelAudit) {
-      // Read before the cancel: afterwards everybody has the same status, also
-      // chefs who had already dropped out.
-      chefsToTell = await tx
-        .select({
-          status: placements.status,
-          chefName: chefs.fullName,
-          chefEmail: chefs.email,
-          chefUserId: chefs.userId,
-        })
-        .from(placements)
-        .innerJoin(chefs, eq(chefs.id, placements.chefId))
-        .where(
-          and(
-            eq(placements.shiftId, req.shiftId),
-            inArray(placements.status, ["proposed", "accepted", "confirmed"]),
-          ),
-        );
-      // Guard the shift cancel inside the SAME tx. If it was already cancelled
-      // we still honour the decision (idempotent) — just skip the audit.
-      const { changed } = await cancelShiftAndPlacements(req.shiftId, notes, tx);
-      if (changed) await recordAuditCore(cancelAudit, tx);
-    }
-    return { decided: true as const, chefsToTell };
+    return { ok: true as const, onShift };
   });
+  if (!result.ok) return result;
 
-  if (!result.decided) return { ok: false, error: "wrong_status" };
-
-  // Recompute is a no-op for a cancelled shift (it stays cancelled) but keeps
-  // the call-site honest + future-proof.
-  if (shouldCancelShift) await recomputeShiftStatus(req.shiftId);
+  // The chefs first: one of them may be on the way.
+  const news: ShiftNewsReport = shouldCancelShift
+    ? await tellShiftNews("shift_cancelled_on_request", { shiftId: req.shiftId, placements: result.onShift, reason: notes })
+    : { told: [], notTold: [] };
 
   // Outcome email + notification to the klant.
   const [client] = await db
@@ -435,6 +419,9 @@ export async function decideShiftChangeRequest(args: {
   // Approved, but a person still has to do it.
   const agreed = args.decision === "approved" && req.kind === "change";
   const to = await recipientsForClient(req.clientId, "client_shift_change_requested");
+  let clientMissed: NotToldWhy | null = null;
+  // Nobody although there is an address: the client switched these mails off.
+  if (to.length === 0) clientMissed = (await recipientsForClient(req.clientId, "generic")).length > 0 ? "off" : "no_address";
   if (shift && to.length > 0) {
     const send = await sendEmail({
       to,
@@ -456,6 +443,8 @@ export async function decideShiftChangeRequest(args: {
         />
       ),
     });
+    if (send.diverted) clientMissed = "held_back";
+    else if (!send.ok) clientMissed = "failed";
     if (send.ok) {
       for (const addr of to) {
         await recordEmailMessage({
@@ -485,95 +474,9 @@ export async function decideShiftChangeRequest(args: {
     });
   }
 
-  if (shift) {
-    await tellChefsShiftIsOff({
-      shift,
-      companyName: client?.companyName ?? "de klant",
-      reason: notes,
-      chefs: result.chefsToTell,
-    });
-  }
+  const toClient = { kind: "client" as const, id: req.clientId, name: client?.companyName ?? "de klant" };
+  if (clientMissed) news.notTold.push({ ...toClient, why: clientMissed });
+  else news.told.push(toClient);
 
-  return { ok: true, kind: req.kind, shiftId: req.shiftId };
-}
-
-type ChefOnShift = {
-  status: string;
-  chefName: string;
-  chefEmail: string | null;
-  chefUserId: string | null;
-};
-
-/**
- * Mail + bell to the chefs of a cancelled shift. A chef who had only been asked
- * gets a neutral message without the reason; who said yes gets the cancellation.
- */
-async function tellChefsShiftIsOff(args: {
-  shift: typeof shifts.$inferSelect;
-  companyName: string;
-  reason: string | null;
-  chefs: ChefOnShift[];
-}): Promise<void> {
-  const { shift, companyName, reason } = args;
-  const shiftWhen = formatShiftWhen(shift.startsAt, shift.endsAt);
-  const role = formatShiftRole(shift.roleNeeded);
-  for (const chef of args.chefs) {
-    const onlyAsked = chef.status === "proposed";
-    const firstName = chef.chefName.split(" ")[0];
-    try {
-      if (chef.chefEmail) {
-        const send = await sendEmail({
-          to: chef.chefEmail,
-          subject: onlyAsked
-            ? `Deze dienst gaat niet door: ${role} bij ${companyName}`
-            : `Shift geannuleerd: ${role} bij ${companyName}`,
-          react: onlyAsked ? (
-            <div>
-              <h1>Deze dienst gaat niet door</h1>
-              <p>
-                {`Beste ${firstName}, we vroegen je voor de dienst op ${shiftWhen} bij ${companyName}.`}
-              </p>
-              <p>Deze dienst gaat niet door. Je hoeft niets te doen.</p>
-              <p>Wij nemen contact op zodra er een nieuwe dienst is die bij je past.</p>
-            </div>
-          ) : (
-            <div>
-              <h1>Shift geannuleerd</h1>
-              <p>
-                {`Beste ${firstName}, de shift op ${shiftWhen} bij ${companyName} is geannuleerd.`}
-              </p>
-              {reason ? <p>{`Reden: ${reason}`}</p> : null}
-              <p>Onze excuses voor het ongemak. Wij nemen contact op zodra er een nieuwe shift is.</p>
-            </div>
-          ),
-        });
-        if (send.ok) {
-          await recordEmailMessage({
-            providerMessageId: send.id,
-            toEmail: chef.chefEmail,
-            template: "ShiftCancelledByAdminChefInline",
-            eventKey: "shift_cancelled",
-            entityType: "shift",
-            entityId: shift.id,
-            userId: chef.chefUserId ?? undefined,
-          });
-        }
-      }
-      if (chef.chefUserId) {
-        await createNotification({
-          userId: chef.chefUserId,
-          type: "shift_cancelled",
-          title: onlyAsked
-            ? `Dienst bij ${companyName} gaat niet door`
-            : `Shift geannuleerd bij ${companyName}`,
-          body: onlyAsked ? `${shiftWhen}. Je hoeft niets te doen.` : shiftWhen,
-          actionUrl: "/chef/shifts",
-          entityType: "shift",
-          entityId: shift.id,
-        });
-      }
-    } catch (e) {
-      console.error("[tellChefsShiftIsOff] failed:", e);
-    }
-  }
+  return { ok: true, kind: req.kind, shiftId: req.shiftId, news };
 }

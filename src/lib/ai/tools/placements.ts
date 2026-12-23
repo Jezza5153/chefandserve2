@@ -12,7 +12,11 @@ import { recordAuditCore } from "@/lib/audit";
 import { proposePlacement } from "@/lib/domain/matching";
 import { recomputeShiftStatus } from "@/lib/domain/shift-status";
 import { transitionPlacement } from "@/lib/domain/placement-transition";
+import { newsInWords } from "@/lib/domain/shift-news";
 import { completePlacement } from "@/lib/domain/hours-admin";
+
+/** What the office should know about this chef on this shift, although it stopped nothing. */
+const letOp = (warnings: string[] = []) => (warnings.length > 0 ? ` Let op: ${warnings.join("; ")}.` : "");
 
 export const placementsPropose = defineTool({
   name: "placements.propose",
@@ -45,7 +49,7 @@ export const placementsPropose = defineTool({
       };
     }
     const { placementId, status } = result;
-    if (status === "already_proposed") {
+    if (result.status === "already_proposed") {
       return { data: { id: placementId, status }, summary: "Deze chef is al voorgesteld voor deze dienst." };
     }
     await recordAuditCore({
@@ -56,7 +60,10 @@ export const placementsPropose = defineTool({
       after: { shiftId: input.shiftId, chefId: input.chefId, matchScore: input.matchScore ?? null },
     });
     await recomputeShiftStatus(input.shiftId);
-    return { data: { id: placementId, status }, summary: "Chef voorgesteld — de chef heeft een uitnodiging gekregen." };
+    return {
+      data: { id: placementId, status, warnings: result.warnings },
+      summary: `Chef voorgesteld — de chef heeft een uitnodiging gekregen.${letOp(result.warnings)}`,
+    };
   },
 });
 
@@ -91,7 +98,10 @@ export const placementsConfirm = defineTool({
     if (!res.changed) {
       return { data: { id: input.placementId, changed: false }, summary: "Niet bevestigd — deze plaatsing is niet (meer) in status 'geaccepteerd' (al bevestigd, afgewezen of geannuleerd)." };
     }
-    return { data: { id: input.placementId, changed: true }, summary: "Plaatsing bevestigd — chef en klant zijn op de hoogte gebracht." };
+    return {
+      data: { id: input.placementId, changed: true, warnings: res.warnings ?? [] },
+      summary: `Plaatsing bevestigd — chef en klant zijn op de hoogte gebracht.${letOp(res.warnings)}`,
+    };
   },
 });
 
@@ -114,7 +124,8 @@ export const placementsCancel = defineTool({
     if (!res.changed) {
       return { data: { id: input.placementId, changed: false }, summary: "Niet geannuleerd — deze plaatsing is al afgerond of geannuleerd." };
     }
-    return { data: { id: input.placementId, changed: true }, summary: "Plaatsing geannuleerd." };
+    const heard = res.news ? newsInWords(res.news) : "";
+    return { data: { id: input.placementId, changed: true }, summary: `Plaatsing geannuleerd. ${heard}`.trim() };
   },
 });
 

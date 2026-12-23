@@ -62,8 +62,11 @@ export async function createNotification(
 }
 
 export type NotifyUserArgs = CreateNotificationArgs & {
-  /** Also deliver a Web Push to the user's devices (CHEF-14, via the outbox). */
-  push?: boolean;
+  /**
+   * Also deliver a Web Push to the user's devices (CHEF-14, via the outbox). A text here goes out
+   * instead of `body`: a push is readable on a locked phone.
+   */
+  push?: boolean | string;
   /** Also deliver a WhatsApp message (CHEF-15): a Meta-approved template + params. */
   whatsapp?: { template: string; params: Record<string, string | number> };
 };
@@ -89,7 +92,7 @@ export async function notifyUser(args: NotifyUserArgs): Promise<{ ok: boolean; i
         payload: {
           userId: notif.userId,
           title: notif.title,
-          body: notif.body ?? "",
+          body: typeof push === "string" ? push : (notif.body ?? ""),
           url: notif.actionUrl ?? "/chef",
           type: notif.type,
         },

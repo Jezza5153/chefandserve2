@@ -300,7 +300,7 @@ test("an urgent shift that a chef takes has the rate and the version too", async
   });
   const claimed = await claimEmergencyShift({ chefId: chef.id, shiftId: shift.id });
   assert.deepEqual(claimed, { ok: true, placementId: old.id });
-  assert.deepEqual(await agreedOn(old.id), { rate: 5200, terms: "1.0", confirmationSent: false, noticeSent: false });
+  assert.deepEqual(await agreedOn(old.id), { rate: 5200, terms: "1.0", confirmationSent: true, noticeSent: false });
   const [record] = await db.select().from(auditLog).where(eq(auditLog.action, "placements.emergency_claimed"));
   const { agreedClientRateCents, termsVersion, chefId } = record!.after as Record<string, unknown>;
   assert.deepEqual([agreedClientRateCents, termsVersion, chefId], [5200, "1.0", chef.id]);

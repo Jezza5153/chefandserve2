@@ -2,13 +2,14 @@
  * placements.reply — post a comment into a placement's thread (the klant hub's source of truth),
  * as the owner. visibility 'client_visible' reaches the klant on their shift page; 'chef_visible'
  * reaches the assigned chef on their placement (audit gap #11 — the AI could message the klant but
- * not the chef); 'internal' is a staff-only note. Wraps the tested addPlacementComment (the ONLY
- * correct way to write a multi-actor comment — never placements.notes). Confirm-gated.
+ * not the chef); 'internal' is a staff-only note. Wraps sendOfficeMessage, which also tells the
+ * reader that there is a message (never placements.notes). Confirm-gated.
  */
 import { z } from "zod";
 
 import { defineTool } from "@/lib/ai/tools/registry";
-import { addPlacementComment } from "@/lib/domain/comments";
+import { sendOfficeMessage } from "@/lib/domain/comments";
+import { newsInWords } from "@/lib/domain/shift-news";
 
 export const placementsReply = defineTool({
   name: "placements.reply",
@@ -31,10 +32,9 @@ export const placementsReply = defineTool({
     return `Bericht plaatsen bij plaatsing ${i.placementId} (${vis}):\n"${i.body}"`;
   },
   run: async (input, ctx) => {
-    const res = await addPlacementComment({
+    const res = await sendOfficeMessage({
       placementId: input.placementId,
       authorUserId: ctx.actor.requestedByUserId,
-      authorKind: "admin",
       visibility: input.visibility ?? "client_visible",
       body: input.body,
     });
@@ -50,6 +50,6 @@ export const placementsReply = defineTool({
         : v === "chef_visible"
           ? " — de chef kan het zien bij zijn plaatsing"
           : " (intern)";
-    return { data: { id: res.id }, summary: `Bericht geplaatst${where}.` };
+    return { data: { id: res.id }, summary: `Bericht geplaatst${where}. ${newsInWords(res.news)}`.trim() };
   },
 });

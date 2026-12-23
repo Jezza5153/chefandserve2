@@ -30,6 +30,8 @@ const WORDS = "Buikgriep en koorts sinds vannacht";
 /** The day before in Dutch time, so a mail printed in server time shows. */
 const LATE = { startsAt: new Date("2099-06-30T22:30:00Z"), endsAt: new Date("2099-07-01T04:00:00Z") };
 
+const officeBells = async () => (await db.select().from(notifications)).map((n) => `${n.type}: ${n.title}`);
+
 const statusOf = async (id: string) =>
   (await db.select().from(placements).where(eq(placements.id, id)))[0]!.status;
 const shiftStatusOf = async (id: string) =>
@@ -211,4 +213,34 @@ test("saying no is always possible, and the reason stays with the office", async
   assert.equal(row!.status, "rejected");
   assert.equal(row!.declineReason, "te_ver");
   assert.match((await db.select().from(placementComments))[0]!.body, /afspraak/);
+});
+
+test("a second no without a reason does not keep the reason of the first", async () => {
+  const { chef, placement, say } = await offer();
+  assert.deepEqual(await say("rejected"), { ok: true });
+  await db
+    .update(placements)
+    .set({ status: "proposed", expiresAt: null })
+    .where(eq(placements.id, placement.id));
+  const no = { chefUserId: chef.userId!, placementId: placement.id, answer: "rejected" as const };
+  assert.deepEqual(await answerOffer(no), { ok: true });
+  const [row] = await db.select().from(placements).where(eq(placements.id, placement.id));
+  assert.deepEqual([row!.status, row!.declineReason], ["rejected", null]);
+});
+
+test("the office hears every answer of a chef, and nothing when the answer did not count", async () => {
+  await signIn({ role: "owner" });
+  const yes = await offer();
+  assert.deepEqual(await yes.say("accepted"), { ok: true });
+  const no = await offer();
+  assert.deepEqual(await no.say("rejected", WORDS), { ok: true });
+  assert.deepEqual(await no.say("accepted"), { ok: false, error: "stale" });
+  const late = await offer({ expiresAt: new Date(Date.now() - 1000) });
+  assert.deepEqual(await late.say("accepted"), { ok: false, error: "expired" });
+
+  const bells = await officeBells();
+  assert.equal(bells.length, 2);
+  assert.match(bells[0]!, new RegExp(`offer_accepted: ${yes.chef.fullName} zegt ja: Sous-chef`));
+  assert.match(bells[1]!, new RegExp(`offer_declined: ${no.chef.fullName} zegt nee: Sous-chef`));
+  assert.doesNotMatch(JSON.stringify(await db.select().from(notifications)), /Buikgriep/);
 });

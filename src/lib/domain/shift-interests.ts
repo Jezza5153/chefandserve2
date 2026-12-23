@@ -6,13 +6,12 @@
  * CHEF_OPEN_SHIFTS_ENABLED. Open-headcount uses a GROUPED query + Map (never a
  * projection subquery — neon-http renders those uncorrelated).
  */
-import { and, asc, eq, gt, inArray, isNull, lt, ne, or, sql } from "drizzle-orm";
+import { and, asc, eq, gt, inArray, isNotNull, isNull, lt, ne, or, sql } from "drizzle-orm";
 
 import { recordAuditCore, stampFromRequest } from "@/lib/audit";
 import { db } from "@/lib/db/client";
 import { withTx } from "@/lib/db/tx";
 import {
-  chefAvailability,
   chefs,
   clients,
   placements,
@@ -21,13 +20,22 @@ import {
 } from "@/lib/db/schema";
 import { assertChefDeployable } from "@/lib/domain/chef-deployability-gate";
 import { type LatLng } from "@/lib/domain/geo";
-import { isChefBlockedByShiftClient, meetsLevel, scoreChefForShift } from "@/lib/domain/matching";
-import { recordAgreement } from "@/lib/domain/placement-confirmation";
-import { lockForPlacement, placementBlocks } from "@/lib/domain/placement-guard";
+import { scoreChefForShift } from "@/lib/domain/matching";
+import { recordAgreement, sendClientConfirmation } from "@/lib/domain/placement-confirmation";
+import {
+  checkPlacement,
+  checkPlacements,
+  lockForPlacement,
+  programPassesOver,
+  standsInTheWay,
+  type FindingKind,
+} from "@/lib/domain/placement-guard";
+import { shortWhen } from "@/lib/domain/shift-news";
 import { recomputeShiftStatus } from "@/lib/domain/shift-status";
 import { estimateTravel, type TransportMode } from "@/lib/domain/travel";
 import { env } from "@/lib/env";
 import { notifyUser } from "@/lib/integrations";
+import { formatShiftRole } from "@/lib/labels";
 import { tellOffice } from "@/lib/notifications";
 import { addDaysToKey, amsterdamDayKey, amsterdamMidnightUtc } from "@/lib/dutch-time";
 
@@ -95,8 +103,9 @@ export type OpenShift = {
 
 /**
  * Open shifts a chef can raise their hand on: future, not cancelled/completed,
- * with open headcount, the chef not already placed, and not on a date the chef
- * blocked in their availability.
+ * with open headcount, the chef not already placed, and nothing of `checkPlacement`
+ * in the way. Only shifts closed by the chef's own papers stay in: the page has to be
+ * able to say that those are what is missing.
  *
  * CHEF-PR1: each card now carries chef-facing signals — fit% + klant-safe
  * reasons (matching.ts scorer), a road-distance estimate (travel.ts), urgency
@@ -161,11 +170,9 @@ export async function listOpenShiftsForChef(chefId: string, daysAhead = 28): Pro
     .where(and(eq(placements.chefId, chefId), inArray(placements.shiftId, ids)));
   const placedSet = new Set(placed.map((p) => p.shiftId));
 
-  const blocked = await db
-    .select({ date: chefAvailability.date })
-    .from(chefAvailability)
-    .where(and(eq(chefAvailability.chefId, chefId), eq(chefAvailability.available, false)));
-  const blockedSet = new Set(blocked.map((b) => amsterdamDayKey(b.date)));
+  const checked = await checkPlacements(db, ids, [chefId]);
+  const isClosed = (shiftId: string) =>
+    (checked.get(shiftId)?.get(chefId) ?? []).some((f) => standsInTheWay(f) && f.kind !== "papers");
 
   const interests = await db
     .select({ shiftId: shiftInterests.shiftId })
@@ -183,7 +190,7 @@ export async function listOpenShiftsForChef(chefId: string, daysAhead = 28): Pro
   for (const r of rows) {
     if (placedSet.has(r.id)) continue;
     if (r.headcount - (live.get(r.id) ?? 0) <= 0) continue;
-    if (blockedSet.has(amsterdamDayKey(r.startsAt))) continue;
+    if (isClosed(r.id)) continue;
 
     // Fit + klant-safe reasons (same scorer/weights the planner sees).
     const { score, reasons } = scoreChefForShift(chef, {
@@ -234,15 +241,64 @@ export async function listOpenShiftsForChef(chefId: string, daysAhead = 28): Pro
   return out;
 }
 
-export async function expressInterest(args: { chefId: string; shiftId: string }): Promise<void> {
-  await db
+/** Why a chef cannot have a shift. Each has a text for the chef under `shifts.claim` in the dictionaries. */
+type Refusal = {
+  ok: false;
+  reason:
+    | "disabled"
+    | "not_found"
+    | "not_emergency"
+    | "closed"
+    | "opted_out"
+    | "blocked"
+    | "klant_blocked"
+    | "inactive"
+    | "level"
+    | "documents"
+    | "conflict"
+    | "working_time"
+    | "already"
+    | "full";
+};
+
+/** The labels of the findings are for the office: they can name another client. */
+const FOR_THE_CHEF: Partial<Record<FindingKind, Refusal["reason"]>> = {
+  overlap: "conflict",
+  full: "full",
+  away: "blocked",
+  level: "level",
+  papers: "documents",
+  client_blocked: "klant_blocked",
+};
+const refuse = (kind: FindingKind): Refusal => ({ ok: false, reason: FOR_THE_CHEF[kind] ?? "working_time" });
+
+const isOver = (shift: { status: string; startsAt: Date }) =>
+  ["cancelled", "completed"].includes(shift.status) || shift.startsAt <= new Date();
+
+/** What would only be a warning for the office does not stop a chef who asks: the office reads it. */
+export async function expressInterest(args: { chefId: string; shiftId: string }): Promise<{ ok: true } | Refusal> {
+  const { chefId, shiftId } = args;
+  const shift = await db.query.shifts.findFirst({ where: eq(shifts.id, shiftId) });
+  if (!shift) return { ok: false, reason: "not_found" };
+  if (isOver(shift)) return { ok: false, reason: "closed" };
+  const findings = (await checkPlacement(db, shiftId, [chefId])).get(chefId) ?? [];
+  const block = findings.find(standsInTheWay);
+  if (block) return refuse(block.kind);
+  const [raised] = await db
     .insert(shiftInterests)
-    .values({ chefId: args.chefId, shiftId: args.shiftId })
+    .values({ chefId, shiftId })
     .onConflictDoUpdate({
       target: [shiftInterests.shiftId, shiftInterests.chefId],
       set: { withdrawnAt: null },
-    });
-  await tellOfficeOfInterest(args.chefId, args.shiftId).catch(() => {});
+      setWhere: isNotNull(shiftInterests.withdrawnAt),
+    })
+    .returning({ id: shiftInterests.id });
+  // A second click: the hand was up already, and the office knows.
+  if (!raised) return { ok: true };
+  await tellOfficeOfInterest(chefId, shiftId, findings.map((f) => f.label)).catch((e) =>
+    console.error("[shift-interest] office not told:", e),
+  );
+  return { ok: true };
 }
 
 export async function withdrawInterest(args: { chefId: string; shiftId: string }): Promise<void> {
@@ -265,22 +321,13 @@ export async function askAboutOpenShift(args: {
 }): Promise<void> {
   const q = args.question.trim().slice(0, 500);
   if (!q) return;
-  const [chef] = await db
-    .select({ name: chefs.fullName })
-    .from(chefs)
-    .where(eq(chefs.id, args.chefId))
-    .limit(1);
-  const [shift] = await db
-    .select({ role: shifts.roleNeeded, startsAt: shifts.startsAt, clientName: clients.companyName })
-    .from(shifts)
-    .innerJoin(clients, eq(clients.id, shifts.clientId))
-    .where(eq(shifts.id, args.shiftId))
-    .limit(1);
+  const chef = await db.query.chefs.findFirst({ where: eq(chefs.id, args.chefId) });
+  const shift = await shiftInWords(args.shiftId);
   if (!chef || !shift) return;
   await tellOffice("shift_alert", {
     type: "shift_question",
-    title: `${chef.name} heeft een vraag over een dienst`,
-    body: `${shift.role} bij ${shift.clientName} — ${amsterdamDayKey(shift.startsAt)}: "${q}"`,
+    title: `${chef.fullName} heeft een vraag over een dienst`,
+    body: `${shift}: "${q}"`,
     actionUrl: `/admin/business/shifts/${args.shiftId}`,
     entityType: "shifts",
     entityId: args.shiftId,
@@ -300,25 +347,7 @@ export function emergencyClaimEnabled(): boolean {
   return env.EMERGENCY_CLAIM_ENABLED === "true";
 }
 
-type ClaimRefusal = {
-  ok: false;
-  /** Each has a text for the chef under `shifts.claim` in the dictionaries. */
-  reason:
-    | "disabled"
-    | "not_found"
-    | "not_emergency"
-    | "closed"
-    | "opted_out"
-    | "blocked"
-    | "klant_blocked"
-    | "inactive"
-    | "level"
-    | "documents"
-    | "conflict"
-    | "already"
-    | "full";
-};
-export type ClaimResult = { ok: true; placementId: string } | ClaimRefusal;
+export type ClaimResult = { ok: true; placementId: string } | Refusal;
 
 export async function claimEmergencyShift(args: {
   chefId: string;
@@ -329,9 +358,7 @@ export async function claimEmergencyShift(args: {
   const shift = await db.query.shifts.findFirst({ where: eq(shifts.id, args.shiftId) });
   if (!shift) return { ok: false, reason: "not_found" };
   if (!shift.isEmergency) return { ok: false, reason: "not_emergency" };
-  if (["cancelled", "completed"].includes(shift.status) || shift.startsAt <= new Date()) {
-    return { ok: false, reason: "closed" };
-  }
+  if (isOver(shift)) return { ok: false, reason: "closed" };
 
   // CHEF-PR5: honour the chef's own emergency opt-in. The UI already hides
   // "Accepteer nu" for opted-out chefs; this guards a direct POST too (defence
@@ -339,26 +366,11 @@ export async function claimEmergencyShift(args: {
   const me = await db.query.chefs.findFirst({ where: eq(chefs.id, args.chefId) });
   if (!me?.availableForEmergency) return { ok: false, reason: "opted_out" };
 
-  const dayKey = amsterdamDayKey(shift.startsAt);
-  const blockedRows = await db
-    .select({ date: chefAvailability.date })
-    .from(chefAvailability)
-    .where(and(eq(chefAvailability.chefId, args.chefId), eq(chefAvailability.available, false)));
-  if (blockedRows.some((b) => amsterdamDayKey(b.date) === dayKey)) {
-    return { ok: false, reason: "blocked" };
-  }
-
-  // Klant-blacklist gate (Opus-review blocker): the claim inserts a CONFIRMED placement
-  // with no human in the loop — without this check a chef the klant blocked could
-  // self-confirm at exactly that klant. There is deliberately NO override on this path.
-  if (env.KLANT_BLACKLIST_GATE_ENABLED === "true" && (await isChefBlockedByShiftClient(args.shiftId, args.chefId))) {
-    return { ok: false, reason: "klant_blocked" };
-  }
-
-  // For the same reason the level and the papers count here whatever the office's own
-  // gates are set to: nobody looks at this chef before the client does.
+  // Nobody of the office looks at this chef before the client does. So the block list of the
+  // client, the level and the papers count here whatever the gates of the office are set to.
+  const client = await db.query.clients.findFirst({ where: eq(clients.id, shift.clientId) });
+  if (client?.blockedChefIds?.includes(args.chefId)) return { ok: false, reason: "klant_blocked" };
   if (me.status !== "active" || me.deletedAt) return { ok: false, reason: "inactive" };
-  if (!meetsLevel(me.vakniveau, shift.roleNeeded)) return { ok: false, reason: "level" };
   if (!(await assertChefDeployable(args.chefId)).deployable) return { ok: false, reason: "documents" };
 
   const now = new Date();
@@ -369,7 +381,7 @@ export async function claimEmergencyShift(args: {
     after: { shiftId: args.shiftId, chefId: args.chefId },
   });
   // First qualified chef wins: everything below runs for one chef at a time per shift.
-  const result = await withTx(async (tx): Promise<ClaimRefusal | { placementId: string; full: boolean }> => {
+  const result = await withTx(async (tx): Promise<Refusal | { placementId: string; full: boolean }> => {
     await lockForPlacement(tx, args);
     const [current] = await tx
       .select({ status: shifts.status, headcount: shifts.headcount })
@@ -387,8 +399,10 @@ export async function claimEmergencyShift(args: {
     if (onShift.some((p) => p.chefId === args.chefId && p.status !== "draft")) {
       return { ok: false, reason: "already" };
     }
-    const [block] = (await placementBlocks(tx, args.shiftId, [args.chefId])).get(args.chefId) ?? [];
-    if (block) return { ok: false, reason: block.kind === "full" ? "full" : "conflict" };
+    const block = (await checkPlacement(tx, args.shiftId, [args.chefId]))
+      .get(args.chefId)
+      ?.find((f) => f.kind === "level" || programPassesOver(f));
+    if (block) return refuse(block.kind);
     // Open offers hold their place too: the office is waiting for those answers.
     const taken = onShift.filter((p) => p.chefId !== args.chefId).length;
     if (taken >= current.headcount) return { ok: false, reason: "full" };
@@ -429,6 +443,9 @@ export async function claimEmergencyShift(args: {
   await notifyEmergencyClaim(args.chefId, args.shiftId, placementId).catch((e) =>
     console.error("[emergency-claim] notify failed:", e),
   );
+  await sendClientConfirmation(placementId).catch((e) =>
+    console.error("[emergency-claim] confirmation to the client failed:", e),
+  );
 
   return { ok: true, placementId };
 }
@@ -436,10 +453,8 @@ export async function claimEmergencyShift(args: {
 /** Losing-chef message: notify everyone with active interest (minus the winner)
  *  that the shift is filled, so nobody keeps waiting on a gone dienst. */
 async function notifyShiftFilledToInterested(shiftId: string, winnerChefId: string): Promise<void> {
-  const shift = await db.query.shifts.findFirst({ where: eq(shifts.id, shiftId) });
+  const shift = await shiftInWords(shiftId);
   if (!shift) return;
-  const client = await db.query.clients.findFirst({ where: eq(clients.id, shift.clientId) });
-  const when = amsterdamDayKey(shift.startsAt);
   const losers = await db
     .select({ userId: chefs.userId })
     .from(shiftInterests)
@@ -457,7 +472,7 @@ async function notifyShiftFilledToInterested(shiftId: string, winnerChefId: stri
       userId: l.userId,
       type: "shift_filled",
       title: "Dienst is vervuld",
-      body: `${shift.roleNeeded} bij ${client?.companyName ?? "een klant"} — ${when} is door een andere chef opgepakt.`,
+      body: `${shift}: door een andere chef opgepakt.`,
       actionUrl: "/chef/open",
       entityType: "shifts",
       entityId: shiftId,
@@ -468,15 +483,13 @@ async function notifyShiftFilledToInterested(shiftId: string, winnerChefId: stri
 /** Office alert + chef confirmation for a claimed emergency shift (best-effort). */
 async function notifyEmergencyClaim(chefId: string, shiftId: string, placementId: string): Promise<void> {
   const chef = await db.query.chefs.findFirst({ where: eq(chefs.id, chefId) });
-  const shift = await db.query.shifts.findFirst({ where: eq(shifts.id, shiftId) });
+  const shift = await shiftInWords(shiftId);
   if (!shift) return;
-  const client = await db.query.clients.findFirst({ where: eq(clients.id, shift.clientId) });
-  const when = amsterdamDayKey(shift.startsAt);
 
   await tellOffice("shift_alert", {
     type: "emergency_claimed",
     title: `${chef?.fullName ?? "Een chef"} heeft een spoeddienst geclaimd`,
-    body: `${shift.roleNeeded} bij ${client?.companyName ?? "een klant"} — ${when}`,
+    body: shift,
     actionUrl: `/admin/business/shifts/${shiftId}`,
     entityType: "placements",
     entityId: placementId,
@@ -487,7 +500,7 @@ async function notifyEmergencyClaim(chefId: string, shiftId: string, placementId
       userId: chef.userId,
       type: "shift_confirmed",
       title: "Je hebt de spoeddienst — bevestigd!",
-      body: `${shift.roleNeeded} bij ${client?.companyName ?? "een klant"} — ${when}`,
+      body: shift,
       actionUrl: `/chef/shifts/${placementId}`,
       entityType: "placements",
       entityId: placementId,
@@ -509,21 +522,26 @@ export async function listInterestedChefs(shiftId: string): Promise<InterestedCh
   return rows.map((r) => ({ chefId: r.chefId, name: r.name, since: r.since }));
 }
 
-async function tellOfficeOfInterest(chefId: string, shiftId: string): Promise<void> {
-  const [chef] = await db.select({ name: chefs.fullName }).from(chefs).where(eq(chefs.id, chefId)).limit(1);
-  const [shift] = await db
-    .select({ role: shifts.roleNeeded, startsAt: shifts.startsAt, clientName: clients.companyName })
-    .from(shifts)
-    .innerJoin(clients, eq(clients.id, shifts.clientId))
-    .where(eq(shifts.id, shiftId))
-    .limit(1);
+async function tellOfficeOfInterest(chefId: string, shiftId: string, findings: string[]): Promise<void> {
+  const chef = await db.query.chefs.findFirst({ where: eq(chefs.id, chefId) });
+  const shift = await shiftInWords(shiftId);
   if (!chef || !shift) return;
   await tellOffice("shift_alert", {
     type: "shift_interest",
-    title: `${chef.name} heeft interesse in een dienst`,
-    body: `${shift.role} bij ${shift.clientName} — ${amsterdamDayKey(shift.startsAt)}`,
+    title: `${chef.fullName} heeft interesse in een dienst`,
+    body: findings.length > 0 ? `${shift}. Let op: ${findings.join("; ")}` : shift,
     actionUrl: `/admin/business/shifts/${shiftId}`,
     entityType: "shifts",
     entityId: shiftId,
   });
+}
+
+/** "Sous-chef bij Hotel De Kade, zaterdag 12 juni, 17:00–01:00" */
+async function shiftInWords(shiftId: string): Promise<string | null> {
+  const [shift] = await db
+    .select({ role: shifts.roleNeeded, startsAt: shifts.startsAt, endsAt: shifts.endsAt, client: clients.companyName })
+    .from(shifts)
+    .innerJoin(clients, eq(clients.id, shifts.clientId))
+    .where(eq(shifts.id, shiftId));
+  return shift ? `${formatShiftRole(shift.role)} bij ${shift.client}, ${shortWhen(shift)}` : null;
 }

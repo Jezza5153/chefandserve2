@@ -5,30 +5,21 @@
  */
 import { and, eq, gte } from "drizzle-orm";
 
-import { ShiftCancelledByChefAdminEmail } from "@/emails/ShiftCancelledByChefAdminEmail";
-import { ShiftCancelledByChefClientEmail } from "@/emails/ShiftCancelledByChefClientEmail";
 import { recordAuditCore, stampFromRequest } from "@/lib/audit";
 import { cancelReasonLabel } from "@/lib/cancellation-severity";
 import { diffSeconds, recordChefEvent } from "@/lib/chef-events";
 import { db } from "@/lib/db/client";
-import { chefs, clients, notifications, placements, roles, shifts, userRoles, users } from "@/lib/db/schema";
+import { chefs, clients, notifications, placements, shifts } from "@/lib/db/schema";
 import { withTx } from "@/lib/db/tx";
-import { recipientsForClient } from "@/lib/domain/client-recipients";
 import { addPlacementComment } from "@/lib/domain/comments";
 import { checkPlacement, lockForPlacement } from "@/lib/domain/placement-guard";
+import { shortWhen, tellShiftNews } from "@/lib/domain/shift-news";
 import { recomputeShiftStatus } from "@/lib/domain/shift-status";
-import { formatDutchDateTime, formatDutchTime } from "@/lib/dutch-time";
-import { sendEmail } from "@/lib/email";
-import { env } from "@/lib/env";
-import {
-  createNotification,
-  enqueueIntegrationEvent,
-  notifyUser,
-  recordEmailMessage,
-} from "@/lib/integrations";
+import { nl } from "@/lib/i18n/dictionaries/nl";
+import { enqueueIntegrationEvent } from "@/lib/integrations";
 import { formatShiftRole } from "@/lib/labels";
-import { recipientsFor, tellOffice } from "@/lib/notifications";
-import { computeEffectivePermissionSet } from "@/lib/permissions";
+import { tellOffice } from "@/lib/notifications";
+import { rejectReason } from "@/lib/reject-reasons";
 
 /** The chef's own placement with its shift, or null when it is not theirs. */
 async function ownPlacement(chefUserId: string, placementId: string) {
@@ -73,7 +64,7 @@ export async function answerOffer(args: {
   chefUserId: string;
   placementId: string;
   answer: "accepted" | "rejected";
-  /** One-tap reason and own words, for a no. */
+  /** For a no: a key from REJECT_REASONS (anything else counts as no reason), and own words. */
   declineReason?: string | null;
   explanation?: string;
 }): Promise<OfferResult> {
@@ -81,7 +72,7 @@ export async function answerOffer(args: {
   if (!own) return { ok: false, error: "not-found" };
   const { placement, chef, shift } = own;
   const now = new Date();
-  const declineReason = args.answer === "rejected" ? args.declineReason || null : null;
+  const declineReason = args.answer === "rejected" ? rejectReason(args.declineReason) : null;
   const explanation = args.answer === "rejected" ? (args.explanation ?? "").trim() : "";
 
   const audit = await stampFromRequest({
@@ -117,7 +108,8 @@ export async function answerOffer(args: {
         status: args.answer,
         respondedAt: now,
         updatedAt: now,
-        ...(declineReason ? { declineReason } : {}),
+        // Also without a reason: the one of an earlier no does not count for this one.
+        ...(args.answer === "rejected" ? { declineReason } : {}),
       })
       .where(and(eq(placements.id, placement.id), eq(placements.status, "proposed")));
     await recordAuditCore(audit, tx);
@@ -132,6 +124,12 @@ export async function answerOffer(args: {
   if (explanation) {
     await keepReason(placement.id, args.chefUserId, `${chef.fullName} wees af. Reden: ${explanation}`);
   }
+  // The chosen reason, never the own words: those are often about health.
+  await tellShiftNews(args.answer === "accepted" ? "chef_says_yes" : "chef_says_no", {
+    shiftId: shift.id,
+    placements: [{ id: placement.id, was: "proposed" }],
+    reason: declineReason && nl.shiftDetail.decline.reasons[declineReason],
+  });
   await recordChefEvent({
     chefId: chef.id,
     eventType: args.answer === "accepted" ? "proposal_accepted" : "proposal_rejected",
@@ -162,7 +160,7 @@ async function tellOfficeOfRefusedYes({ placement, chef, shift, client }: OwnPla
   await tellOffice("shift_alert", {
     type,
     title: `${chef.fullName} wil werken, maar dat mag niet`,
-    body: `${formatShiftRole(shift.roleNeeded)} bij ${client.companyName}, ${whenOf(shift)}. ${chef.fullName} ${why}. Het voorstel staat nog open.`,
+    body: `${formatShiftRole(shift.roleNeeded)} bij ${client.companyName}, ${shortWhen(shift)}. ${chef.fullName} ${why}. Het voorstel staat nog open.`,
     actionUrl: `/admin/business/shifts/${shift.id}`,
     entityType: "placement",
     entityId: placement.id,
@@ -200,9 +198,9 @@ export async function cancelPlacementByChef(args: {
     resourceId: placement.id,
     after: { cancelReason: args.cancelReason, fromStatus: placement.status },
   });
-  const shiftStatus = await withTx(async (tx) => {
+  const cancelled = await withTx(async (tx) => {
     await lockForPlacement(tx, { chefId: chef.id, shiftId: shift.id });
-    const cancelled = await tx
+    const updated = await tx
       .update(placements)
       .set({ status: "cancelled", cancelledAt: now, cancelReason: args.cancelReason, updatedAt: now })
       .where(
@@ -213,11 +211,12 @@ export async function cancelPlacementByChef(args: {
         ),
       )
       .returning({ id: placements.id });
-    if (cancelled.length === 0) return null;
+    if (updated.length === 0) return false;
     await recordAuditCore(audit, tx);
-    return recomputeShiftStatus(shift.id, tx);
+    await recomputeShiftStatus(shift.id, tx);
+    return true;
   });
-  if (!shiftStatus) return { ok: false, error: "stale" };
+  if (!cancelled) return { ok: false, error: "stale" };
 
   const reason = `${cancelReasonLabel(args.cancelReason)}: ${explanation}`;
   await keepReason(placement.id, args.chefUserId, `${chef.fullName} annuleerde. Reden: ${reason}`);
@@ -238,148 +237,10 @@ export async function cancelPlacementByChef(args: {
     payload: { cancelReason: args.cancelReason, fromStatus: placement.status, shiftId: shift.id },
   });
 
-  const news: CancelNews = {
-    ...own,
-    when: whenOf(shift),
-    hoursUntil: (shift.startsAt.getTime() - now.getTime()) / 3_600_000,
+  await tellShiftNews("chef_cancels", {
+    shiftId: shift.id,
+    placements: [{ id: placement.id, was: placement.status }],
     reason,
-    isOpen: shiftStatus === "open",
-  };
-  // The client first: the mail to the office says whether the client knows.
-  const clientMailed = await tellClient(news).catch((e) => {
-    console.error("[chef-cancel] client not told:", e);
-    return false;
   });
-  await mailOffice(news, clientMailed).catch((e) => console.error("[chef-cancel] office not mailed:", e));
-  await alertPlanners(news).catch((e) => console.error("[chef-cancel] planners not alerted:", e));
   return { ok: true };
-}
-
-type CancelNews = OwnPlacement & {
-  when: string;
-  hoursUntil: number;
-  reason: string;
-  /** False when enough other chefs are confirmed. */
-  isOpen: boolean;
-};
-
-function whenOf(shift: { startsAt: Date; endsAt: Date }): string {
-  const start = formatDutchDateTime(shift.startsAt, { weekday: "long", day: "numeric", month: "long" });
-  return `${start}–${formatDutchTime(shift.endsAt)}`;
-}
-
-/** Everyone in the office who may plan. */
-async function planners(): Promise<string[]> {
-  const rows = await db
-    .select({ id: users.id, role: roles.key })
-    .from(users)
-    .innerJoin(userRoles, eq(userRoles.userId, users.id))
-    .innerJoin(roles, eq(roles.id, userRoles.roleId))
-    .where(and(eq(users.kind, "internal"), eq(users.status, "active")));
-  const roleKeys = new Map<string, string[]>();
-  for (const r of rows) roleKeys.set(r.id, [...(roleKeys.get(r.id) ?? []), r.role]);
-  const ids: string[] = [];
-  for (const [id, keys] of roleKeys) {
-    if ((await computeEffectivePermissionSet(id, keys)).has("shifts.write")) ids.push(id);
-  }
-  return ids;
-}
-
-function untilStart(n: CancelNews): string {
-  const hours = Math.round(n.hoursUntil);
-  if (n.hoursUntil <= 0) return "De dienst is al begonnen.";
-  return hours < 1 ? "De dienst begint binnen een uur." : `Nog ${hours} uur tot de start.`;
-}
-
-async function alertPlanners(n: CancelNews): Promise<void> {
-  const { placement, chef, shift, client, when } = n;
-  for (const userId of await planners()) {
-    // No reason here: a push is readable on a locked phone.
-    await notifyUser({
-      userId,
-      type: "shift_cancelled_by_chef",
-      title: `${chef.fullName} annuleert bij ${client.companyName}`,
-      body: `${when}. ${untilStart(n)} ${n.isOpen ? "De dienst staat open: zoek een vervanger." : ""}`.trim(),
-      actionUrl: `/admin/business/shifts/${shift.id}`,
-      entityType: "placement",
-      entityId: placement.id,
-      push: true,
-    });
-  }
-}
-
-async function mailOffice(n: CancelNews, clientMailed: boolean): Promise<void> {
-  const { placement, chef, shift, client, when } = n;
-  const to = await recipientsFor("chef_submission_received");
-  if (to.length === 0) return;
-  const send = await sendEmail({
-    to,
-    subject: `${n.hoursUntil < 24 ? "SPOED: " : ""}${chef.fullName} annuleert bij ${client.companyName} (${when})`,
-    react: ShiftCancelledByChefAdminEmail({
-      chefName: chef.fullName,
-      clientName: client.companyName,
-      shiftWhen: when,
-      shiftRole: formatShiftRole(shift.roleNeeded),
-      untilStart: untilStart(n),
-      reason: n.reason,
-      isOpen: n.isOpen,
-      clientMailed,
-      shiftUrl: `${env.NEXT_PUBLIC_APP_URL}/admin/business/shifts/${shift.id}`,
-    }),
-  });
-  if (!send.ok) return;
-  for (const toEmail of to) {
-    await recordEmailMessage({
-      providerMessageId: send.id,
-      toEmail,
-      template: "ShiftCancelledByChefAdminEmail",
-      eventKey: "placement_chef_cancelled",
-      entityType: "placement",
-      entityId: placement.id,
-    });
-  }
-}
-
-/** True when the client got the mail. */
-async function tellClient(n: CancelNews): Promise<boolean> {
-  const { placement, chef, shift, client, when } = n;
-  if (client.userId) {
-    await createNotification({
-      userId: client.userId,
-      type: "shift_cancelled_by_chef",
-      title: `${chef.fullName} is verhinderd`,
-      body: `Dienst op ${when}. Chef & Serve zoekt vervanging.`,
-      actionUrl: `/client/shifts/${shift.id}`,
-      entityType: "placement",
-      entityId: placement.id,
-    });
-  }
-  // "generic": a client cannot switch this one off.
-  const to = await recipientsForClient(client.id, "generic");
-  if (to.length === 0) return false;
-  const send = await sendEmail({
-    to,
-    subject: `Chef verhinderd: ${when}`,
-    react: ShiftCancelledByChefClientEmail({
-      clientContactName: client.contactName,
-      companyName: client.companyName,
-      chefName: chef.fullName,
-      shiftWhen: when,
-      hoursUntilShift: n.hoursUntil,
-      hubUrl: `${env.NEXT_PUBLIC_APP_URL}/client/shifts/${shift.id}`,
-    }),
-  });
-  if (!send.ok) return false;
-  for (const toEmail of to) {
-    await recordEmailMessage({
-      providerMessageId: send.id,
-      toEmail,
-      template: "ShiftCancelledByChefClientEmail",
-      eventKey: "placement_chef_cancelled",
-      entityType: "placement",
-      entityId: placement.id,
-      userId: client.userId ?? undefined,
-    });
-  }
-  return true;
 }

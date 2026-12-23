@@ -110,7 +110,7 @@ test("the same stored amount is in the mails, the payroll batch and its file, an
   assert.deepEqual([waiting!.chefCents, waiting!.clientCents], [23_637, 37_988]);
   const page = await payrollPage();
   assert.match(page, /Gaat mee: 1 dienst, € 236,37 voor de chefs, waarvan € 26,37 toeslag/);
-  assert.match(page, /Op de factuur komt de toeslag nog niet vanzelf/);
+  assert.match(page, /toeslag klant.{1,3}komt vanzelf op de factuur/);
   assert.match(await payoutMail(t), /Samen € 236,37 voor de chefs, waarvan € 26,37 toeslag\./);
 
   assert.match(await redirectOf(createBatchAction(form(july))), /ok=created/);

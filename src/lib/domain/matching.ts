@@ -25,7 +25,7 @@ import {
 } from "@/lib/db/schema";
 import { getReliabilityForChefs, type ChefReliabilitySignal } from "@/lib/chef-events";
 import { recordAuditCore } from "@/lib/audit";
-import { BEDIENING_LADDER, meetsLevel, VAKNIVEAU_LADDER } from "@/lib/domain/chef-level";
+import { BEDIENING_LADDER, VAKNIVEAU_LADDER } from "@/lib/domain/chef-level";
 import { recipientsForClient } from "@/lib/domain/client-recipients";
 import {
   checkPlacement,
@@ -43,12 +43,10 @@ import { amsterdamCalendarDayUTC, formatDutchDay, formatDutchTime } from "@/lib/
 import { estimateTravel } from "@/lib/domain/travel";
 import { sendEmail, formatShiftWhen } from "@/lib/email";
 import { env } from "@/lib/env";
-import { formatChefRole } from "@/lib/labels";
+import { formatChefRole, formatShiftRole } from "@/lib/labels";
 import { createNotification, notifyUser, recordEmailMessage } from "@/lib/integrations";
 import { ChefProposedKlantEmail } from "@/emails/ChefProposedKlantEmail";
 import { ShiftProposedEmail } from "@/emails/ShiftProposedEmail";
-
-export { meetsLevel };
 
 /* ----- scoring helpers --------------------------------------------- */
 
@@ -831,22 +829,6 @@ export async function chefIsInActiveShift(chefId: string, at: Date = new Date())
   return !!row;
 }
 
-/**
- * Is this chef on the klant-blacklist of the shift's klant? The blocklist was a
- * ranking-time filter only — audit finding: a blocked chef could still be proposed,
- * drafted-and-published, or AI-proposed at the klant that blocked them. This is the
- * shared guard for those seams.
- */
-export async function isChefBlockedByShiftClient(shiftId: string, chefId: string): Promise<boolean> {
-  const [row] = await db
-    .select({ blocked: clients.blockedChefIds })
-    .from(shifts)
-    .innerJoin(clients, eq(clients.id, shifts.clientId))
-    .where(eq(shifts.id, shiftId))
-    .limit(1);
-  return (row?.blocked ?? []).includes(chefId);
-}
-
 /** Outcome of {@link proposePlacement}. `already_proposed` means a live
  * (proposed/accepted/confirmed) or finished row already exists — nothing changed, no
  * second notification fires. `proposed` covers a fresh row AND a re-proposal
@@ -1037,18 +1019,19 @@ export async function sendProposalNotifications(placementId: string): Promise<vo
   const shift = await db.query.shifts.findFirst({ where: eq(shifts.id, placement.shiftId) });
   if (!shift) return;
   const client = await db.query.clients.findFirst({ where: eq(clients.id, shift.clientId) });
+  const role = formatShiftRole(shift.roleNeeded);
 
   // 1. Chef email
   if (chef?.email) {
     const placementUrl = `${env.NEXT_PUBLIC_APP_URL}/chef/shifts/${placementId}`;
     const send = await sendEmail({
       to: chef.email,
-      subject: `Nieuwe shift bij ${client?.companyName ?? "een klant"} — ${shift.roleNeeded}`,
+      subject: `Nieuwe shift bij ${client?.companyName ?? "een klant"} — ${role}`,
       react: ShiftProposedEmail({
         chefName: chef.fullName,
         clientName: client?.companyName ?? "Onze klant",
         shiftWhen: formatShiftWhen(shift.startsAt, shift.endsAt),
-        shiftRole: shift.roleNeeded,
+        shiftRole: role,
         shiftCity: shift.city,
         shiftRateEur: shift.chefRateCents ? shift.chefRateCents / 100 : null,
         shiftNotes: shift.chefVisibleNotes,
@@ -1082,7 +1065,7 @@ export async function sendProposalNotifications(placementId: string): Promise<vo
       userId: chef.userId,
       type: "shift_proposed",
       title: `Nieuwe shift bij ${client?.companyName ?? "een klant"}`,
-      body: `${shift.roleNeeded} — ${formatShiftWhen(shift.startsAt, shift.endsAt)}`,
+      body: `${role} — ${formatShiftWhen(shift.startsAt, shift.endsAt)}`,
       actionUrl: `/chef/shifts/${placementId}`,
       entityType: "placements",
       entityId: placementId,
@@ -1110,15 +1093,15 @@ export async function sendProposalNotifications(placementId: string): Promise<vo
     if (to.length > 0 && chef) {
       const send = await sendEmail({
         to,
-        subject: `Voorgestelde chef voor ${shift.roleNeeded} — ${formatShiftWhen(shift.startsAt, shift.endsAt)}`,
+        subject: `Voorgestelde chef voor ${role} — ${formatShiftWhen(shift.startsAt, shift.endsAt)}`,
         react: ChefProposedKlantEmail({
           contactName: client.contactName,
           companyName: client.companyName,
           chefName: chef.fullName,
-          chefVakniveau: chef.vakniveau,
+          chefVakniveau: chef.vakniveau && formatChefRole(chef.vakniveau),
           chefYears: chef.yearsExperience,
           shiftWhen: formatShiftWhen(shift.startsAt, shift.endsAt),
-          shiftRole: shift.roleNeeded,
+          shiftRole: role,
           hubUrl,
         }),
       });
@@ -1139,7 +1122,7 @@ export async function sendProposalNotifications(placementId: string): Promise<vo
       await createNotification({
         userId: client.userId,
         type: "chef_proposed",
-        title: `Voorgestelde chef voor ${shift.roleNeeded}`,
+        title: `Voorgestelde chef voor ${role}`,
         body: "Bekijk het voorstel en stuur eventueel een opmerking.",
         actionUrl: `/client/shifts/${shift.id}`,
         entityType: "placements",

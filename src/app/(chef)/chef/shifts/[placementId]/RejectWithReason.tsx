@@ -4,6 +4,7 @@ import { useState } from "react";
 
 import { fieldClass } from "@/components/forms/Fields";
 import { useT } from "@/lib/i18n/LocaleProvider";
+import { REJECT_REASONS } from "@/lib/reject-reasons";
 
 /**
  * RejectWithReason — small toggle-reveal so chef can add a reason when
@@ -13,19 +14,6 @@ type Props = {
   placementId: string;
   respondAction: (formData: FormData) => Promise<void> | void;
 };
-
-/** Decline-reason enum values — server-validated; labels come from the dict. */
-const DECLINE_REASONS = [
-  "te_ver",
-  "verkeerd_tijdstip",
-  "al_bezet",
-  "type_keuken",
-  "geen_ontbijt",
-  "geen_hotel",
-  "klant_nee",
-  "tarief",
-  "anders",
-] as const;
 
 export function RejectWithReason({ placementId, respondAction }: Props) {
   const t = useT();
@@ -50,7 +38,7 @@ export function RejectWithReason({ placementId, respondAction }: Props) {
           {t.shiftDetail.decline.reasonPrompt}
         </legend>
         <div className="flex flex-wrap gap-1.5">
-          {DECLINE_REASONS.map((v) => (
+          {REJECT_REASONS.map((v) => (
             <label key={v} className="cursor-pointer">
               <input type="radio" name="declineReason" value={v} className="peer sr-only" />
               <span className="inline-block rounded-full border border-ink-200 bg-white px-3 py-1 font-ui text-[10px] font-medium uppercase tracking-[0.12em] text-ink-600 hover:border-burgundy peer-checked:border-burgundy peer-checked:bg-burgundy peer-checked:text-white">

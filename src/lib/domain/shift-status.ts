@@ -39,18 +39,16 @@ type Conn = typeof db | TxConn;
 type ShiftStatus = "request" | "open" | "filled" | "completed" | "cancelled";
 
 /**
- * Cancel a shift + every still-live placement on it, atomically. PURE DB work
- * (no emails, no notifications, no audit) so it can be dropped into any caller's
- * `withTx` — the admin "Dienst annuleren" action AND the approve-a-cancel-request
- * path both reuse this so the cancel semantics stay in one place.
+ * Cancel a shift + every still-live placement on it, atomically. PURE DB work (no emails, no
+ * notifications, no audit). To cancel a shift for somebody use `shift-cancel.ts`: that one refuses
+ * when there are hours, and tells the chefs.
  *
- * Guards against double-cancel (`status != 'cancelled'`); returns whether the
- * shift was actually flipped. Confirmed chefs that need a heads-up can be
- * re-derived post-commit (cancelled placements with `confirmedAt` set).
+ * Guards against double-cancel (`status != 'cancelled'`); returns whether the shift was actually
+ * flipped. Who was on it has to be read before: afterwards everybody is `cancelled`, also a chef
+ * who had dropped out earlier.
  *
- * Takes a `TxConn` (not the union) because both call-sites run it inside a
- * `withTx` and it uses `.returning()`, whose overload differs between the
- * http + serverless drivers.
+ * Takes a `TxConn` (not the union) because it uses `.returning()`, whose overload differs between
+ * the http + serverless drivers.
  */
 export async function cancelShiftAndPlacements(
   shiftId: string,

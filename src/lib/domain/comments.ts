@@ -20,7 +20,8 @@ import { and, asc, eq, inArray } from "drizzle-orm";
 
 import { db } from "@/lib/db/client";
 import { recordAuditFromRequest } from "@/lib/audit";
-import { placementComments } from "@/lib/db/schema";
+import { placementComments, placements } from "@/lib/db/schema";
+import { tellShiftNews, type ShiftNewsReport } from "@/lib/domain/shift-news";
 
 export type CommentAuthorKind = "client" | "admin" | "chef" | "system";
 export type CommentVisibility = "internal" | "client_visible" | "chef_visible";
@@ -82,6 +83,32 @@ export async function addPlacementComment(
     );
     return { ok: false, error: "insert-failed" };
   }
+}
+
+/**
+ * What the office writes in the thread. The chef or the client it is for hears that it is there;
+ * an internal note goes to nobody. `news` says who has heard it and who has not (`newsInWords`).
+ */
+export async function sendOfficeMessage(args: {
+  placementId: string;
+  authorUserId: string;
+  visibility: CommentVisibility;
+  body: string;
+}): Promise<{ ok: true; id: string; news: ShiftNewsReport } | Extract<AddCommentResult, { ok: false }>> {
+  const res = await addPlacementComment({ ...args, authorKind: "admin" });
+  if (!res.ok) return res;
+  const nobody: ShiftNewsReport = { told: [], notTold: [] };
+  if (args.visibility === "internal") return { ...res, news: nobody };
+  const [placement] = await db
+    .select({ shiftId: placements.shiftId, was: placements.status })
+    .from(placements)
+    .where(eq(placements.id, args.placementId));
+  if (!placement) return { ...res, news: nobody };
+  const news = await tellShiftNews(
+    args.visibility === "chef_visible" ? "office_message_chef" : "office_message_client",
+    { shiftId: placement.shiftId, placements: [{ id: args.placementId, was: placement.was }], message: args.body.trim() },
+  );
+  return { ...res, news };
 }
 
 /**

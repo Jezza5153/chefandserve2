@@ -56,7 +56,8 @@ export async function POST(req: Request): Promise<Response> {
     if (res.status === "already_proposed") {
       return NextResponse.json({ ok: true, message: "Was al voorgesteld." });
     }
-    return NextResponse.json({ ok: true, message: "Voorgesteld — de chef krijgt de aanvraag." });
+    const letOp = res.warnings.length > 0 ? ` Let op: ${res.warnings.join("; ")}.` : "";
+    return NextResponse.json({ ok: true, message: `Voorgesteld — de chef krijgt de aanvraag.${letOp}` });
   } catch (e) {
     console.error("[ai/shortlist/propose]", e instanceof Error ? e.message : e);
     return NextResponse.json({ ok: false, message: "Kon niet voorstellen — probeer het via de dienst." }, { status: 500 });

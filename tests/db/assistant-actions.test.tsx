@@ -33,6 +33,7 @@ import { useDatabase } from "../_support/db";
 import { makeChef, makeClient, makeHours, makeJob, makePlacement, makeShift, makeUser, signIn } from "../_support/factories";
 import { login, mails, mailService } from "../_support/preload";
 import { assistantOn, decide, open, send, settings } from "./_assistant";
+import { actor, ask } from "./_tools";
 
 useDatabase();
 
@@ -275,6 +276,52 @@ test("cancelling a placement says how the chef hears it, or that nobody does", a
   await db.update(chefs).set({ userId: user.id }).where(eq(chefs.id, chef.id));
   assert.deepEqual((await card()).recipients, [`${chef.fullName} (melding in de app)`]);
   assert.doesNotMatch((await card()).warning!, /Niemand/);
+});
+
+test("the card names everybody who gets a message when a chef is taken off or written to", async (t) => {
+  const { chef, client, placement } = await makeJob();
+  await db.update(chefs).set({ userId: (await makeUser({ kind: "chef" })).id }).where(eq(chefs.id, chef.id));
+  await db.update(clients).set({ userId: (await makeUser({ kind: "client" })).id }).where(eq(clients.id, client.id));
+  const card = async (name: string, input: object) => {
+    const prepared = await prepareAction(buildRegistry().get(name)!, { placementId: placement.id, ...input }, "u");
+    assert.ok(prepared.ok);
+    return prepared.card;
+  };
+  const recipients = async (name: string, input: object) => (await card(name, input)).recipients.join(" | ");
+  const note = { body: "Tot morgen", visibility: "client_visible" };
+  assert.equal(await recipients("placements.reply", note), "");
+  assert.equal((await card("placements.reply", note)).warning, "Niemand krijgt hiervan bericht.");
+
+  settings(t, { SHIFT_NEWS_CHEF_ENABLED: "true", SHIFT_NEWS_CLIENT_ENABLED: "true" });
+  const off = await recipients("placements.cancel", {});
+  for (const part of [chef.email!, client.email!, `${client.companyName} (melding in het portaal)`]) {
+    assert.ok(off.includes(part), `${part} in ${off}`);
+  }
+  assert.ok((await recipients("placements.reply", note)).includes(client.email!));
+  assert.equal((await card("placements.reply", note)).warning, undefined);
+  assert.equal(await recipients("placements.reply", { ...note, visibility: "chef_visible" }), `${chef.fullName} (melding in de app)`);
+  assert.equal(await recipients("placements.reply", { ...note, visibility: "internal" }), "");
+
+  // Nobody can say yes to an offer that is not there any more, so the client has nothing to hear.
+  await db.update(placements).set({ status: "proposed" }).where(eq(placements.id, placement.id));
+  assert.ok(!(await recipients("placements.cancel", {})).includes(client.email!));
+
+  // The client does not see a concept, so there is nothing to open.
+  await db.update(placements).set({ status: "draft" }).where(eq(placements.id, placement.id));
+  assert.equal(await recipients("placements.reply", note), "");
+});
+
+test("the assistant says who still has to be called, and what to look out for", async () => {
+  const ctx = await actor();
+  const { chef, client, shift, placement } = await makeJob();
+  const cancelled = await ask("placements.cancel", { placementId: placement.id }, ctx);
+  assert.match(cancelled.summary, new RegExp(`^Plaatsing geannuleerd\\. Geen bericht gestuurd aan ${chef.fullName} .*${client.companyName}.*Bel zelf\\.$`));
+  const proposed = await ask("placements.propose", { shiftId: shift.id, chefId: chef.id }, ctx);
+  assert.match(proposed.summary, /Let op: geen niveau ingevuld/);
+  await db.update(placements).set({ status: "accepted" }).where(eq(placements.id, placement.id));
+  assert.match((await ask("placements.confirm", { placementId: placement.id }, ctx)).summary, /Let op: geen niveau ingevuld/);
+  const reply = await ask("placements.reply", { placementId: placement.id, body: "Tot morgen", visibility: "client_visible" }, ctx);
+  assert.match(reply.summary, new RegExp(`Geen bericht gestuurd aan ${client.companyName}`));
 });
 
 test("a roster card holds for the dates on it, not for the week in which somebody says yes", async (t) => {

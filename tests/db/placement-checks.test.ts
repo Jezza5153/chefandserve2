@@ -6,24 +6,42 @@ import { eq, sql } from "drizzle-orm";
 
 import { placementsConfirm, placementsPropose } from "@/lib/ai/tools/placements";
 import { db } from "@/lib/db/client";
-import { auditLog, chefDocuments, chefs, clients, notifications, placements, shifts } from "@/lib/db/schema";
+import {
+  auditLog,
+  chefAvailability,
+  chefDocuments,
+  chefs,
+  clients,
+  notifications,
+  placements,
+  shiftInterests,
+  shifts,
+} from "@/lib/db/schema";
 import { withTx } from "@/lib/db/tx";
 import { draftPlacement, proposePlacement } from "@/lib/domain/matching";
 import { lockForPlacement } from "@/lib/domain/placement-guard";
 import { transitionPlacement } from "@/lib/domain/placement-transition";
 import { confirmAcceptedForPeriod, publishDraftsForPeriod } from "@/lib/domain/roster-publish";
-import { claimEmergencyShift, listOpenShiftsForChef } from "@/lib/domain/shift-interests";
+import {
+  askAboutOpenShift,
+  claimEmergencyShift,
+  expressInterest,
+  listOpenShiftsForChef,
+  withdrawInterest,
+} from "@/lib/domain/shift-interests";
 import { env } from "@/lib/env";
 
 import { useDatabase } from "../_support/db";
-import { makeChef, makeClient, makePlacement, makeShift, makeUser } from "../_support/factories";
-import { mails, transaction } from "../_support/preload";
+import { makeChef, makeClient, makePlacement, makeShift, makeUser, signIn } from "../_support/factories";
+import { mails, mailService, transaction } from "../_support/preload";
 
 useDatabase();
 const flags = env as Record<string, unknown>;
 beforeEach(() => void (flags.EMERGENCY_CLAIM_ENABLED = "true"));
 afterEach(() => {
-  for (const f of ["EMERGENCY_CLAIM_ENABLED", "KLANT_BLACKLIST_GATE_ENABLED", "COMPLIANCE_HARDGATE_ENABLED"]) {
+  for (const f of [
+    "EMERGENCY_CLAIM_ENABLED", "KLANT_BLACKLIST_GATE_ENABLED", "COMPLIANCE_HARDGATE_ENABLED", "WORKING_TIME_HARDGATE_ENABLED",
+  ]) {
     delete flags[f];
   }
 });
@@ -32,6 +50,8 @@ const START = new Date("2099-07-01T08:00:00Z"); // 10:00 in Amsterdam
 const hoursLater = (h: number) => new Date(START.getTime() + h * 3600_000);
 const PERIOD = { startUtc: hoursLater(-24), endUtc: hoursLater(48) };
 const REASON = "Klant en chef weten ervan, dienst schuift op";
+/** For the office to know. It stops nothing. */
+const NO_LEVEL = "geen niveau ingevuld: vul het aan op het chefprofiel";
 
 const newShift = async (v: Partial<typeof shifts.$inferInsert> = {}) =>
   makeShift({ clientId: (await makeClient()).id, startsAt: START, ...v });
@@ -210,7 +230,7 @@ test("the office can confirm one chef too many with a reason, and that is on rec
     blockers: ["dienst is al vol: 1 van 1 chefs bevestigd"],
   });
   assert.equal(mails.length, 0);
-  assert.deepEqual(await confirm(REASON), { ok: true, changed: true });
+  assert.deepEqual(await confirm(REASON), { ok: true, changed: true, warnings: [NO_LEVEL] });
   assert.deepEqual((await auditOf("placements.compliance_override"))[0], {
     reason: REASON,
     blockers: ["dienst is al vol: 1 van 1 chefs bevestigd"],
@@ -240,7 +260,59 @@ test("confirming asks for papers and status once that switch is on", async () =>
   assert.ok("blockers" in res && res.blockers?.includes("Ontbreekt: ID-kopie"));
   assert.equal((await rowOf(p.id)).status, "accepted");
   const override = { overriddenBy: actor.id, reason: "Kopie ligt op kantoor, vandaag erin" };
-  assert.deepEqual(await confirm({ override }), { ok: true, changed: true });
+  assert.deepEqual(await confirm({ override }), { ok: true, changed: true, warnings: [NO_LEVEL] });
+});
+
+test("a day off that comes in after the offer is asked about again at the yes and at the confirm", async () => {
+  const shift = await newShift();
+  const chef = await makeChef({ vakniveau: "sous_chef" });
+  const actor = await makeUser();
+  const p = await makePlacement({ shiftId: shift.id, chefId: chef.id, status: "proposed" });
+  await db.insert(chefAvailability).values({ chefId: chef.id, date: new Date("2099-07-01"), available: false });
+  const override = { overriddenBy: actor.id, reason: REASON };
+  for (const newStatus of ["accepted", "confirmed"] as const) {
+    const go = (extra = {}) => transitionPlacement({ placementId: p.id, newStatus, actorUserId: actor.id, ...extra });
+    const res = await go();
+    assert.ok(!res.ok && /heeft wo 1 jul geblokkeerd/.test(res.blockers!.join()), newStatus);
+    assert.deepEqual(await go({ override }), { ok: true, changed: true });
+  }
+  assert.deepEqual((await auditOf("placements.compliance_override")).map((a) => a.phase), ["accept", "confirm"]);
+});
+
+test("too little rest is a warning at the confirm; with the switch on no reason gets past it", async () => {
+  const shift = await newShift();
+  const chef = await makeChef({ vakniveau: "sous_chef" });
+  const actor = await makeUser();
+  // Done at 04:00, and this shift starts at 10:00.
+  await makePlacement({ shiftId: (await newShift({ startsAt: hoursLater(-14) })).id, chefId: chef.id });
+  const p = await makePlacement({ shiftId: shift.id, chefId: chef.id, status: "accepted" });
+  const confirm = () =>
+    transitionPlacement({
+      placementId: p.id,
+      newStatus: "confirmed",
+      actorUserId: actor.id,
+      override: { overriddenBy: actor.id, reason: REASON },
+    });
+  flags.WORKING_TIME_HARDGATE_ENABLED = "true";
+  const stopped = await confirm();
+  assert.ok(!stopped.ok && stopped.blockers!.length > 0);
+  assert.equal((await rowOf(p.id)).status, "accepted");
+
+  delete flags.WORKING_TIME_HARDGATE_ENABLED;
+  const res = await confirm();
+  assert.ok(res.ok && res.warnings?.some((w) => /rust/.test(w)), JSON.stringify(res));
+});
+
+test("saying no, or taking a chef off, is never stopped by a check", async () => {
+  const shift = await newShift();
+  await makePlacement({ shiftId: shift.id, chefId: (await makeChef()).id });
+  const chef = await busyChef();
+  const actor = await makeUser();
+  for (const [status, newStatus] of [["proposed", "rejected"], ["confirmed", "cancelled"]] as const) {
+    const p = await makePlacement({ shiftId: (await newShift()).id, chefId: chef.id, status });
+    const res = await transitionPlacement({ placementId: p.id, newStatus, actorUserId: actor.id });
+    assert.ok(res.ok && res.changed);
+  }
 });
 
 test("confirming a whole period stops when a shift is full", async () => {
@@ -435,4 +507,138 @@ test("a chef with another shift at that time cannot take an urgent one", async (
   await makePlacement({ shiftId: (await newShift()).id, chefId: chef.id });
   assert.equal(await claim(chef.id, (await urgent()).id), "conflict");
   assert.equal((await db.select().from(notifications)).length, 0);
+});
+
+test("the block list of the client, a day off and the limits of the law close an urgent shift, whatever the switches are", async () => {
+  const blocked = await readyChef();
+  const shift = await urgent();
+  await db.update(clients).set({ blockedChefIds: [blocked.id] }).where(eq(clients.id, shift.clientId));
+  assert.equal(await claim(blocked.id, shift.id), "klant_blocked");
+
+  const away = await readyChef();
+  await db.insert(chefAvailability).values({ chefId: away.id, date: new Date("2099-07-01"), available: false });
+  assert.equal(await claim(away.id, shift.id), "blocked");
+
+  const tired = await readyChef();
+  await makePlacement({ shiftId: (await newShift({ startsAt: hoursLater(-14) })).id, chefId: tired.id });
+  assert.equal(await claim(tired.id, shift.id), "working_time");
+  assert.equal(await db.$count(placements, eq(placements.shiftId, shift.id)), 0);
+  assert.equal(mails.length, 0);
+});
+
+test("the client hears which chef took the urgent shift, once", async () => {
+  const user = await makeUser({ kind: "client" });
+  const client = await makeClient({ userId: user.id });
+  const shift = await urgent({ clientId: client.id });
+  const chef = await readyChef();
+  assert.equal(await claim(chef.id, shift.id), "ok");
+  assert.equal(await claim(chef.id, shift.id), "full");
+  const letters = mails.filter((m) => m.to.includes(client.email!));
+  assert.equal(letters.length, 1);
+  assert.match(letters[0]!.html, new RegExp(chef.fullName));
+  assert.equal(await db.$count(notifications, eq(notifications.userId, user.id)), 1);
+});
+
+test("a mail to the client that fails does not take the urgent shift back", async () => {
+  mailService.refuse = "limit";
+  const chef = await readyChef();
+  const shift = await urgent();
+  assert.equal(await claim(chef.id, shift.id), "ok");
+  assert.equal(await shiftStatusOf(shift.id), "filled");
+});
+
+/* ----- raising a hand for an open shift --------------------------------------------- */
+
+test("a chef can only raise a hand for a shift that is open to that chef", async () => {
+  const chef = await makeChef({ vakniveau: "sous_chef" });
+  const cases: [string, string][] = [
+    [(await newShift({ status: "cancelled" })).id, "closed"],
+    [(await newShift({ startsAt: new Date(Date.now() - 3600_000) })).id, "closed"],
+    ["does-not-exist", "not_found"],
+  ];
+  const full = await newShift();
+  await makePlacement({ shiftId: full.id, chefId: (await makeChef()).id });
+  cases.push([full.id, "full"]);
+  for (const [shiftId, reason] of cases) {
+    assert.deepEqual(await expressInterest({ chefId: chef.id, shiftId }), { ok: false, reason });
+  }
+
+  const open = await newShift();
+  await makePlacement({ shiftId: (await newShift()).id, chefId: chef.id });
+  assert.deepEqual(await expressInterest({ chefId: chef.id, shiftId: open.id }), { ok: false, reason: "conflict" });
+  assert.equal(await db.$count(shiftInterests), 0);
+  assert.equal(await db.$count(notifications), 0);
+});
+
+test("a hand that is raised rings at the office, in words, with what it should know", async () => {
+  await signIn({ role: "owner" });
+  const client = await makeClient({ companyName: "Hotel Zee" });
+  const shift = await newShift({ clientId: client.id });
+  const chef = await makeChef({ vakniveau: "commis" });
+  assert.deepEqual(await expressInterest({ chefId: chef.id, shiftId: shift.id }), { ok: true });
+  await askAboutOpenShift({ chefId: chef.id, shiftId: shift.id, question: "Is er parkeerplek?" });
+  const bodies = (await db.select().from(notifications)).map((n) => n.body!);
+  const WHAT = "Sous-chef bij Hotel Zee, woensdag 1 juli, 10:00–18:00";
+  assert.ok(bodies[0]!.startsWith(`${WHAT}. Let op: niveau lager dan gevraagd`), bodies[0]);
+  assert.equal(bodies[1], `${WHAT}: "Is er parkeerplek?"`);
+});
+
+test("a hand that is up already does not ring again; taken down and raised again does", async () => {
+  await signIn({ role: "owner" });
+  const shift = await newShift();
+  const on = { chefId: (await makeChef()).id, shiftId: shift.id };
+  const rings = () => db.$count(notifications);
+  assert.deepEqual(await expressInterest(on), { ok: true });
+  assert.deepEqual(await expressInterest(on), { ok: true });
+  assert.equal(await rings(), 1);
+  await withdrawInterest(on);
+  assert.deepEqual(await expressInterest(on), { ok: true });
+  assert.equal(await rings(), 2);
+  assert.equal((await db.select().from(shiftInterests))[0]!.withdrawnAt, null);
+});
+
+test("the list of open shifts leaves out what a chef cannot have, and keeps what only waits for papers", async () => {
+  const chef = await makeChef({ vakniveau: "sous_chef" });
+  const listed = async () => (await listOpenShiftsForChef(chef.id, 40_000)).map((s) => s.shiftId);
+  const [today, tomorrow] = [await newShift(), await newShift({ startsAt: hoursLater(24) })];
+  assert.deepEqual(await listed(), [today.id, tomorrow.id]);
+  await db.insert(chefAvailability).values({ chefId: chef.id, date: new Date("2099-07-02"), available: false });
+  assert.deepEqual(await listed(), [today.id]);
+  flags.COMPLIANCE_HARDGATE_ENABLED = "true";
+  assert.deepEqual(await listed(), [today.id]);
+  await makePlacement({ shiftId: (await newShift()).id, chefId: chef.id });
+  assert.ok(!(await listed()).includes(today.id));
+});
+
+/* ----- in which words ------------------------------------------------------------------ */
+
+test("whoever takes an urgent shift, and whoever comes too late, reads role and day in words", async () => {
+  await signIn({ role: "owner" });
+  const client = await makeClient({ companyName: "Hotel Zee" });
+  const shift = await urgent({ clientId: client.id });
+  const quick = await readyChef({ userId: (await makeUser({ kind: "chef" })).id });
+  const late = await readyChef({ userId: (await makeUser({ kind: "chef" })).id });
+  await db.insert(shiftInterests).values({ shiftId: shift.id, chefId: late.id });
+  assert.equal(await claim(quick.id, shift.id), "ok");
+  const bells = (await db.select().from(notifications)).filter((n) => n.type !== "shift_confirmed" || n.userId === quick.userId);
+  const WHAT = "Sous-chef bij Hotel Zee, woensdag 1 juli, 10:00–18:00";
+  assert.deepEqual(bells.map((n) => [n.type, n.body]).sort(), [
+    ["emergency_claimed", WHAT],
+    ["shift_confirmed", WHAT],
+    ["shift_filled", `${WHAT}: door een andere chef opgepakt.`],
+  ]);
+});
+
+test("an offer names the role and the level in words, to the chef and to the client", async () => {
+  const users = [await makeUser({ kind: "chef" }), await makeUser({ kind: "client" })];
+  const chef = await makeChef({ vakniveau: "chef_de_partie", userId: users[0]!.id });
+  const client = await makeClient({ userId: users[1]!.id });
+  const shift = await newShift({ clientId: client.id });
+  await proposePlacement(shift.id, chef.id, { proposedBy: (await makeUser()).id });
+  const bells = await db.select().from(notifications);
+  assert.equal(mails.length + bells.length, 4);
+  const everything = JSON.stringify([mails.map((m) => [m.subject, m.html]), bells.map((b) => [b.title, b.body])]);
+  assert.match(everything, /Sous-chef/);
+  assert.match(everything, /Chef de partie/);
+  assert.doesNotMatch(everything, /sous_chef|chef_de_partie/);
 });

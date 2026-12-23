@@ -20,11 +20,11 @@ import {
   placements,
   shifts,
 } from "@/lib/db/schema";
-import { addPlacementComment, listVisibleComments } from "@/lib/domain/comments";
+import { listVisibleComments, sendOfficeMessage } from "@/lib/domain/comments";
 import { listInterestedChefs } from "@/lib/domain/shift-interests";
 import { saveMatchIntel } from "@/lib/domain/intel";
 import { completePlacement } from "@/lib/domain/hours-admin";
-import { gateBlockers, placementBlocks } from "@/lib/domain/placement-guard";
+import { checkPlacement, officeVerdict } from "@/lib/domain/placement-guard";
 import { transitionPlacement } from "@/lib/domain/placement-transition";
 import { getChefCards } from "@/lib/domain/chef-cards";
 import { recordChefEvent } from "@/lib/chef-events";
@@ -35,10 +35,9 @@ import {
 } from "@/lib/domain/matching";
 import { assertChefsDeployable } from "@/lib/domain/chef-deployability-gate";
 import { env } from "@/lib/env";
-import {
-  cancelShiftAndPlacements,
-  recomputeShiftStatus,
-} from "@/lib/domain/shift-status";
+import { cancelShift as cancelWholeShift, type CancelShiftRefusal } from "@/lib/domain/shift-cancel";
+import { newsInWords, type ShiftNewsReport } from "@/lib/domain/shift-news";
+import { recomputeShiftStatus } from "@/lib/domain/shift-status";
 import { getProfileCompleteness } from "@/lib/domain/profile-completeness";
 import { filledPlaces } from "@/lib/domain/report-definitions";
 import {
@@ -53,29 +52,32 @@ import {
 import { amsterdamDayKey, formatDutchRange } from "@/lib/dutch-time";
 import { formatSegment, formatShiftRole } from "@/lib/labels";
 import { requirePermission } from "@/lib/permissions";
-import { answerUrl, shownAnswer } from "@/lib/portal-answers";
+import { answerUrl, shownAnswer, type Answer } from "@/lib/portal-answers";
 import { OverrideDeployabilityBlock } from "@/components/OverrideDeployabilityBlock";
 import { DetailShell } from "@/components/ui/DetailShell";
 import { AnswerNote } from "../../AnswerNote";
-import { SHIFT_ANSWERS } from "../../answers";
+import { newsFrom, PAGE_ANSWERS, withNews, type PageAnswerCode } from "./shift-page-answers";
+import { SubmitOnce } from "./_components/SubmitOnce";
 import { SummaryCard } from "./_components/SummaryCard";
 import { NotesForm } from "./_components/NotesForm";
-import { ExistingPlacements } from "./_components/ExistingPlacements";
+import { ExistingPlacements, LetOp, NotPossible } from "./_components/ExistingPlacements";
 import { MatchSuggestions, type PairIntelBadge } from "./_components/MatchSuggestions";
 import { EmptyState } from "./_components/EmptyState";
 import { MatchIntelSection, type PairValue } from "./_components/MatchIntelSection";
 
 export const metadata = { title: "Shift" };
 
-const shiftUrl = (id: string, code: keyof typeof SHIFT_ANSWERS) =>
-  answerUrl(`/admin/business/shifts/${id}`, SHIFT_ANSWERS, code);
+const shiftUrl = (id: string, code: PageAnswerCode, news?: ShiftNewsReport) => {
+  const url = answerUrl(`/admin/business/shifts/${id}`, PAGE_ANSWERS, code);
+  return news ? withNews(url, news) : url;
+};
 
 export default async function ShiftDetailPage({
   params,
   searchParams,
 }: {
   params: Promise<{ id: string }>;
-  searchParams: Promise<{ ok?: string; err?: string }>;
+  searchParams: Promise<{ ok?: string; err?: string; told?: string; missed?: string }>;
 }) {
   await requirePermission("shifts", "write");
   const { id } = await params;
@@ -130,12 +132,12 @@ export default async function ShiftDetailPage({
     ...interestedChefs.map((c) => c.chefId),
     ...existingPlacements.map((p) => p.placement.chefId),
   ];
-  const gatesByChef = await gateBlockers(id, askedChefIds);
-  const blocksByChef = await placementBlocks(db, id, askedChefIds);
-  const blockersFor = (chefId: string, step: "propose" | "accept" | "confirm") => [
-    ...(step === "accept" ? [] : (gatesByChef.get(chefId) ?? [])),
-    ...(blocksByChef.get(chefId) ?? []).map((b) => b.label),
-  ];
+  const found = await checkPlacement(db, id, askedChefIds);
+  const checkOf = (chefId: string) => {
+    const findings = found.get(chefId) ?? [];
+    const { blockers, warnings } = officeVerdict(findings, null);
+    return { blockers, warnings, final: findings.some((f) => f.weight === "stop") };
+  };
 
   // PR-1.5 "Vul deze dienst" — enrich candidates with proof signals (current
   // data only: full chef row for rate/contact/completeness + worked-here count
@@ -410,10 +412,10 @@ export default async function ShiftDetailPage({
    * Cancels a COMMITTED placement with a captured reason, then lands straight in the
    * dashboard fill drawer so the replacement search starts immediately. Reuses
    * transitionPlacement — the same atomic transition (expectedStatus guard, terminal
-   * guard, shift-status recompute in-tx, replacement-handover message to the pulled
-   * chef) the AI path uses. The reason feeds two places: the audit trail always, and
-   * chef_events ONLY for ziek/no-show — "anders" (klant verzette de dienst, fout van
-   * ons) must never dent the chef's reliability score now MATCHING_RELIABILITY is live.
+   * guard, shift-status recompute in-tx, news to the chef and the client) the AI path uses.
+   * The reason feeds two places: the audit trail always, and chef_events ONLY for ziek/no-show —
+   * "anders" (klant verzette de dienst, fout van ons) must never dent the chef's reliability
+   * score now MATCHING_RELIABILITY is live.
    */
   async function chefValtUit(formData: FormData) {
     "use server";
@@ -441,6 +443,7 @@ export default async function ShiftDetailPage({
       actorUserId: session.user.id,
       // Atomic: if the status moved between our read and this update, it's a clean no-op.
       expectedStatus: pl!.status as "accepted" | "confirmed",
+      noShow: reason === "no_show",
     });
     if (!res.ok || !res.changed) {
       redirect(shiftUrl(id, "uitval"));
@@ -463,8 +466,10 @@ export default async function ShiftDetailPage({
       });
     }
 
+    // Somebody does not know it yet: this page says who, with the way to a replacement next to it.
+    if (res.news?.notTold.length) redirect(shiftUrl(id, "chef-off", res.news));
     // Straight into the panic toolkit: ranked matches, one-click Stel voor, WhatsApp.
-    redirect(`/admin/business?drawer=open-shift&shiftId=${id}`);
+    redirect(findReplacement(id));
   }
 
   async function setPlacementStatus(formData: FormData) {
@@ -483,7 +488,7 @@ export default async function ShiftDetailPage({
       override: reason ? { overriddenBy: session.user.id, reason } : undefined,
     });
     if (!res.ok) redirect(shiftUrl(id, "geblokkeerd"));
-    redirect(shiftUrl(id, res.changed ? newStatus : "placement-terminal"));
+    redirect(shiftUrl(id, res.changed ? newStatus : "placement-terminal", res.news));
   }
 
   // Hours-ops: force-complete a CONFIRMED placement on demand (instead of
@@ -512,121 +517,20 @@ export default async function ShiftDetailPage({
     redirect(shiftUrl(id, "completed"));
   }
 
-  // P3: admin cancels the whole dienst. Atomic: shift → cancelled, every
-  // non-terminal placement (proposed/accepted/confirmed) → cancelled, audit.
-  // Confirmed chefs were committed, so they're notified after commit. Blocked
-  // during "Bekijk als" (destructive).
+  // Destructive, so never during "Bekijk als".
   async function cancelShift(formData: FormData) {
     "use server";
     const session = await requirePermission("shifts", "write");
     if (await isImpersonating()) redirect(shiftUrl(id, "viewing-as"));
     const sid = String(formData.get("shiftId") ?? "").trim();
     if (sid !== id) return;
-    const reason = String(formData.get("reason") ?? "").trim() || null;
-
-    const auditBase = await stampFromRequest({
-      userId: session.user.id,
-      action: "shifts.cancelled",
-      resource: "shifts",
-      resourceId: id,
-      after: { reason },
+    const res = await cancelWholeShift({
+      shiftId: id,
+      reason: String(formData.get("reason") ?? ""),
+      actorUserId: session.user.id,
     });
-
-    // Atomic transition: shift → cancelled (guarded against double-cancel) +
-    // every still-live placement → cancelled + audit, all-or-nothing. Shares
-    // the cancel logic with the approve-a-cancel-request path.
-    const cancelled = await withTx(async (tx) => {
-      const { changed } = await cancelShiftAndPlacements(id, reason, tx);
-      if (!changed) return false;
-      await recordAuditCore(auditBase, tx);
-      return true;
-    });
-
-    if (!cancelled) {
-      redirect(shiftUrl(id, "already-cancelled"));
-    }
-
-    // Notify the chefs who were CONFIRMED (committed) — they're the ones who
-    // need telling. Only confirmed placements ever get `confirmedAt` set, so
-    // that's a reliable post-commit filter for the now-cancelled rows.
-    try {
-      // Self-contained read (incl. shift + klant fields) so we don't rely on
-      // outer-scope narrowing inside this server-action closure.
-      const affected = await db
-        .select({
-          chefName: chefs.fullName,
-          chefEmail: chefs.email,
-          chefUserId: chefs.userId,
-          startsAt: shifts.startsAt,
-          endsAt: shifts.endsAt,
-          roleNeeded: shifts.roleNeeded,
-          companyName: clients.companyName,
-        })
-        .from(placements)
-        .innerJoin(chefs, eq(chefs.id, placements.chefId))
-        .innerJoin(shifts, eq(shifts.id, placements.shiftId))
-        .leftJoin(clients, eq(clients.id, shifts.clientId))
-        .where(
-          and(
-            eq(placements.shiftId, id),
-            eq(placements.status, "cancelled"),
-            sql`${placements.confirmedAt} IS NOT NULL`,
-          ),
-        );
-
-      if (affected.length > 0) {
-        const { sendEmail, formatShiftWhen } = await import("@/lib/email");
-        const { recordEmailMessage, createNotification } = await import(
-          "@/lib/integrations"
-        );
-        for (const a of affected) {
-          const shiftWhen = formatShiftWhen(a.startsAt, a.endsAt);
-          const companyName = a.companyName ?? "de klant";
-          if (a.chefEmail) {
-            const send = await sendEmail({
-              to: a.chefEmail,
-              subject: `Shift geannuleerd: ${a.roleNeeded} bij ${companyName}`,
-              react: (
-                <div>
-                  <h1>Shift geannuleerd</h1>
-                  <p>
-                    {`Beste ${a.chefName.split(" ")[0]}, de shift op ${shiftWhen} bij ${companyName} is geannuleerd.`}
-                  </p>
-                  {reason ? <p>{`Reden: ${reason}`}</p> : null}
-                  <p>Onze excuses voor het ongemak. Wij nemen contact op zodra er een nieuwe shift is.</p>
-                </div>
-              ),
-            });
-            if (send.ok) {
-              await recordEmailMessage({
-                providerMessageId: send.id,
-                toEmail: a.chefEmail,
-                template: "ShiftCancelledByAdminChefInline",
-                eventKey: "shift_cancelled",
-                entityType: "shift",
-                entityId: id,
-                userId: a.chefUserId ?? undefined,
-              });
-            }
-          }
-          if (a.chefUserId) {
-            await createNotification({
-              userId: a.chefUserId,
-              type: "shift_cancelled",
-              title: `Shift geannuleerd bij ${companyName}`,
-              body: shiftWhen,
-              actionUrl: "/chef/shifts",
-              entityType: "shift",
-              entityId: id,
-            });
-          }
-        }
-      }
-    } catch (e) {
-      console.error("[cancelShift] notification failed:", e);
-    }
-
-    redirect(shiftUrl(id, "cancelled"));
+    if (!res.ok) redirect(shiftUrl(id, NOT_CANCELLED[res.error]));
+    redirect(shiftUrl(id, "cancelled", res.news));
   }
 
   // PR-KLANT-3: admin replies to / posts placement comments.
@@ -642,19 +546,9 @@ export default async function ShiftDetailPage({
           ? "chef_visible"
           : "client_visible";
     if (!placementId) redirect(shiftUrl(id, "comment-failed"));
-    const res = await addPlacementComment({
-      placementId,
-      authorUserId: session.user.id,
-      authorKind: "admin",
-      visibility,
-      body,
-    });
-    redirect(
-      shiftUrl(
-        id,
-        res.ok ? "comment-placed" : res.error === "empty" ? "comment-empty" : res.error === "too-long" ? "comment-long" : "comment-failed",
-      ),
-    );
+    const res = await sendOfficeMessage({ placementId, authorUserId: session.user.id, visibility, body });
+    if (res.ok) redirect(shiftUrl(id, "comment-placed", res.news));
+    redirect(shiftUrl(id, res.error === "empty" ? "comment-empty" : res.error === "too-long" ? "comment-long" : "comment-failed"));
   }
 
   // Admin sees ALL comments (every visibility) per placement.
@@ -765,6 +659,17 @@ export default async function ShiftDetailPage({
     redirect(shiftUrl(id, "notes-saved"));
   }
 
+  const news = newsFrom(sp, [
+    ...existingPlacements.map((p) => ({ kind: "chef" as const, id: p.placement.id, name: p.chef.fullName })),
+    { kind: "client" as const, id: shift.clientId, name: client?.companyName ?? "de klant" },
+    { kind: "all" as const, id, name: "iedereen op deze dienst" },
+  ]);
+  let answer: Answer | null = shownAnswer(PAGE_ANSWERS, sp);
+  // The names behind it say who knows it: more exact than the shared sentence.
+  if (sp.ok === "cancelled" && newsInWords(news)) answer = { tone: "done", text: "Dienst geannuleerd." };
+  // It worked, and there is still somebody to call.
+  if (answer?.tone === "done" && news.notTold.length > 0) answer = { ...answer, tone: "attention" };
+
   return (
     <DetailShell
       className="mx-auto max-w-5xl"
@@ -793,7 +698,19 @@ export default async function ShiftDetailPage({
         {shift.city && ` · ${shift.city}`}
       </p>
 
-      <AnswerNote answer={shownAnswer(SHIFT_ANSWERS, sp)} />
+      <AnswerNote
+        answer={answer}
+        more={
+          <>
+            {newsInWords(news)}{" "}
+            {sp.ok === "chef-off" && (
+              <Link href={findReplacement(id)} className="font-medium underline underline-offset-2">
+                Zoek vervanging
+              </Link>
+            )}
+          </>
+        }
+      />
 
       {/* Summary card */}
       <SummaryCard shift={shift} confirmedCount={confirmedCount} />
@@ -808,7 +725,7 @@ export default async function ShiftDetailPage({
           commentsByPlacement={commentsByPlacement}
           setPlacementStatus={setPlacementStatus}
           propose={propose}
-          blockersFor={blockersFor}
+          checkOf={checkOf}
           chefValtUit={chefValtUit}
           cards={placementCards}
           replyComment={replyComment}
@@ -838,11 +755,13 @@ export default async function ShiftDetailPage({
                 >
                   {c.name}
                 </Link>
-                {blockersFor(c.chefId, "propose").length > 0 ? (
+                {checkOf(c.chefId).final ? (
+                  <NotPossible step="Voorstellen" blockers={checkOf(c.chefId).blockers} />
+                ) : checkOf(c.chefId).blockers.length > 0 ? (
                   <OverrideDeployabilityBlock
                     action={propose}
                     hidden={{ chefId: c.chefId }}
-                    blockers={blockersFor(c.chefId, "propose")}
+                    blockers={checkOf(c.chefId).blockers}
                     heading="Voorstellen kan alleen met reden"
                   />
                 ) : (
@@ -853,6 +772,7 @@ export default async function ShiftDetailPage({
                     </button>
                   </form>
                 )}
+                <LetOp warnings={checkOf(c.chefId).warnings} />
               </li>
             ))}
           </ul>
@@ -916,6 +836,15 @@ export default async function ShiftDetailPage({
   );
 }
 
+const findReplacement = (shiftId: string) => `/admin/business?drawer=open-shift&shiftId=${shiftId}`;
+
+const NOT_CANCELLED = {
+  "not-found": "already-cancelled",
+  "already-cancelled": "already-cancelled",
+  completed: "cancel-completed",
+  "has-hours": "cancel-has-hours",
+} as const satisfies Record<CancelShiftRefusal, PageAnswerCode>;
+
 function CancelShiftSection({
   cancelShift,
   shiftId,
@@ -928,14 +857,15 @@ function CancelShiftSection({
       <h2 className="font-serif text-lg text-red-800">Dienst annuleren</h2>
       <p className="mt-1 text-sm text-ink-700">
         Zet de dienst op <strong>geannuleerd</strong> en trekt alle voorgestelde,
-        geaccepteerde en bevestigde plaatsingen in. Bevestigde chefs krijgen
-        automatisch bericht. Dit kan niet ongedaan gemaakt worden.
+        geaccepteerde en bevestigde plaatsingen in. Elke chef die gevraagd was of
+        ja had gezegd, krijgt bericht. Daarna lees je hier wie het nog niet weet.
+        Dit kan niet ongedaan gemaakt worden.
       </p>
       <form action={cancelShift} className="mt-4 flex flex-wrap items-end gap-3">
         <input type="hidden" name="shiftId" value={shiftId} />
         <label className="block flex-1 min-w-[220px]">
           <span className="mb-1 block font-ui text-[10px] uppercase tracking-[0.18em] text-red-700">
-            Reden (optioneel)
+            Reden (chefs die ja zeiden lezen dit; de klant niet)
           </span>
           <input
             type="text"
@@ -945,12 +875,9 @@ function CancelShiftSection({
             className="w-full rounded border border-ink-200 bg-white px-3 py-2 text-sm text-ink-900 focus:border-red-400 focus:outline-none focus:ring-1 focus:ring-red-400"
           />
         </label>
-        <button
-          type="submit"
-          className="rounded-full bg-red-600 px-6 py-2.5 font-ui text-[11px] font-medium uppercase tracking-[0.18em] text-white hover:bg-red-700"
-        >
+        <SubmitOnce className="rounded-full bg-red-600 px-6 py-2.5 font-ui text-[11px] font-medium uppercase tracking-[0.18em] text-white hover:bg-red-700">
           Dienst annuleren
-        </button>
+        </SubmitOnce>
       </form>
     </section>
   );

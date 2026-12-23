@@ -32,7 +32,7 @@ import {
 import { convertProblem, loadSubmission, REFUSED, refusalText, submissionName } from "@/lib/domain/conversions";
 import { recipientsForClient, type ClientEmailEvent } from "@/lib/domain/client-recipients";
 import { FIELD_LABELS } from "@/lib/domain/profile-data-requests";
-import { handoverApplies, replacementHandoverEnabled } from "@/lib/domain/replacement-handover";
+import { openWays, takenOffNews, type ShiftNewsEvent } from "@/lib/domain/shift-news";
 import { addDaysToKey, amsterdamDayKey, formatDutchDay, formatDutchTime, getAmsterdamWeekRange } from "@/lib/dutch-time";
 import { formatEuro } from "@/lib/hours-labels";
 import { formatShiftRole } from "@/lib/labels";
@@ -97,19 +97,19 @@ async function clientMail(id: string, name: string, event: ClientEmailEvent): Pr
 
 async function findShift(id: string) {
   const [row] = await db
-    .select({ shift: shifts, client: clients.companyName })
+    .select({ shift: shifts, client: clients.companyName, clientUserId: clients.userId })
     .from(shifts)
     .innerJoin(clients, eq(clients.id, shifts.clientId))
     .where(eq(shifts.id, id))
     .limit(1);
   if (!row) throw new NoCard("Deze dienst bestaat niet (meer).");
-  const { shift, client } = row;
+  const { shift, client, clientUserId } = row;
   const lines: Lines = [
     ["Klant", client],
     ["Dienst", `${formatShiftRole(shift.roleNeeded)}, ${when(shift.startsAt, shift.endsAt)}`],
     ["Plaats", shift.location ?? shift.city],
   ];
-  return { shift, client, lines };
+  return { shift, client, clientUserId, lines };
 }
 
 async function findPlacement(id: string) {
@@ -120,8 +120,23 @@ async function findPlacement(id: string) {
     .limit(1);
   if (!placement) throw new NoCard("Deze plaatsing bestaat niet (meer).");
   const chef = await findChef(placement.chefId);
-  const { shift, client, lines } = await findShift(placement.shiftId);
-  return { status: placement.status, chef, shift, client, lines: [["Chef", chef.name], ...lines] as Lines };
+  const { lines, ...rest } = await findShift(placement.shiftId);
+  return { ...rest, status: placement.status, chef, lines: [["Chef", chef.name], ...lines] as Lines };
+}
+
+/** Who gets a message about this placement when it goes through, and how. */
+async function whoHears(
+  event: ShiftNewsEvent,
+  { status, chef, shift, client, clientUserId }: Awaited<ReturnType<typeof findPlacement>>,
+): Promise<string[]> {
+  const toChef = openWays(event, { chefWas: status }, shift);
+  const toClient = status === "draft" ? [] : openWays(event, "client", shift);
+  return [
+    ...(toChef.includes("mail") ? mailTo(chef.name, chef.email) : []),
+    ...(toChef.includes("bell") && chef.userId ? [`${chef.name} (melding in de app)`] : []),
+    ...(toClient.includes("mail") ? await clientMail(shift.clientId, client, "generic") : []),
+    ...(toClient.includes("bell") && clientUserId ? [`${client} (melding in het portaal)`] : []),
+  ];
 }
 
 async function findHours(id: string) {
@@ -350,13 +365,14 @@ const CARDS = {
     };
   },
   "placements.cancel": async (i: { placementId: string }): Promise<Draft> => {
-    const { status, chef, lines } = await findPlacement(i.placementId);
-    const chefHears = Boolean(chef.userId) && replacementHandoverEnabled() && handoverApplies(status);
+    const placement = await findPlacement(i.placementId);
+    const event = takenOffNews(placement.status);
+    const recipients = event ? await whoHears(event, placement) : [];
     return {
       title: "Plaatsing annuleren",
-      lines,
-      recipients: chefHears ? [`${chef.name} (melding in de app)`] : [],
-      warning: `${FINAL} De plek komt weer open.${chefHears ? "" : ` ${NOTHING_SENT}`}`,
+      lines: placement.lines,
+      recipients,
+      warning: `${FINAL} De plek komt weer open.${recipients.length > 0 ? "" : ` ${NOTHING_SENT}`}`,
     };
   },
   "placements.complete": async (i: { placementId: string }): Promise<Draft> => ({
@@ -365,10 +381,21 @@ const CARDS = {
     warning: `${FINAL} Er komt een urenregel klaar te staan voor de chef.`,
   }),
   "placements.reply": async (i: { placementId: string; body: string; visibility?: string }): Promise<Draft> => {
-    const { chef, client, lines } = await findPlacement(i.placementId);
+    const placement = await findPlacement(i.placementId);
+    const { chef, client, lines } = placement;
     const reader =
       i.visibility === "internal" ? "alleen kantoor" : i.visibility === "chef_visible" ? `${chef.name} (chef)` : `${client} (klant)`;
-    return { title: "Bericht bij een plaatsing", lines: [...lines, ["Wie dit leest", reader]], text: i.body };
+    const recipients =
+      i.visibility === "internal"
+        ? []
+        : await whoHears(i.visibility === "chef_visible" ? "office_message_chef" : "office_message_client", placement);
+    return {
+      title: "Bericht bij een plaatsing",
+      lines: [...lines, ["Wie dit leest", reader]],
+      recipients,
+      text: i.body,
+      warning: recipients.length > 0 ? undefined : NOTHING_SENT,
+    };
   },
   "hours.approve": async (i: { hoursId: string }): Promise<Draft> => {
     const { detail, status, lines, amounts, chefMail, clientMail: toClient } = await findHours(i.hoursId);

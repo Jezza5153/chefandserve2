@@ -149,3 +149,121 @@ test("a place is filled by a chef who is confirmed or has worked, not by one who
     assert.ok(!(await show(shift.id)).includes(other.fullName));
   }
 });
+
+/* ----- taking a chef off, and writing to somebody ------------------------------------ */
+
+const flags = env as Record<string, unknown>;
+const NEWS = ["SHIFT_NEWS_CHEF_ENABLED", "SHIFT_NEWS_CLIENT_ENABLED"];
+afterEach(() => {
+  for (const name of [...NEWS, "WORKING_TIME_HARDGATE_ENABLED"]) delete flags[name];
+});
+const queryOf = (url: string) => Object.fromEntries(new URL(url, "https://x.test").searchParams);
+
+test("a chef drops out: when everybody knows it, straight on to a replacement", async () => {
+  for (const name of NEWS) flags[name] = "true";
+  await signIn({ role: "owner" });
+  const client = await makeClient();
+  const shift = await makeShift({ clientId: client.id });
+  const chef = await makeChef();
+  const p = await makePlacement({ shiftId: shift.id, chefId: chef.id });
+  assert.equal(
+    await press(shift.id, "chefValtUit", { placementId: p.id, reason: "ziek", note: "Koorts" }),
+    `/admin/business?drawer=open-shift&shiftId=${shift.id}`,
+  );
+  assert.equal(await statusOf(p.id), "cancelled");
+  assert.deepEqual(mails.flatMap((m) => m.to).sort(), [chef.email, client.email].sort());
+  for (const m of mails) assert.doesNotMatch(m.html, /ziek|Koorts/i);
+});
+
+test("a chef drops out: when somebody does not know it, the page says who, next to the way to a replacement", async () => {
+  await signIn({ role: "owner" });
+  const client = await makeClient();
+  const shift = await makeShift({ clientId: client.id });
+  const chef = await makeChef();
+  const p = await makePlacement({ shiftId: shift.id, chefId: chef.id });
+  const url = await press(shift.id, "chefValtUit", { placementId: p.id, reason: "ziek" });
+  const html = await show(shift.id, queryOf(url));
+  assert.match(html, /role="alert"[^>]*>Deze chef staat niet meer op de dienst\./);
+  assert.match(html, new RegExp(`Geen bericht gestuurd aan ${chef.fullName} [^<]*, ${client.companyName} [^<]*Bel zelf`));
+  assert.match(html, new RegExp(`href="/admin/business\\?drawer=open-shift&shiftId=${shift.id}"[^>]*>Zoek vervanging`));
+});
+
+test("an offer that is taken back: the page says when the chef does not know it", async () => {
+  await signIn({ role: "owner" });
+  const shift = await makeShift({ clientId: (await makeClient()).id });
+  const chef = await makeChef();
+  const p = await makePlacement({ shiftId: shift.id, chefId: chef.id, status: "proposed" });
+  const url = await press(shift.id, "setPlacementStatus", { placementId: p.id, newStatus: "rejected" });
+  assert.equal(await statusOf(p.id), "rejected");
+  assert.match(await show(shift.id, queryOf(url)), new RegExp(`Geen bericht gestuurd aan ${chef.fullName} [^<]*Bel zelf`));
+});
+
+test("a page that was still open does not refuse a chef who has said yes since", async () => {
+  await signIn({ role: "owner" });
+  const shift = await makeShift({ clientId: (await makeClient()).id });
+  const p = await makePlacement({ shiftId: shift.id, chefId: (await makeChef()).id, status: "accepted" });
+  const url = await press(shift.id, "setPlacementStatus", { placementId: p.id, newStatus: "rejected" });
+  assert.match(url, /placement-terminal/);
+  assert.equal(await statusOf(p.id), "accepted");
+});
+
+test("a chef who did not turn up gets no message, the client does", async () => {
+  for (const name of NEWS) flags[name] = "true";
+  await signIn({ role: "owner" });
+  const client = await makeClient();
+  const shift = await makeShift({ clientId: client.id });
+  const p = await makePlacement({ shiftId: shift.id, chefId: (await makeChef()).id });
+  await press(shift.id, "chefValtUit", { placementId: p.id, reason: "no_show" });
+  assert.deepEqual(mails.flatMap((m) => m.to), [client.email]);
+});
+
+test("a message in the thread says whether the reader was told", async () => {
+  await signIn({ role: "owner" });
+  const client = await makeClient();
+  const shift = await makeShift({ clientId: client.id });
+  const p = await makePlacement({ shiftId: shift.id, chefId: (await makeChef()).id });
+  const write = async (visibility: string) =>
+    show(shift.id, queryOf(await press(shift.id, "replyComment", { placementId: p.id, body: "Tot morgen", visibility })));
+  assert.match(await write("client_visible"), new RegExp(`Bericht geplaatst\\. (<!-- -->)?Geen bericht gestuurd aan ${client.companyName}`));
+  assert.doesNotMatch(await write("internal"), /bericht gestuurd aan/i);
+  flags.SHIFT_NEWS_CLIENT_ENABLED = "true";
+  assert.match(await write("client_visible"), new RegExp(`Bericht gestuurd aan ${client.companyName}`));
+  assert.equal(mails.length, 1);
+});
+
+/* ----- what a check found -------------------------------------------------------------- */
+
+test("a warning stands next to the chef and stops nothing; what no reason gets past has no button", async () => {
+  await signIn({ role: "owner" });
+  const START = new Date("2099-07-01T08:00:00Z");
+  const { id: clientId } = await makeClient();
+  const shift = await makeShift({ clientId, startsAt: START });
+  const chef = await makeChef({ vakniveau: "sous_chef" });
+  const before = await makeShift({ clientId, startsAt: new Date(START.getTime() - 14 * 3600_000) });
+  await makePlacement({ shiftId: before.id, chefId: chef.id });
+  await makePlacement({ shiftId: shift.id, chefId: chef.id, status: "accepted" });
+  const volunteer = await makeChef({ vakniveau: "commis" });
+  await db.insert(shiftInterests).values({ shiftId: shift.id, chefId: volunteer.id });
+
+  const warned = await show(shift.id);
+  assert.match(warned, /Let op: [^<]*rust/);
+  assert.match(warned, /Let op: [^<]*niveau lager dan gevraagd/);
+  assert.match(warned, /name="newStatus" value="confirmed"/);
+
+  flags.WORKING_TIME_HARDGATE_ENABLED = "true";
+  const stopped = await show(shift.id);
+  assert.match(stopped, /Bevestigen kan niet/);
+  assert.doesNotMatch(stopped, /name="newStatus" value="confirmed"/);
+});
+
+test("the page names the stage of every chef in words", async () => {
+  await signIn({ role: "owner" });
+  const shift = await makeShift({ clientId: (await makeClient()).id });
+  const statuses = ["draft", "proposed", "accepted", "rejected", "confirmed", "completed", "cancelled"] as const;
+  for (const status of statuses) await makePlacement({ shiftId: shift.id, chefId: (await makeChef()).id, status });
+  const text = (await show(shift.id)).replace(/<[^>]+>/g, "|");
+  for (const word of ["Concept", "Gevraagd", "Zei ja", "Afgewezen", "Bevestigd", "Afgerond", "Geannuleerd"]) {
+    assert.ok(text.includes(`|${word}|`), word);
+  }
+  for (const status of statuses) assert.ok(!text.includes(`|${status}|`), status);
+});
