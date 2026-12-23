@@ -3,6 +3,9 @@
  * union, sexual life and a criminal record. The law on privacy gives these extra protection, and
  * planning does not need them. Numbers and passwords have a place of their own.
  *
+ * And no wish for men or women, for young or old, for how somebody looks, or for people without a
+ * disability: the law on equal treatment forbids an agency to choose on that, also when a client asks.
+ *
  * It is a list of words in Dutch and English, so it helps and does not judge: it misses what is said
  * in another way, and sometimes stops a sentence that meant no harm. The person who says yes stays
  * the one who decides. So the answer tells what kind of thing it was, and never the words.
@@ -16,9 +19,10 @@
  */
 import { withoutContacts } from "@/lib/ai/read-model/message-text";
 
-type Topic = "health" | "pregnancy" | "faith" | "origin" | "politics" | "union" | "sex" | "crime" | "number";
+type Topic = "choice" | "health" | "pregnancy" | "faith" | "origin" | "politics" | "union" | "sex" | "crime" | "number";
 
 const WHY: Record<Topic, string> = {
+  choice: "Dit sla ik niet op: een bureau mag niet kiezen op geslacht, leeftijd, uiterlijk of een beperking.",
   health: "Dit sla ik niet op: iemands gezondheid hoort niet in een dossier.",
   pregnancy: "Dit sla ik niet op: of er een kind komt, hoort niet in een dossier.",
   faith: "Dit sla ik niet op: iemands geloof hoort niet in een dossier.",
@@ -214,6 +218,57 @@ const CRIME = whole(
   "mishandel\\w*|aanranding|verkracht\\w*|zeden\\w+|geweldsdelict|drugsdealer|dealt (?:drugs|in)|drugshandel|wapenbezit|inbraak|inbreker|(?:krijgt|kreeg|kreeg nooit) geen vog|vog geweigerd",
 );
 
+/* ----- a wish about who somebody is --------------------------------------------- */
+
+const COUNTED = "\\d+|twee|drie|vier|vijf|zes|zeven|acht|negen|tien|paar|extra|genoeg|meer|minder|halve|hoeveel";
+/** "Twee man", "een extra man" and "een man of vier" count heads, and "man overboord" is a saying. */
+const ONE_MAN = `(?<!\\b(?:${COUNTED}) )man(?! (?:of|extra|meer|minder|erbij|personeel|sterk|tekort|te (?:kort|weinig|veel)|per|overboord|en macht|van (?:weinig|veel|de)))`;
+/** Not the English "men": in Dutch that word means anybody. */
+const MAN_OR_WOMAN = `${ONE_MAN}|mannen|mannelijke?|vrouw|vrouwen|vrouwelijke?|dames?|heren|jongens?|meisjes?|meid|meiden|kerels?|
+  males?|females?|wom[ae]n|ladies|girls?|boys?`;
+const WHO = `${PERSON}|collegas?|collega s|krachten|kracht|hulp|invallers?|kelners?|obers?|kandidaten|kandidaat|zzpers?|zzp ers?|types?|iemand|niemand|somebody|someone|anyone|nobody|no one`;
+const AGED = "jonge|jongere|piepjonge|oude|oudere|bejaarde|young|younger|old|older|elderly";
+const LOOKING = "knappe|mooie|lelijke|dikke|slanke|magere|aantrekkelijke|kale|blonde|pretty|handsome|good looking|attractive|ugly|fat|skinny|slim";
+const ABLE = "dove|blinde|invalide|gehandicapte|stotterende|gezonde|deaf|blind|disabled|healthy";
+/** An age, and not 16 to 18: those are limits of the law, for alcohol and for work at night. */
+const YEARS = "(?:19|[2-7]\\d|twintig|dertig|veertig|vijftig|zestig)";
+const OF_AN_AGE = `(?:ouder|jonger|older|younger) (?:dan|than) (?:de )?${YEARS}|ouderen|jongeren|bejaarden|senioren|dikkerds?|pubers|tieners|teenagers|gepensioneerden?|(?:[4-7]0|veertig|vijftig|zestig) ?plussers?|
+  (?:jong|oud) (?:team|iemand|personeel|bloed|type)`;
+/** Somebody is taught, not chosen: "wil graag jonge koks opleiden". */
+const NOT_TO_TEACH = "(?! (?:\\w+ )?(?:opleiden|begeleiden|helpen|coachen|leren|inwerken|aansturen|lesgeven|trainen))";
+/** Whom a wish can be about. Not one person everybody knows: "de vrouw van de eigenaar", "zijn oude chef". */
+const KIND_OF_PERSON = `(?<!\\b(?:de|het|the|deze|die|dit|dat|zijn|haar|hun|onze|mijn|his|her|their|our|my) )(?:(?:${MAN_OR_WOMAN})|(?:${AGED}|${LOOKING}|${ABLE}) (?:\\w+e )?(?:${WHO})(?! ?tables?\\b)|${OF_AN_AGE})${NOT_TO_TEACH}`;
+/** The words between a wish and whom it is about, as long as the sentence is still about that. */
+const ON_TO = (n: number) =>
+  `(?:(?!(?:en|maar|want|omdat|als|terwijl|sinds|voor|naar|van|leren|opleiden|begeleiden|helpen|and|but|for|because)\\b)\\w+ ){0,${n}}`;
+/** Not "is geen makkelijke man": that says what somebody is like. */
+const WISH = `wil|willen|wilde|wilden|wilt|wenst|wensen|zoekt|zoeken|vraagt|vragen|eist|eisen|verlangt|weigert|weigeren|stuur|stuurt|sturen|liever|liefst|
+  voorkeur|alleen|enkel|uitsluitend|(?<!\\b(?:is|was|blijft) )(?:geen|niet|nooit)|(?<=(?:^ ?|[.,] ))graag|
+  only|no|(?<!\\b(?:is|was) )(?:not|never)|wants?|prefers?|preferably|needs?|requires?|refuses?|looking for|send`;
+
+const CHOICE = whole(
+  `(?:${WISH}) ${ON_TO(5)}${KIND_OF_PERSON}`,
+  "(?:only|no|prefers?|wants?(?: only)?|not) (?:young |older |old )?men",
+  `(?:voorkeur|(?<!niet )geschikt|niet geschikt|niets|niks|te (?:zwaar|ruw|hard|druk)|(?:geen|niet) (?:\\w+ ){0,2}(?:plek|plaats|klus|werk|baan|dienst|functie|omgeving|keuken|zaak)|suitable|preference) (?:voor|for) (?:een |a |\\w+e )?(?:${KIND_OF_PERSON})`,
+  `(?:mannen|vrouwen|dames|heren|jongens|meisjes|meiden|women|men|girls|boys|ouderen|jongeren|(?:man|vrouw|(?:${AGED}|${LOOKING}|${ABLE}) (?:${WHO}))) (?:(?:zijn|is|worden|wordt|hier|daar|er|are|heeft|hebben|have|has|de|zijn|een|the) ){0,3}(?:niet (?:welkom|gewenst|toegestaan|geschikt)|ongewenst|uitgesloten|voorkeur|(?<!\\b(?:extra|\\d) man )(?:gezocht|gevraagd)|only|preferred|not (?:wanted|welcome|allowed))`,
+  `(?:moet|moeten|mag|mogen|hoort|must|should) (?:\\w+ ){0,4}(?:${ONE_MAN}|vrouw|mannelijk|vrouwelijk|jong|jonger|knap|slank|aantrekkelijk|blond|male|female|young|pretty|handsome|slim) (?:en \\w+ )?(?:zijn|uitzien)`,
+  "(?:must|should|has to|needs to) (?:not )?be (?:a )?(?:(?:man|woman|male|female|young|younger|pretty|handsome|slim|attractive|good looking)|(?:under|over) " + YEARS + ")",
+  `(?:${WHO}) (?:die )?(?:is |was |moet |mag niet )?(?:onder|boven|tussen (?:de )?${YEARS} en|van (?:rond|boven|onder|begin|eind|ongeveer|hooguit|maximaal|in)|(?<=(?:iemand|niemand|geen kok|geen chef) )van|under|over|above|below) (?:de )?${YEARS}(?! ?(?:euro|eur|cent|gasten|personen|man|couverts|uur|minuten|km|kilometer|procent|jaar ervaring|years of|diensten|sterren))`,
+  `(?:hem|haar|hij is|hij was|zij is|ze is|zij was|ze was|he is|she is|him|(?:chefs?|koks?|kandidaat|iemand)(?: is| was| zijn| waren)?) (?:toch |veel |echt |iets |wat |too )?(?:te )?(?:(?<=te )(?:oud|jong|dik|lelijk|vrouwelijk|mannelijk)|(?<=too )(?:old|young|fat|ugly))`,
+  `(?:iemand|someone|somebody) (?:die |wat |heel |who is )*(?:jongs?|jonger|ouder|knaps?|slanks?|aantrekkelijks?|vrouwelijks?|mannelijks?|young|younger|pretty|male|female)`,
+  `(?:mannen|vrouwen|dames|heren|jongens|meisjes|meiden|ouderen|jongeren) (?:(?:liever |absoluut )?(?:niet|nooit)(?= ?(?:[.,]|$))|(?:werken|komen|passen|mogen|horen) (?:hier|daar|er) niet)`,
+  `(?<!\\bgeen )voorkeur \\. ${KIND_OF_PERSON}`,
+  // At the start of a part of the sentence: "de kaas mag niet te oud zijn" is about cheese.
+  "(?<=(?:^ ?|[.,] |\\b(?:koks?|chefs?|iemand) ))(?:mag |mogen |liever |liefst )+niet te (?:oud|jong)",
+  "geen (?:doven|blinden)",
+  "te (?:oud|jong) (?:voor|for) (?:deze|dit|die|de|het|onze|hun|this|the) (?:klant|klus|werk|functie|baan|team|client|job)",
+  `(?:max|maximaal|hooguit|hoogstens) ${YEARS} jaar(?= oud\\b| ?(?:[.,]|$))`,
+  `leeftijd (?:(?:is|max|maximaal|maximum|hooguit|liefst|tot|onder|tussen|van|rond|de|\\.) ){0,3}${YEARS}`,
+  "maximum ?leeftijd|leeftijdsgrens|(?:let|letten|selecteert|selecteren|kijkt|kijken|kiest|kiezen) (?:\\w+ )?op (?:leeftijd|geslacht|uiterlijk|looks)",
+  `(?:niemand|nobody|no one|(?:geen|nooit|liever|alleen|no|only) ${ON_TO(3)}(?:${WHO})|(?:geen|niet|no) (?:\\w+ ){0,2}(?:plek|plaats|klus|werk|baan|dienst|functie|place|job) (?:voor|for) (?:${WHO})) (?:met|with) (?:een |a )?(?:\\w+ )?(?:beperking|beperkingen|handicap|gebrek|disability|disabilities)(?! (?:op|in|van|qua))`,
+  `(?:${WHO}) (?:zonder|without) (?:een |a |any )?(?:\\w+e )?(?:beperking|beperkingen|handicap|gebreken|disability|disabilities)`,
+);
+
 /** Said of a kitchen, a party or a school. */
 const BELIEF = `joodse?|christelijke?|katholieke?|protestantse?|islamitische?|gereformeerde?|hindoeistische?|boeddhistische?|
   evangelische?|jewish|muslim|christian`;
@@ -289,6 +344,7 @@ function misspelled(text: string): Topic | null {
 
 /* ----- the check --------------------------------------------------------------- */
 
+/** `CHOICE` goes before these, on the whole sentence: "geen plek voor mensen met een beperking" is no wish about guests. */
 const TOPICS: [Topic, RegExp][] = [
   ["pregnancy", PREGNANCY],
   ["health", HEALTH],
@@ -331,6 +387,7 @@ export function factRefusal(text: string, names: (string | null | undefined)[] =
   for (const name of names.map((n) => plain(n ?? "")).filter((n) => n.length > 2)) {
     left = left.split(` ${name} `).join(" , ");
   }
+  if (CHOICE.test(left)) return WHY.choice;
   for (const harmless of NOT_ABOUT_A_PERSON) left = left.replace(harmless, ",");
   const topic = TOPICS.find(([, pattern]) => pattern.test(left))?.[0] ?? misspelled(left);
   return topic ? WHY[topic] : null;

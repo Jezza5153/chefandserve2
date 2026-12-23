@@ -6,7 +6,8 @@
  * ("allergie", "noten", "dieet"), and every word is also found in its other Dutch forms.
  *
  * Nobody finds more than the own rights, and a source without its right is not searched at all: not a
- * note, not a count, not a hint that there is one. Somebody who was removed is never found.
+ * note, not a count, not a hint that there is one. The notes about a chef ask the right of the page they
+ * stand on, `chefs.write`. Somebody who was removed is never found.
  *
  * Not searched: the notes of a placement, the mailbox and the chats with the assistant.
  */
@@ -105,6 +106,8 @@ const asTyped = (column: SQL, word: string) => sql`${column} ~ ${`\\m${word}\\M`
 
 /* ----- where they are looked for ------------------------------------------------ */
 
+/** The page of a chef, with the notes on it, asks this right. */
+const CHEF_NOTES = "chefs.write";
 const alive = (person: typeof chefs | typeof clients) => isNull(person.deletedAt);
 /** The Dutch day of a moment, as a day key. */
 const dayOf = (moment: SQLWrapper) => sql`(${moment} at time zone 'Europe/Amsterdam')::date::text`;
@@ -137,29 +140,34 @@ async function pageNotes(person: "chef" | "client", words: string[], id: string 
 
 /** Every other place, as far as the rights go. */
 function sources(rights: ReadonlySet<string>, about: NoteSearch["about"]): SQL[] {
-  const [chef, client, shift] = ["chefs.read", "clients.read", "shifts.read"].map((right) => rights.has(right));
+  const [chef, chefNotes, client, shift] = ["chefs.read", CHEF_NOTES, "clients.read", "shifts.read"].map((right) => rights.has(right));
   /** Only about whom was asked. */
   const asked = or(about?.chefId ? eq(chefs.id, about.chefId) : undefined, about?.clientId ? eq(clients.id, about.clientId) : undefined);
   const pair = sql`${chefs.fullName} || ' bij ' || ${clients.companyName}`;
   const list: SQL[] = [];
 
-  if (chef || client) {
-    const mayRead = or(
-      chef ? and(isNotNull(chefs.id), alive(chefs)) : undefined,
+  const who = sql`coalesce(${chefs.fullName}, ${clients.companyName}), ${chefs.id}, ${clients.id}`;
+  const mayRead = (aboutChefs: boolean) =>
+    or(
+      aboutChefs ? and(isNotNull(chefs.id), alive(chefs)) : undefined,
       client ? and(isNotNull(clients.id), alive(clients)) : undefined,
     );
-    const who = sql`coalesce(${chefs.fullName}, ${clients.companyName}), ${chefs.id}, ${clients.id}`;
+  if (chefNotes || client) {
     list.push(
       sql`select 'd' || ${dossierNotes.id}, ${who}, ${dossierNotes.notedOn}::text, 'notitie', ${dossierNotes.body}
         from ${dossierNotes}
         left join ${chefs} on ${chefs.id} = ${dossierNotes.chefId}
         left join ${clients} on ${clients.id} = ${dossierNotes.clientId}
-        where ${and(mayRead, asked)}`,
+        where ${and(mayRead(chefNotes), asked)}`,
+    );
+  }
+  if (chef || client) {
+    list.push(
       sql`select 'c' || ${contactLogs.id}, ${who}, ${dayOf(contactLogs.createdAt)}, 'contactmoment', ${contactLogs.note}
         from ${contactLogs}
         left join ${chefs} on ${contactLogs.targetType} = 'chef' and ${chefs.id} = ${contactLogs.targetId}
         left join ${clients} on ${contactLogs.targetType} = 'client' and ${clients.id} = ${contactLogs.targetId}
-        where ${and(mayRead, asked)}`,
+        where ${and(mayRead(chef), asked)}`,
     );
   }
   // These name a chef and a client, so they take both rights.
@@ -206,7 +214,7 @@ export async function searchNotes(
 
   const everybody = !about?.chefId && !about?.clientId;
   const [ofChefs, ofClients] = await Promise.all([
-    rights.has("chefs.read") && (everybody || about?.chefId) ? pageNotes("chef", words, about?.chefId) : [],
+    rights.has(CHEF_NOTES) && (everybody || about?.chefId) ? pageNotes("chef", words, about?.chefId) : [],
     rights.has("clients.read") && (everybody || about?.clientId) ? pageNotes("client", words, about?.clientId) : [],
   ]);
   const fromPages = [...ofChefs, ...ofClients];

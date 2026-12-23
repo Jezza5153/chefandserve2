@@ -1,8 +1,8 @@
 /**
- * Memory tools — Maarten teaches the assistant facts/preferences it then uses automatically
- * (they go along with his questions, see aboutBlock in runtime/turn.ts). risk
- * "self" for remember/forget (his own knowledge, no confirm); "read" for list. permission
- * null (owner-only channel, not an RBAC resource).
+ * Memory tools: what somebody wants the assistant to know in every chat. It goes along with the
+ * questions of that person (aboutBlock in runtime/turn.ts). risk "self" for remember/forget, because
+ * only the own list changes; "read" for list. permission null: everybody has only the own list.
+ * What may never be remembered is refused in `rememberFact`, with the reason.
  */
 import { randomUUID } from "node:crypto";
 

@@ -982,7 +982,7 @@ export const chefs = pgTable("chefs", {
     .notNull()
     .defaultNow(),
 
-  /** Soft-delete — preserves training data for AI. */
+  /** Deleted in the app. The row stays until its term is over (`workers/retention.ts`). */
   deletedAt: timestamp("deleted_at", { withTimezone: true }),
 }, (t) => ({
   userIdx: index("chefs_user_idx").on(t.userId),

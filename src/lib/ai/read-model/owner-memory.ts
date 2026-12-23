@@ -18,6 +18,7 @@ import { eq } from "drizzle-orm";
 import { db } from "@/lib/db/client";
 import { withTx, type TxConn } from "@/lib/db/tx";
 import { businessSettings } from "@/lib/db/schema";
+import { factRefusal } from "@/lib/domain/fact-refusal";
 
 /** Legacy shared row — read-only fallback now; never written to again (lazy migration drains it). */
 const LEGACY_KEY = "owner_memory";
@@ -80,12 +81,15 @@ export type RememberResult = {
   evicted: MemoryFact[];
 };
 
+/** Throws the sentence for the person when this may not be remembered, whoever says it. */
 export async function rememberFact(args: {
   userId: string;
   text: string;
   id: string;
   now: string;
 }): Promise<RememberResult> {
+  const why = factRefusal(args.text);
+  if (why) throw new Error(why);
   const fact: MemoryFact = { id: args.id, userId: args.userId, text: args.text, createdAt: args.now };
   let deduped = false;
   let evicted: MemoryFact[] = [];

@@ -76,7 +76,8 @@ export const MAX_PREFERENCES = 50;
 
 const noteFor = (kind: FactKind) => (kind === "fact" ? "Het programma houdt hier niet vanzelf rekening mee." : null);
 
-const RULE_TEXT: Record<FactEffect, string> = {
+/** What each rule says, as a sentence and as a choice on a screen. */
+export const RULE_TEXT: Record<FactEffect, string> = {
   block: "Niet meer bij deze klant",
   penalty: "Liever niet bij deze klant",
   boost: "Graag bij deze klant",
@@ -158,6 +159,9 @@ async function check(input: FactInput, by: By, asked = ""): Promise<Ready | Refu
   if (gone) return no(gone);
   const why = factRefusal(statement, [chefName, clientName]);
   if (why) return no(why);
+  if (about.kind !== "preference" && !by.rights.has("clients.read") && (await namesAnotherClient(statement, clientName))) {
+    return no("Hier staat de naam van een andere klant in. Schrijf alleen op wat over deze chef gaat.");
+  }
 
   const line = {
     ...about,
@@ -168,6 +172,22 @@ async function check(input: FactInput, by: By, asked = ""): Promise<Ready | Refu
     ...howLong(about, effect, until),
   };
   return { ok: true, line, chefName, clientName };
+}
+
+/**
+ * Who may not read the file of a client does not write about one either, in a line that others read.
+ * `clientName`: whom the line is about. That name can hold the one of another client, or be the same:
+ * one company has more than one place.
+ */
+async function namesAnotherClient(statement: string, clientName: string | null): Promise<boolean> {
+  const own = ` ${plain(clientName ?? "")} `;
+  const said = ` ${plain(statement)} `;
+  const besidesOwn = said.split(own).join(" , ");
+  const rows = await db.select({ name: clients.companyName }).from(clients).where(isNull(clients.deletedAt));
+  return rows.some(({ name }) => {
+    const other = ` ${plain(name)} `;
+    return other.length > 4 && (own.includes(other) ? besidesOwn : said).includes(other);
+  });
 }
 
 const UUID = /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
@@ -197,8 +217,11 @@ const isOrNull = (column: AnyPgColumn, value: string | null) => (value === null 
 /** A reason for the person, found inside the transaction. */
 class No extends Error {}
 
-/** `proposal`: the row that waited for a yes. Call it inside a transaction, after `lockSubject`. */
-async function write(tx: TxConn, line: Line, by: By, proposal?: AiFact): Promise<Omit<Saved, "ok" | "planned" | "note">> {
+/** Where a line comes from. `proposal`: the row that waited for a yes. `instead`: the id of the line that somebody changed into this one. */
+type From = { proposal?: AiFact; instead?: string };
+
+/** Call it inside a transaction, after `lockSubject`. */
+async function write(tx: TxConn, line: Line, by: By, { proposal, instead }: From): Promise<Omit<Saved, "ok" | "planned" | "note">> {
   const { gone } = await namesOf(tx, line);
   if (gone) throw new No(gone);
 
@@ -216,6 +239,12 @@ async function write(tx: TxConn, line: Line, by: By, proposal?: AiFact): Promise
         inArray(aiFacts.status, ["proposed", "active", "dismissed"]),
       ),
     );
+  const [changed] = instead
+    ? await tx
+        .select()
+        .from(aiFacts)
+        .where(and(thisFact(instead), about, isOrNull(aiFacts.personalTo, line.personalTo), eq(aiFacts.status, "active")))
+    : [];
   /** Questions that are answered with this. */
   const settle = (id: string) =>
     tx
@@ -234,22 +263,27 @@ async function write(tx: TxConn, line: Line, by: By, proposal?: AiFact): Promise
       );
 
   if (same?.status === "active" && !hasEnded(same)) {
-    const known = { id: same.id, kind: same.kind, known: true, replaced: null };
+    const twice = changed && changed.id !== same.id ? changed.id : null;
+    const known = { id: same.id, kind: same.kind, known: true, replaced: twice };
+    const nowOnce = () =>
+      twice && tx.update(aiFacts).set({ status: "replaced", replacedBy: same.id, updatedAt: now }).where(eq(aiFacts.id, twice));
     const { validUntil, reviewAt } = line;
     if (same.kind === line.kind && same.effect === line.effect) {
       await tx.update(aiFacts).set({ validUntil, reviewAt, updatedAt: now }).where(eq(aiFacts.id, same.id));
+      await nowOnce();
       await settle(same.id);
       return { ...known, validUntil };
     }
     // The rule says it in the same words. A remark may not put the rule aside.
     if (line.kind === "fact" && same.kind === "rule") {
+      await nowOnce();
       await settle(same.id);
       return { ...known, validUntil: same.validUntil };
     }
   }
 
   const [rule] = line.kind === "rule" ? await tx.select().from(aiFacts).where(standingRule(line.chefId!, line.clientId!)) : [];
-  const goes = [rule, same].flatMap((old) => (old?.status === "active" ? [old.id] : []));
+  const goes = [rule, same, changed].flatMap((old) => (old?.status === "active" ? [old.id] : []));
   if (goes.length > 0) {
     await tx.update(aiFacts).set({ status: "replaced", updatedAt: now }).where(inArray(aiFacts.id, goes));
   }
@@ -280,36 +314,37 @@ async function write(tx: TxConn, line: Line, by: By, proposal?: AiFact): Promise
   const id = row!.id;
   if (goes.length > 0) await tx.update(aiFacts).set({ replacedBy: id }).where(inArray(aiFacts.id, goes));
   await settle(id);
-  return { id, kind: line.kind, known: false, replaced: rule && !hasEnded(rule) ? rule.id : null, validUntil: line.validUntil };
+  return { id, kind: line.kind, known: false, replaced: rule && !hasEnded(rule) ? rule.id : (changed?.id ?? null), validUntil: line.validUntil };
 }
 
 const standingRule = (chefId: string, clientId: string) =>
   and(eq(aiFacts.kind, "rule"), eq(aiFacts.status, "active"), eq(aiFacts.chefId, chefId), eq(aiFacts.clientId, clientId));
 
 /** Checks, writes and logs. The log says that something was remembered, never what. */
-async function save(input: FactInput, by: By, claim?: { proposal: AiFact }): Promise<Saved | Refused> {
-  const ready = await check(input, by, claim?.proposal.statement);
+async function save(input: FactInput, by: By, from: From = {}): Promise<Saved | Refused> {
+  const { proposal } = from;
+  const ready = await check(input, by, proposal?.statement);
   if (!ready.ok) return ready;
   const { line } = ready;
   const { kind, effect, chefId, clientId, validUntil } = line;
   const audit = await stampFromRequest({
     userId: by.userId,
-    action: claim ? "facts.accepted" : "facts.saved",
+    action: proposal ? "facts.accepted" : "facts.saved",
     resource: "ai_facts",
-    after: { kind, effect, chefId, clientId, validUntil, source: claim?.proposal.source ?? by.source ?? "office" },
+    after: { kind, effect, chefId, clientId, validUntil, source: proposal?.source ?? by.source ?? "office" },
   });
   try {
     const written = await withTx(async (tx) => {
       await lockSubject(tx, line);
-      if (claim) {
+      if (proposal) {
         const [open] = await tx
           .select({ id: aiFacts.id })
           .from(aiFacts)
-          .where(and(eq(aiFacts.id, claim.proposal.id), eq(aiFacts.status, "proposed")))
+          .where(and(eq(aiFacts.id, proposal.id), eq(aiFacts.status, "proposed")))
           .for("update");
         if (!open) throw new No(ANSWERED);
       }
-      const done = await write(tx, line, by, claim?.proposal);
+      const done = await write(tx, line, by, from);
       const after = { ...(audit.after as object), known: done.known, replaced: done.replaced };
       await recordAuditCore({ ...audit, resourceId: done.id, after }, tx);
       return done;
@@ -324,8 +359,11 @@ async function save(input: FactInput, by: By, claim?: { proposal: AiFact }): Pro
 const ANSWERED = "Dit voorstel is al beantwoord.";
 const GONE = "Dit staat er niet (meer).";
 
-/** Somebody at the office says it, so it counts at once. */
-export const saveFact = (input: FactInput, by: By): Promise<Saved | Refused> => save(input, by);
+/**
+ * Somebody at the office says it, so it counts at once. `instead`: the id of the line about the same
+ * chef, client or person that was changed into this one. That one goes in the same moment.
+ */
+export const saveFact = (input: FactInput, by: By, instead?: string): Promise<Saved | Refused> => save(input, by, { instead });
 
 export type FactPreview = Omit<Saved, "id" | "replaced"> &
   Pick<Line, "statement" | "effect" | "reviewAt"> &
