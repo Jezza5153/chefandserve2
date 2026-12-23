@@ -85,7 +85,8 @@ test("everybody has a chat of their own, also on the same computer", async (t) =
   const ownerLogin = login.session;
 
   await signIn({ role: "planner", grants: [] });
-  assert.deepEqual(await open(), { status: 200, conversationId: null, messages: [], actions: [], answering: false, earlier: null, notice: null });
+  const nothing = { messages: [], before: [], actions: [], answering: false, earlier: null, notice: null, approving: true };
+  assert.deepEqual(await open(), { status: 200, conversationId: null, ...nothing });
   // The chat of the owner is not there for a planner, whatever the browser still holds.
   const stolen = await send({ conversationId: owner.conversationId, text: "En nu?" });
   assert.equal(stolen.status, 404);

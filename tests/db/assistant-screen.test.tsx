@@ -4,9 +4,12 @@ import { test } from "node:test";
 
 import { eq, sql } from "drizzle-orm";
 
+import { ActionCardView } from "@/components/ai/ActionCardView";
 import { ChatScreen } from "@/components/ai/AssistantChat";
 import { createChatSession, isBusy, waiting, type Screen } from "@/components/ai/chat-session";
 import { listOwnerMemory } from "@/lib/ai/read-model/owner-memory";
+import type { ActionCard } from "@/lib/ai/runtime/action-card";
+import { wordsFor } from "@/lib/ai/runtime/card-words";
 import { rememberSupplierBlock } from "@/lib/ai/supplier-block";
 import { db } from "@/lib/db/client";
 import { aiActions, aiThreads, chefs, clients, rolePermissions, shiftHours } from "@/lib/db/schema";
@@ -16,7 +19,7 @@ import { breaksOff, calls, fails, fallsSilent, says, thinks } from "../../script
 import { useDatabase } from "../_support/db";
 import { makeChef, makeClient, makeHours, makeJob, signIn } from "../_support/factories";
 import { login, mails, onFetch } from "../_support/preload";
-import { app, assistantOn, greets, openAiOn, settings } from "./_assistant";
+import { app, assistantOn, greets, open, openAiOn, settings } from "./_assistant";
 import { show, words } from "./_chef-portal";
 
 useDatabase();
@@ -30,9 +33,9 @@ const site: Send = async (url, init) => (url === "/api/auth/session" ? Response.
 /** Open the chat in a browser. `seen` holds everything that was on the screen, in order. */
 async function browser(
   t: Test,
-  { send = site, endpoint = "/api/ai/chat", silentMs }: { send?: Send; endpoint?: string; silentMs?: number } = {},
+  { send = site, endpoint = "/api/ai/chat", silentMs, holdMs = 0 }: { send?: Send; endpoint?: string; silentMs?: number; holdMs?: number } = {},
 ) {
-  const session = createChatSession({ endpoint, path: () => "/admin/business", send, lookEvery: 20, silentMs });
+  const session = createChatSession({ endpoint, path: () => "/admin/business", send, lookEvery: 20, silentMs, holdMs });
   const seen: Screen[] = [];
   session.subscribe(() => seen.push(session.get()));
   const close = session.start();
@@ -331,7 +334,7 @@ test("an answer can be stopped from another screen than the one that asked", asy
   const asked = first.session.ask();
   await first.until((screen) => screen.live?.writing !== "" && screen.live !== null);
 
-  const second = createChatSession({ endpoint: "/api/ai/chat", path: () => "/admin", send: app, lookEvery: 20 });
+  const second = createChatSession({ endpoint: "/api/ai/chat", path: () => "/admin", send: app, lookEvery: 20, holdMs: 0 });
   t.after(second.start());
   while (!second.get().loaded) await new Promise((resolve) => setTimeout(resolve, 5));
   assert.equal(isBusy(second.get()), true);
@@ -856,7 +859,7 @@ test("a question from elsewhere on the page is sent at once, unless a card still
   assistantOn(t, [says("Twee chefs."), mail(chef)]);
   await signIn({ role: "owner" });
   // The chat opens with the question, so it is not loaded yet.
-  const session = createChatSession({ endpoint: "/api/ai/chat", path: () => "/admin/business", send: app, lookEvery: 20 });
+  const session = createChatSession({ endpoint: "/api/ai/chat", path: () => "/admin/business", send: app, lookEvery: 20, holdMs: 0 });
   t.after(session.start());
   await session.arrive({ prompt: "Wie is er vrij?", send: true });
   assert.deepEqual(said(session.get()), ["Wie is er vrij?", "Twee chefs."]);
@@ -891,4 +894,190 @@ test("a chef gets the same screen in the portal", async (t) => {
   const { seen, ask } = await browser(t, { endpoint: "/api/ai/portal/chat" });
   assert.equal(said(await ask("Werk ik morgen?")).at(-1), "Je hebt morgen vrij.");
   assert.ok(seen.some(({ live }) => live !== null && live.writing !== "" && live.writing !== "Je hebt morgen vrij."));
+});
+
+/* ----- a message waits a moment before it goes -------------------------------- */
+
+const HOLD = 60;
+const TWENTY = 20_000;
+/** A mail to a chef that is ready, on a screen that waits before it sends. */
+async function readyToSend(t: Parameters<typeof browser>[0], holdMs: number, ...next: string[]) {
+  const chef = await makeChef({ fullName: "Chef Een" });
+  assistantOn(t, [mail(chef), ...next.map((text) => says(text))]);
+  await signIn({ role: "owner" });
+  const view = await browser(t, { holdMs });
+  const card = waiting((await view.ask("Mail de chef")).chat)[0]!;
+  assert.equal(card.later, true);
+  return { ...view, card };
+}
+
+test("after a yes a message leaves by itself, but not at once", async (t) => {
+  const { session, seen, card } = await readyToSend(t, HOLD, "De mail is weg.");
+  const decided = session.decide("approve", [card]);
+  assert.equal(mails.length, 0);
+  await decided;
+  assert.equal(mails.length, 1);
+  assert.equal(session.get().leaving, null);
+  assert.ok(seen.some(({ leaving }) => leaving !== null));
+});
+
+test("with \"Toch niet\" nothing is sent and the card waits again", async (t) => {
+  const { session, card } = await readyToSend(t, TWENTY);
+  const decided = session.decide("approve", [card]);
+  assert.match(words(await html(session)), /Wordt over 20 seconden verstuurd\. Toch niet/);
+  // Nothing else can be asked or decided in that time.
+  await session.decide("approve", [card]);
+  session.keep();
+  await decided;
+  assert.deepEqual([mails.length, session.get().leaving, isBusy(session.get())], [0, null, false]);
+  assert.equal(session.get().note!.text, "Er is niets verstuurd. De kaart wacht nog.");
+  assert.deepEqual(waiting(session.get().chat).map(({ id }) => id), [card.id]);
+  assert.deepEqual((await open()).actions!.map((a) => a.status), ["pending"]);
+});
+
+test("closing the page in that time sends nothing", async (t) => {
+  const { session, close, card } = await readyToSend(t, TWENTY);
+  const decided = session.decide("approve", [card]);
+  close();
+  await decided;
+  assert.equal(mails.length, 0);
+  assert.deepEqual((await open()).actions!.map((a) => a.status), ["pending"]);
+});
+
+test("a computer that slept in that time sends nothing when it wakes up", async (t) => {
+  const { session, card } = await readyToSend(t, HOLD);
+  const now = Date.now;
+  t.after(() => void (Date.now = now));
+  const decided = session.decide("approve", [card]);
+  Date.now = () => now() + 60_000;
+  await decided;
+  Date.now = now;
+  assert.equal(mails.length, 0);
+  assert.match(session.get().note!.text, /^Er is niets verstuurd: deze pagina stond een tijd stil\./);
+  assert.deepEqual(waiting(session.get().chat).map(({ id }) => id), [card.id]);
+});
+
+test("money does not wait: it has its second question", async (t) => {
+  const { hours } = await signedHours();
+  assistantOn(t, [calls("hours__approve", { hoursId: hours.id }), says("Klaar.")]);
+  await signIn({ role: "owner" });
+  const { session, seen, ask } = await browser(t, { holdMs: TWENTY });
+  const card = waiting((await ask("Keur ze goed")).chat)[0]!;
+  assert.equal(card.later, false);
+  await session.decide("approve", [card], true);
+  assert.ok(seen.every(({ leaving }) => leaving === null));
+  assert.equal(said(session.get()).at(-1), "Klaar.");
+});
+
+/* ----- putting something back ------------------------------------------------- */
+
+test("under what was done stands a button that puts it back, and after it that this happened", async (t) => {
+  const chef = await makeChef({ fullName: "Chef Een", phone: "06 11 11 11 11" });
+  assistantOn(t, [calls("chefs__update_contact", { chefId: chef.id, phone: "06 22 22 22 22" }), says("Aangepast.")]);
+  await signIn({ role: "owner" });
+  const { session, ask } = await browser(t);
+  const { chat } = await ask("Pas het nummer aan");
+  assert.match(words(await html(session)), /Ongedaan maken/);
+
+  await session.undo(chat!.messages.find((m) => m.undo)!.undo!.id);
+  const page = words(await html(session));
+  assert.match(page, /Ongedaan gemaakt om \d\d:\d\d\./);
+  assert.ok(!page.includes("Ongedaan maken"));
+  assert.equal((await db.select({ phone: chefs.phone }).from(chefs))[0]!.phone, "06 11 11 11 11");
+});
+
+test("when it cannot go back the screen says why, and nothing is lost", async (t) => {
+  const chef = await makeChef({ fullName: "Chef Een", phone: "06 11 11 11 11" });
+  assistantOn(t, [calls("chefs__update_contact", { chefId: chef.id, phone: "06 22 22 22 22" }), says("Aangepast.")]);
+  await signIn({ role: "owner" });
+  const { session, ask } = await browser(t);
+  const { chat } = await ask("Pas het nummer aan");
+  await db.update(chefs).set({ phone: "06 33 33 33 33" });
+  session.type("Nog iets");
+  await session.undo(chat!.messages.find((m) => m.undo)!.undo!.id);
+  assert.match(session.get().note!.text, /^Er is niets teruggezet\./);
+  assert.deepEqual([session.get().input, isBusy(session.get())], ["Nog iets", false]);
+});
+
+test("the question before clearing says that things cannot be undone after it, when there are any", async (t) => {
+  const chef = await makeChef({ fullName: "Chef Een", phone: "06 11 11 11 11" });
+  assistantOn(t, [says("Dag."), calls("chefs__update_contact", { chefId: chef.id, phone: "06 22 22 22 22" }), says("Aangepast.")]);
+  await signIn({ role: "owner" });
+  const { session, ask } = await browser(t);
+  const question = async () => {
+    session.askToClear(true);
+    const page = words(await html(session));
+    session.askToClear(false);
+    return page;
+  };
+  await ask("Dag");
+  assert.ok(!(await question()).includes("niet meer ongedaan maken"));
+  await ask("Pas het nummer aan");
+  assert.match(await question(), /Daarna kun je acties uit dit gesprek niet meer ongedaan maken\./);
+});
+
+test("a list has a tick on every line that can be done, and the reason at every line that cannot", async () => {
+  const items = [{ label: "Chef Een", amountCents: 10_000 }, { label: "Chef Twee", amountCents: 5_000 }, { label: "Chef Drie", leftOut: "geen tarief" }];
+  const card: ActionCard = { title: "Uren goedkeuren", risk: "financial", lines: [], recipients: [], items, undo: { can: false } };
+  const waits = { id: "1", status: "pending", card, changed: false, outcome: null, until: null, version: "1", undo: null, rest: null } as const;
+  const action = { ...waits, ...wordsFor("hours.approve", {}, card) };
+  const page = await show(<ActionCardView action={action} busy={false} onDecide={() => {}} onChange={async () => null} />);
+  assert.equal(page.match(/type="checkbox"/g)!.length, 2);
+  assert.equal(page.match(/checked=""/g)!.length, 2);
+  assert.match(words(page), /Chef Een € 100,00 Chef Twee € 50,00 Samen: € 150,00 Dit kan nu niet, en gebeurt ook niet: Chef Drie: geen tarief/);
+  assert.match(words(page), /Dit kan niet ongedaan worden gemaakt\. Uren goedkeuren \(2\) Niet doen/);
+});
+
+test("what was done in an earlier chat has its button above the chat, and what was not tried has one that asks for it", async (t) => {
+  assistantOn(t, [says("Dag.")]);
+  await signIn({ role: "owner" });
+  const { session, ask } = await browser(t);
+  const screen = await ask("Dag");
+  const page = (chat: Partial<Screen["chat"]>) => show(<ChatScreen portal={false} screen={{ ...screen, chat: { ...screen.chat, ...chat } }} session={session} />);
+  const plain = words(await page({}));
+  assert.ok(!plain.includes("Ongedaan maken") && !plain.includes("Eerder gedaan") && !plain.includes("Zet de rest klaar"));
+
+  const before = [{ text: "Belofte vastleggen: staat erin.", undo: { id: "1", said: null } }];
+  assert.match(words(await page({ before })), /Eerder gedaan, en nog ongedaan te maken \(1\) Belofte vastleggen: staat erin\. Ongedaan maken/);
+  const clearing = await show(<ChatScreen portal={false} screen={{ ...screen, clearing: true, chat: { ...screen.chat, before } }} session={session} />);
+  assert.match(words(clearing), /acties uit dit gesprek en eerdere gesprekken niet meer ongedaan maken\./);
+  const messages = [...screen.chat.messages, { role: "assistant" as const, content: "Uren goedkeuren: 1 van 2 gedaan.", rest: "Zet de rest klaar van ..." }];
+  assert.match(words(await page({ messages })), /1 van 2 gedaan\..* Zet de rest klaar/);
+});
+
+/* ----- the last moment, and the lines without a tick --------------------------- */
+
+test("\"Toch niet\" when the time is just up takes nothing back: the message goes, once", async (t) => {
+  const { session, card } = await readyToSend(t, HOLD, "De mail is weg.");
+  session.subscribe(() => session.get().leaving === null && session.keep());
+  await session.decide("approve", [card]);
+  assert.equal(mails.length, 1);
+  assert.deepEqual([said(session.get()).at(-1), session.get().note], ["De mail is weg.", null]);
+});
+
+test("a yes says which lines have no tick, and a card without lines says nothing of them", async (t) => {
+  const chef = await makeChef();
+  assistantOn(t, [mail(chef)]);
+  await signIn({ role: "owner" });
+  const sent: Record<string, unknown>[] = [];
+  const send: Send = (url, init) => {
+    if (!url.startsWith("/api/ai/actions/")) return site(url, init);
+    sent.push(JSON.parse(String(init!.body)) as Record<string, unknown>);
+    return Promise.resolve(Response.json({ error: "Niet nu." }, { status: 409 }));
+  };
+  const { session, ask } = await browser(t, { send });
+  const card = waiting((await ask("Mail de chef")).chat)[0]!;
+  await session.decide("approve", [card], false, [1, 3]);
+  await session.decide("approve", [card]);
+  assert.deepEqual(sent.map(({ leaveOut }) => leaveOut), [[1, 3], undefined]);
+});
+
+test("when somebody else logs in during that time nothing is sent", async (t) => {
+  const { session, until, card } = await readyToSend(t, TWENTY);
+  const decided = session.decide("approve", [card]);
+  await signIn({ role: "planner", grants: [] });
+  session.look();
+  await until(({ leaving }) => leaving === null);
+  await decided;
+  assert.equal(mails.length, 0);
 });

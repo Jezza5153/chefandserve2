@@ -7,6 +7,9 @@
  */
 import type { ZodType } from "zod";
 
+import type { UndoStep } from "@/lib/db/schema";
+import type { AI_AREAS } from "@/lib/env";
+
 /**
  * How consequential an action is. In the chat everything but `read` waits on a card for a yes.
  * - read      : pure information, no side effects.
@@ -15,6 +18,9 @@ import type { ZodType } from "zod";
  * - financial : moves money or is irreversible (approve hours, export payroll, delete).
  */
 export type RiskTier = "read" | "self" | "outbound" | "financial";
+
+/** A part of the work in which the assistant can be allowed to act (AI_ACTS). */
+export type AiArea = (typeof AI_AREAS)[number];
 
 /** For the audit trail. The chat on our own pages is "dashboard", in the office and in the portals. */
 export type AiChannel = "dashboard" | "whatsapp" | "voice";
@@ -49,13 +55,33 @@ export type ToolContext = {
   confirmation?: string;
   /** Free-text intent the human expressed, recorded in the delegation audit. */
   reason?: string;
+  /** The row in `ai_actions` this runs for, for the audit log. */
+  actionId?: string;
 };
+
+/** How one of several things ended. `not_tried`: the one before it went wrong, or the time was up. */
+export type LineEnd = { ended: "done" | "skipped" | "unsure" | "not_tried"; why?: string };
 
 export type ToolRunResult = {
   /** Structured result handed back to the brain / channel. */
   data: unknown;
   /** Short Dutch sentence describing what happened, safe to read back to the human. */
   summary: string;
+  /**
+   * What puts it back, with the old values: one step per thing, of a kind in `runtime/undo/`. It is kept
+   * with the action and goes neither to the model nor to the browser, except for the label: "het
+   * telefoonnummer van Jo". So never an old value in a label.
+   */
+  undo?: UndoStep[];
+  /** For a card with several lines: how each of them ended, in the order of the input. See `runLines`. */
+  lines?: LineEnd[];
+  /** Every row that was touched, for the audit log. The model does not get them. */
+  ids?: string[];
+  /**
+   * Who the answer is about, when it names somebody without an id. The model does not get these either:
+   * they say which chats have to go when somebody wants to be forgotten.
+   */
+  about?: string[];
 };
 
 export type ToolDef<I = unknown> = {
@@ -66,6 +92,13 @@ export type ToolDef<I = unknown> = {
   /** What the tool does — shown to the brain so it can choose it. */
   description: string;
   risk: RiskTier;
+  /**
+   * For a tool that weighs more with some inputs: a phone number runs at once, a rate asks twice. It can
+   * only make the risk higher; anything lighter than `risk` counts for nothing. Look at `riskOf`.
+   */
+  raise?: (input: I) => "outbound" | "financial" | null;
+  /** The supplier has to follow the shape of the input to the letter. Few tools can have this. */
+  strict?: true;
   /** The right somebody needs for it. Null: only their own things, so having the tool is enough. */
   permission: ToolPermission | null;
   /** Runtime validation of the brain-supplied arguments. */
@@ -90,7 +123,7 @@ export type ConfirmationRequest = {
 };
 
 export type ToolResult =
-  | { status: "ok"; data: unknown; summary: string }
+  | ({ status: "ok" } & ToolRunResult)
   | { status: "needs_confirmation"; confirmation: ConfirmationRequest }
   | { status: "denied"; reason: string }
   /** `error` is for a person; `detail` is for the model only: which field is wrong, and why. */

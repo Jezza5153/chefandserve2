@@ -35,7 +35,11 @@ export async function sendOwnerEmail(args: {
     replyTo: owner,
     cc: owner.toLowerCase() === args.to.toLowerCase() ? undefined : owner,
   });
-  if (!send.ok) return { ok: false, error: send.error };
+  if (!send.ok) {
+    // The words of the mail service can hold the address, and this answer goes to the assistant.
+    console.error("[owner-email] mail refused:", send.error);
+    return { ok: false, error: "de mail is niet verstuurd: de maildienst nam hem niet aan" };
+  }
   await recordEmailMessage({ providerMessageId: send.id, toEmail: args.to, template: "OwnerMessageEmail", ...args.about });
   return { ok: true, id: send.id };
 }

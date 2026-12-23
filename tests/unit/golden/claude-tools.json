@@ -1681,61 +1681,13 @@
       }
     },
     {
-      "name": "inboxes__grant_access",
-      "description": "Geeft een medewerker toegang tot een inbox. Die ziet daarna alle berichten ervan, ook via de assistent. Alleen een super_admin kan dit. Niet om toegang af te nemen (inboxes.revoke_access). Bevestiging vereist.",
-      "input_schema": {
-        "type": "object",
-        "properties": {
-          "inboxId": {
-            "type": "string",
-            "description": "Id van de inbox (uuid), uit inboxes.list. Niet leeg."
-          },
-          "userEmail": {
-            "type": "string",
-            "format": "email",
-            "description": "Het adres waarmee de medewerker inlogt. Een e-mailadres."
-          }
-        },
-        "additionalProperties": false,
-        "required": [
-          "inboxId",
-          "userEmail"
-        ]
-      },
-      "strict": true
-    },
-    {
       "name": "inboxes__list",
-      "description": "Welke mailboxen (inboxen) er zijn en wie tot welke toegang heeft: per inbox het id, de naam, het adres en de leden. Voor 'wie ziet de planning-inbox', en altijd vóór inboxes.grant_access of inboxes.revoke_access. Niet voor de berichten zelf (inbound.list). Read-only.",
+      "description": "Welke mailboxen (inboxen) er zijn en wie tot welke toegang heeft: per inbox het id, de naam, het adres en de leden. Voor 'wie ziet de planning-inbox'. Toegang geven of intrekken kan alleen een beheerder, op /admin/system/inboxen. Niet voor de berichten zelf (inbound.list). Read-only.",
       "input_schema": {
         "type": "object",
         "properties": {},
         "additionalProperties": false
       }
-    },
-    {
-      "name": "inboxes__revoke_access",
-      "description": "Neemt de toegang van een medewerker tot een inbox weer af. Die ziet de berichten ervan daarna niet meer. Alleen een super_admin kan dit. Niet om toegang te geven (inboxes.grant_access). Bevestiging vereist.",
-      "input_schema": {
-        "type": "object",
-        "properties": {
-          "inboxId": {
-            "type": "string",
-            "description": "Id van de inbox (uuid), uit inboxes.list. Niet leeg."
-          },
-          "userEmail": {
-            "type": "string",
-            "format": "email",
-            "description": "Het adres waarmee het lid inlogt, uit inboxes.list. Een e-mailadres."
-          }
-        },
-        "additionalProperties": false,
-        "required": [
-          "inboxId",
-          "userEmail"
-        ]
-      },
-      "strict": true
     },
     {
       "name": "insights__leaderboards",
@@ -1755,7 +1707,7 @@
     },
     {
       "name": "intake__convert",
-      "description": "Zet één aanmelding uit intake.list om naar een profiel: een sollicitatie wordt een chef, een aanvraag wordt een klant. Een aanmelding die al is omgezet geeft geen tweede profiel. Uitnodigen voor het portaal is een aparte stap. Voor 'maak een chef van deze sollicitatie'. Niet om gegevens van een bestaande chef te verbeteren (chefs.update_contact). Bevestiging vereist.",
+      "description": "Zet één aanmelding uit intake.list om naar een profiel: een sollicitatie wordt een chef, een aanvraag wordt een klant. Een aanmelding die al is omgezet geeft geen tweede profiel. Weigert een aanvraag van een klant die we al hebben (vanBestaandeKlant in intake.list), en een aanmelding die lijkt op een chef of klant die er al is: dan kiest een mens in de inbox, koppelen of toch als nieuw toevoegen. Vertel dat dan, en maak het profiel niet op een andere manier. Uitnodigen voor het portaal is een aparte stap. Voor 'maak een chef van deze sollicitatie'. Niet om gegevens van een bestaande chef te verbeteren (chefs.update_contact). Bevestiging vereist.",
       "input_schema": {
         "type": "object",
         "properties": {
@@ -1782,7 +1734,7 @@
     },
     {
       "name": "intake__list",
-      "description": "Nieuwe aanmeldingen die nog op een beslissing wachten: chefs die willen werken (naam, gewenste rol, ervaring, plaats) en klanten die iemand zoeken (bedrijf, contact, rol, wanneer, aantal). Geeft per aanmelding het submissionId voor intake.convert. Voor 'welke sollicitaties of aanvragen wachten op mij'. Niet voor binnengekomen mail (inbound.list) of chefs die al in het systeem staan en nog gegevens missen (onboarding.missing). Read-only.",
+      "description": "Nieuwe aanmeldingen die nog op een beslissing wachten: chefs die willen werken (naam, gewenste rol, ervaring, plaats) en klanten die iemand zoeken (bedrijf, contact, rol, wanneer, aantal). Geeft per aanmelding het submissionId voor intake.convert. Staat er vanBestaandeKlant = true, dan hebben we die klant al: er hoort een dienst bij, geen nieuw profiel, en die maakt kantoor vanuit de aanvraag in de inbox. Voor 'welke sollicitaties of aanvragen wachten op mij'. Niet voor binnengekomen mail (inbound.list) of chefs die al in het systeem staan en nog gegevens missen (onboarding.missing). Read-only.",
       "input_schema": {
         "type": "object",
         "properties": {
@@ -2867,7 +2819,7 @@
     },
     {
       "name": "mijn__diensten",
-      "description": "Jouw aankomende diensten: voorstellen die nog op jouw antwoord wachten, geaccepteerde/bevestigde diensten en je eerstvolgende dienst (klant, rol, wanneer, waar). Read-only — alleen jouw eigen diensten.",
+      "description": "Jouw aankomende diensten: voorstellen die nog op jouw antwoord wachten, geaccepteerde/bevestigde diensten en je eerstvolgende dienst (klant, rol, wanneer, tot hoe laat, waar). Heb je ja gezegd, dan ook naar wie je vraagt op locatie en op welk nummer. Read-only — alleen jouw eigen diensten.",
       "input_schema": {
         "type": "object",
         "properties": {},
@@ -2885,7 +2837,7 @@
     },
     {
       "name": "mijn__profiel",
-      "description": "De status van jouw profiel en onboarding: vakniveau, stad, of je onboarding af is, en wat er nog ontbreekt (IBAN/BSN/ID) zodat je ingepland en uitbetaald kunt worden. Read-only — alleen jouw eigen profiel.",
+      "description": "De status van jouw profiel en onboarding: vakniveau, stad, of je onboarding af is, wat jij nog moet insturen om te kunnen werken en betaald te worden (missing), wat je in je profiel kunt aanvullen (toAdd) en wat bij kantoor ligt (withOffice). Dezelfde lijst als op 'Maak je profiel compleet'. Read-only — alleen jouw eigen profiel.",
       "input_schema": {
         "type": "object",
         "properties": {},
@@ -2894,7 +2846,7 @@
     },
     {
       "name": "mijn__uren",
-      "description": "Jouw uren: welke uurbriefjes je nog moet invullen, welke zijn afgekeurd (actie nodig), en je geldoverzicht (te ontvangen / in controle / afgekeurd). Read-only — alleen jouw eigen uren.",
+      "description": "Jouw uren: welke uurbriefjes je nog moet invullen, welke zijn afgekeurd (actie nodig), en je geldoverzicht (te ontvangen / in controle / afgekeurd). Bij 'wanneer krijg ik mijn geld?' staat het antwoord in 'wanneer'; een dag weet alleen kantoor. Read-only — alleen jouw eigen uren.",
       "input_schema": {
         "type": "object",
         "properties": {},

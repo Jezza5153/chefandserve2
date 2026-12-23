@@ -136,6 +136,12 @@ function withExpiredId(status: ChefOnboardingStatus, newId: boolean): ChefOnboar
   return { ...status, idWithOffice, ready: false, missing: [...new Set([...status.missing, ...again])] };
 }
 
+/** These chefs as `sweepChefOnboarding` counts them. */
+async function counted(rows: ChefRow[]): Promise<ChefOnboardingStatus[]> {
+  const papers = await chefPapers(rows.map((r) => r.id));
+  return rows.map((c) => withExpiredId(statusOf(c, papers.get(c.id)!), papers.get(c.id)!.newId));
+}
+
 /** What to ask the chef for: not what already waits for the office. */
 export const missingFromChef = (status: Pick<ChefOnboardingStatus, "missing" | "idWithOffice">): string[] =>
   status.missing.filter((field) => !(field === "ID-kopie" && status.idWithOffice));
@@ -146,16 +152,19 @@ export async function sweepChefOnboarding(): Promise<ChefOnboardingStatus[]> {
     .select(CHEF_COLS)
     .from(chefs)
     .where(and(isNull(chefs.deletedAt), eq(chefs.status, "active")))) as ChefRow[];
-  if (rows.length === 0) return [];
-
-  const papers = await chefPapers(rows.map((r) => r.id));
-  return rows
-    .map((c) => withExpiredId(statusOf(c, papers.get(c.id)!), papers.get(c.id)!.newId))
-    .filter((x) => !x.ready)
-    .sort((a, b) => a.score - b.score);
+  return (await counted(rows)).filter((x) => !x.ready).sort((a, b) => a.score - b.score);
 }
 
-/** One chef's onboarding status (missing field labels only). */
+/** What `sweepChefOnboarding` says about this one chef, also when nothing is missing. Null without that chef, or when it was removed. */
+export async function chefInSweep(chefId: string): Promise<ChefOnboardingStatus | null> {
+  const rows = (await db
+    .select(CHEF_COLS)
+    .from(chefs)
+    .where(and(eq(chefs.id, chefId), isNull(chefs.deletedAt)))) as ChefRow[];
+  return (await counted(rows))[0] ?? null;
+}
+
+/** One chef's onboarding status (missing field labels only). An ID that ran out is `idExpired`, and not `missing`. */
 export async function chefOnboardingStatus(chefId: string): Promise<ChefOnboardingStatus | null> {
   const [c] = (await db.select(CHEF_COLS).from(chefs).where(eq(chefs.id, chefId)).limit(1)) as ChefRow[];
   return c ? statusOf(c, (await chefPapers([chefId])).get(chefId)!) : null;

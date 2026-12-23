@@ -13,17 +13,22 @@ import { test } from "node:test";
 import type { ZodTypeAny } from "zod";
 import { z } from "zod";
 
+import { executeTool, riskOf } from "@/lib/ai/runtime/execute";
 import {
   claudeToolDefinitions,
   fromClaudeName,
+  isStrict,
+  LIST_LIMITS,
   STRICT_LIMITS,
-  STRICT_TOOLS,
   toClaudeName,
 } from "@/lib/ai/runtime/tool-definitions";
 import { zodToJsonSchema, type JsonSchema } from "@/lib/ai/runtime/zod-schema";
-import { buildRegistry } from "@/lib/ai/tools";
+import { ACTING, buildRegistry, buildScopedRegistry } from "@/lib/ai/tools";
+import { areaIsOn } from "@/lib/ai/tools/acting/area";
 import { buildChefRegistry, buildClientRegistry } from "@/lib/ai/tools/portal-index";
-import type { AnyTool } from "@/lib/ai/types";
+import { defineTool } from "@/lib/ai/tools/registry";
+import type { AiAuditEvent, AnyTool, RiskTier } from "@/lib/ai/types";
+import { AI_AREAS, env } from "@/lib/env";
 
 const GOLDEN = join("tests", "unit", "golden", "claude-tools.json");
 const lists: Record<string, AnyTool[]> = {
@@ -32,6 +37,8 @@ const lists: Record<string, AnyTool[]> = {
   client: buildClientRegistry().list(),
 };
 const all = Object.values(lists).flat();
+/** As it is when the assistant may act everywhere. */
+const everything = buildRegistry(AI_AREAS).list();
 const owner = new Map(lists.owner!.map((t) => [t.name, t]));
 
 type Field = { path: string; zod: ZodTypeAny; json: JsonSchema; required: boolean };
@@ -143,8 +150,8 @@ test("the definitions are those of the golden file, in whatever order the tools 
 });
 
 test("the strict tools fit in one request to Claude", () => {
-  const strict = claudeToolDefinitions(lists.owner!).filter((t) => t.strict);
-  assert.deepEqual(strict.map((t) => fromClaudeName(t.name)).sort(), [...STRICT_TOOLS].sort());
+  const strict = claudeToolDefinitions(everything).filter((t) => t.strict);
+  assert.deepEqual(strict.map((t) => fromClaudeName(t.name)).sort(), everything.filter(isStrict).map((t) => t.name).sort());
 
   const params = strict.flatMap((t) => {
     const required = (t.input_schema.required as string[] | undefined) ?? [];
@@ -176,13 +183,13 @@ test("every tool that acts on others is strict, or named here with the reason", 
     "shifts.update": "its optional fields alone do not fit next to the others",
   };
   const acting = lists.owner!.filter((t) => t.risk === "outbound" || t.risk === "financial").map((t) => t.name);
-  assert.deepEqual(acting.filter((name) => !STRICT_TOOLS.has(name)).sort(), Object.keys(without).sort());
+  assert.deepEqual(acting.filter((name) => !isStrict(owner.get(name)!)).sort(), Object.keys(without).sort());
 });
 
 // ── The words ──────────────────────────────────────────────────────────────
 
 test("every field of every tool arrives with its words, its kind and its duty", () => {
-  for (const { path, zod, json, required } of all.flatMap((t) => fieldsOf(t, STRICT_TOOLS.has(t.name)))) {
+  for (const { path, zod, json, required } of all.flatMap((t) => fieldsOf(t, isStrict(t)))) {
     assert.ok(json.type ?? json.anyOf, `${path}: the converter does not know this kind of field`);
     assert.equal(required, !zod.isOptional(), path);
     assert.ok(zod.description, `${path} does not say what it is for`);
@@ -214,7 +221,7 @@ function limitsOf(zod: ZodTypeAny, json: JsonSchema): { missing: string[]; found
 
 test("every limit of every tool stands in the words, also where a strict tool drops the keyword", () => {
   let found = 0;
-  for (const { path, zod, json } of all.flatMap((t) => fieldsOf(t, STRICT_TOOLS.has(t.name)))) {
+  for (const { path, zod, json } of all.flatMap((t) => fieldsOf(t, isStrict(t)))) {
     const limits = limitsOf(zod, json);
     assert.deepEqual(limits.missing, [], path);
     found += limits.found;
@@ -337,4 +344,94 @@ test("the owners' own words lead to the right tool", () => {
   for (const [word, tools] of words) {
     assert.deepEqual([...owner.keys()].filter((name) => word.test(parts(name).use)).sort(), tools, String(word));
   }
+});
+
+// ── What the list may hold ─────────────────────────────────────────────────
+
+test("no tool changes who may read a mailbox", () => {
+  const names = everything.map((t) => t.name).filter((name) => name.startsWith("inboxes."));
+  assert.deepEqual(names, ["inboxes.list"]);
+  assert.equal(owner.get("inboxes.list")!.risk, "read");
+});
+
+test("the list stays short enough, also when the assistant may act everywhere", () => {
+  const definitions = claudeToolDefinitions(everything);
+  assert.ok(definitions.length <= LIST_LIMITS.tools, `${definitions.length} tools: let another one grow instead`);
+  const size = JSON.stringify(definitions).length;
+  assert.ok(size <= LIST_LIMITS.characters, `${size} characters: say it shorter`);
+});
+
+const made = (name: string, more: Partial<AnyTool> = {}): AnyTool => ({
+  ...defineTool({
+    name,
+    title: "Proef",
+    description: "Alleen in deze proef. ".repeat(4),
+    risk: "self",
+    permission: null,
+    input: z.object({ rate: z.number().optional().describe("Tarief") }),
+    run: async () => ({ data: null, summary: "Gedaan." }),
+  }),
+  ...more,
+});
+
+test("a tool that says it itself is strict too", () => {
+  const [plain, strict] = claudeToolDefinitions([made("proef.een"), made("proef.twee", { strict: true })]);
+  assert.deepEqual([plain!.strict, strict!.strict], [undefined, true]);
+});
+
+test("an input can only make a tool weigh more", () => {
+  const raise = (to: RiskTier | null) => (({ rate }: { rate?: number }) => (rate ? to : null)) as AnyTool["raise"];
+  const weigh = (risk: RiskTier, to: RiskTier | null, input = { rate: 5 } as object) => riskOf(made("proef.een", { risk, raise: raise(to) }), input);
+  assert.equal(weigh("self", "financial"), "financial");
+  assert.equal(weigh("self", "outbound"), "outbound");
+  assert.equal(weigh("self", "financial", {}), "self");
+  assert.equal(weigh("financial", "outbound"), "financial", "never lighter");
+  assert.equal(weigh("outbound", "self"), "outbound", "never lighter");
+  assert.equal(weigh("financial", "read"), "financial", "never lighter");
+});
+
+test("what cannot be weighed counts as the heaviest", (t) => {
+  t.mock.method(console, "error", () => {});
+  const raise = () => {
+    throw new Error("no idea");
+  };
+  assert.equal(riskOf(made("proef.een", { raise }), {}), "financial");
+  for (const odd of ["Financial", 3, Promise.resolve("outbound")]) assert.equal(riskOf(made("proef.een", { raise: () => odd as never }), {}), "financial");
+});
+
+test("the tools of an area are there when AI_ACTS names it, and what they replace goes then", (t) => {
+  const { AI_ACTS } = env;
+  const area = ACTING.hours;
+  const before = { tools: [...area.tools], replaces: [...area.replaces] };
+  t.after(() => {
+    env.AI_ACTS = AI_ACTS;
+    Object.assign(area, before);
+  });
+  const old = "hours.send_reminder";
+  area.tools.push(made("proef.uren", { permission: { resource: "hours", action: "approve" } }));
+  area.replaces.push(old);
+  const has = (name: string) => [buildRegistry(), buildScopedRegistry(new Set(["hours.approve", "reminders.write"]))].map((r) => Boolean(r.get(name)));
+
+  for (const off of [undefined, "", "planning,office"]) {
+    env.AI_ACTS = off;
+    assert.deepEqual([has("proef.uren"), has(old), areaIsOn("hours")], [[false, false], [true, true], false], `AI_ACTS=${off}`);
+  }
+  env.AI_ACTS = "planning, hours";
+  assert.deepEqual([has("proef.uren"), has(old), areaIsOn("hours")], [[true, true], [false, false], true]);
+  // The right of the person still counts.
+  assert.equal(buildScopedRegistry(new Set(["hours.read"])).get("proef.uren"), undefined);
+});
+
+test("with every area off the list is the one of before", () => {
+  assert.deepEqual(buildRegistry([]).list().map((t) => t.name), lists.owner!.map((t) => t.name));
+});
+
+test("the gate before a tool weighs the input itself, and the log says how much", async () => {
+  const log: Pick<AiAuditEvent, "kind" | "risk">[] = [];
+  const tool = made("proef.een", { raise: ({ rate }: { rate?: number }) => (rate ? "financial" : null) });
+  const actor = { requestedByUserId: "u", requestedByRole: "owner", paServiceUserId: "u", effectivePerms: new Set<string>() };
+  const gate = { confirmSecret: "test-secret", auditSink: async ({ kind, risk }: AiAuditEvent) => void log.push({ kind, risk }) };
+  const ends = async (input: object) => (await executeTool(tool, input, { actor, channel: "dashboard" }, gate)).status;
+  assert.deepEqual([await ends({}), await ends({ rate: 5 })], ["ok", "needs_confirmation"]);
+  assert.deepEqual(log.at(-1), { kind: "blocked", risk: "financial" });
 });

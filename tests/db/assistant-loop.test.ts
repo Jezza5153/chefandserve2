@@ -339,6 +339,16 @@ test("somebody who only came up in what a tool found is written down too", async
   assert.deepEqual((await db.select().from(aiThreadSubjects)).map((s) => [s.kind, s.subjectId]), [["chef", chef.id]]);
 });
 
+test("somebody whose name was only guessed is written down too, and the model gets no id", async (t) => {
+  const chef = await makeChef({ fullName: "Willemijn Voorbeeld" });
+  const claude = assistantOn(t, [calls("chefs__find", { query: "Willemijm" }), says("Bedoel je Willemijn Voorbeeld?")]);
+  await signIn({ role: "owner" });
+  await send({ text: "Zoek Willemijm" });
+  assert.deepEqual((await db.select().from(aiThreadSubjects)).map((s) => [s.kind, s.subjectId]), [["chef", chef.id]]);
+  const heardAll = JSON.stringify(claude.requests.map(({ body }) => body.messages));
+  assert.ok(heardAll.includes("Willemijn Voorbeeld") && !heardAll.includes(chef.id));
+});
+
 test("the chefs that were found for a shift go along with the answer, for whoever has the buttons on", async (t) => {
   const shift = await makeShift({ clientId: (await makeClient()).id });
   await makeChef({ fullName: "Chef Een", vakniveau: "sous_chef" });

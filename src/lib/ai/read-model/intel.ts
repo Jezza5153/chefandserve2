@@ -68,6 +68,7 @@ export async function matchIntelForAi(chefId: string, clientId: string) {
     klantBeoordeling: m.history.ratingForClient,
     favoriet: m.history.isFavorite,
     geblokkeerd: m.history.isBlocked,
+    afspraakKantoor: m.history.officeRule?.named ?? null,
     postShiftDuimen: m.thumbs, // { up, down }
     note: m.pair?.note ?? null,
     wouldRehire: m.pair?.wouldRehire ?? null,

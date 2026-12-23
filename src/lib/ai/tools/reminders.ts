@@ -8,6 +8,7 @@ import { z } from "zod";
 import { mustReadTime, readTime } from "@/lib/ai/tools/fields";
 import { defineTool } from "@/lib/ai/tools/registry";
 import type { OfficeReminder } from "@/lib/db/schema";
+import { isImpersonating } from "@/lib/domain/impersonation";
 import { addReminder, dayInWords, finishReminder, listReminders, ringsAt } from "@/lib/domain/office-reminders";
 import { reallySends } from "@/lib/domain/reminder-run";
 import { amsterdamDayKey, dutchInputValue, formatDutchDay, formatDutchTime } from "@/lib/dutch-time";
@@ -32,9 +33,9 @@ const typedDue = ({ dueAt, wholeDay }: Due) =>
   dueAt && (wholeDay ? amsterdamDayKey(dueAt) : dutchInputValue(dueAt));
 
 /** What happens with it now. Promises a message only when one will go out. */
-function answerFor(reminder: Due): string {
+function answerFor(reminder: Due, rights: ReadonlySet<string>): string {
   const { dueAt, wholeDay } = reminder;
-  const seen = "Je ziet het op je beginpagina";
+  const seen = PAGES_WITH_LIST.some((right) => rights.has(right)) ? "Je ziet het op je beginpagina" : "Vraag mij wat er op je lijstje staat";
   if (!dueAt) return `Staat op je lijst, zonder datum. ${seen}.`;
   const today = new Date();
   const day = dayInWords(amsterdamDayKey(dueAt), amsterdamDayKey(today));
@@ -44,6 +45,9 @@ function answerFor(reminder: Due): string {
   const when = wholeDay ? day : `${day} ${formatDutchTime(dueAt)}`;
   return `Staat op je lijst voor ${when}. ${seen}${sends ? "" : "; een bericht krijg je nog niet"}.`;
 }
+
+/** The two pages that show the list: Vandaag of the office, and Planning. */
+const PAGES_WITH_LIST = ["cockpit.read", "planning.read"];
 
 const NO_TASK = "Waar moet ik je aan herinneren?";
 
@@ -67,7 +71,7 @@ export const remindersCreate = defineTool({
     });
     return {
       data: { id: reminder.id, dueAt: typedDue(reminder) },
-      summary: answerFor(reminder),
+      summary: answerFor(reminder, ctx.actor.effectivePerms),
     };
   },
 });
@@ -81,6 +85,7 @@ export const remindersList = defineTool({
   permission: null,
   input: z.object({ includeDone: z.boolean().optional().describe("Ook afgevinkte taken tonen. Standaard nee") }),
   run: async (input, ctx) => {
+    if (await isImpersonating()) throw new Error("Dit lijstje is privé. Je ziet het niet terwijl je meekijkt.");
     const items = await listReminders(ctx.actor.requestedByUserId, { includeDone: input.includeDone });
     return {
       data: {

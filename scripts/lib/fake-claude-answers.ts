@@ -46,7 +46,7 @@ export type Step = Blocks | Answer | Mark;
 
 export const says = (text: string): Block => ({ type: "text", text });
 /** A tool call. Without an id the calls of a script are numbered: toolu_1, toolu_2. */
-export const calls = (name: string, input: Record<string, unknown> = {}, id?: string): Block => ({
+export const calls = (name: string, input: object = {}, id?: string): Block => ({
   type: "tool_use",
   ...(id ? { id } : {}),
   name,

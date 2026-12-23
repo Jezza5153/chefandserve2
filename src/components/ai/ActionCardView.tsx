@@ -3,7 +3,10 @@
 import { useEffect, useId, useRef, useState } from "react";
 
 import { MAX_DRAFT_CHARS, MAX_SUBJECT_CHARS } from "@/lib/ai/chat-view";
+import type { CardItem } from "@/lib/ai/runtime/action-card";
+import { whenTicked } from "@/lib/ai/runtime/card-words";
 import type { ActionView } from "@/lib/ai/runtime/store";
+import { formatEuro } from "@/lib/hours-labels";
 
 type Draft = { text: string; subject?: string };
 
@@ -22,12 +25,18 @@ export function ActionCardView({
 }: {
   action: ActionView;
   busy: boolean;
-  /** `sure`: the yes of the second step. */
-  onDecide: (decision: "approve" | "cancel", sure?: boolean) => void;
+  /** `sure`: the yes of the second step. `leaveOut`: the lines without a tick, by their place on the card. */
+  onDecide: (decision: "approve" | "cancel", sure?: boolean, leaveOut?: number[]) => void;
   /** Put another text on the card. Gives back what went wrong, or null. */
   onChange: (draft: Draft) => Promise<string | null>;
 }) {
-  const { card, status, outcome, version, sure, draft } = action;
+  const { card, status, outcome, version, draft } = action;
+  /** The ticks count for the lines they were taken from, also when the text on the card changes. */
+  const lines = JSON.stringify(card.items);
+  const [unticked, setUnticked] = useState<{ lines: string | undefined; places: number[] }>({ lines, places: [] });
+  const leaveOut = unticked.lines === lines ? unticked.places : [];
+  const { yes, sure, recipients, goes, total } = whenTicked(action, leaveOut);
+  const nothing = card.items !== undefined && goes.length === 0;
   const financial = card.risk === "financial";
   /** The card for which the second step is open. With another text on it the first step comes back. */
   const [asking, setAsking] = useState<string | null>(null);
@@ -68,11 +77,23 @@ export function ActionCardView({
           ))}
         </dl>
       ) : null}
-      {card.recipients.length > 0 ? (
+      {card.items ? (
+        <Items
+          items={card.items}
+          total={total}
+          leaveOut={leaveOut}
+          disabled={busy || status !== "pending"}
+          onTick={(place, on) => {
+            setUnticked({ lines, places: on ? leaveOut.filter((p) => p !== place) : [...leaveOut, place] });
+            setAsking(null);
+          }}
+        />
+      ) : null}
+      {recipients.length > 0 ? (
         <div className="mt-2">
           <p className="text-ink-600">Krijgt bericht</p>
           <ul className="max-h-40 overflow-y-auto">
-            {card.recipients.map((recipient) => (
+            {recipients.map((recipient) => (
               <li key={recipient} className="break-words">
                 {recipient}
               </li>
@@ -94,6 +115,7 @@ export function ActionCardView({
       ) : null}
       {action.changed ? <p className="mt-1 text-ink-600">Deze tekst heb je zelf aangepast.</p> : null}
       {card.warning ? <p className="mt-2 font-medium">{card.warning}</p> : null}
+      {status === "pending" ? <p className="mt-2 text-ink-600">{action.after}</p> : null}
       {status !== "pending" ? (
         <p className="mt-2 text-ink-600">{outcome}</p>
       ) : editing ? null : sure && asking === version ? (
@@ -103,8 +125,8 @@ export function ActionCardView({
             <button
               type="button"
               // The second half of a double click on the first button is not a second yes.
-              onClick={() => Date.now() - askedAt.current > 600 && onDecide("approve", true)}
-              disabled={busy}
+              onClick={() => Date.now() - askedAt.current > 600 && onDecide("approve", true, leaveOut)}
+              disabled={busy || nothing}
               className={`${button} bg-red-800 text-white`}
             >
               {sure.yes}
@@ -127,15 +149,15 @@ export function ActionCardView({
             <button
               type="button"
               onClick={() => {
-                if (!sure) return onDecide("approve");
+                if (!sure) return onDecide("approve", false, leaveOut);
                 askedAt.current = Date.now();
                 setAsking(version);
                 stay();
               }}
-              disabled={busy}
+              disabled={busy || nothing}
               className={dark}
             >
-              {action.yes}
+              {yes}
             </button>
             {draft ? (
               <button type="button" onClick={() => setEditing(true)} disabled={busy} className={light}>
@@ -150,6 +172,60 @@ export function ActionCardView({
         </>
       )}
     </section>
+  );
+}
+
+/** Several things on one card. What cannot be done stands there from the start, with the reason and without a tick. */
+function Items({
+  items,
+  total,
+  leaveOut,
+  disabled,
+  onTick,
+}: {
+  items: CardItem[];
+  total: string | null;
+  leaveOut: number[];
+  disabled: boolean;
+  onTick: (place: number, on: boolean) => void;
+}) {
+  const lines = items.map((item, place) => ({ ...item, place }));
+  const cannot = lines.filter(({ leftOut }) => leftOut);
+  return (
+    <div className="mt-2">
+      <ul className="max-h-72 divide-y divide-ink-200 overflow-y-auto">
+        {lines
+          .filter(({ leftOut }) => !leftOut)
+          .map(({ label, amountCents, place }) => (
+            <li key={place}>
+              <label className="flex min-h-11 items-center gap-3 py-1 sm:min-h-9">
+                <input
+                  type="checkbox"
+                  checked={!leaveOut.includes(place)}
+                  onChange={(e) => onTick(place, e.target.checked)}
+                  disabled={disabled}
+                  className="h-5 w-5 shrink-0"
+                />
+                <span className="min-w-0 flex-1 break-words">{label}</span>
+                {amountCents !== undefined ? <span className="shrink-0 tabular-nums">{formatEuro(amountCents)}</span> : null}
+              </label>
+            </li>
+          ))}
+      </ul>
+      {total ? <p className="mt-1 text-right font-medium">Samen: {total}</p> : null}
+      {cannot.length > 0 ? (
+        <>
+          <p className="mt-2 text-ink-600">Dit kan nu niet, en gebeurt ook niet:</p>
+          <ul className="list-disc pl-5">
+            {cannot.map(({ label, leftOut, place }) => (
+              <li key={place} className="break-words">
+                {label}: {leftOut}
+              </li>
+            ))}
+          </ul>
+        </>
+      ) : null}
+    </div>
   );
 }
 

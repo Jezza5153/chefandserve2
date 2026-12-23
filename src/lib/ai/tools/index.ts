@@ -1,9 +1,17 @@
 /**
- * The owner assistant's full tool set. Add new tools here; `createRegistry` enforces
- * unique names and `scripts/smoke-ai-tools.mts` validates permission keys + risk tiers.
+ * The tools of the office. A new lookup goes in the list here; a new tool that acts goes in the file of
+ * its area in `acting/`, and is there when AI_ACTS names that area. `createRegistry` refuses a double
+ * name, and tests/unit/ai-tool-definitions.test.ts counts how long the list may get.
  */
+import { areasOn, type ActingTools } from "@/lib/ai/tools/acting/area";
+import { chefsTools } from "@/lib/ai/tools/acting/chefs";
+import { clientsTools } from "@/lib/ai/tools/acting/clients";
+import { hoursTools } from "@/lib/ai/tools/acting/hours";
+import { moneyTools } from "@/lib/ai/tools/acting/money";
+import { officeTools } from "@/lib/ai/tools/acting/office";
+import { planningTools } from "@/lib/ai/tools/acting/planning";
 import { createRegistry, type ToolRegistry } from "@/lib/ai/tools/registry";
-import type { AnyTool } from "@/lib/ai/types";
+import type { AiArea, AnyTool } from "@/lib/ai/types";
 
 import { businessOverview } from "@/lib/ai/tools/business";
 import {
@@ -67,7 +75,7 @@ import { inboundList } from "@/lib/ai/tools/inbound-comms";
 import { ratingsTrends } from "@/lib/ai/tools/rating-trends";
 import { feedbackReview } from "@/lib/ai/tools/feedback-review";
 import { systemHealth, watchdogFindings } from "@/lib/ai/tools/system-tools";
-import { inboxesGrantAccess, inboxesList, inboxesRevokeAccess } from "@/lib/ai/tools/inbox-admin";
+import { inboxesList } from "@/lib/ai/tools/inbox-admin";
 import { shiftsCreate } from "@/lib/ai/tools/shift-create";
 import { shiftsUpdate } from "@/lib/ai/tools/shift-update";
 import { chefsAvailability } from "@/lib/ai/tools/chef-availability";
@@ -110,8 +118,6 @@ export const ALL_TOOLS: AnyTool[] = [
   watchdogFindings,
   systemHealth,
   inboxesList,
-  inboxesGrantAccess,
-  inboxesRevokeAccess,
   shiftsCreate,
   shiftsUpdate,
   clientsHistory,
@@ -184,7 +190,7 @@ export const ALL_TOOLS: AnyTool[] = [
   chefsRequestProfileData,
   intakeConvert,
   onboardingRequestMissing,
-  // personal — Maarten's own to-remember list
+  // personal — what somebody has to remember
   remindersCreate,
   agendaVandaag,
   chefsMomenten,
@@ -194,26 +200,37 @@ export const ALL_TOOLS: AnyTool[] = [
   agendaRemember,
   remindersList,
   remindersComplete,
-  // personal — what Maarten teaches the assistant to remember
+  // personal — what the assistant was told to remember
   memoryRemember,
   memoryList,
   memoryForget,
 ];
 
-export function buildRegistry(): ToolRegistry {
-  return createRegistry(ALL_TOOLS);
+export const ACTING: Record<AiArea, ActingTools> = {
+  planning: planningTools,
+  hours: hoursTools,
+  money: moneyTools,
+  chefs: chefsTools,
+  clients: clientsTools,
+  office: officeTools,
+};
+
+function toolsWith(areas: readonly AiArea[]): AnyTool[] {
+  const replaced = new Set(areas.flatMap((area) => ACTING[area].replaces));
+  return [...ALL_TOOLS.filter((tool) => !replaced.has(tool.name)), ...areas.flatMap((area) => ACTING[area].tools)];
+}
+
+export function buildRegistry(areas: readonly AiArea[] = areasOn()): ToolRegistry {
+  return createRegistry(toolsWith(areas));
 }
 
 /**
- * Permission-scoped registry (wave B1) — for non-owner roles (planner): only the tools whose
- * permission falls within the requester's effective RBAC set reach the MODEL (cleaner routing,
- * cheaper prompt). Tools with `permission: null` (memory.*) are per-user by design and stay in.
- * The executor's per-tool ceiling remains the hard security wall regardless of this filter.
+ * For somebody who is not the owner, a planner: only the tools their rights allow, which chooses better
+ * and costs less. Tools without a permission are about their own things and stay in. Whatever is on the
+ * list, `executeTool` checks the right again.
  */
-export function buildScopedRegistry(perms: ReadonlySet<string>): ToolRegistry {
+export function buildScopedRegistry(perms: ReadonlySet<string>, areas: readonly AiArea[] = areasOn()): ToolRegistry {
   return createRegistry(
-    ALL_TOOLS.filter(
-      (t) => !t.permission || perms.has(`${t.permission.resource}.${t.permission.action}`),
-    ),
+    toolsWith(areas).filter(({ permission }) => !permission || perms.has(`${permission.resource}.${permission.action}`)),
   );
 }

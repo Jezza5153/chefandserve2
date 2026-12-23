@@ -1,12 +1,12 @@
 /**
  * dossier tools — "wat weten we eigenlijk over X?"
  *
- * The notes of a chef or client, straight from the row: what came over from the old system (intakes,
- * voorkeuren, tarief-historie, favorieten en blacklists mét reden) and what was typed there since.
+ * The notes of a chef or client, straight from the database: what came over from the old system (intakes,
+ * voorkeuren, tarief-historie, favorieten en blacklists mét reden) and what the office wrote since.
  * No index and no model, so always available. `knowledge.search` looks over everybody at once.
  *
  * OFFICE ONLY. The notes are internal: they name other klanten, quote conflicts, and record rates.
- * `permission` is chefs.read / clients.read, and neither tool is in the lists of the chef and klant
+ * `permission` is the right to open the page with those notes: chefs.write for a chef. Neither tool is in the lists of the chef and klant
  * portals. PII inside the text is redacted before it leaves this module: the model never needs the
  * phone number that happens to sit in an old note (contact details have their own tools:
  * chefs.reachability / clients.reachability).
@@ -16,6 +16,7 @@ import { z } from "zod";
 
 import { db } from "@/lib/db/client";
 import { chefs, clients } from "@/lib/db/schema";
+import { readDossier, stoodUnderANote, type DossierNote } from "@/lib/domain/dossier-notes";
 import { getLegacyForClient } from "@/lib/domain/legacy-ops";
 import { splitOldDossier, type OldPart } from "@/lib/domain/old-dossier";
 import { formatDutchDay } from "@/lib/dutch-time";
@@ -60,19 +61,30 @@ function shareOf(lines: string[], room: number): string[] {
 const dayOf = (key: string) => formatDutchDay(key, { day: "numeric", month: "long", year: "numeric" });
 const by = (author: string | null) => (author ? ` (${author})` : "");
 
-function lineOf({ notedOn, author, body, below }: OldPart): string {
+type Part = Omit<OldPart, "sourceKey">;
+
+function lineOf({ notedOn, author, body, below }: Part): string {
   if (notedOn) return `• ${dayOf(notedOn)}${by(author)}: ${body}`;
   const under = below ? `, stond onder de notitie van ${below.notedOn ? dayOf(below.notedOn) : "een onbekende dag"}${by(below.author)}` : "";
   return `• Datum niet bekend${by(author)}${under}: ${body}`;
 }
 
+const fromRow = ({ notedOn, author, body }: DossierNote): Part => ({
+  notedOn,
+  author: author && redact(author).text,
+  body: redact(body).text,
+  below: null,
+});
+const onlyUnderANote = ({ body, below }: Part) => below !== null || stoodUnderANote(body);
+
 /** What the model gets of the notes, and the sentence that says how much there is and how old. */
-function shape(name: string, notes: string | null, page: "chefpagina" | "klantpagina") {
+function shape(name: string, { field, notes }: { field: string; notes: DossierNote[] }, page: "chefpagina" | "klantpagina") {
   // The whole text first: a phone number may stand right where a note is cut.
-  const { own, parts } = splitOldDossier(redact(notes ?? "").text);
+  const { own, parts: old } = splitOldDossier(redact(field).text);
+  const parts: Part[] = [...notes.map(fromRow), ...old];
   const dated = parts.filter((p) => p.notedOn).sort((a, b) => b.notedOn!.localeCompare(a.notedOn!));
   // Agreements, briefing and blacklist go before text that only stood under a note.
-  const undated = parts.filter((p) => !p.notedOn).sort((a, b) => Number(a.below !== null) - Number(b.below !== null));
+  const undated = parts.filter((p) => !p.notedOn).sort((a, b) => Number(onlyUnderANote(a)) - Number(onlyUnderANote(b)));
 
   const datedLines = dated.map(lineOf);
   const undatedLines = undated.map(lineOf);
@@ -128,9 +140,9 @@ export const chefsDossier = defineTool({
   description:
     "Alles wat we intern over één chef GENOTEERD hebben: gespreksnotities uit het oude systeem (intake, voorkeuren, karakter, wie hem aandroeg, tariefafspraken) en latere notities. Leest het dossier zelf, dus werkt ook als de zoekindex leeg is. Voor 'wat weet je over chef X', 'wie is X', 'waarom werkt X niet bij Y', 'hoeveel vroeg X ook alweer'. Niet voor cijfers (chefs.work_summary), gemeten patronen (chefs.intel_snapshot) of zoeken over iedereen heen (knowledge.search). Read-only, intern.",
   risk: "read",
-  permission: { resource: "chefs", action: "read" },
+  permission: { resource: "chefs", action: "write" },
   input: z.object({ chefId: chefIdField }),
-  run: async (input) => {
+  run: async (input, ctx) => {
     const [row] = await db
       .select({ name: chefs.fullName, notes: chefs.notes, vakniveau: chefs.vakniveau, city: chefs.city })
       .from(chefs)
@@ -138,7 +150,8 @@ export const chefsDossier = defineTool({
       .where(and(eq(chefs.id, input.chefId), isNull(chefs.deletedAt)))
       .limit(1);
     if (!row) throw new Error("deze chef bestaat niet (meer)");
-    const { summary, data } = shape(row.name, row.notes, "chefpagina");
+    const dossier = await readDossier({ chefId: input.chefId }, row.notes, ctx.actor.effectivePerms);
+    const { summary, data } = shape(row.name, dossier, "chefpagina");
     return {
       data: { name: row.name, vakniveau: row.vakniveau, city: row.city, ...data },
       summary: summary || `Over ${row.name} is nog niets genoteerd. Zeg dat eerlijk in plaats van te gokken.`,
@@ -154,14 +167,15 @@ export const clientsDossier = defineTool({
   risk: "read",
   permission: { resource: "clients", action: "read" },
   input: z.object({ clientId: clientIdField }),
-  run: async (input) => {
+  run: async (input, ctx) => {
     const [row] = await db
       .select({ name: clients.companyName, notes: clients.notes, city: clients.city, segment: clients.segment })
       .from(clients)
       .where(and(eq(clients.id, input.clientId), isNull(clients.deletedAt)))
       .limit(1);
     if (!row) throw new Error("deze klant bestaat niet (meer)");
-    const { summary, data } = shape(row.name, row.notes, "klantpagina");
+    const dossier = await readDossier({ clientId: input.clientId }, row.notes, ctx.actor.effectivePerms);
+    const { summary, data } = shape(row.name, dossier, "klantpagina");
     // The archive line belongs in the dossier, not only on the admin page: without it
     // "vertel me over Hotel X" answers with nothing for a klant we served for four years.
     const oud = await getLegacyForClient(input.clientId);

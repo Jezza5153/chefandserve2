@@ -13,6 +13,7 @@ const inWords = (day: string) => formatDutchDay(day, { day: "numeric", month: "l
 
 /** Said whatever was found or not, so it tells nothing about what is there. */
 const NOT_CLIENTS = " Notities over klanten heb ik niet doorzocht: die mag je niet bekijken.";
+const NOT_CHEFS = " Van chefs heb ik alleen de contactmomenten doorzocht: de notities mag je niet bekijken.";
 
 export const knowledgeSearch = defineTool({
   name: "knowledge.search",
@@ -34,7 +35,7 @@ export const knowledgeSearch = defineTool({
   run: async ({ queries, chefId, clientId, limit }, ctx) => {
     const rights = ctx.actor.effectivePerms;
     const { hits, more } = await searchNotes({ queries, about: { chefId, clientId }, limit: limit ?? 10 }, rights);
-    const left = rights.has("clients.read") ? "" : NOT_CLIENTS;
+    const left = `${rights.has("chefs.write") ? "" : NOT_CHEFS}${rights.has("clients.read") ? "" : NOT_CLIENTS}`;
     const data = {
       count: hits.length,
       more,

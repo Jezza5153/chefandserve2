@@ -9,9 +9,11 @@ import { rememberSupplierBlock } from "@/lib/ai/supplier-block";
 import { rememberFact } from "@/lib/ai/read-model/owner-memory";
 import { prepareAction } from "@/lib/ai/runtime/action-card";
 import { buildRegistry } from "@/lib/ai/tools";
+import { agendaRemember } from "@/lib/ai/tools/agenda";
 import { readShiftChange } from "@/lib/ai/tools/shift-update";
 import { db } from "@/lib/db/client";
 import {
+  agendaEvents,
   aiActions,
   auditLog,
   businessSettings,
@@ -20,14 +22,13 @@ import {
   clients,
   clientShiftChangeRequests,
   clientSubmissions,
-  inboxes,
   placements,
   profileChangeRequests,
   rolePermissions,
   shiftHours,
 } from "@/lib/db/schema";
 import { addReminder } from "@/lib/domain/office-reminders";
-import { env } from "@/lib/env";
+import { AI_AREAS, env } from "@/lib/env";
 
 import { calls, says, type Block } from "../../scripts/lib/fake-claude";
 import { useDatabase } from "../_support/db";
@@ -639,7 +640,6 @@ test("everything that changes something has a card in words, without ids", async
     .insert(profileChangeRequests)
     .values({ chefId: chef.id, field: "city", currentValue: "Utrecht", proposedValue: "Amsterdam" })
     .returning();
-  const [inbox] = await db.insert(inboxes).values({ address: "planning@test.invalid", label: "Planning" }).returning();
   const [application] = await db
     .insert(chefSubmissions)
     .values({ externalId: "c1", rawPayload: {}, fullName: "Nieuwe Chef", email: "nieuw@test.invalid" })
@@ -696,8 +696,6 @@ test("everything that changes something has a card in words, without ids", async
       { clientId: client.id, role: "finance", name: "Fien Test", email: "fien@test.invalid" },
       [client.companyName, "Facturen", "niemand", "Fien Test · fien@test.invalid", `gaat nu naar ${client.email}`, "kijk of het adres klopt"],
     ],
-    "inboxes.grant_access": [{ inboxId: inbox!.id, userEmail: worker.email }, ["Planning", "Kantoor Een", worker.email]],
-    "inboxes.revoke_access": [{ inboxId: inbox!.id, userEmail: worker.email }, ["Planning", "Kantoor Een", worker.email]],
     "shifts.create": [
       { clientId: client.id, roleNeeded: "sous_chef", ...time },
       [client.companyName, "Sous", "maandag 1 maart 2027, 09:00 tot 17:00"],
@@ -722,7 +720,10 @@ test("everything that changes something has a card in words, without ids", async
     ],
   };
 
-  const tools = buildRegistry().list().filter((tool) => tool.risk !== "read");
+  // With every part of the work switched on, and off: what a new tool replaces is there only then.
+  const all = new Map([...buildRegistry([]).list(), ...buildRegistry(AI_AREAS).list()].map((tool) => [tool.name, tool]));
+  const tools = [...all.values()].filter((tool) => tool.risk !== "read");
+  const goesBack: string[] = [];
   assert.deepEqual(tools.map((tool) => tool.name).sort(), Object.keys(actions).sort());
   for (const tool of tools) {
     const [input, words] = actions[tool.name]!;
@@ -731,7 +732,11 @@ test("everything that changes something has a card in words, without ids", async
     const card = JSON.stringify(prepared.card);
     for (const word of words) assert.ok(card.includes(word), `${tool.name} does not show "${word}": ${card}`);
     assert.ok(!UUID.test(card), `${tool.name} shows an id: ${card}`);
+    const { undo } = prepared.card;
+    assert.equal(typeof undo.can, "boolean", `${tool.name} does not say whether it can be undone`);
+    if (undo.can) goesBack.push(tool.name);
   }
+  assert.deepEqual(goesBack.sort(), ["agenda.remember", "chefs.update_contact"]);
 });
 
 /** The next hour can fall in the next week. */
@@ -739,3 +744,33 @@ function rosterWeekOf(date: Date) {
   const monday = (d: Date) => Math.floor((Math.floor(d.getTime() / 86_400_000) + 3) / 7);
   return monday(new Date(date.getTime() + 3600_000)) === monday(new Date(Date.now() + 3600_000)) ? "this_week" : "next_week";
 }
+
+test("a tool without a card is refused, so it never runs on a yes to nothing", async () => {
+  const user = await signIn({ role: "owner" });
+  const [some] = buildRegistry().list().filter((tool) => tool.risk !== "read");
+  const refused = await prepareAction({ ...some!, name: "proef.zonder_kaart" }, {}, user.id);
+  assert.equal(refused.ok, false);
+});
+
+test("the log names every id that was touched, and the action it belongs to", async (t) => {
+  const { action, client } = await mailReady(t);
+  await decide(action.id, "approve");
+  const lines = await db.select().from(auditLog).where(eq(auditLog.action, "ai.tool_completed"));
+  assert.equal(lines.length, 1);
+  const { detail } = lines[0]!.after as { detail: { ids: string[]; action: string } };
+  assert.equal(detail.action, action.id);
+  assert.ok(detail.ids.includes(client.id));
+  assert.ok(!JSON.stringify(lines).includes("noord.test.invalid"), "no address in the log");
+});
+
+test("a tool weighs more for an input that says so, and then it waits for a yes", async (t) => {
+  const { raise } = agendaRemember;
+  t.after(() => void (agendaRemember.raise = raise));
+  agendaRemember.raise = ({ title }) => (title === "Contract tekenen" ? "financial" : null);
+  const put = (title: string) => calls("agenda__remember", { title, date: "2027-03-01", time: "10:00" });
+  assistantOn(t, [[put("Bellen"), put("Contract tekenen")]]);
+  await signIn({ role: "owner" });
+  const { actions } = await send({ text: "Zet er twee dingen in" });
+  assert.deepEqual(actions!.map(({ card, sure }) => [card.risk, sure !== null]), [["financial", true]]);
+  assert.deepEqual((await db.select({ title: agendaEvents.title }).from(agendaEvents)).map(({ title }) => title), ["Bellen"]);
+});

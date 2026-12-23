@@ -12,9 +12,13 @@ import { render } from "@react-email/components";
 const APP = "https://chefandserve2.vercel.app";
 const WHEN = "maandag 15 juni 2026, 18:00–23:00";
 
+const HOURS = { startedAt: new Date("2026-06-15T16:00:00Z"), endedAt: new Date("2026-06-15T21:30:00Z"), breakMinutes: 30, workedMinutes: 300, amountCents: 22_500 };
+const CORRECTED = { recipientName: "Eva van Dijk", otherName: "Sander Bakker", shiftDay: "maandag 15 juni 2026", was: HOURS };
+
 const EDGE: Array<{ name: string; label: string; props: Record<string, unknown> }> = [
   // ----- branch variants the main preview never renders -----
   { name: "HoursRejectedByAdminEmail", label: "klant-variant", props: { recipientName: "Eva van Dijk", recipientRole: "klant", chefName: "Sander Bakker", clientName: "Hotel Voorbeeld", shiftDate: "2026-06-15", adminNote: "De pauze ontbreekt in de opgave." } },
+  { name: "HoursCorrectedEmail", label: "klant", props: { ...CORRECTED, reader: "client", now: { ...HOURS, breakMinutes: 0, workedMinutes: 330, amountCents: 24_750 }, pageUrl: `${APP}/client/shifts/sh_1/hours` } },
   { name: "PortalInviteEmail", label: "client", props: { recipientName: "Eva van Dijk", recipientKind: "client", loginUrl: `${APP}/login` } },
   { name: "PortalInviteEmail", label: "internal", props: { recipientName: "Anouk Smit", recipientKind: "internal", loginUrl: `${APP}/login` } },
   { name: "RecoveryEmail", label: "totp", props: { recipientName: "Anouk Smit", intent: "totp", recoveryUrl: `${APP}/recover/2fa?token=abc123` } },
@@ -30,6 +34,8 @@ const EDGE: Array<{ name: string; label: string; props: Record<string, unknown> 
   { name: "ClientChangeRequestOutcomeKlantEmail", label: "rejected-null-notes", props: { contactName: "Eva van Dijk", companyName: "Hotel Voorbeeld", kind: "cancel", outcome: "rejected", shiftWhen: WHEN, shiftRole: "Souschef", decisionNotes: null, shiftUrl: `${APP}/client/shifts/sh_1` } },
   { name: "PrivacyRequestOutcomeEmail", label: "rejected-null", props: { requesterName: null, type: "verwijdering", outcome: "rejected", decisionNotes: null, retainedExplanation: null } },
   { name: "ProfileDataRequestEmail", label: "null-name-one-missing", props: { chefName: null, missingLabels: ["Identiteitsbewijs"], pageUrl: `${APP}/chef/profile/compleet` } },
+  { name: "HoursCorrectedEmail", label: "geen-uren-meer", props: { ...CORRECTED, reader: "chef", now: { ...HOURS, breakMinutes: 0, workedMinutes: 0, amountCents: 0 }, pageUrl: `${APP}/chef/hours/pl_1` } },
+  { name: "HoursCorrectedEmail", label: "zelfde-bedrag", props: { ...CORRECTED, reader: "client", now: HOURS, pageUrl: `${APP}/client/shifts/sh_1/hours` } },
   { name: "DocumentRefusedEmail", label: "null-name", props: { chefName: null, kind: "Certificaat", reason: "Niet goed leesbaar.", pageUrl: `${APP}/chef/documenten` } },
 ];
 

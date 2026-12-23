@@ -11,7 +11,7 @@ import { z } from "zod";
 
 import { chefIdField } from "@/lib/ai/tools/fields";
 import { defineTool } from "@/lib/ai/tools/registry";
-import { chefOnboardingStatus, missingFromChef, sweepChefOnboarding } from "@/lib/ai/read-model/onboarding";
+import { chefInSweep, missingFromChef, sweepChefOnboarding } from "@/lib/ai/read-model/onboarding";
 import { chefsWhoCanLogIn, createProfileDataRequest } from "@/lib/domain/profile-data-requests";
 
 export const onboardingMissing = defineTool({
@@ -24,12 +24,12 @@ export const onboardingMissing = defineTool({
   input: z.object({ chefId: z.string().optional().describe("Id van de chef (uuid), uit chefs.find. Weglaten = alle actieve chefs die iets missen") }),
   run: async (input) => {
     if (input.chefId) {
-      const st = await chefOnboardingStatus(input.chefId);
+      const st = await chefInSweep(input.chefId);
       if (!st) throw new Error("deze chef bestaat niet (meer)");
       return {
         data: st,
         summary: st.ready
-          ? `${st.chef} is compleet — alle verplichte gegevens aanwezig${st.idExpired ? ", maar het ID-bewijs is verlopen: vraag een nieuw" : ""}.`
+          ? `${st.chef} is compleet — alle verplichte gegevens aanwezig.`
           : `${st.chef} mist nog: ${st.missing.join(", ")}${st.idWithOffice ? " (een ID-bewijs is binnen en wacht op controle door kantoor)" : ""}${st.idExpired ? " · ⚠ ID verlopen" : st.idExpiringSoon ? " · ⚠ ID verloopt binnenkort" : ""}.`,
       };
     }
@@ -59,9 +59,8 @@ export const onboardingRequestMissing = defineTool({
   run: async (input, ctx) => {
     const targets = input.chefId
       ? await (async () => {
-          const st = await chefOnboardingStatus(input.chefId!);
+          const st = await chefInSweep(input.chefId!);
           if (!st) throw new Error("deze chef bestaat niet (meer)");
-          if (st.ready && st.idExpired) throw new Error("Er ontbreekt niets, maar het ID-bewijs van deze chef is verlopen. Vraag de chef om een nieuw.");
           return st.ready ? [] : [st];
         })()
       : await sweepChefOnboarding();
@@ -70,8 +69,13 @@ export const onboardingRequestMissing = defineTool({
       return { data: { sent: 0 }, summary: input.chefId ? "Deze chef is al compleet — geen verzoek nodig." : "Geen chefs met ontbrekende gegevens — niets te versturen." };
     }
     const asked = targets.map((t) => ({ ...t, fields: missingFromChef(t) })).filter((t) => t.fields.length > 0);
+    // The rest of the list only misses an ID that the office has not looked at yet.
+    const idWithOffice = targets.length - asked.length;
     if (asked.length === 0) {
-      return { data: { sent: 0 }, summary: "Er is niets te vragen: de kopieën van het ID-bewijs zijn binnen en wachten op controle door kantoor." };
+      return {
+        data: { sent: 0, idWithOffice },
+        summary: `Er is niets te vragen: bij ${idWithOffice} chef(s) is het ID-bewijs binnen en wacht het op controle door kantoor.`,
+      };
     }
 
     const canLogIn = await chefsWhoCanLogIn(asked.map((t) => t.chefId));
@@ -90,10 +94,11 @@ export const onboardingRequestMissing = defineTool({
       else failed.push(t.chef);
     }
     return {
-      data: { sent, failed: failed.length, noLogin },
+      data: { sent, failed: failed.length, noLogin, idWithOffice },
       summary:
         `${sent} chef(s) een verzoek gestuurd met hun ontbrekende gegevens${failed.length ? ` (${failed.length} mislukt: ${failed.join(", ")})` : ""}.` +
-        (noLogin.length ? ` Niets gestuurd naar wie nog niet kan inloggen: ${noLogin.join(", ")}. Nodig hen eerst uit.` : ""),
+        (noLogin.length ? ` Niets gestuurd naar wie nog niet kan inloggen: ${noLogin.join(", ")}. Nodig hen eerst uit.` : "") +
+        (idWithOffice ? ` ${idWithOffice} chef(s) niets gevraagd: daar ontbreekt alleen een geldig ID-bewijs, en het nieuwe is al binnen en wacht op controle door kantoor.` : ""),
     };
   },
 });

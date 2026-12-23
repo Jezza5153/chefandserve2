@@ -5,8 +5,9 @@ import "./_cv";
 import assert from "node:assert/strict";
 import { test, type TestContext } from "node:test";
 
-import { eq, sql } from "drizzle-orm";
+import { asc, eq, sql } from "drizzle-orm";
 
+import ChefPage from "@/app/(admin)/admin/business/chefs/[id]/page";
 import { GET as memoryMining } from "@/app/api/cron/ai-memory-mining/route";
 import { GET as cvProfiling } from "@/app/api/cron/cv-profiling/route";
 import { POST as giveFeedback } from "@/app/api/ai/feedback/route";
@@ -19,13 +20,16 @@ import { appendAnswer, appendResults, ask, finishAction, releaseTurn, startTurn 
 import { clearSupplierBlock } from "@/lib/ai/supplier-block";
 import { db } from "@/lib/db/client";
 import {
-  aiFeedback, aiMemoryProposals, aiThreadMessages, chefDocuments, notifications, roles, userRoles, users,
+  aiFacts, aiFeedback, aiThreadMessages, chefDocuments, notifications, profileSuggestions, roles, userRoles, users,
 } from "@/lib/db/schema";
+import { decideFact, saveFact } from "@/lib/domain/facts";
+import { ROLE_GRANTS } from "@/lib/rbac/catalog";
 
 import { fails, newConversation, refuses, replies, says } from "../../scripts/lib/fake-claude";
 import { useDatabase } from "../_support/db";
-import { makeChef, makeUser, signIn } from "../_support/factories";
+import { makeChef, makeClient, makeUser, redirectOf, signIn } from "../_support/factories";
 import { assistantOn, openAiOn, settings } from "./_assistant";
+import { actionOf, show, words } from "./_chef-portal";
 
 useDatabase();
 
@@ -68,24 +72,38 @@ async function addCv(chefId: string, file: string) {
 /** An answer with something for the profile in it. */
 const READABLE = JSON.stringify({ vakniveau: "sous_chef", segments: [], specialties: null, languages: ["Frans"], yearsExperience: 10, confidence: 0.9 });
 
+type Found = { text: string; chef?: string | null; client?: string | null; effect?: string | null };
+/** What the model found in the chat of one person. */
+const found = (...facts: Found[]) =>
+  says(JSON.stringify({ facts: facts.map((fact) => ({ chef: null, client: null, effect: null, ...fact })) }));
+const TWO_COOKS = { text: "Hotel Zon wil altijd twee koks" };
+const proposals = () => db.select().from(aiFacts).where(eq(aiFacts.status, "proposed")).orderBy(asc(aiFacts.createdAt), asc(aiFacts.id));
+/** The question of one night, as the model reads it. */
+const questionOf = (claude: ReturnType<typeof assistantOn>, night: number): string => {
+  const { content } = claude.requests[night]!.body.messages.at(-1)!;
+  return typeof content === "string" ? content : content.map((block) => block.text).join("");
+};
+const mine = async () => read(await memoryMining(cronRequest()));
+
 test("facts from the owner's chats are proposed, and the call counts for the day", async (t) => {
   jobsOn(t);
   const owner = await chat();
   await chat("Ik wil graag ochtenddiensten.", "chef");
-  const found = says(JSON.stringify({ facts: ["Hotel Zon wil altijd twee koks"] }));
-  const claude = assistantOn(t, [replies(found, { input: 100, output: 10 })]);
-  assert.equal((await read(await memoryMining(cronRequest()))).proposed, 1);
+  const claude = assistantOn(t, [replies(found(TWO_COOKS), { input: 100, output: 10 })]);
+  assert.equal((await mine()).proposed, 1);
   assert.equal(claude.requests.length, 1);
-  assert.deepEqual((await db.select().from(aiMemoryProposals)).map((p) => [p.userId, p.fact]), [[owner.id, "Hotel Zon wil altijd twee koks"]]);
-  assert.deepEqual((await db.select().from(notifications)).map((n) => n.userId), [owner.id]);
+  assert.deepEqual((await proposals()).map((p) => [p.personalTo, p.statement, p.kind]), [[owner.id, TWO_COOKS.text, "preference"]]);
+  const [bell] = await db.select().from(notifications);
+  assert.deepEqual([bell!.userId, bell!.actionUrl], [owner.id, "/admin/assistant/geheugen"]);
+  assert.doesNotMatch(`${bell!.title} ${bell!.body}`, /Hotel Zon/, "what was said stands on the page only");
   assert.ok((await checkAiBudget(new Date())).spent > 0);
 });
 
-test("the model gets what the person typed that day, of every chat, and nothing anybody else wrote", async (t) => {
+test("the model gets what the person typed since the last good night, of every chat, and nothing anybody else wrote", async (t) => {
   jobsOn(t);
   const user = await colleague();
-  await releaseTurn(await types(user.id, "Van eergisteren."));
-  await db.update(aiThreadMessages).set({ createdAt: new Date(Date.now() - 25 * 3600_000) });
+  await releaseTurn(await types(user.id, "Van vorige maand."));
+  await db.update(aiThreadMessages).set({ createdAt: new Date(Date.now() - 30 * 24 * 3600_000) });
 
   const turn = await types(user.id, "Hotel Zon wil altijd twee koks.");
   const content: Block[] = [
@@ -101,13 +119,105 @@ test("the model gets what the person typed that day, of every chat, and nothing 
   // Other instructions for the assistant: the next question starts a new chat.
   await releaseTurn(await types(user.id, "Ik werk nooit op zondag.", { rules: "Nieuw." }));
 
-  const claude = assistantOn(t, [says(JSON.stringify({ facts: ["Hotel Zon wil altijd twee koks"] }))]);
-  const result = await read(await memoryMining(cronRequest()));
+  const claude = assistantOn(t, [found(TWO_COOKS), newConversation, found()]);
+  const result = await mine();
   assert.deepEqual([result.people, result.proposed, result.notified], [1, 1, 1]);
   assert.equal(claude.requests.length, 1, "one question per person, not one per chat");
-  const { content: asked } = claude.requests[0]!.body.messages.at(-1)!;
-  const text = typeof asked === "string" ? asked : asked.map((block) => block.text).join("");
-  assert.equal(text, "Hotel Zon wil altijd twee koks.\n\nIk werk nooit op zondag.");
+  assert.equal(questionOf(claude, 0), "Hotel Zon wil altijd twee koks.\n\nIk werk nooit op zondag.");
+
+  assert.equal((await mine()).people, 0, "nothing new was typed");
+  await releaseTurn(await types(user.id, "Ik bel het liefst voor tien uur."));
+  assert.equal((await mine()).people, 1);
+  assert.equal(questionOf(claude, 1), "Ik bel het liefst voor tien uur.");
+});
+
+test("what was typed on Monday is still read on Tuesday when Monday night fails", async (t) => {
+  jobsOn(t);
+  t.mock.method(console, "warn", () => {});
+  await chat("Onthoud: hotel Zon wil altijd twee koks.");
+  const claude = assistantOn(t, [fails.noCredit, newConversation, refuses(), newConversation, found(TWO_COOKS)]);
+  assert.equal((await mine()).status, 502);
+  await clearSupplierBlock();
+  // No error, and nothing to use either: that night did not read it.
+  const second = await mine();
+  assert.deepEqual([second.status, second.proposed, second.unusable], [200, 0, 1]);
+  assert.equal((await mine()).proposed, 1);
+  assert.deepEqual([0, 1, 2].map((night) => questionOf(claude, night)), Array(3).fill("Onthoud: hotel Zon wil altijd twee koks."));
+  assert.equal((await mine()).people, 0);
+});
+
+test("a long week is read to the end, the oldest first", async (t) => {
+  jobsOn(t);
+  const user = await colleague();
+  await releaseTurn(await types(user.id, "Zin 1"));
+  const [first] = await db.select().from(aiThreadMessages);
+  await db.delete(aiThreadMessages);
+  const start = Date.now() - 3600_000;
+  await db.insert(aiThreadMessages).values(
+    Array.from({ length: 101 }, (_, i) => ({ ...first!, seq: i + 1, createdAt: new Date(start + i * 1000), display: { text: `Zin ${i + 1}` } })),
+  );
+  const claude = assistantOn(t, [found(), newConversation, found()]);
+  await mine();
+  await mine();
+  assert.match(questionOf(claude, 0), /^Zin 1\n[^]*Zin 100$/);
+  assert.equal(questionOf(claude, 1), "Zin 101");
+});
+
+test("a line that was refused does not come back the next night, and the model hears that it was refused", async (t) => {
+  jobsOn(t);
+  const user = await chat();
+  const claude = assistantOn(t, [found(TWO_COOKS), newConversation, found({ text: "Hotel Zon wil steeds 2 koks" })]);
+  await mine();
+  const [proposal] = await proposals();
+  const by = { userId: user.id, rights: new Set<string>(ROLE_GRANTS.owner) };
+  assert.ok((await decideFact({ id: proposal!.id, answer: "no" }, by)).ok);
+
+  await releaseTurn(await types(user.id, "Hotel Zon wil weer twee koks."));
+  assert.deepEqual(await mine(), { status: 200, ok: true, people: 1, proposed: 0, notified: 0, unusable: 0 });
+  assert.match(questionOf(claude, 1), /^Hotel Zon wil weer twee koks\.\n\n---\n\nEerder afgewezen:\n- Hotel Zon wil altijd twee koks$/);
+  assert.deepEqual(await proposals(), []);
+});
+
+test("a proposal is tied to a chef and client only when there is one with exactly that name", async (t) => {
+  jobsOn(t);
+  await chat(undefined, "owner", "super_admin");
+  const [chef, client] = [await makeChef({ fullName: "René Kok" }), await makeClient({ companyName: "Hotel Zon" })];
+  for (let i = 0; i < 2; i++) await makeChef({ fullName: "Kok Dubbel" });
+  assistantOn(t, [
+    found(
+      { text: "Rene past niet in dat team", chef: "rene kok", client: "Hotel Zon", effect: "block" },
+      { text: "Kok Dubbel werkt daar graag", chef: "Kok Dubbel", client: "Hotel Zon", effect: "boost" },
+      { text: "Heeft een eigen auto", chef: "Rene", client: null },
+    ),
+  ]);
+  assert.equal((await mine()).proposed, 3);
+  assert.deepEqual((await proposals()).map((p) => [p.kind, p.chefId, p.clientId, p.effect]), [
+    ["rule", chef.id, client.id, "block"],
+    ["fact", null, client.id, null],
+    ["preference", null, null, null],
+  ]);
+});
+
+test("what may not be remembered is not even asked", async (t) => {
+  jobsOn(t);
+  const user = await chat(undefined, "owner", "super_admin");
+  await saveFact({ text: "Rond bedragen af op hele euro's" }, { userId: user.id, rights: new Set<string>(ROLE_GRANTS.owner) });
+  await makeChef({ fullName: "Kok Een" });
+  assistantOn(t, [
+    found({ text: "Kok Een is zwanger", chef: "Kok Een" }, { text: "Stuur daar liever geen vrouwen heen" }, { text: "Rond bedragen altijd af op hele euro's." }),
+  ]);
+  assert.deepEqual(await mine(), { status: 200, ok: true, people: 1, proposed: 0, notified: 0, unusable: 0 });
+});
+
+test("one message a day about new proposals, while the reading goes on", async (t) => {
+  jobsOn(t);
+  const user = await chat();
+  assistantOn(t, [found(TWO_COOKS), newConversation, found({ text: "Bel mij het liefst voor tien uur" })]);
+  await mine();
+  await releaseTurn(await types(user.id, "Bel mij het liefst voor tien uur."));
+  const second = await mine();
+  assert.deepEqual([second.proposed, second.notified], [1, 0]);
+  assert.equal((await proposals()).length, 2);
 });
 
 test("only who is an owner now gets a proposal, not who was one when the chat was held", async (t) => {
@@ -121,7 +231,7 @@ test("only who is an owner now gets a proposal, not who was one when the chat wa
   assert.equal(claude.requests.length, 0);
 
   const admin = await chat(text, "owner", "super_admin");
-  assistantOn(t, [says(JSON.stringify({ facts: [text] }))]);
+  assistantOn(t, [found({ text })]);
   assert.equal((await read(await memoryMining(cronRequest()))).proposed, 1);
   assert.deepEqual((await db.select().from(notifications)).map((n) => n.userId), [admin.id]);
 });
@@ -131,8 +241,9 @@ test("a chat for which the model gives nothing usable is passed over", async (t)
   t.mock.method(console, "warn", () => {});
   await chat();
   await chat();
-  assistantOn(t, [refuses(), newConversation, says(JSON.stringify({ facts: ["Hotel Zon wil altijd twee koks"] }))]);
-  assert.equal((await read(await memoryMining(cronRequest()))).proposed, 1);
+  assistantOn(t, [refuses(), newConversation, found(TWO_COOKS)]);
+  const { proposed, unusable } = await mine();
+  assert.deepEqual([proposed, unusable], [1, 1]);
 });
 
 test("without credit both jobs fail with the reason, and stop asking", async (t) => {
@@ -326,4 +437,38 @@ test("a thumb is kept with the group of who gave it; somebody of the office with
   assert.equal(await thumb({}), 403);
   const rows = await db.select().from(aiFeedback);
   assert.deepEqual(rows.map((r) => r.channel).sort(), ["chef", "client", "owner", "planner"]);
+});
+
+test("a CV that keeps failing says so on the page of the chef, with a button to try again", async (t) => {
+  jobsOn(t);
+  t.mock.method(console, "warn", () => {});
+  const chefId = await chefWithCv();
+  await signIn({ role: "planner" });
+  const page = async () => ChefPage({ params: Promise.resolve({ id: chefId }), searchParams: Promise.resolve({}) });
+  const sentence = /Dit cv lukt niet\. Open het zelf, of vraag om een ander bestand\. Probeer opnieuw/;
+  assistantOn(t, [
+    ...[1, 2, 3, 4].flatMap(() => [newConversation, says("Geen idee.")]),
+    newConversation,
+    says(READABLE),
+  ]);
+  await nights(2);
+  assert.doesNotMatch(words(await show(await page())), sentence);
+  await nights(1);
+  assert.match(words(await show(await page())), sentence);
+
+  const again = actionOf(await page(), { button: "Probeer opnieuw" }) as unknown as (previous: null) => Promise<string>;
+  assert.match(await again(null), /kon het CV nu niet lezen/);
+  assert.equal(await db.$count(profileSuggestions), 0);
+  assert.equal(await redirectOf(again(null)), `/admin/business/chefs/${chefId}?ok=cv_read`);
+  assert.ok((await db.$count(profileSuggestions)) > 0);
+  assert.doesNotMatch(words(await show(await page())), sentence);
+});
+
+test("what was typed days ago is still read when the job was off since then", async (t) => {
+  jobsOn(t);
+  await chat("Hotel Zon wil altijd twee koks.");
+  await db.update(aiThreadMessages).set({ createdAt: new Date(Date.now() - 6 * 24 * 3600_000) });
+  const claude = assistantOn(t, [found(TWO_COOKS)]);
+  assert.equal((await mine()).proposed, 1);
+  assert.equal(questionOf(claude, 0), "Hotel Zon wil altijd twee koks.");
 });

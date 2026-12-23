@@ -106,8 +106,10 @@ export const sendPortal = async (body: unknown) => read(await portalChat(post(bo
 /** What the chat shows when somebody opens it. */
 export const open = async () => read(await loadChat());
 /** Click on a card as it stands, with the second yes where it asks twice. With a `version`: as it stood on the screen of this person. */
-export const decide = async (id: string, decision: string, version?: string) =>
-  read(await onCard(id, decision === "cancel" ? { decision } : { decision, version: version ?? (await versionOf(id)), sure: true }));
+export const decide = async (id: string, decision: string, version?: string, leaveOut?: number[]) =>
+  read(await onCard(id, decision === "cancel" ? { decision } : { decision, version: version ?? (await versionOf(id)), sure: true, leaveOut }));
+/** Click on "Ongedaan maken". */
+export const undo = async (id: string) => read(await onCard(id, { decision: "undo" }));
 /** Change the text on a card. */
 export const change = async (id: string, draft: { text: string; subject?: string }, version?: string) =>
   read(await onCard(id, { decision: "change", version: version ?? (await versionOf(id)), ...draft }));

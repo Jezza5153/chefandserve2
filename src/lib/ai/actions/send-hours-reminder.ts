@@ -17,6 +17,8 @@ import { loadHoursReminderTarget } from "@/lib/ai/read-model/hours";
 
 const CHEF_PENDING: string[] = ["draft", "client_rejected", "admin_rejected"];
 const KLANT_PENDING: string[] = ["submitted"];
+/** The words of the mail service can hold the address, and this goes to the assistant. */
+const NOT_SENT = "De mail is niet verstuurd. Controleer het e-mailadres en probeer het opnieuw.";
 
 export type SendReminderResult =
   | { ok: true; party: "chef" | "klant"; recipients: string[] }
@@ -41,7 +43,7 @@ export async function sendHoursReminder(hoursId: string): Promise<SendReminderRe
         submitUrl,
       }),
     });
-    if (!send.ok) return { ok: false, reason: send.error };
+    if (!send.ok) return { ok: false, reason: NOT_SENT };
     await recordEmailMessage({
       providerMessageId: send.id,
       toEmail: row.chefEmail,
@@ -79,7 +81,7 @@ export async function sendHoursReminder(hoursId: string): Promise<SendReminderRe
         signUrl,
       }),
     });
-    if (!send.ok) return { ok: false, reason: send.error };
+    if (!send.ok) return { ok: false, reason: NOT_SENT };
     for (const addr of to) {
       await recordEmailMessage({
         providerMessageId: send.id,

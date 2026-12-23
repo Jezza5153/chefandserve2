@@ -6,7 +6,7 @@ import { eq } from "drizzle-orm";
 
 import { prepareAction } from "@/lib/ai/runtime/action-card";
 import { db } from "@/lib/db/client";
-import { agendaEvents, auditLog, chefAvailability, clientShiftChangeRequests, contactLogs, ratings, shifts } from "@/lib/db/schema";
+import { agendaEvents, auditLog, chefAvailability, chefs, clientShiftChangeRequests, contactLogs, ratings, shifts } from "@/lib/db/schema";
 import { formatDutchDay, parseDutchDateTime } from "@/lib/dutch-time";
 
 import { useDatabase } from "../_support/db";
@@ -22,6 +22,7 @@ const START = dutch("2099-07-04", "00:30");
 
 /** Stand still at a Dutch time, without stopping the timers of the database. */
 function at(t: TestContext, day: string, time: string) {
+  t.mock.timers.reset();
   t.mock.timers.enable({ apis: ["Date"], now: dutch(day, time) });
 }
 
@@ -68,9 +69,26 @@ test("a moment the database gives as text is Dutch time as well", async () => {
   assert.equal(data.lastWorkedAt, "za 4 jul 2026, 00:30");
 });
 
+test("a client hears of the night shift that still goes on, and that there are more shifts than are named", async (t) => {
+  const { client } = await makeJob({ shift: { startsAt: dutch("2027-07-03", "22:00"), endsAt: dutch("2027-07-04", "06:00") } });
+  const ours = await actor({ kind: "client", entityId: client.id });
+  const read = async () => (await ask<{ diensten: { wanneer: string }[]; meerDiensten?: string }>("onze.diensten", {}, ours)).data;
+  at(t, "2027-07-04", "01:00");
+  assert.deepEqual((await read()).diensten.map((s) => s.wanneer), ["za 3 jul, 22:00"]);
+  for (let day = 5; day < 24; day++) {
+    const date = `2027-07-${String(day).padStart(2, "0")}`;
+    await makeShift({ clientId: client.id, startsAt: dutch(date, "10:00"), endsAt: dutch(date, "18:00") });
+  }
+  assert.deepEqual([(await read()).diensten.length, (await read()).meerDiensten], [20, undefined]);
+  await makeShift({ clientId: client.id, startsAt: dutch("2027-07-24", "10:00"), endsAt: dutch("2027-07-24", "18:00") });
+  assert.deepEqual([(await read()).diensten.length, (await read()).meerDiensten], [20, "Er zijn er meer dan 20. De rest staat onder Komende shifts."]);
+  at(t, "2027-07-04", "06:30");
+  assert.doesNotMatch(JSON.stringify((await read()).diensten), /za 3 jul/);
+});
+
 test("chef and client hear their own shifts in Dutch time, and today starts at Dutch midnight", async (t) => {
   const { client, chef, shift } = await makeJob({ shift: { startsAt: dutch("2027-07-04", "00:30") } });
-  await makeJob({ shift: { startsAt: dutch("2027-07-03", "23:30"), clientId: client.id } });
+  await makeJob({ shift: { startsAt: dutch("2027-07-03", "16:00"), endsAt: dutch("2027-07-03", "23:30"), clientId: client.id } });
   const mine = await actor({ kind: "chef", entityId: chef.id });
   const ours = await actor({ kind: "client", entityId: client.id });
   at(t, "2027-07-04", "01:00");
@@ -99,6 +117,7 @@ test("availability begins with the Dutch day of today, also just after midnight"
 
 test("a chef with a shift just after midnight is taken on that Dutch day", async () => {
   const { chef } = await makeJob({ shift: { startsAt: dutch("2099-07-04", "00:30") } });
+  await db.update(chefs).set({ vakniveau: "sous_chef" }).where(eq(chefs.id, chef.id));
   const ctx = await actor();
   const free = async (date: string) => {
     const { data } = await ask<{ matches: { chefId: string }[] }>("chefs.match_requirement", { roleNeeded: "sous_chef", date }, ctx);

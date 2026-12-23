@@ -71,7 +71,7 @@ const FROZEN = {
 const START = { provider: "fake" as const, frozen: FROZEN };
 const QUESTION = { about: "Kantoor Een, eigenaar, di 22 dec 14:00", text: "Wie kan er vrijdag?" };
 
-const card = (title: string): ActionCard => ({ title, risk: "outbound", lines: [], recipients: [] });
+const card = (title: string): ActionCard => ({ title, risk: "outbound", lines: [], recipients: [], undo: { can: false } });
 /** `find` looks something up, `send` needs approval. */
 const prepare = async ({ name, input }: { name: string; input: unknown }): Promise<Prepared> =>
   name === "send"
@@ -242,7 +242,6 @@ test("what never changes is stored once and comes back in the same bytes", async
   await cancelAction(one, actions[0]!.id);
   const turn = (await continueTurn(one))!;
   assert.equal(JSON.stringify(turn.frozen), JSON.stringify(FROZEN));
-  assert.equal(turn.sawUntrusted, true);
 
   const odd: Block[] = [{ type: "text", zz: 1, text: "Half een emoji \ud83c en \u0000", a: { c: 1, b: [2.5, null] } }];
   await appendResults(turn);
@@ -636,16 +635,16 @@ test("a cleared chat is gone, and an answer or action that was under way leaves 
   const turn = await begin(owner);
   await clearThread(owner);
   await assert.rejects(ask(turn, QUESTION), TurnLostError);
-  await finishAction(runs!, "done", { content: "aan Jo", outcome: "Verstuurd aan Jo." });
+  await finishAction(runs!, "done", { content: "aan Jo", outcome: "Verstuurd aan Jo.", undo: [{ kind: "x", data: { was: "Jo" }, label: "de naam" }] });
   await noteSubjects(turn.threadId, [{ kind: "chef", id: "c1" }]);
 
   assert.deepEqual(await threadView(owner), { threadId: null, messages: [], actions: [] });
   assert.deepEqual(await Promise.all(elsewhere.map(threadView)), kept);
   assert.equal((await db.select().from(aiThreads)).length, 2);
   const rows = await db.select().from(aiActions).where(isNull(aiActions.threadId)).orderBy(aiActions.position);
-  assert.deepEqual(rows.map((a) => [a.userId, a.status, a.input, a.preview, a.result, a.fingerprint]), [
-    [owner.userId, "done", null, null, null, null],
-    [owner.userId, "cancelled", null, null, null, null],
+  assert.deepEqual(rows.map((a) => [a.userId, a.status, a.input, a.preview, a.result, a.fingerprint, a.undo, a.undoUntil]), [
+    [owner.userId, "done", null, null, null, null, null, null],
+    [owner.userId, "cancelled", null, null, null, null, null, null],
   ]);
   assert.equal((await startTurn(owner, START))!.handover, null);
 });

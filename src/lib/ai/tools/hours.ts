@@ -109,9 +109,11 @@ export const hoursSendReminder = defineTool({
   run: async (input) => {
     const res = await sendHoursReminder(input.hoursId);
     if (!res.ok) throw new Error(res.reason);
+    // How many, not which addresses: those stand on the card, for the person.
+    const to = res.recipients.length;
     return {
-      data: { hoursId: input.hoursId, party: res.party, recipients: res.recipients },
-      summary: `Herinnering gestuurd naar de ${res.party} (${res.recipients.join(", ")}).`,
+      data: { hoursId: input.hoursId, party: res.party, recipients: to },
+      summary: `Herinnering gestuurd naar de ${res.party} (${to} ontvanger${to === 1 ? "" : "s"}).`,
     };
   },
 });

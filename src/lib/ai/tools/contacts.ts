@@ -1,7 +1,7 @@
 /**
  * Contact-timeline tool — "wanneer/hoe spraken we [chef of klant] het laatst?". Reads the
- * contact_logs ops log. Read-only; owner-gated (chefs.read — the owner holds both chef +
- * client read, and contact logs are internal ops data).
+ * contact_logs ops log. Read-only. The tool asks chefs.read, and a klant takes clients.read too, the
+ * same as the notes in knowledge.search.
  */
 import { z } from "zod";
 
@@ -29,7 +29,11 @@ export const contactsTimeline = defineTool({
     targetId: z.string().min(1, "targetId is verplicht").describe("Id (uuid) van de chef uit chefs.find, of van de klant uit clients.find"),
     limit: limitField(25, 10),
   }),
-  run: async (input) => {
+  run: async (input, ctx) => {
+    // Before anything is looked up, so the answer does not tell whether there is such a klant.
+    if (input.targetType === "client" && !ctx.actor.effectivePerms.has("clients.read")) {
+      throw new Error("contactmomenten met klanten mag je niet bekijken");
+    }
     const data = await contactTimeline({
       targetType: input.targetType,
       targetId: input.targetId,

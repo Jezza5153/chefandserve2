@@ -88,8 +88,6 @@ const SAMPLE: Record<string, unknown> = {
   "chefs.pending_cv_suggestions": { chefId: "x" },
   "shifts.interested_chefs": { shiftId: "x" },
   "board.recent": {},
-  "inboxes.grant_access": { inboxId: "x", userEmail: "test@example.nl" },
-  "inboxes.revoke_access": { inboxId: "x", userEmail: "test@example.nl" },
   "shifts.create": {
     clientId: "x",
     startsAt: "2026-07-01T10:00:00Z",

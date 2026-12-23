@@ -103,6 +103,7 @@ test("an address in the office opens only for somebody with the right of that pa
     "/admin/business/berichten",
     "/admin/business/shifts/7f0c/dispute",
     "/admin/assistant",
+    "/admin/assistant/geheugen",
   ]) {
     assert.ok(!mayOpen(closed, planner), closed);
     assert.ok(mayOpen(closed, owner), closed);

@@ -11,6 +11,7 @@ import { setTimeout as sleep } from "node:timers/promises";
 import { aiKey, aiProvider, assistantSetupProblem, modelFor, type AiJob } from "@/lib/ai/config";
 import { callCostUsd, type Meters } from "@/lib/ai/prices";
 import { createAnthropicBrain } from "@/lib/ai/runtime/anthropic-brain";
+import { riskOf } from "@/lib/ai/runtime/execute";
 import { createOpenAiBrain } from "@/lib/ai/runtime/openai-brain";
 import type { Block, StepBrain, WireMessage } from "@/lib/ai/runtime/step";
 import { SupplierError, type SupplierErrorKind } from "@/lib/ai/runtime/supplier-error";
@@ -100,9 +101,10 @@ export async function play(brain: StepBrain, c: Pick<AnswerCase, "who" | "questi
       const block = (content: string, failed = false) => ({ type: "tool_result", tool_use_id: call.id, content, ...(failed && { is_error: true }) });
       const input = tool?.input.safeParse(call.input);
       if (!tool || !input?.success) return block("Dit kan de assistent niet, of de invoer klopt niet.", true);
-      if (tool.risk !== "read") {
+      const risk = riskOf(tool, input.data);
+      if (risk !== "read") {
         outcome.actions.push({ tool: tool.name, input: input.data });
-        waits ||= tool.risk !== "self" || sawUntrusted;
+        waits ||= risk !== "self" || sawUntrusted;
         return block("Uitgevoerd.");
       }
       const result = reply(c.tools?.[tool.name] ?? WORLD[c.who][tool.name], input.data);

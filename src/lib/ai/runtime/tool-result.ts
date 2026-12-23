@@ -76,11 +76,16 @@ export function forModel(tool: AnyTool, result: ToolResult): string {
   if (result.status === "error" && result.detail) return `${result.error} ${result.detail}`;
   if (result.status !== "ok") return forPerson(result);
   const json = jsonForBrain(result.data);
+  // Only that there is a button. What it puts back stays with us.
+  const button = result.undo?.length ? `\n\n${UNDO_BUTTON}` : "";
   if (TEXT_BY_OTHERS.has(tool.name)) {
-    return `${BY_OTHERS}${JSON.stringify(result.summary)}${json ? `\n\n${BY_OTHERS}${json}` : ""}`;
+    return `${BY_OTHERS}${JSON.stringify(result.summary)}${json ? `\n\n${BY_OTHERS}${json}` : ""}${button}`;
   }
-  return json ? `${result.summary}\n\nData (JSON): ${json}` : result.summary;
+  return `${result.summary}${json ? `\n\nData (JSON): ${json}` : ""}${button}`;
 }
+
+/** No tool can undo, so this is what the model can tell somebody who asks for it. */
+const UNDO_BUTTON = "Terugdraaien kan alleen de gebruiker zelf, 30 dagen lang: met de knop Ongedaan maken onder deze actie.";
 
 const JSON_FOR_BRAIN_MAX = 6000;
 

@@ -1,12 +1,8 @@
 /**
- * Agenda tools — the owner's verbal reality captured into the system (FLYWHEEL).
- *
- * Maarten's promises live in his head and his WhatsApp: "ik beloofde Daniel vrijdag
- * vrij", "morgen Hilton terugbellen". agenda.remember turns that sentence into an
- * agenda_events row (visible on the dashboard Vandaag-strip, the planning page and
- * the calendar feed); agenda.vandaag reads the day back. Same registry conventions
- * as reminders.*: remember = risk "self" (internal work item, nothing leaves the
- * building), vandaag = read.
+ * The agenda in the chat. What somebody says in passing ("ik beloofde de chef vrijdag vrij", "morgen het
+ * hotel terugbellen") becomes an item with agenda.remember: it stands on the dashboard, on the planning
+ * page and in the calendar feed. Nothing leaves the building, so it runs at once, and one click takes it
+ * off again. agenda.vandaag reads the day back.
  */
 import { eq } from "drizzle-orm";
 import { z } from "zod";
@@ -14,6 +10,7 @@ import { z } from "zod";
 import { db } from "@/lib/db/client";
 import { chefs, clients } from "@/lib/db/schema";
 import { mustReadTime } from "@/lib/ai/tools/fields";
+import { agendaStep } from "@/lib/ai/runtime/undo/office";
 import { defineTool } from "@/lib/ai/tools/registry";
 import { createAgendaEvent, agendaEventLabel } from "@/lib/domain/agenda-events";
 import { agendaToday } from "@/lib/ai/read-model/agenda";
@@ -83,6 +80,7 @@ export const agendaRemember = defineTool({
     return {
       data: { id: row.id, title: row.title, startsAt: row.startsAt, type: agendaEventLabel(row.type) },
       summary: `Vastgelegd: "${row.title}" op ${formatDutchDateTime(startsAt)}. Staat op je dashboard en in de agenda.`,
+      undo: [agendaStep(row)],
     };
   },
 });

@@ -18,7 +18,8 @@ export type ClaudeToolDefinition = {
 /**
  * The tools for which Claude guarantees an input that fits the schema: money first, then
  * what reaches a chef, a client or a colleague. Claude 5.5 and older refuse a request in which
- * the strict tools together pass STRICT_LIMITS, so a new one takes the place of another.
+ * the strict tools together pass STRICT_LIMITS, so a new one takes the place of another. A new tool
+ * says it itself, with `strict: true`.
  */
 export const STRICT_LIMITS = { tools: 20, optional: 24, union: 16 } as const;
 export const STRICT_TOOLS: ReadonlySet<string> = new Set([
@@ -36,13 +37,16 @@ export const STRICT_TOOLS: ReadonlySet<string> = new Set([
   "email.send_to_chef",
   "email.send_to_client",
   "hours.send_reminder",
-  "inboxes.grant_access",
-  "inboxes.revoke_access",
   "onboarding.request_missing",
   "placements.propose",
   "placements.reply",
   "roster.publish",
 ]);
+
+export const isStrict = (tool: AnyTool): boolean => tool.strict === true || STRICT_TOOLS.has(tool.name);
+
+/** The most that fits: a longer list costs more with every question, and makes a wrong choice likelier. */
+export const LIST_LIMITS = { tools: 124, characters: 100_000 } as const;
 
 /** Claude allows no dot in a name: "hours.approve" goes out as "hours__approve". */
 export function toClaudeName(name: string): string {
@@ -59,7 +63,7 @@ export const fromClaudeName = (name: string): string => name.replace("__", ".");
 export function claudeToolDefinitions(tools: readonly AnyTool[]): ClaudeToolDefinition[] {
   return tools
     .map((t): ClaudeToolDefinition => {
-      const strict = STRICT_TOOLS.has(t.name);
+      const strict = isStrict(t);
       return {
         name: toClaudeName(t.name),
         description: t.description,

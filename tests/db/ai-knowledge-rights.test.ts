@@ -84,10 +84,12 @@ test("each place asks for its own right", async () => {
   const found = async (...rights: string[]) => places((await searchNotes({ queries: ["parkeren"], limit: 20 }, new Set(rights))).hits);
   assert.deepEqual(await found(), []);
   assert.deepEqual(await found("shifts.read"), []);
-  assert.deepEqual(await found("chefs.read", "shifts.read"), ABOUT_CHEF);
+  assert.deepEqual(await found("chefs.read", "shifts.read"), ["chef contact"]);
+  // The notes about a chef stand on a page that asks for more than looking.
+  assert.deepEqual(await found("chefs.read", "chefs.write", "shifts.read"), ABOUT_CHEF);
   assert.deepEqual(await found("clients.read", "shifts.read"), ABOUT_CLIENT);
   // A note about a chef at a client takes both, and what was said at a shift the shift as well.
-  assert.deepEqual(await found("chefs.read", "clients.read"), [...ABOUT_CHEF, ...ABOUT_CLIENT, "pair"]);
+  assert.deepEqual(await found("chefs.read", "clients.read"), ["chef contact", ...ABOUT_CLIENT, "pair"]);
 });
 
 test("nothing is found about a chef or client who was removed", async () => {

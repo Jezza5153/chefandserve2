@@ -21,7 +21,7 @@
 import { createHash, randomUUID } from "node:crypto";
 import { setTimeout as sleep } from "node:timers/promises";
 
-import { and, asc, desc, eq, isNotNull, isNull, lte, sql, type SQL } from "drizzle-orm";
+import { and, asc, desc, eq, inArray, isNotNull, isNull, lte, sql, type SQL } from "drizzle-orm";
 
 import type { Audience } from "@/lib/ai/config";
 import type { AiProvider } from "@/lib/ai/prices";
@@ -30,7 +30,7 @@ import { wordsFor, type CardWords, type Draft } from "@/lib/ai/runtime/card-word
 import type { Block, Frozen, StepAnswer, StopReason, WireMessage } from "@/lib/ai/runtime/step";
 import type { RiskTier } from "@/lib/ai/types";
 import { db } from "@/lib/db/client";
-import { aiActions, aiThreadMessages, aiThreads, aiThreadSubjects, chefs, clients, shifts } from "@/lib/db/schema";
+import { aiActions, aiThreadMessages, aiThreads, aiThreadSubjects, chefs, clients, shifts, type UndoStep } from "@/lib/db/schema";
 import { amsterdamDayKey, formatDutchDateTime, formatDutchTime } from "@/lib/dutch-time";
 import { formatShiftRole } from "@/lib/labels";
 import type { ShortlistEnvelope } from "@/lib/shortlist-envelope";
@@ -79,6 +79,16 @@ const status = sql<ActionView["status"]>`case
 const writing = sql<boolean>`(${aiActions.risk} <> 'read' and ${status} = 'running')`;
 /** A card that waits for the person or is being carried out. */
 const undecided = sql<boolean>`(${aiActions.preview} is not null and ${status} in ('pending', 'running'))`;
+
+/** Whoever took it to put it back is gone after six minutes, as with a turn. */
+const beingUndone = sql`(${aiActions.undoneAt} is not null and ${aiActions.undoneAt} > now() - interval '6 minutes')`;
+const undoable = sql`(${aiActions.undo} is not null and ${aiActions.undoUntil} > now())`;
+/** Null: there is nothing to put back, or not any more. */
+const undoState = sql<"done" | "busy" | "open" | null>`case
+  when ${aiActions.result} -> 'undone' is not null then 'done'
+  when not ${undoable} then null
+  when ${beingUndone} then 'busy'
+  else 'open' end`;
 
 /** Text that Postgres and Claude both take: no half emoji after a cut, no null character. */
 const clean = (text: string) => text.toWellFormed().replaceAll("\0", "");
@@ -142,7 +152,7 @@ export async function startTurn(
  * The turn to go on after a card, or null: another card of the same answer still waits, somebody
  * else goes on already, or the results were given before.
  */
-export async function continueTurn(owner: Owner): Promise<(Turn & { sawUntrusted: boolean }) | null> {
+export async function continueTurn(owner: Owner): Promise<Turn | null> {
   const turnId = randomUUID();
   const last = sql`${aiActions.threadId} = ${aiThreads.id} and ${aiActions.assistantSeq} = ${aiThreads.nextSeq} - 1`;
   const { rows } = await db.execute(sql`
@@ -151,10 +161,9 @@ export async function continueTurn(owner: Owner): Promise<(Turn & { sawUntrusted
     where s.id = ${aiThreads.snapshotId} and ${active(owner)} and ${free}
       and exists (select 1 from ${aiActions} where ${last})
       and not exists (select 1 from ${aiActions} where ${last} and ${undecided})
-    returning ${aiThreads.id}, s.frozen, (select bool_or(saw_untrusted) from ${aiActions} where ${last}) as saw_untrusted`);
+    returning ${aiThreads.id}, s.frozen`);
   const [row] = rows;
-  if (!row) return null;
-  return { threadId: String(row.id), turnId, frozen: JSON.parse(String(row.frozen)), sawUntrusted: row.saw_untrusted === true };
+  return row ? { threadId: String(row.id), turnId, frozen: JSON.parse(String(row.frozen)) } : null;
 }
 
 /** With `newThread` the next question starts a new thread, for a chat that Claude does not take back. */
@@ -208,13 +217,13 @@ export async function stopTurn(owner: Owner): Promise<void> {
 
 /**
  * The person clears the chat, also the part from before a new thread started. An answer that is still
- * being made is lost; of an action only the fact stays.
+ * being made is lost; of an action only the fact stays, so it can no longer be undone either.
  */
 export async function clearThread({ userId, surface }: Owner): Promise<void> {
   await db.execute(sql`
     with gone as (delete from ${aiThreads} where user_id = ${userId} and surface = ${surface} returning id)
     update ${aiActions}
-    set input = null, preview = null, result = null, fingerprint = null,
+    set input = null, preview = null, result = null, fingerprint = null, undo = null, undo_until = null,
       status = case when status = 'pending' then 'cancelled' else status end
     where thread_id in (select id from gone)`);
 }
@@ -448,7 +457,16 @@ function changedBy(card: StoredCard | null): string {
 /* ----- the actions --------------------------------------------------------- */
 
 /** `content` is for Claude, `outcome` for the person. */
-export type Result = { content: string; outcome?: string };
+export type Result = {
+  content: string;
+  outcome?: string;
+  /** The question of the button for what was not tried. */
+  rest?: string;
+  /** What was put back later, and why the rest was not. */
+  undone?: Undone;
+};
+/** `back`: what it is, as in "het telefoonnummer van Jo". `kept`: whole sentences. */
+export type Undone = { back: string[]; kept: string[] };
 
 /** The card as it was shown. `changed` is the text as the person made it. */
 type StoredCard = ActionCard & { changed?: Draft };
@@ -466,7 +484,13 @@ export type ActionView = CardWords & {
   until: string | null;
   /** Of what stands on the card. A yes names it, so it only counts for the card that was on the screen. */
   version: string | null;
+  undo: UndoView | null;
+  /** Several things on one card, and the last ones were not tried: the question that prepares those. */
+  rest: string | null;
 };
+
+/** `said`: that it was undone, or is being undone. Null: there is a button for it. */
+export type UndoView = { said: string | null };
 
 export const UNSURE = "Het is niet zeker of dit gelukt is. Controleer het eerst voordat je het opnieuw doet.";
 const OUTCOME: Partial<Record<ActionView["status"], string>> = {
@@ -477,23 +501,41 @@ const OUTCOME: Partial<Record<ActionView["status"], string>> = {
 };
 
 async function cards(where: SQL | undefined): Promise<(ActionView & { seq: number })[]> {
-  const { id, assistantSeq: seq, preview, result, tool, input, expiresAt, fingerprint: version } = aiActions;
+  const { id, assistantSeq: seq, preview, result, tool, input, expiresAt, fingerprint: version, undoneAt } = aiActions;
   const rows = await db
-    .select({ id, seq, status, preview, result, tool, input, expiresAt, version })
+    .select({ id, seq, status, preview, result, tool, input, expiresAt, version, undoState, undoneAt })
     .from(aiActions)
     .where(and(where, isNotNull(aiActions.preview)))
     .orderBy(asc(aiActions.assistantSeq), asc(aiActions.position));
-  return rows.map(({ preview, result, tool, input, expiresAt, ...row }) => {
-    const { changed, ...card } = preview as StoredCard;
+  return rows.map(({ preview, tool, input, expiresAt, undoState, undoneAt, ...row }) => {
+    // A card of before the screen said this has no `undo`: then there is no way back.
+    const { changed, undo = { can: false as const }, ...shown } = preview as StoredCard;
+    const card = { ...shown, undo };
+    const result = row.result as Result | null;
     return {
-      ...row,
+      id: row.id,
+      seq: row.seq,
+      status: row.status,
+      version: row.version,
       card,
       changed: changed !== undefined,
-      outcome: (result as Result | null)?.outcome ?? OUTCOME[row.status] ?? null,
+      outcome: result?.outcome ?? OUTCOME[row.status] ?? null,
       until: expiresAt && shortTime(expiresAt),
+      undo: undoView({ undoState, undoneAt, result }),
+      rest: result?.rest ?? null,
       ...wordsFor(tool, input, card),
     };
   });
+}
+
+/** What the screen says of putting something back. */
+function undoView({ undoState, undoneAt, result }: { undoState: "done" | "busy" | "open" | null; undoneAt: Date | null; result: unknown }): UndoView | null {
+  if (!undoState) return null;
+  if (undoState === "open") return { said: null };
+  if (undoState === "busy" || !undoneAt) return { said: "Dit wordt nu ongedaan gemaakt." };
+  const today = amsterdamDayKey(undoneAt) === amsterdamDayKey(new Date());
+  const { kept = [] } = (result as Result | null)?.undone ?? {};
+  return { said: [`Ongedaan gemaakt ${today ? "om" : "op"} ${shortTime(undoneAt)}.`, ...kept].join(" ") };
 }
 
 /** "14:32", with the day when that is not today. */
@@ -568,13 +610,72 @@ export async function cancelAction(owner: Owner, id: string): Promise<{ cancelle
 
 /**
  * How a call ended. Also after six minutes, when it was read as unknown. When the thread is gone in
- * the meantime only the fact is kept.
+ * the meantime only the fact is kept. `undo` is what puts it back: it stays apart from the result, which
+ * Claude gets.
  */
-export async function finishAction(id: string, ended: "done" | "failed", result: Result): Promise<void> {
+export async function finishAction(id: string, ended: "done" | "failed", { undo = [], ...result }: Result & { undo?: UndoStep[] }): Promise<void> {
+  const kept = (value: SQL) => sql`case when ${aiActions.threadId} is not null then ${value} end`;
   await db
     .update(aiActions)
-    .set({ status: ended, finishedAt: sql`now()`, result: sql`case when ${aiActions.threadId} is not null then ${json(result)}::jsonb end` })
+    .set({
+      status: ended,
+      finishedAt: sql`now()`,
+      result: kept(sql`${json(result)}::jsonb`),
+      ...(undo.length > 0 && { undo: kept(sql`${json(undo)}::jsonb`), undoUntil: kept(sql`now() + interval '30 days'`) }),
+    })
     .where(and(eq(aiActions.id, id), eq(aiActions.status, "running")));
+}
+
+/* ----- undoing ------------------------------------------------------------- */
+
+/**
+ * Take what an action did, to put it back. Only one caller gets it, and only for thirty days. Report
+ * with `finishUndo` or `releaseUndo`. Not taken: how it stands. `gone`: it is not an action of this person.
+ */
+export async function takeUndo(owner: Owner, id: string) {
+  const [taken] = await db
+    .update(aiActions)
+    .set({ undoneAt: sql`now()` })
+    .where(and(mine(owner, id), undoable, sql`not ${beingUndone}`))
+    .returning({ tool: aiActions.tool, steps: aiActions.undo });
+  if (taken?.steps) return { taken: { tool: taken.tool, steps: taken.steps }, state: null, view: null };
+  const [row] = await db
+    .select({ undoState, undoneAt: aiActions.undoneAt, result: aiActions.result })
+    .from(aiActions)
+    .where(mine(owner, id));
+  return row ? { taken: null, state: row.undoState, view: undoView(row) } : { taken: null, state: "gone" as const, view: null };
+}
+
+/** The old values go: this can be done once. */
+export async function finishUndo(id: string, undone: Undone): Promise<void> {
+  await db
+    .update(aiActions)
+    .set({ undo: null, result: sql`jsonb_set(coalesce(${aiActions.result}, '{}'), '{undone}', ${json(undone)}::jsonb)` })
+    .where(and(eq(aiActions.id, id), isNotNull(aiActions.threadId)));
+}
+
+/** Nothing was put back, so the person can try again. */
+export async function releaseUndo(id: string): Promise<void> {
+  await db.update(aiActions).set({ undoneAt: null }).where(eq(aiActions.id, id));
+}
+
+/** What this person undid since the last question, which Claude has not heard yet. */
+export async function undoneSince(owner: Owner): Promise<string[]> {
+  const rows = await db
+    .select({ undone: sql<Undone>`${aiActions.result} -> 'undone'` })
+    .from(aiActions)
+    .innerJoin(aiThreads, eq(aiThreads.id, aiActions.threadId))
+    .where(
+      and(
+        eq(aiThreads.userId, owner.userId),
+        eq(aiThreads.surface, owner.surface),
+        sql`${aiActions.result} -> 'undone' is not null`,
+        sql`${aiActions.undoneAt} > (select max(m.created_at) from ai_thread_messages m join ai_threads t on t.id = m.thread_id
+          where t.user_id = ${owner.userId} and t.surface = ${owner.surface} and m.role = 'user' and m.display is not null)`,
+      ),
+    )
+    .orderBy(asc(aiActions.undoneAt));
+  return rows.flatMap(({ undone }) => undone.back);
 }
 
 /** Is there a card that this person can still approve or cancel? */
@@ -596,7 +697,9 @@ export type ThreadView = {
   /** Every card in the chat, also decided ones. `seq` is the message it belongs to. */
   actions: (ActionView & { seq: number })[];
   /** What the person has to know of a call without a card: what it wrote down, or why it could not. */
-  notes?: { seq: number; text: string }[];
+  notes?: { id: string; seq: number; text: string; undo: UndoView | null }[];
+  /** What was done in the chats before this one and can still be undone, the last one first. */
+  before?: { id: string; text: string; undo: UndoView | null }[];
   /** An answer is being made, or an action is being carried out. */
   answering?: boolean;
   /** When something was last said in the thread before this one, which is no longer shown. */
@@ -609,7 +712,8 @@ export async function threadView(owner: Owner): Promise<ThreadView> {
     .from(aiThreads)
     .where(active(owner));
   if (!thread) return { threadId: null, messages: [], actions: [] };
-  const [rows, actions, notes, [previous]] = await Promise.all([
+  const { id, assistantSeq: seq, result, undoneAt, finishedAt } = aiActions;
+  const [rows, actions, notes, older, [previous]] = await Promise.all([
     db
       .select({ seq: aiThreadMessages.seq, role: aiThreadMessages.role, display: aiThreadMessages.display })
       .from(aiThreadMessages)
@@ -617,10 +721,27 @@ export async function threadView(owner: Owner): Promise<ThreadView> {
       .orderBy(asc(aiThreadMessages.seq)),
     cards(eq(aiActions.threadId, thread.id)),
     db
-      .select({ seq: aiActions.assistantSeq, text: sql<string>`${aiActions.result} ->> 'outcome'` })
+      .select({ id, seq, result, undoState, undoneAt })
       .from(aiActions)
       .where(and(eq(aiActions.threadId, thread.id), isNull(aiActions.preview), sql`${aiActions.result} ->> 'outcome' is not null`))
       .orderBy(asc(aiActions.assistantSeq), asc(aiActions.position)),
+    db
+      .select({ id, result, undoState, undoneAt, finishedAt })
+      .from(aiActions)
+      .where(
+        and(
+          inArray(
+            aiActions.threadId,
+            db
+              .select({ id: aiThreads.id })
+              .from(aiThreads)
+              .where(and(eq(aiThreads.userId, owner.userId), eq(aiThreads.surface, owner.surface), eq(aiThreads.status, "archived"))),
+          ),
+          undoable,
+        ),
+      )
+      .orderBy(desc(aiActions.finishedAt))
+      .limit(20),
     db
       .select({ lastUsedAt: aiThreads.lastUsedAt })
       .from(aiThreads)
@@ -640,11 +761,18 @@ export async function threadView(owner: Owner): Promise<ThreadView> {
     threadId: thread.id,
     messages: rows.map(({ display, ...row }) => ({ ...row, ...(display as Display) })),
     actions,
-    notes,
+    notes: notes.map((note) => ({ id: note.id, seq: note.seq, text: outcomeOf(note.result), undo: undoView(note) })),
+    before: older.map((one) => ({
+      id: one.id,
+      text: `${one.finishedAt ? `${formatDutchDateTime(one.finishedAt)}: ` : ""}${outcomeOf(one.result)}`,
+      undo: undoView(one),
+    })),
     answering: thread.answering || actions.some((a) => a.status === "running"),
     earlier: previous?.lastUsedAt ?? null,
   };
 }
+
+const outcomeOf = (result: unknown): string => (result as Result | null)?.outcome ?? "";
 
 /**
  * Write down which chefs, clients and shifts a thread is about. Erasure finds the thread with it.

@@ -1,11 +1,10 @@
 /**
- * chefs.update_contact (AI reality-audit gap #6) — "zet Daniel z'n nummer op 06-…", "z'n
- * stad klopt niet". Corrects the SAFE basics (phone, name, city) the owner can fix directly.
- * risk 'self': the owner asked explicitly, so it just does it (no confirm friction) — but
- * it's audited and scoped (no BSN/IBAN/ID, no vakniveau/rate). One verb, one function.
+ * chefs.update_contact: "het nummer van deze chef klopt niet, zet het op ...". Only what the office may
+ * put right without the chef: phone, name and town. It runs at once, and can be undone per field.
  */
 import { z } from "zod";
 
+import { chefContactSteps } from "@/lib/ai/runtime/undo/chefs";
 import { updateChefContact } from "@/lib/domain/chef-edit";
 import { chefIdField } from "@/lib/ai/tools/fields";
 import { defineTool } from "@/lib/ai/tools/registry";
@@ -33,8 +32,11 @@ export const chefsUpdateContact = defineTool({
     });
     if (!res.ok) return { data: res, summary: `Niet gelukt: ${res.error}` };
     return {
-      data: res,
-      summary: res.changed.length ? `Chef bijgewerkt (${res.changed.join(", ")}).` : "Geen wijzigingen — stond al zo.",
+      // Not the old values: only the button "Ongedaan maken" needs those.
+      data: { ok: true, chefId: res.chefId, changed: res.changed },
+      undo: chefContactSteps(res),
+      // With the name: above a later chat this line stands alone next to the button.
+      summary: res.changed.length ? `${res.name} bijgewerkt (${res.changed.join(", ")}).` : "Geen wijzigingen — stond al zo.",
     };
   },
 });

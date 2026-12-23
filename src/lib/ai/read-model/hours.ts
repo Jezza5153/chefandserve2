@@ -7,7 +7,8 @@ import { asc, eq } from "drizzle-orm";
 import { db } from "@/lib/db/client";
 import { chefs, clients, shiftHours, shifts } from "@/lib/db/schema";
 import { deviations } from "@/lib/domain/hours";
-import { currentHours } from "@/lib/domain/hours-corrections";
+import { creditedCents, currentHours } from "@/lib/domain/hours-corrections";
+import { hoursCreditedForGood } from "@/lib/domain/invoicing";
 import { DEFINITIONS } from "@/lib/domain/report-definitions";
 import { formatDutchDateTime, formatDutchRange, formatDutchTime } from "@/lib/dutch-time";
 import { formatWorkedMinutes, humanStatus } from "@/lib/hours-labels";
@@ -59,6 +60,7 @@ export async function hoursDetailForAi(hoursId: string) {
       breakMinutes: shiftHours.breakMinutes,
       chefRateCents: shiftHours.chefRateCents,
       clientRateCents: shiftHours.clientRateCents,
+      creditedForGood: hoursCreditedForGood,
       chefNotes: shiftHours.chefNotes,
       clientNotes: shiftHours.clientNotes,
       clientSignedAt: shiftHours.clientSignedAt,
@@ -82,7 +84,9 @@ export async function hoursDetailForAi(hoursId: string) {
 
   const scheduledMin = Math.round((new Date(row.shiftEnd).getTime() - new Date(row.shiftStart).getTime()) / 60000);
   const deviationMin = now.workedMinutes - scheduledMin;
-  const omzet = now.clientCents;
+  // What a credit invoice took back for good, the client does not pay.
+  const credited = row.creditedForGood ? now.clientCents : creditedCents(now);
+  const omzet = now.clientCents - credited;
   const loon = now.chefCents;
   const hasSurcharge = now.clientSurchargeCents !== 0 || now.chefSurchargeCents !== 0;
 
@@ -113,6 +117,7 @@ export async function hoursDetailForAi(hoursId: string) {
     klantAkkoord: row.clientSignedAt ? formatDutchDateTime(row.clientSignedAt) : null,
     ...(now.lastCorrectionId ? { gecorrigeerd: "Na de goedkeuring gecorrigeerd. Uren en bedragen zijn die van nu." } : {}),
     omzet: eur2(omzet),
+    ...(credited !== 0 ? { gecrediteerd: `${eur2(credited)} is definitief gecrediteerd en telt niet mee in de omzet.` } : {}),
     loonkosten: eur2(loon),
     tariefmarge: eur2(omzet - loon),
     uitleg: hasSurcharge

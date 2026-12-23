@@ -3,13 +3,20 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 
 import type { ActionCard } from "@/lib/ai/runtime/action-card";
-import { withDraft, wordsFor } from "@/lib/ai/runtime/card-words";
+import { whenTicked, withDraft, wordsFor } from "@/lib/ai/runtime/card-words";
 import { doing } from "@/lib/ai/runtime/doing";
 import { buildRegistry } from "@/lib/ai/tools";
 import type { RiskTier } from "@/lib/ai/types";
 
 const tool = (title: string, risk: RiskTier = "read") => ({ title, risk });
-const card = (more: Partial<ActionCard> = {}): ActionCard => ({ title: "Contact vastleggen met Chef Een", risk: "outbound", lines: [], recipients: [], ...more });
+const card = (more: Partial<ActionCard> = {}): ActionCard => ({
+  title: "Contact vastleggen met Chef Een",
+  risk: "outbound",
+  lines: [],
+  recipients: [],
+  undo: { can: false },
+  ...more,
+});
 
 test("what the assistant does is a short line in Dutch", () => {
   const lines = {
@@ -53,12 +60,12 @@ test("a button counts who gets a message, without the copy for the office", () =
 
 test("money and a mail to many people ask twice, the rest once", () => {
   const lines = [{ label: "Chef", value: "Chef Een" }, { label: "Dienst", value: "maandag 12 oktober" }, { label: "Omzet", value: "€ 360,00" }];
-  const money = wordsFor("hours.approve", {}, card({ title: "Uren goedkeuren", risk: "financial", lines, warning: "Dit kun je niet terugdraaien." }));
+  const money = wordsFor("hours.approve", {}, card({ title: "Uren goedkeuren", risk: "financial", lines }));
   assert.deepEqual(money.sure, {
-    question: "Uren goedkeuren · Chef: Chef Een · Omzet: € 360,00. Dit kun je niet terugdraaien. Weet je het zeker?",
+    question: "Uren goedkeuren · Chef: Chef Een · Omzet: € 360,00. Dit kan niet ongedaan worden gemaakt. Weet je het zeker?",
     yes: "Ja, uren goedkeuren",
   });
-  const plain = wordsFor("placements.cancel", {}, card({ title: "Plaatsing annuleren", risk: "financial", lines: lines.slice(0, 2) }));
+  const plain = wordsFor("placements.cancel", {}, card({ title: "Plaatsing annuleren", risk: "financial", lines: lines.slice(0, 2), undo: { can: true } }));
   assert.equal(plain.sure!.question, "Plaatsing annuleren · Chef: Chef Een · Dienst: maandag 12 oktober. Weet je het zeker?");
   const to = (n: number) => Array.from({ length: n }, (_, i) => `Chef ${i} <${i}@test.invalid>`);
   assert.equal(wordsFor("email.send_to_client", {}, card({ recipients: to(5) })).sure, null);
@@ -82,4 +89,40 @@ test("the text of a card can be changed only when it came from the assistant", (
   assert.equal(wordsFor("memory.forget", { id: "1" }, shown).draft, null);
   assert.equal(withDraft({ id: "1" }, shown, { text: "Vrijdag." }), null);
   assert.equal(wordsFor("placements.confirm", input, card()).draft, null);
+});
+
+test("a card says whether it can be put back, and what to do when it cannot", () => {
+  const after = (undo: ActionCard["undo"]) => wordsFor("hours.approve", {}, card({ undo })).after;
+  assert.equal(after({ can: true }), "Je kunt dit 30 dagen ongedaan maken.");
+  assert.equal(after({ can: false }), "Dit kan niet ongedaan worden gemaakt.");
+  assert.equal(after({ can: false, instead: "corrigeer de uren" }), "Dit kan niet ongedaan worden gemaakt. Klopt het later toch niet: corrigeer de uren.");
+});
+
+test("only what somebody else gets to read waits a moment, and money does not", () => {
+  const recipients = ["Chef Een <een@test.invalid>"];
+  assert.equal(wordsFor("placements.propose", {}, card({ recipients })).later, true);
+  assert.equal(wordsFor("placements.propose", {}, card()).later, false);
+  assert.equal(wordsFor("placements.propose", {}, card({ recipients: ["Kopie: kantoor@test.invalid"] })).later, false);
+  assert.equal(wordsFor("hours.approve", {}, card({ recipients, risk: "financial" })).later, false);
+});
+
+test("the buttons of a list count what is still ticked, with the total and who hears about it", () => {
+  const items = [
+    { label: "Uren van Chef Een", amountCents: 10_000, recipients: ["Chef Een <een@test.invalid>", "Hotel Noord <noord@test.invalid>"] },
+    { label: "Uren van Chef Twee", amountCents: 25_050, recipients: ["Chef Twee <twee@test.invalid>", "Hotel Noord <noord@test.invalid>"] },
+    { label: "Uren van Chef Drie", amountCents: 99_900, leftOut: "geen tarief" },
+  ];
+  const recipients = [...new Set(items.flatMap((item) => item.recipients ?? []))];
+  const list = card({ title: "Uren goedkeuren", risk: "financial", items, recipients });
+  const words = wordsFor("hours.approve", {}, list);
+  assert.equal(words.together, null, "a list is never approved together with another card");
+
+  const all = whenTicked({ card: list, ...words }, []);
+  assert.deepEqual([all.yes, all.total, all.goes], ["Uren goedkeuren (2)", "€\u00a0350,50", [0, 1]]);
+  assert.match(all.sure!.question, /^Uren goedkeuren · Aantal: 2 van 3 · Samen: €\u00a0350,50\. Dit kan niet ongedaan/);
+
+  const one = whenTicked({ card: list, ...words }, [0]);
+  assert.deepEqual([one.yes, one.total, one.goes], ["Uren goedkeuren (1)", "€\u00a0250,50", [1]]);
+  assert.deepEqual(one.recipients, ["Hotel Noord <noord@test.invalid>", "Chef Twee <twee@test.invalid>"]);
+  assert.match(one.sure!.question, /Aantal: 1 van 3 · Samen: €\u00a0250,50/);
 });

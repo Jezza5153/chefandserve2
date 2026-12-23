@@ -79,7 +79,7 @@ async function main() {
     ok("tekst bevat géén e-mailadres", !/test\.smoke@example\.com/.test(hit?.tekst ?? ""), hit?.tekst);
 
     // 3. dossier tool returns the notes directly (no index involved)
-    const ctx = { actor: { requestedByUserId: "smoke", effectivePerms: new Set(["chefs.read", "clients.read"]) } } as never;
+    const ctx = { actor: { requestedByUserId: "smoke", effectivePerms: new Set(["chefs.read", "chefs.write", "clients.read"]) } } as never;
     const d = (await chefsDossier.run({ chefId: chef.id }, ctx)) as { data: { notes: string }; summary: string };
     ok("chefs.dossier geeft de notitie terug", d.data.notes.includes("Historie oud systeem"), d.data.notes.slice(0, 80));
     ok("chefs.dossier redigeert telefoonnummer", !/0612345678/.test(d.data.notes));

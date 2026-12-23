@@ -12,7 +12,7 @@ import { aiReady } from "@/lib/ai/read-model/assistant-ready";
 import { fingerprintOf, prepareAction } from "@/lib/ai/runtime/action-card";
 import { aiAuditSink } from "@/lib/ai/runtime/audit-sink";
 import { doing } from "@/lib/ai/runtime/doing";
-import { executeTool } from "@/lib/ai/runtime/execute";
+import { executeTool, riskOf } from "@/lib/ai/runtime/execute";
 import type { StepBrain, StepRequest } from "@/lib/ai/runtime/step";
 import {
   appendAnswer,
@@ -109,12 +109,14 @@ async function steps(turn: Turn, work: Work, progress: { done: boolean }, signal
     const tool = registry.get(fromClaudeName(name));
     const refuse = (error: string, content = error) => ({ content, outcome: `Niet klaargezet: ${error}` });
     if (!tool) return { tool: name, risk: "read", input, refused: refuse("Dit kan de assistent niet (meer).") };
-    const call = { tool: tool.name, risk: tool.risk, input, sawUntrusted: sawUntrusted || TEXT_BY_OTHERS.has(tool.name) };
-    if (viewingAs && tool.risk !== "read") {
-      await aiAuditSink({ kind: "blocked", tool: tool.name, risk: tool.risk, actor, channel: ctx.channel, reason: "viewing_as" });
+    const parsed = tool.input.safeParse(input);
+    const risk = parsed.success ? riskOf(tool, parsed.data) : tool.risk;
+    const call = { tool: tool.name, risk, input, sawUntrusted: sawUntrusted || TEXT_BY_OTHERS.has(tool.name) };
+    if (viewingAs && risk !== "read") {
+      await aiAuditSink({ kind: "blocked", tool: tool.name, risk, actor, channel: ctx.channel, reason: "viewing_as" });
       return { ...call, refused: { content: VIEWING_AS, outcome: `${tool.title}: niet uitgevoerd. ${VIEWING_AS}` } };
     }
-    if (tool.risk === "read" || (tool.risk === "self" && !sawUntrusted)) return call;
+    if (risk === "read" || (risk === "self" && !sawUntrusted)) return call;
     const allowed = await executeTool(tool, input, ctx, gate);
     if (allowed.status !== "needs_confirmation") return { ...call, refused: refuse(forPerson(allowed), forModel(tool, allowed)) };
     const prepared = await prepareAction(tool, input, actor.requestedByUserId);
@@ -125,14 +127,17 @@ async function steps(turn: Turn, work: Work, progress: { done: boolean }, signal
   const noteWho = async (text: string) => noteSubjects(turn.threadId, await subjectsIn(text));
   const run = async (call: Call): Promise<void> => {
     const tool = registry.get(call.tool)!;
-    const result = await executeTool(tool, call.input, ctx, { ...gate, askFirst: false });
+    const result = await executeTool(tool, call.input, { ...ctx, actionId: call.id }, { ...gate, askFirst: false });
     const content = forModel(tool, result);
     ran.push({ tool: tool.name, input: call.input, result });
     const worked = result.status === "ok";
     const wroteDown = worked && tool.risk === "self";
     if (wroteDown) progress.done = true;
-    await noteWho(content);
-    await finishAction(call.id, worked ? "done" : "failed", { content, ...(wroteDown && { outcome: result.summary }) });
+    await noteWho([content, ...((worked && result.about) || [])].join(" "));
+    await finishAction(call.id, worked ? "done" : "failed", {
+      content,
+      ...(wroteDown && { outcome: result.summary, undo: result.undo }),
+    });
   };
 
   for (let step = 1; step <= MAX_STEPS; step++) {

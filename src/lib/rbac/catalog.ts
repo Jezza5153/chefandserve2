@@ -195,7 +195,7 @@ export const GATE_MAP: GateMapping[] = [
 
   /* ---- owner-only class ---- */
   { id: "cockpit", oldGate: "owner", perm: "cockpit.read", routes: ["/admin/business", "/admin/business/shifts/[id]/dispute"] },
-  { id: "assistant", oldGate: "owner", perm: "assistant.use", routes: ["/admin/assistant"] },
+  { id: "assistant", oldGate: "owner", perm: "assistant.use", routes: ["/admin/assistant", "/admin/assistant/geheugen"] },
   { id: "reporting", oldGate: "owner", perm: "cockpit.read", routes: ["/admin/business/reporting"] },
   { id: "clients", oldGate: "owner", perm: "clients.write", routes: ["/admin/business/clients", "/admin/business/clients/[id]"] },
   { id: "clients.messages", oldGate: "owner", perm: "clients.read", routes: ["/admin/business/berichten", "/admin/business/overpromise"] },

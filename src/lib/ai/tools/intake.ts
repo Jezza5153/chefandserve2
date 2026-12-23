@@ -13,7 +13,7 @@ export const intakeList = defineTool({
   name: "intake.list",
   title: "Intake-inbox (nieuwe aanmeldingen)",
   description:
-    "Nieuwe aanmeldingen die nog op een beslissing wachten: chefs die willen werken (naam, gewenste rol, ervaring, plaats) en klanten die iemand zoeken (bedrijf, contact, rol, wanneer, aantal). Geeft per aanmelding het submissionId voor intake.convert. Voor 'welke sollicitaties of aanvragen wachten op mij'. Niet voor binnengekomen mail (inbound.list) of chefs die al in het systeem staan en nog gegevens missen (onboarding.missing). Read-only.",
+    "Nieuwe aanmeldingen die nog op een beslissing wachten: chefs die willen werken (naam, gewenste rol, ervaring, plaats) en klanten die iemand zoeken (bedrijf, contact, rol, wanneer, aantal). Geeft per aanmelding het submissionId voor intake.convert. Staat er vanBestaandeKlant = true, dan hebben we die klant al: er hoort een dienst bij, geen nieuw profiel, en die maakt kantoor vanuit de aanvraag in de inbox. Voor 'welke sollicitaties of aanvragen wachten op mij'. Niet voor binnengekomen mail (inbound.list) of chefs die al in het systeem staan en nog gegevens missen (onboarding.missing). Read-only.",
   risk: "read",
   permission: { resource: "inbox", action: "read" },
   input: z.object({ limit: limitField(50, 15) }),
@@ -33,7 +33,7 @@ export const intakeConvert = defineTool({
   name: "intake.convert",
   title: "Aanmelding omzetten",
   description:
-    "Zet één aanmelding uit intake.list om naar een profiel: een sollicitatie wordt een chef, een aanvraag wordt een klant. Een aanmelding die al is omgezet geeft geen tweede profiel. Uitnodigen voor het portaal is een aparte stap. Voor 'maak een chef van deze sollicitatie'. Niet om gegevens van een bestaande chef te verbeteren (chefs.update_contact). Bevestiging vereist.",
+    "Zet één aanmelding uit intake.list om naar een profiel: een sollicitatie wordt een chef, een aanvraag wordt een klant. Een aanmelding die al is omgezet geeft geen tweede profiel. Weigert een aanvraag van een klant die we al hebben (vanBestaandeKlant in intake.list), en een aanmelding die lijkt op een chef of klant die er al is: dan kiest een mens in de inbox, koppelen of toch als nieuw toevoegen. Vertel dat dan, en maak het profiel niet op een andere manier. Uitnodigen voor het portaal is een aparte stap. Voor 'maak een chef van deze sollicitatie'. Niet om gegevens van een bestaande chef te verbeteren (chefs.update_contact). Bevestiging vereist.",
   risk: "outbound",
   permission: { resource: "inbox", action: "triage" },
   input: z.object({

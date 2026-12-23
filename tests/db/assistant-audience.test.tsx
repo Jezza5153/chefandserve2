@@ -200,8 +200,9 @@ test("the card shows every receiver and the text with its line breaks, and asks 
     lines: [{ label: "Onderwerp", value: "Morgen" }],
     recipients: ["Hotel Noord <a@test.invalid>", "Hotel Noord <b@test.invalid>"],
     text: "Regel een\n\nRegel twee",
+    undo: { can: false as const },
   };
-  const view = { id: "1", card, outcome: null, until: "14:32", version: "v1", changed: false, ...wordsFor("email.send_to_client", {}, card) };
+  const view = { id: "1", card, outcome: null, until: "14:32", version: "v1", changed: false, undo: null, rest: null, ...wordsFor("email.send_to_client", {}, card) };
   const shown = (action: ActionView) => show(<ActionCardView action={action} busy={false} onDecide={() => {}} onChange={async () => null} />);
   const html = await shown({ ...view, status: "pending" });
   assert.match(html, /whitespace-pre-wrap[^>]*>Regel een\n\nRegel twee</);

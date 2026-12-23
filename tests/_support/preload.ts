@@ -52,7 +52,7 @@ globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
 }) as typeof fetch;
 
 /** Mail the app sent, newest last. Emptied before every test by `useDatabase`. */
-export const mails: { to: string[]; cc?: string[]; subject: string; html: string; reply_to?: string }[] = [];
+export const mails: { to: string[]; cc?: string[]; subject: string; html: string; reply_to?: string; attachments?: { filename: string; content: unknown }[] }[] = [];
 /** Set to make the mail service refuse, with this message. */
 export const mailService: { refuse?: string } = {};
 onFetch((url, init) => {

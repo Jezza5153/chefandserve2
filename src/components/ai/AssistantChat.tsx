@@ -5,7 +5,7 @@ import { memo, useEffect, useId, useLayoutEffect, useRef, useState, useSyncExter
 
 import { ActionCardView } from "@/components/ai/ActionCardView";
 import { createChatSession, isBusy, waiting, type ChatSession, type Live, type Screen } from "@/components/ai/chat-session";
-import { MAX_QUESTION_CHARS, type ChatView } from "@/lib/ai/chat-view";
+import { MAX_QUESTION_CHARS, type CanUndo, type ChatView } from "@/lib/ai/chat-view";
 import type { ActionView } from "@/lib/ai/runtime/store";
 import type { ShortlistEnvelope } from "@/lib/shortlist-envelope";
 
@@ -91,7 +91,7 @@ export function ChatScreen({
   screen,
   session,
 }: ShownProps) {
-  const { chat, input, asked, live, note, loaded, stopping, clearing, said } = screen;
+  const { chat, input, asked, live, leaving, note, loaded, stopping, clearing, said } = screen;
   const busy = isBusy(screen);
   const isWidget = variant === "widget";
   const cards = waiting(chat);
@@ -113,11 +113,12 @@ export function ChatScreen({
   }, [chat, asked, live, open]);
 
   const doing = stopping ? "Stopt" : (live?.doing ?? (asked ? "Kijkt of je vraag is aangekomen" : "Bezig met een antwoord"));
-  const decide: Decide = (decision, chosen, sure) => {
+  const decide: Decide = (decision, chosen, sure, leaveOut) => {
     // The card goes away, so the keyboard goes on from the chat.
     log.current?.focus();
-    void session.decide(decision, chosen, sure);
+    void session.decide(decision, chosen, sure, leaveOut);
   };
+  const canUndo = chat.before.length > 0 || chat.messages.some(({ undo }) => undo?.said === null);
 
   return (
     <div className={isWidget ? "flex h-full flex-col gap-3" : "space-y-3"}>
@@ -133,6 +134,7 @@ export function ChatScreen({
               <p id={clearQuestion} className="min-w-0 flex-1 basis-48 text-sm text-ink-900">
                 Het hele gesprek wissen? Dat kun je niet terugdraaien.
                 {cards.length > 0 && " Wat nog op je antwoord wacht, vervalt."}
+                {canUndo && ` Daarna kun je acties uit dit gesprek${chat.before.length > 0 ? " en eerdere gesprekken" : ""} niet meer ongedaan maken.`}
               </p>
               <button
                 type="button"
@@ -186,13 +188,16 @@ export function ChatScreen({
         }`}
       >
         {chat.earlier && <p className="text-center text-xs text-ink-600">{chat.earlier}</p>}
+        {chat.before.length > 0 && (
+          <Before done={chat.before} busy={busy} onUndo={(id) => void session.undo(id)} />
+        )}
         {loaded && chat.messages.length === 0 && !asked && (
           <div className="space-y-1 text-sm text-ink-600">
             <p>{placeholder}</p>
             <p className="text-xs">Je praat met een AI-assistent. Die kan fouten maken: controleer wat belangrijk is.</p>
           </div>
         )}
-        <Messages messages={chat.messages} />
+        <Messages messages={chat.messages} busy={busy} session={session} />
         {asked && <Bubble role="user" text={asked} />}
         <Cards actions={chat.actions} busy={busy} session={session} onDecide={decide} />
         {live && <LiveAnswer live={live} />}
@@ -200,9 +205,21 @@ export function ChatScreen({
 
       <div className={busy && loaded ? "flex items-center justify-between gap-3" : "sr-only"}>
         <p role="status" className="min-w-0 break-words text-sm text-ink-700">
-          {busy && loaded ? `${doing}…` : said}
+          {leaving !== null ? `Wordt over ${leaving} seconden verstuurd.` : busy && loaded ? `${doing}…` : said}
         </p>
-        {busy && loaded && (
+        {leaving !== null && (
+          <button
+            type="button"
+            onClick={() => {
+              log.current?.focus();
+              session.keep();
+            }}
+            className="min-h-11 shrink-0 rounded-md bg-ink-900 px-4 py-2 text-sm text-white sm:min-h-9"
+          >
+            Toch niet
+          </button>
+        )}
+        {busy && loaded && leaving === null && (
           <button
             type="button"
             onClick={() => {
@@ -219,7 +236,7 @@ export function ChatScreen({
       <div role="status" className="space-y-1 text-sm empty:absolute">
         {note && note.text !== chat.notice && (
           <p className={note.bad ? "text-red-700" : "text-ink-700"}>
-            {note.text} {note.down && !chat.notice && stillWorks(portal, cards.length > 0, note.text)}
+            {note.text} {note.down && !chat.notice && stillWorks(portal, cards.length > 0, chat.approving)}
             {note.login && (
               <a href="/login" target="_blank" className="underline">
                 Log opnieuw in
@@ -229,7 +246,7 @@ export function ChatScreen({
         )}
         {chat.notice && (
           <p className="text-ink-700">
-            {chat.notice} {stillWorks(portal, cards.length > 0, chat.notice)}
+            {chat.notice} {stillWorks(portal, cards.length > 0, chat.approving)}
           </p>
         )}
         {cards.length > 0 && !busy && input.trim() !== "" && (
@@ -278,12 +295,12 @@ export function ChatScreen({
   );
 }
 
-/** `why`: what the server said. Only when the assistant was switched off nothing can be approved either. */
-function stillWorks(portal: boolean, cards: boolean, why: string): string {
+/** Without a key or budget a card can still be approved. Not when the assistant was switched off. */
+function stillWorks(portal: boolean, cards: boolean, approving: boolean): string {
   if (portal) return "De rest van deze site werkt gewoon. Heb je haast, bel dan kantoor.";
   const works = "Rooster, uren en berichten werken gewoon";
   if (!cards) return `${works}.`;
-  if (!why.startsWith("De assistent staat uit")) return `${works}, en wat hierboven klaarstaat kun je nog goedkeuren of annuleren.`;
+  if (approving) return `${works}, en wat hierboven klaarstaat kun je nog goedkeuren of annuleren.`;
   return `${works}. Wat hierboven klaarstaat kun je nog annuleren. Goedkeuren kan pas weer als de assistent aanstaat.`;
 }
 
@@ -321,7 +338,44 @@ function LiveAnswer({ live: { finished, writing } }: { live: Live }) {
   );
 }
 
-type Decide = (decision: "approve" | "cancel", chosen: ActionView[], sure?: boolean) => void;
+/** Puts back what was done, or says that this happened. */
+function Undo({ undo, busy, onUndo }: { undo: CanUndo; busy: boolean; onUndo: (id: string) => void }) {
+  if (undo.said !== null) return <p className="mt-1 text-sm text-ink-600">{undo.said}</p>;
+  return (
+    <button
+      type="button"
+      onClick={({ currentTarget }) => {
+        // It goes away, so the keyboard goes on from the chat.
+        currentTarget.closest<HTMLElement>('[role="log"]')?.focus();
+        onUndo(undo.id);
+      }}
+      disabled={busy}
+      className={small}
+    >
+      Ongedaan maken
+    </button>
+  );
+}
+const small = "mt-1 min-h-11 rounded-md border border-ink-300 bg-white px-3 py-1 text-sm text-ink-700 disabled:opacity-50 sm:min-h-9";
+
+/** A chat ends after a night, and what was done in it can be put back for thirty days. */
+function Before({ done, busy, onUndo }: { done: ChatView["before"]; busy: boolean; onUndo: (id: string) => void }) {
+  return (
+    <details className="text-left text-sm text-ink-700">
+      <summary className="min-h-6 cursor-pointer">Eerder gedaan, en nog ongedaan te maken ({done.length})</summary>
+      <ul className="mt-2 space-y-2">
+        {done.map(({ text, undo }) => (
+          <li key={undo.id}>
+            <p className="[overflow-wrap:anywhere]">{text}</p>
+            <Undo undo={undo} busy={busy} onUndo={onUndo} />
+          </li>
+        ))}
+      </ul>
+    </details>
+  );
+}
+
+type Decide = (decision: "approve" | "cancel", chosen: ActionView[], sure?: boolean, leaveOut?: number[]) => void;
 
 function Cards({
   actions,
@@ -358,7 +412,7 @@ function Cards({
             <ActionCardView
               action={action}
               busy={busy}
-              onDecide={(decision, sure) => onDecide(decision, [action], sure)}
+              onDecide={(decision, sure, leaveOut) => onDecide(decision, [action], sure, leaveOut)}
               onChange={(draft) => session.change(action, draft)}
             />
           </li>
@@ -369,7 +423,11 @@ function Cards({
 }
 
 /** Everything that was said, with a thumb up or down per answer. Does not follow every letter that arrives. */
-const Messages = memo(function Messages({ messages }: Pick<ChatView, "messages">) {
+const Messages = memo(function Messages({
+  messages,
+  busy,
+  session,
+}: Pick<ChatView, "messages"> & { busy: boolean; session: ShownProps["session"] }) {
   // 👍/👎 per answer — the learning loop's intake (POST /api/ai/feedback).
   const [rated, setRated] = useState<ReadonlySet<string>>(new Set());
 
@@ -410,6 +468,12 @@ const Messages = memo(function Messages({ messages }: Pick<ChatView, "messages">
           )}
         </div>
       )}
+      {m.undo ? <Undo undo={m.undo} busy={busy} onUndo={(id) => void session.undo(id)} /> : null}
+      {m.rest ? (
+        <button type="button" onClick={() => void session.askFor(m.rest!)} disabled={busy} className={small}>
+          Zet de rest klaar
+        </button>
+      ) : null}
       {m.role === "assistant" && m.shortlist && m.shortlist.items.length > 0 ? <Shortlist {...m.shortlist} /> : null}
     </div>
   ));
@@ -447,7 +511,12 @@ function Shortlist({ shiftId, items }: ShortlistEnvelope) {
             </div>
             {st && st.state !== "busy" ? (
               <span role="status" className={`shrink-0 text-xs ${st.state === "done" ? "text-emerald-800" : "text-red-700"}`}>
-                {st.message}
+                {st.message}{" "}
+                {st.state === "err" ? (
+                  <a href={`/admin/business/shifts/${shiftId}?chef=${it.chefId}`} className="underline">
+                    Bekijk de dienst
+                  </a>
+                ) : null}
               </span>
             ) : (
               <button

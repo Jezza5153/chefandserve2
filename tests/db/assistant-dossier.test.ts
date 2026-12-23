@@ -113,6 +113,11 @@ test("a planner hears about the notes of a chef, and gets none of a client", asy
   const chef = await makeChef({ notes: "• 2019-02-11 (Bert): wil geen nachten" });
   const client = await makeClient({ notes: "Blacklist (oud): Kok Twee — kwam niet opdagen" });
   assert.equal((await run("chefs.dossier", { chefId: chef.id }, planner)).status, "ok");
+  // Whoever may not open the page of a chef does not get to hear what stands on it.
+  const looksOnly = { ...planner, actor: { ...planner.actor, effectivePerms: new Set(["chefs.read"]) } };
+  const without = await run("chefs.dossier", { chefId: chef.id }, looksOnly);
+  assert.equal(without.status, "denied");
+  assert.doesNotMatch(JSON.stringify(without), /geen nachten/);
   const refused = await run("clients.dossier", { clientId: client.id }, planner);
   assert.equal(refused.status, "denied");
   assert.doesNotMatch(JSON.stringify(refused), /Kok Twee/);

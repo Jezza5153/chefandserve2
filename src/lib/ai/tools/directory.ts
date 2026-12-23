@@ -2,12 +2,14 @@
  * Directory read tools — look up specific chefs and clients. No side effects → risk
  * "read", no confirmation. Safe display fields only (the read-model never exposes PII).
  */
+import { and, inArray, isNull } from "drizzle-orm";
 import { z } from "zod";
 
 import { limitField } from "@/lib/ai/tools/fields";
 import { defineTool } from "@/lib/ai/tools/registry";
 import { findChefs, findClients, findShifts, type NameGuess } from "@/lib/ai/read-model/directory";
-import { clientStatusEnum, segmentEnum } from "@/lib/db/schema";
+import { db } from "@/lib/db/client";
+import { chefs, clients, clientStatusEnum, segmentEnum } from "@/lib/db/schema";
 import { CLIENT_TYPE_OPTIONS } from "@/lib/domain/client-taxonomy";
 
 const STATUS = {
@@ -34,6 +36,17 @@ function askBack(who: "chef" | "klant", guesses: NameGuess<keyof typeof STATUS>[
     summary: `Geen ${who} gevonden met die naam${filtered ? " en deze eisen" : ""}. Bedoel je ${oneOf.format(names)}?`,
   };
 }
+
+/** Who the guessed names belong to, so the chat is found when one of them wants to be forgotten. */
+async function whoIsGuessed(table: typeof chefs | typeof clients, guesses: { name: string }[]): Promise<string[]> {
+  const name = table === chefs ? chefs.fullName : clients.companyName;
+  const names = guesses.map((guess) => guess.name);
+  const rows = await db.select({ id: table.id }).from(table).where(and(inArray(name, names), isNull(table.deletedAt)));
+  return rows.map(({ id }) => id);
+}
+
+/** Said with every search, found or not, so it tells nothing about what is there. */
+const NOT_THE_NOTES = "In de notities over chefs heb ik niet gezocht: die mag je niet bekijken.";
 
 const TRY_AGAIN = "Dat betekent niet dat die er niet is: probeer een deel van de naam of een ander woord.";
 
@@ -64,21 +77,23 @@ export const chefsFind = defineTool({
     includeInactive: z.boolean().optional().describe("Ook chefs die gepauzeerd, inactief of gearchiveerd zijn. Standaard nee."),
     limit: limitField(25, 10),
   }),
-  run: async (input) => {
+  run: async (input, ctx) => {
     const { query, limit, includeInactive, ...demands } = input;
-    const { chefs: rows, notes, guesses, elsewhere } = await findChefs({ q: query, limit, includeInactive, ...demands });
+    const withoutNotes = !ctx.actor.effectivePerms.has("chefs.write");
+    const { chefs: rows, notes, guesses, elsewhere } = await findChefs({ q: query, withoutNotes, limit, includeInactive, ...demands });
+    if (withoutNotes && query?.trim()) notes.push(NOT_THE_NOTES);
     const asked = Object.values(demands).some((v) => (Array.isArray(v) ? v.length > 0 : v !== undefined && v !== ""));
     if (guesses.length) {
       const hidden = !includeInactive && guesses.some((g) => g.status !== "active" && g.status !== "onboarding");
       if (hidden) notes.push("Een chef die gepauzeerd, inactief of gearchiveerd is, vind je met includeInactive.");
       const { data, summary } = askBack("chef", guesses, asked);
-      return { data: { ...data, notes }, summary };
+      return { data: { ...data, notes }, summary, about: await whoIsGuessed(chefs, guesses) };
     }
     const looked = includeInactive ? "" : " Ik zocht alleen bij chefs die actief of in onboarding zijn.";
     return {
       data: { count: rows.length, chefs: rows, notes },
       summary: rows.length
-        ? `${rows.length} chef(s) gevonden${elsewhere ? ", op tekst in het profiel of de notities en niet op naam" : ""}.`
+        ? `${rows.length} chef(s) gevonden${elsewhere ? `, op tekst in het profiel${withoutNotes ? "" : " of de notities"} en niet op naam` : ""}.`
         : asked
           ? `Geen chefs die aan álle eisen voldoen — probeer één eis los te laten.${looked}`
           : `Geen chef gevonden. ${TRY_AGAIN}${looked}`,
@@ -108,7 +123,7 @@ export const clientsFind = defineTool({
   run: async ({ query, limit, ...demands }) => {
     const { clients: rows, guesses } = await findClients({ q: query, limit, ...demands });
     const asked = Object.values(demands).some(Boolean);
-    if (guesses.length) return askBack("klant", guesses, asked);
+    if (guesses.length) return { ...askBack("klant", guesses, asked), about: await whoIsGuessed(clients, guesses) };
     return {
       data: { count: rows.length, clients: rows },
       summary: rows.length

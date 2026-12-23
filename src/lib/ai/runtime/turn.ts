@@ -7,7 +7,7 @@ import { NextResponse } from "next/server";
 import { z } from "zod";
 
 import { MAX_QUESTION_CHARS, type ChatView } from "@/lib/ai/chat-view";
-import { aiProvider, audienceOf, hasAssistant, type Audience } from "@/lib/ai/config";
+import { aiEnabled, aiProvider, audienceOf, hasAssistant, type Audience } from "@/lib/ai/config";
 import { aiReady } from "@/lib/ai/read-model/assistant-ready";
 import { listOwnerMemory } from "@/lib/ai/read-model/owner-memory";
 import { resolveAiActor, resolveChefActor, resolveClientActor } from "@/lib/ai/runtime/actor";
@@ -24,11 +24,13 @@ import {
   startTurn,
   threadView,
   TurnLostError,
+  undoneSince,
   UNSURE,
   wire,
   type ActionView,
   type Handover,
   type Owner,
+  type UndoView,
 } from "@/lib/ai/runtime/store";
 import { subjectsIn } from "@/lib/ai/runtime/subjects";
 import { SUPPLIER_ERROR_TEXT, SupplierError } from "@/lib/ai/runtime/supplier-error";
@@ -38,6 +40,7 @@ import { auth } from "@/lib/auth";
 import { consentMissing } from "@/lib/consent";
 import { isImpersonating } from "@/lib/domain/impersonation";
 import { formatDutchDay } from "@/lib/dutch-time";
+import { env } from "@/lib/env";
 import { computeEffectivePermissionSet } from "@/lib/permissions";
 import { checkRateLimit } from "@/lib/rate-limit";
 
@@ -74,12 +77,17 @@ export async function identify(): Promise<Visitor | Response> {
 
 /* ----- what the screen shows ----------------------------------------------- */
 
+/** Everything a yes needs, without a model: with this off a card can only be cancelled. */
+export const canApprove = (): boolean => aiEnabled() && Boolean(env.AI_CONFIRM_SECRET);
+
 /** What came of a card that no longer waits. */
 function afterwards({ status, card, outcome }: ActionView): string {
   if (status === "cancelled") return `Geannuleerd: ${card.title}. Er is niets uitgevoerd.`;
   if (status === "expired") return `Verlopen: ${card.title}. Er is niets uitgevoerd.`;
   return status === "unknown" ? `${card.title}: ${UNSURE}` : (outcome ?? card.title);
 }
+
+type Line = ChatView["messages"][number] & { seq: number };
 
 /** The number is there to put things in order and never leaves the server. */
 function withoutSeq<T extends { seq: number }>(item: T): Omit<T, "seq"> {
@@ -90,19 +98,30 @@ function withoutSeq<T extends { seq: number }>(item: T): Omit<T, "seq"> {
 
 /**
  * The chat as it stands on the server: what was said, and between it what was done. The chefs that were
- * found for a shift come with a button that proposes them at once, so not during "Bekijk als".
+ * found for a shift come with a button that proposes them at once, and what was done with one that puts
+ * it back: neither of them during "Bekijk als".
  */
 export async function chatView(who: Visitor): Promise<ChatView> {
   const [thread, state] = await Promise.all([threadView(who), aiReady()]);
-  const { threadId, messages, actions, notes = [], answering = false, earlier } = thread;
+  const { threadId, messages, actions, notes = [], before = [], answering = false, earlier } = thread;
   const open = actions.filter((a) => a.status === "pending" || a.status === "running");
   const spoken = new Set(messages.map((m) => m.seq));
   const silent = [...new Set(open.map((a) => a.seq))].filter((seq) => !spoken.has(seq));
-  const line = (seq: number, content: string) => ({ seq, role: "assistant" as const, content });
-  const all = [
+  const line = (seq: number, content: string): Line => ({ seq, role: "assistant", content });
+  const canUndo = (id: string, undo: UndoView | null) => (undo && !(who.viewingAs && undo.said === null) ? { undo: { id, ...undo } } : {});
+  // Once something else was asked, the rest of an old card is not what they are working on any more.
+  const lastQuestion = messages.findLast((m) => m.role === "user")?.seq ?? -1;
+  const goesOn = open.length === 0 && !who.viewingAs;
+  const all: Line[] = [
     ...messages.map(({ seq, role, text, shortlist }) => ({ seq, role, content: text, shortlist: who.viewingAs ? undefined : shortlist })),
-    ...notes.map(({ seq, text }) => line(seq, text)),
-    ...actions.filter((a) => !open.includes(a)).map((a) => line(a.seq, afterwards(a))),
+    ...notes.map(({ id, seq, text, undo }) => ({ ...line(seq, text), ...canUndo(id, undo) })),
+    ...actions
+      .filter((a) => !open.includes(a))
+      .map((a) => ({
+        ...line(a.seq, afterwards(a)),
+        ...canUndo(a.id, a.undo),
+        ...(a.rest && goesOn && a.seq > lastQuestion && { rest: a.rest }),
+      })),
     ...silent.map((seq) => {
       const titles = open.filter((a) => a.seq === seq).map((a) => a.card.title);
       return line(seq, `Klaargezet: ${titles.join(", ")}. Kijk het na en keur het goed of annuleer het.`);
@@ -112,9 +131,11 @@ export async function chatView(who: Visitor): Promise<ChatView> {
     conversationId: threadId,
     messages: all.map(withoutSeq),
     actions: open.map(withoutSeq),
+    before: who.viewingAs ? [] : before.flatMap(({ id, text, undo }) => (undo ? [{ text, undo: { id, ...undo } }] : [])),
     answering,
     earlier: earlier ? `Dit is een nieuw gesprek. Het gesprek van ${formatDutchDay(earlier)} zie je hier niet meer.` : null,
     notice: state.ready ? null : state.message,
+    approving: canApprove(),
   };
 }
 
@@ -143,7 +164,7 @@ function handoverLines(handover: Handover | null): string[] {
     ...(subjects.length ? ["Het vorige gesprek ging over:"] : []),
     ...subjects.slice(0, 20).map(({ kind, id, name }) => `- ${kind}Id ${id}: ${oneLine(name)}`),
     ...(actions.length ? ["Acties in het vorige gesprek:"] : []),
-    ...actions.slice(-20).map(({ card, outcome }) => `- ${oneLine(`${card.title}: ${outcome ?? UNSURE}`)}`),
+    ...actions.slice(-20).map(({ card, outcome, undo }) => `- ${oneLine(`${card.title}: ${outcome ?? UNSURE} ${undo?.said ?? ""}`)}`),
   ];
 }
 
@@ -156,6 +177,9 @@ const toldBefore = (messages: WireMessage[]): string =>
     .map((m) => String(m.content.at(-2)?.text ?? ""))
     .findLast((about) => about.includes(REMEMBERED))
     ?.split(REMEMBERED)[1] ?? NOTHING;
+
+/** What was put back with the button. The chat still says that it was done, so the model has to hear it. */
+const undoneLines = (undone: string[]) => (undone.length ? [`Sinds je vorige antwoord is ongedaan gemaakt: ${undone.map(oneLine).join("; ")}.`] : []);
 
 /** Our own text in front of what the person typed. The notes go along again only when they changed. */
 async function aboutBlock(
@@ -170,10 +194,10 @@ async function aboutBlock(
   ];
   // The tools of a portal find everything from the login, and the names of others are not for there.
   if (surface === "chef" || surface === "client") return lines.join("\n");
-  const facts = await listOwnerMemory(userId);
+  const [facts, undone] = await Promise.all([listOwnerMemory(userId), undoneSince({ userId, surface })]);
   const notes = facts.map((fact) => `- ${oneLine(fact.text)}`).join("\n") || NOTHING;
   const changed = notes !== toldBefore(said);
-  return [...lines, ...pageLine(path), ...handoverLines(handover)].join("\n") + (changed ? REMEMBERED + notes : "");
+  return [...lines, ...pageLine(path), ...handoverLines(handover), ...undoneLines(undone)].join("\n") + (changed ? REMEMBERED + notes : "");
 }
 
 /* ----- answering ----------------------------------------------------------- */

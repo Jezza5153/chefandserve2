@@ -106,7 +106,6 @@ assert("match.intel present (read)", byName.get("match.intel")?.risk === "read")
   assert("planner scope: hours.approve OUT", !scoped.has("hours.approve"));
   assert("planner scope: payroll.read OUT", !scoped.has("payroll.read"));
   assert("planner scope: feedback.review OUT", !scoped.has("feedback.review"));
-  assert("planner scope: inboxes.grant_access OUT", !scoped.has("inboxes.grant_access"));
 }
 
 console.log(`\n=== ${pass} passed, ${fail} failed ===`);

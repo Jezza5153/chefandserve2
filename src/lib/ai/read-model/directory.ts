@@ -119,6 +119,8 @@ export type ChefHit = {
 export type FindChefsInput = {
   /** Free text over name, city, specialties, recent venues, notes and the tag arrays. */
   q?: string;
+  /** For somebody who may not read the notes of a chef (`chefs.write`): `q` does not look in them. */
+  withoutNotes?: boolean;
   city?: string;
   vakniveau?: string;
   segment?: string;
@@ -156,24 +158,22 @@ export type FindChefsResult = {
   elsewhere: boolean;
 };
 
+const CHEF_PROFILE = [
+  chefs.city,
+  chefs.specialties,
+  chefs.recentVenues,
+  arrayText(chefs.segments),
+  arrayText(chefs.skillTags),
+  arrayText(chefs.languages),
+  arrayText(chefs.ownerTags),
+];
 /**
  * MATCH-only on the notes blob (oude-systeem kennis: venues, tarieven, talen, vervoer). The notes text
  * itself is deliberately NOT in the returned row — this tool serves all portals' routing; the content
- * stays owner-surface-only.
+ * stays owner-surface-only. A match tells something about the note too, hence the search without them.
  */
-const chefSearch = wordSearch(
-  [chefs.fullName],
-  [
-    chefs.city,
-    chefs.specialties,
-    chefs.recentVenues,
-    chefs.notes,
-    arrayText(chefs.segments),
-    arrayText(chefs.skillTags),
-    arrayText(chefs.languages),
-    arrayText(chefs.ownerTags),
-  ],
-);
+const chefSearch = wordSearch([chefs.fullName], [...CHEF_PROFILE, chefs.notes]);
+const profileSearch = wordSearch([chefs.fullName], CHEF_PROFILE);
 
 export async function findChefs(opts: FindChefsInput): Promise<FindChefsResult> {
   const where: SQL[] = [isNull(chefs.deletedAt)];
@@ -234,7 +234,7 @@ export async function findChefs(opts: FindChefsInput): Promise<FindChefsResult> 
     }
   }
 
-  const typed = chefSearch(typedWords(opts.q));
+  const typed = (opts.withoutNotes ? profileSearch : chefSearch)(typedWords(opts.q));
   if (typed.found) where.push(typed.found);
   const hit = {
     id: chefs.id,

@@ -27,6 +27,8 @@ export type Screen = {
   asked: string | null;
   /** The answer that arrives here. Null: nothing is being answered, or it goes on without this screen. */
   live: Live | null;
+  /** A yes that goes to somebody else waits this many seconds, so the person can still say no. Null: none. */
+  leaving: number | null;
   stopping: boolean;
   /** Asks whether the chat may really go. */
   clearing: boolean;
@@ -35,7 +37,7 @@ export type Screen = {
   said: string;
 };
 
-type Card = Pick<ActionView, "id" | "version">;
+type Card = Pick<ActionView, "id" | "version"> & Partial<Pick<ActionView, "later">>;
 export type ChatSession = ReturnType<typeof createChatSession>;
 
 const CHAT = "/api/ai/conversation";
@@ -48,14 +50,25 @@ const NOT_THERE: Note = { text: "De assistent is even niet bereikbaar. Ik probee
 const DROPPED: Note = { text: "De verbinding viel weg. Ik kijk hoe het ervoor staat.", bad: true, passing: true };
 const WENT_WRONG = "Er ging iets mis. Probeer het zo opnieuw.";
 const COMES_BACK = "Wat je had getypt, staat hier weer zodra je zelf bent ingelogd.";
+const STOOD_STILL: Note = { text: "Er is niets verstuurd: deze pagina stond een tijd stil. Klik opnieuw als het nog mag.", bad: false };
+const NOT_SENT: Note = { text: "Er is niets verstuurd. De kaart wacht nog.", bad: false };
 const STARTS: Live = { finished: [], writing: "", doing: THINKS };
-const EMPTY: ChatView = { conversationId: null, messages: [], actions: [], answering: false, earlier: null, notice: null };
+const EMPTY: ChatView = {
+  conversationId: null,
+  messages: [],
+  before: [],
+  actions: [],
+  answering: false,
+  earlier: null,
+  notice: null,
+  approving: true,
+};
 
 const LOOK_AT_MOST_MS = 60_000;
 
 /** Nothing new can be asked or decided now. */
-export const isBusy = ({ loaded, live, asked, stopping, chat }: Screen) =>
-  !loaded || live !== null || asked !== null || stopping || chat.answering;
+export const isBusy = ({ loaded, live, leaving, asked, stopping, chat }: Screen) =>
+  !loaded || live !== null || leaving !== null || asked !== null || stopping || chat.answering;
 export const waiting = ({ actions }: ChatView) => actions.filter((action) => action.status === "pending");
 
 export function createChatSession({
@@ -64,6 +77,7 @@ export function createChatSession({
   send = (url, init) => fetch(url, init),
   lookEvery = 4_000,
   silentMs = 45_000,
+  holdMs = 20_000,
 }: {
   /** Where a question goes. */
   endpoint: string;
@@ -74,8 +88,21 @@ export function createChatSession({
   lookEvery?: number;
   /** The server gives a sign of life every 15 seconds. After this the connection is dead. */
   silentMs?: number;
+  /** How long somebody can change their mind before a message leaves. */
+  holdMs?: number;
 }) {
-  let screen: Screen = { chat: EMPTY, loaded: false, input: "", asked: null, live: null, stopping: false, clearing: false, note: null, said: "" };
+  let screen: Screen = {
+    chat: EMPTY,
+    loaded: false,
+    input: "",
+    asked: null,
+    live: null,
+    leaving: null,
+    stopping: false,
+    clearing: false,
+    note: null,
+    said: "",
+  };
   const listeners = new Set<() => void>();
   const set = (more: Partial<Screen>) => {
     screen = { ...screen, ...more };
@@ -105,6 +132,8 @@ export function createChatSession({
   /** Whoever just left had typed something. */
   let keeps = false;
   let lastWho = 0;
+  /** Ends the wait before a message leaves. False: it does not go. */
+  let endHold: ((goes: boolean) => void) | null = null;
 
   const lookAgain = () => {
     clearTimeout(timer);
@@ -118,6 +147,7 @@ export function createChatSession({
     const was = person;
     person = now;
     if (was === now || (was === undefined && now !== null)) return false;
+    endHold?.(false);
     const typed = together(screen.asked ?? "", screen.input);
     if (was) typedBy.set(was, typed);
     keeps = Boolean(was && typed);
@@ -287,16 +317,46 @@ export function createChatSession({
 
   /**
    * The same answer for each of these cards, one after the other. Stops at the first one that did not
-   * arrive. `sure`: the person said yes at the second step.
+   * arrive. `sure`: the person said yes at the second step. `leaveOut`: the lines without a tick. What
+   * goes to somebody else waits first.
    */
-  async function decide(decision: "approve" | "cancel", cards: Card[], sure = false): Promise<void> {
+  async function decide(decision: "approve" | "cancel", cards: Card[], sure = false, leaveOut: number[] = []): Promise<void> {
     if (isBusy(screen)) return;
+    const approve = decision === "approve";
+    if (approve && holdMs > 0 && cards.some((card) => card.later) && !(await hold())) return;
     for (const { id, version } of cards) {
-      const approve = decision === "approve";
-      const how = await run(`/api/ai/actions/${id}`, approve ? { decision, version, sure } : { decision }, approve ? "Voert het uit" : "Annuleert het");
+      const yes = { decision, version, sure, ...(leaveOut.length > 0 && { leaveOut }) };
+      const how = await run(`/api/ai/actions/${id}`, approve ? yes : { decision }, approve ? "Voert het uit" : "Annuleert het");
       if (how === "refused" || how === "lost") await lookAfter(how);
       if (how !== "answered" || screen.stopping) return;
     }
+  }
+
+  /** Time to change your mind. Nothing has left yet, so when this page closes the card still waits. */
+  function hold(): Promise<boolean> {
+    const until = Date.now() + holdMs;
+    return new Promise((resolve) => {
+      const wakeUp = setTimeout(() => {
+        // A phone that was locked goes on where it was. Nobody saw those seconds go by.
+        const stoodStill = Date.now() - until > 10_000;
+        endHold?.(!stoodStill);
+        if (stoodStill) set({ note: STOOD_STILL });
+      }, holdMs);
+      endHold = (goes) => {
+        clearTimeout(wakeUp);
+        endHold = null;
+        set({ leaving: null });
+        resolve(goes);
+      };
+      set({ leaving: Math.round(holdMs / 1000), note: null, clearing: false });
+    });
+  }
+
+  /** Put back what was done. */
+  async function undo(id: string): Promise<void> {
+    if (isBusy(screen)) return;
+    const how = await run(`/api/ai/actions/${id}`, { decision: "undo" }, "Maakt het ongedaan");
+    if (how === "refused" || how === "lost") await lookAfter(how);
   }
 
   /** Put another text on a card. Gives back what went wrong; null: the card has the new text. */
@@ -355,6 +415,7 @@ export function createChatSession({
       void whoIsHere();
       return () => {
         closed = true;
+        endHold?.(false);
         clearTimeout(timer);
         reading?.abort();
       };
@@ -379,7 +440,16 @@ export function createChatSession({
       set({ input: typed ? `${typed}\n\n${prompt}` : prompt });
     },
     ask: () => ask(),
+    /** The question of a button in the chat. What somebody was typing stays. */
+    askFor: (question: string) => ask(question),
     decide,
+    /** The person changed their mind: nothing leaves, and the card still waits. */
+    keep: () => {
+      if (!endHold) return;
+      endHold(false);
+      set({ note: NOT_SENT });
+    },
+    undo,
     change,
     stop,
     /** The question before `clear`, and the way back from it. */

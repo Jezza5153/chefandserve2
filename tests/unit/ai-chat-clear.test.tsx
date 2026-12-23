@@ -34,12 +34,13 @@ test("clearing the chat takes two presses on two buttons, with a moment in betwe
   let clearing = false;
   let cleared = 0;
   const no = () => assert.fail("only the two buttons are used here");
-  const session = { askToClear: (now: boolean) => void (clearing = now), clear: async () => void cleared++, look: no, type: no, ask: no, decide: no, change: no, stop: no };
+  const others = { look: no, type: no, ask: no, askFor: no, decide: no, keep: no, undo: no, change: no, stop: no };
+  const session = { ...others, askToClear: (now: boolean) => void (clearing = now), clear: async () => void cleared++ };
   const message = { role: "user" as const, content: "Dag" };
   const press = (text: string) => {
     used = 0;
-    const chat = { conversationId: "1", messages: [message], actions: [], answering: false, earlier: null, notice: null };
-    const screen = { chat, loaded: true, input: "", asked: null, live: null, stopping: false, clearing, note: null, said: "" };
+    const chat = { conversationId: "1", messages: [message], before: [], actions: [], answering: false, earlier: null, notice: null, approving: true };
+    const screen = { chat, loaded: true, input: "", asked: null, live: null, leaving: null, stopping: false, clearing, note: null, said: "" };
     const found = button(ChatScreen({ portal: false, screen, session: session as never } as never), text);
     assert.ok(found, `no button ${text}`);
     found.onClick!();
