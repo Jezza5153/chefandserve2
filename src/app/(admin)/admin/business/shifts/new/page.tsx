@@ -2,42 +2,19 @@ import { asc, isNull } from "drizzle-orm";
 import Link from "next/link";
 import { redirect } from "next/navigation";
 
+import { SHIFT_ANSWERS } from "../../answers";
 import { readTypedTime } from "../../typed-time";
-import { AnswerForm } from "@/components/admin/AnswerForm";
+import { AnswerForm } from "@/components/forms/AnswerForm";
+import { fieldClass, MoneyInput } from "@/components/forms/Fields";
 import { db } from "@/lib/db/client";
-import { clients } from "@/lib/db/schema";
-import { createShift as createShiftDomain } from "@/lib/domain/shifts";
+import { clients, segmentEnum } from "@/lib/db/schema";
+import { createShift as createShiftDomain, SHIFT_ROLE_VALUES } from "@/lib/domain/shifts";
+import { formatSegment, formatShiftRole } from "@/lib/labels";
 import { requirePermission } from "@/lib/permissions";
+import { answerUrl } from "@/lib/portal-answers";
+import { typedFields } from "@/lib/typed-fields";
 
 export const metadata = { title: "Nieuwe shift" };
-
-const ROLE_OPTIONS = [
-  "keukenhulp",
-  "bediening",
-  "host",
-  "runner",
-  "commis",
-  "chef_de_partie",
-  "sous_chef",
-  "chef_de_cuisine",
-  "executive_chef",
-  "patissier",
-  "banqueting",
-  "breakfast",
-  "roomservice",
-  "other",
-] as const;
-
-const SEGMENT_OPTIONS = [
-  "casual",
-  "fine_dining",
-  "hotel",
-  "banqueting",
-  "catering",
-  "event",
-  "corporate",
-  "michelin",
-] as const;
 
 export default async function NewShiftPage({
   searchParams,
@@ -59,48 +36,43 @@ export default async function NewShiftPage({
   async function createShift(_previous: string | null, formData: FormData): Promise<string | null> {
     "use server";
     const session = await requirePermission("shifts", "write");
-    const clientId = String(formData.get("clientId") ?? "").trim();
-    const roleNeeded = String(formData.get("roleNeeded") ?? "") as
-      | (typeof ROLE_OPTIONS)[number];
-    const segment = (String(formData.get("segment") ?? "") || null) as
-      | (typeof SEGMENT_OPTIONS)[number]
-      | null;
-    const headcount = Number(formData.get("headcount") ?? 1);
-    const city = String(formData.get("city") ?? "").trim() || null;
-    const location = String(formData.get("location") ?? "").trim() || null;
-    const clientRateEur = Number(formData.get("clientRateEur") ?? 0);
-    const chefRateEur = Number(formData.get("chefRateEur") ?? 0);
-    const notes = String(formData.get("notes") ?? "").trim() || null;
-    const chefVisibleNotes = String(formData.get("chefVisibleNotes") ?? "").trim() || null;
-
-    if (!clientId || !roleNeeded) return "Kies een klant en een rol.";
-    const starts = readTypedTime("Starttijd", String(formData.get("startsAt") ?? ""));
+    const typed = typedFields(formData);
+    const clientId = typed.required("clientId", "Klant");
+    const starts = readTypedTime("Starttijd", typed.text("startsAt"));
+    const ends = readTypedTime("Eindtijd", typed.text("endsAt"));
+    const roleNeeded = typed.choice("roleNeeded", "Rol nodig", SHIFT_ROLE_VALUES, true);
+    const segment = typed.choice("segment", "Segment", segmentEnum.enumValues);
+    const headcount = typed.whole("headcount", "Aantal personen", 1, 100, true);
+    const clientRateCents = typed.rate("clientRateEur", "Tarief klant");
+    const chefRateCents = typed.rate("chefRateEur", "Tarief chef");
+    const minExperience = typed.whole("minExperience", "Minimale ervaring", 0, 70);
     if (!starts.at) return starts.error;
-    const ends = readTypedTime("Eindtijd", String(formData.get("endsAt") ?? ""));
     if (!ends.at) return ends.error;
+    const problem = typed.problem();
+    if (problem) return problem;
 
     // Domain extraction (wave PR-8): the UI and the AI tool share ONE createShift().
     const result = await createShiftDomain({
       clientId,
       startsAt: starts.at,
       endsAt: ends.at,
-      roleNeeded,
+      roleNeeded: roleNeeded!,
       segment,
-      headcount,
-      city,
-      location,
-      clientRateCents: clientRateEur > 0 ? Math.round(clientRateEur * 100) : null,
-      chefRateCents: chefRateEur > 0 ? Math.round(chefRateEur * 100) : null,
-      notes,
-      chefVisibleNotes,
+      headcount: headcount!,
+      city: typed.text("city") || null,
+      location: typed.text("location") || null,
+      clientRateCents,
+      chefRateCents,
+      notes: typed.text("notes") || null,
+      chefVisibleNotes: typed.text("chefVisibleNotes") || null,
       // Kenmerken: leeg gelaten velden blijven NULL — een dienst zonder eisen is
       // een dienst zonder eisen, geen dienst die "nee" zegt tegen alles.
-      dressCode: String(formData.get("dressCode") ?? "").trim() || null,
-      languageRequired: String(formData.get("languageRequired") ?? "").trim() || null,
-      minExperience: Number(formData.get("minExperience") ?? 0) || null,
-      kitchenType: String(formData.get("kitchenType") ?? "").trim() || null,
-      soloOrTeam: String(formData.get("soloOrTeam") ?? "") || null,
-      serviceStyle: String(formData.get("serviceStyle") ?? "") || null,
+      dressCode: typed.text("dressCode") || null,
+      languageRequired: typed.text("languageRequired") || null,
+      minExperience,
+      kitchenType: typed.text("kitchenType") || null,
+      soloOrTeam: typed.text("soloOrTeam") || null,
+      serviceStyle: typed.text("serviceStyle") || null,
       parkingAvailable: formData.get("parkingAvailable") === "on" ? true : null,
       mealIncluded: formData.get("mealIncluded") === "on" ? true : null,
       startFlexible: formData.get("startFlexible") === "on" ? true : null,
@@ -108,7 +80,7 @@ export default async function NewShiftPage({
     });
     if (!result.ok) return result.error;
 
-    redirect(`/admin/business/shifts/${result.shiftId}`);
+    redirect(answerUrl(`/admin/business/shifts/${result.shiftId}`, SHIFT_ANSWERS, "created"));
   }
 
   return (
@@ -173,7 +145,7 @@ export default async function NewShiftPage({
           name="roleNeeded"
           as="select"
           required
-          options={ROLE_OPTIONS.map((r) => ({ value: r, label: r }))}
+          options={SHIFT_ROLE_VALUES.map((r) => ({ value: r, label: formatShiftRole(r) }))}
         />
         <Field
           label="Segment"
@@ -181,13 +153,13 @@ export default async function NewShiftPage({
           as="select"
           options={[
             { value: "", label: "— Geen —" },
-            ...SEGMENT_OPTIONS.map((s) => ({ value: s, label: s })),
+            ...segmentEnum.enumValues.map((s) => ({ value: s, label: formatSegment(s) })),
           ]}
         />
         <Field
           label="Aantal personen"
           name="headcount"
-          type="number"
+          inputMode="numeric"
           defaultValue="1"
           required
         />
@@ -196,16 +168,11 @@ export default async function NewShiftPage({
           label="Locatie / adres"
           name="location"
         />
-        <Field
-          label="Tarief klant (€/uur)"
-          name="clientRateEur"
-          type="number"
-        />
-        <Field
-          label="Tarief chef (€/uur)"
-          name="chefRateEur"
-          type="number"
-        />
+        <Rate label="Tarief klant (€/uur)" name="clientRateEur" />
+        <Rate label="Tarief chef (€/uur)" name="chefRateEur" />
+        <p className="text-xs text-ink-500 md:col-span-2">
+          Laat je een tarief leeg, dan vullen we het standaardtarief van deze rol in, als dat er is.
+        </p>
         {/* Kenmerken — dit is wat de chef vooraf wil weten en wat de matcher straks kan
             gebruiken. Alles optioneel: leeg laten betekent "geen eis", niet "nee". */}
         <fieldset className="md:col-span-2 rounded-lg border border-ink-200 p-4">
@@ -218,7 +185,7 @@ export default async function NewShiftPage({
           <div className="grid gap-4 md:grid-cols-2">
             <Field label="Kledingeis" name="dressCode" placeholder="zwart uniform, eigen messen" />
             <Field label="Taal vereist" name="languageRequired" placeholder="Nederlands, Engels" />
-            <Field label="Minimale ervaring (jaren)" name="minExperience" type="number" />
+            <Field label="Minimale ervaring (jaren)" name="minExperience" inputMode="numeric" />
             <Field label="Keukentype" name="kitchenType" placeholder="à la carte, banqueting" />
             <label className="flex flex-col gap-1">
               <span className="font-ui text-[10px] uppercase tracking-wider text-ink-500">Solo of team</span>
@@ -278,10 +245,22 @@ export default async function NewShiftPage({
 }
 
 /* ----- helpers ----- */
+const labelClass = "mb-1 block font-ui text-[10px] uppercase tracking-[0.2em] text-ink-500";
+
+function Rate({ label, name }: { label: string; name: string }) {
+  return (
+    <label className="block">
+      <span className={labelClass}>{label}</span>
+      <MoneyInput name={name} placeholder="42,50" />
+    </label>
+  );
+}
+
 type FieldProps = {
   label: string;
   name: string;
   type?: string;
+  inputMode?: "numeric";
   defaultValue?: string;
   required?: boolean;
   as?: "input" | "textarea" | "select";
@@ -296,6 +275,7 @@ function Field({
   label,
   name,
   type = "text",
+  inputMode,
   defaultValue = "",
   required,
   as = "input",
@@ -303,13 +283,10 @@ function Field({
   placeholder,
   hint,
 }: FieldProps) {
-  const baseClass =
-    "w-full rounded border border-ink-200 bg-white px-3 py-2 text-sm text-ink-900 placeholder-ink-500 focus:border-burgundy focus:outline-none focus:ring-1 focus:ring-burgundy";
+  const baseClass = `${fieldClass} placeholder-ink-500`;
   return (
     <label className="block">
-      <span className="mb-1 block font-ui text-[10px] uppercase tracking-[0.2em] text-ink-500">
-        {label}
-      </span>
+      <span className={labelClass}>{label}</span>
       {as === "textarea" ? (
         <textarea
           name={name}
@@ -329,6 +306,7 @@ function Field({
       ) : (
         <input
           type={type}
+          inputMode={inputMode}
           name={name}
           defaultValue={defaultValue}
           required={required}

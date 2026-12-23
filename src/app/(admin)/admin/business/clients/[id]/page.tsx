@@ -1,6 +1,5 @@
-import { desc, eq, inArray } from "drizzle-orm";
+import { desc, eq, inArray, sql } from "drizzle-orm";
 import Link from "next/link";
-import { revalidatePath } from "next/cache";
 import { notFound, redirect } from "next/navigation";
 
 import { db } from "@/lib/db/client";
@@ -15,7 +14,9 @@ import {
 import { clientChangeLabels, decideClientChange } from "@/lib/domain/client-changes";
 import { buildClientTrends, getClientRecentShifts, getClientSummary } from "@/lib/domain/client-history";
 import { clientDocTypes, listClientDocuments } from "@/lib/domain/client-documents";
+import { clientBasics, updateClientBasics } from "@/lib/domain/client-edit";
 import { computeClientHealth } from "@/lib/domain/client-health";
+import { isImpersonating } from "@/lib/domain/impersonation";
 import { getClientIntelSnapshot } from "@/lib/domain/intel";
 import { getLegacyForClient } from "@/lib/domain/legacy-ops";
 import { setKlantBriefingVeld, voorstellenUitNotities, type BriefingVeld } from "@/lib/domain/klant-briefing";
@@ -24,10 +25,20 @@ import {
   activatePortalUser,
   disablePortalUser,
   inviteClientToPortal,
+  loginHolder,
 } from "@/lib/domain/portal-invites";
 import { formatDutchDay } from "@/lib/dutch-time";
-import { requirePermission } from "@/lib/permissions";
+import { effectivePermissionKeys, requirePermission } from "@/lib/permissions";
+import {
+  activatedAnswer,
+  answerUrl,
+  INVITE_REFUSED,
+  PORTAL_ANSWERS,
+  shownAnswer,
+  type PortalAnswerCode,
+} from "@/lib/portal-answers";
 import { DetailShell } from "@/components/ui/DetailShell";
+import { AnswerNote } from "../../AnswerNote";
 import { BasicsForm } from "./_components/BasicsForm";
 import { ChangeRequestsSection } from "./_components/ChangeRequestsSection";
 import { ClientDocumentsSection } from "./_components/ClientDocumentsSection";
@@ -45,6 +56,9 @@ import { PortalAccessSection } from "./_components/PortalAccessSection";
 
 export const metadata = { title: "Klant" };
 
+const clientUrl = (id: string, code: PortalAnswerCode) =>
+  answerUrl(`/admin/business/clients/${id}`, PORTAL_ANSWERS, code);
+
 export default async function ClientDetailPage({
   params,
   searchParams,
@@ -52,10 +66,9 @@ export default async function ClientDetailPage({
   params: Promise<{ id: string }>;
   searchParams: Promise<{ ok?: string; err?: string }>;
 }) {
-  await requirePermission("clients", "write");
+  const session = await requirePermission("clients", "write");
   const { id } = await params;
   const sp = await searchParams;
-  const changeResult = CHANGE_RESULT[sp.ok ?? sp.err ?? ""];
 
   const client = await db.query.clients.findFirst({ where: eq(clients.id, id) });
   if (!client) notFound();
@@ -69,6 +82,10 @@ export default async function ClientDetailPage({
   const portalUser = client.userId
     ? await db.query.users.findFirst({ where: eq(users.id, client.userId) })
     : null;
+  const takenBy =
+    sp.err === "login_taken" && client.email && !client.userId
+      ? await loginHolder(client.email, await effectivePermissionKeys(session))
+      : null;
 
   // PR-KLANT-1: change requests (pending first, then recent decisions).
   const changeRequests = await db
@@ -141,7 +158,7 @@ export default async function ClientDetailPage({
       resourceId: id,
       after: { ingevuld: velden.filter((v) => String(formData.get(v) ?? "").trim()).length },
     }).catch(() => {});
-    redirect(`/admin/business/clients/${id}`);
+    redirect(clientUrl(id, "briefing_saved"));
   }
 
   // PR-2B: set client_type + client_tags (the "wat voor klant" signal).
@@ -165,7 +182,7 @@ export default async function ClientDetailPage({
       resourceId: id,
       after: { clientType, clientTags },
     });
-    redirect(`/admin/business/clients/${id}`);
+    redirect(clientUrl(id, "type_saved"));
   }
 
   // PR-2B: remove a chef from the favorite/blocked list (set it on a shift).
@@ -175,9 +192,8 @@ export default async function ClientDetailPage({
     const chefId = String(formData.get("chefId") ?? "");
     const kind = String(formData.get("kind") ?? "");
     if (!chefId) return;
-    const current =
-      (kind === "blocked" ? client!.blockedChefIds : client!.favoriteChefIds) ?? [];
-    const next = current.filter((x) => x !== chefId);
+    // Only this chef leaves the list. Whoever a colleague added in the meantime stays on it.
+    const next = sql`array_remove(${kind === "blocked" ? clients.blockedChefIds : clients.favoriteChefIds}, ${chefId})`;
     await db
       .update(clients)
       .set(kind === "blocked" ? { blockedChefIds: next } : { favoriteChefIds: next })
@@ -189,38 +205,36 @@ export default async function ClientDetailPage({
       resourceId: id,
       after: { chefId },
     });
-    redirect(`/admin/business/clients/${id}`);
+    redirect(clientUrl(id, kind === "blocked" ? "chef_unblocked" : "chef_unfavorited"));
   }
 
   async function doInviteToPortal() {
     "use server";
     const session = await requirePermission("clients", "write");
-    const result = await inviteClientToPortal(id, session.user.id);
-    if (!result.ok) throw new Error(result.error);
-    redirect(`/admin/business/clients/${id}`);
+    const invited = await inviteClientToPortal(id, session.user.id);
+    if (!invited.ok) redirect(clientUrl(id, INVITE_REFUSED[invited.code ?? "gone"]));
+    redirect(clientUrl(id, invited.alreadyActive ? "already_active" : "invited"));
   }
   async function doActivatePortal() {
     "use server";
     const session = await requirePermission("clients", "write");
-    if (!client!.userId) throw new Error("Client has no portal user yet");
-    await activatePortalUser(client!.userId, session.user.id);
-    redirect(`/admin/business/clients/${id}`);
+    if (!client!.userId) redirect(clientUrl(id, "activate_failed"));
+    redirect(clientUrl(id, activatedAnswer(await activatePortalUser(client!.userId, session.user.id))));
   }
   async function doDisablePortal() {
     "use server";
     const session = await requirePermission("clients", "write");
-    if (!client!.userId) return;
-    await disablePortalUser(client!.userId, session.user.id);
-    redirect(`/admin/business/clients/${id}`);
+    if (await isImpersonating()) redirect(clientUrl(id, "viewing_as"));
+    if (client!.userId) await disablePortalUser(client!.userId, session.user.id);
+    redirect(clientUrl(id, "disabled"));
   }
   // One-click: create + activate (+ welcome mail) so there's no invited-but-can't-login limbo.
   async function doInviteAndActivate() {
     "use server";
     const session = await requirePermission("clients", "write");
     const invited = await inviteClientToPortal(id, session.user.id);
-    if (!invited.ok) throw new Error(invited.error);
-    await activatePortalUser(invited.userId, session.user.id);
-    redirect(`/admin/business/clients/${id}`);
+    if (!invited.ok) redirect(clientUrl(id, INVITE_REFUSED[invited.code ?? "gone"]));
+    redirect(clientUrl(id, activatedAnswer(await activatePortalUser(invited.userId, session.user.id))));
   }
 
   // PR-INTEL: "Maarten's brein" — the six judgment fields the AI reasons over.
@@ -238,60 +252,16 @@ export default async function ClientDetailPage({
     };
     await db.update(clients).set({ intel, updatedAt: new Date() }).where(eq(clients.id, id));
     await recordAuditFromRequest({ action: "clients.intel_updated", resource: "clients", resourceId: id });
-    revalidatePath(`/admin/business/clients/${id}`);
+    redirect(clientUrl(id, "saved"));
   }
 
-  async function updateBasics(formData: FormData) {
+  const opened = clientBasics(client);
+  async function updateBasics(_previous: string | null, formData: FormData): Promise<string> {
     "use server";
     const session = await requirePermission("clients", "write");
-    const companyName = String(formData.get("companyName") ?? "").trim();
-    const contactName = String(formData.get("contactName") ?? "").trim() || null;
-    const email =
-      String(formData.get("email") ?? "").trim().toLowerCase() || null;
-    const phone = String(formData.get("phone") ?? "").trim() || null;
-    const address = String(formData.get("address") ?? "").trim() || null;
-    const city = String(formData.get("city") ?? "").trim() || null;
-    const kvk = String(formData.get("kvk") ?? "").trim() || null;
-    const btw = String(formData.get("btw") ?? "").trim() || null;
-    const billingEmail =
-      String(formData.get("billingEmail") ?? "").trim().toLowerCase() || null;
-    const paymentTermsDays = formData.get("paymentTermsDays")
-      ? Number(formData.get("paymentTermsDays"))
-      : 14;
-    const notes = String(formData.get("notes") ?? "").trim() || null;
-    const status = String(formData.get("status") ?? "prospect") as
-      | "prospect"
-      | "active"
-      | "paused"
-      | "archived";
-
-    await db
-      .update(clients)
-      .set({
-        companyName,
-        contactName,
-        email,
-        phone,
-        address,
-        city,
-        kvk,
-        btw,
-        billingEmail,
-        paymentTermsDays,
-        notes,
-        status,
-        updatedAt: new Date(),
-      })
-      .where(eq(clients.id, id));
-
-    await recordAuditFromRequest({
-      userId: session.user.id,
-      action: "clients.update",
-      resource: "clients",
-      resourceId: id,
-    });
-
-    redirect(`/admin/business/clients/${id}`);
+    const res = await updateClientBasics({ clientId: id, form: formData, opened, editorUserId: session.user.id });
+    if (!res.ok) return res.error;
+    redirect(clientUrl(id, "saved"));
   }
 
   async function decideRequest(formData: FormData, decision: "approved" | "rejected") {
@@ -307,11 +277,7 @@ export default async function ClientDetailPage({
       decisionNotes: String(formData.get("decisionNotes") ?? ""),
     });
     redirect(
-      `/admin/business/clients/${id}?${
-        !res.ok
-          ? `err=${res.reason}`
-          : `ok=change-${decision === "approved" && !res.applied ? "agreed" : decision}`
-      }`,
+      clientUrl(id, res.ok ? `change-${decision === "approved" && !res.applied ? "agreed" : decision}` : res.reason),
     );
   }
 
@@ -333,11 +299,7 @@ export default async function ClientDetailPage({
       title={client.companyName}
       actions={<StatusBadge status={client.status} />}
     >
-      {changeResult ? (
-        <p className="mb-4 rounded border border-amber-300 bg-amber-50 px-4 py-2 text-sm text-amber-800">
-          {changeResult}
-        </p>
-      ) : null}
+      <AnswerNote answer={shownAnswer(PORTAL_ANSWERS, sp)} more={takenBy ? `Die is van ${takenBy}.` : null} />
       <p className="mt-1 text-xs text-ink-500">
         Toegevoegd{" "}
         {formatDutchDay(client.joinedAt, { dateStyle: "long" })}
@@ -450,13 +412,3 @@ function StatusBadge({ status }: { status: string }) {
     </span>
   );
 }
-
-/** What a decision on a change request did, by the `ok` or `err` in the address. */
-const CHANGE_RESULT: Record<string, string> = {
-  "change-approved": "Wijziging doorgevoerd.",
-  "change-agreed": "Akkoord gegeven. Er is nog niets veranderd: pas het nu zelf aan.",
-  "change-rejected": "Verzoek afgewezen. Er is niets veranderd.",
-  "request-gone": "Er is niets veranderd: dit verzoek is al behandeld of bestaat niet meer.",
-  "ongeldig-emailadres": "Er is niets veranderd: het nieuwe e-mailadres klopt niet.",
-  "emailadres-in-gebruik": "Er is niets veranderd: dat e-mailadres is al in gebruik.",
-};

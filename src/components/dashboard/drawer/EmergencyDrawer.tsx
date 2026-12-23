@@ -84,7 +84,7 @@ export async function EmergencyDrawer({ escalationId }: { escalationId: string }
           <form action={resolveEscalationFromDashboard} className="space-y-2 rounded-lg border border-ink-200 bg-white p-3">
             <input type="hidden" name="escalationId" value={e.id} />
             <p className="font-ui text-[10px] font-medium uppercase tracking-[0.12em] text-emerald-700">Opgelost</p>
-            <textarea name="resolutionNotes" rows={2} placeholder="bijv. ‘vervanger Sam bevestigd’" className="w-full rounded-md border border-ink-200 bg-white px-2.5 py-1.5 text-sm text-ink-900 placeholder-ink-400 focus:border-emerald-400 focus:outline-none" />
+            <textarea name="resolutionNotes" rows={2} aria-label="Hoe is het opgelost?" placeholder="bijv. ‘vervanger Sam bevestigd’" className="w-full rounded-md border border-ink-200 bg-white px-2.5 py-1.5 text-sm text-ink-900 placeholder-ink-400 focus:border-emerald-400 focus:outline-none" />
             <button type="submit" className="w-full rounded-full bg-emerald-600 px-3.5 py-1.5 font-ui text-[10px] font-medium uppercase tracking-[0.12em] text-white hover:bg-emerald-700">
               Markeer opgelost
             </button>
@@ -93,7 +93,7 @@ export async function EmergencyDrawer({ escalationId }: { escalationId: string }
           <form action={standDownFromDashboard} className="space-y-2 rounded-lg border border-ink-200 bg-white p-3">
             <input type="hidden" name="escalationId" value={e.id} />
             <p className="font-ui text-[10px] font-medium uppercase tracking-[0.12em] text-ink-500">Loos alarm</p>
-            <textarea name="resolutionNotes" rows={2} placeholder="bijv. ‘chef was toch op tijd’" className="w-full rounded-md border border-ink-200 bg-white px-2.5 py-1.5 text-sm text-ink-900 placeholder-ink-400 focus:border-ink-400 focus:outline-none" />
+            <textarea name="resolutionNotes" rows={2} aria-label="Waarom is het loos alarm?" placeholder="bijv. ‘chef was toch op tijd’" className="w-full rounded-md border border-ink-200 bg-white px-2.5 py-1.5 text-sm text-ink-900 placeholder-ink-400 focus:border-ink-400 focus:outline-none" />
             <button type="submit" className="w-full rounded-full border border-ink-200 bg-white px-3.5 py-1.5 font-ui text-[10px] font-medium uppercase tracking-[0.12em] text-ink-600 hover:bg-bg-gray">
               Sluit als loos alarm
             </button>

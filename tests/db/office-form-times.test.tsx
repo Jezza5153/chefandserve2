@@ -39,7 +39,7 @@ const send = (page: unknown, form: { button: string } | { prop: string }, fields
 
 const newShift = async (startsAt: string, endsAt: string) =>
   send(await NewShiftPage({ searchParams: search }), { button: "Shift opslaan" }, {
-    clientId: (await makeClient()).id, roleNeeded: "sous_chef", startsAt, endsAt,
+    clientId: (await makeClient()).id, roleNeeded: "sous_chef", headcount: "1", startsAt, endsAt,
   });
 
 test("a new shift is saved at the Dutch time that was typed, also in the nights the clock changes", async () => {
@@ -50,7 +50,7 @@ test("a new shift is saved at the Dutch time that was typed, also in the nights 
     ["2027-03-27T23:00", "2027-03-28T07:00"],
     ["2027-10-30T23:00", "2027-10-31T07:00"],
   ] as const) {
-    const id = (await newShift(startsAt, endsAt)).split("/").pop()!;
+    const id = (await newShift(startsAt, endsAt)).match(/shifts\/([^?]+)\?ok=created$/)![1]!;
     const [saved] = await db.select().from(shifts).where(eq(shifts.id, id));
     assert.deepEqual([dutchInputValue(saved!.startsAt), dutchInputValue(saved!.endsAt)], [startsAt, endsAt]);
   }

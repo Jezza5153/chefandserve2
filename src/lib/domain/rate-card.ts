@@ -21,6 +21,7 @@ import { eq } from "drizzle-orm";
 import { db } from "@/lib/db/client";
 import { businessSettings } from "@/lib/db/schema";
 import type { vakniveauEnum } from "@/lib/db/schema";
+import { typedFields } from "@/lib/typed-fields";
 
 export const RATE_CARD_KEY = "rate_card";
 
@@ -69,6 +70,29 @@ export async function setTariefkaart(kaart: Tariefkaart, userId: string): Promis
       target: businessSettings.key,
       set: { value: kaart, updatedBy: userId, updatedAt: new Date() },
     });
+}
+
+/**
+ * The card as typed on the page: `<rol>_klant` and `<rol>_chef`. Both or neither: one side alone would
+ * leave half of a shift without a rate. `naam` is what the screen calls a role.
+ */
+export function leesTariefkaart(
+  form: FormData,
+  rollen: readonly Vakniveau[],
+  naam: (rol: Vakniveau) => string,
+): { kaart: Tariefkaart; error: null } | { kaart: null; error: string } {
+  const typed = typedFields(form);
+  const kaart: Tariefkaart = {};
+  for (const rol of rollen) {
+    const klantCents = typed.rate(`${rol}_klant`, `${naam(rol)}, klant per uur`);
+    const chefCents = typed.rate(`${rol}_chef`, `${naam(rol)}, chef per uur`);
+    if (klantCents !== null && chefCents !== null) kaart[rol] = { klantCents, chefCents };
+    const [klant, chef] = [typed.text(`${rol}_klant`), typed.text(`${rol}_chef`)];
+    if (klant && !chef) typed.refuse(`${naam(rol)}, chef per uur`, "vul dit ook in, of maak allebei leeg.");
+    if (chef && !klant) typed.refuse(`${naam(rol)}, klant per uur`, "vul dit ook in, of maak allebei leeg.");
+  }
+  const error = typed.problem();
+  return error ? { kaart: null, error } : { kaart, error: null };
 }
 
 /** The norm for one role, or null when the card says nothing about it. */

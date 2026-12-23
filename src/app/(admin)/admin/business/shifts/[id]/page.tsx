@@ -2,10 +2,9 @@ import { and, desc, eq, inArray, sql } from "drizzle-orm";
 import { alias } from "drizzle-orm/pg-core";
 import Link from "next/link";
 import { notFound, redirect } from "next/navigation";
-import { revalidatePath } from "next/cache";
 
 import { db } from "@/lib/db/client";
-import { assertImpersonationAllowed } from "@/lib/domain/impersonation";
+import { isImpersonating } from "@/lib/domain/impersonation";
 import {
   recordAuditCore,
   recordAuditFromRequest,
@@ -52,9 +51,13 @@ import {
   type CandidateSignals,
 } from "@/lib/domain/staffing-intelligence";
 import { amsterdamDayKey, formatDutchRange } from "@/lib/dutch-time";
+import { formatSegment, formatShiftRole } from "@/lib/labels";
 import { requirePermission } from "@/lib/permissions";
+import { answerUrl, shownAnswer } from "@/lib/portal-answers";
 import { OverrideDeployabilityBlock } from "@/components/OverrideDeployabilityBlock";
 import { DetailShell } from "@/components/ui/DetailShell";
+import { AnswerNote } from "../../AnswerNote";
+import { SHIFT_ANSWERS } from "../../answers";
 import { SummaryCard } from "./_components/SummaryCard";
 import { NotesForm } from "./_components/NotesForm";
 import { ExistingPlacements } from "./_components/ExistingPlacements";
@@ -64,30 +67,19 @@ import { MatchIntelSection, type PairValue } from "./_components/MatchIntelSecti
 
 export const metadata = { title: "Shift" };
 
+const shiftUrl = (id: string, code: keyof typeof SHIFT_ANSWERS) =>
+  answerUrl(`/admin/business/shifts/${id}`, SHIFT_ANSWERS, code);
+
 export default async function ShiftDetailPage({
   params,
   searchParams,
 }: {
   params: Promise<{ id: string }>;
-  searchParams: Promise<{ info?: string; ok?: string; err?: string }>;
+  searchParams: Promise<{ ok?: string; err?: string }>;
 }) {
   await requirePermission("shifts", "write");
   const { id } = await params;
   const sp = await searchParams;
-  const flash =
-    sp.info === "al-voorgesteld"
-      ? { tone: "info" as const, text: "Deze chef is al voorgesteld voor deze dienst." }
-      : sp.info === "geblokkeerd" || sp.err === "geblokkeerd"
-        ? { tone: "err" as const, text: "Niet doorgevoerd. Er staat iets in de weg: papieren of status van de chef, de klant-blacklist, een andere dienst op dat tijdstip, of de dienst is al vol. In het rode paneel bij de chef hieronder zie je wat. Los het op, of geef daar een reden om toch door te gaan." }
-        : sp.ok === "cancelled"
-          ? { tone: "ok" as const, text: "Dienst geannuleerd. Bevestigde chefs zijn op de hoogte gebracht." }
-          : sp.err === "already-cancelled"
-            ? { tone: "err" as const, text: "Deze dienst was al geannuleerd." }
-            : sp.err === "not-ended"
-              ? { tone: "err" as const, text: "Niets gewijzigd: afronden kan vanaf een uur na het einde van de dienst." }
-              : ["placement-terminal", "not-confirmed", "uitval"].includes(sp.err ?? "")
-                ? { tone: "err" as const, text: "Niets gewijzigd: deze plaatsing is intussen veranderd. Hieronder zie je de stand van nu." }
-                : null;
 
   const shift = await db.query.shifts.findFirst({
     where: eq(shifts.id, id),
@@ -316,24 +308,18 @@ export default async function ShiftDetailPage({
     ? signalsFor(rankedMatches[0].chef.id, rankedMatches[0].score)
     : null;
 
+  const clientId = shift.clientId;
+  const onList = { favorite: client?.favoriteChefIds ?? [], blocked: client?.blockedChefIds ?? [] };
   async function toggleClientChef(formData: FormData) {
     "use server";
     const session = await requirePermission("shifts", "write");
     const chefId = String(formData.get("chefId") ?? "");
-    const kind = String(formData.get("kind") ?? "");
-    const clientId = String(formData.get("clientId") ?? "");
-    if (!chefId || !clientId) return;
-    const [cl] = await db
-      .select({ fav: clients.favoriteChefIds, blk: clients.blockedChefIds })
-      .from(clients)
-      .where(eq(clients.id, clientId))
-      .limit(1);
-    if (!cl) return;
-    const current = (kind === "blocked" ? cl.blk : cl.fav) ?? [];
-    const turningOn = !current.includes(chefId);
-    const next = turningOn
-      ? [...current, chefId]
-      : current.filter((x) => x !== chefId);
+    const kind = String(formData.get("kind") ?? "") === "blocked" ? "blocked" : "favorite";
+    if (!chefId) return;
+    // The opposite of what the button showed, so a second click never turns it back.
+    const turningOn = !onList[kind].includes(chefId);
+    const others = sql`array_remove(${kind === "blocked" ? clients.blockedChefIds : clients.favoriteChefIds}, ${chefId})`;
+    const next = turningOn ? sql`array_append(${others}, ${chefId})` : others;
     await db
       .update(clients)
       .set(kind === "blocked" ? { blockedChefIds: next } : { favoriteChefIds: next })
@@ -345,7 +331,7 @@ export default async function ShiftDetailPage({
       resourceId: clientId,
       after: { chefId, on: turningOn },
     });
-    redirect(`/admin/business/shifts/${id}`);
+    redirect(shiftUrl(id, `chef-${turningOn ? "" : "not-"}${kind === "blocked" ? "blocked" : "favorite"}`));
   }
 
   async function logContact(formData: FormData) {
@@ -372,7 +358,7 @@ export default async function ShiftDetailPage({
       resourceId: chefId,
       after: { shiftId: id, outcome },
     });
-    redirect(`/admin/business/shifts/${id}`);
+    redirect(shiftUrl(id, "contact-logged"));
   }
 
   async function propose(formData: FormData) {
@@ -396,13 +382,13 @@ export default async function ShiftDetailPage({
 
     // P3a: blocked chef + no valid override → flash so the override panel re-renders.
     if (res.status === "blocked") {
-      redirect(`/admin/business/shifts/${id}?info=geblokkeerd`);
+      redirect(shiftUrl(id, "geblokkeerd"));
     }
     const { placementId, status } = res;
 
     // Already-active placement → friendly notice, no second audit/notify.
     if (status === "already_proposed") {
-      redirect(`/admin/business/shifts/${id}?info=al-voorgesteld`);
+      redirect(shiftUrl(id, "al-voorgesteld"));
     }
 
     await recordAuditFromRequest({
@@ -417,7 +403,7 @@ export default async function ShiftDetailPage({
     // re-propose of an already-confirmed-elsewhere chef count).
     await recomputeShiftStatus(id);
 
-    redirect(`/admin/business/shifts/${id}`);
+    redirect(shiftUrl(id, "proposed"));
   }
 
   /* ---- DASH-PANIC: "Chef valt uit" — the 09:40 sick call as one motion ---------
@@ -432,12 +418,12 @@ export default async function ShiftDetailPage({
   async function chefValtUit(formData: FormData) {
     "use server";
     const session = await requirePermission("shifts", "write");
-    await assertImpersonationAllowed(); // destructive — never during "Bekijk als"
+    if (await isImpersonating()) redirect(shiftUrl(id, "viewing-as")); // destructive — never during "Bekijk als"
     const placementId = String(formData.get("placementId") ?? "").trim();
     const reason = String(formData.get("reason") ?? "");
     const note = String(formData.get("note") ?? "").trim().slice(0, 300);
     if (!placementId || !["ziek", "no_show", "anders"].includes(reason)) {
-      redirect(`/admin/business/shifts/${id}?err=uitval`);
+      redirect(shiftUrl(id, "uitval"));
     }
 
     const [pl] = await db
@@ -446,7 +432,7 @@ export default async function ShiftDetailPage({
       .where(eq(placements.id, placementId))
       .limit(1);
     if (!pl || !["accepted", "confirmed"].includes(pl.status)) {
-      redirect(`/admin/business/shifts/${id}?err=uitval`);
+      redirect(shiftUrl(id, "uitval"));
     }
 
     const res = await transitionPlacement({
@@ -457,7 +443,7 @@ export default async function ShiftDetailPage({
       expectedStatus: pl!.status as "accepted" | "confirmed",
     });
     if (!res.ok || !res.changed) {
-      redirect(`/admin/business/shifts/${id}?err=uitval`);
+      redirect(shiftUrl(id, "uitval"));
     }
 
     await recordAuditFromRequest({
@@ -496,8 +482,8 @@ export default async function ShiftDetailPage({
       expectedStatus: newStatus === "confirmed" ? "accepted" : "proposed",
       override: reason ? { overriddenBy: session.user.id, reason } : undefined,
     });
-    if (!res.ok) redirect(`/admin/business/shifts/${id}?err=geblokkeerd`);
-    redirect(`/admin/business/shifts/${id}${res.changed ? "" : "?err=placement-terminal"}`);
+    if (!res.ok) redirect(shiftUrl(id, "geblokkeerd"));
+    redirect(shiftUrl(id, res.changed ? newStatus : "placement-terminal"));
   }
 
   // Hours-ops: force-complete a CONFIRMED placement on demand (instead of
@@ -515,7 +501,7 @@ export default async function ShiftDetailPage({
     });
 
     if (!result.ok) {
-      redirect(`/admin/business/shifts/${id}?err=${result.reason}`);
+      redirect(shiftUrl(id, result.reason));
     }
     // The placement is now completed — let the shift follow (→ completed once it
     // has ended and every non-cancelled placement is done).
@@ -523,7 +509,7 @@ export default async function ShiftDetailPage({
     if (result.hoursId) {
       redirect(`/admin/business/hours/${result.hoursId}`);
     }
-    redirect(`/admin/business/shifts/${id}?ok=completed`);
+    redirect(shiftUrl(id, "completed"));
   }
 
   // P3: admin cancels the whole dienst. Atomic: shift → cancelled, every
@@ -533,7 +519,7 @@ export default async function ShiftDetailPage({
   async function cancelShift(formData: FormData) {
     "use server";
     const session = await requirePermission("shifts", "write");
-    await assertImpersonationAllowed();
+    if (await isImpersonating()) redirect(shiftUrl(id, "viewing-as"));
     const sid = String(formData.get("shiftId") ?? "").trim();
     if (sid !== id) return;
     const reason = String(formData.get("reason") ?? "").trim() || null;
@@ -557,7 +543,7 @@ export default async function ShiftDetailPage({
     });
 
     if (!cancelled) {
-      redirect(`/admin/business/shifts/${id}?err=already-cancelled`);
+      redirect(shiftUrl(id, "already-cancelled"));
     }
 
     // Notify the chefs who were CONFIRMED (committed) — they're the ones who
@@ -640,7 +626,7 @@ export default async function ShiftDetailPage({
       console.error("[cancelShift] notification failed:", e);
     }
 
-    redirect(`/admin/business/shifts/${id}?ok=cancelled`);
+    redirect(shiftUrl(id, "cancelled"));
   }
 
   // PR-KLANT-3: admin replies to / posts placement comments.
@@ -655,15 +641,20 @@ export default async function ShiftDetailPage({
         : String(formData.get("visibility")) === "chef_visible"
           ? "chef_visible"
           : "client_visible";
-    if (!placementId) redirect(`/admin/business/shifts/${id}`);
-    await addPlacementComment({
+    if (!placementId) redirect(shiftUrl(id, "comment-failed"));
+    const res = await addPlacementComment({
       placementId,
       authorUserId: session.user.id,
       authorKind: "admin",
       visibility,
       body,
     });
-    redirect(`/admin/business/shifts/${id}`);
+    redirect(
+      shiftUrl(
+        id,
+        res.ok ? "comment-placed" : res.error === "empty" ? "comment-empty" : res.error === "too-long" ? "comment-long" : "comment-failed",
+      ),
+    );
   }
 
   // Admin sees ALL comments (every visibility) per placement.
@@ -741,7 +732,7 @@ export default async function ShiftDetailPage({
       resourceId: `${chefId}:${clientId}`,
       after: { hasNote: note.length > 0, wouldRehire },
     });
-    revalidatePath(`/admin/business/shifts/${id}`);
+    redirect(shiftUrl(id, "intel-saved"));
   }
 
   async function updateShiftNotes(formData: FormData) {
@@ -771,7 +762,7 @@ export default async function ShiftDetailPage({
         .where(eq(shifts.id, sid));
       await recordAuditCore(auditBase, tx);
     });
-    revalidatePath(`/admin/business/shifts/${sid}`);
+    redirect(shiftUrl(id, "notes-saved"));
   }
 
   return (
@@ -782,9 +773,9 @@ export default async function ShiftDetailPage({
       eyebrow="Shift"
       title={
         <>
-          {shift.roleNeeded}
+          {formatShiftRole(shift.roleNeeded)}
           {shift.segment && (
-            <span className="ml-2 text-ink-500">· {shift.segment}</span>
+            <span className="ml-2 text-ink-500">· {formatSegment(shift.segment)}</span>
           )}
         </>
       }
@@ -802,19 +793,7 @@ export default async function ShiftDetailPage({
         {shift.city && ` · ${shift.city}`}
       </p>
 
-      {flash ? (
-        <p
-          className={
-            flash.tone === "ok"
-              ? "mt-4 rounded border border-emerald-200 bg-emerald-50 px-4 py-2 text-sm text-emerald-800"
-              : flash.tone === "err"
-                ? "mt-4 rounded border border-burgundy/30 bg-burgundy/5 px-4 py-2 text-sm text-burgundy"
-                : "mt-4 rounded border border-amber-200 bg-amber-50 px-4 py-2 text-sm text-amber-800"
-          }
-        >
-          {flash.text}
-        </p>
-      ) : null}
+      <AnswerNote answer={shownAnswer(SHIFT_ANSWERS, sp)} />
 
       {/* Summary card */}
       <SummaryCard shift={shift} confirmedCount={confirmedCount} />
@@ -992,10 +971,18 @@ function StatusBadge({ status }: { status: string }) {
     <span
       className={`rounded-full px-3 py-1 font-ui text-[10px] font-medium uppercase tracking-wider ${tone}`}
     >
-      {status}
+      {SHIFT_STATUS[status] ?? "Onbekend"}
     </span>
   );
 }
+
+const SHIFT_STATUS: Record<string, string> = {
+  request: "Aanvraag",
+  open: "Open",
+  filled: "Bemand",
+  completed: "Afgerond",
+  cancelled: "Geannuleerd",
+};
 
 /** "zaterdag 12 juni, 17:00–01:00" */
 function formatDateRange(start: Date, end: Date): string {

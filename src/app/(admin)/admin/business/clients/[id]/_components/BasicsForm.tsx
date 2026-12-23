@@ -1,13 +1,10 @@
+import { AnswerForm, type AnswerAction } from "@/components/forms/AnswerForm";
 import { fieldClass } from "@/components/forms/Fields";
 import type { clients } from "@/lib/db/schema";
 
 /**
- * Bedrijfsgegevens (basics) editor. ACTION-BEARING: the `updateBasics` server
- * action stays in clients/[id]/page.tsx (it closes over `id`) and is passed in
- * as a same-name prop — mirrors the action-as-prop pattern in
- * chefs/[id]/_components/DocumentUploader.tsx. The form markup is relocated
- * verbatim from page.tsx; the closures `client` and `updateBasics` are now
- * same-name props.
+ * Bedrijfsgegevens (basics) editor. `updateBasics` stays in page.tsx (it closes over `id`) and
+ * arrives as a prop; the check of every field is in `updateClientBasics`.
  */
 type Client = typeof clients.$inferSelect;
 
@@ -16,10 +13,10 @@ export function BasicsForm({
   updateBasics,
 }: {
   client: Client;
-  updateBasics: (formData: FormData) => Promise<void>;
+  updateBasics: AnswerAction;
 }) {
   return (
-    <form
+    <AnswerForm
       action={updateBasics}
       className="mt-8 grid gap-4 rounded-lg border border-ink-200 bg-white p-6 md:grid-cols-2"
     >
@@ -54,7 +51,7 @@ export function BasicsForm({
       <Field
         label="Betalingstermijn (dagen)"
         name="paymentTermsDays"
-        type="number"
+        inputMode="numeric"
         defaultValue={(client.paymentTermsDays ?? 14).toString()}
       />
       <div className="md:col-span-2">
@@ -73,7 +70,7 @@ export function BasicsForm({
           Opslaan
         </button>
       </div>
-    </form>
+    </AnswerForm>
   );
 }
 
@@ -81,6 +78,7 @@ type FieldProps = {
   label: string;
   name: string;
   type?: string;
+  inputMode?: "numeric";
   defaultValue?: string;
   required?: boolean;
   as?: "input" | "textarea" | "select";
@@ -91,6 +89,7 @@ function Field({
   label,
   name,
   type = "text",
+  inputMode,
   defaultValue = "",
   required,
   as = "input",
@@ -121,6 +120,7 @@ function Field({
       ) : (
         <input
           type={type}
+          inputMode={inputMode}
           name={name}
           defaultValue={defaultValue}
           required={required}

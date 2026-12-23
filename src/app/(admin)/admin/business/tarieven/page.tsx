@@ -13,8 +13,10 @@
 import { revalidatePath } from "next/cache";
 import { redirect } from "next/navigation";
 
+import { AnswerForm } from "@/components/forms/AnswerForm";
+import { MoneyInput } from "@/components/forms/Fields";
 import { recordAuditFromRequest } from "@/lib/audit";
-import { getTariefkaart, normMarge, setTariefkaart, type Tariefkaart, type Vakniveau } from "@/lib/domain/rate-card";
+import { getTariefkaart, leesTariefkaart, normMarge, setTariefkaart, type Vakniveau } from "@/lib/domain/rate-card";
 import { formatChefRole } from "@/lib/labels";
 import { requirePermission } from "@/lib/permissions";
 
@@ -38,20 +40,11 @@ const ROLLEN: Vakniveau[] = [
   "roomservice",
 ];
 
-const euro = (c: number) => (c / 100).toFixed(2);
-
-async function opslaan(formData: FormData) {
+async function opslaan(_previous: string | null, formData: FormData): Promise<string> {
   "use server";
   const session = await requirePermission("settings", "write");
-  const kaart: Tariefkaart = {};
-  for (const rol of ROLLEN) {
-    const klant = parseFloat(String(formData.get(`${rol}_klant`) ?? "").replace(",", ".").trim());
-    const chef = parseFloat(String(formData.get(`${rol}_chef`) ?? "").replace(",", ".").trim());
-    // Both or neither: one filled side would prefill half a shift and leave the other at
-    // zero, which reads on an invoice as "this role is free".
-    if (!Number.isFinite(klant) || !Number.isFinite(chef) || klant <= 0 || chef <= 0) continue;
-    kaart[rol] = { klantCents: Math.round(klant * 100), chefCents: Math.round(chef * 100) };
-  }
+  const { kaart, error } = leesTariefkaart(formData, ROLLEN, formatChefRole);
+  if (error !== null) return error;
   await setTariefkaart(kaart, session.user.id);
   await recordAuditFromRequest({
     userId: session.user.id,
@@ -90,7 +83,7 @@ export default async function TarievenPage({
       </header>
 
       {sp.ok ? (
-        <p className="mt-4 rounded-lg border border-emerald-300 bg-emerald-50/60 px-4 py-2.5 text-sm text-emerald-900">
+        <p role="status" className="mt-4 rounded-lg border border-emerald-300 bg-emerald-50/60 px-4 py-2.5 text-sm text-emerald-900">
           Opgeslagen. {ingevuld} {ingevuld === 1 ? "functie heeft" : "functies hebben"} nu een norm.
         </p>
       ) : null}
@@ -102,7 +95,7 @@ export default async function TarievenPage({
         </p>
       ) : null}
 
-      <form action={opslaan} className="mt-6">
+      <AnswerForm action={opslaan} className="mt-6 space-y-4">
         <table className="w-full text-sm">
           <thead>
             <tr className="border-b border-ink-200 text-left">
@@ -120,26 +113,24 @@ export default async function TarievenPage({
                 <tr key={rol} className="border-b border-ink-200/60">
                   <td className="py-2 text-ink-900">{formatChefRole(rol)}</td>
                   <td className="py-2">
-                    <input
-                      type="number"
-                      step="0.01"
-                      min="0"
-                      name={`${rol}_klant`}
-                      defaultValue={norm ? euro(norm.klantCents) : ""}
-                      placeholder="—"
-                      className="w-28 rounded border border-ink-300 px-2 py-1"
-                    />
+                    <span className="block max-w-28">
+                      <MoneyInput
+                        name={`${rol}_klant`}
+                        cents={norm?.klantCents ?? null}
+                        placeholder="—"
+                        aria-label={`${formatChefRole(rol)}, klant per uur`}
+                      />
+                    </span>
                   </td>
                   <td className="py-2">
-                    <input
-                      type="number"
-                      step="0.01"
-                      min="0"
-                      name={`${rol}_chef`}
-                      defaultValue={norm ? euro(norm.chefCents) : ""}
-                      placeholder="—"
-                      className="w-28 rounded border border-ink-300 px-2 py-1"
-                    />
+                    <span className="block max-w-28">
+                      <MoneyInput
+                        name={`${rol}_chef`}
+                        cents={norm?.chefCents ?? null}
+                        placeholder="—"
+                        aria-label={`${formatChefRole(rol)}, chef per uur`}
+                      />
+                    </span>
                   </td>
                   <td className="py-2 text-right text-ink-600">
                     {marge != null ? (
@@ -154,18 +145,18 @@ export default async function TarievenPage({
           </tbody>
         </table>
 
-        <p className="mt-3 text-xs text-ink-500">
-          Laat beide velden leeg om een functie zonder norm te laten. Eén veld invullen telt niet — dan zou de helft
-          van een dienst op € 0,00 komen te staan.
+        <p className="text-xs text-ink-500">
+          Laat beide velden leeg om een functie zonder norm te laten. Vul je er één in, vul dan ook de andere in:
+          anders staat er op de helft van een dienst geen tarief.
         </p>
 
         <button
           type="submit"
-          className="mt-5 rounded-full bg-burgundy px-5 py-2.5 font-ui text-[11px] font-medium uppercase tracking-[0.15em] text-white hover:bg-burgundy-900"
+          className="rounded-full bg-burgundy px-5 py-2.5 font-ui text-[11px] font-medium uppercase tracking-[0.15em] text-white hover:bg-burgundy-900"
         >
           Opslaan
         </button>
-      </form>
+      </AnswerForm>
     </div>
   );
 }

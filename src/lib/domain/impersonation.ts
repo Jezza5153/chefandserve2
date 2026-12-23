@@ -58,13 +58,13 @@ export async function startImpersonation(
   actorUserId: string,
 ): Promise<{ ok: true } | { ok: false; error: string }> {
   if (targetUserId === actorUserId) {
-    return { ok: false, error: "Cannot impersonate yourself" };
+    return { ok: false, error: "Je kunt niet als jezelf meekijken." };
   }
 
   const target = await db.query.users.findFirst({
     where: eq(users.id, targetUserId),
   });
-  if (!target) return { ok: false, error: "Target user not found" };
+  if (!target) return { ok: false, error: "Deze gebruiker bestaat niet (meer)." };
 
   // Don't allow impersonating another super_admin (defence in depth)
   const targetRoles = await db
@@ -73,7 +73,7 @@ export async function startImpersonation(
     .innerJoin(roles, eq(roles.id, userRoles.roleId))
     .where(eq(userRoles.userId, targetUserId));
   if (targetRoles.some((r) => r.key === "super_admin")) {
-    return { ok: false, error: "Cannot impersonate another super_admin" };
+    return { ok: false, error: "Meekijken als een andere beheerder kan niet." };
   }
 
   // Correlation id shared by the start row, every impersonated write
@@ -202,13 +202,14 @@ export async function applyImpersonation(real: Session | null): Promise<Session 
  * functions. Request-scoped — outside a request (worker/script) it no-ops.
  */
 export async function assertImpersonationAllowed(): Promise<void> {
-  let target: string | undefined;
+  if (await isImpersonating()) throw new Error("IMPERSONATION_DESTRUCTIVE_BLOCKED");
+}
+
+/** The same question, for a page that answers with a sentence instead of an error. */
+export async function isImpersonating(): Promise<boolean> {
   try {
-    target = (await cookies()).get(IMPERSONATE_TARGET)?.value;
+    return Boolean((await cookies()).get(IMPERSONATE_TARGET)?.value);
   } catch {
-    return; // no request scope (worker/script) — never impersonated
-  }
-  if (target) {
-    throw new Error("IMPERSONATION_DESTRUCTIVE_BLOCKED");
+    return false; // no request scope (worker/script) — never impersonated
   }
 }

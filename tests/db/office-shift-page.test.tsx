@@ -55,7 +55,7 @@ test("the confirm button checks the client's block list, and the office can go o
   assert.equal(await statusOf(p.id), "accepted");
   assert.equal(mails.length, 0);
 
-  assert.equal(await confirm("Klant heeft de blokkade vandaag ingetrokken"), `/admin/business/shifts/${shift.id}`);
+  assert.equal(await confirm("Klant heeft de blokkade vandaag ingetrokken"), `/admin/business/shifts/${shift.id}?ok=confirmed`);
   assert.equal(await statusOf(p.id), "confirmed");
   assert.equal(mails.length, 2, "one for the client, one for the chef");
   assert.equal(await confirm(), `/admin/business/shifts/${shift.id}?err=placement-terminal`);
@@ -100,7 +100,7 @@ test("an offer that ran out says so, with a button to send it again", async () =
   await offer(new Date(Date.now() - 1000));
   assert.match(await show(shift.id), /De reactietijd is voorbij[\s\S]*Opnieuw voorstellen/);
 
-  assert.equal(await press(shift.id, "propose", { chefId: chef.id }), `/admin/business/shifts/${shift.id}`);
+  assert.equal(await press(shift.id, "propose", { chefId: chef.id }), `/admin/business/shifts/${shift.id}?ok=proposed`);
   assert.ok(mails.some((m) => m.to.includes(chef.email!)));
   assert.equal(await statusOf(p.id), "proposed");
   assert.doesNotMatch(await show(shift.id), /Opnieuw voorstellen/);

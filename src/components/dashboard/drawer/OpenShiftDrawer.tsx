@@ -387,7 +387,7 @@ export async function OpenShiftDrawer({ shiftId }: { shiftId: string }) {
                     <select name="outcome" aria-label="Contactresultaat" className="rounded border border-ink-200 bg-white px-1.5 py-1 text-[10px] text-ink-700">
                       <option value="spoken">Gesproken</option>
                       <option value="no_answer">Geen gehoor</option>
-                      <option value="callback_requested">Teruggebeld</option>
+                      <option value="callback_requested">Wil teruggebeld worden</option>
                       <option value="not_suitable">Niet passend</option>
                       <option value="note_only">Notitie</option>
                     </select>

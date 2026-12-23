@@ -101,6 +101,7 @@ test("the owner has every button", async () => {
   assert.deepEqual(proposed, ["Log"]);
   assert.deepEqual(alarm, ["Markeer opgelost", "Sluit als loos alarm"]);
   assert.ok(open!.includes("Stel voor") && open!.includes("Log"));
+  for (const i of [2, 4]) assert.match((await w.drawers())[i]!, />Wil teruggebeld worden</);
   assert.ok((await w.drawers())[4]!.includes(`/admin/business/chefs/${w.candidate.id}`));
 });
 

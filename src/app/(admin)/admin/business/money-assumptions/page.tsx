@@ -9,34 +9,41 @@
 import { revalidatePath } from "next/cache";
 import { redirect } from "next/navigation";
 
+import { AnswerForm } from "@/components/forms/AnswerForm";
+import { fieldClass, Input } from "@/components/forms/Fields";
 import { getMoneyAssumptions, setMoneyAssumptions } from "@/lib/business-settings";
 import { amsterdamDayKey } from "@/lib/dutch-time";
 import { eur } from "@/lib/money";
 import { recordAuditFromRequest } from "@/lib/audit";
 import { requirePermission } from "@/lib/permissions";
+import { typedFields } from "@/lib/typed-fields";
 
 export const metadata = { title: "Geld-aannames" };
 export const dynamic = "force-dynamic";
 
-const FIELDS: { key: string; label: string; suffix: string; step: string }[] = [
-  { key: "vacationPct", label: "Vakantiegeld", suffix: "%", step: "0.1" },
-  { key: "payrollEffectiveTaxPct", label: "Payroll: effectieve loonheffing (indicatie)", suffix: "%", step: "0.1" },
-  { key: "noKortingExtraPct", label: "Extra inhouding zonder loonheffingskorting", suffix: "%", step: "0.1" },
-  { key: "zzpIncomeTaxReservePct", label: "ZZP: reservering inkomstenbelasting", suffix: "%", step: "0.1" },
-  { key: "zzpZvwPct", label: "ZZP: Zvw-bijdrage", suffix: "%", step: "0.1" },
-  { key: "vatPct", label: "BTW", suffix: "%", step: "0.1" },
-  { key: "employerChargesPct", label: "Werkgeverslasten bovenop cheftarief (indicatie)", suffix: "%", step: "0.5" },
-];
+const FIELDS = [
+  { key: "vacationPct", label: "Vakantiegeld" },
+  { key: "payrollEffectiveTaxPct", label: "Payroll: effectieve loonheffing (indicatie)" },
+  { key: "noKortingExtraPct", label: "Extra inhouding zonder loonheffingskorting" },
+  { key: "zzpIncomeTaxReservePct", label: "ZZP: reservering inkomstenbelasting" },
+  { key: "zzpZvwPct", label: "ZZP: Zvw-bijdrage" },
+  { key: "vatPct", label: "BTW" },
+  { key: "employerChargesPct", label: "Werkgeverslasten bovenop cheftarief (indicatie)" },
+] as const;
 
-async function save(formData: FormData) {
+async function save(_previous: string | null, formData: FormData): Promise<string> {
   "use server";
   const session = await requirePermission("settings", "write");
+  const typed = typedFields(formData);
   const patch: Record<string, number | string> = {};
-  for (const f of FIELDS) {
-    const raw = String(formData.get(f.key) ?? "").replace(",", ".").trim();
-    const n = parseFloat(raw);
-    if (Number.isFinite(n) && n >= 0) patch[f.key] = n;
+  for (const { key, label } of FIELDS) {
+    const bps = typed.percent(key, label);
+    if (!typed.text(key)) typed.refuse(label, "vul een percentage in, bijvoorbeeld 12,5.");
+    else if (bps !== null && bps > 10_000) typed.refuse(label, "een percentage boven 100 kan hier niet.");
+    else if (bps !== null) patch[key] = bps / 100;
   }
+  const problem = typed.problem();
+  if (problem) return problem;
   const source = String(formData.get("source") ?? "").trim();
   if (source) patch.source = source.slice(0, 500);
   // Stamp "last verified" to today on every save.
@@ -62,7 +69,6 @@ export default async function MoneyAssumptionsPage({
   await requirePermission("settings", "write");
   const sp = await searchParams;
   const a = await getMoneyAssumptions();
-  const val = (k: string) => String((a as unknown as Record<string, number>)[k] ?? "");
 
   return (
     <div className="mx-auto max-w-2xl">
@@ -72,16 +78,16 @@ export default async function MoneyAssumptionsPage({
         Deze waarden voeden de <strong>Geld uitgelegd</strong>-rekenhulp + de
         vakantiegeld-schatting van chefs. Het zijn <strong>indicaties</strong>, geen
         loonstrook of belastingadvies. Controleer ze tegen de actuele officiële tabellen
-        vóór je <code>MONEY_EXPLAINER_ENABLED</code> aanzet.
+        voordat de rekenhulp voor chefs aan gaat.
       </p>
 
       {sp.ok ? (
-        <p className="mt-4 rounded-lg border border-emerald-200 bg-emerald-50 px-4 py-2 text-sm text-emerald-800">
+        <p role="status" className="mt-4 rounded-lg border border-emerald-200 bg-emerald-50 px-4 py-2 text-sm text-emerald-800">
           ✓ Opgeslagen — bijgewerkt op {a.lastUpdated}.
         </p>
       ) : null}
 
-      <form action={save} className="mt-6 space-y-4 rounded-lg border border-ink-200 bg-white p-6">
+      <AnswerForm action={save} className="mt-6 space-y-4 rounded-lg border border-ink-200 bg-white p-6">
         <p className="flex flex-wrap items-center justify-between gap-3 text-sm text-ink-800">
           <span>Minimumloon per uur (21+), volgens de wet. Past zichzelf aan.</span>
           <span>{eur(Math.round(a.minimumWageHour * 100))}</span>
@@ -90,16 +96,16 @@ export default async function MoneyAssumptionsPage({
           <label key={f.key} className="flex flex-wrap items-center justify-between gap-3">
             <span className="text-sm text-ink-800">{f.label}</span>
             <span className="flex items-center gap-1">
-              <input
-                type="number"
-                name={f.key}
-                step={f.step}
-                min={0}
-                defaultValue={val(f.key)}
-                inputMode="decimal"
-                className="w-28 rounded-md border border-ink-200 px-3 py-2 text-right text-sm focus:border-burgundy focus:outline-none"
-              />
-              <span className="w-4 text-sm text-ink-500">{f.suffix}</span>
+              <span className="w-28">
+                <Input
+                  name={f.key}
+                  defaultValue={String(a[f.key]).replace(".", ",")}
+                  inputMode="decimal"
+                  autoComplete="off"
+                  className="text-right"
+                />
+              </span>
+              <span className="w-4 text-sm text-ink-500">%</span>
             </span>
           </label>
         ))}
@@ -109,14 +115,14 @@ export default async function MoneyAssumptionsPage({
             name="source"
             rows={2}
             defaultValue={a.source}
-            className="mt-1 w-full rounded-md border border-ink-200 px-3 py-2 text-sm focus:border-burgundy focus:outline-none"
+            className={`mt-1 ${fieldClass}`}
           />
         </label>
         <p className="text-xs text-ink-400">Opslaan stempelt de datum "laatst gecontroleerd" op vandaag.</p>
         <button className="rounded-full bg-burgundy px-5 py-2.5 font-ui text-[11px] font-medium uppercase tracking-[0.15em] text-white hover:bg-burgundy-900">
           Opslaan
         </button>
-      </form>
+      </AnswerForm>
     </div>
   );
 }

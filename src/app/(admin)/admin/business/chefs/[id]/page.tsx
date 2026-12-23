@@ -3,14 +3,14 @@ import Link from "next/link";
 import { notFound, redirect } from "next/navigation";
 
 import { db } from "@/lib/db/client";
-import { revalidatePath } from "next/cache";
-
 import { recordAuditFromRequest } from "@/lib/audit";
 import {
   chefSubmissions,
   chefs,
   profileChangeRequests,
+  segmentEnum,
   users,
+  vakniveauEnum,
 } from "@/lib/db/schema";
 import {
   listChefDocuments,
@@ -18,10 +18,13 @@ import {
   softDeleteChefDocument,
   type DocumentType,
 } from "@/lib/domain/chef-documents";
+import { chefBasics, updateChefBasics } from "@/lib/domain/chef-edit";
+import { isImpersonating } from "@/lib/domain/impersonation";
 import {
   activatePortalUser,
   disablePortalUser,
   inviteChefToPortal,
+  loginHolder,
 } from "@/lib/domain/portal-invites";
 import {
   getChefFeedbackSummary,
@@ -50,11 +53,19 @@ import {
 import { getChefAverageForAdmin, submitInternalRating } from "@/lib/domain/ratings";
 import { entityAuditTrail } from "@/lib/domain/audit-trail";
 import { formatDutchDateTime, formatDutchDay } from "@/lib/dutch-time";
-import { requirePermission } from "@/lib/permissions";
+import { effectivePermissionKeys, requirePermission } from "@/lib/permissions";
+import {
+  activatedAnswer,
+  answerUrl,
+  INVITE_REFUSED,
+  PORTAL_ANSWERS,
+  shownAnswer,
+  type PortalAnswerCode,
+} from "@/lib/portal-answers";
 import { r2IsConfigured } from "@/lib/r2";
-import { sanitizeSkillTags } from "@/lib/domain/skill-tags";
 import { DetailShell } from "@/components/ui/DetailShell";
 
+import { AnswerNote } from "../../AnswerNote";
 import { RatingSummary } from "./_components/RatingSummary";
 import { ChangeRequests } from "./_components/ChangeRequests";
 import { CvSuggestions } from "./_components/CvSuggestions";
@@ -77,42 +88,17 @@ const DOC_TYPE_LABELS: Record<string, string> = {
   other: "Overig",
 };
 
-const VAKNIVEAU_OPTIONS = [
-  "keukenhulp",
-  "bediening",
-  "host",
-  "runner",
-  "commis",
-  "chef_de_partie",
-  "sous_chef",
-  "chef_de_cuisine",
-  "executive_chef",
-  "patissier",
-  "banqueting",
-  "breakfast",
-  "roomservice",
-  "other",
-] as const;
-
-const SEGMENT_OPTIONS = [
-  "casual",
-  "fine_dining",
-  "hotel",
-  "banqueting",
-  "catering",
-  "event",
-  "corporate",
-  "michelin",
-] as const;
+const chefUrl = (id: string, code: PortalAnswerCode) =>
+  answerUrl(`/admin/business/chefs/${id}`, PORTAL_ANSWERS, code);
 
 export default async function ChefDetailPage({
   params,
   searchParams,
 }: {
   params: Promise<{ id: string }>;
-  searchParams: Promise<{ portal?: string; reason?: string }>;
+  searchParams: Promise<{ ok?: string; err?: string }>;
 }) {
-  await requirePermission("chefs", "write");
+  const session = await requirePermission("chefs", "write");
   const { id } = await params;
   const sp = await searchParams;
 
@@ -148,6 +134,10 @@ export default async function ChefDetailPage({
   const portalUser = chef.userId
     ? await db.query.users.findFirst({ where: eq(users.id, chef.userId) })
     : null;
+  const takenBy =
+    sp.err === "login_taken" && chef.email && !chef.userId
+      ? await loginHolder(chef.email, await effectivePermissionKeys(session))
+      : null;
 
   // PR-1.6: Chef 360 read model (hours from FINAL hours only · feedback from
   // real ratings · reliability = raw counts).
@@ -196,8 +186,8 @@ export default async function ChefDetailPage({
       .map((s) => s.trim())
       .filter(Boolean);
     const channel = String(formData.get("channel") ?? "email") as "email" | "whatsapp" | "phone";
-    await createProfileDataRequest({ chefId: id, requestedFields: fields, channel, createdBy: session.user.id });
-    redirect(`/admin/business/chefs/${id}`);
+    const res = await createProfileDataRequest({ chefId: id, requestedFields: fields, channel, createdBy: session.user.id });
+    redirect(chefUrl(id, !res.ok ? "data_not_sent" : channel === "email" ? "data_asked" : "data_noted"));
   }
 
   // Documents (with fresh presigned download URLs)
@@ -267,44 +257,33 @@ export default async function ChefDetailPage({
     const session = await requirePermission("chefs", "write");
     const documentId = String(formData.get("documentId") ?? "");
     if (!documentId) return;
-    await softDeleteChefDocument(documentId, session.user.id);
-    redirect(`/admin/business/chefs/${id}`);
+    const res = await softDeleteChefDocument(documentId, session.user.id);
+    redirect(chefUrl(id, res.ok ? "document_deleted" : "document_gone"));
   }
 
   /* ---------- server actions ----------------------------------- */
   async function doInviteToPortal() {
     "use server";
     const session = await requirePermission("chefs", "write");
-    const result = await inviteChefToPortal(id, session.user.id);
-    if (!result.ok) {
-      redirect(`/admin/business/chefs/${id}?portal=invite_failed&reason=${encodeURIComponent(result.error)}`);
-    }
+    const invited = await inviteChefToPortal(id, session.user.id);
+    if (!invited.ok) redirect(chefUrl(id, INVITE_REFUSED[invited.code ?? "gone"]));
     // Account created — but NO email yet (two-step by design). Guide to the activate step.
-    redirect(`/admin/business/chefs/${id}?portal=invited`);
+    redirect(chefUrl(id, invited.alreadyActive ? "already_active" : "invited"));
   }
 
   async function doActivatePortal() {
     "use server";
     const session = await requirePermission("chefs", "write");
-    if (!chef!.userId) throw new Error("Chef has no portal user yet");
-    const res = await activatePortalUser(chef!.userId, session.user.id);
-    if (!res.ok) {
-      redirect(`/admin/business/chefs/${id}?portal=activate_failed&reason=${encodeURIComponent(res.error)}`);
-    }
-    if (res.emailSent) {
-      redirect(`/admin/business/chefs/${id}?portal=activated_sent`);
-    }
-    redirect(
-      `/admin/business/chefs/${id}?portal=activated_no_email&reason=${encodeURIComponent(res.emailError ?? "onbekend")}`,
-    );
+    if (!chef!.userId) redirect(chefUrl(id, "activate_failed"));
+    redirect(chefUrl(id, activatedAnswer(await activatePortalUser(chef!.userId, session.user.id))));
   }
 
   async function doDisablePortal() {
     "use server";
     const session = await requirePermission("chefs", "write");
-    if (!chef!.userId) return;
-    await disablePortalUser(chef!.userId, session.user.id);
-    redirect(`/admin/business/chefs/${id}`);
+    if (await isImpersonating()) redirect(chefUrl(id, "viewing_as"));
+    if (chef!.userId) await disablePortalUser(chef!.userId, session.user.id);
+    redirect(chefUrl(id, "disabled"));
   }
 
   // One-click: create the portal account AND activate it (+ welcome mail) in a single step,
@@ -313,18 +292,8 @@ export default async function ChefDetailPage({
     "use server";
     const session = await requirePermission("chefs", "write");
     const invited = await inviteChefToPortal(id, session.user.id);
-    if (!invited.ok) {
-      redirect(`/admin/business/chefs/${id}?portal=invite_failed&reason=${encodeURIComponent(invited.error)}`);
-    }
-    const res = await activatePortalUser(invited.userId, session.user.id);
-    if (!res.ok) {
-      redirect(`/admin/business/chefs/${id}?portal=activate_failed&reason=${encodeURIComponent(res.error)}`);
-    }
-    redirect(
-      res.emailSent
-        ? `/admin/business/chefs/${id}?portal=activated_sent`
-        : `/admin/business/chefs/${id}?portal=activated_no_email&reason=${encodeURIComponent(res.emailError ?? "onbekend")}`,
-    );
+    if (!invited.ok) redirect(chefUrl(id, INVITE_REFUSED[invited.code ?? "gone"]));
+    redirect(chefUrl(id, activatedAnswer(await activatePortalUser(invited.userId, session.user.id))));
   }
 
   /* ---------- server actions ----------------------------------- */
@@ -342,7 +311,7 @@ export default async function ChefDetailPage({
     };
     await db.update(chefs).set({ intel, updatedAt: new Date() }).where(eq(chefs.id, id));
     await recordAuditFromRequest({ action: "chefs.intel_updated", resource: "chefs", resourceId: id });
-    revalidatePath(`/admin/business/chefs/${id}`);
+    redirect(chefUrl(id, "saved"));
   }
 
   // CHEF-15: owner-controlled WhatsApp recipient toggle (chefs cannot opt out).
@@ -358,7 +327,7 @@ export default async function ChefDetailPage({
       resourceId: id,
       after: { whatsappEnabled: enable },
     });
-    revalidatePath(`/admin/business/chefs/${id}`);
+    redirect(chefUrl(id, enable ? "whatsapp_on" : "whatsapp_off"));
   }
 
   // C1: owner-defined free labels (internal-only). Comma-separated → de-duped array.
@@ -383,7 +352,7 @@ export default async function ChefDetailPage({
       resourceId: id,
       after: { ownerTags: tags },
     });
-    revalidatePath(`/admin/business/chefs/${id}`);
+    redirect(chefUrl(id, "labels_saved"));
   }
 
   // D2: Maarten's own internal ★ for this chef (not a klant rating; never skews the public ★).
@@ -392,101 +361,17 @@ export default async function ChefDetailPage({
     const session = await requirePermission("chefs", "write");
     const stars = Number(formData.get("stars"));
     const comment = String(formData.get("comment") ?? "").trim() || null;
-    if (Number.isInteger(stars) && stars >= 1 && stars <= 5) {
-      await submitInternalRating({ chefId: id, createdBy: session.user.id, stars, comment });
-    }
-    revalidatePath(`/admin/business/chefs/${id}`);
+    const res = await submitInternalRating({ chefId: id, createdBy: session.user.id, stars, comment });
+    redirect(chefUrl(id, res.ok ? "rated" : "not_rated"));
   }
 
-  async function updateBasics(formData: FormData) {
+  const opened = chefBasics(chef);
+  async function updateBasics(_previous: string | null, formData: FormData): Promise<string> {
     "use server";
     const session = await requirePermission("chefs", "write");
-    const fullName = String(formData.get("fullName") ?? "").trim();
-    const email = String(formData.get("email") ?? "").trim().toLowerCase() || null;
-    const phone = String(formData.get("phone") ?? "").trim() || null;
-    const city = String(formData.get("city") ?? "").trim() || null;
-    const yearsExperience = formData.get("yearsExperience")
-      ? Number(formData.get("yearsExperience"))
-      : null;
-    const notes = String(formData.get("notes") ?? "").trim() || null;
-    const status = String(formData.get("status") ?? "onboarding") as
-      | "onboarding"
-      | "active"
-      | "paused"
-      | "inactive"
-      | "archived";
-
-    // Vakniveau editor fields
-    const vakniveau =
-      (String(formData.get("vakniveau") ?? "") || null) as
-        | (typeof VAKNIVEAU_OPTIONS)[number]
-        | null;
-    // segments is multi-select — formData.getAll returns string[]
-    const segments = formData
-      .getAll("segments")
-      .map((s) => String(s))
-      .filter(Boolean);
-    const specialties =
-      String(formData.get("specialties") ?? "").trim() || null;
-    const languages = String(formData.get("languages") ?? "")
-      .split(",")
-      .map((s) => s.trim())
-      .filter(Boolean);
-    // CHEF-PR5 skill tags. Until now the ONLY writer was the chef's own availability
-    // page, so Maarten could not tag a chef himself and the column sat empty on the whole
-    // roster — which meant the matcher's tag scoring had nothing to score. sanitizeSkillTags
-    // drops anything outside the curated vocabulary, so a stale checkbox can't poison it.
-    const skillTags = sanitizeSkillTags(formData.getAll("skillTags").map(String));
-    // Address feeds scripts/geocode-backfill.mts (postcode + house number → PDOK), which is
-    // the only way chefs.latitude/longitude ever gets filled.
-    const street = String(formData.get("street") ?? "").trim() || null;
-    const houseNumber = String(formData.get("houseNumber") ?? "").trim() || null;
-    // Normalise to the Dutch "1011 AB" shape so the geocoder gets a consistent input.
-    const rawPostcode = String(formData.get("postcode") ?? "").trim().toUpperCase();
-    const pcMatch = rawPostcode.replace(/\s+/g, "").match(/^(\d{4})([A-Z]{2})$/);
-    const postcode = pcMatch ? `${pcMatch[1]} ${pcMatch[2]}` : rawPostcode || null;
-    const travelRadiusRaw = String(formData.get("travelRadiusKm") ?? "").trim();
-    const travelRadiusKm = travelRadiusRaw ? Math.max(0, Math.round(Number(travelRadiusRaw))) : null;
-    const hourlyRateMin = formData.get("hourlyRateMinEur")
-      ? Math.round(Number(formData.get("hourlyRateMinEur")) * 100)
-      : null;
-    const hourlyRateMax = formData.get("hourlyRateMaxEur")
-      ? Math.round(Number(formData.get("hourlyRateMaxEur")) * 100)
-      : null;
-
-    await db
-      .update(chefs)
-      .set({
-        fullName,
-        email,
-        phone,
-        city,
-        yearsExperience,
-        notes,
-        status,
-        vakniveau,
-        segments: segments.length > 0 ? segments : null,
-        specialties,
-        skillTags: skillTags.length > 0 ? skillTags : null,
-        street,
-        houseNumber,
-        postcode,
-        travelRadiusKm: Number.isFinite(travelRadiusKm as number) ? travelRadiusKm : null,
-        languages: languages.length > 0 ? languages : null,
-        hourlyRateMinCents: hourlyRateMin,
-        hourlyRateMaxCents: hourlyRateMax,
-        updatedAt: new Date(),
-      })
-      .where(eq(chefs.id, id));
-
-    await recordAuditFromRequest({
-      userId: session.user.id,
-      action: "chefs.update",
-      resource: "chefs",
-      resourceId: id,
-    });
-
-    redirect(`/admin/business/chefs/${id}`);
+    const res = await updateChefBasics({ chefId: id, form: formData, opened, editorUserId: session.user.id });
+    if (!res.ok) return res.error;
+    redirect(chefUrl(id, "saved"));
   }
 
   /* ---------- PR-CHEF-4 admin review: decide profile change requests ----- */
@@ -508,10 +393,7 @@ export default async function ChefDetailPage({
       decisionNotes,
       expectChefId: id,
     });
-    if (!res.ok) {
-      redirect(`/admin/business/chefs/${id}?err=${res.reason}`);
-    }
-    redirect(`/admin/business/chefs/${id}?ok=change-${decision}`);
+    redirect(chefUrl(id, res.ok ? `change-${decision}` : res.reason));
   }
 
   async function approveProfileChange(formData: FormData) {
@@ -533,15 +415,15 @@ export default async function ChefDetailPage({
       decidedBy: session.user.id,
       actorKind: "owner",
     });
-    redirect(`/admin/business/chefs/${id}?ok=cv-${res.ok ? res.applied : "gone"}`);
+    redirect(chefUrl(id, `cv-${res.ok ? res.applied : "gone"}`));
   }
   async function dismissCvSuggestion(formData: FormData) {
     "use server";
     const session = await requirePermission("chefs", "write");
     const suggestionId = String(formData.get("suggestionId") ?? "");
     if (!suggestionId) return;
-    await dismissSuggestion({ suggestionId, decidedBy: session.user.id });
-    redirect(`/admin/business/chefs/${id}?ok=cv-dismissed`);
+    const res = await dismissSuggestion({ suggestionId, decidedBy: session.user.id });
+    redirect(chefUrl(id, res.ok ? "cv-dismissed" : "cv-gone"));
   }
 
   /* ---------- view --------------------------------------------- */
@@ -572,27 +454,7 @@ export default async function ChefDetailPage({
         )}
       </p>
 
-      {sp.portal && (
-        <div
-          className={`mt-3 rounded-lg border p-3 text-sm ${
-            sp.portal === "activated_sent"
-              ? "border-green-300 bg-green-50 text-green-900"
-              : sp.portal === "invited"
-                ? "border-blue-300 bg-blue-50 text-blue-900"
-                : sp.portal === "activated_no_email"
-                  ? "border-amber-300 bg-amber-50 text-amber-900"
-                  : "border-red-300 bg-red-50 text-red-900"
-          }`}
-        >
-          {sp.portal === "invited" &&
-            "Portaal-account aangemaakt. Klik nu hieronder op 'Activeer (stuur welkom-mail)' om de chef toegang te geven en de welkomstmail te versturen."}
-          {sp.portal === "activated_sent" && "Geactiveerd - de welkomstmail is verstuurd."}
-          {sp.portal === "activated_no_email" &&
-            `Geactiveerd, maar de welkomstmail kon NIET verzonden worden${sp.reason ? `: ${sp.reason}` : ""}. Controleer het e-mailadres en de Resend-domeinverificatie (RESEND_FROM_EMAIL moet een geverifieerd domein zijn).`}
-          {sp.portal === "invite_failed" && `Uitnodigen mislukt${sp.reason ? `: ${sp.reason}` : ""}.`}
-          {sp.portal === "activate_failed" && `Activeren mislukt${sp.reason ? `: ${sp.reason}` : ""}.`}
-        </div>
-      )}
+      <AnswerNote answer={shownAnswer(PORTAL_ANSWERS, sp)} more={takenBy ? `Die is van ${takenBy}.` : null} />
 
       {/* Inzetbaarheid — top-of-page "kan deze chef de vloer op?" verdict + the
           consolidated actions (portal invite/activate, mail, bel, spring-naar-bewerken).
@@ -738,8 +600,8 @@ export default async function ChefDetailPage({
         <BasicsForm
           chef={chef}
           updateBasics={updateBasics}
-          VAKNIVEAU_OPTIONS={VAKNIVEAU_OPTIONS}
-          SEGMENT_OPTIONS={SEGMENT_OPTIONS}
+          VAKNIVEAU_OPTIONS={vakniveauEnum.enumValues}
+          SEGMENT_OPTIONS={segmentEnum.enumValues}
         />
       </div>
 

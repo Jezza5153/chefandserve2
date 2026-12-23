@@ -24,9 +24,15 @@ import { getPlannerCockpit, getPlannerReport } from "@/lib/domain/planner-intel"
 import { addDaysToKey, amsterdamDayKey, amsterdamMidnightUtc, formatDutchDateTime, formatDutchDay } from "@/lib/dutch-time";
 import { formatChefRole } from "@/lib/labels";
 import { hasPermission, hasRole, requirePermission } from "@/lib/permissions";
+import { answerUrl, shownAnswer } from "@/lib/portal-answers";
+
+import { AnswerNote } from "../business/AnswerNote";
+import { PLANNING_ANSWERS } from "../business/answers";
 
 export const metadata = { title: "Planning", robots: { index: false } };
 export const dynamic = "force-dynamic";
+
+const planningUrl = (code: keyof typeof PLANNING_ANSWERS) => answerUrl("/admin/planning", PLANNING_ANSWERS, code);
 
 /** Display-cap for the critical list — the full set stays one click away in the roster. */
 const CRITICAL_LIST_CAP = 20;
@@ -37,7 +43,7 @@ const UNTIL_YESTERDAY = { text: "tot en met gisteren", tone: "muted" as const };
 export default async function PlanningPage({
   searchParams,
 }: {
-  searchParams: Promise<{ ok?: string; f?: string; o?: string }>;
+  searchParams: Promise<{ ok?: string; err?: string; f?: string; o?: string }>;
 }) {
   const session = await requirePermission("planning", "read");
   const sp = await searchParams;
@@ -73,8 +79,8 @@ export default async function PlanningPage({
     const overrideReason = String(formData.get("overrideReason") ?? "").trim();
     const override = overrideReason ? { overriddenBy: session.user.id, reason: overrideReason } : undefined;
     const res = await proposePlacement(shiftId, chefId, { proposedBy: session.user.id, matchScore, override });
-    if (res.status === "blocked") redirect("/admin/planning?ok=geblokkeerd");
-    redirect(`/admin/planning?ok=${res.status === "already_proposed" ? "al-voorgesteld" : "voorstel"}`);
+    if (res.status === "blocked") redirect(planningUrl("geblokkeerd"));
+    redirect(planningUrl(res.status === "already_proposed" ? "al-voorgesteld" : "voorstel"));
   }
 
   // Inline confirm (workbench W1): the SAME atomic transition the shift-detail page and the
@@ -94,8 +100,8 @@ export default async function PlanningPage({
       expectedStatus: "accepted", // house rule: stale/double clicks become a clean no-op, never a duplicate mail-cascade
       override,
     });
-    if (!res.ok && res.reason === "blocked") redirect("/admin/planning?ok=geblokkeerd");
-    redirect(`/admin/planning?ok=${res.ok && res.changed ? "bevestigd" : "niet-bevestigd"}`);
+    if (!res.ok && res.reason === "blocked") redirect(planningUrl("geblokkeerd"));
+    redirect(planningUrl(res.ok && res.changed ? "bevestigd" : "niet-bevestigd"));
   }
 
   // Scale (wave W3): one click and the SAME matching brain pre-fills every open slot of the
@@ -110,7 +116,7 @@ export default async function PlanningPage({
       endUtc: amsterdamMidnightUtc(addDaysToKey(amsterdamDayKey(start), 7)),
       actorUserId: session.user.id,
     });
-    redirect(`/admin/planning?ok=voorgevuld&f=${res.filled}&o=${res.openSlotsBefore}`);
+    redirect(`${planningUrl("voorgevuld")}&f=${res.filled}&o=${res.openSlotsBefore}`);
   }
   const d = report.intakeDelta;
   const intakeLine =
@@ -130,35 +136,19 @@ export default async function PlanningPage({
         Je werkdag in één oogopslag — wat binnenkomt, wat bevestigd moet worden, en waar koks tekortkomen.
       </p>
 
-      {sp.ok ? (
-        <p
-          className={`mt-4 rounded border px-4 py-2 text-sm ${
-            sp.ok === "niet-bevestigd" || sp.ok === "geblokkeerd"
-              ? "border-amber-300 bg-amber-50 text-amber-800"
-              : "border-emerald-200 bg-emerald-50 text-emerald-800"
-          }`}
-        >
-          {sp.ok === "geblokkeerd" ? (
-            "Niet doorgevoerd — deze kok kan nu niet: papieren niet op orde, op de blokkeerlijst van de klant, een andere dienst op dat tijdstip, of de dienst is al vol. Open de dienst: daar staat de reden en kun je met een reden toch doorgaan."
-          ) : sp.ok === "al-voorgesteld" ? (
-            "Deze kok was al voorgesteld voor die dienst — geen dubbel voorstel verstuurd."
-          ) : sp.ok === "bevestigd" ? (
-            "✓ Plaatsing bevestigd — chef en klant zijn op de hoogte gebracht."
-          ) : sp.ok === "niet-bevestigd" ? (
-            "Niet bevestigd — deze plaatsing is intussen gewijzigd of al bevestigd (de lijst is ververst)."
-          ) : sp.ok === "voorgevuld" ? (
+      <AnswerNote
+        answer={shownAnswer(PLANNING_ANSWERS, sp)}
+        more={
+          sp.ok === "voorgevuld" ? (
             <>
-              ⚡ {sp.f ?? 0} van {sp.o ?? 0} open plekken als concept voorgevuld — onzichtbaar voor
-              chef & klant tot jij publiceert.{" "}
+              {Number(sp.f) || 0} van {Number(sp.o) || 0} open plekken hebben nu een concept.{" "}
               <Link href="/admin/business/roster/planbord" className="font-medium underline underline-offset-2">
                 Review & publiceer in het planbord
               </Link>
             </>
-          ) : (
-            "✓ Voorstel gestuurd — de kok krijgt bericht en jij ziet de reactie bij 'Te bevestigen'."
-          )}
-        </p>
-      ) : null}
+          ) : null
+        }
+      />
       <AutoRefresh seconds={60} clearParam="ok" />
       {await (async () => {
         // Quick-ask chips — only when this viewer actually has the assistant (same gate as the
