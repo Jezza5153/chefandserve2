@@ -7,6 +7,7 @@ import { test } from "node:test";
 import { eq } from "drizzle-orm";
 import { renderToStaticMarkup } from "react-dom/server";
 
+import InvoicePage from "@/app/(admin)/admin/business/chef-invoices/[id]/page";
 import InvoicesPage from "@/app/(admin)/admin/business/chef-invoices/page";
 import RequestsPage from "@/app/(admin)/admin/business/chef-requests/page";
 import { GET as officeFile } from "@/app/api/office-file/[kind]/[id]/route";
@@ -38,7 +39,10 @@ test("opening the invoice of a chef leaves a line with who and which", async () 
   const user = await signIn({ role: "owner" });
   const { id, location } = await openLinkOn(InvoicesPage({ searchParams: Promise.resolve({}) }), "chef-invoice");
   assert.match(location, /invoices\/f1\.pdf/);
-  assert.deepEqual(await logged("chef_invoices.downloaded"), [[user.id, id]]);
+  // The page where it is checked has the same link.
+  const checked = await openLinkOn(InvoicePage({ params: Promise.resolve({ id }) }), "chef-invoice");
+  assert.equal(checked.id, id);
+  assert.deepEqual(await logged("chef_invoices.downloaded"), [[user.id, id], [user.id, id]]);
 });
 
 test("opening a receipt leaves a line with who and which", async () => {

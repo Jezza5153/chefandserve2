@@ -31,6 +31,7 @@ import { db } from "@/lib/db/client";
 import { recordAuditCore, stampFromRequest } from "@/lib/audit";
 import { withTx } from "@/lib/db/tx";
 import {
+  chefInvoiceItems,
   invoiceLines,
   invoices,
   payrollBatches,
@@ -273,12 +274,16 @@ export async function adminEditHours(args: {
   return { ok: true, signAgain: saved.signAgain };
 }
 
-/** Where hours are already billed or paid. `cancellable`: that draft invoice or batch can still be cancelled. */
+/**
+ * Where hours are already billed or paid. `cancellable`: that draft invoice or batch can still be cancelled.
+ * `chef-invoice`: an approved invoice of the chef.
+ */
 export type HoursClaim =
   | { kind: "invoice"; invoiceId: string; number: string; cancellable: boolean }
+  | { kind: "chef-invoice" }
   | { kind: "payroll"; cancellable: boolean };
 
-// These two only build a query, so `voidHours` can use them inside its own statement. A correction
+// These only build a query, so `voidHours` can use them inside its own statement. A correction
 // counts with its hours: that part is billed or paid as well.
 const correctionsOf = (hoursId: string | typeof shiftHours.id) =>
   db
@@ -314,21 +319,30 @@ const livePayrollBatchOf = (hoursId: string | typeof shiftHours.id) =>
     )
     .orderBy(sql`${payrollBatches.status} = 'draft'`);
 
-/** The live invoice or payroll batch these hours are on, or null. */
+/** An invoice of a chef names its work from the moment it is approved, so there is no draft of this. */
+const chefInvoiceOf = (hoursId: string | typeof shiftHours.id) =>
+  db
+    .select({ id: chefInvoiceItems.id })
+    .from(chefInvoiceItems)
+    .where(or(eq(chefInvoiceItems.shiftHoursId, hoursId), inArray(chefInvoiceItems.correctionId, correctionsOf(hoursId))));
+
+/** What bills or pays these hours, or null. What is final comes before a draft. */
 export async function findHoursClaim(hoursId: string): Promise<HoursClaim | null> {
   const [invoice] = await liveInvoiceOf(hoursId).limit(1);
-  if (invoice) {
-    const cancellable = invoice.status === "draft" && !invoice.issuedAt;
-    return { kind: "invoice", invoiceId: invoice.id, number: invoice.number, cancellable };
+  const cancellable = invoice?.status === "draft" && !invoice.issuedAt;
+  if (!invoice || cancellable) {
+    const [byChef] = await chefInvoiceOf(hoursId).limit(1);
+    if (byChef) return { kind: "chef-invoice" };
   }
+  if (invoice) return { kind: "invoice", invoiceId: invoice.id, number: invoice.number, cancellable };
   const [batch] = await livePayrollBatchOf(hoursId).limit(1);
   return batch ? { kind: "payroll", cancellable: batch.status === "draft" } : null;
 }
 
 /**
  * Void a hours row (no-show / cancelled after completion). Refuses 'exported', a row
- * that is void already, and hours on a live invoice or in a payroll batch, or with a correction there:
- * those would still be billed or paid. Corrections lapse with their hours. Audits the reason.
+ * that is void already, and hours on a live invoice, on an approved invoice of the chef or in a payroll
+ * batch, or with a correction there: those would still be billed or paid. Corrections lapse with their hours. Audits the reason.
  */
 export async function voidHours(args: {
   hoursId: string;
@@ -336,7 +350,7 @@ export async function voidHours(args: {
   reason: string;
 }): Promise<
   | { ok: true }
-  | { ok: false; reason: "reason-too-short" | "stale-or-exported" | "on-invoice" | "in-payroll" }
+  | { ok: false; reason: "reason-too-short" | "stale-or-exported" | "on-invoice" | "on-chef-invoice" | "in-payroll" }
 > {
   const reason = args.reason.trim();
   if (reason.length < 3) return { ok: false, reason: "reason-too-short" };
@@ -360,6 +374,7 @@ export async function voidHours(args: {
           eq(shiftHours.id, args.hoursId),
           notInArray(shiftHours.status, ["exported", "void"]),
           notExists(liveInvoiceOf(shiftHours.id)),
+          notExists(chefInvoiceOf(shiftHours.id)),
           notExists(livePayrollBatchOf(shiftHours.id)),
         ),
       )
@@ -376,7 +391,8 @@ export async function voidHours(args: {
   if (updated.length === 0) {
     const claim = await findHoursClaim(args.hoursId);
     if (!claim) return { ok: false, reason: "stale-or-exported" };
-    return { ok: false, reason: claim.kind === "invoice" ? "on-invoice" : "in-payroll" };
+    const reasons = { invoice: "on-invoice", "chef-invoice": "on-chef-invoice", payroll: "in-payroll" } as const;
+    return { ok: false, reason: reasons[claim.kind] };
   }
   return { ok: true };
 }

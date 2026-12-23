@@ -28,7 +28,7 @@ const FORMS = {
   invoice: {
     page: FacturenPage,
     action: "submitInvoice",
-    fields: { reference: "2026-14" },
+    fields: {},
     done: "/chef/facturen?ok=submitted",
     none: /controleer het bedrag/,
     tooMuch: /controleer het bedrag/,
@@ -55,7 +55,9 @@ const FORMS = {
 };
 
 for (const [name, { page, action, fields, done, none, tooMuch, stored }] of Object.entries(FORMS)) {
-  const send = async (amountEuro: string) => actionOn(await page(query()), action)(null, form({ ...fields, amountEuro }));
+  // Each amount is an invoice of its own: the same invoice sent twice on one day is stored once.
+  const send = async (amountEuro: string) =>
+    actionOn(await page(query()), action)(null, form({ ...fields, reference: `2026-14 ${amountEuro}`, amountEuro }));
 
   test(`${name}: an amount is stored as it was typed`, async () => {
     await chefLogin(zzp);

@@ -23,7 +23,7 @@
  *
  * A batch says nothing about the invoice to the klant; see `./invoicing`.
  */
-import { and, asc, eq, gte, inArray, isNull, lt, notExists, sql } from "drizzle-orm";
+import { and, asc, eq, gte, inArray, isNull, lt, not, sql } from "drizzle-orm";
 
 import { recordAuditCore, stampFromRequest } from "@/lib/audit";
 import { db } from "@/lib/db/client";
@@ -75,6 +75,10 @@ export type PayrollHours = {
   typeUnknown: boolean;
   /** The office changed these hours after the approval; the amounts here are the new ones. */
   corrected: boolean;
+  /** Why, once per correction. */
+  reasons: string[];
+  /** What was approved, before any correction. */
+  approved: { workedMinutes: number; chefRateCents: number; chefCents: number };
   /** Surcharges included. */
   chefCents: number;
   clientCents: number;
@@ -85,7 +89,7 @@ export type PayrollHours = {
   lines: PayrollLine[];
 };
 
-/** What a correction still changes for hours that already went to payroll. All corrections of one hours row together. */
+/** What a correction still changes for hours that were paid before. All corrections of one hours row together. */
 export type PayrollCorrection = {
   hoursId: string;
   chefId: string;
@@ -93,7 +97,7 @@ export type PayrollCorrection = {
   clientName: string;
   shiftStart: Date;
   reasons: string[];
-  /** Below zero: the chef got too much. That waits until a person ticks it. */
+  /** Below zero: the chef got too much. In payroll that waits until a person ticks it. */
   chefCents: number;
   clientCents: number;
   lines: PayrollLine[];
@@ -123,8 +127,13 @@ export const hoursInPayroll = sql<boolean>`("shift_hours"."status" = 'exported' 
   where hours_line.shift_hours_id = "shift_hours"."id" and hours_line.status <> 'void'
 ))`;
 
+/** The chef already put these hours on an invoice. For a query that selects from `shiftHours`. */
+const onChefInvoice = sql<boolean>`exists (
+  select 1 from ${chefInvoiceItems} as invoiced where invoiced.shift_hours_id = "shift_hours"."id"
+)`;
+
 /** All corrections that are in no live batch and on no invoice of the chef, the oldest first. */
-async function openCorrections(conn: Conn) {
+async function openCorrections(conn: Conn, chefId?: string) {
   return conn
     .select({
       correctionId: shiftHourCorrections.id,
@@ -139,6 +148,7 @@ async function openCorrections(conn: Conn) {
       clientName: clients.companyName,
       shiftStart: shifts.startsAt,
       hoursInPayroll,
+      onChefInvoice,
     })
     .from(shiftHourCorrections)
     .innerJoin(shiftHours, eq(shiftHours.id, shiftHourCorrections.originalShiftHoursId))
@@ -148,15 +158,32 @@ async function openCorrections(conn: Conn) {
     .leftJoin(payrollBatchLines, and(eq(payrollBatchLines.correctionId, shiftHourCorrections.id), notCancelled))
     .leftJoin(chefInvoiceItems, eq(chefInvoiceItems.correctionId, shiftHourCorrections.id))
     .where(
-      and(eq(shiftHourCorrections.status, "approved"), isNull(payrollBatchLines.id), isNull(chefInvoiceItems.id)),
+      and(
+        eq(shiftHourCorrections.status, "approved"),
+        isNull(payrollBatchLines.id),
+        isNull(chefInvoiceItems.id),
+        chefId ? eq(shiftHours.chefId, chefId) : undefined,
+      ),
     )
     .orderBy(asc(shiftHourCorrections.createdAt), asc(shiftHourCorrections.id));
 }
 
 const sumOf = <T>(rows: T[], cents: (row: T) => number) => rows.reduce((sum, row) => sum + cents(row), 0);
 
-/** Everything that is approved and in no live batch, split by how the chef is paid. */
-export async function getPayrollPreview(period?: PayrollPeriod, conn: Conn = db): Promise<PayrollPreview> {
+type OpenHours = PayrollHours & { employmentType: "payroll" | "zzp" | "both" | null };
+
+/**
+ * The approved work nobody paid yet, each part once. A payroll batch and the check of a chef's own
+ * invoice both take it from here, so they cannot disagree about what is open.
+ *
+ *  - `hours`: in no live batch and on no invoice, with their corrections in it.
+ *  - `afterPayroll` and `afterInvoice`: corrections of hours that were paid that way before. These
+ *    follow the hours, and `period` does not count for them.
+ */
+export async function openHours(
+  { period, chefId }: { period?: PayrollPeriod; chefId?: string },
+  conn: Conn = db,
+): Promise<{ hours: OpenHours[]; afterPayroll: PayrollCorrection[]; afterInvoice: PayrollCorrection[] }> {
   const startsIn = period && getDutchPeriod(keyOfDate(period.start), keyOfDate(period.end));
   const rows = await conn
     .select({
@@ -185,10 +212,8 @@ export async function getPayrollPreview(period?: PayrollPeriod, conn: Conn = db)
         eq(shiftHours.status, "admin_approved"),
         isNull(shiftHours.payingitExportedAt),
         isNull(payrollBatchLines.id),
-        // The chef already put these hours on an invoice.
-        notExists(
-          db.select({ one: sql`1` }).from(chefInvoiceItems).where(eq(chefInvoiceItems.shiftHoursId, shiftHours.id)),
-        ),
+        not(onChefInvoice),
+        chefId ? eq(shiftHours.chefId, chefId) : undefined,
         startsIn ? gte(shifts.startsAt, startsIn.startUtc) : undefined,
         startsIn ? lt(shifts.startsAt, startsIn.endUtc) : undefined,
       ),
@@ -197,42 +222,44 @@ export async function getPayrollPreview(period?: PayrollPeriod, conn: Conn = db)
 
   type Correction = Awaited<ReturnType<typeof openCorrections>>[number];
   const correctionsOf = new Map<string, Correction[]>();
-  for (const c of await openCorrections(conn)) correctionsOf.set(c.hoursId, [...(correctionsOf.get(c.hoursId) ?? []), c]);
+  for (const c of await openCorrections(conn, chefId)) correctionsOf.set(c.hoursId, [...(correctionsOf.get(c.hoursId) ?? []), c]);
   const correctionLine = (c: Correction): PayrollLine => ({
     correctionId: c.correctionId,
     amountCents: c.chefDelta,
     clientAmountCents: c.clientDelta,
   });
 
-  const preview: PayrollPreview = { included: [], toChoose: [], ownInvoice: [], corrections: [], claims: [] };
-  for (const { workedMinutes, chefRateCents, clientRateCents, employmentType, ...row } of rows) {
-    // An unknown type goes along: only `zzp` and `both` can send an invoice in the portal.
-    const group =
-      employmentType === "zzp" ? "ownInvoice" : employmentType === "both" ? "toChoose" : "included";
+  const hours = rows.map(({ workedMinutes, chefRateCents, clientRateCents, ...row }): OpenHours => {
     const corrections = correctionsOf.get(row.hoursId) ?? [];
+    const chefCents = computeChefAmountCents(workedMinutes, chefRateCents) + row.chefSurchargeCents;
     const approved: PayrollLine = {
       shiftHoursId: row.hoursId,
-      amountCents: computeChefAmountCents(workedMinutes, chefRateCents) + row.chefSurchargeCents,
+      amountCents: chefCents,
       clientAmountCents: computeChefAmountCents(workedMinutes, clientRateCents) + row.clientSurchargeCents,
     };
     const lines = [approved, ...corrections.map(correctionLine)];
-    preview[group].push({
+    return {
       ...row,
-      typeUnknown: employmentType === null,
+      typeUnknown: row.employmentType === null,
       corrected: corrections.length > 0,
+      reasons: corrections.map((c) => c.reason),
+      approved: { workedMinutes, chefRateCents, chefCents },
       chefCents: sumOf(lines, (l) => l.amountCents),
       clientCents: sumOf(lines, (l) => l.clientAmountCents),
       chefSurchargeCents: corrections.at(-1)?.newChefSurchargeCents ?? row.chefSurchargeCents,
       clientSurchargeCents: corrections.at(-1)?.newClientSurchargeCents ?? row.clientSurchargeCents,
       lines,
-    });
-  }
+    };
+  });
 
+  const afterPayroll: PayrollCorrection[] = [];
+  const afterInvoice: PayrollCorrection[] = [];
   for (const corrections of correctionsOf.values()) {
-    const { hoursId, chefId, chefName, clientName, shiftStart, hoursInPayroll } = corrections[0]!;
+    const { hoursId, chefId, chefName, clientName, shiftStart, hoursInPayroll, onChefInvoice } = corrections[0]!;
     const chefCents = sumOf(corrections, (c) => c.chefDelta);
-    if (!hoursInPayroll || chefCents === 0) continue;
-    preview.corrections.push({
+    const follows = hoursInPayroll ? afterPayroll : onChefInvoice ? afterInvoice : null;
+    if (!follows || chefCents === 0) continue;
+    follows.push({
       hoursId,
       chefId,
       chefName,
@@ -244,8 +271,39 @@ export async function getPayrollPreview(period?: PayrollPeriod, conn: Conn = db)
       lines: corrections.map(correctionLine),
     });
   }
+  return { hours, afterPayroll, afterInvoice };
+}
+
+/** Everything that is approved and in no live batch, split by how the chef is paid. */
+export async function getPayrollPreview(period?: PayrollPeriod, conn: Conn = db): Promise<PayrollPreview> {
+  const { hours, afterPayroll } = await openHours({ period }, conn);
+  const preview: PayrollPreview = { included: [], toChoose: [], ownInvoice: [], corrections: afterPayroll, claims: [] };
+  for (const h of hours) {
+    // An unknown type goes along: only `zzp` and `both` can send an invoice in the portal.
+    const group = h.employmentType === "zzp" ? "ownInvoice" : h.employmentType === "both" ? "toChoose" : "included";
+    preview[group].push(h);
+  }
   preview.claims = await listOpenClaims(conn);
   return preview;
+}
+
+/**
+ * Keep hours, with their corrections, and claims for this transaction. Whoever pays for work holds it
+ * this way and then looks again what is open. Always the hours first, and always in order of id.
+ */
+export async function holdWork(work: { hoursIds: string[]; claimIds: string[] }, tx: TxConn): Promise<void> {
+  await tx
+    .select({ id: shiftHours.id })
+    .from(shiftHours)
+    .where(inArray(shiftHours.id, work.hoursIds))
+    .orderBy(asc(shiftHours.id))
+    .for("update");
+  await tx
+    .select({ id: chefExpenseClaims.id })
+    .from(chefExpenseClaims)
+    .where(inArray(chefExpenseClaims.id, work.claimIds))
+    .orderBy(asc(chefExpenseClaims.id))
+    .for("update");
 }
 
 export type BatchMade =
@@ -290,22 +348,11 @@ export async function createPayrollBatch(args: {
           })),
       };
     };
-    // Hold the hours and the claims, then look again: another batch or a correction may just have been first.
+    // Hold it, then look again: another batch, an invoice of the chef or a correction may just have been first.
     const seen = await pick();
     const hoursIds = seen.hours.map((h) => h.hoursId);
     const claimIds = seen.claims.map((c) => c.claimId);
-    await tx
-      .select({ id: shiftHours.id })
-      .from(shiftHours)
-      .where(inArray(shiftHours.id, hoursIds))
-      .orderBy(asc(shiftHours.id))
-      .for("update");
-    await tx
-      .select({ id: chefExpenseClaims.id })
-      .from(chefExpenseClaims)
-      .where(inArray(chefExpenseClaims.id, claimIds))
-      .orderBy(asc(chefExpenseClaims.id))
-      .for("update");
+    await holdWork({ hoursIds, claimIds }, tx);
     const now = await pick();
     const items = [
       ...now.hours.filter((h) => hoursIds.includes(h.hoursId)),

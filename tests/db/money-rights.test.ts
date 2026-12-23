@@ -7,7 +7,8 @@ import { eq } from "drizzle-orm";
 import * as payments from "@/app/(admin)/admin/business/betalingen/actions";
 import { POST as downloadBankFile } from "@/app/(admin)/admin/business/betalingen/[id]/sepa.xml/route";
 import BetalingenPage from "@/app/(admin)/admin/business/betalingen/page";
-import { decideAction } from "@/app/(admin)/admin/business/chef-invoices/actions";
+import { approveAction, decideAction } from "@/app/(admin)/admin/business/chef-invoices/actions";
+import ChefInvoicePage from "@/app/(admin)/admin/business/chef-invoices/[id]/page";
 import ChefRequestsPage from "@/app/(admin)/admin/business/chef-requests/page";
 import HoursDetailPage from "@/app/(admin)/admin/business/hours/[id]/page";
 import ChefInvoicesPage from "@/app/(admin)/admin/business/chef-invoices/page";
@@ -128,7 +129,8 @@ const everyAction = (o: Office): Record<string, () => Promise<unknown>> => ({
   "close a payroll batch": () => payroll.markExportedAction(form({ batchId: o.batchId })),
   "cancel a payroll batch": () => payroll.cancelBatchAction(form({ batchId: o.batchId })),
   "settle a claim outside the system": () => payroll.settleClaimAction(form({ claimId: o.claimId })),
-  "approve a chef invoice": () => decideAction(form({ id: o.submittedId, decision: "approved" })),
+  "approve a chef invoice": () =>
+    approveAction(null, form({ id: o.submittedId, vatEur: "0", approvalReason: "Proefdag, zo afgesproken" })),
   "reject a chef invoice": () => decideAction(form({ id: o.submittedId, decision: "rejected" })),
   "mark a chef invoice paid": () => decideAction(form({ id: o.approvedId, decision: "paid" })),
   "make a payment batch": () =>
@@ -189,6 +191,7 @@ const allPages = async (o: Office) => {
     await InvoicePage({ params: Promise.resolve({ id: o.invoiceId }), ...props({}) }),
     await PayrollPage(props({ van: october.periodStart, tot: october.periodEnd })),
     await ChefInvoicesPage(props({})),
+    await ChefInvoicePage({ params: Promise.resolve({ id: o.submittedId }) }),
     await BetalingenPage(props({})),
   ];
   return pages.map(show);

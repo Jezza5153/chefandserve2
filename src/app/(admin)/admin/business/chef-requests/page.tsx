@@ -11,19 +11,26 @@ import { redirect } from "next/navigation";
 
 import { Icon } from "@/components/admin/icons";
 import { AnswerForm, type AnswerAction } from "@/components/forms/AnswerForm";
-import { fieldClass, MoneyInput } from "@/components/forms/Fields";
+import { fieldClass } from "@/components/forms/Fields";
 import {
+  changePassedOnAmount,
   decideExpenseClaim,
   decideVacationRequest,
+  listPassableClaims,
   listPendingChefRequests,
   type ClaimRefusal,
+  type PassableClaim,
+  type PassOnRefusal,
 } from "@/lib/domain/chef-requests";
 import { CATEGORIE_LABEL } from "@/lib/domain/expense-claims";
+import { assertImpersonationAllowed } from "@/lib/domain/impersonation";
 import { formatDutchDay, formatDutchRange } from "@/lib/dutch-time";
 import { euroError, parseEuroCents } from "@/lib/euro";
 import { formatEuro } from "@/lib/hours-labels";
 import { hasPermission, requirePermission } from "@/lib/permissions";
 import { r2IsConfigured } from "@/lib/r2";
+
+import { PassOnAmount } from "./PassOnAmount";
 
 export const metadata = { title: "Chef-verzoeken" };
 export const dynamic = "force-dynamic";
@@ -47,7 +54,17 @@ const CLAIM_NOT_SAVED: Record<ClaimRefusal, string> = {
   "bad-sell-amount": "Niet opgeslagen: vul in wat de klant betaalt, of haal het vinkje bij doorbelasten weg.",
 };
 
+/** The same for the amount a client pays, by the reason of `changePassedOnAmount`. */
+const AMOUNT_NOT_SAVED: Record<PassOnRefusal, string> = {
+  "not-approved": "Niet opgeslagen: deze declaratie is niet goedgekeurd.",
+  "no-client": "Niet opgeslagen: deze declaratie hoort bij geen klant, dus niemand kan hem betalen.",
+  "bad-sell-amount": "Niet opgeslagen: vul een bedrag boven nul in. Betaalt de klant niets, laat het veld dan leeg.",
+  "on-invoice": "Niet opgeslagen: deze kosten staan al op een factuur die vaststaat. Klopt die niet, maak dan een creditfactuur.",
+  changed: "Niet opgeslagen: deze declaratie is intussen veranderd. Ververs de pagina.",
+};
+
 const SAVED: Record<string, string> = {
+  "amount-changed": "Bedrag voor de klant opgeslagen. Voor de chef verandert er niets.",
   approved:
     "Declaratie goedgekeurd. De chef heeft bericht gekregen. Uitbetalen doe je bij Payroll. Een zzp-chef zet het bedrag op zijn eigen factuur.",
   rejected: "Declaratie afgewezen. De chef heeft bericht gekregen.",
@@ -88,6 +105,22 @@ async function decideExpense(_previous: string | null, formData: FormData): Prom
   if (!res.ok) return CLAIM_NOT_SAVED[res.reason];
   revalidatePath("/admin/business/chef-requests");
   redirect(`/admin/business/chef-requests?ok=${decision}`);
+}
+
+async function changeAmount(_previous: string | null, formData: FormData): Promise<string | null> {
+  "use server";
+  const session = await requirePermission("payroll", "write");
+  await assertImpersonationAllowed(); // it can change an invoice of the client
+  const sell = parseEuroCents(formData.get("sellAmountEur"));
+  if (sell.error) return `Bedrag voor de klant: ${euroError(sell.error)}`;
+  const res = await changePassedOnAmount({
+    claimId: String(formData.get("id") ?? ""),
+    sellAmountCents: sell.cents,
+    actorUserId: session.user.id,
+  });
+  if (!res.ok) return AMOUNT_NOT_SAVED[res.reason];
+  revalidatePath("/admin/business/chef-requests");
+  redirect("/admin/business/chef-requests?ok=amount-changed");
 }
 
 const APPROVE = "rounded-full bg-emerald-600 px-3 py-1 text-xs font-medium text-white hover:bg-emerald-700";
@@ -159,7 +192,7 @@ function DecideClaim({ claim, action }: { claim: Claim; action: AnswerAction }) 
           </label>
           <label className="mt-2 hidden peer-checked:block">
             <span className="mb-1 block text-xs text-ink-700">Bedrag voor de klant in euro, excl. btw</span>
-            <MoneyInput name="sellAmountEur" cents={claim.amountCents} />
+            <PassOnAmount costCents={claim.amountCents} cents={claim.amountCents} />
           </label>
         </div>
         <div className="col-span-full">
@@ -176,6 +209,51 @@ function DecideClaim({ claim, action }: { claim: Claim; action: AnswerAction }) 
   );
 }
 
+/** Approved costs that are on no issued invoice: what the client pays can still change. */
+function PassedOnCosts({ claims, action }: { claims: PassableClaim[]; action: AnswerAction | null }) {
+  return (
+    <section className="mt-6 rounded-lg border border-ink-200 bg-white p-5">
+      <h2 className="font-ui text-[10px] uppercase tracking-[0.18em] text-ink-500">Goedgekeurde kosten: wat de klant betaalt</h2>
+      <p className="mt-1 text-xs text-ink-500">
+        Dit kan veranderen tot de factuur met deze kosten vaststaat. Laat het veld leeg als wij de kosten zelf dragen.
+      </p>
+      <ul className="mt-3 divide-y divide-ink-100">
+        {claims.map((c) => (
+          <li key={c.id} className="flex flex-wrap items-start justify-between gap-3 py-3 text-sm">
+            <div className="min-w-0">
+              <p className="font-medium text-ink-900">
+                {c.chefName} · {CATEGORIE_LABEL[c.category] ?? c.category} · {formatEuro(c.amountCents)}
+              </p>
+              <p className="text-xs text-ink-500">
+                {c.clientName} betaalt {c.sellAmountCents === null ? "niets" : `${formatEuro(c.sellAmountCents)} excl. btw`}
+                {c.description ? ` · ${c.description}` : ""}
+                {c.draftInvoiceId ? (
+                  <>
+                    {" · "}
+                    <Link href={`/admin/business/invoices/${c.draftInvoiceId}`} className="text-burgundy underline">
+                      staat op een conceptfactuur
+                    </Link>
+                  </>
+                ) : null}
+              </p>
+            </div>
+            {action ? (
+              <AnswerForm key={c.sellAmountCents} action={action} className="w-64 max-w-full space-y-2">
+                <input type="hidden" name="id" value={c.id} />
+                <label className="block">
+                  <span className="mb-1 block text-xs text-ink-700">Bedrag voor de klant in euro, excl. btw</span>
+                  <PassOnAmount costCents={c.amountCents} cents={c.sellAmountCents} />
+                </label>
+                <button className={APPROVE}>Opslaan</button>
+              </AnswerForm>
+            ) : null}
+          </li>
+        ))}
+      </ul>
+    </section>
+  );
+}
+
 export default async function AdminChefRequestsPage({
   searchParams,
 }: {
@@ -187,6 +265,7 @@ export default async function AdminChefRequestsPage({
   const pending = await listPendingChefRequests();
   const vacation = pending.vacation.filter((r) => seesMoney || r.kind === "time_off");
   const expenses = seesMoney ? pending.expenses : [];
+  const passable = seesMoney ? await listPassableClaims() : [];
   const total = vacation.length + expenses.length;
 
   const sp = await searchParams;
@@ -296,6 +375,8 @@ export default async function AdminChefRequestsPage({
           ) : null}
         </div>
       )}
+
+      {passable.length > 0 ? <PassedOnCosts claims={passable} action={mayDecideMoney ? changeAmount : null} /> : null}
 
       <p className="mt-6 flex items-center gap-1.5 text-xs text-ink-400">
         <Icon name="info" className="h-3.5 w-3.5" />

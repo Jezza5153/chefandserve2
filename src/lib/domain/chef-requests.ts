@@ -11,19 +11,25 @@
  * Approved time off blocks those days (`chef_availability`, source "time_off") in the same
  * transaction. It takes nobody off a shift: the office sees the booked shifts before it decides.
  */
-import { and, desc, eq, ne } from "drizzle-orm";
+import { and, desc, eq, gte, inArray, isNotNull, isNull, ne, or } from "drizzle-orm";
 
 import { db } from "@/lib/db/client";
 import {
   chefExpenseClaims,
   chefVacationRequests,
   chefs,
+  clients,
+  invoiceLines,
+  invoices,
+  placements,
+  shifts,
 } from "@/lib/db/schema";
 import { withTx } from "@/lib/db/tx";
 import { recordAuditCore, recordAuditFromRequest, stampFromRequest } from "@/lib/audit";
 import { bookedShifts, daysOf, periodProblem, writeChefDays, type BookedShift } from "@/lib/domain/chef-availability";
 import { CATEGORIE_LABEL, clientOfOwnShift, recentShiftsOf, type ClaimShift } from "@/lib/domain/expense-claims";
-import { amsterdamDayKey } from "@/lib/dutch-time";
+import { isOpenDraft, recomputeInvoiceTotals } from "@/lib/domain/invoice-lines";
+import { addDaysToKey, amsterdamDayKey, amsterdamMidnightUtc } from "@/lib/dutch-time";
 import { formatEuro } from "@/lib/hours-labels";
 import { createNotification, createNotificationsFanOut } from "@/lib/integrations";
 import { officeUserIds } from "@/lib/notifications";
@@ -303,6 +309,116 @@ export async function decideExpenseClaim(args: {
   return { ok: true };
 }
 
+/** How long an approved cost that we carry ourselves stays on the page, to pass it on after all. */
+const PASS_ON_DAYS = 60;
+
+/** An approved cost whose amount for the client can still change. */
+export type PassableClaim = {
+  id: string;
+  chefName: string;
+  clientName: string;
+  category: string;
+  description: string | null;
+  /** What the chef gets. */
+  amountCents: number;
+  /** What the client pays, excluding VAT. Null: nothing, we carry the cost ourselves. */
+  sellAmountCents: number | null;
+  /** It stands on a draft invoice, and changes there along with it. */
+  draftInvoiceId: string | null;
+};
+
+/**
+ * Approved costs of a client that are on no issued invoice yet: everything that is passed on, and what
+ * we carry ourselves when that was decided in the last 60 days. The last decided first.
+ */
+export async function listPassableClaims(now = new Date()): Promise<PassableClaim[]> {
+  const lately = amsterdamMidnightUtc(addDaysToKey(amsterdamDayKey(now), -PASS_ON_DAYS));
+  return db
+    .select({
+      id: chefExpenseClaims.id,
+      chefName: chefs.fullName,
+      clientName: clients.companyName,
+      category: chefExpenseClaims.category,
+      description: chefExpenseClaims.description,
+      amountCents: chefExpenseClaims.amountCents,
+      sellAmountCents: chefExpenseClaims.sellAmountCents,
+      draftInvoiceId: invoiceLines.invoiceId,
+    })
+    .from(chefExpenseClaims)
+    .innerJoin(chefs, eq(chefs.id, chefExpenseClaims.chefId))
+    .innerJoin(clients, eq(clients.id, chefExpenseClaims.clientId))
+    .leftJoin(invoiceLines, eq(invoiceLines.id, chefExpenseClaims.invoiceLineId))
+    .leftJoin(invoices, eq(invoices.id, invoiceLines.invoiceId))
+    .where(
+      and(
+        eq(chefExpenseClaims.status, "approved"),
+        or(isNotNull(chefExpenseClaims.sellAmountCents), gte(chefExpenseClaims.decidedAt, lately)),
+        or(isNull(chefExpenseClaims.invoiceLineId), isOpenDraft),
+      ),
+    )
+    .orderBy(desc(chefExpenseClaims.decidedAt), chefExpenseClaims.id);
+}
+
+/** Why the amount for the client was not changed. */
+export type PassOnRefusal = "not-approved" | "no-client" | "bad-sell-amount" | "on-invoice" | "changed";
+
+/**
+ * What the client pays for an approved cost, changed afterwards. Null: nothing, we carry it ourselves.
+ *
+ * Until the cost is on an issued invoice. On a draft the line changes along with it, or goes. What
+ * the chef gets does not change, and nor does a payroll batch that exists.
+ */
+export async function changePassedOnAmount(args: {
+  claimId: string;
+  sellAmountCents: number | null;
+  actorUserId: string;
+}): Promise<{ ok: true } | { ok: false; reason: PassOnRefusal }> {
+  const { claimId, sellAmountCents } = args;
+  if (sellAmountCents !== null && (!Number.isInteger(sellAmountCents) || sellAmountCents <= 0)) {
+    return { ok: false, reason: "bad-sell-amount" };
+  }
+  const stamp = await stampFromRequest({
+    userId: args.actorUserId,
+    action: "chef_expense_claim.sell_amount_changed",
+    resource: "chef_expense_claims",
+    resourceId: claimId,
+    after: { sellAmountCents },
+  });
+  const mine = eq(chefExpenseClaims.id, claimId);
+  const refused = await withTx(async (tx): Promise<PassOnRefusal | null> => {
+    // The invoice before the claim, as everywhere. So first look on which invoice it stands.
+    const [on] = await tx
+      .select({ lineId: invoiceLines.id, invoiceId: invoiceLines.invoiceId })
+      .from(chefExpenseClaims)
+      .innerJoin(invoiceLines, eq(invoiceLines.id, chefExpenseClaims.invoiceLineId))
+      .where(mine);
+    if (on) {
+      const [draft] = await tx
+        .select({ id: invoices.id })
+        .from(invoices)
+        .where(and(eq(invoices.id, on.invoiceId), isOpenDraft))
+        .for("update");
+      if (!draft) return "on-invoice";
+    }
+    const [claim] = await tx.select().from(chefExpenseClaims).where(mine).for("update");
+    if (claim?.status !== "approved") return "not-approved";
+    if (claim.invoiceLineId !== (on?.lineId ?? null)) return "changed";
+    if (!claim.clientId) return "no-client";
+
+    await tx.update(chefExpenseClaims).set({ sellAmountCents, updatedAt: new Date() }).where(mine);
+    if (on) {
+      const line = eq(invoiceLines.id, on.lineId);
+      // The database takes a removed line off the claim itself.
+      if (sellAmountCents === null) await tx.delete(invoiceLines).where(line);
+      else await tx.update(invoiceLines).set({ amountCents: sellAmountCents }).where(line);
+      await recomputeInvoiceTotals(on.invoiceId, tx);
+    }
+    await recordAuditCore({ ...stamp, before: { sellAmountCents: claim.sellAmountCents } }, tx);
+    return null;
+  });
+  return refused ? { ok: false, reason: refused } : { ok: true };
+}
+
 /* -------------------------------------------------------------------------- */
 /* Shared                                                                      */
 /* -------------------------------------------------------------------------- */
@@ -391,10 +507,41 @@ export async function listPendingChefRequests(): Promise<{
       return chefId === r.chefId && r.startDate !== null && day >= r.startDate && day <= (r.endDate ?? r.startDate);
     });
 
-  // For a cost: the shifts it can belong to.
+  // For a cost: the shifts it can belong to. The shift on the claim itself counts however old it is.
   const shiftsOf = await recentShiftsOf([...new Set(exp.map((c) => c.chefId))]);
+  const recent = (c: (typeof exp)[number]) => shiftsOf.get(c.chefId) ?? [];
+  const older = await shiftsOnClaims(exp.filter((c) => c.shiftId && !recent(c).some((s) => s.shiftId === c.shiftId)).map((c) => c.id));
   return {
     vacation: vac.map((r) => ({ ...r, booked: during(r) })),
-    expenses: exp.map((c) => ({ ...c, shifts: shiftsOf.get(c.chefId) ?? [] })),
+    expenses: exp.map((c) => {
+      const own = older.get(c.id);
+      return { ...c, shifts: own ? [...recent(c), own] : recent(c) };
+    }),
   };
+}
+
+/** Per claim the shift that stands on it, when the chef worked that shift. */
+async function shiftsOnClaims(claimIds: string[]): Promise<Map<string, ClaimShift>> {
+  if (claimIds.length === 0) return new Map();
+  const rows = await db
+    .select({
+      claimId: chefExpenseClaims.id,
+      shiftId: shifts.id,
+      clientId: shifts.clientId,
+      clientName: clients.companyName,
+      startsAt: shifts.startsAt,
+    })
+    .from(chefExpenseClaims)
+    .innerJoin(shifts, eq(shifts.id, chefExpenseClaims.shiftId))
+    .innerJoin(clients, eq(clients.id, shifts.clientId))
+    .innerJoin(
+      placements,
+      and(
+        eq(placements.shiftId, shifts.id),
+        eq(placements.chefId, chefExpenseClaims.chefId),
+        inArray(placements.status, ["confirmed", "completed"]),
+      ),
+    )
+    .where(and(inArray(chefExpenseClaims.id, claimIds), ne(shifts.status, "cancelled")));
+  return new Map(rows.map(({ claimId, ...shift }) => [claimId, shift]));
 }

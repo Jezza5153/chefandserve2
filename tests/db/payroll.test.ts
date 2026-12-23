@@ -14,9 +14,12 @@ import PayrollPage from "@/app/(admin)/admin/business/payroll/page";
 import { db } from "@/lib/db/client";
 import {
   chefExpenseClaims,
+  chefInvoiceItems,
+  chefInvoices,
   chefs,
   payrollBatches,
   payrollBatchLines,
+  shiftHourCorrections,
   shiftHours,
   shiftHourSurcharges,
 } from "@/lib/db/schema";
@@ -190,6 +193,30 @@ test("a chef who works both ways goes along only for the shifts somebody ticked"
   const [batch] = await batches();
   assert.deepEqual(await linesOf(batch!.id), [first.hours.id]);
   assert.match(read(await page()), new RegExp(`Kies per dienst.*${second.chef.fullName} ·`));
+});
+
+test("what stands on an invoice of the chef is not for payroll, nor is what was corrected after it", async () => {
+  await signIn({ role: "owner" });
+  const invoiced = await hoursOf("both", 5);
+  const open = await hoursOf("both", 6);
+  await db.update(shiftHours).set({ chefId: invoiced.chef.id }).where(eq(shiftHours.id, open.hours.id));
+  const [invoice] = await db
+    .insert(chefInvoices)
+    .values({ chefId: invoiced.chef.id, amountCents: 22_400, status: "approved" })
+    .returning();
+  await db.insert(chefInvoiceItems).values({ chefInvoiceId: invoice!.id, shiftHoursId: invoiced.hours.id, amountCents: 22_400 });
+  await db.insert(shiftHourCorrections).values({
+    originalShiftHoursId: invoiced.hours.id, correctionType: "time_change", reason: "Langer gewerkt",
+    deltaChefAmountCents: 2_800, deltaClientAmountCents: 4_500, status: "approved",
+  });
+
+  const html = show(await page());
+  assert.ok(html.includes(open.hours.id));
+  assert.ok(!html.includes(invoiced.hours.id));
+  assert.match(await make([invoiced.hours.id, open.hours.id]), /ok=created/);
+  const [batch] = await batches();
+  assert.deepEqual(await linesOf(batch!.id), [open.hours.id]);
+  assert.equal(batch!.totalChefCostCents, 22_400);
 });
 
 test("the page counts approved hours outside the chosen period", async () => {

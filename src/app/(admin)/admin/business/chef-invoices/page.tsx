@@ -1,11 +1,15 @@
 /**
  * /admin/business/chef-invoices — CHEF-PR7. The office queue for ZZP chef
- * self-bills: submitted → approve/reject, approved → mark paid. Looking is
+ * self-bills: submitted → approve/reject on ./[id], approved → mark paid. Looking is
  * cockpit.read; see ./actions for who decides. Decisions are atomic (guarded on
  * status), audited, and notify the chef. Distinct from klant-billing
  * (/admin/business/invoices, invoicing-chat lane).
  */
+import Link from "next/link";
+
+import { SubmitButton } from "@/components/forms/SubmitButton";
 import { listPendingChefInvoices } from "@/lib/domain/chef-invoices";
+import { formatDutchDay } from "@/lib/dutch-time";
 import { formatEuro } from "@/lib/hours-labels";
 import { hasPermission, requirePermission } from "@/lib/permissions";
 import { r2IsConfigured } from "@/lib/r2";
@@ -15,51 +19,24 @@ import { decideAction } from "./actions";
 export const metadata = { title: "ZZP-facturen" };
 export const dynamic = "force-dynamic";
 
-function Btn({ id, decision, label, tone }: { id: string; decision: string; label: string; tone: "go" | "no" }) {
-  return (
-    <form action={decideAction}>
-      <input type="hidden" name="id" value={id} />
-      <input type="hidden" name="decision" value={decision} />
-      <button
-        className={`rounded-full px-3 py-1 text-xs font-medium ${
-          tone === "go"
-            ? "bg-emerald-600 text-white hover:bg-emerald-700"
-            : "border border-burgundy/30 text-burgundy hover:bg-burgundy/10"
-        }`}
-      >
-        {label}
-      </button>
-    </form>
-  );
-}
+const SAVED: Record<string, string> = {
+  approved: "Factuur goedgekeurd. Betalen doe je bij Betalingen, of hieronder als het geld al weg is.",
+  rejected: "Factuur afgewezen. De chef heeft bericht gekregen en kan een nieuwe sturen.",
+  paid: "Factuur gemarkeerd als betaald. De chef heeft bericht gekregen.",
+};
 
-/** Reject with an optional reason (the chef sees it on /chef/facturen). */
-function RejectBtn({ id }: { id: string }) {
-  return (
-    <form action={decideAction} className="flex items-center gap-1.5">
-      <input type="hidden" name="id" value={id} />
-      <input type="hidden" name="decision" value="rejected" />
-      <input
-        name="decisionNote"
-        placeholder="reden (optioneel)"
-        className="w-32 rounded-md border border-ink-200 px-2 py-1 text-xs focus:border-burgundy focus:outline-none"
-      />
-      <button className="rounded-full border border-burgundy/30 px-3 py-1 text-xs font-medium text-burgundy hover:bg-burgundy/10">
-        Afwijzen
-      </button>
-    </form>
-  );
-}
+const day = (key: string) => formatDutchDay(key, { day: "numeric", month: "short", year: "numeric" });
 
 export default async function AdminChefInvoicesPage({
   searchParams,
 }: {
-  searchParams: Promise<{ error?: string }>;
+  searchParams: Promise<{ error?: string; ok?: string }>;
 }) {
   const session = await requirePermission("cockpit", "read");
   const mayDecide = await hasPermission(session, "payroll", "write");
   const mayPay = await hasPermission(session, "payroll", "pay");
-  const { error } = await searchParams;
+  const { error, ok } = await searchParams;
+  const saved = ok && Object.hasOwn(SAVED, ok) ? SAVED[ok] : null;
   const rows = await listPendingChefInvoices();
 
   const canOpen = r2IsConfigured();
@@ -69,9 +46,15 @@ export default async function AdminChefInvoicesPage({
       <p className="font-ui text-[11px] uppercase tracking-[0.18em] text-burgundy">ZZP-facturen</p>
       <h1 className="mt-2 font-serif text-3xl text-ink-900">Facturen van ZZP-chefs</h1>
       <p className="mt-3 max-w-prose text-sm text-ink-700">
-        Zelf-facturen van ZZP-chefs voor gewerkte uren. Goedkeuren → daarna markeren als
-        betaald. Dit staat los van de klant-facturatie.
+        Zelf-facturen van ZZP-chefs voor gewerkte uren. Leg een factuur eerst naast het goedgekeurde
+        werk, keur hem goed en betaal hem daarna. Dit staat los van de klant-facturatie.
       </p>
+
+      {saved ? (
+        <p role="status" className="mt-4 rounded border border-emerald-200 bg-emerald-50 px-4 py-2 text-sm text-emerald-800">
+          {saved}
+        </p>
+      ) : null}
 
       {error ? (
         <p className="mt-4 rounded border border-burgundy/30 bg-burgundy/5 px-4 py-2 text-sm text-burgundy">
@@ -97,7 +80,9 @@ export default async function AdminChefInvoicesPage({
                   </span>
                 </p>
                 <p className="text-xs text-ink-500">
-                  {r.periodFrom ? `${r.periodFrom}${r.periodTo ? ` – ${r.periodTo}` : ""}` : "geen periode"}
+                  {r.periodFrom || r.periodTo
+                    ? [r.periodFrom, r.periodTo].map((key) => (key ? day(key) : "…")).join(" – ")
+                    : "geen periode"}
                   {r.reference ? ` · ${r.reference}` : ""}
                   {r.invoiceR2Key && canOpen ? (
                     <>
@@ -109,18 +94,23 @@ export default async function AdminChefInvoicesPage({
                   ) : r.invoiceR2Key ? " · PDF bijgevoegd" : ""}
                 </p>
               </div>
-              <div className="flex shrink-0 gap-2">
-                {r.status === "submitted" ? (
-                  mayDecide ? (
-                    <>
-                      <Btn id={r.id} decision="approved" label="Goedkeuren" tone="go" />
-                      <RejectBtn id={r.id} />
-                    </>
-                  ) : null
-                ) : r.paymentBatch ? (
+              <div className="flex shrink-0 flex-wrap items-center gap-2">
+                <Link
+                  href={`/admin/business/chef-invoices/${r.id}`}
+                  className="rounded-full border border-ink-200 px-3 py-1 text-xs font-medium text-ink-700 hover:bg-bg-gray"
+                >
+                  {r.status === "submitted" && mayDecide ? "Controleren en beslissen" : "Bekijken"}
+                </Link>
+                {r.paymentBatch ? (
                   <span className="text-xs text-ink-500">Wordt betaald met {r.paymentBatch}</span>
-                ) : mayPay ? (
-                  <Btn id={r.id} decision="paid" label="Markeer betaald" tone="go" />
+                ) : r.status === "approved" && mayPay ? (
+                  <form action={decideAction}>
+                    <input type="hidden" name="id" value={r.id} />
+                    <input type="hidden" name="decision" value="paid" />
+                    <SubmitButton className="rounded-full bg-emerald-600 px-3 py-1 text-xs font-medium text-white hover:bg-emerald-700">
+                      Markeer betaald
+                    </SubmitButton>
+                  </form>
                 ) : null}
               </div>
             </li>
