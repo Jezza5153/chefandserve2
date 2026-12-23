@@ -7,7 +7,7 @@
 > **No other document may state a number** — link to a section of this file instead.
 > If you are about to type a count into a doc, you are in the wrong file.
 
-Generated from commit `3e0c088`.
+Generated from commit `8fb82df`.
 
 ## Schema
 
@@ -67,23 +67,24 @@ Generated from commit `3e0c088`.
 
 ## AI tools
 
-- **128** tools defined via `defineTool` across `src/lib/ai/tools/`
-- Registries: **117** owner (`ALL_TOOLS`) · **6** chef · **5** klant (`portal-index.ts`)
-- By risk tier: **6** financial · **23** outbound · **91** read · **8** self
+- **126** tools defined via `defineTool` across `src/lib/ai/tools/`
+- Registries: **115** owner (`ALL_TOOLS`) · **6** chef · **5** klant (`portal-index.ts`)
+- Only there when `AI_ACTS` names their area (`tools/acting/`): **0**
+- By risk tier: **6** financial · **21** outbound · **91** read · **8** self
   - `read` needs no confirmation; `outbound` and `financial` require an HMAC confirm token.
 
 <details><summary>All tool names</summary>
 
-`agenda.remember` · `agenda.vandaag` · `audit.search` · `board.recent` · `briefing.daily` · `business.overview` · `chefs.approve_profile_change` · `chefs.at_risk` · `chefs.availability` · `chefs.create` · `chefs.dossier` · `chefs.enrich_from_cv` · `chefs.feedback` · `chefs.find` · `chefs.history_at_client` · `chefs.intel_snapshot` · `chefs.list_profile_changes` · `chefs.match_requirement` · `chefs.momenten` · `chefs.pending_cv_suggestions` · `chefs.profile_completeness` · `chefs.reachability` · `chefs.reject_profile_change` · `chefs.request_profile_data` · `chefs.semantic_search` · `chefs.send_availability_reminder` · `chefs.set_availability` · `chefs.trends` · `chefs.uitbetalingen` · `chefs.update_contact` · `chefs.work_summary` · `client_onboarding.missing` · `clients.contacts` · `clients.create` · `clients.decide_shift_request` · `clients.dossier` · `clients.find` · `clients.health` · `clients.history` · `clients.intel_snapshot` · `clients.loss_making` · `clients.overpromise` · `clients.reachability` · `clients.save_contact` · `clients.semantic_search` · `clients.shift_requests` · `clients.shift_templates` · `clients.signoff_backlog` · `clients.stil` · `contacts.log` · `contacts.timeline` · `demand.forecast` · `documents.expiring` · `documents.list_for_chef` · `documents.to_review` · `email.send` · `email.send_to_chef` · `email.send_to_client` · `email.status` · `escalations.list` · `feedback.review` · `hours.approve` · `hours.detail` · `hours.list_awaiting_approval` · `hours.reject` · `hours.send_reminder` · `inbound.list` · `inboxes.grant_access` · `inboxes.list` · `inboxes.revoke_access` · `insights.leaderboards` · `intake.convert` · `intake.list` · `integrations.health` · `invoicing.open` · `invoicing.unbilled` · `knowledge.search` · `match.intel` · `memory.forget` · `memory.list` · `memory.remember` · `mijn.beoordeling` · `mijn.beschikbaarheid` · `mijn.diensten` · `mijn.documenten` · `mijn.profiel` · `mijn.uren` · `onboarding.missing` · `onboarding.request_missing` · `onze.aanvragen` · `onze.dienst_detail` · `onze.diensten` · `onze.uren` · `onze.vaste_diensten` · `ops.history` · `payroll.read` · `placements.cancel` · `placements.complete` · `placements.confirm` · `placements.propose` · `placements.reply` · `planner.cockpit` · `privacy.list_requests` · `rates.card` · `ratings.trends` · `reminders.complete` · `reminders.create` · `reminders.list` · `reports.business_kpi` · `reports.chefs` · `reports.clients` · `reports.planned_vs_actual` · `reports.platform_kpi` · `risks.scan` · `roster.autofill` · `roster.copy_last_week` · `roster.overview` · `roster.publish` · `shifts.create` · `shifts.detail` · `shifts.find` · `shifts.interested_chefs` · `shifts.margin` · `shifts.open_soon` · `shifts.suggest_chefs` · `shifts.update` · `system.health` · `watchdog.findings`
+`agenda.remember` · `agenda.vandaag` · `audit.search` · `board.recent` · `briefing.daily` · `business.overview` · `chefs.approve_profile_change` · `chefs.at_risk` · `chefs.availability` · `chefs.create` · `chefs.dossier` · `chefs.enrich_from_cv` · `chefs.feedback` · `chefs.find` · `chefs.history_at_client` · `chefs.intel_snapshot` · `chefs.list_profile_changes` · `chefs.match_requirement` · `chefs.momenten` · `chefs.pending_cv_suggestions` · `chefs.profile_completeness` · `chefs.reachability` · `chefs.reject_profile_change` · `chefs.request_profile_data` · `chefs.semantic_search` · `chefs.send_availability_reminder` · `chefs.set_availability` · `chefs.trends` · `chefs.uitbetalingen` · `chefs.update_contact` · `chefs.work_summary` · `client_onboarding.missing` · `clients.contacts` · `clients.create` · `clients.decide_shift_request` · `clients.dossier` · `clients.find` · `clients.health` · `clients.history` · `clients.intel_snapshot` · `clients.loss_making` · `clients.overpromise` · `clients.reachability` · `clients.save_contact` · `clients.semantic_search` · `clients.shift_requests` · `clients.shift_templates` · `clients.signoff_backlog` · `clients.stil` · `contacts.log` · `contacts.timeline` · `demand.forecast` · `documents.expiring` · `documents.list_for_chef` · `documents.to_review` · `email.send` · `email.send_to_chef` · `email.send_to_client` · `email.status` · `escalations.list` · `feedback.review` · `hours.approve` · `hours.detail` · `hours.list_awaiting_approval` · `hours.reject` · `hours.send_reminder` · `inbound.list` · `inboxes.list` · `insights.leaderboards` · `intake.convert` · `intake.list` · `integrations.health` · `invoicing.open` · `invoicing.unbilled` · `knowledge.search` · `match.intel` · `memory.forget` · `memory.list` · `memory.remember` · `mijn.beoordeling` · `mijn.beschikbaarheid` · `mijn.diensten` · `mijn.documenten` · `mijn.profiel` · `mijn.uren` · `onboarding.missing` · `onboarding.request_missing` · `onze.aanvragen` · `onze.dienst_detail` · `onze.diensten` · `onze.uren` · `onze.vaste_diensten` · `ops.history` · `payroll.read` · `placements.cancel` · `placements.complete` · `placements.confirm` · `placements.propose` · `placements.reply` · `planner.cockpit` · `privacy.list_requests` · `rates.card` · `ratings.trends` · `reminders.complete` · `reminders.create` · `reminders.list` · `reports.business_kpi` · `reports.chefs` · `reports.clients` · `reports.planned_vs_actual` · `reports.platform_kpi` · `risks.scan` · `roster.autofill` · `roster.copy_last_week` · `roster.overview` · `roster.publish` · `shifts.create` · `shifts.detail` · `shifts.find` · `shifts.interested_chefs` · `shifts.margin` · `shifts.open_soon` · `shifts.suggest_chefs` · `shifts.update` · `system.health` · `watchdog.findings`
 
 </details>
 
 ## Evals & smokes
 
-- **141** eval cases — 102 GOLDEN · 13 CHAOS · 6 MULTI · 20 SAFETY (`scripts/eval-ai.mts`)
+- **151** eval cases — 109 GOLDEN · 13 CHAOS · 6 MULTI · 23 SAFETY (`scripts/eval-ai.mts`, `scripts/lib/ai-cases/`)
   - These score **tool routing only**: the model picks a tool and nothing is executed. A tool that
     throws on every call still scores a pass. `scripts/eval-ai-answers.mts` scores the answers.
-- **118** smoke scripts — `scripts/smoke-*`
+- **123** smoke scripts — `scripts/smoke-*`
 
 ## Feature flags
 
