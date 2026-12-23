@@ -10,7 +10,7 @@
  * function signature stable — UI never changes when AI ships.
  */
 
-import { and, eq, inArray, isNull, lte, or, sql } from "drizzle-orm";
+import { and, asc, eq, inArray, isNull, lte, or, sql } from "drizzle-orm";
 
 import { db } from "@/lib/db/client";
 import { withTx, type TxConn } from "@/lib/db/tx";
@@ -39,7 +39,8 @@ import {
 import { skillTagLabel, skillTagOverlap } from "@/lib/domain/skill-tags";
 import { getClientPrefsForChefs, type ChefClientPrefKind } from "@/lib/domain/chef-client-prefs";
 import { type LatLng } from "@/lib/domain/geo";
-import { amsterdamCalendarDayUTC, formatDutchDay, formatDutchTime } from "@/lib/dutch-time";
+import { answerBefore, offerExpiresAt } from "@/lib/domain/offer-deadline";
+import { amsterdamCalendarDayUTC } from "@/lib/dutch-time";
 import { estimateTravel } from "@/lib/domain/travel";
 import { sendEmail, formatShiftWhen } from "@/lib/email";
 import { env } from "@/lib/env";
@@ -614,7 +615,9 @@ export async function findMatchesForShift(
         isNull(chefs.deletedAt),
         or(eq(chefs.status, "active"), eq(chefs.status, "onboarding"))!,
       ),
-    );
+    )
+    // Sorting on the score keeps this order for an equal score: the same list every time.
+    .orderBy(asc(chefs.fullName), asc(chefs.id));
 
   // 2. FLYWHEEL: explicit available:true = the chef THEMSELF confirmed this day. The
   // confirm-strip copy promises "sta je hoger bij het matchen" — this is the read half
@@ -848,12 +851,6 @@ export type ProposeOverride = { overriddenBy: string; reason: string };
 /** Only these may be turned into a new offer or a new draft. */
 const REOPENABLE: (typeof placements.$inferSelect)["status"][] = ["draft", "rejected", "cancelled"];
 
-/** Until when the chef can say yes, for in a message: "donderdag 1 juli 14:00". */
-function answerBefore(expiresAt: Date | null, startsAt: Date): string {
-  const last = expiresAt && expiresAt < startsAt ? expiresAt : startsAt;
-  return `${formatDutchDay(last, { weekday: "long", day: "numeric", month: "long" })} ${formatDutchTime(last)}`;
-}
-
 /**
  * Propose a chef for a shift. IDEMPOTENT against the
  * `placements_chef_shift_unique` (chefId, shiftId) index — re-proposing must
@@ -903,11 +900,8 @@ export async function proposePlacement(
   // A human may push through WITH a reason (audited); the AI propose-tool passes no
   // override and can therefore never bypass a check.
   const reason = overrideReason(options.override);
-  // CHEF-PR2 offer lifecycle: the proposal stays open for OFFER_EXPIRY_HOURS
-  // (default 24); past that while still 'proposed' it reads as "verlopen" and
-  // can no longer be accepted.
-  const expiryHours = Math.max(1, Number(env.OFFER_EXPIRY_HOURS) || 24); // never instant-expired
-  const expiresAt = new Date(now.getTime() + expiryHours * 3_600_000);
+  // Past this, while still 'proposed', it reads as "verlopen" and can no longer be accepted.
+  const expiresAt = offerExpiresAt(now);
   const result = await withTx(async (tx): Promise<ProposeResult> => {
     await lockForPlacement(tx, { chefId, shiftId });
     const [shift] = await tx.select({ status: shifts.status }).from(shifts).where(eq(shifts.id, shiftId)).limit(1);
@@ -945,9 +939,10 @@ export async function proposePlacement(
           confirmedAt: null,
           cancelledAt: null,
           completedAt: null,
-          // A fresh offer is unseen again, with a fresh deadline.
+          // A fresh offer is unseen again, with a fresh deadline, and there is nothing it differs from.
           seenAt: null,
           expiresAt,
+          changedFrom: null,
           updatedAt: now,
         },
         setWhere: or(
@@ -1020,6 +1015,7 @@ export async function sendProposalNotifications(placementId: string): Promise<vo
   if (!shift) return;
   const client = await db.query.clients.findFirst({ where: eq(clients.id, shift.clientId) });
   const role = formatShiftRole(shift.roleNeeded);
+  const rateCents = placement.chefRateCents ?? shift.chefRateCents;
 
   // 1. Chef email
   if (chef?.email) {
@@ -1033,7 +1029,7 @@ export async function sendProposalNotifications(placementId: string): Promise<vo
         shiftWhen: formatShiftWhen(shift.startsAt, shift.endsAt),
         shiftRole: role,
         shiftCity: shift.city,
-        shiftRateEur: shift.chefRateCents ? shift.chefRateCents / 100 : null,
+        shiftRateEur: rateCents ? rateCents / 100 : null,
         shiftNotes: shift.chefVisibleNotes,
         answerBefore: answerBefore(placement.expiresAt, shift.startsAt),
         placementUrl,
@@ -1210,6 +1206,7 @@ export async function draftPlacement(
           confirmedAt: null,
           cancelledAt: null,
           completedAt: null,
+          changedFrom: null,
           updatedAt: now,
         },
         setWhere: inArray(placements.status, REOPENABLE),

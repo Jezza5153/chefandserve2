@@ -2,8 +2,8 @@
  * GET /api/cron/shift-reminders — CHEF-PR4 shift-relative reminders.
  *
  * Reminds the chef before a CONFIRMED shift at three tiers: ~24h, ~2h, ~15min.
- * Each tier fires at most once per placement (audit_log breadcrumb idempotency —
- * the document-expiry/hours-reminders idiom, no schema change). We only ever send
+ * Each tier fires at most once per placement and start time (audit_log breadcrumb): a shift that
+ * moves gets its reminders again for the new time. We only ever send
  * the MOST-URGENT due tier, so a late-confirmed shift gets the 2h/start reminder,
  * never a stale 24h one; a tier whose moment has passed is skipped. In-app always; push for the
  * 2h + start tiers.
@@ -97,10 +97,15 @@ async function findDue() {
   const sent = new Set<string>();
   if (rows.length > 0) {
     const breadcrumbs = await db
-      .select({ placementId: auditLog.resourceId, tier: sql<string>`${auditLog.after}->>'tier'` })
+      .select({
+        placementId: auditLog.resourceId,
+        tier: sql<string>`${auditLog.after}->>'tier'`,
+        startsAt: sql<string | null>`${auditLog.after}->>'startsAt'`,
+      })
       .from(auditLog)
       .where(and(eq(auditLog.action, AUDIT_ACTION), inArray(auditLog.resourceId, rows.map((r) => r.placementId))));
-    for (const b of breadcrumbs) sent.add(`${b.placementId}:${b.tier}`);
+    // Without a start: written before the start was kept. That one counts for every time.
+    for (const b of breadcrumbs) sent.add(`${b.placementId}:${b.tier}:${b.startsAt ?? "any"}`);
   }
 
   // The most urgent tier each shift is in.
@@ -110,7 +115,9 @@ async function findDue() {
       const tier = TIERS.findLast((t) => hoursUntil <= t.hours)!;
       return { ...r, now, tier, late: hoursUntil < tier.until };
     })
-    .filter((r) => !sent.has(`${r.placementId}:${r.tier.key}`));
+    .filter((r) =>
+      [r.startsAt.toISOString(), "any"].every((start) => !sent.has(`${r.placementId}:${r.tier.key}:${start}`)),
+    );
   const due = open.filter((r) => !r.late);
   return { due, tooOld: open.length - due.length };
 }
@@ -129,13 +136,16 @@ function messageFor(r: DueReminder): { title: string; body: string } {
 }
 
 async function remind(r: DueReminder): Promise<"sent" | "already" | "failed"> {
+  const start = r.startsAt.toISOString();
   // Written down first, and only if it is not there yet: two schedulers call this route.
   const claimed = await db.execute(sql`
     INSERT INTO audit_log (action, resource, resource_id, after)
-    SELECT ${AUDIT_ACTION}, 'placements', ${r.placementId}, jsonb_build_object('tier', ${r.tier.key}::text)
+    SELECT ${AUDIT_ACTION}, 'placements', ${r.placementId},
+      jsonb_build_object('tier', ${r.tier.key}::text, 'startsAt', ${start}::text)
     WHERE NOT EXISTS (
       SELECT 1 FROM audit_log
       WHERE action = ${AUDIT_ACTION} AND resource_id = ${r.placementId} AND after->>'tier' = ${r.tier.key}
+        AND coalesce(after->>'startsAt', ${start}) = ${start}
     )
     RETURNING id`);
   const [line] = claimed.rows;

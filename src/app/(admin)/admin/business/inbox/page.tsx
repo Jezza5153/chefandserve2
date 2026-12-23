@@ -15,12 +15,16 @@ import { SHIFT_CHANGE_TOPICS } from "@/lib/client-shift-labels";
 import { formatDutchDateTime, formatDutchDay } from "@/lib/dutch-time";
 import { shownCostText } from "@/lib/domain/cancellation-cost";
 import { openPortalRequest } from "@/lib/domain/conversions";
+import { isImpersonating } from "@/lib/domain/impersonation";
 import { isErasedResubmission } from "@/lib/domain/privacy-subject";
 import { requestRoleLabel } from "@/lib/domain/request-role";
 import { decideShiftChangeRequest } from "@/lib/domain/shift-change-requests";
+import { newsInWords } from "@/lib/domain/shift-news";
 import { formatSegment, formatShiftRole } from "@/lib/labels";
-import { requirePermission } from "@/lib/permissions";
+import { hasPermission, requirePermission } from "@/lib/permissions";
 
+import { newsFrom, withNews } from "../shifts/[id]/shift-page-answers";
+import { peopleOnShift } from "../shifts/_components/people-on-shift";
 import { PortalRequests } from "./PortalRequests";
 
 export const metadata = { title: "Inbox" };
@@ -39,37 +43,46 @@ type FilterKind = "all" | "chef" | "client";
 async function decideShiftRequest(formData: FormData) {
   "use server";
   const session = await requirePermission("inbox", "triage");
+  if (await isImpersonating()) redirect("/admin/business/inbox?decided=viewing");
   const requestId = String(formData.get("requestId") ?? "");
   const decision =
     String(formData.get("decision") ?? "") === "approved" ? "approved" : "rejected";
   const decisionNotes = String(formData.get("decisionNotes") ?? "");
   if (!requestId) redirect("/admin/business/inbox");
+  // A yes changes or cancels a shift, and that takes more than the right to answer requests.
+  if (decision === "approved" && !(await hasPermission(session, "shifts", "write"))) {
+    redirect("/admin/business/inbox?decided=not-allowed");
+  }
   const res = await decideShiftChangeRequest({
     requestId,
     decidedBy: session.user.id,
     decision,
     decisionNotes,
   });
-  if (!res.ok) redirect(`/admin/business/inbox?decided=${res.error === "started" ? "started" : "gone"}`);
-  if (decision === "rejected") redirect("/admin/business/inbox?decided=rejected");
-  redirect(
-    `/admin/business/inbox?decided=${res.kind === "cancel" ? "cancelled" : "agreed"}&shift=${res.shiftId}`,
-  );
+  if (!res.ok) {
+    if (res.error === "edit_shift") redirect(editUrl(res.shiftId, requestId));
+    redirect(`/admin/business/inbox?decided=${res.error === "started" ? "started" : "gone"}`);
+  }
+  const decided = decision === "approved" ? "cancelled" : "rejected";
+  redirect(withNews(`/admin/business/inbox?decided=${decided}&shift=${res.shiftId}`, res.news));
 }
 
-const CHANGE_BY_HAND =
-  "Overleg met de chef, annuleer deze dienst en maak een nieuwe met de juiste gegevens.";
+/** Where a change request is approved: by making the change. */
+const editUrl = (shiftId: string, requestId: string) => `/admin/business/shifts/${shiftId}/bewerken?verzoek=${requestId}`;
 
 const CANCEL_TOO_LATE =
   "Deze dienst is al begonnen of voorbij, dus via dit verzoek kun je hem niet meer annuleren. Bel de klant en wijs het verzoek af. Is er echt niet gewerkt? Annuleer de dienst dan op de pagina van de dienst.";
+const CHANGE_TOO_LATE =
+  "Deze dienst is afgerond of geannuleerd en kan niet meer worden gewijzigd. Bel de klant en wijs het verzoek af.";
 
-/** What the last decision did, and what is left to do. */
+/** What the last decision did. */
 const DECIDED: Record<string, string> = {
-  agreed: `Akkoord gegeven. Er is nog niets aangepast. ${CHANGE_BY_HAND}`,
   cancelled: "De dienst is geannuleerd.",
   rejected: "Verzoek afgewezen. De dienst blijft zoals hij was.",
   started: `Er is niets veranderd. ${CANCEL_TOO_LATE}`,
   gone: "Er is niets veranderd: dit verzoek is al behandeld of bestaat niet meer.",
+  "not-allowed": "Er is niets veranderd: jij mag geen diensten wijzigen of annuleren. Vraag dit aan een collega die dat wel mag.",
+  viewing: "Er is niets veranderd: dit kan niet terwijl je met iemand meekijkt. Stop daar eerst mee.",
 };
 
 export default async function InboxPage({
@@ -81,10 +94,14 @@ export default async function InboxPage({
     clientId?: string;
     decided?: string;
     shift?: string;
+    told?: string;
+    missed?: string;
   }>;
 }) {
-  await requirePermission("inbox", "triage");
+  const session = await requirePermission("inbox", "triage");
+  const mayChangeShift = await hasPermission(session, "shifts", "write");
   const params = await searchParams;
+  const news = params.shift ? newsInWords(newsFrom(params, await peopleOnShift(params.shift))) : "";
   // Wave 3: per-klant drill-down from the clients list. When scoped to one klant we
   // show ALL of their requests (any status), chef submissions are irrelevant.
   const clientId = params.clientId?.trim() || null;
@@ -199,7 +216,9 @@ export default async function InboxPage({
   const pendingShiftRequests = openShiftRequests.map((q) => ({
     ...q,
     tooLate:
-      q.r.kind === "cancel" && q.shiftStatus !== "cancelled" && q.shiftStart.getTime() <= now,
+      q.r.kind === "cancel"
+        ? q.shiftStatus !== "cancelled" && q.shiftStart.getTime() <= now
+        : q.shiftStatus === "cancelled" || q.shiftStatus === "completed",
   }));
 
   type Row = {
@@ -267,7 +286,7 @@ export default async function InboxPage({
 
       {params.decided && DECIDED[params.decided] ? (
         <p className="mt-6 rounded border border-amber-300 bg-amber-50 px-4 py-2 text-sm text-amber-800">
-          {DECIDED[params.decided]}{" "}
+          {DECIDED[params.decided]} {news}{" "}
           {params.shift ? (
             <Link
               href={`/admin/business/shifts/${encodeURIComponent(params.shift)}`}
@@ -323,12 +342,24 @@ export default async function InboxPage({
                   </p>
                 ) : null}
                 <p className="mt-3 rounded bg-bg-gray px-3 py-2 text-xs text-ink-700">
-                  {tooLate
-                    ? CANCEL_TOO_LATE
-                    : r.kind === "cancel"
-                      ? "De dienst wordt meteen geannuleerd zodra je op “Dienst annuleren” drukt. De klant en alle chefs die gevraagd of ingepland zijn, krijgen bericht."
-                      : `Akkoord geven verandert niets aan de dienst. De klant leest: “Akkoord, wij passen het aan.” Dat doe je daarna zelf. ${CHANGE_BY_HAND}`}
+                  {r.kind === "cancel"
+                    ? tooLate
+                      ? CANCEL_TOO_LATE
+                      : !mayChangeShift
+                        ? "Akkoord betekent dat de dienst wordt geannuleerd. Vraag dit aan een collega die diensten mag wijzigen."
+                        : "De dienst wordt meteen geannuleerd zodra je op “Dienst annuleren” drukt. Daarna lees je hier wie er bericht kreeg en wie je zelf belt."
+                    : tooLate
+                      ? CHANGE_TOO_LATE
+                      : `Akkoord geef je door de dienst te wijzigen. De klant leest dan wat er is gewijzigd.${mayChangeShift ? "" : " Vraag dit aan een collega die diensten mag wijzigen."}`}
                 </p>
+                {r.kind === "change" && !tooLate && mayChangeShift ? (
+                  <Link
+                    href={editUrl(shiftId, r.id)}
+                    className="mt-3 inline-flex min-h-11 items-center rounded-full bg-emerald-600 px-5 py-2 font-ui text-[11px] font-medium uppercase tracking-[0.18em] text-white hover:bg-emerald-700"
+                  >
+                    Dienst wijzigen
+                  </Link>
+                ) : null}
 
                 <form action={decideShiftRequest} className="mt-3">
                   <input type="hidden" name="requestId" value={r.id} />
@@ -336,21 +367,23 @@ export default async function InboxPage({
                     name="decisionNotes"
                     rows={2}
                     placeholder={
-                      r.kind === "cancel" && !tooLate
-                        ? "Toelichting (de klant leest dit; annuleer je, dan ook de ingeplande chefs)"
-                        : "Toelichting (de klant leest dit)"
+                      r.kind === "change"
+                        ? "Toelichting als je afwijst (de klant leest dit)"
+                        : tooLate
+                          ? "Toelichting (de klant leest dit)"
+                          : "Toelichting (de klant leest dit; annuleer je, dan ook de ingeplande chefs)"
                     }
                     className={`${fieldClass} placeholder-ink-500`}
                   />
                   <div className="mt-2 flex gap-2">
-                    {tooLate ? null : (
+                    {r.kind === "change" || tooLate || !mayChangeShift ? null : (
                       <button
                         type="submit"
                         name="decision"
                         value="approved"
                         className="rounded-full bg-emerald-600 px-5 py-2 font-ui text-[11px] font-medium uppercase tracking-[0.18em] text-white hover:bg-emerald-700"
                       >
-                        {r.kind === "cancel" ? "Dienst annuleren" : "Akkoord geven"}
+                        Dienst annuleren
                       </button>
                     )}
                     <button

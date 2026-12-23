@@ -18,10 +18,11 @@ import {
   recordAuditCore,
   recordAuditFromRequest,
   stampFromRequest,
+  type AuditValues,
 } from "@/lib/audit";
-import { withTx } from "@/lib/db/tx";
+import { withTx, type TxConn } from "@/lib/db/tx";
 import { cancelShiftIn } from "@/lib/domain/shift-cancel";
-import { tellShiftNews, type NotToldWhy, type ShiftNewsReport } from "@/lib/domain/shift-news";
+import { CHEF_ASKED_AGAIN, mergeNews, tellShiftNews, type NotToldWhy, type ShiftNewsReport } from "@/lib/domain/shift-news";
 import {
   clientShiftChangeRequests,
   clientSubmissions,
@@ -304,22 +305,83 @@ export async function cancelClientSubmission(args: {
   return { ok: true };
 }
 
+type OpenRequest = Pick<typeof clientShiftChangeRequests.$inferSelect, "id" | "shiftId" | "clientId" | "kind">;
+type Decision = "approved" | "rejected";
+type Decided = { requestId: string; decidedBy: string; decision: Decision; notes: string | null };
+
+const OPEN: (typeof clientShiftChangeRequests.$inferSelect)["status"][] = ["pending", "in_progress"];
+
+const decisionStamp = ({ requestId, decidedBy, decision, notes }: Decided) =>
+  stampFromRequest({
+    userId: decidedBy,
+    action: `client_shift_change.${decision}`,
+    resource: "client_shift_change_requests",
+    resourceId: requestId,
+    after: { decision, decisionNotes: notes },
+  });
+
+/** The request row is always locked first, before the chefs and the shift. Null when it is settled or gone. */
+async function lockRequest(tx: TxConn, requestId: string): Promise<OpenRequest | null> {
+  const [open] = await tx
+    .select({
+      id: clientShiftChangeRequests.id,
+      shiftId: clientShiftChangeRequests.shiftId,
+      clientId: clientShiftChangeRequests.clientId,
+      kind: clientShiftChangeRequests.kind,
+    })
+    .from(clientShiftChangeRequests)
+    .where(and(eq(clientShiftChangeRequests.id, requestId), inArray(clientShiftChangeRequests.status, OPEN)))
+    .for("update");
+  return open ?? null;
+}
+
+async function settle(tx: TxConn, args: Decided, audit: AuditValues): Promise<void> {
+  const now = new Date();
+  await tx
+    .update(clientShiftChangeRequests)
+    .set({ status: args.decision, decidedAt: now, decidedBy: args.decidedBy, decisionNotes: args.notes, updatedAt: now })
+    .where(eq(clientShiftChangeRequests.id, args.requestId));
+  await recordAuditCore(audit, tx);
+}
+
+/**
+ * For `updateShift`: changing the shift is what approves a change request. Call `lock` first of all
+ * in the transaction, `approve` when the change is written, and `tell` after the commit.
+ */
+export async function approveByChanging(args: { requestId: string; shiftId: string; decidedBy: string; notes: string | null }) {
+  const decided: Decided = { ...args, decision: "approved" };
+  const audit = await decisionStamp(decided);
+  let request: OpenRequest | null = null;
+  return {
+    /** False: settled, gone, or about something else. */
+    async lock(tx: TxConn): Promise<boolean> {
+      request = await lockRequest(tx, args.requestId);
+      return request?.kind === "change" && request.shiftId === args.shiftId;
+    },
+    approve: (tx: TxConn) => settle(tx, decided, audit),
+    tell: ({ changes, askedAgain }: { changes: string[]; askedAgain: boolean }) =>
+      tellClientOutcome(request!, {
+        decision: "approved",
+        notes: args.notes,
+        changes: askedAgain ? [...changes, CHEF_ASKED_AGAIN] : changes,
+      }),
+  };
+}
+
 type DecideResult =
   /** `news`: who has heard it and who has not, for the person who decided (`newsInWords`). */
   | { ok: true; kind: ShiftChangeKind; shiftId: string; news: ShiftNewsReport }
-  | { ok: false; error: "not_found" | "wrong_status" | "started" };
+  | { ok: false; error: "not_found" | "wrong_status" | "started" }
+  /** A change is approved by making it: `updateShift` with this `requestId`. */
+  | { ok: false; error: "edit_shift"; shiftId: string };
 
 /**
- * Admin decides a shift change/cancel request. Marks the row + emails the
- * klant the outcome.
+ * The office decides a change or cancel request, and the client hears the outcome.
  *
- * APPROVING a `cancel` request ACTUALLY cancels the shift (+ all live
- * placements) in the SAME transaction as the decision stamp, and tells every
- * chef who was asked or on it. Shares the cancel logic with the admin
- * "Dienst annuleren" action (`shift-cancel.ts`). APPROVING a `change`
- * request changes nothing on the shift: a person agrees it with the chef and
- * does it by hand. So the klant reads "akkoord, wij passen het aan", never
- * "doorgevoerd".
+ * Approving a `cancel` really cancels the shift with everybody on it, in the same transaction, and
+ * tells every chef who was asked or on it (`shift-cancel.ts`). Approving a `change` is not possible
+ * here: a yes that changes nothing would be a promise somebody can forget. Saving the shift with the
+ * request does it. Refusing either kind changes nothing about the shift.
  *
  * Once the shift has begun a `cancel` request can no longer be approved: a chef may be
  * at work, and the cancellation would take those hours away.
@@ -327,7 +389,7 @@ type DecideResult =
 export async function decideShiftChangeRequest(args: {
   requestId: string;
   decidedBy: string;
-  decision: "approved" | "rejected";
+  decision: Decision;
   decisionNotes?: string | null;
 }): Promise<DecideResult> {
   const [req] = await db
@@ -336,26 +398,21 @@ export async function decideShiftChangeRequest(args: {
     .where(eq(clientShiftChangeRequests.id, args.requestId))
     .limit(1);
   if (!req) return { ok: false, error: "not_found" };
+  if (!OPEN.includes(req.status)) return { ok: false, error: "wrong_status" };
+  if (args.decision === "approved" && req.kind === "change") {
+    return { ok: false, error: "edit_shift", shiftId: req.shiftId };
+  }
   const [shift] = await db.select().from(shifts).where(eq(shifts.id, req.shiftId)).limit(1);
 
   const notes = args.decisionNotes?.trim() || null;
-  // Only an APPROVED cancel request triggers a real shift cancellation.
-  const shouldCancelShift = args.decision === "approved" && req.kind === "cancel";
-  if (shouldCancelShift && shift && shift.status !== "cancelled" && hasBegun(shift)) {
+  const cancels = args.decision === "approved";
+  if (cancels && shift && shift.status !== "cancelled" && hasBegun(shift)) {
     return { ok: false, error: "started" };
   }
 
-  const decisionAudit = await stampFromRequest({
-    userId: args.decidedBy,
-    action:
-      args.decision === "approved"
-        ? "client_shift_change.approved"
-        : "client_shift_change.rejected",
-    resource: "client_shift_change_requests",
-    resourceId: args.requestId,
-    after: { decision: args.decision, decisionNotes: notes },
-  });
-  const cancelAudit = shouldCancelShift
+  const decided: Decided = { requestId: args.requestId, decidedBy: args.decidedBy, decision: args.decision, notes };
+  const decisionAudit = await decisionStamp(decided);
+  const cancelAudit = cancels
     ? await stampFromRequest({
         userId: args.decidedBy,
         action: "shifts.cancelled",
@@ -365,20 +422,9 @@ export async function decideShiftChangeRequest(args: {
       })
     : null;
 
-  // Atomic: decision stamp + (when approving a cancel) the shift+placements
-  // cancel + both audits, all-or-nothing. Email/notify stay post-commit.
+  // The decision and, for a cancellation, the shift with everybody on it: all or nothing.
   const result = await withTx(async (tx) => {
-    const [open] = await tx
-      .select({ id: clientShiftChangeRequests.id })
-      .from(clientShiftChangeRequests)
-      .where(
-        and(
-          eq(clientShiftChangeRequests.id, args.requestId),
-          inArray(clientShiftChangeRequests.status, ["pending", "in_progress"]),
-        ),
-      )
-      .for("update");
-    if (!open) return { ok: false as const, error: "wrong_status" as const };
+    if (!(await lockRequest(tx, args.requestId))) return { ok: false as const, error: "wrong_status" as const };
 
     let onShift: { id: string; was: string }[] = [];
     if (cancelAudit) {
@@ -388,63 +434,56 @@ export async function decideShiftChangeRequest(args: {
       // A shift that was cancelled already is no reason not to answer the client.
       else if (cancelled.error !== "already-cancelled") return { ok: false as const, error: "started" as const };
     }
-    await tx
-      .update(clientShiftChangeRequests)
-      .set({
-        status: args.decision,
-        decidedAt: new Date(),
-        decidedBy: args.decidedBy,
-        decisionNotes: notes,
-        updatedAt: new Date(),
-      })
-      .where(eq(clientShiftChangeRequests.id, args.requestId));
-    await recordAuditCore(decisionAudit, tx);
+    await settle(tx, decided, decisionAudit);
     return { ok: true as const, onShift };
   });
   if (!result.ok) return result;
 
   // The chefs first: one of them may be on the way.
-  const news: ShiftNewsReport = shouldCancelShift
+  const chefs: ShiftNewsReport = cancels
     ? await tellShiftNews("shift_cancelled_on_request", { shiftId: req.shiftId, placements: result.onShift, reason: notes })
     : { told: [], notTold: [] };
+  const client = await tellClientOutcome(req, { decision: args.decision, notes });
+  return { ok: true, kind: req.kind, shiftId: req.shiftId, news: mergeNews(chefs, client) };
+}
 
-  // Outcome email + notification to the klant.
-  const [client] = await db
-    .select({ companyName: clients.companyName, contactName: clients.contactName, userId: clients.userId })
-    .from(clients)
-    .where(eq(clients.id, req.clientId))
-    .limit(1);
-
+/** Mail and bell to the client about what came of a request. */
+async function tellClientOutcome(
+  req: OpenRequest,
+  { decision, notes, changes = [] }: { decision: Decision; notes: string | null; changes?: string[] },
+): Promise<ShiftNewsReport> {
+  const [row] = await db
+    .select({ shift: shifts, client: clients })
+    .from(shifts)
+    .innerJoin(clients, eq(clients.id, shifts.clientId))
+    .where(eq(shifts.id, req.shiftId));
   const kindWord = req.kind === "cancel" ? "annulering" : "wijziging";
-  // Approved, but a person still has to do it.
-  const agreed = args.decision === "approved" && req.kind === "change";
+  const done = `${decision === "approved" ? "" : "niet "}doorgevoerd`;
+
   const to = await recipientsForClient(req.clientId, "client_shift_change_requested");
-  let clientMissed: NotToldWhy | null = null;
+  let missed: NotToldWhy | null = null;
   // Nobody although there is an address: the client switched these mails off.
-  if (to.length === 0) clientMissed = (await recipientsForClient(req.clientId, "generic")).length > 0 ? "off" : "no_address";
-  if (shift && to.length > 0) {
+  if (to.length === 0) missed = (await recipientsForClient(req.clientId, "generic")).length > 0 ? "off" : "no_address";
+  if (row && to.length > 0) {
     const send = await sendEmail({
       to,
-      subject: agreed
-        ? "Akkoord met uw wijziging, wij passen het aan"
-        : args.decision === "approved"
-          ? "Annulering doorgevoerd"
-          : `${req.kind === "cancel" ? "Annulering" : "Wijziging"} niet doorgevoerd`,
+      subject: `${kindWord[0]!.toUpperCase()}${kindWord.slice(1)} ${done}`,
       react: (
         <ClientChangeRequestOutcomeKlantEmail
-          contactName={client?.contactName}
-          companyName={client?.companyName ?? "uw bedrijf"}
+          contactName={row.client.contactName}
+          companyName={row.client.companyName}
           kind={req.kind}
-          outcome={args.decision}
-          shiftWhen={formatShiftWhen(shift.startsAt, shift.endsAt)}
-          shiftRole={formatShiftRole(shift.roleNeeded)}
+          outcome={decision}
+          shiftWhen={formatShiftWhen(row.shift.startsAt, row.shift.endsAt)}
+          shiftRole={formatShiftRole(row.shift.roleNeeded)}
+          changes={changes}
           decisionNotes={notes}
           shiftUrl={`${APP_URL}/client/shifts/${req.shiftId}`}
         />
       ),
     });
-    if (send.diverted) clientMissed = "held_back";
-    else if (!send.ok) clientMissed = "failed";
+    if (send.diverted) missed = "held_back";
+    else if (!send.ok) missed = "failed";
     if (send.ok) {
       for (const addr of to) {
         await recordEmailMessage({
@@ -453,30 +492,23 @@ export async function decideShiftChangeRequest(args: {
           template: "ClientChangeRequestOutcomeKlantEmail",
           eventKey: "client_shift_change_requested",
           entityType: "client_shift_change_requests",
-          entityId: args.requestId,
+          entityId: req.id,
         });
       }
     }
   }
-  if (client?.userId) {
+  if (row?.client.userId) {
     await createNotification({
-      userId: client.userId,
+      userId: row.client.userId,
       type: "client_shift_change_decided",
-      title: agreed
-        ? "Akkoord met je wijziging, wij passen het aan"
-        : `Je ${kindWord} is ${args.decision === "approved" ? "" : "niet "}doorgevoerd`,
-      body: agreed
-        ? ["Tot die tijd blijft de dienst staan zoals hij nu is.", notes].filter(Boolean).join(" ")
-        : (notes ?? undefined),
+      title: `Je ${kindWord} is ${done}`,
+      body: [...changes, notes].filter(Boolean).join(" ") || undefined,
       actionUrl: `/client/shifts/${req.shiftId}`,
       entityType: "client_shift_change_requests",
-      entityId: args.requestId,
+      entityId: req.id,
     });
   }
 
-  const toClient = { kind: "client" as const, id: req.clientId, name: client?.companyName ?? "de klant" };
-  if (clientMissed) news.notTold.push({ ...toClient, why: clientMissed });
-  else news.told.push(toClient);
-
-  return { ok: true, kind: req.kind, shiftId: req.shiftId, news };
+  const person = { kind: "client" as const, id: req.clientId, name: row?.client.companyName ?? "de klant" };
+  return missed ? { told: [], notTold: [{ ...person, why: missed }] } : { told: [person], notTold: [] };
 }

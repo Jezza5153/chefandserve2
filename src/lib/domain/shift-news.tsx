@@ -18,12 +18,14 @@ import { COMPANY_RULES } from "@/lib/company-rules";
 import { db } from "@/lib/db/client";
 import { chefs, clients, placements, roles, shifts, userRoles, users } from "@/lib/db/schema";
 import { recipientsForClient } from "@/lib/domain/client-recipients";
+import { answerBefore } from "@/lib/domain/offer-deadline";
+import { changedTerms, changesForClient, termsFor, termsInWords, type ShiftTerms } from "@/lib/domain/shift-changes";
 import { formatDutchDateTime, formatDutchTime } from "@/lib/dutch-time";
 import { formatShiftWhen, officeContact, sendEmail } from "@/lib/email";
 import { env } from "@/lib/env";
 import { notifyUser, recordEmailMessage } from "@/lib/integrations";
 import { formatShiftRole } from "@/lib/labels";
-import { officeUserIds, recipientsFor } from "@/lib/notifications";
+import { officeUserIds, recipientsFor, whoWants } from "@/lib/notifications";
 import { computeEffectivePermissionSet } from "@/lib/permissions";
 
 /* ----- who, and along which way ------------------------------------------------ */
@@ -67,14 +69,27 @@ export const SHIFT_NEWS = {
   },
   /** The client reads the outcome of the request: `decideShiftChangeRequest` sends that. */
   shift_cancelled_on_request: { asked: [mail, bell], onShift: [mail, bell, ...newForChefs(push)] },
+  /** For a chef who was asked, and for one who said on the phone that the new shift is fine. */
+  shift_changed: { asked: newForChefs(mail, bell), onShift: newForChefs(mail, bell) },
+  /** A chef who had said yes has to answer again. */
+  chef_asked_again: { onShift: newForChefs(mail, bell, push) },
+  /** Not when the client asked for it: then `decideShiftChangeRequest` or `updateShift` sends the outcome. */
+  shift_changed_client: { client: newForClients(mail, bell) },
   office_message_chef: { asked: newForChefs(bell, push), onShift: newForChefs(bell, push) },
   office_message_client: { client: newForClients(mail, bell) },
 } satisfies Record<string, Partial<Record<Reader, Way[]>>>;
 
 export type ShiftNewsEvent = keyof typeof SHIFT_NEWS;
 
-/** When the shift is over, nobody needs to stay away and no replacement comes. */
-const ONLY_BEFORE_THE_END: ShiftNewsEvent[] = ["chef_off", "offer_withdrawn", "chef_no_show"];
+/** When the shift is over, nobody needs to stay away or to come at another time, and no replacement comes. */
+const ONLY_BEFORE_THE_END: ShiftNewsEvent[] = [
+  "chef_off",
+  "offer_withdrawn",
+  "chef_no_show",
+  "shift_changed",
+  "chef_asked_again",
+  "shift_changed_client",
+];
 
 /** Which reader a chef with this status is. Null: hears nothing about the shift. */
 function readerWith(status: string | undefined): "asked" | "onShift" | null {
@@ -126,9 +141,22 @@ type ForAll = {
   /** See `shortWhen`. */
   short: string;
   shiftStatus: string;
+  /** What is different for this reader, a sentence each: "Tijd: was …, wordt ….". */
+  changes: string[];
 };
-type ForClient = ForAll & { contactName: string | null; chefName: string; hoursUntil: number; message: string };
-type ForAskedChef = ForAll & { firstName: string; placementId: string };
+type ForClient = ForAll & {
+  contactName: string | null;
+  chefName: string;
+  hoursUntil: number;
+  message: string;
+  askedAgain: boolean;
+};
+type ForAskedChef = ForAll & {
+  firstName: string;
+  placementId: string;
+  /** Until when the chef can say yes: "donderdag 1 juli 14:00". */
+  answerBefore: string;
+};
 type ForChef = ForAskedChef & { reason: string | null };
 type ForOffice = ForAll & { chefName: string; hoursUntil: number; reason: string | null; clientMailed: boolean };
 type Known = { asked: ForAskedChef; onShift: ForChef; client: ForClient; office: ForOffice };
@@ -162,6 +190,9 @@ function untilStart(hoursUntil: number): string {
   if (hoursUntil <= 0) return "De dienst is al begonnen.";
   return hours < 1 ? "De dienst begint binnen een uur." : `Nog ${hours} uur tot de start.`;
 }
+
+/** For a client whose shift changed after a chef had said yes to it. */
+export const CHEF_ASKED_AGAIN = "We vragen nog aan de chef of dit ook past. Daarna volgt de bevestiging.";
 
 const greetClient = (n: ForClient) => (n.contactName ? `Hallo ${n.contactName.split(" ")[0]},` : `Hallo ${n.company},`);
 
@@ -225,6 +256,29 @@ const offToChef = (n: ForChef): NewsText => ({
         ...(n.reason ? [`Reden: ${n.reason}`] : []),
         `Onze excuses voor het ongemak. ${NEXT_TIME}`,
       ],
+    }),
+  },
+});
+
+const chefPage = (n: ForAskedChef) => `/chef/shifts/${n.placementId}`;
+
+/** An offer that is still open: the same question, about other times or another place. */
+const changedForAskedChef = (n: ForAskedChef): NewsText => ({
+  type: "shift_changed",
+  title: `Voorstel gewijzigd bij ${n.company}`,
+  body: `${n.short}. Kijk of dit je ook past en geef antwoord.`,
+  url: chefPage(n),
+  mail: {
+    subject: `Voorstel gewijzigd: ${n.role} bij ${n.company}`,
+    react: ShiftNewsEmail({
+      title: "Dit voorstel is gewijzigd",
+      greeting: `Beste ${n.firstName},`,
+      lines: [
+        `We vroegen je voor een dienst bij ${n.company}. Dit is er anders:`,
+        ...n.changes,
+        `Past dit je? Geef antwoord voor ${n.answerBefore}. Een antwoord op het oude voorstel telt niet.`,
+      ],
+      button: { label: "Bekijk en geef antwoord", href: appUrl(chefPage(n)) },
     }),
   },
 });
@@ -369,6 +423,73 @@ const TEXT: Words = {
     }),
   },
   shift_cancelled_on_request: { asked: offToAskedChef, onShift: offToChef },
+  shift_changed: {
+    asked: changedForAskedChef,
+    onShift: (n) => ({
+      type: "shift_changed",
+      title: `Je dienst bij ${n.company} is gewijzigd`,
+      body: `${n.short}. ${n.changes.join(" ")}`.trim(),
+      url: chefPage(n),
+      mail: {
+        subject: `Je dienst is gewijzigd: ${n.role} bij ${n.company}`,
+        react: ShiftNewsEmail({
+          title: "Je dienst is gewijzigd",
+          greeting: `Beste ${n.firstName},`,
+          lines: [
+            `Zoals met je besproken is je dienst bij ${n.company} gewijzigd:`,
+            ...n.changes,
+            `Je hoeft niets te doen. Klopt dit niet? Neem dan meteen contact op met kantoor. ${whoToCall()}`,
+          ],
+          button: { label: "Bekijk dienst", href: appUrl(chefPage(n)) },
+        }),
+      },
+    }),
+  },
+  chef_asked_again: {
+    onShift: (n) => ({
+      type: "shift_changed",
+      title: `Dienst gewijzigd bij ${n.company}: kun je nog?`,
+      body: `${n.short}. Je zei ja op de oude dienst. Geef opnieuw antwoord voor ${n.answerBefore}.`,
+      push: `${n.short}. Open de dienst en geef opnieuw antwoord.`,
+      url: chefPage(n),
+      mail: {
+        subject: `Dienst gewijzigd, kun je nog? ${n.role} bij ${n.company}`,
+        react: ShiftNewsEmail({
+          title: "Je dienst is gewijzigd: kun je nog?",
+          greeting: `Beste ${n.firstName},`,
+          lines: [
+            `Je zei ja op een dienst bij ${n.company}. Dit is er anders:`,
+            ...n.changes,
+            `Laat voor ${n.answerBefore} weten of je zo ook kunt. Tot die tijd staat de dienst niet vast voor je, en in je agenda is hij onder voorbehoud.`,
+            whoToCall(),
+          ],
+          button: { label: "Bekijk en geef antwoord", href: appUrl(chefPage(n)) },
+        }),
+      },
+    }),
+  },
+  shift_changed_client: {
+    client: (n) => ({
+      type: "shift_changed",
+      title: "Je dienst is gewijzigd",
+      body: [...n.changes, ...(n.askedAgain ? [CHEF_ASKED_AGAIN] : [])].join(" "),
+      url: clientPage(n),
+      mail: {
+        subject: `Uw dienst is gewijzigd: ${n.role}, ${n.when}`,
+        react: ShiftNewsEmail({
+          title: "Uw dienst is gewijzigd",
+          greeting: greetClient(n),
+          lines: [
+            "Dit is er veranderd aan uw dienst:",
+            ...n.changes,
+            ...(n.askedAgain ? [CHEF_ASKED_AGAIN] : []),
+            "Klopt dit volgens u niet? Neem dan contact met ons op.",
+          ],
+          button: { label: "Bekijk dienst", href: appUrl(clientPage(n)) },
+        }),
+      },
+    }),
+  },
   office_message_chef: { asked: messageToChef, onShift: messageToChef },
   office_message_client: {
     client: (n) => ({
@@ -399,6 +520,10 @@ export type ShiftNewsFacts = {
   reason?: string | null;
   /** What the office wrote to the client. */
   message?: string;
+  /** The shift as it was. Each reader gets only what is different for them. */
+  before?: ShiftTerms & { headcount: number };
+  /** For the client: a chef who had said yes is asked again. */
+  askedAgain?: boolean;
 };
 
 const NOT_TOLD = {
@@ -417,6 +542,12 @@ export const isNotToldWhy = (value: string): value is NotToldWhy => Object.hasOw
 type Person = { kind: "chef" | "client" | "all"; id: string; name: string };
 /** Without the office: that hears by itself when it did not get something. */
 export type ShiftNewsReport = { told: Person[]; notTold: (Person & { why: NotToldWhy })[] };
+
+/** What was told in several steps, as one report. */
+export const mergeNews = (...reports: ShiftNewsReport[]): ShiftNewsReport => ({
+  told: reports.flatMap((r) => r.told),
+  notTold: reports.flatMap((r) => r.notTold),
+});
 
 /** For the screen of the office and the summary of a tool. Empty when there was nobody to tell. */
 export function newsInWords({ told, notTold }: ShiftNewsReport): string {
@@ -453,7 +584,14 @@ async function tellEverybody(event: ShiftNewsEvent, facts: ShiftNewsFacts, repor
     was.size === 0
       ? []
       : await db
-          .select({ placementId: placements.id, name: chefs.fullName, email: chefs.email, userId: chefs.userId })
+          .select({
+            placementId: placements.id,
+            expiresAt: placements.expiresAt,
+            ownRate: placements.chefRateCents,
+            name: chefs.fullName,
+            email: chefs.email,
+            userId: chefs.userId,
+          })
           .from(placements)
           .innerJoin(chefs, eq(chefs.id, placements.chefId))
           .where(inArray(placements.id, [...was.keys()]));
@@ -469,7 +607,9 @@ async function tellEverybody(event: ShiftNewsEvent, facts: ShiftNewsFacts, repor
     when: formatShiftWhen(shift.startsAt, shift.endsAt),
     short: shortWhen(shift),
     shiftStatus: shift.status,
+    changes: [],
   };
+  const { before } = facts;
   const about =
     people.length === 1 && !event.startsWith("shift_cancelled")
       ? { entityType: "placement", entityId: people[0]!.placementId }
@@ -486,7 +626,16 @@ async function tellEverybody(event: ShiftNewsEvent, facts: ShiftNewsFacts, repor
       continue;
     }
     if (waysOf(event, reader).length === 0) continue;
-    const known: ForChef = { ...forAll, firstName: chef.name.split(" ")[0]!, placementId: chef.placementId, reason };
+    const known: ForChef = {
+      ...forAll,
+      firstName: chef.name.split(" ")[0]!,
+      placementId: chef.placementId,
+      reason,
+      answerBefore: answerBefore(chef.expiresAt, shift.startsAt),
+      changes: before
+        ? termsInWords(changedTerms(termsFor(before, chef.ownRate), termsFor(shift, chef.ownRate), client))
+        : [],
+    };
     note(
       person,
       await bring({
@@ -509,7 +658,15 @@ async function tellEverybody(event: ShiftNewsEvent, facts: ShiftNewsFacts, repor
           event,
           ways: openWays(event, "client", shift),
           text: () =>
-            words.client!({ ...forAll, contactName: client.contactName, chefName, hoursUntil, message: facts.message ?? "" }),
+            words.client!({
+              ...forAll,
+              contactName: client.contactName,
+              chefName,
+              hoursUntil,
+              message: facts.message ?? "",
+              askedAgain: facts.askedAgain === true,
+              changes: before ? changesForClient(before, shift, client) : [],
+            }),
           // "generic": a client cannot switch this off.
           to: { userId: client.userId, emails: () => recipientsForClient(client.id, "generic") },
           about,
@@ -581,7 +738,7 @@ async function sendNews(
   return send.ok ? null : "failed";
 }
 
-/** Everybody in the office who may plan. Nobody has that right: whoever hears about shifts. */
+/** Everybody in the office who may plan and has these messages on. Nobody has that right: whoever hears about shifts. */
 async function planners(): Promise<string[]> {
   const rows = await db
     .select({ id: users.id, role: roles.key })
@@ -595,5 +752,5 @@ async function planners(): Promise<string[]> {
   for (const [id, keys] of roleKeys) {
     if ((await computeEffectivePermissionSet(id, keys)).has("shifts.write")) ids.push(id);
   }
-  return ids.length > 0 ? ids : officeUserIds("shift_alert");
+  return ids.length > 0 ? whoWants("shift_alert", ids) : officeUserIds("shift_alert");
 }

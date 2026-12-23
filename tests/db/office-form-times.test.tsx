@@ -65,6 +65,19 @@ test("a new shift that cannot be saved gets a sentence that says why", async () 
   assert.equal((await db.select().from(shifts)).length, 0);
 });
 
+test("a new shift keeps the order number of the client on one line, and refuses one that is too long", async () => {
+  await signIn({ role: "owner" });
+  const page = await NewShiftPage({ searchParams: search });
+  const fields = {
+    clientId: (await makeClient()).id, roleNeeded: "sous_chef", headcount: "1",
+    startsAt: "2027-07-10T17:00", endsAt: "2027-07-11T01:00",
+  };
+  const save = (clientReference: string) => send(page, { button: "Shift opslaan" }, { ...fields, clientReference });
+  assert.match(await save("9".repeat(61)), /^Ordernummer klant: dit is te lang\. Het mag hooguit 60 tekens zijn/);
+  assert.match(await save("  PO  77 "), /ok=created$/);
+  assert.deepEqual((await db.select().from(shifts)).map((s) => s.clientReference), ["PO 77"]);
+});
+
 /* ----- correcting hours ---------------------------------------------------- */
 
 async function workedHours(startedAt: Date, endedAt: Date) {

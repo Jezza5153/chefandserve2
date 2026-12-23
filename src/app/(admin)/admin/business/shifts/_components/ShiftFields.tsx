@@ -1,0 +1,126 @@
+import type { ReactNode } from "react";
+
+import { Checkbox, Input, MoneyInput, Select, Textarea } from "@/components/forms/Fields";
+import { segmentEnum } from "@/lib/db/schema";
+import { MAX_ORDER_NUMBER } from "@/lib/domain/invoice-lines";
+import { SHIFT_CHOICES, type ShiftFields as Shift } from "@/lib/domain/shift-changes";
+import { SHIFT_ROLE_VALUES } from "@/lib/domain/shifts";
+import { dutchInputValue } from "@/lib/dutch-time";
+import { formatSegment, formatShiftRole } from "@/lib/labels";
+
+/**
+ * Every field of a shift, for a new one and for one that is being changed. `readShiftForm` reads them.
+ * Two columns on a wide screen: put it in a form with `grid gap-4 md:grid-cols-2`.
+ */
+export function ShiftFields({ shift, ratesHint }: { shift?: Shift; ratesHint: string }) {
+  return (
+    <>
+      <Field label="Starttijd">
+        <Input name="startsAt" type="datetime-local" required defaultValue={shift && dutchInputValue(shift.startsAt)} />
+      </Field>
+      <Field label="Eindtijd">
+        <Input name="endsAt" type="datetime-local" required defaultValue={shift && dutchInputValue(shift.endsAt)} />
+      </Field>
+      <Field label="Rol nodig">
+        <Select name="roleNeeded" required defaultValue={shift?.roleNeeded}>
+          {SHIFT_ROLE_VALUES.map((role) => (
+            <option key={role} value={role}>
+              {formatShiftRole(role)}
+            </option>
+          ))}
+        </Select>
+      </Field>
+      <Field label="Segment">
+        <Select name="segment" defaultValue={shift?.segment ?? ""}>
+          <option value="">— Geen —</option>
+          {segmentEnum.enumValues.map((segment) => (
+            <option key={segment} value={segment}>
+              {formatSegment(segment)}
+            </option>
+          ))}
+        </Select>
+      </Field>
+      <Field label="Aantal personen">
+        <Input name="headcount" inputMode="numeric" required defaultValue={shift?.headcount ?? 1} />
+      </Field>
+      <Field label="Ordernummer klant" hint="Komt op de factuur.">
+        <Input name="clientReference" maxLength={MAX_ORDER_NUMBER} defaultValue={shift?.clientReference ?? ""} />
+      </Field>
+      <Field label="Stad">
+        <Input name="city" defaultValue={shift?.city ?? ""} />
+      </Field>
+      <Field label="Locatie / adres">
+        <Input name="location" defaultValue={shift?.location ?? ""} />
+      </Field>
+      <Field label="Tarief klant (€/uur)">
+        <MoneyInput name="clientRateEur" cents={shift?.clientRateCents || null} placeholder="42,50" />
+      </Field>
+      <Field label="Tarief chef (€/uur)">
+        <MoneyInput name="chefRateEur" cents={shift?.chefRateCents || null} placeholder="42,50" />
+      </Field>
+      <p className="text-xs text-ink-500 md:col-span-2">{ratesHint}</p>
+
+      <fieldset className="rounded-lg border border-ink-200 p-4 md:col-span-2">
+        <legend className="px-1 font-ui text-[10px] uppercase tracking-[0.18em] text-ink-500">
+          Kenmerken van deze dienst
+        </legend>
+        <p className="mb-3 text-xs text-ink-500">Wat een chef vooraf wil weten. Laat leeg wat niet van toepassing is.</p>
+        <div className="grid gap-4 md:grid-cols-2">
+          <Field label="Kledingeis">
+            <Input name="dressCode" placeholder="zwart uniform, eigen messen" defaultValue={shift?.dressCode ?? ""} />
+          </Field>
+          <Field label="Taal vereist">
+            <Input name="languageRequired" placeholder="Nederlands, Engels" defaultValue={shift?.languageRequired ?? ""} />
+          </Field>
+          <Field label="Minimale ervaring (jaren)">
+            <Input name="minExperience" inputMode="numeric" defaultValue={shift?.minExperience ?? ""} />
+          </Field>
+          <Field label="Keukentype">
+            <Input name="kitchenType" placeholder="à la carte, banqueting" defaultValue={shift?.kitchenType ?? ""} />
+          </Field>
+          <Choice label="Solo of team" name="soloOrTeam" now={shift?.soloOrTeam} />
+          <Choice label="Servicestijl" name="serviceStyle" now={shift?.serviceStyle} />
+        </div>
+        <div className="mt-2 flex flex-wrap gap-x-5 [&>label]:min-h-11">
+          <Checkbox name="parkingAvailable" label="Parkeren beschikbaar" defaultChecked={shift?.parkingAvailable === true} />
+          <Checkbox name="mealIncluded" label="Maaltijd inbegrepen" defaultChecked={shift?.mealIncluded === true} />
+          <Checkbox name="startFlexible" label="Starttijd is flexibel" defaultChecked={shift?.startFlexible === true} />
+        </div>
+      </fieldset>
+
+      <Field label="Notitie voor de chef" hint="De chef leest dit in de uitnodiging en bij de dienst.">
+        <Textarea name="chefVisibleNotes" rows={3} defaultValue={shift?.chefVisibleNotes ?? ""} />
+      </Field>
+      <Field label="Notitie voor kantoor" hint="Alleen collega's van Chef & Serve zien dit, de chef en de klant niet.">
+        <Textarea name="notes" rows={3} defaultValue={shift?.notes ?? ""} />
+      </Field>
+    </>
+  );
+}
+
+export function Field({ label, hint, children }: { label: string; hint?: string; children: ReactNode }) {
+  return (
+    <label className="block">
+      <span className="mb-1 block font-ui text-[10px] uppercase tracking-[0.2em] text-ink-500">{label}</span>
+      {children}
+      {hint ? <span className="mt-1 block text-xs text-ink-500">{hint}</span> : null}
+    </label>
+  );
+}
+
+function Choice({ label, name, now }: { label: string; name: keyof typeof SHIFT_CHOICES; now?: string | null }) {
+  const choices: Record<string, string> = SHIFT_CHOICES[name];
+  return (
+    <Field label={label}>
+      <Select name={name} defaultValue={now ?? ""}>
+        <option value="">niet opgegeven</option>
+        {now && !choices[now] ? <option value={now}>{now}</option> : null}
+        {Object.entries(choices).map(([value, text]) => (
+          <option key={value} value={value}>
+            {text}
+          </option>
+        ))}
+      </Select>
+    </Field>
+  );
+}

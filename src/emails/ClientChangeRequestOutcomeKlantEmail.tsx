@@ -6,7 +6,7 @@ import { EmailLayout, styles } from "./_layout";
 /**
  * Sent to the klant when Chef & Serve decides on their shift change-/cancel-
  * request (PR-KLANT-2). Plain Dutch, always ends with a clear next step.
- * An approved change is a promise, not a fact: nothing on the shift has changed yet.
+ * An approved change has been made: `changes` says what, the old and the new.
  */
 export function ClientChangeRequestOutcomeKlantEmail({
   contactName,
@@ -15,6 +15,7 @@ export function ClientChangeRequestOutcomeKlantEmail({
   outcome,
   shiftWhen,
   shiftRole,
+  changes = [],
   decisionNotes,
   shiftUrl,
 }: {
@@ -24,6 +25,8 @@ export function ClientChangeRequestOutcomeKlantEmail({
   outcome: "approved" | "rejected";
   shiftWhen: string;
   shiftRole: string;
+  /** What is different, a sentence each: "Tijd: was …, wordt …." Never a rate. */
+  changes?: string[];
   decisionNotes?: string | null;
   shiftUrl: string;
 }) {
@@ -32,10 +35,7 @@ export function ClientChangeRequestOutcomeKlantEmail({
     : "Geachte heer/mevrouw,";
   const kindWord = kind === "cancel" ? "annulering" : "wijziging";
   const outcomeWord = outcome === "approved" ? "goedgekeurd" : "afgewezen";
-  const agreed = outcome === "approved" && kind === "change";
-  const headline = agreed
-    ? "Akkoord met uw wijziging, wij passen het aan"
-    : `Je ${kindWord} is ${outcome === "approved" ? "" : "niet "}doorgevoerd`;
+  const headline = `Uw ${kindWord} is ${outcome === "approved" ? "" : "niet "}doorgevoerd`;
 
   return (
     <EmailLayout preview={`${headline} — ${shiftWhen}`}>
@@ -44,9 +44,8 @@ export function ClientChangeRequestOutcomeKlantEmail({
       </Heading>
       <Text style={styles.lead}>{greeting}</Text>
       <Text style={styles.para}>
-        {agreed
-          ? `Akkoord met de wijziging die u voor ${companyName} vroeg. Wij passen het aan. Tot die tijd blijft de dienst staan zoals hieronder.`
-          : `Uw ${kindWord}-verzoek voor ${companyName} is ${outcomeWord}.`}
+        Uw {kindWord}-verzoek voor {companyName} is {outcomeWord}.
+        {outcome === "approved" && kind === "change" ? " De dienst staat nu zoals hieronder." : ""}
       </Text>
 
       <Text style={styles.detailLabel}>Dienst</Text>
@@ -66,14 +65,18 @@ export function ClientChangeRequestOutcomeKlantEmail({
         </Text>
       </Section>
 
+      {changes.map((line) => (
+        <Text key={line} style={styles.para}>
+          {line}
+        </Text>
+      ))}
+
       {decisionNotes ? (
         <Text style={styles.para}>Toelichting: {decisionNotes}</Text>
       ) : null}
 
       <Text style={styles.para}>
-        {agreed
-          ? "Zodra het is aangepast, ziet u de nieuwe gegevens in het portaal. Heeft het haast? Bel dan het kantoor."
-          : "Bekijk de details in het portaal. Daar ziet u ook wat dit betekent voor de planning."}
+        Bekijk de details in het portaal. Daar ziet u ook wat dit betekent voor de planning.
       </Text>
 
       <Text style={styles.para}>

@@ -173,7 +173,7 @@ export const en: Dict = {
     eyebrow: "Invoices",
     title: "Your invoices",
     intro:
-      "As a freelancer you send Chef & Serve an invoice for your approved hours. Below you see what's ready, submit your invoice and track its status.",
+      "As a freelancer you send Chef & Serve an invoice for your approved hours. Put an approved expense claim on it as well. Below you see what's ready, submit your invoice and track its status.",
     okSubmitted: "✓ Your invoice has been submitted — the office is reviewing it.",
     nonZzpBody:
       "Invoices are for freelancers. Work via payroll? Then Chef & Serve handles your payout — you don't need to invoice. Doesn't match your situation? Adjust your preference under Availability or call the office.",
@@ -181,7 +181,7 @@ export const en: Dict = {
     readyBody: " of approved hours ({count} {unit}). This is an estimate — put the amount on your own invoice.",
     readyEmpty: "No approved hours ready to invoice yet.",
     submitTitle: "Submit invoice",
-    amountField: "Amount incl. or excl. VAT (€)",
+    amountField: "Total of your invoice, including VAT (€)",
     amountPlaceholder: "e.g. 540.00",
     periodFrom: "Period from",
     periodTo: "to",
@@ -470,6 +470,7 @@ export const en: Dict = {
     errReasonRequired: "Choose a reason and add a short explanation (at least 5 characters).",
     errCannotCancel: "You can no longer cancel this shift.",
     errStale: "The status changed in the meantime.",
+    errChanged: "Your answer does not count yet: the shift has just been changed. See what is different and answer again.",
     errSignal: "Your message did not arrive. Do you need us now?",
     offline:
       "No connection. This is how it stood at {time}. You can only answer or pass something on once you have a connection again.",
@@ -482,6 +483,14 @@ export const en: Dict = {
       "With this shift you would work too long or get too little rest under the law, so you cannot accept it. The office knows you wanted it. Call the office if something else needs to change.",
     errFull:
       "This shift was just filled by another chef. You don't need to do anything. We'll contact you for the next one.",
+    changedOffer: {
+      heading: "This has changed",
+      explanation: "Does it still work for you? Answer below. An earlier answer no longer counts.",
+      what: "What",
+      was: "Was",
+      now: "Now",
+      role: "Role",
+    },
     rowWhen: "When",
     rowLocation: "Location",
     rowCompensation: "Pay",

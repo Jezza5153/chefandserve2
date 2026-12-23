@@ -22,6 +22,7 @@ import { CallOffice } from "@/components/CallOffice";
 import { OfflineCopy, OfflineNotice } from "@/components/chef/OfflineCopy";
 import { arrivalTrustEnabled } from "@/lib/domain/arrival";
 import { shiftAddress } from "@/lib/domain/chef-today";
+import { changedTerms, termsFor, whenInFull, type ChangedTerm } from "@/lib/domain/shift-changes";
 import {
   asShiftSignalKind,
   recordShiftSignal,
@@ -42,13 +43,13 @@ import {
 } from "@/lib/db/schema";
 import { recordAuditFromRequest } from "@/lib/audit";
 import { tierForShift, asCancelReason } from "@/lib/cancellation-severity";
-import { formatDutchDateTime, formatDutchDay, formatDutchRange, formatDutchStamp } from "@/lib/dutch-time";
+import { formatDutchDateTime, formatDutchDay, formatDutchStamp } from "@/lib/dutch-time";
 import { formatEuro } from "@/lib/hours-labels";
 import { formatShiftRole, formatSegment } from "@/lib/labels";
 import { answerOffer, cancelPlacementByChef, type ChefCancelResult, type OfferResult } from "@/lib/domain/chef-response";
 import { listVisibleComments } from "@/lib/domain/comments";
 import { getI18n } from "@/lib/i18n/server";
-import { fill, INTL_TAG, type Locale } from "@/lib/i18n/locales";
+import { fill, INTL_TAG } from "@/lib/i18n/locales";
 import { type Dict } from "@/lib/i18n/get-dict";
 import { requireAuth } from "@/lib/permissions";
 import { whatsAppLink } from "@/lib/phone";
@@ -66,11 +67,13 @@ async function respond(formData: FormData) {
   const placementId = String(formData.get("placementId") ?? "");
   const answer = String(formData.get("decision") ?? "");
   if (!placementId || (answer !== "accepted" && answer !== "rejected")) return;
+  const proposedAt = new Date(String(formData.get("proposedAt")));
 
   const result = await answerOffer({
     chefUserId: session.user.id,
     placementId,
     answer,
+    proposedAt: isNaN(proposedAt.getTime()) ? null : proposedAt,
     declineReason: String(formData.get("declineReason") ?? "").trim() || null,
     explanation: String(formData.get("rejectionReason") ?? ""),
   });
@@ -252,6 +255,7 @@ export default async function ChefShiftDetailPage({
     "reason-required": t.shiftDetail.errReasonRequired,
     "cannot-cancel": t.shiftDetail.errCannotCancel,
     stale: t.shiftDetail.errStale,
+    changed: t.shiftDetail.errChanged,
     past: t.shiftDetail.errPast,
     expired: t.shiftDetail.errExpired,
     overlap: t.shiftDetail.errOverlap,
@@ -265,9 +269,19 @@ export default async function ChefShiftDetailPage({
   // Only on the phone of the chef himself, also not when somebody looks along.
   const ownPhone = chef?.userId === session.user.id && !session.user.impersonator;
   const offlineNotice = fill(t.shiftDetail.offline, { time: formatDutchDateTime(now, undefined, INTL_TAG[locale]) });
-  const when = formatRange(shift.startsAt, shift.endsAt, locale);
-  const address = shiftAddress(shift, client ?? { shiftAddress: null, address: null, city: null });
+  const when = whenInFull(shift.startsAt, shift.endsAt, INTL_TAG[locale]);
+  const clientPlace = client ?? { shiftAddress: null, address: null, city: null };
+  const address = shiftAddress(shift, clientPlace);
   const rateCents = placement.chefRateCents ?? shift.chefRateCents;
+  const changed =
+    placement.status === "proposed" && placement.changedFrom
+      ? changedTerms(
+          placement.changedFrom,
+          termsFor(shift, placement.chefRateCents),
+          clientPlace,
+          INTL_TAG[locale],
+        ).filter((term) => live || term.what !== "rate")
+      : [];
   const practicalLabels = t.shiftDetail.practicalLines;
   const practical = (Object.keys(practicalLabels) as (keyof typeof practicalLabels)[]).flatMap((field) => {
     // What this shift asks somebody to wear goes before what the client asks for in general.
@@ -348,6 +362,8 @@ export default async function ChefShiftDetailPage({
           {errorMsg}
         </p>
       ) : null}
+
+      {changed.length > 0 ? <WhatChanged changed={changed} t={t} /> : null}
 
       {/* Shift details */}
       <div className="mt-8 grid gap-3 rounded-lg border border-ink-200 bg-white p-6">
@@ -507,6 +523,7 @@ export default async function ChefShiftDetailPage({
               <form action={respond}>
                 <input type="hidden" name="placementId" value={placement.id} />
                 <input type="hidden" name="decision" value="accepted" />
+                <input type="hidden" name="proposedAt" value={placement.proposedAt.toISOString()} />
                 <button
                   type="submit"
                   className={`${PILL} bg-emerald-600 text-white hover:bg-emerald-700`}
@@ -515,7 +532,11 @@ export default async function ChefShiftDetailPage({
                 </button>
               </form>
             )}
-            <RejectWithReason placementId={placement.id} respondAction={respond} />
+            <RejectWithReason
+              placementId={placement.id}
+              proposedAt={placement.proposedAt.toISOString()}
+              respondAction={respond}
+            />
           </div>
           {offerClosed ? null : (
             <p className="mt-3 text-xs leading-relaxed text-ink-500">{t.shiftDetail.acceptanceWarning}</p>
@@ -601,13 +622,45 @@ function Row({ label, value }: { label: string; value: string }) {
 /** public/sw.js reads this from the page as text: it holds nothing that HTML writes in another way. */
 const offlineLabel = (label: string) => encodeURIComponent(label).replaceAll("'", "%27");
 
-function formatRange(start: Date, end: Date, locale: Locale): string {
-  return formatDutchRange(
-    start,
-    end,
-    { weekday: "long", day: "numeric", month: "long", year: "numeric" },
-    INTL_TAG[locale],
-  ).replace(" · ", ", ");
+/** The offer as the chef read it before, next to how it is now. */
+function WhatChanged({ changed, t }: { changed: ChangedTerm[]; t: Dict }) {
+  const words = t.shiftDetail.changedOffer;
+  const labels = {
+    when: t.shiftDetail.rowWhen,
+    where: t.shiftDetail.rowLocation,
+    role: words.role,
+    rate: t.shiftDetail.rowCompensation,
+  };
+  const show = (what: ChangedTerm["what"], text: string | null) => {
+    if (what !== "rate") return text ?? "—";
+    return text ? fill(t.shiftDetail.ratePerHour, { rate: text }) : t.shiftDetail.ratePending;
+  };
+  return (
+    <section className="mt-6 rounded-lg border border-amber-300 bg-amber-50 p-5 text-sm text-ink-900">
+      <h2 className="font-serif text-xl">{words.heading}</h2>
+      <p className="mt-1">{words.explanation}</p>
+      <table className="mt-3 w-full table-fixed text-left align-top">
+        <thead className="font-ui text-[10px] uppercase tracking-[0.18em] text-ink-700">
+          <tr>
+            <th scope="col" className="w-1/4 pb-1">
+              <span className="sr-only">{words.what}</span>
+            </th>
+            <th scope="col" className="pb-1 pr-3">{words.was}</th>
+            <th scope="col" className="pb-1">{words.now}</th>
+          </tr>
+        </thead>
+        <tbody>
+          {changed.map(({ what, was, now }) => (
+            <tr key={what} className="border-t border-amber-300/60 align-top">
+              <th scope="row" className="break-words py-2 pr-2 font-normal text-ink-700">{labels[what]}</th>
+              <td className="break-words py-2 pr-3">{show(what, was)}</td>
+              <td className="break-words py-2 font-medium">{show(what, now)}</td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+    </section>
+  );
 }
 
 function ClientPrefSection({

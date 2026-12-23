@@ -1,7 +1,8 @@
 /**
  * Klant shift change/cancel request queue — read the owner's approval inbox, and decide a
  * request. Deciding wraps the tested `decideShiftChangeRequest` domain fn (atomic decision +
- * klant outcome email + notification; an approved CANCEL really cancels the shift). The decide
+ * klant outcome email + notification; an approved CANCEL really cancels the shift). A CHANGE is
+ * approved by saving the changed shift on the office page, not here. The decide
  * is confirm-gated and tier `financial` (it can cancel committed work → strong confirmation).
  */
 import { z } from "zod";
@@ -10,6 +11,7 @@ import { limitField } from "@/lib/ai/tools/fields";
 import { defineTool } from "@/lib/ai/tools/registry";
 import { pendingShiftChangeRequestsForAi } from "@/lib/ai/read-model/client-requests";
 import { decideShiftChangeRequest } from "@/lib/domain/shift-change-requests";
+import { newsInWords } from "@/lib/domain/shift-news";
 
 export const clientsShiftRequests = defineTool({
   name: "clients.shift_requests",
@@ -36,7 +38,7 @@ export const clientsDecideShiftRequest = defineTool({
   name: "clients.decide_shift_request",
   title: "Klant-verzoek beslissen",
   description:
-    "Keurt een verzoek van een klant om een dienst te wijzigen of af te zeggen goed of af. De klant krijgt vanzelf bericht. Een goedgekeurde ANNULERING zegt de dienst echt af, ook voor de chefs die erop staan; dat kan niet meer als de dienst al begonnen is. Een goedgekeurde WIJZIGING verandert nog niets aan de dienst: iemand van kantoor stemt het af met de chef en past de dienst zelf aan. Niet om één chef van een dienst te halen (placements.cancel). Bevestiging vereist.",
+    "Beslist over een verzoek van een klant om een dienst te wijzigen of af te zeggen. De klant krijgt vanzelf bericht. Een ANNULERING goedkeuren zegt de dienst echt af, ook voor de chefs die erop staan; dat kan niet meer als de dienst al begonnen is. Een WIJZIGING kun je hier alleen afwijzen. Goedkeuren doet iemand van kantoor door de dienst aan te passen op de pagina 'Dienst wijzigen', te openen vanuit de inbox. Met shifts.update pas je de dienst wel aan, maar dan blijft het verzoek open staan en hoort de klant geen antwoord. Niet om één chef van een dienst te halen (placements.cancel). Bevestiging vereist.",
   risk: "financial",
   permission: { resource: "shifts", action: "write" },
   input: z.object({
@@ -45,7 +47,7 @@ export const clientsDecideShiftRequest = defineTool({
     decisionNotes: z.string().optional().describe("Toelichting. De klant leest die in de mail, en bij een goedgekeurde annulering ook de chefs die al ja hadden gezegd"),
   }),
   describeAction: (i) =>
-    `Klant-verzoek ${i.requestId} ${i.decision === "approved" ? "GOEDKEUREN" : "AFWIJZEN"}${i.decisionNotes ? ` — toelichting: "${i.decisionNotes}"` : ""}. De klant krijgt automatisch bericht${i.decision === "approved" ? "; als het een annulering is, wordt de dienst geannuleerd en horen ook de chefs het." : "."}`,
+    `Klant-verzoek ${i.requestId} ${i.decision === "approved" ? "GOEDKEUREN" : "AFWIJZEN"}${i.decisionNotes ? ` — toelichting: "${i.decisionNotes}"` : ""}. De klant krijgt automatisch bericht${i.decision === "approved" ? "; als het een annulering is, wordt de dienst geannuleerd en horen ook de chefs het. Een wijziging kan zo niet worden goedgekeurd." : "."}`,
   run: async (input, ctx) => {
     const res = await decideShiftChangeRequest({
       requestId: input.requestId,
@@ -54,6 +56,11 @@ export const clientsDecideShiftRequest = defineTool({
       decisionNotes: input.decisionNotes ?? null,
     });
     if (!res.ok) {
+      if (res.error === "edit_shift") {
+        throw new Error(
+          `Er is niets veranderd. Een wijziging keur je goed door de dienst aan te passen, op /admin/business/shifts/${res.shiftId}/bewerken?verzoek=${input.requestId}. Met opslaan is het verzoek akkoord, en de klant leest wat er is gewijzigd.`,
+        );
+      }
       throw new Error(
         res.error === "started"
           ? "Er is niets veranderd. Deze dienst is al begonnen of voorbij, dus via dit verzoek kun je hem niet meer annuleren. Bel de klant en wijs het verzoek af. Is er echt niet gewerkt? Dan kan iemand van kantoor de dienst annuleren op de pagina van de dienst."
@@ -62,10 +69,11 @@ export const clientsDecideShiftRequest = defineTool({
     }
     const done =
       input.decision === "rejected"
-        ? "Verzoek afgewezen. De dienst blijft zoals hij was. De klant krijgt bericht."
-        : res.kind === "cancel"
-          ? "De dienst is geannuleerd. De klant krijgt bericht, en ook elke chef die erop stond of ervoor gevraagd was."
-          : "Akkoord gegeven. Er is nog niets aangepast, en alleen de klant krijgt bericht. Overleg met de chef, annuleer deze dienst en maak een nieuwe met de juiste gegevens.";
-    return { data: { requestId: input.requestId, decision: input.decision, shiftId: res.shiftId }, summary: done };
+        ? "Verzoek afgewezen. De dienst blijft zoals hij was."
+        : "De dienst is geannuleerd.";
+    return {
+      data: { requestId: input.requestId, decision: input.decision, shiftId: res.shiftId },
+      summary: `${done} ${newsInWords(res.news)}`.trim(),
+    };
   },
 });

@@ -6,12 +6,14 @@ import { eq } from "drizzle-orm";
 import { renderToStaticMarkup } from "react-dom/server";
 
 import ChefShiftDetailPage from "@/app/(chef)/chef/shifts/[placementId]/page";
+import { RejectWithReason } from "@/app/(chef)/chef/shifts/[placementId]/RejectWithReason";
 import { db } from "@/lib/db/client";
 import { placements, shiftHours, shiftSignals } from "@/lib/db/schema";
 import { completePlacement } from "@/lib/domain/hours-admin";
 import { BRIEFING_CHEF_LABEL } from "@/lib/domain/klant-briefing";
 import { env } from "@/lib/env";
 import { nl } from "@/lib/i18n/dictionaries/nl";
+import { LocaleProvider } from "@/lib/i18n/LocaleProvider";
 import { site } from "@/lib/site";
 
 import { useDatabase } from "../_support/db";
@@ -151,4 +153,84 @@ test("the way to the client can be hit with a thumb", async () => {
   const buttons = [...html.matchAll(/<a href="(tel:0600000000|https:\/\/wa\.me[^"]*|https:\/\/maps[^"]*)"[^>]*class="([^"]*)"/g)];
   assert.equal(buttons.length, 3);
   for (const [, , classes] of buttons) assert.match(classes!, /min-h-11/);
+});
+
+/* ----- an offer that changed ------------------------------------------------ */
+
+/** A chef who was asked for 10:00 to 18:00 in Utrecht for 28 euro, and now reads something else. */
+async function changedOffer() {
+  const { chef } = await chefLogin();
+  const client = await makeClient({ shiftAddress: "Achterom 2", city: "Utrecht" });
+  const shift = await makeShift({
+    clientId: client.id,
+    startsAt: new Date("2099-07-01T09:00:00Z"),
+    endsAt: new Date("2099-07-01T17:00:00Z"),
+    location: "Kade 9, Leiden",
+    chefRateCents: 2600,
+    clientRateCents: 4500,
+  });
+  const placement = await makePlacement({
+    shiftId: shift.id,
+    chefId: chef.id,
+    status: "proposed",
+    changedFrom: {
+      startsAt: "2099-07-01T08:00:00.000Z",
+      endsAt: "2099-07-01T16:00:00.000Z",
+      location: null,
+      city: null,
+      roleNeeded: "sous_chef",
+      chefRateCents: 2800,
+    },
+  });
+  const open = (query: Record<string, string> = {}) =>
+    ChefShiftDetailPage({ params: Promise.resolve({ placementId: placement.id }), searchParams: Promise.resolve(query) });
+  return { placement, open };
+}
+
+test("a changed offer shows the old and the new side by side, and nothing that stayed the same", async () => {
+  const { open } = await changedOffer();
+  const html = renderToStaticMarkup(await open());
+  const rows = [...html.matchAll(/<tr[^>]*><th scope="row".*?<\/tr>/g)].map(([row]) => words(row).trim().replace(/ +/g, " "));
+  assert.deepEqual(rows, [
+    "Wanneer woensdag 1 juli 2099, 10:00–18:00 woensdag 1 juli 2099, 11:00–19:00",
+    "Locatie Achterom 2, Utrecht Kade 9, Leiden",
+    "Vergoeding € 28,00 per uur € 26,00 per uur",
+  ]);
+  assert.match(words(html), /Dit is gewijzigd.*Een eerder antwoord telt niet meer/);
+  assert.doesNotMatch(html, /45,00/);
+  // The copy on the phone holds no pay.
+  assert.doesNotMatch(renderToStaticMarkup(await open({ offline: "1" })), /28,00|26,00/);
+});
+
+test("an offer that did not change shows no comparison", async () => {
+  assert.doesNotMatch(words(await show({})), /Dit is gewijzigd/);
+});
+
+test("a yes from a page with the old offer does not count, and the chef reads why", async () => {
+  const { placement, open } = await changedOffer();
+  const accept = actionOf(await open(), { button: "Ja, ik kom" });
+  const send = (proposedAt?: string) => {
+    const form = new FormData();
+    form.set("placementId", placement.id);
+    form.set("decision", "accepted");
+    if (proposedAt) form.set("proposedAt", proposedAt);
+    return redirectOf(accept(form));
+  };
+  const url = `/chef/shifts/${placement.id}?error=changed`;
+  assert.equal(await send(), url, "a page from before the change");
+  assert.equal(await send(new Date(placement.proposedAt.getTime() - 1000).toISOString()), url);
+  assert.match(words(renderToStaticMarkup(await open({ error: "changed" }))), /Je antwoord telt nog niet: de dienst is net gewijzigd/);
+
+  const typed = renderToStaticMarkup(await open()).match(/name="proposedAt" value="([^"]+)"/)![1]!;
+  assert.equal(await send(typed), "/chef");
+  assert.equal((await db.select().from(placements))[0]!.status, "accepted");
+});
+
+test("saying no can be hit with a thumb", () => {
+  const html = renderToStaticMarkup(
+    <LocaleProvider locale="nl">
+      <RejectWithReason placementId="p" proposedAt="2099-07-01T08:00:00.000Z" respondAction={() => {}} />
+    </LocaleProvider>,
+  );
+  assert.match(html, /<button[^>]*class="min-h-11 /);
 });

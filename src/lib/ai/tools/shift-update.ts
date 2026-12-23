@@ -1,15 +1,20 @@
 /**
  * shifts.update (AI reality-audit gap #1) — "zet die dienst een uur later" / "maak er 2
  * plekken van" / "verander de rol naar sous-chef" / "pas het tarief aan". Wraps the SAME
- * domain updateShift() (one verb, one function). Confirm-gated. Works only while NO chefs are
- * confirmed yet; once committed, the domain refuses and the model is told to use a change
- * request. For a NEW shift use shifts.create.
+ * domain updateShift() as the page (one verb, one function). Confirm-gated. Refuses once a chef is
+ * confirmed, and when a chef who said yes would get another shift than they said yes to: that
+ * choice is made on the page. For a NEW shift use shifts.create.
  */
+import { and, eq } from "drizzle-orm";
 import { z } from "zod";
 
-import { updateShift, SHIFT_ROLE_VALUES, type ShiftRole } from "@/lib/domain/shifts";
 import { mustReadTime, shiftIdField, showTime, timeField } from "@/lib/ai/tools/fields";
 import { defineTool } from "@/lib/ai/tools/registry";
+import { db } from "@/lib/db/client";
+import { placements, shifts } from "@/lib/db/schema";
+import { changesInWords } from "@/lib/domain/shift-changes";
+import { newsInWords } from "@/lib/domain/shift-news";
+import { updateShift, SHIFT_ROLE_VALUES, type ShiftRole } from "@/lib/domain/shifts";
 
 const euro = (cents: number) => `€${(cents / 100).toLocaleString("nl-NL", { minimumFractionDigits: 2 })}`;
 
@@ -17,7 +22,7 @@ export const shiftsUpdate = defineTool({
   name: "shifts.update",
   title: "Dienst wijzigen",
   description:
-    "Past een BESTAANDE dienst aan: tijden, functie, aantal plekken, tarieven, plaats, adres of kenmerken. Geef alleen de velden die veranderen. Kan alleen zolang er nog GEEN chef bevestigd is; daarna loopt het via een wijzigingsverzoek. Voor 'zet die dienst een uur later / maak er 2 plekken van'. Niet voor een nieuwe dienst (shifts.create) en niet om een dienst af te zeggen: dat doet iemand op de dienstpagina. Bevestiging vereist.",
+    "Past een BESTAANDE dienst aan: tijden, functie, aantal plekken, tarieven, plaats, adres of kenmerken. Geef alleen de velden die veranderen. Kan alleen zolang er nog GEEN chef bevestigd is, en niet als een chef al ja zei op andere tijden, een ander adres, een andere functie of een hoger tarief. Dan doet iemand van kantoor het op de pagina 'Dienst wijzigen'. Een chef die nog niet heeft geantwoord, krijgt een nieuw voorstel. Een verzoek van een klant blijft hierna open staan (clients.decide_shift_request). Voor 'zet die dienst een uur later / maak er 2 plekken van'. Niet voor een nieuwe dienst (shifts.create) en niet om een dienst af te zeggen: dat doet iemand op de dienstpagina. Bevestiging vereist.",
   risk: "outbound",
   permission: { resource: "shifts", action: "write" },
   input: z.object({
@@ -66,32 +71,38 @@ export const shiftsUpdate = defineTool({
     return `Dienst ${i.shiftId} wijzigen: ${parts.length ? parts.join(" · ") : "(geen velden opgegeven)"}.`;
   },
   run: async (input, ctx) => {
+    const { shiftId, startsAt, endsAt, ...rest } = input;
+    const page = `/admin/business/shifts/${shiftId}/bewerken`;
+    const [shift] = await db.select({ updatedAt: shifts.updatedAt }).from(shifts).where(eq(shifts.id, shiftId));
+    const refused = (error: string) => ({ data: { ok: false, error, page }, summary: `Niet gelukt: ${error}` });
+    if (!shift) return refused("Deze dienst bestaat niet (meer).");
+    const booked = await db.$count(
+      placements,
+      and(eq(placements.shiftId, shiftId), eq(placements.status, "confirmed")),
+    );
+    if (booked > 0) {
+      return refused(
+        `Er is al een chef bevestigd voor deze dienst. Wijzig hem op ${page}: daar kies je per chef of je opnieuw vraagt of dat die al akkoord is.`,
+      );
+    }
     const res = await updateShift({
-      shiftId: input.shiftId,
-      editorUserId: ctx.actor.requestedByUserId,
-      startsAt: input.startsAt ? mustReadTime(input.startsAt) : undefined,
-      endsAt: input.endsAt ? mustReadTime(input.endsAt) : undefined,
-      roleNeeded: input.roleNeeded,
-      headcount: input.headcount,
-      clientRateCents: input.clientRateCents,
-      chefRateCents: input.chefRateCents,
-      city: input.city,
-      location: input.location,
-      dressCode: input.dressCode,
-      languageRequired: input.languageRequired,
-      minExperience: input.minExperience,
-      kitchenType: input.kitchenType,
-      soloOrTeam: input.soloOrTeam,
-      serviceStyle: input.serviceStyle,
-      parkingAvailable: input.parkingAvailable,
-      mealIncluded: input.mealIncluded,
-      startFlexible: input.startFlexible,
+      shiftId,
+      actorUserId: ctx.actor.requestedByUserId,
+      seenAt: shift.updatedAt,
+      set: {
+        ...rest,
+        startsAt: startsAt ? mustReadTime(startsAt) : undefined,
+        endsAt: endsAt ? mustReadTime(endsAt) : undefined,
+      },
     });
-    if (!res.ok) return { data: res, summary: `Niet gelukt: ${res.error}` };
+    if (!res.ok) return refused(res.choiceFor ? `${res.error} Dat doe je op ${page}.` : res.error);
+    const changed = changesInWords(res.changed);
     return {
-      data: res,
-      summary: res.changed.length
-        ? `Dienst aangepast (${res.changed.join(", ")}). Bekijk: /admin/business/shifts/${res.shiftId}`
+      data: { ok: true, shiftId, changed },
+      summary: changed.length
+        ? [`Dienst aangepast (${changed.join(", ")}).`, newsInWords(res.news), `Bekijk: /admin/business/shifts/${shiftId}`]
+            .filter(Boolean)
+            .join(" ")
         : "Geen wijzigingen — de waarden waren al zo.",
     };
   },

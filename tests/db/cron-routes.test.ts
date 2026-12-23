@@ -13,9 +13,20 @@ import { GET as dailyBriefing } from "@/app/api/cron/daily-briefing/route";
 import { GET as offerExpiry } from "@/app/api/cron/offer-expiry/route";
 import { GET as onboardingNudge } from "@/app/api/cron/onboarding-nudge/route";
 import { GET as ragIngest } from "@/app/api/cron/rag-ingest/route";
+import { GET as shiftReminders } from "@/app/api/cron/shift-reminders/route";
 import { invalidateSettingCache } from "@/lib/business-settings";
 import { db } from "@/lib/db/client";
-import { businessSettings, chefDocuments, notificationRoutes, notifications, roles, userRoles } from "@/lib/db/schema";
+import {
+  auditLog,
+  businessSettings,
+  chefDocuments,
+  notificationRoutes,
+  notifications,
+  placements,
+  roles,
+  shifts,
+  userRoles,
+} from "@/lib/db/schema";
 import { env } from "@/lib/env";
 import { invalidateCache } from "@/lib/notifications";
 
@@ -221,4 +232,58 @@ test("the roster is prepared in the name of the first owner; without an owner it
   const [owner] = await makeOwners();
   assert.equal((await preplan(cronRequest())).status, 200);
   assert.deepEqual(await told(), [owner!.id]);
+});
+
+/* ----- a shift that changed ------------------------------------------------- */
+
+function switchesOn(t: TestContext, ...names: string[]) {
+  for (const name of names) process.env[name] = "true";
+  t.after(() => names.forEach((name) => delete process.env[name]));
+}
+
+test("a shift that moves gets its reminder again for the new time, and only then", async (t) => {
+  switchesOn(t, "SHIFT_REMINDERS_ENABLED", "SHIFT_REMINDERS_SEND");
+  const user = await makeUser({ kind: "chef", status: "active" });
+  const chef = await makeChef({ userId: user.id });
+  const inHours = (hours: number) => new Date(Date.now() + hours * 3600_000);
+  const { shift, placement } = await makeJob({ shift: { startsAt: inHours(22) }, placement: { chefId: chef.id } });
+  const titles = async () => {
+    assert.equal((await shiftReminders(cronRequest())).status, 200);
+    return (await db.select().from(notifications)).map((n) => n.type);
+  };
+  assert.deepEqual(await titles(), ["shift_reminder_24h"]);
+  assert.deepEqual(await titles(), ["shift_reminder_24h"]);
+  await db.update(shifts).set({ startsAt: inHours(23) }).where(eq(shifts.id, shift.id));
+  assert.deepEqual(await titles(), ["shift_reminder_24h", "shift_reminder_24h"]);
+  assert.equal((await titles()).length, 2);
+
+  // Written before the time was kept with it: that reminder was sent, whatever the time is.
+  await db.delete(auditLog);
+  await db.insert(auditLog).values({
+    action: "placement.shift_reminder",
+    resource: "placements",
+    resourceId: placement.id,
+    after: { tier: "24h" },
+  });
+  assert.equal((await titles()).length, 2);
+});
+
+test("an offer that lapsed, was made anew and lapsed again is news again", async (t) => {
+  switchesOn(t, "OFFER_EXPIRY_SWEEP_ENABLED", "OFFER_EXPIRY_SWEEP_SEND");
+  await makeOwners();
+  const { placement } = await makeJob({
+    shift: { startsAt: inDays(30) },
+    placement: { status: "proposed", proposedAt: inDays(-2), expiresAt: inDays(-1) },
+  });
+  const bells = async () => {
+    assert.equal((await offerExpiry(cronRequest())).status, 200);
+    return (await db.select().from(notifications)).length;
+  };
+  const first = await bells();
+  assert.ok(first > 0);
+  assert.equal(await bells(), first);
+  await db.update(notifications).set({ createdAt: inDays(-1) });
+  assert.equal(await bells(), first, "the same offer, within a week");
+  await db.update(placements).set({ proposedAt: inDays(-0.5) }).where(eq(placements.id, placement.id));
+  assert.equal(await bells(), first * 2);
 });

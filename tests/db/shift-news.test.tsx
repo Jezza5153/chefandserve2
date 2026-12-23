@@ -24,6 +24,7 @@ import { proposePlacement } from "@/lib/domain/matching";
 import { cancelShift } from "@/lib/domain/shift-cancel";
 import { createShiftChangeRequest, decideShiftChangeRequest } from "@/lib/domain/shift-change-requests";
 import { newsInWords, SHIFT_NEWS, type ShiftNewsEvent, type ShiftNewsReport } from "@/lib/domain/shift-news";
+import { updateShift, type ChefChoice } from "@/lib/domain/shifts";
 import { env } from "@/lib/env";
 import { setPref } from "@/lib/integrations/prefs";
 
@@ -55,6 +56,16 @@ const answer = (c: Crowd, answerGiven: "accepted" | "rejected", declineReason?: 
   });
 const write = (c: Crowd, visibility: "chef_visible" | "client_visible" | "internal", body = MESSAGE) =>
   sendOfficeMessage({ placementId: c.chefs.booked.placementId, authorUserId: c.planner.id, visibility, body });
+
+/** An hour later, with a lower rate as well. The client did not say yes to the rate of the chef. */
+const moveAnHour = (c: Crowd, choice: ChefChoice) =>
+  updateShift({
+    shiftId: c.shift.id,
+    actorUserId: c.planner.id,
+    seenAt: c.shift.updatedAt,
+    set: { startsAt: new Date(c.shift.startsAt.getTime() + 3600_000), chefRateCents: CHEF_RATE - 100 },
+    chefs: { [c.chefs.yes.placementId]: choice, [c.chefs.booked.placementId]: choice },
+  });
 
 type Case = {
   happens: (c: Crowd) => Promise<unknown>;
@@ -127,6 +138,28 @@ const CASES: Record<ShiftNewsEvent, Case> = {
       "asked bell", "asked mail", "booked bell", "booked mail", "booked push", "client bell", "client mail",
       "yes bell", "yes mail", "yes push",
     ],
+  },
+  shift_changed: {
+    happens: async (c) => assert.ok((await moveAnHour(c, "agreed")).ok),
+    off: [],
+    on: ["asked bell", "asked mail", "booked bell", "booked mail", "client bell", "client mail", "yes bell", "yes mail"],
+  },
+  chef_asked_again: {
+    // Not possible while the messages are off: nobody would tell the chef.
+    happens: (c) => moveAnHour(c, "ask_again"),
+    off: [],
+    on: [
+      "asked bell", "asked mail", "booked bell", "booked mail", "booked push", "client bell", "client mail",
+      "yes bell", "yes mail", "yes push",
+    ],
+  },
+  shift_changed_client: {
+    happens: async (c) =>
+      assert.ok(
+        (await updateShift({ shiftId: c.shift.id, actorUserId: c.planner.id, seenAt: c.shift.updatedAt, set: { headcount: 3 } })).ok,
+      ),
+    off: [],
+    on: ["client bell", "client mail"],
   },
   office_message_chef: { happens: (c) => write(c, "chef_visible"), off: [], on: ["booked bell", "booked push"] },
   office_message_client: { happens: (c) => write(c, "client_visible"), off: [], on: ["client bell", "client mail"] },
@@ -226,6 +259,16 @@ test("everybody who plans hears the answer of a chef, and somebody without that 
   await answer(c, "accepted");
   const rang = (await db.select().from(notifications)).map((n) => n.userId);
   assert.deepEqual(rang.sort(), [c.planner.id, second.id].sort());
+});
+
+test("a planner who switched these messages off does not hear it, and the others still do", async () => {
+  const c = await crowd();
+  const [{ roleId }] = (await db.select().from(userRoles)) as [typeof userRoles.$inferSelect];
+  const second = await makeUser({ status: "active" });
+  await db.insert(userRoles).values({ userId: second.id, roleId });
+  await setPref({ userId: c.planner.id, eventKey: "shift_alert", enabled: false });
+  await answer(c, "accepted");
+  assert.deepEqual((await db.select().from(notifications)).map((n) => n.userId), [second.id]);
 });
 
 test("when nobody has the right to plan, whoever hears about shifts hears the answer", async () => {

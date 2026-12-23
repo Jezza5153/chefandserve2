@@ -53,17 +53,23 @@ async function keepReason(placementId: string, userId: string, body: string): Pr
 
 export type OfferResult =
   | { ok: true }
-  | { ok: false; error: "not-found" | "stale" | "past" | "expired" | "overlap" | "full" | "working-time" };
+  | {
+      ok: false;
+      error: "not-found" | "stale" | "changed" | "past" | "expired" | "overlap" | "full" | "working-time";
+    };
 
 /**
- * Only an answer to an open offer counts. Saying no is always possible, saying yes is checked:
- * another shift at that time, a full shift and the hard limits of the working time law refuse
- * it. Anything else was known to the office when it sent the offer.
+ * Only an answer to an open offer counts, and only to the offer as the chef read it: when the shift
+ * was changed since then, they have to look again ("changed"). Saying no is always possible, saying
+ * yes is checked: another shift at that time, a full shift and the hard limits of the working time
+ * law refuse it. Anything else was known to the office when it sent the offer.
  */
 export async function answerOffer(args: {
   chefUserId: string;
   placementId: string;
   answer: "accepted" | "rejected";
+  /** `placements.proposedAt` as the chef saw it. Without it the answer only counts when the offer never changed. */
+  proposedAt?: Date | null;
   /** For a no: a key from REJECT_REASONS (anything else counts as no reason), and own words. */
   declineReason?: string | null;
   explanation?: string;
@@ -86,12 +92,23 @@ export async function answerOffer(args: {
   const refused = await withTx(async (tx): Promise<Exclude<OfferResult, { ok: true }>["error"] | null> => {
     await lockForPlacement(tx, { chefId: chef.id, shiftId: shift.id });
     const [current] = await tx
-      .select({ status: placements.status, expiresAt: placements.expiresAt })
+      .select({
+        status: placements.status,
+        expiresAt: placements.expiresAt,
+        proposedAt: placements.proposedAt,
+        changedFrom: placements.changedFrom,
+        startsAt: shifts.startsAt,
+      })
       .from(placements)
+      .innerJoin(shifts, eq(shifts.id, placements.shiftId))
       .where(eq(placements.id, placement.id));
     if (current?.status !== "proposed") return "stale";
+    const readThisOffer = args.proposedAt
+      ? args.proposedAt.getTime() === current.proposedAt.getTime()
+      : !current.changedFrom;
+    if (!readThisOffer) return "changed";
     if (args.answer === "accepted") {
-      if (shift.startsAt <= now) return "past";
+      if (current.startsAt <= now) return "past";
       if (current.expiresAt && current.expiresAt <= now) return "expired";
       const found = (await checkPlacement(tx, shift.id, [chef.id])).get(chef.id) ?? [];
       if (found.some((f) => f.kind === "overlap")) return "overlap";
@@ -108,6 +125,7 @@ export async function answerOffer(args: {
         status: args.answer,
         respondedAt: now,
         updatedAt: now,
+        changedFrom: null,
         // Also without a reason: the one of an earlier no does not count for this one.
         ...(args.answer === "rejected" ? { declineReason } : {}),
       })

@@ -43,17 +43,19 @@ function authorized(req: Request): boolean {
   return a.length === b.length && timingSafeEqual(a, b);
 }
 
-/** placementIds the office already heard about within the throttle window. */
+/** Offers the office already heard about within the throttle window. An offer that was made anew since then is another one. */
 async function recentlyNotified(entityIds: string[]): Promise<Set<string>> {
   if (entityIds.length === 0) return new Set();
   const since = new Date(Date.now() - THROTTLE_DAYS * 24 * 60 * 60 * 1000);
   const rows = await db
     .select({ entityId: notifications.entityId })
     .from(notifications)
+    .innerJoin(placements, eq(placements.id, notifications.entityId))
     .where(
       and(
         eq(notifications.type, TYPE),
         gt(notifications.createdAt, since),
+        gt(notifications.createdAt, placements.proposedAt),
         inArray(notifications.entityId, entityIds),
       ),
     );

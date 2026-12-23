@@ -81,24 +81,21 @@ async function setup(startsAt?: Date) {
   return { client, clientUser, shift, ask, decide, addChef, readShift };
 }
 
-test("agreeing to a change promises nothing that did not happen", async () => {
+test("a change is not approved before the shift is changed", async () => {
   const s = await setup();
   const chef = await s.addChef("confirmed", new Date());
   const before = await s.readShift();
-  assert.ok((await s.decide("change", "approved", "We bellen je zo")).ok);
+  assert.deepEqual(await s.decide("change", "approved", "We bellen je zo"), {
+    ok: false,
+    error: "edit_shift",
+    shiftId: s.shift.id,
+  });
 
   assert.deepEqual(await s.readShift(), before);
+  assert.equal((await db.select().from(clientShiftChangeRequests))[0]!.status, "pending");
   assert.equal(mailsTo(chef.email).length, 0);
-
-  const [mail] = mailsTo(s.client.email!);
-  const [bell] = await bellsOf(s.clientUser.id);
-  for (const text of [`${mail!.subject} ${words(mail!.html)}`, `${bell!.title} ${bell!.body}`]) {
-    assert.doesNotMatch(text, /doorgevoerd/i);
-    assert.match(text, /akkoord/i);
-    assert.match(text, /wij passen het aan/i);
-    assert.match(text, /tot die tijd blijft de dienst staan/i);
-    assert.match(text, /We bellen je zo/);
-  }
+  assert.equal(mailsTo(s.client.email!).length, 0);
+  assert.deepEqual(await bellsOf(s.clientUser.id), []);
 });
 
 test("an approved cancellation is real, and says so", async () => {
@@ -195,8 +192,8 @@ test("a client with three contacts gets the answer once, at the ones who plan", 
     email: `${role}@test.invalid`,
   });
   await db.insert(clientContacts).values([contact("planning"), contact("emergency"), contact("finance")]);
-  assert.ok((await s.decide("change", "approved")).ok);
-  const answers = mails.filter((m) => /Akkoord met uw wijziging/.test(m.subject));
+  assert.ok((await s.decide("change", "rejected")).ok);
+  const answers = mails.filter((m) => /Wijziging niet doorgevoerd/.test(m.subject));
   assert.deepEqual(answers.map((m) => [...m.to].sort()), [["emergency@test.invalid", "planning@test.invalid"]]);
 });
 
@@ -260,16 +257,14 @@ test("the office reads before approving what will happen, and what it has to do 
 
   assert.ok((await s.ask("change")).ok);
   const change = await inbox();
-  assert.match(change, /Akkoord geven verandert niets aan de dienst/);
-  assert.match(change, /annuleer deze dienst en maak een nieuwe/);
+  assert.match(change, /Akkoord geef je door de dienst te wijzigen/);
   assert.match(change, /Onderwerp: Datum of tijd/);
-  assert.doesNotMatch(change, /datetime|Doorgevoerd/);
+  assert.doesNotMatch(change, /datetime|Dienst annuleren/);
 
   await db.delete(clientShiftChangeRequests);
   assert.ok((await s.ask("cancel")).ok);
   assert.match(await inbox(), /De dienst wordt meteen geannuleerd/);
 
-  assert.match(await inbox({ decided: "agreed", shift: s.shift.id }), /Er is nog niets aangepast/);
   assert.match(await inbox({ decided: "gone" }), /al behandeld/);
 });
 

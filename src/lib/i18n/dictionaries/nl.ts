@@ -173,7 +173,7 @@ export const nl = {
     eyebrow: "Facturen",
     title: "Jouw facturen",
     intro:
-      "Als ZZP'er stuur je Chef & Serve een factuur voor je goedgekeurde uren. Hieronder zie je wat klaarstaat, dien je factuur in en volg je de status.",
+      "Als ZZP'er stuur je Chef & Serve een factuur voor je goedgekeurde uren. Een goedgekeurde declaratie zet je er ook op. Hieronder zie je wat klaarstaat, dien je factuur in en volg je de status.",
     okSubmitted: "✓ Je factuur is ingediend — het kantoor beoordeelt hem.",
     nonZzpBody:
       "Facturen zijn voor ZZP'ers. Werk je via payroll? Dan regelt Chef & Serve je uitbetaling — je hoeft niets te factureren. Klopt je situatie niet? Pas je voorkeur aan bij Beschikbaarheid of bel het kantoor.",
@@ -181,7 +181,7 @@ export const nl = {
     readyBody: " aan goedgekeurde uren ({count} {unit}). Dit is een indicatie — zet het bedrag op je eigen factuur.",
     readyEmpty: "Nog geen goedgekeurde uren die klaarstaan om te factureren.",
     submitTitle: "Factuur indienen",
-    amountField: "Bedrag incl. of excl. btw (€)",
+    amountField: "Totaal van je factuur, inclusief btw (€)",
     amountPlaceholder: "bijv. 540,00",
     periodFrom: "Periode van",
     periodTo: "tot",
@@ -475,6 +475,7 @@ export const nl = {
     errReasonRequired: "Kies een reden en licht die kort toe (minimaal 5 tekens).",
     errCannotCancel: "Deze shift kun je niet meer annuleren.",
     errStale: "Status is in de tussentijd veranderd.",
+    errChanged: "Je antwoord telt nog niet: de dienst is net gewijzigd. Kijk wat er anders is en geef opnieuw antwoord.",
     errSignal: "Je bericht is niet aangekomen. Heb je ons nu nodig?",
     offline:
       "Geen verbinding. Dit is de stand van {time}. Antwoorden of iets doorgeven kan pas als je weer verbinding hebt.",
@@ -487,6 +488,14 @@ export const nl = {
       "Met deze dienst werk je te lang of krijg je te weinig rust volgens de wet. Je kunt hem daarom niet aannemen. Kantoor weet dat je wilde. Bel kantoor als er iets anders moet.",
     errFull:
       "Deze dienst is net door een andere chef ingevuld. Je hoeft niets te doen. Bij een volgende dienst hoor je van ons.",
+    changedOffer: {
+      heading: "Dit is gewijzigd",
+      explanation: "Past het je zo ook? Geef hieronder antwoord. Een eerder antwoord telt niet meer.",
+      what: "Wat",
+      was: "Was",
+      now: "Wordt",
+      role: "Functie",
+    },
     rowWhen: "Wanneer",
     rowLocation: "Locatie",
     rowCompensation: "Vergoeding",

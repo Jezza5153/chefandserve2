@@ -244,3 +244,21 @@ test("the office hears every answer of a chef, and nothing when the answer did n
   assert.match(bells[1]!, new RegExp(`offer_declined: ${no.chef.fullName} zegt nee: Sous-chef`));
   assert.doesNotMatch(JSON.stringify(await db.select().from(notifications)), /Buikgriep/);
 });
+
+test("an answer counts for the offer the chef read, not for the one that came in its place", async () => {
+  const { chef, placement } = await offer();
+  const answer = (proposedAt: Date | null) =>
+    answerOffer({ chefUserId: chef.userId!, placementId: placement.id, answer: "accepted", proposedAt });
+  const newer = new Date(placement.proposedAt.getTime() + 60_000);
+  await db
+    .update(placements)
+    .set({ proposedAt: newer, changedFrom: { roleNeeded: "commis" } })
+    .where(eq(placements.id, placement.id));
+  for (const old of [placement.proposedAt, null]) assert.deepEqual(await answer(old), { ok: false, error: "changed" });
+  assert.equal(await statusOf(placement.id), "proposed");
+  assert.deepEqual(await officeBells(), []);
+
+  assert.deepEqual(await answer(newer), { ok: true });
+  const [row] = await db.select().from(placements).where(eq(placements.id, placement.id));
+  assert.deepEqual([row!.status, row!.changedFrom], ["accepted", null]);
+});

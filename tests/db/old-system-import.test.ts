@@ -412,7 +412,13 @@ test("undoing leaves what somebody went on with, and names what it cannot put ba
   // A person typed something here that the import knows nothing about.
   const owner = await signIn({ role: "owner" });
   const night = await shiftOf("5002");
-  await updateShift({ shiftId: night.id, editorUserId: owner.id, dressCode: "Zwarte koksbuis" });
+  const typed = await updateShift({
+    shiftId: night.id,
+    actorUserId: owner.id,
+    seenAt: night.updatedAt,
+    set: { dressCode: "Zwarte koksbuis" },
+  });
+  assert.equal(typed.ok, true);
   assert.deepEqual((await undoImport({ run: first!, execute: false })).kept, ["dienst 5002: hier intussen veranderd"]);
   await db.delete(auditLog).where(eq(auditLog.userId, owner.id));
 
