@@ -1,7 +1,9 @@
 "use client";
 
+import { unstable_rethrow } from "next/navigation";
 import { useMemo, useState, useTransition } from "react";
 
+import { fieldClass } from "@/components/forms/Fields";
 import { FileUploader } from "@/components/forms/FileUploader";
 import { validateForm } from "@/lib/forms/validation";
 import type { FieldDTO, FormDTO, FormSubmitValue } from "@/lib/forms/types";
@@ -9,8 +11,13 @@ import type { FieldDTO, FormDTO, FormSubmitValue } from "@/lib/forms/types";
 import { requestOnboardingUpload, saveDraftAction, submitOnboardingAction } from "./actions";
 import type { OnboardingInitial } from "@/lib/domain/client-onboarding";
 
-const INPUT =
-  "w-full rounded border border-ink-200 bg-white px-3 py-2 text-sm text-ink-900 placeholder-ink-400 focus:border-burgundy focus:outline-none focus:ring-1 focus:ring-burgundy";
+const INPUT = `${fieldClass} min-h-11 placeholder-ink-500`;
+
+/** Without a connection the form stays, with everything filled in. The way to the login page goes on. */
+function notSent(e: unknown): { ok: false; error: string } {
+  unstable_rethrow(e);
+  return { ok: false, error: "not-sent" };
+}
 
 // "Zelfde als algemeen contact" — let the klant copy the general contact into the
 // finance / signing contact rather than retyping it. Matched by systemKey (stable),
@@ -142,7 +149,7 @@ export function OnboardingWizard({
   function handleSave() {
     setFlash(null);
     startTransition(async () => {
-      const res = await saveDraftAction(values);
+      const res = await saveDraftAction(values).catch(notSent);
       if (res.ok) {
         setErrors({});
         setFlash({ kind: "ok", msg: "Concept opgeslagen. Je kunt later verder." });
@@ -166,7 +173,7 @@ export function OnboardingWizard({
       return;
     }
     startTransition(async () => {
-      const res = await submitOnboardingAction(values);
+      const res = await submitOnboardingAction(values).catch(notSent);
       if (res.ok) {
         setDone(true);
         setErrors({});

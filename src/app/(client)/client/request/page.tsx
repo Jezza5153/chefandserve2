@@ -14,22 +14,24 @@
  *   - Drops in with status='triaged' (skip "new" — this is a known client)
  *     so admin sees it with priority styling.
  *
- * Mails whoever the route 'client_portal_request' names. When that reaches nobody, the
- * owners hear it in the app.
+ * Whoever the route 'client_portal_request' names gets a mail and a message in the app. When the
+ * mail reaches nobody, the owners hear that too.
  */
 
 import { eq } from "drizzle-orm";
 import Link from "next/link";
 import { redirect } from "next/navigation";
 
+import { CallOffice } from "@/components/CallOffice";
 import { fieldClass } from "@/components/forms/Fields";
 import { db } from "@/lib/db/client";
 import { recordAuditFromRequest } from "@/lib/audit";
 import { clients, clientSubmissions } from "@/lib/db/schema";
 import { mailOfficeAboutLead } from "@/lib/domain/lead-mail";
-import { amsterdamDayKey } from "@/lib/dutch-time";
+import { requestRoleLabel } from "@/lib/domain/request-role";
+import { amsterdamDayKey, formatDutchDay, parseDutchDateTime } from "@/lib/dutch-time";
 import { env } from "@/lib/env";
-import { recipientsFor } from "@/lib/notifications";
+import { recipientsFor, tellOffice } from "@/lib/notifications";
 import { requireAuth } from "@/lib/permissions";
 import { expandOccurrences } from "@/lib/recurrence";
 
@@ -97,6 +99,14 @@ const SEGMENT_OPTIONS: Array<{ value: string; label: string }> = [
   { value: "event", label: "Event" },
   { value: "corporate", label: "Corporate" },
 ];
+
+const inputCls = `${fieldClass} min-h-11`;
+
+/** A date from the form in words. The browser sends a real one; anything else stays as it came. */
+function dayInWords(day: string): string {
+  const at = parseDutchDateTime(day, "12:00");
+  return at ? formatDutchDay(at, { weekday: "long", day: "numeric", month: "long", year: "numeric" }) : day;
+}
 
 async function submitPortalRequest(formData: FormData) {
   "use server";
@@ -199,6 +209,24 @@ async function submitPortalRequest(formData: FormData) {
     },
   });
 
+  const role = requestRoleLabel(roleNeeded);
+  const firstDay = dayInWords(startDate);
+  await tellOffice("client_portal_request", {
+    type: "client_portal_request",
+    title: `${me.companyName} vraagt personeel aan`,
+    body: `${headcount} × ${role}, ${
+      recurring
+        ? `${rows.length} keer vanaf ${firstDay}`
+        : endDate && endDate !== startDate
+          ? `${firstDay} t/m ${dayInWords(endDate)}`
+          : firstDay
+    }`,
+    // Every day that repeats is a request of its own: the list shows them all.
+    actionUrl: `/admin/business/inbox${recurring ? "" : `/client/${row.id}`}`,
+    entityType: "client_submission",
+    entityId: row.id,
+  }).catch((e) => console.error("[portal-request] office bell failed:", e));
+
   const whenDisplay = recurring
     ? `${occurrences.length}× ${repeatFreq === "biweekly" ? "om de week" : "wekelijks"} vanaf ${startDate} t/m ${repeatUntil}`
     : endDate && endDate !== startDate
@@ -209,12 +237,12 @@ async function submitPortalRequest(formData: FormData) {
     lead: { kind: "client", submissionId: row.id, name: me.companyName, source: "/client/request" },
     recipients: () => recipientsFor("client_portal_request"),
     subject: recurring
-      ? `🏨 Portaal-aanvraag (${rows.length}×): ${me.companyName} — ${roleNeeded}`
-      : `🏨 Portaal-aanvraag: ${me.companyName} — ${roleNeeded}`,
+      ? `🏨 Portaal-aanvraag (${rows.length}×): ${me.companyName} — ${role}`
+      : `🏨 Portaal-aanvraag: ${me.companyName} — ${role}`,
     lines: [
       `Klant: ${me.companyName}`,
       `Contactpersoon: ${me.contactName ?? "—"}`,
-      `Rol: ${roleNeeded}`,
+      `Rol: ${role}`,
       `Segment: ${segment || me.segment || "—"}`,
       `Wanneer: ${whenDisplay}`,
       `Aantal: ${headcount}`,
@@ -264,7 +292,7 @@ export default async function ClientRequestPage({
             >
               ✓
             </span>
-            <div>
+            <div className="min-w-0 break-words">
               <p className="font-ui text-[11px] uppercase tracking-[0.18em] text-emerald-800">
                 Aanvraag ontvangen
               </p>
@@ -275,7 +303,7 @@ export default async function ClientRequestPage({
                 Maarten of Gina kijkt er binnen <strong>4 werkuren</strong>
                 {" "}naar en stuurt je voorstellen via e-mail naar{" "}
                 <strong>{me.email ?? "je opgegeven e-mailadres"}</strong>.
-                Spoed? Bel het kantoor.
+                Spoed? <CallOffice />
               </p>
               <p className="mt-3 text-xs text-ink-500">
                 Je vindt deze aanvraag terug onder &ldquo;Mijn shifts&rdquo;
@@ -314,11 +342,11 @@ export default async function ClientRequestPage({
       <p className="mt-4 max-w-prose text-sm leading-relaxed text-ink-700">
         Vertel ons wat je nodig hebt. Wij matchen handmatig binnen 4-24 uur en
         sturen voorstellen naar <strong>{me.email ?? "het opgegeven e-mailadres"}</strong>.
-        Sneller? Bel het kantoor.
+        Sneller? <CallOffice />
       </p>
 
       <form action={submitPortalRequest} className="mt-8 space-y-6">
-        <div className="grid gap-4 md:grid-cols-2">
+        <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
           <label>
             <span className="mb-1 block font-ui text-[11px] uppercase tracking-[0.18em] text-burgundy">
               Welke rol *
@@ -327,7 +355,7 @@ export default async function ClientRequestPage({
               name="roleNeeded"
               required
               defaultValue=""
-              className={fieldClass}
+              className={inputCls}
             >
               <option value="" disabled>
                 Kies een rol…
@@ -347,7 +375,7 @@ export default async function ClientRequestPage({
             <select
               name="segment"
               defaultValue={me.segment ?? ""}
-              className={fieldClass}
+              className={inputCls}
             >
               <option value="">— (zelfde als jouw profiel)</option>
               {SEGMENT_OPTIONS.map((s) => (
@@ -359,7 +387,7 @@ export default async function ClientRequestPage({
           </label>
         </div>
 
-        <div className="grid gap-4 md:grid-cols-3">
+        <div className="grid grid-cols-1 gap-4 md:grid-cols-3">
           <label>
             <span className="mb-1 block font-ui text-[11px] uppercase tracking-[0.18em] text-burgundy">
               Startdatum *
@@ -369,7 +397,7 @@ export default async function ClientRequestPage({
               name="startDate"
               required
               min={todayIso}
-              className={fieldClass}
+              className={inputCls}
             />
           </label>
 
@@ -381,7 +409,7 @@ export default async function ClientRequestPage({
               type="date"
               name="endDate"
               min={todayIso}
-              className={fieldClass}
+              className={inputCls}
             />
           </label>
 
@@ -395,13 +423,13 @@ export default async function ClientRequestPage({
               min={1}
               max={99}
               defaultValue={1}
-              className={fieldClass}
+              className={inputCls}
             />
           </label>
         </div>
 
         {/* Recurrence — vaste shift (B4) */}
-        <fieldset className="rounded-lg border border-ink-200 p-4">
+        <fieldset className="min-w-0 rounded-lg border border-ink-200 p-4">
           <label className="flex items-center gap-2.5">
             <input type="checkbox" name="repeat" className="h-4 w-4 accent-burgundy" />
             <span className="font-ui text-[11px] uppercase tracking-[0.18em] text-burgundy">
@@ -412,12 +440,12 @@ export default async function ClientRequestPage({
             Voor een vaste shift — we maken één aanvraag per keer (max 12). Vul de frequentie
             en tot wanneer; alleen actief als je hierboven aanvinkt.
           </p>
-          <div className="mt-3 grid gap-4 md:grid-cols-2">
+          <div className="mt-3 grid grid-cols-1 gap-4 md:grid-cols-2">
             <label>
               <span className="mb-1 block font-ui text-[11px] uppercase tracking-[0.18em] text-burgundy">
                 Frequentie
               </span>
-              <select name="repeatFreq" defaultValue="weekly" className={fieldClass}>
+              <select name="repeatFreq" defaultValue="weekly" className={inputCls}>
                 <option value="weekly">Elke week</option>
                 <option value="biweekly">Om de week</option>
               </select>
@@ -426,7 +454,7 @@ export default async function ClientRequestPage({
               <span className="mb-1 block font-ui text-[11px] uppercase tracking-[0.18em] text-burgundy">
                 Herhaal tot
               </span>
-              <input type="date" name="repeatUntil" min={todayIso} className={fieldClass} />
+              <input type="date" name="repeatUntil" min={todayIso} className={inputCls} />
             </label>
           </div>
         </fieldset>
@@ -439,7 +467,7 @@ export default async function ClientRequestPage({
             type="text"
             name="rateHint"
             placeholder="bijv. €35-40 per uur"
-            className={`${fieldClass} placeholder-ink-500`}
+            className={`${inputCls} placeholder-ink-500`}
           />
         </label>
 
@@ -451,7 +479,7 @@ export default async function ClientRequestPage({
             name="notes"
             rows={4}
             placeholder="Wat voor avond, brigade-grootte, allergieën, voorkeur voor specifieke chef…"
-            className={`${fieldClass} placeholder-ink-500`}
+            className={`${inputCls} placeholder-ink-500`}
           />
         </label>
 

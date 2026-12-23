@@ -27,6 +27,7 @@ import Link from "next/link";
 import { redirect } from "next/navigation";
 import { eq } from "drizzle-orm";
 
+import { CallOffice } from "@/components/CallOffice";
 import { db } from "@/lib/db/client";
 import { recordAuditFromRequest } from "@/lib/audit";
 import { users } from "@/lib/db/schema";
@@ -228,6 +229,10 @@ export default async function RecoverPasswordPage({
             ← Nieuwe herstellink aanvragen
           </Link>
         </p>
+
+        <p className="mt-6 text-sm text-ink-700">
+          Lukt het niet? <CallOffice />
+        </p>
       </div>
     );
   }
@@ -326,6 +331,10 @@ export default async function RecoverPasswordPage({
       <p className="mt-8 text-xs leading-relaxed text-ink-500">
         Na opslaan worden al je actieve sessies op andere apparaten beëindigd
         — een wachtwoordwijziging is een veiligheidsmoment.
+      </p>
+
+      <p className="mt-6 text-sm text-ink-700">
+        Lukt het niet? <CallOffice />
       </p>
     </div>
   );

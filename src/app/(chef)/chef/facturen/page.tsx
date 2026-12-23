@@ -8,10 +8,13 @@
 import { eq } from "drizzle-orm";
 import { notFound, redirect } from "next/navigation";
 
+import { AnswerForm } from "@/components/forms/AnswerForm";
+import { fieldClass, MoneyInput } from "@/components/forms/Fields";
 import { db } from "@/lib/db/client";
 import { chefs } from "@/lib/db/schema";
 import { createChefInvoice, listChefInvoices } from "@/lib/domain/chef-invoices";
 import { getChefPaymentStatus } from "@/lib/domain/chef-payments";
+import { parseEuroCents } from "@/lib/euro";
 import { formatEuro } from "@/lib/hours-labels";
 import { getI18n } from "@/lib/i18n/server";
 import { fill } from "@/lib/i18n/locales";
@@ -41,19 +44,22 @@ function statusChip(status: string, t: Dict): { label: string; cls: string } {
   }
 }
 
-async function submitInvoice(formData: FormData) {
+/** Who works through payroll is paid by us and sends no invoice. */
+const sendsInvoices = (chef: typeof chefs.$inferSelect) => chef.employmentType === "zzp" || chef.employmentType === "both";
+
+async function submitInvoice(_previous: string | null, formData: FormData): Promise<string | null> {
   "use server";
   const session = await requireAuth();
+  const { dict: t } = await getI18n();
   const chef = await db.query.chefs.findFirst({ where: eq(chefs.userId, session.user.id) });
-  if (!chef) redirect("/chef/facturen?ok=error");
-  const euro = parseFloat(String(formData.get("amountEuro") ?? "").replace(",", "."));
-  if (!Number.isFinite(euro) || euro <= 0 || euro > 50000) {
-    redirect("/chef/facturen?ok=error");
-  }
+  if (!chef) return t.common.noChefProfile;
+  if (!sendsInvoices(chef)) return t.invoices.nonZzpBody;
+  const amount = parseEuroCents(formData.get("amountEuro"));
+  if (amount.error) return t.common.amountProblem[amount.error];
   const res = await createChefInvoice({
     chefId: chef.id,
     actorUserId: session.user.id,
-    amountCents: Number.isFinite(euro) ? Math.round(euro * 100) : 0,
+    amountCents: amount.cents ?? 0,
     periodFrom: String(formData.get("periodFrom") ?? "") || null,
     periodTo: String(formData.get("periodTo") ?? "") || null,
     reference: String(formData.get("reference") ?? ""),
@@ -61,7 +67,8 @@ async function submitInvoice(formData: FormData) {
     invoiceR2Key: String(formData.get("invoiceR2Key") ?? "") || null,
     submit: true,
   });
-  redirect(`/chef/facturen?ok=${res.ok ? "submitted" : "error"}`);
+  if (!res.ok) return t.common.amountError;
+  redirect("/chef/facturen?ok=submitted");
 }
 
 async function requestInvoiceUpload(args: {
@@ -92,9 +99,7 @@ export default async function ChefFacturenPage({
   const chef = await db.query.chefs.findFirst({ where: eq(chefs.userId, session.user.id) });
   if (!chef) notFound();
 
-  const isZzp = chef.employmentType === "zzp" || chef.employmentType === "both";
-
-  if (!isZzp) {
+  if (!sendsInvoices(chef)) {
     return (
       <div>
         <p className={LABEL}>{t.invoices.eyebrow}</p>
@@ -111,8 +116,7 @@ export default async function ChefFacturenPage({
     listChefInvoices(chef.id),
   ]);
   const readyBucket = payments.buckets.find((b) => b.stage === "approved");
-  const inputCls =
-    "mt-1 w-full rounded-md border border-ink-200 px-3 py-2 text-sm focus:border-burgundy focus:outline-none";
+  const inputCls = `${fieldClass} mt-1 min-h-11`;
 
   return (
     <div className="pb-24">
@@ -123,10 +127,6 @@ export default async function ChefFacturenPage({
       {sp.ok === "submitted" ? (
         <p className="mt-4 rounded-lg border border-emerald-200 bg-emerald-50 p-3 text-sm text-emerald-800">
           {t.invoices.okSubmitted}
-        </p>
-      ) : sp.ok === "error" ? (
-        <p className="mt-4 rounded-lg border border-burgundy/20 bg-burgundy/10 p-3 text-sm text-burgundy">
-          {t.common.amountError}
         </p>
       ) : null}
 
@@ -149,12 +149,12 @@ export default async function ChefFacturenPage({
       {/* Submit an invoice */}
       <section className="mt-6 rounded-lg border border-ink-200 bg-white p-5">
         <p className={LABEL}>{t.invoices.submitTitle}</p>
-        <form action={submitInvoice} className="mt-3 space-y-3">
+        <AnswerForm action={submitInvoice} className="mt-3 space-y-3">
           <label className="block">
             <span className="text-sm text-ink-800">{t.invoices.amountField}</span>
-            <input name="amountEuro" type="text" inputMode="decimal" required placeholder={t.invoices.amountPlaceholder} className={inputCls} />
+            <MoneyInput name="amountEuro" required placeholder={t.invoices.amountPlaceholder} className="mt-1 min-h-11" />
           </label>
-          <div className="grid gap-3 sm:grid-cols-2">
+          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
             <label className="block">
               <span className="text-sm text-ink-800">{t.invoices.periodFrom}</span>
               <input name="periodFrom" type="date" className={inputCls} />
@@ -176,7 +176,7 @@ export default async function ChefFacturenPage({
           <button className="rounded-full bg-burgundy px-5 py-2.5 font-ui text-[11px] font-medium uppercase tracking-[0.15em] text-white hover:bg-burgundy/90">
             {t.invoices.submitInvoice}
           </button>
-        </form>
+        </AnswerForm>
       </section>
 
       {/* Own invoices */}

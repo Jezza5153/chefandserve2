@@ -30,6 +30,8 @@ import { recordAuditFromRequest } from "@/lib/audit";
 import { getChefSummaryForChef } from "@/lib/domain/ratings";
 import { listPendingSuggestions } from "@/lib/domain/profile-suggestions";
 import { formatDutchDay } from "@/lib/dutch-time";
+import { parseEuroCents } from "@/lib/euro";
+import { formatEuro } from "@/lib/hours-labels";
 import { formatChefRole } from "@/lib/labels";
 import { sendEmail } from "@/lib/email";
 import {
@@ -120,19 +122,19 @@ async function saveProfile(formData: FormData) {
   redirect("/chef/profile?ok=saved");
 }
 
-async function requestChange(formData: FormData) {
+/** Answers why a request is refused. */
+async function requestChange(formData: FormData): Promise<string | null> {
   "use server";
   const session = await requireAuth();
+  const { dict: t } = await getI18n();
   const chef = await db.query.chefs.findFirst({
     where: eq(chefs.userId, session.user.id),
   });
-  if (!chef) return;
+  if (!chef) return t.common.noChefProfile;
 
   const field = String(formData.get("field") ?? "");
   const reason = String(formData.get("reason") ?? "").trim();
-  if (!field || reason.length < 5) {
-    redirect("/chef/profile?error=request-incomplete");
-  }
+  if (!field || reason.length < 5) return t.profile.errIncomplete;
 
   let currentValue: unknown = null;
   let proposedValue: unknown = null;
@@ -142,34 +144,32 @@ async function requestChange(formData: FormData) {
         min: chef.hourlyRateMinCents,
         max: chef.hourlyRateMaxCents,
       };
-      const min = Number(formData.get("hourlyRateMin"));
-      const max = Number(formData.get("hourlyRateMax"));
-      if (!isFinite(min) || !isFinite(max) || min < 0 || max < min) {
-        redirect("/chef/profile?error=bad-rate");
-      }
-      proposedValue = {
-        min: Math.round(min * 100),
-        max: Math.round(max * 100),
-      };
+      const min = parseEuroCents(formData.get("hourlyRateMin"));
+      if (min.error) return `${t.profileForm.rateMin}: ${t.common.amountProblem[min.error]}`;
+      const max = parseEuroCents(formData.get("hourlyRateMax"));
+      if (max.error) return `${t.profileForm.rateMax}: ${t.common.amountProblem[max.error]}`;
+      if (min.cents === null || max.cents === null) return t.profile.errIncomplete;
+      if (max.cents < min.cents) return t.profile.errBadRate;
+      proposedValue = { min: min.cents, max: max.cents };
       break;
     }
     case "fullName":
       currentValue = chef.fullName;
       proposedValue = String(formData.get("proposed") ?? "").trim();
-      if (!proposedValue) redirect("/chef/profile?error=request-incomplete");
+      if (!proposedValue) return t.profile.errIncomplete;
       break;
     case "email":
       currentValue = chef.email;
       proposedValue = String(formData.get("proposed") ?? "").trim().toLowerCase();
-      if (!proposedValue) redirect("/chef/profile?error=request-incomplete");
+      if (!proposedValue) return t.profile.errIncomplete;
       break;
     case "vakniveau":
       currentValue = chef.vakniveau;
       proposedValue = String(formData.get("proposed") ?? "");
-      if (!proposedValue) redirect("/chef/profile?error=request-incomplete");
+      if (!proposedValue) return t.profile.errIncomplete;
       break;
     default:
-      redirect("/chef/profile?error=request-incomplete");
+      return t.profile.errIncomplete;
   }
 
   const [req] = await db
@@ -247,7 +247,7 @@ async function requestChange(formData: FormData) {
 export default async function ChefProfilePage({
   searchParams,
 }: {
-  searchParams: Promise<{ ok?: string; error?: string }>;
+  searchParams: Promise<{ ok?: string }>;
 }) {
   const session = await requireAuth("/chef/profile");
   const { dict: t } = await getI18n();
@@ -303,12 +303,6 @@ export default async function ChefProfilePage({
       : sp.ok === "requested"
         ? t.profile.flashRequested
         : null;
-  const flashErr =
-    sp.error === "request-incomplete"
-      ? t.profile.errIncomplete
-      : sp.error === "bad-rate"
-        ? t.profile.errBadRate
-        : null;
 
   return (
     <div>
@@ -355,11 +349,6 @@ export default async function ChefProfilePage({
           {flashOk}
         </p>
       ) : null}
-      {flashErr ? (
-        <p className="mt-4 rounded border border-burgundy/30 bg-burgundy/5 px-4 py-2 text-sm text-burgundy">
-          {flashErr}
-        </p>
-      ) : null}
 
       {/* Mijn gegevens & werkprofiel — read-only snapshot */}
       <section className="mt-8 rounded-lg border border-ink-200 bg-white p-6">
@@ -402,15 +391,8 @@ export default async function ChefProfilePage({
             {t.profile.currentRate}
           </p>
           <p className="text-ink-900">
-            €
-            {chef.hourlyRateMinCents
-              ? (chef.hourlyRateMinCents / 100).toFixed(0)
-              : "—"}{" "}
-            — €
-            {chef.hourlyRateMaxCents
-              ? (chef.hourlyRateMaxCents / 100).toFixed(0)
-              : "—"}{" "}
-            {t.profile.perHour}
+            {chef.hourlyRateMinCents ? formatEuro(chef.hourlyRateMinCents) : "—"} –{" "}
+            {chef.hourlyRateMaxCents ? formatEuro(chef.hourlyRateMaxCents) : "—"} {t.profile.perHour}
           </p>
 
           {ratingSummary.hasFeedback ? (

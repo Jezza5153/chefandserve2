@@ -15,6 +15,7 @@
  * kept as a component so the page stays readable and the file is reusable.
  */
 
+import { fieldClass } from "@/components/forms/Fields";
 import { CLIENT_TAG_OPTIONS, CLIENT_TYPE_OPTIONS } from "@/lib/domain/client-taxonomy";
 
 type Props = {
@@ -32,8 +33,7 @@ type Props = {
   saveAction: (formData: FormData) => Promise<void> | void;
 };
 
-const inputCls =
-  "w-full rounded border border-ink-200 bg-white px-3 py-2 text-sm text-ink-900 placeholder-ink-500 focus:border-burgundy focus:outline-none focus:ring-1 focus:ring-burgundy";
+const inputCls = `${fieldClass} min-h-11 placeholder-ink-500`;
 const labelCls =
   "mb-1 block font-ui text-[10px] uppercase tracking-[0.18em] text-burgundy";
 

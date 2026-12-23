@@ -7,6 +7,7 @@ import { eq } from "drizzle-orm";
 
 import { loginMessage } from "./messages";
 import { PasswordLogin } from "./PasswordLogin";
+import { CallOffice } from "@/components/CallOffice";
 import { TurnstileWidget } from "@/components/auth/TurnstileWidget";
 import { auth, signIn } from "@/lib/auth";
 import { checkLoginLimit } from "@/lib/auth-guard";
@@ -309,6 +310,10 @@ export default async function LoginPage({
         medewerkers kunnen na hun eerste setup ook met wachtwoord + 2FA
         inloggen. Onbekende of nog niet geactiveerde adressen ontvangen
         geen mail.
+      </p>
+
+      <p className="mt-6 text-sm text-ink-700">
+        Lukt het niet? <CallOffice />
       </p>
     </div>
   );

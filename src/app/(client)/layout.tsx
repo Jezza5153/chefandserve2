@@ -6,6 +6,7 @@ import { revalidatePath } from "next/cache";
 
 import { SignOutLink } from "@/app/(admin)/_components/SignOutLink";
 import { AssistantWidget } from "@/components/ai/AssistantWidget";
+import { CallOffice } from "@/components/CallOffice";
 import { ConsentGate } from "@/components/ConsentGate";
 import { ImpersonationBanner } from "@/components/admin/ImpersonationBanner";
 import { NotificationBell } from "@/components/NotificationBell";
@@ -103,9 +104,12 @@ export default async function ClientLayout({
         </div>
       </header>
       <main className="flex-1">
-        {/* The last lines of a page can be scrolled clear of the assistant's button. */}
-        <div className={`mx-auto max-w-4xl px-4 pt-8 ${showAssistant ? "pb-[calc(6rem+env(safe-area-inset-bottom))]" : "pb-8"}`}>
+        {/* The last lines can be scrolled clear of the assistant's button and of the bar of the onboarding. */}
+        <div className="mx-auto max-w-4xl px-4 pb-[calc(6rem+env(safe-area-inset-bottom))] pt-8">
           {children}
+          <p className="mt-12 text-sm text-ink-700">
+            Vragen of haast? <CallOffice />
+          </p>
         </div>
       </main>
 

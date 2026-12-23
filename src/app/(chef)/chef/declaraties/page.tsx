@@ -6,6 +6,8 @@
 import { eq } from "drizzle-orm";
 import { notFound, redirect } from "next/navigation";
 
+import { AnswerForm } from "@/components/forms/AnswerForm";
+import { fieldClass, MoneyInput } from "@/components/forms/Fields";
 import { db } from "@/lib/db/client";
 import { chefs } from "@/lib/db/schema";
 import {
@@ -15,6 +17,7 @@ import {
   listChefVacationRequests,
 } from "@/lib/domain/chef-requests";
 import { getChefVacationEstimate } from "@/lib/domain/chef-payments";
+import { parseEuroCents } from "@/lib/euro";
 import { formatEuro } from "@/lib/hours-labels";
 import { getI18n } from "@/lib/i18n/server";
 import { fill } from "@/lib/i18n/locales";
@@ -52,28 +55,33 @@ async function resolveChefId(): Promise<string> {
   return chef.id;
 }
 
-async function submitVacation(formData: FormData) {
+async function submitVacation(_previous: string | null, formData: FormData): Promise<string | null> {
   "use server";
   const session = await requireAuth();
+  const { dict: t } = await getI18n();
   const chef = await db.query.chefs.findFirst({ where: eq(chefs.userId, session.user.id) });
-  if (!chef) return;
-  const euro = parseFloat(String(formData.get("amountEuro") ?? "").replace(",", "."));
+  if (!chef) return t.common.noChefProfile;
+  const amount = parseEuroCents(formData.get("amountEuro"));
+  if (amount.error) return t.common.amountProblem[amount.error];
   const res = await createVacationRequest({
     chefId: chef.id,
     requestedBy: session.user.id,
     kind: "payout",
-    amountCents: Number.isFinite(euro) ? Math.round(euro * 100) : 0,
+    amountCents: amount.cents ?? 0,
     note: String(formData.get("note") ?? ""),
   });
-  redirect(`/chef/declaraties?ok=${res.ok ? "vacation" : "error"}`);
+  if (!res.ok) return t.common.amountError;
+  redirect("/chef/declaraties?ok=vacation");
 }
 
-async function submitExpense(formData: FormData) {
+async function submitExpense(_previous: string | null, formData: FormData): Promise<string | null> {
   "use server";
   const session = await requireAuth();
+  const { dict: t } = await getI18n();
   const chef = await db.query.chefs.findFirst({ where: eq(chefs.userId, session.user.id) });
-  if (!chef) return;
-  const euro = parseFloat(String(formData.get("amountEuro") ?? "").replace(",", "."));
+  if (!chef) return t.common.noChefProfile;
+  const amount = parseEuroCents(formData.get("amountEuro"));
+  if (amount.error) return t.common.amountProblem[amount.error];
   const cat = String(formData.get("category") ?? "overig");
   const allowed = ["reiskosten", "parkeren", "ov", "kilometers", "overig"];
   // Receipt is uploaded client-side first; only accept a key under THIS chef's
@@ -84,11 +92,12 @@ async function submitExpense(formData: FormData) {
     chefId: chef.id,
     requestedBy: session.user.id,
     category: (allowed.includes(cat) ? cat : "overig") as ExpenseCategory,
-    amountCents: Number.isFinite(euro) ? Math.round(euro * 100) : 0,
+    amountCents: amount.cents ?? 0,
     description: String(formData.get("description") ?? ""),
     receiptR2Key,
   });
-  redirect(`/chef/declaraties?ok=${res.ok ? "expense" : "error"}`);
+  if (!res.ok) return t.common.amountError;
+  redirect("/chef/declaraties?ok=expense");
 }
 
 /** CHEF-PR9b: presigned PUT for an expense receipt (browser uploads direct to R2). */
@@ -127,8 +136,7 @@ export default async function ChefDeclaratiesPage({
     listChefExpenseClaims(chefId),
   ]);
 
-  const inputCls =
-    "mt-1 w-full rounded-md border border-ink-200 px-3 py-2 text-sm focus:border-burgundy focus:outline-none";
+  const inputCls = `${fieldClass} mt-1 min-h-11`;
   const btnCls =
     "rounded-full bg-burgundy px-5 py-2.5 font-ui text-[11px] font-medium uppercase tracking-[0.15em] text-white hover:bg-burgundy/90";
 
@@ -146,13 +154,9 @@ export default async function ChefDeclaratiesPage({
         <p className="mt-4 rounded-lg border border-emerald-200 bg-emerald-50 p-3 text-sm text-emerald-800">
           {t.expenses.okExpense}
         </p>
-      ) : sp.ok === "error" ? (
-        <p className="mt-4 rounded-lg border border-burgundy/20 bg-burgundy/10 p-3 text-sm text-burgundy">
-          {t.common.amountError}
-        </p>
       ) : null}
 
-      <div className="mt-6 grid gap-4 md:grid-cols-2">
+      <div className="mt-6 grid grid-cols-1 gap-4 md:grid-cols-2">
         {/* Vacation payout */}
         <section className="rounded-lg border border-ink-200 bg-white p-5">
           <p className={LABEL}>{t.expenses.vacationPayout}</p>
@@ -161,31 +165,24 @@ export default async function ChefDeclaratiesPage({
             <strong>{formatEuro(estimate.accruedCents)}</strong>
             {fill(t.expenses.vacationEstimateB, { pct: estimate.pct })}
           </p>
-          <form action={submitVacation} className="mt-4 space-y-3">
+          <AnswerForm action={submitVacation} className="mt-4 space-y-3">
             <label className="block">
               <span className="text-sm text-ink-800">{t.expenses.amountField}</span>
-              <input
-                name="amountEuro"
-                type="text"
-                inputMode="decimal"
-                required
-                placeholder="bijv. 150,00"
-                className={inputCls}
-              />
+              <MoneyInput name="amountEuro" required placeholder="bijv. 150,00" className="mt-1 min-h-11" />
             </label>
             <label className="block">
               <span className="text-sm text-ink-800">{t.common.noteOptional}</span>
               <textarea name="note" rows={2} maxLength={1000} className={inputCls} />
             </label>
             <button className={btnCls}>{t.expenses.submitRequest}</button>
-          </form>
+          </AnswerForm>
         </section>
 
         {/* Expense claim */}
         <section className="rounded-lg border border-ink-200 bg-white p-5">
           <p className={LABEL}>{t.expenses.declareCosts}</p>
           <p className="mt-2 text-sm text-ink-700">{t.expenses.declareIntro}</p>
-          <form action={submitExpense} className="mt-4 space-y-3">
+          <AnswerForm action={submitExpense} className="mt-4 space-y-3">
             <label className="block">
               <span className="text-sm text-ink-800">{t.expenses.kindField}</span>
               <select name="category" className={inputCls} defaultValue="reiskosten">
@@ -198,14 +195,7 @@ export default async function ChefDeclaratiesPage({
             </label>
             <label className="block">
               <span className="text-sm text-ink-800">{t.expenses.amountField}</span>
-              <input
-                name="amountEuro"
-                type="text"
-                inputMode="decimal"
-                required
-                placeholder="bijv. 12,50"
-                className={inputCls}
-              />
+              <MoneyInput name="amountEuro" required placeholder="bijv. 12,50" className="mt-1 min-h-11" />
             </label>
             <label className="block">
               <span className="text-sm text-ink-800">{t.expenses.descriptionOptional}</span>
@@ -213,7 +203,7 @@ export default async function ChefDeclaratiesPage({
             </label>
             <ReceiptUploadField requestUpload={requestReceiptUpload} />
             <button className={btnCls}>{t.expenses.submitClaim}</button>
-          </form>
+          </AnswerForm>
         </section>
       </div>
 

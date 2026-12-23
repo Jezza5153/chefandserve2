@@ -20,6 +20,7 @@ import { notFound, redirect } from "next/navigation";
 
 import { HoursForm } from "./HoursForm";
 import { readWorkedTime } from "./worked-time";
+import { fieldClass } from "@/components/forms/Fields";
 import { db } from "@/lib/db/client";
 import {
   chefs,
@@ -360,7 +361,7 @@ export default async function ChefHoursFormPage({
                   rows={2}
                   maxLength={1000}
                   placeholder={t.hours.reviewIssuePlaceholder}
-                  className="mt-1 w-full rounded-md border border-ink-200 px-3 py-2 text-sm"
+                  className={`${fieldClass} mt-1 min-h-11`}
                 />
               </label>
               <button className="rounded-full bg-burgundy px-5 py-2.5 font-ui text-[11px] font-medium uppercase tracking-[0.15em] text-white hover:bg-burgundy/90">

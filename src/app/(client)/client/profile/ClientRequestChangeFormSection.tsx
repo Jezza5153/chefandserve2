@@ -14,6 +14,8 @@
 
 import { useState } from "react";
 
+import { fieldClass } from "@/components/forms/Fields";
+
 type Field =
   | "companyName"
   | "kvk"
@@ -45,8 +47,7 @@ const ROWS: Array<{ field: Exclude<Field, null>; label: string }> = [
   { field: "authEmail", label: "Inlog-e-mail" },
 ];
 
-const inputCls =
-  "w-full rounded border border-ink-200 bg-white px-3 py-2 text-sm text-ink-900 placeholder-ink-500 focus:border-burgundy focus:outline-none focus:ring-1 focus:ring-burgundy";
+const inputCls = `${fieldClass} min-h-11 placeholder-ink-500`;
 
 export function ClientRequestChangeFormSection({ client, requestAction }: Props) {
   const [open, setOpen] = useState<Field>(null);
@@ -174,7 +175,7 @@ export function ClientRequestChangeFormSection({ client, requestAction }: Props)
             />
           </label>
 
-          <div className="mt-3 flex gap-2">
+          <div className="mt-3 flex flex-wrap gap-2">
             <button
               type="submit"
               className="rounded-full bg-burgundy px-5 py-2 font-ui text-[11px] font-medium uppercase tracking-[0.18em] text-white hover:bg-burgundy-900"
@@ -205,12 +206,12 @@ function Row({
   onOpen: () => void;
 }) {
   return (
-    <li className="flex items-center justify-between gap-3 rounded border border-ink-200 bg-white px-4 py-3">
-      <div>
+    <li className="flex flex-wrap items-center justify-between gap-3 rounded border border-ink-200 bg-white px-4 py-3">
+      <div className="min-w-0">
         <p className="font-ui text-[10px] uppercase tracking-[0.18em] text-ink-500">
           {label}
         </p>
-        <p className="text-sm text-ink-900">{current}</p>
+        <p className="break-words text-sm text-ink-900">{current}</p>
       </div>
       <button
         type="button"

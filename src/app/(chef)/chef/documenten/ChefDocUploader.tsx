@@ -3,6 +3,7 @@
 import { useState } from "react";
 import { useRouter } from "next/navigation";
 
+import { fieldClass } from "@/components/forms/Fields";
 import { FileUploader } from "@/components/forms/FileUploader";
 
 /** Chef-selectable upload categories → existing chef_document_type enum keys. */
@@ -33,7 +34,7 @@ export function ChefDocUploader({ requestUpload }: { requestUpload: RequestUploa
         <select
           value={type}
           onChange={(e) => setType(e.target.value)}
-          className="mt-1 w-full rounded-md border border-ink-200 px-3 py-2 text-sm focus:border-burgundy focus:outline-none"
+          className={`${fieldClass} mt-1 min-h-11`}
         >
           {CATEGORIES.map((c) => (
             <option key={c.value} value={c.value}>
