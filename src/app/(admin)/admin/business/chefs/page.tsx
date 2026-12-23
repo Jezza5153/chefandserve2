@@ -1,10 +1,11 @@
 import { and, desc, eq, ilike, isNull, or, sql } from "drizzle-orm";
 import Link from "next/link";
 
+import { btnClass } from "@/components/forms/Fields";
 import { db } from "@/lib/db/client";
 import { chefs, vakniveauEnum } from "@/lib/db/schema";
 import { formatChefRole } from "@/lib/labels";
-import { requirePermission } from "@/lib/permissions";
+import { hasPermission, requirePermission } from "@/lib/permissions";
 import { listSavedSearches } from "@/lib/domain/saved-searches";
 import { saveCurrentSearch, removeSavedSearch } from "./_actions";
 
@@ -39,6 +40,7 @@ export default async function ChefsListPage({
   }>;
 }) {
   const session = await requirePermission("chefs", "read");
+  const mayAdd = await hasPermission(session, "chefs", "write");
   const params = await searchParams;
   const status: FilterStatus = params.status ?? "active";
   const q = params.q?.trim() ?? "";
@@ -176,9 +178,16 @@ export default async function ChefsListPage({
             Chefs
           </h1>
         </div>
-        <span className="rounded-full bg-burgundy/10 px-3 py-1 font-ui text-[11px] font-medium text-burgundy">
-          {countByStatus("all")} totaal
-        </span>
+        <div className="flex flex-wrap items-center justify-end gap-3">
+          <span className="rounded-full bg-burgundy/10 px-3 py-1 font-ui text-[11px] font-medium text-burgundy">
+            {countByStatus("all")} totaal
+          </span>
+          {mayAdd ? (
+            <Link href="/admin/business/chefs/new" className={btnClass}>
+              Chef toevoegen
+            </Link>
+          ) : null}
+        </div>
       </div>
 
       {/* Filters */}
@@ -333,11 +342,20 @@ export default async function ChefsListPage({
         <div className="mt-10 rounded-lg border border-ink-200 bg-white p-10 text-center">
           <p className="font-serif text-xl text-ink-900">Geen chefs gevonden</p>
           <p className="mt-2 text-sm text-ink-500">
-            Chefs verschijnen hier zodra een aanmelding wordt geconverteerd in de{" "}
+            {status !== "all" ? (
+              <>
+                Je ziet nu alleen &lsquo;{statusLabel(status)}&rsquo;.{" "}
+                <Link href={toHref({ status: "all" })} className="text-burgundy hover:underline">
+                  Zoek in alle chefs
+                </Link>
+                .{" "}
+              </>
+            ) : null}
+            Een chef komt erbij vanuit de{" "}
             <Link href="/admin/business/inbox" className="text-burgundy hover:underline">
               inbox
             </Link>
-            .
+            {mayAdd ? <> of met de knop &lsquo;Chef toevoegen&rsquo;</> : null}.
           </p>
         </div>
       ) : (

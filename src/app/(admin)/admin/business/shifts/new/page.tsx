@@ -10,18 +10,22 @@ import { db } from "@/lib/db/client";
 import { clients, segmentEnum } from "@/lib/db/schema";
 import { createShift as createShiftDomain, SHIFT_ROLE_VALUES } from "@/lib/domain/shifts";
 import { formatSegment, formatShiftRole } from "@/lib/labels";
-import { requirePermission } from "@/lib/permissions";
+import { hasPermission, requirePermission } from "@/lib/permissions";
 import { answerUrl } from "@/lib/portal-answers";
 import { typedFields } from "@/lib/typed-fields";
 
 export const metadata = { title: "Nieuwe shift" };
+
+/** Comes back here with the new client chosen. */
+const NEW_CLIENT = "/admin/business/clients/new?terug=dienst";
 
 export default async function NewShiftPage({
   searchParams,
 }: {
   searchParams: Promise<{ clientId?: string }>;
 }) {
-  await requirePermission("shifts", "write");
+  const session = await requirePermission("shifts", "write");
+  const mayAddClient = await hasPermission(session, "clients", "write");
   const params = await searchParams;
 
   const clientList = await db
@@ -107,7 +111,15 @@ export default async function NewShiftPage({
 
       {clientList.length === 0 && (
         <div className="mt-6 rounded-lg border border-amber-300 bg-amber-50 p-4 text-sm text-amber-900">
-          Er zijn nog geen klanten. <Link href="/admin/business/clients" className="underline">Voeg een klant toe</Link> via de inbox of handmatig.
+          Er zijn nog geen klanten.{" "}
+          {mayAddClient ? (
+            <Link href={NEW_CLIENT} className="underline">
+              Voeg een klant toe
+            </Link>
+          ) : (
+            "Vraag een collega die klanten mag toevoegen"
+          )}
+          .
         </div>
       )}
 
@@ -127,6 +139,15 @@ export default async function NewShiftPage({
               ...clientList.map((c) => ({ value: c.id, label: c.companyName })),
             ]}
           />
+          {mayAddClient ? (
+            <p className="mt-1 text-xs text-ink-500">
+              Staat de klant er niet bij?{" "}
+              <Link href={NEW_CLIENT} className="text-burgundy underline-offset-4 hover:underline">
+                Nieuwe klant
+              </Link>
+              . Doe dit eerst: wat je hieronder invult, blijft dan niet staan.
+            </p>
+          ) : null}
         </div>
         <Field
           label="Starttijd"

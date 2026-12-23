@@ -4,6 +4,7 @@ import { and, eq, isNull } from "drizzle-orm";
 import { recordAuditFromRequest } from "@/lib/audit";
 import { db } from "@/lib/db/client";
 import { clients, clientStatusEnum } from "@/lib/db/schema";
+import { sharedEmailProblem } from "@/lib/domain/shared-email";
 import { changedFields, typedFields } from "@/lib/typed-fields";
 
 /** What applies when the field is left empty. */
@@ -55,7 +56,8 @@ export async function updateClientBasics(args: {
     paymentTermsDays: typed.whole("paymentTermsDays", "Betalingstermijn", 0, 120) ?? DEFAULT_TERM_DAYS,
     notes: optional("notes"),
   };
-  const problem = typed.problem();
+  const problem =
+    typed.problem() ?? (await sharedEmailProblem("client", { id: clientId, email: opened.email }, form, set.email));
   if (problem) return { ok: false, error: problem };
 
   const saved = await db

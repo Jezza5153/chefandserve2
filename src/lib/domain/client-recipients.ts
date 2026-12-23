@@ -6,14 +6,17 @@
  * site hard-codes `client.email`. This is the seam that prevents future
  * email-routing drift when hotels have planning/finance/onsite contacts.
  *
- * V1: returns the main klant email (or billingEmail for finance events).
- * V2: when `client_contacts` has rows, resolves by role with fallback.
+ * A contact with the right role wins; without one the main klant email gets it, or
+ * billingEmail for finance events. The client page shows the same answer, with the
+ * reason, through `resolveRecipients`. `workers/hours-reminders.ts` holds the
+ * rule for its one mail itself, because workers are deployed without `src/`: change both.
  */
 
-import { and, eq } from "drizzle-orm";
+import { and, eq, inArray } from "drizzle-orm";
 
 import { db } from "@/lib/db/client";
 import { clientContacts, clients } from "@/lib/db/schema";
+import { isValidEmail } from "@/lib/forms/validation";
 import { shouldSendToUser } from "@/lib/integrations/prefs";
 
 /** Event keys that map to klant contact roles. */
@@ -29,8 +32,10 @@ export type ClientEmailEvent =
   | "rating_pending"
   | "generic";
 
-/** Which client_contacts role(s) an event prefers in V2. */
-const EVENT_ROLE_MAP: Record<ClientEmailEvent, Array<typeof clientContacts.$inferSelect.role>> = {
+export type ClientContactRole = typeof clientContacts.$inferSelect.role;
+
+/** Which client_contacts role(s) an event prefers. */
+export const EVENT_ROLE_MAP: Record<ClientEmailEvent, ClientContactRole[]> = {
   chef_proposed: ["planning", "onsite"],
   shift_confirmed: ["planning", "onsite"],
   hours_ready_to_sign: ["hours_approval"],
@@ -87,22 +92,35 @@ const MUTABLE_EVENTS: ReadonlySet<ClientEmailEvent> = new Set(
   CLIENT_NOTIFICATION_PREFS.map((p) => p.event),
 );
 
+export type Recipients = {
+  /** Without doubles, in small letters. Empty: nobody gets this mail. */
+  to: string[];
+  /** Why these addresses, or why nobody. */
+  because: "contact" | "billing_address" | "main_address" | "switched_off" | "no_address";
+  /** With "contact": the roles that have an address for it. */
+  roles: ClientContactRole[];
+};
+
 /**
- * Resolve recipient email(s) for a client + event.
+ * The addresses in a field, as they are mailed. An imported field can hold two, or a name in front:
+ * sent as one address the mail service refuses it. A note such as "onbekend" holds none.
+ */
+function addresses(typed: string | null | undefined): string[] {
+  const found = (typed ?? "").toLowerCase().split(/[\s,;<>]+/).filter(isValidEmail);
+  return [...new Set(found)];
+}
+
+/**
+ * Who at the client gets this mail, and why. Everything that sends and everything that
+ * shows asks here, so the two cannot differ.
  *
  * Resolution order:
- *   1. V2: active client_contacts rows matching the event's roles AND
- *      receivesNotifications=true → their emails.
- *   2. V1 fallback: billingEmail for finance events, else the main
- *      client.email. Always returns at least the fallback if it exists.
- *
- * Returns a de-duplicated, lowercased list. Empty only if the client has
- * no usable email at all (caller should skip the send).
+ *   1. client_contacts rows matching the event's roles AND receivesNotifications=true.
+ *   2. billingEmail for finance events, else the main client.email; each stands in for
+ *      the other. So a client with any address at all gets the mail.
  */
-export async function recipientsForClient(
-  clientId: string,
-  event: ClientEmailEvent,
-): Promise<string[]> {
+export async function resolveRecipients(clientId: string, event: ClientEmailEvent): Promise<Recipients> {
+  const nobody = (because: Recipients["because"]): Recipients => ({ to: [], because, roles: [] });
   const [client] = await db
     .select({
       email: clients.email,
@@ -112,44 +130,46 @@ export async function recipientsForClient(
     .from(clients)
     .where(eq(clients.id, clientId))
     .limit(1);
-  if (!client) return [];
+  if (!client) return nobody("no_address");
 
   // Respect the klant's opt-out for mutable categories (PR-K2-7). Critical mail
   // (billing/security, generic) is never mutable and always sends.
   if (MUTABLE_EVENTS.has(event) && client.userId) {
-    if (!(await shouldSendToUser(client.userId, event))) return [];
+    if (!(await shouldSendToUser(client.userId, event))) return nobody("switched_off");
   }
 
   const roles = EVENT_ROLE_MAP[event];
-  const collected: string[] = [];
-
-  // V2 path — resolve by role from client_contacts (table is empty in V1,
-  // so this is a no-op until contacts are added).
   if (roles.length > 0) {
-    const contactRows = await db
+    const contacts = await db
       .select({ email: clientContacts.email, role: clientContacts.role })
       .from(clientContacts)
       .where(
         and(
           eq(clientContacts.clientId, clientId),
+          inArray(clientContacts.role, roles),
           eq(clientContacts.receivesNotifications, true),
         ),
-      );
-    for (const c of contactRows) {
-      if (roles.includes(c.role) && c.email) collected.push(c.email);
+      )
+      .orderBy(clientContacts.role);
+    const reached = contacts.filter((c) => addresses(c.email).length > 0);
+    if (reached.length > 0) {
+      return {
+        to: [...new Set(reached.flatMap((c) => addresses(c.email)))],
+        because: "contact",
+        roles: reached.map((c) => c.role),
+      };
     }
   }
 
-  // V1 fallback — main email, or billingEmail for finance-flavored events.
-  if (collected.length === 0) {
-    // Finance-flavored mail (billing change, invoices) prefers the billing inbox.
-    const financeEvent = event === "billing_email_changed" || event === "invoice_sent";
-    const fallback = financeEvent
-      ? client.billingEmail ?? client.email
-      : client.email ?? client.billingEmail;
-    if (fallback) collected.push(fallback);
-  }
+  // Finance-flavored mail (billing change, invoices) prefers the billing inbox.
+  const financeEvent = event === "billing_email_changed" || event === "invoice_sent";
+  const main = { to: addresses(client.email), because: "main_address" as const };
+  const billing = { to: addresses(client.billingEmail), because: "billing_address" as const };
+  const found = (financeEvent ? [billing, main] : [main, billing]).find((option) => option.to.length > 0);
+  return found ? { ...found, roles: [] } : nobody("no_address");
+}
 
-  // De-dup + normalize
-  return [...new Set(collected.map((e) => e.trim().toLowerCase()).filter(Boolean))];
+/** Resolve recipient email(s) for a client + event. Empty: skip the send. */
+export async function recipientsForClient(clientId: string, event: ClientEmailEvent): Promise<string[]> {
+  return (await resolveRecipients(clientId, event)).to;
 }

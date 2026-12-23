@@ -1,10 +1,13 @@
 import type { ReactNode } from "react";
 
-import { AnswerForm, type AnswerAction } from "@/components/forms/AnswerForm";
+import type { AnswerAction } from "@/components/forms/AnswerForm";
 import { fieldClass, MoneyInput } from "@/components/forms/Fields";
 import { chefs } from "@/lib/db/schema";
 import { formatChefRole, formatSegment } from "@/lib/labels";
+import { SHARED_EMAIL_ASK, SHARED_EMAIL_FIELD } from "@/lib/domain/shared-email";
 import { skillTagsByCategory } from "@/lib/domain/skill-tags";
+
+import { SharedEmailForm } from "../../../SharedEmailForm";
 
 type ChefRow = typeof chefs.$inferSelect;
 
@@ -24,8 +27,10 @@ export function BasicsForm({
   SEGMENT_OPTIONS: readonly string[];
 }) {
   return (
-    <AnswerForm
+    <SharedEmailForm
       action={updateBasics}
+      ask={SHARED_EMAIL_ASK}
+      field={SHARED_EMAIL_FIELD}
       className="mt-8 grid gap-4 rounded-lg border border-ink-200 bg-white p-6 md:grid-cols-2"
     >
       <Field label="Volledige naam" name="fullName" defaultValue={chef.fullName} required />
@@ -165,7 +170,7 @@ export function BasicsForm({
           Opslaan
         </button>
       </div>
-    </AnswerForm>
+    </SharedEmailForm>
   );
 }
 

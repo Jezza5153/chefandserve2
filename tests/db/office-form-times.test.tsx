@@ -77,20 +77,22 @@ async function workedHours(startedAt: Date, endedAt: Date) {
   const correct = async (fields: Record<string, string>) =>
     send(await page(), { prop: "editAction" }, { hoursId: hours.id, breakMinutes: "0", ...fields });
   const saved = async () => (await db.select().from(shiftHours).where(eq(shiftHours.id, hours.id)))[0]!;
-  return { page, correct, saved, done: `/admin/business/hours/${hours.id}?ok=edited` };
+  const answer = (code: string) => `/admin/business/hours/${hours.id}?ok=${code}`;
+  return { page, correct, saved, answer };
 }
 
 test("hours open in Dutch time, and saving them unchanged changes nothing", async () => {
   await signIn({ role: "owner" });
   const start = dutch("2026-07-11", "17:00");
-  const { page, correct, saved, done } = await workedHours(start, dutch("2026-07-12", "00:30"));
+  const { page, correct, saved, answer } = await workedHours(start, dutch("2026-07-12", "00:30"));
   const html = words(await show(await page(), "/admin/business/hours"));
   assert.match(html, /zaterdag 11 juli ·/);
   assert.match(html, /Gepland 17:00 – 00:30 Ingevuld 17:00 – 00:30/);
 
-  assert.equal(await correct({ startedAt: "2026-07-11T17:00", endedAt: "2026-07-12T00:30" }), done);
+  assert.equal(await correct({ startedAt: "2026-07-11T17:00", endedAt: "2026-07-12T00:30" }), answer("edited"));
   assert.equal((await saved()).startedAt.getTime(), start.getTime());
-  assert.equal(await correct({ startedAt: "2026-07-11T17:00", endedAt: "2026-07-12T01:30" }), done);
+  // The client signed for other times.
+  assert.equal(await correct({ startedAt: "2026-07-11T17:00", endedAt: "2026-07-12T01:30" }), answer("sign-again"));
   assert.equal(dutchInputValue((await saved()).endedAt), "2026-07-12T01:30");
   assert.equal((await saved()).workedMinutes, 510);
 });
@@ -102,10 +104,10 @@ test("from eleven to seven is an hour shorter or longer in the nights the clock 
     ["2026-07-11", "2026-07-12", 480],
     ["2026-10-24", "2026-10-25", 540],
   ] as const) {
-    const { page, correct, saved, done } = await workedHours(dutch(day, "22:00"), dutch(next, "06:00"));
+    const { page, correct, saved, answer } = await workedHours(dutch(day, "22:00"), dutch(next, "06:00"));
     const typed = { startedAt: `${day}T23:00`, endedAt: `${next}T07:00` };
-    for (const time of ["first", "again"]) {
-      assert.equal(await correct(typed), done);
+    for (const [time, code] of [["first", "sign-again"], ["again", "edited"]] as const) {
+      assert.equal(await correct(typed), answer(code));
       const hours = await saved();
       assert.deepEqual([dutchInputValue(hours.startedAt), dutchInputValue(hours.endedAt)], [typed.startedAt, typed.endedAt], time);
       assert.equal(hours.workedMinutes, minutes, `${day}, ${time}`);

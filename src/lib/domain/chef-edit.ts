@@ -12,6 +12,7 @@ import { and, eq, isNull } from "drizzle-orm";
 import { recordAuditFromRequest } from "@/lib/audit";
 import { db } from "@/lib/db/client";
 import { chefs, chefStatusEnum, segmentEnum, vakniveauEnum } from "@/lib/db/schema";
+import { sharedEmailProblem } from "@/lib/domain/shared-email";
 import { sanitizeSkillTags } from "@/lib/domain/skill-tags";
 import { changedFields, typedFields } from "@/lib/typed-fields";
 
@@ -140,7 +141,8 @@ export async function updateChefBasics(args: {
     hourlyRateMaxCents,
     notes: optional("notes"),
   };
-  const problem = typed.problem();
+  const problem =
+    typed.problem() ?? (await sharedEmailProblem("chef", { id: chefId, email: opened.email }, form, set.email));
   if (problem) return { ok: false, error: problem };
 
   const changed = changedFields(set, opened);

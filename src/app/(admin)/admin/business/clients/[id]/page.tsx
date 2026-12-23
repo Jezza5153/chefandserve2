@@ -12,6 +12,7 @@ import {
   users,
 } from "@/lib/db/schema";
 import { clientChangeLabels, decideClientChange } from "@/lib/domain/client-changes";
+import { goesNowTo, listContacts, mailRoutes, removeContact, saveContact } from "@/lib/domain/client-contacts";
 import { buildClientTrends, getClientRecentShifts, getClientSummary } from "@/lib/domain/client-history";
 import { clientDocTypes, listClientDocuments } from "@/lib/domain/client-documents";
 import { clientBasics, updateClientBasics } from "@/lib/domain/client-edit";
@@ -19,8 +20,14 @@ import { computeClientHealth } from "@/lib/domain/client-health";
 import { isImpersonating } from "@/lib/domain/impersonation";
 import { getClientIntelSnapshot } from "@/lib/domain/intel";
 import { getLegacyForClient } from "@/lib/domain/legacy-ops";
-import { setKlantBriefingVeld, voorstellenUitNotities, type BriefingVeld } from "@/lib/domain/klant-briefing";
+import {
+  aankomstAangepast,
+  setKlantBriefingVeld,
+  voorstellenUitNotities,
+  type BriefingVeld,
+} from "@/lib/domain/klant-briefing";
 import { getClientDailySeries } from "@/lib/domain/metrics-history";
+import { originText } from "@/lib/domain/origin-label";
 import {
   activatePortalUser,
   disablePortalUser,
@@ -35,6 +42,7 @@ import {
   INVITE_REFUSED,
   PORTAL_ANSWERS,
   shownAnswer,
+  type Answer,
   type PortalAnswerCode,
 } from "@/lib/portal-answers";
 import { DetailShell } from "@/components/ui/DetailShell";
@@ -45,6 +53,7 @@ import { ClientDocumentsSection } from "./_components/ClientDocumentsSection";
 import { ClientShiftsSection } from "./_components/ClientShiftsSection";
 import { ClientTypeSection } from "./_components/ClientTypeSection";
 import { ClientHealthCard } from "./_components/ClientHealthCard";
+import { ContactsSection } from "./_components/ContactsSection";
 import { KlantBreinCard } from "./_components/KlantBreinCard";
 import { BriefingSection } from "./_components/BriefingSection";
 import { KlantPatronenCard } from "./_components/KlantPatronenCard";
@@ -59,16 +68,27 @@ export const metadata = { title: "Klant" };
 const clientUrl = (id: string, code: PortalAnswerCode) =>
   answerUrl(`/admin/business/clients/${id}`, PORTAL_ANSWERS, code);
 
+/** After these the page also says where the mails of that contact go now. */
+const CONTACT_ANSWERS = {
+  contact_saved: { tone: "done", text: "Contactpersoon opgeslagen." },
+  contact_removed: { tone: "done", text: "Contactpersoon verwijderd." },
+} as const satisfies Record<string, Answer>;
+const ANSWERS = { ...PORTAL_ANSWERS, ...CONTACT_ANSWERS };
+const contactUrl = (id: string, code: keyof typeof CONTACT_ANSWERS, form: FormData) =>
+  answerUrl(`/admin/business/clients/${id}?rol=${encodeURIComponent(String(form.get("role")))}`, CONTACT_ANSWERS, code);
+
 export default async function ClientDetailPage({
   params,
   searchParams,
 }: {
   params: Promise<{ id: string }>;
-  searchParams: Promise<{ ok?: string; err?: string }>;
+  searchParams: Promise<{ ok?: string; err?: string; rol?: string }>;
 }) {
   const session = await requirePermission("clients", "write");
   const { id } = await params;
   const sp = await searchParams;
+  // Before reading anything: what the client changes after this moment is not on the screen.
+  const openedAt = new Date().toISOString();
 
   const client = await db.query.clients.findFirst({ where: eq(clients.id, id) });
   if (!client) notFound();
@@ -113,7 +133,7 @@ export default async function ClientDetailPage({
 
   // KPI-3: Klant 360 — live point-in-time summary + 8-week snapshot trends.
   // PR-INTEL: booking patterns + chef relationships (weekday histogram, role mix, vaste chefs).
-  const [clientSummary, clientSeries, snapshot, recentShifts, clientDocs, docTypes, legacyKlant] =
+  const [clientSummary, clientSeries, snapshot, recentShifts, clientDocs, docTypes, legacyKlant, contacts, routes, aankomstOp] =
     await Promise.all([
       getClientSummary(id),
       getClientDailySeries(id, 90),
@@ -122,6 +142,9 @@ export default async function ClientDetailPage({
       listClientDocuments(id),
       clientDocTypes(id),
       getLegacyForClient(id),
+      listContacts(id),
+      mailRoutes(id),
+      aankomstAangepast(id),
     ]);
   const briefingVoorstellen = voorstellenUitNotities(client.notes);
   if (!snapshot) notFound();
@@ -156,7 +179,7 @@ export default async function ClientDetailPage({
       action: "clients.briefing_updated",
       resource: "clients",
       resourceId: id,
-      after: { ingevuld: velden.filter((v) => String(formData.get(v) ?? "").trim()).length },
+      after: { ingevuld: velden.filter((v) => String(formData.get(v) ?? "").trim()).length, openedAt },
     }).catch(() => {});
     redirect(clientUrl(id, "briefing_saved"));
   }
@@ -264,6 +287,21 @@ export default async function ClientDetailPage({
     redirect(clientUrl(id, "saved"));
   }
 
+  async function saveClientContact(_previous: string | null, form: FormData): Promise<string> {
+    "use server";
+    const session = await requirePermission("clients", "write");
+    const res = await saveContact({ clientId: id, form, editorUserId: session.user.id });
+    if (!res.ok) return res.error;
+    redirect(contactUrl(id, "contact_saved", form));
+  }
+  async function removeClientContact(_previous: string | null, form: FormData): Promise<string> {
+    "use server";
+    const session = await requirePermission("clients", "write");
+    const res = await removeContact({ clientId: id, form, editorUserId: session.user.id });
+    if (!res.ok) return res.error;
+    redirect(contactUrl(id, "contact_removed", form));
+  }
+
   async function decideRequest(formData: FormData, decision: "approved" | "rejected") {
     "use server";
     const session = await requirePermission("clients", "write");
@@ -290,6 +328,10 @@ export default async function ClientDetailPage({
     await decideRequest(formData, "rejected");
   }
 
+  const answer = shownAnswer(ANSWERS, sp);
+  const contactChanged = Object.values<Answer | null>(CONTACT_ANSWERS).includes(answer);
+  const cameFrom = originText(client.origin);
+
   return (
     <DetailShell
       className="mx-auto max-w-3xl"
@@ -299,7 +341,10 @@ export default async function ClientDetailPage({
       title={client.companyName}
       actions={<StatusBadge status={client.status} />}
     >
-      <AnswerNote answer={shownAnswer(PORTAL_ANSWERS, sp)} more={takenBy ? `Die is van ${takenBy}.` : null} />
+      <AnswerNote
+        answer={answer}
+        more={takenBy ? `Die is van ${takenBy}.` : contactChanged ? goesNowTo(routes, String(sp.rol)) : null}
+      />
       <p className="mt-1 text-xs text-ink-500">
         Toegevoegd{" "}
         {formatDutchDay(client.joinedAt, { dateStyle: "long" })}
@@ -314,6 +359,7 @@ export default async function ClientDetailPage({
             </Link>
           </>
         )}
+        {cameFrom ? <> · Kwam binnen via: {cameFrom}</> : null}
       </p>
 
       <ClientHealthCard verdict={clientHealth} />
@@ -336,6 +382,8 @@ export default async function ClientDetailPage({
           bringAlong: client.bringAlong,
         }}
         voorstellen={briefingVoorstellen}
+        vanKlant={client.shiftArrivalNotes}
+        aangepast={aankomstOp && formatDutchDay(aankomstOp, { dateStyle: "long" })}
         opslaan={updateBriefing}
       />
 
@@ -344,7 +392,12 @@ export default async function ClientDetailPage({
       {/* PR-INTEL: Maarten's brein — the six judgment fields (internal-only) */}
       <KlantBreinCard intel={client.intel} saveAction={saveClientIntel} />
 
-      <BasicsForm client={client} updateBasics={updateBasics} />
+      <BasicsForm
+        client={client}
+        updateBasics={updateBasics}
+        invoices={routes.find((route) => route.event === "invoice_sent")}
+      />
+      <ContactsSection contacts={contacts} routes={routes} save={saveClientContact} remove={removeClientContact} />
 
       {/* PR-2B: Klanttype + tags + favoriete / geblokkeerde chefs */}
       {/* KPI-3: Klant 360 — realized performance + 8-week trends */}

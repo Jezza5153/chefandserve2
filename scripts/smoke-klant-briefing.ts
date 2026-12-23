@@ -20,7 +20,7 @@ const check = (naam: string, voorwaarde: boolean, detail = "") => {
 };
 
 async function main() {
-  const { voorstellenUitNotities, briefingRegels, heeftBriefing, setKlantBriefingVeld, getKlantBriefing } =
+  const { aankomstAangepast, voorstellenUitNotities, briefingRegels, heeftBriefing, setKlantBriefingVeld, getKlantBriefing } =
     await import("@/lib/domain/klant-briefing");
   const { db } = await import("@/lib/db/client");
   const { clients } = await import("@/lib/db/schema");
@@ -91,6 +91,8 @@ async function main() {
     check("alleen spaties wordt NULL, niet een lege string", leeg?.arrivalInstructions === null, String(leeg?.arrivalInstructions));
     await db.update(clients).set({ arrivalInstructions: origineel }).where(eq(clients.id, klant.id));
     console.log("  (klant hersteld)");
+    const aangepast = await aankomstAangepast(klant.id);
+    check("de dag waarop de klant de eigen tekst aanpaste is te lezen", aangepast === null || aangepast instanceof Date);
   }
 
   console.log("\n— tegen de echte notities —");

@@ -166,6 +166,14 @@ async function chefNudges(): Promise<{ sent: number }> {
 
 /* ---------- TIER 2 + 3 — klant reminder (5d) / admin alert (10d) ----------- */
 
+/** Every address in the first field that holds one, as they are mailed: the rule of `resolveRecipients` in the app. */
+function firstAddresses(...typed: Array<string | null>): string[] {
+  const found = typed.map((field) =>
+    (field ?? "").toLowerCase().split(/[\s,;<>]+/).filter((part) => /^[^@]+@[^@]+\.[^@]+$/.test(part)),
+  );
+  return [...new Set(found.find((addresses) => addresses.length > 0))];
+}
+
 async function klantAndAdmin(): Promise<{ klant: number; admin: number }> {
   // LEFT JOIN the klant's notification_prefs so the 5d email honors the
   // 'hours_ready_to_sign' opt-out (AI_INTEGRATION: every worker send path
@@ -174,7 +182,7 @@ async function klantAndAdmin(): Promise<{ klant: number; admin: number }> {
   const rows = (await sql`
     SELECT sh.id, sh.shift_id, sh.submitted_at,
            (now() AT TIME ZONE 'Europe/Amsterdam')::date - (sh.submitted_at AT TIME ZONE 'Europe/Amsterdam')::date AS days_waiting,
-           COALESCE(hc.email, cl.email, cl.billing_email) AS klant_email, cl.user_id AS klant_user_id,
+           hc.email AS contact_email, cl.email AS main_email, cl.billing_email, cl.user_id AS klant_user_id,
            cl.company_name, c.full_name AS chef_name,
            (np.prefs->>'hours_ready_to_sign') AS klant_hours_pref
     FROM shift_hours sh
@@ -191,7 +199,9 @@ async function klantAndAdmin(): Promise<{ klant: number; admin: number }> {
     shift_id: string;
     submitted_at: string;
     days_waiting: number;
-    klant_email: string | null;
+    contact_email: string | null;
+    main_email: string | null;
+    billing_email: string | null;
     klant_user_id: string | null;
     company_name: string | null;
     chef_name: string;
@@ -231,7 +241,7 @@ async function klantAndAdmin(): Promise<{ klant: number; admin: number }> {
 
     // TIER 2 — 5–10 day window: remind the klant to sign.
     if (await alreadySent(r.id, "shift_hours.reminder_klant", "klant_5d")) continue;
-    const to = r.klant_email;
+    const to = firstAddresses(r.contact_email, r.main_email, r.billing_email);
     // Honor the klant's 'hours_ready_to_sign' email opt-out (mute = explicit
     // 'false'). The in-app notification + 10d admin escalation still fire.
     const emailMuted = r.klant_hours_pref === "false";
@@ -245,7 +255,7 @@ async function klantAndAdmin(): Promise<{ klant: number; admin: number }> {
       ],
       { href: url, label: "Uren bekijken en tekenen" },
     );
-    if (to && !emailMuted) {
+    if (to.length > 0 && !emailMuted) {
       if (!(await mail(to, subject, html, r.id)) && !r.klant_user_id) continue;
     } else if (emailMuted) {
       log(`hours-reminders: klant ${r.id} muted hours email — in-app only`);

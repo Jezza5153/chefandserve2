@@ -20,10 +20,11 @@
  * can still mention a rate, so the promotion screen shows the full line and the owner
  * edits before saving.
  */
-import { eq } from "drizzle-orm";
+import { and, desc, eq, gte, notExists, sql } from "drizzle-orm";
+import { alias } from "drizzle-orm/pg-core";
 
 import { db } from "@/lib/db/client";
-import { clients } from "@/lib/db/schema";
+import { auditLog, clients } from "@/lib/db/schema";
 
 export type BriefingVeld = "arrivalInstructions" | "parkingInfo" | "dressCodeDefault" | "bringAlong";
 
@@ -157,6 +158,42 @@ export async function setKlantBriefingVeld(clientId: string, veld: BriefingVeld,
     .update(clients)
     .set({ [veld]: waarde?.trim() || null, updatedAt: new Date() })
     .where(eq(clients.id, clientId));
+}
+
+/**
+ * When the client last changed their own arrival text, or null when the office saved the briefing
+ * from a page that showed that change: `openedAt` in the log. The text is for the office: it can
+ * hold a price or a gate code, so it reaches a chef only after a person took it over.
+ */
+export async function aankomstAangepast(clientId: string): Promise<Date | null> {
+  const later = alias(auditLog, "later");
+  const [r] = await db
+    .select({ at: auditLog.createdAt })
+    .from(auditLog)
+    .where(
+      and(
+        eq(auditLog.resource, "clients"),
+        eq(auditLog.resourceId, clientId),
+        eq(auditLog.action, "client.profile_updated"),
+        sql`${auditLog.before}->>'shiftArrivalNotes' is distinct from ${auditLog.after}->>'shiftArrivalNotes'`,
+        notExists(
+          db
+            .select({ id: later.id })
+            .from(later)
+            .where(
+              and(
+                eq(later.resource, "clients"),
+                eq(later.resourceId, clientId),
+                eq(later.action, "clients.briefing_updated"),
+                gte(sql`coalesce((${later.after}->>'openedAt')::timestamptz, ${later.createdAt})`, auditLog.createdAt),
+              ),
+            ),
+        ),
+      ),
+    )
+    .orderBy(desc(auditLog.createdAt))
+    .limit(1);
+  return r?.at ?? null;
 }
 
 export async function getNotities(clientId: string): Promise<string | null> {

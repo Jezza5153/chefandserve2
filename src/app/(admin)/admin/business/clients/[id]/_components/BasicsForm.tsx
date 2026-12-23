@@ -1,23 +1,32 @@
-import { AnswerForm, type AnswerAction } from "@/components/forms/AnswerForm";
+import type { AnswerAction } from "@/components/forms/AnswerForm";
 import { fieldClass } from "@/components/forms/Fields";
 import type { clients } from "@/lib/db/schema";
+import type { MailRoute } from "@/lib/domain/client-contacts";
+import { SHARED_EMAIL_ASK, SHARED_EMAIL_FIELD } from "@/lib/domain/shared-email";
+
+import { SharedEmailForm } from "../../../SharedEmailForm";
 
 /**
  * Bedrijfsgegevens (basics) editor. `updateBasics` stays in page.tsx (it closes over `id`) and
- * arrives as a prop; the check of every field is in `updateClientBasics`.
+ * arrives as a prop; the check of every field is in `updateClientBasics`. `invoices` is where an
+ * invoice goes now: with a contact for invoices that is not the address in this form.
  */
 type Client = typeof clients.$inferSelect;
 
 export function BasicsForm({
   client,
   updateBasics,
+  invoices,
 }: {
   client: Client;
   updateBasics: AnswerAction;
+  invoices: MailRoute | undefined;
 }) {
   return (
-    <AnswerForm
+    <SharedEmailForm
       action={updateBasics}
+      ask={SHARED_EMAIL_ASK}
+      field={SHARED_EMAIL_FIELD}
       className="mt-8 grid gap-4 rounded-lg border border-ink-200 bg-white p-6 md:grid-cols-2"
     >
       <Field label="Bedrijfsnaam" name="companyName" defaultValue={client.companyName} required />
@@ -42,12 +51,19 @@ export function BasicsForm({
       </div>
       <Field label="KvK-nummer" name="kvk" defaultValue={client.kvk ?? ""} />
       <Field label="Btw / VAT" name="btw" defaultValue={client.btw ?? ""} />
-      <Field
-        label="Factuur-e-mail"
-        name="billingEmail"
-        type="email"
-        defaultValue={client.billingEmail ?? ""}
-      />
+      <div>
+        <Field
+          label="Factuur-e-mail"
+          name="billingEmail"
+          type="email"
+          defaultValue={client.billingEmail ?? ""}
+        />
+        {invoices?.because === "contact" ? (
+          <p className="mt-1 text-xs text-amber-800">
+            Let op: facturen gaan nu naar {invoices.to.join(" en ")}, want er is een contactpersoon voor facturen.
+          </p>
+        ) : null}
+      </div>
       <Field
         label="Betalingstermijn (dagen)"
         name="paymentTermsDays"
@@ -70,7 +86,7 @@ export function BasicsForm({
           Opslaan
         </button>
       </div>
-    </AnswerForm>
+    </SharedEmailForm>
   );
 }
 
