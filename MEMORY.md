@@ -71,7 +71,7 @@ would take 0088 along, so do not use it before the release.
 | Before | `0085_one_live_line_per_hour` | An hour can be on one invoice and in one payroll batch only. First the checks at the top of the file |
 | Before | `0086_ai_threads` | The chats of the assistant |
 | Before | `0087_invoices_corrections_agreements` | Invoices that are final, credit invoices and payments (`invoice_payments`), corrections of hours, what a chef invoice is for (`chef_invoice_items`), what a client agreed to. First the checks at the top |
-| Before | `0089_round6` | `ai_facts`, `dossier_notes` and `office_reminders`, and columns to put something back as it was, for a reminder about the agenda and for the reason why hours have no signature. First the checks at the top. No screen or tool uses any of this yet |
+| Before | `0089_round6` | `ai_facts`, `dossier_notes` and `office_reminders`, and columns to put something back as it was, for a reminder about the agenda and for the reason why hours have no signature. First the checks at the top. The pages of a chef and a client, "Wat ik weet", planning and the nightly job use them |
 | After | `0089_round6`, once more from "THE MOVE" on | What people let the assistant remember or put on their own list in the meantime comes along |
 | After | `0088_invoice_period_index` | A client can get more than one invoice for a period. Run too early, it stops the making of invoices |
 
@@ -96,7 +96,7 @@ would take 0088 along, so do not use it before the release.
 | `CLIENT_CANCEL_FEE_ENABLED` | A client who cancels sees what that costs before sending it |
 | `SHIFT_NEWS_CHEF_ENABLED` | Chefs hear what changes about their shift, and can be asked again when it became another shift than they said yes to |
 | `SHIFT_NEWS_CLIENT_ENABLED` | Clients hear what changes about their shift |
-| `HOURS_CORRECTION_NOTICE_ENABLED` | Chef and client see and hear a correction of approved hours. So far only the amount on the page "Facturen" of the chef follows it |
+| `HOURS_CORRECTION_NOTICE_ENABLED` | Chef and client see a correction of approved hours on their pages with hours and money, and hear of it |
 | `WORKING_TIME_HARDGATE_ENABLED` | Too long a day or too little rest stops a plan, and too little rest in a week needs a reason. Off, and always for a zzp'er: a warning |
 | `DOCUMENT_REVIEW_REQUIRED` | Only a copy of an ID that the office checked counts |
 | `DOCUMENT_CHEF_MESSAGES_ENABLED` | A chef hears that a document is refused or runs out. Vercel and Railway |
@@ -105,12 +105,13 @@ would take 0088 along, so do not use it before the release.
 | `BACKUP_ENABLED` | The nightly backup. Railway only, with its own key and bucket ([workers/README.md](workers/README.md)) |
 | `MAIL_REDIRECT_TO` | Not for production: the one mailbox that gets all mail of a test site ([staging.md](docs/ops/staging.md)) |
 | `AI_READER_ENABLED` | Reading a pasted message into the fields of a form. No screen uses it yet |
+| `PORTAL_QUESTIONS_ENABLED` | Fixed questions with their answer on the start pages of chefs and clients. No assistant needed |
+| `AI_PREPARED_ENABLED` | The list "Klaar voor jou" on the start page of the office |
+| `OFFICE_REMINDERS_ENABLED` · `OFFICE_REMINDERS_SEND` | Somebody at the office hears about their own list and agenda. The second one really sends |
+| `NIGHTLY_CHECKS_ENABLED` | Looks every night whether hours, rates and invoices add up |
+| `AI_ACTS` | In which parts of the work the assistant may act by itself: planning, hours, money, chefs, clients, office. No tool stands in such a part yet. A wrong word stops the site from starting |
 
-These are in the settings already, and nothing reads them yet: `AI_ACTS` (in which areas the assistant may act),
-`AI_PREPARED_ENABLED` (the list "Klaar voor jou"), `AI_TOOL_SEARCH_ENABLED` (Claude looks up tools it seldom needs),
-`PORTAL_QUESTIONS_ENABLED` (buttons with a fixed question in the portals), `OFFICE_REMINDERS_ENABLED` and
-`OFFICE_REMINDERS_SEND` (somebody at the office hears about their own list), `NIGHTLY_CHECKS_ENABLED` (looks every night
-whether hours, rates and invoices add up). A wrong word in `AI_ACTS` does stop the site from starting.
+`AI_TOOL_SEARCH_ENABLED` (Claude looks up tools it seldom needs) is in the settings already, and nothing reads it yet.
 
 ---
 

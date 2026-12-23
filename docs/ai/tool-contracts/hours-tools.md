@@ -9,7 +9,7 @@ File: `src/lib/ai/tools/hours.ts`. The flow: [WORKFLOW.md](../../../WORKFLOW.md)
 | `hours.detail` | One line in full: planned and worked, break, money, what stands out, and whether it can be approved. After a correction it shows the hours as they are now | `read` | `hours.read` |
 | `hours.approve` | Approves one line: "Goedgekeurd voor uitbetaling" | `financial` | `hours.approve` |
 | `hours.reject` | Sends one signed line back to the chef, with a reason | `financial` | `hours.approve` |
-| `hours.send_reminder` | Reminds whoever has to act: the chef who still has to submit, or the client who still has to sign | `outbound` | `reminders.write` |
+| `hours.send_reminder` | Reminds whoever has to act: the chef who still has to submit, or the client who still has to sign. The answer gives the number of receivers; the addresses stand on the card only | `outbound` | `reminders.write` |
 
 Hours that still wait for a signature, per client: `clients.signoff_backlog` ([client-tools.md](client-tools.md)).
 

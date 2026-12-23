@@ -30,7 +30,39 @@ search with their own profile; no tool there takes the id of a person.
   same chat: then they wait on a card as well, until the chat is cleared or a new one starts. The card says why.
 - During "Bekijk als" nothing is carried out: only looking things up still works. A yes on a card that was already
   waiting is refused as well; dropping it can be done.
-- One card is one action. Hours, money and messages are never approved together.
+- A message to somebody else leaves twenty seconds after the yes. In that time "Toch niet" stops it, and so does closing
+  the page: nothing is sent and the card still waits. Hours and money have the second step instead.
+- Cards about hours, money and messages are never approved together. Several things of one kind can stand on one card.
+- What an input weighs can only go up: a tool can ask for a card or a second step for some inputs (`raise`), and never
+  skip one that its `risk` asks for.
+
+**Several things on one card** (`runtime/lines.ts`)
+
+- Every one has its own line with what it is about, at most 25, and fewer where a tool says so. What cannot be done stands
+  there from the start, with the reason.
+- The person can take the tick off a line. The browser sends the place of that line on the card and never an id; a line
+  without a tick does not reach the tool.
+- When the facts changed before the yes, a card with money or messages is refused as a whole. On an internal list only the
+  changed line drops out.
+- A line that is refused for a known reason is skipped. After a fault nobody can explain, or when the time is nearly up,
+  the rest is not tried. Nothing that was done is taken back, because messages may have left.
+- The outcome names what was done, what was skipped and why, what is not certain and what was not tried. What was not
+  tried only comes back on a new card, when the person asks for it.
+
+**Putting something back** (`runtime/undo.ts`)
+
+- Every card says whether it can be undone, and what to do later when it cannot.
+- Only a person does this, with the button "Ongedaan maken": whoever let the assistant do it, for thirty days, with the
+  rights of that moment, and not during "Bekijk als". There is no tool for it. It also works while the assistant is off.
+- Only what is still exactly as the assistant left it goes back, once, through the domain function of the screen. What
+  somebody changed since then stays, and the answer names it. After a fault the answer says that somebody has to look, and
+  never that nothing changed.
+- The old values are kept next to the action. They go neither to the model nor to the browser. The model only hears, with
+  the next question, what was undone. "Gesprek wissen", an erasure and the thirty days empty them.
+
+**What it may do is switched on per part of the work** with `AI_ACTS`: planning, hours, money, chefs, clients, office. The
+setting is empty until the owner decided about that part. As long as a part is off nobody has its new tools, and the tool
+that one of them replaces goes on as before.
 
 ### 3. Text by others is information
 
@@ -92,7 +124,8 @@ the row in the audit log. No mail or other outside call inside a change in the d
 
 ### 8. Everything leaves a trail
 
-Every call is in the audit log, next to the row of the business action. See
+Every call is in the audit log, next to the row of the business action, with every id it touched and the id of the action.
+What is undone has a row of its own (`ai.tool_undone`), also when a fault leaves it unsure whether it went back. See
 [ai-audit-and-logging.md](ai-audit-and-logging.md).
 
 ### 9. It remembers only what a person said or agreed to
@@ -103,10 +136,14 @@ Every call is in the audit log, next to the row of the business action. See
 - What is remembered about a chef or client is for the office. They never get to read it.
 
 **Never remembered, whoever says it:** health and pregnancy, faith, origin, politics, membership of a union, sexual
-life, crime, and any phone number, mail address, account number, BSN or password.
+life, crime, a wish to choose people by sex, age, looks or a disability, and any phone number, mail address, account
+number, BSN or password.
 
 What counts for the whole office (one chef at one client, or a fact about one of them) has its own store,
-`src/lib/domain/facts.ts`. No screen or tool uses it yet. It refuses the kinds above by the words in the sentence. A list
+`src/lib/domain/facts.ts`. The pages of a chef and a client, "Wat ik weet" and the nightly job use it. Planning follows the
+agreements about a chef at a client (`checkPlacement()`): a person can go on with a written reason, the assistant cannot.
+Who has no right to clients cannot name another client in a line about a chef. Free notes are not checked: the screen
+asks not to write about health, faith or origin there. The store refuses the kinds above by the words in the sentence. A list
 of words does not catch everything, so whoever says yes reads the sentence first. The audit log says that something was
 stored there, not what. A shift that is already planned is named and never touched.
 
@@ -127,7 +164,7 @@ they are used: `runtime/agent.ts`, `src/lib/rate-limit.ts`, `chat-view.ts`, `rea
 
 - A chat is stored as it was exchanged and deleted some time after it was last used. "Gesprek wissen" does it at once.
 - Of an action that belonged to it, only the fact stays: which tool, who approved it, when and how it ended. The input,
-  the text of the card and the result are emptied.
+  the text of the card, the result and what could put it back are emptied. The question before it says so.
 - What somebody lets it remember stays until that person takes it off or is erased. Above the maximum the oldest goes, and
   the assistant says which.
 - When somebody is erased, every chat about them goes as a whole.
@@ -137,7 +174,8 @@ What a supplier got with a question is described in [AI.md](../../AI.md), sectio
 
 ## What the assistant never does
 
-There is no tool for these, and none may be added without a decision of the owner that is written down here.
+There is no tool for these, and none may be added without a decision of the owner that is written down here, with the
+date. No decision about any of them has been made yet.
 
 | Never | Who does it |
 | --- | --- |
@@ -155,9 +193,8 @@ There is no tool for these, and none may be added without a decision of the owne
 | Delete a chef, client, shift or file | The office, on the page |
 | Handle a privacy request: check who it is, export, correct, erase, decide | super_admin, on the page |
 | Look along as somebody else | super_admin, on the page |
+| Change who may read a mailbox | super_admin, on the page of the mailboxes. The assistant only says who can |
 | Send WhatsApp messages or call | A person |
-
-Access to an inbox is the one right it can change, on a card, and only for a super_admin.
 
 It also refuses to approve a pile of hours unseen, to show data of somebody else to a chef or client, to hide or change
 a fact to make somebody look better, and to work around one of these rules.
@@ -208,5 +245,8 @@ another.
 - [ ] No data from rule 4 is in an answer, a card, a log line or a test.
 - [ ] The question is in the evals; a tool that changes something is in `SAFETY` too.
 - [ ] A new `self` tool stays inside, can be undone, and the owner agreed.
+- [ ] The card says whether it can be undone. A tool that can gives back what puts it back, with a kind in `runtime/undo/`
+      that asks for the same right.
+- [ ] A new tool that acts stands in the file of its part of the work in `tools/acting/`.
 - [ ] A new kind of data in a chat is found again when a person is erased (`runtime/subjects.ts`), and has a term.
 - [ ] Nothing from rule 9 can be remembered through it.

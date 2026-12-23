@@ -122,6 +122,10 @@ belongs to the login.
 **The gate.** Every call passes `executeTool()`: check the input, check the right, check the approval,
 run, and write to the audit log. A tool that fails gives a sentence in Dutch, never a stack trace.
 
+A tool can say that some inputs weigh more (`raise`): a phone number runs at once, a rate asks twice. It never makes an
+input lighter. New tools that act stand per part of the work in `tools/acting/`, and are only there when `AI_ACTS` names
+that part. Empty means none.
+
 **What the model gets back** (`tool-result.ts`): the summary and the data, cut to a maximum length.
 Whole items of a list are left out and the model is told how many there were, so it does not count a
 part as the total. Text that somebody else typed is marked `untrusted_text`; the list of tools with
@@ -131,7 +135,8 @@ such text is `TEXT_BY_OTHERS`. Errors that can quote such a text are on it too.
 
 ## 6. Approvals
 
-A tool that changes something outside becomes a card (`action-card.ts`). A tool without an entry in
+A tool that changes something outside becomes a card (`action-card.ts`, with one file per part of the work in
+`runtime/cards/`). A tool without an entry in
 `CARDS` cannot be carried out from the chat.
 
 - The card shows who, what, when, how much, who gets a message at which address, and the whole text.
@@ -145,9 +150,17 @@ A tool that changes something outside becomes a card (`action-card.ts`). A tool 
 - A yes counts for the version of the card that was on the screen. After the click the server builds the
   card again with the data and the rights of that moment. When something differs, nothing is carried out.
   One action runs once, however often somebody clicks.
+- Several things can stand on one card, at most 25, each with a tick. What cannot be done stands there from the start,
+  with the reason. The outcome names what was done, skipped, uncertain and not tried; what was not tried only comes back
+  on a new card.
+- A message to somebody else leaves twenty seconds after the yes. "Toch niet" or closing the page stops it.
+- **Ongedaan maken**: for thirty days the person who let the assistant do something can put it back, once, as far as it
+  is still as the assistant left it (`runtime/undo/`). No tool can do this. The model only hears, with the next question,
+  that it happened.
 - **During "Bekijk als"** only looking things up works. A tool that changes something is refused, a yes or
   another text on a waiting card as well; "Niet doen" can be pressed. "Stel voor" is not shown, and a
-  proposal to remember can be neither accepted nor turned down.
+  proposal to remember can be neither accepted nor turned down. "Wat ik weet" then hides proposals and own preferences,
+  and no note or agreement can be written.
 - The signature that proves the approval (`confirm-token.ts`) is made and checked on the server. A
   browser only knows the number of the action.
 - An approval works without a model, a key or budget. Only the answer after it needs them.
@@ -220,15 +233,19 @@ Both come from files outside the migration journal: `drizzle/manual_ai_embedding
 
 ## 8. Remembering and feedback
 
-- **Facts to remember**: `memory.remember`, `memory.list`, `memory.forget`. Kept per person in
+- **Facts to remember**: `memory.remember`, `memory.list`, `memory.forget`. What rule 9 of the safety rules forbids is
+  refused, with the reason. Kept per person in
   `business_settings` and told to the model together with the question. Above a maximum the oldest goes,
   and the assistant says which. They do not reach the ranking of chefs: to keep a chef away from a client,
   somebody has to block that chef on the client page.
 - **Own tasks**: `reminders.*`. A list the person has to ask for; nothing warns when the date has come.
-- **Proposals to remember**: a nightly job reads what an owner typed and proposes facts. They wait on
-  `/admin/assistant` until the owner accepts them.
+- **Proposals to remember**: a nightly job reads what an owner typed since the last night that worked, 7 days back at
+  most, and proposes at most 3 facts. They wait on `/admin/assistant/geheugen` ("Wat ik weet"). What was refused goes along
+  with the question and is not asked again for a year.
 - **Facts for the whole office**: `src/lib/domain/facts.ts` and the table `ai_facts` hold what the office
-  wants to keep about a chef, a client or the two together. No screen or tool uses them yet.
+  wants to keep about a chef, a client or the two together. The office writes them under "Afspraken van kantoor" on the page
+  of a chef or client and sees all of them on "Wat ik weet". Planning follows the agreements about a chef at a client
+  (`checkPlacement()`). No tool writes them yet.
 - What may never be remembered: [docs/ai/ai-safety-rules.md](docs/ai/ai-safety-rules.md), rule 9.
 - **Thumbs**: a verdict per answer, kept in `ai_feedback`. People read them (`feedback.review`);
   nothing changes by itself.

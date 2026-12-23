@@ -58,7 +58,7 @@ A client gets these and nothing else. They only read, and only the data of that 
 
 | Tool | For |
 | --- | --- |
-| `onze.diensten` | Coming shifts, with the chefs who said yes and the id for the detail |
+| `onze.diensten` | Coming shifts, with the chefs who said yes, whether each shift is full, and the id for the detail |
 | `onze.dienst_detail` | One shift with its status, how many places are filled and the chefs who said yes. Also the agreed rate, the version of the terms and what cancelling costs now, when the client may see those on the page |
 | `onze.uren` | Hours that wait for a signature, and what was spent in the last 30 days, surcharges included |
 | `onze.vaste_diensten` | Recurring shifts |

@@ -24,6 +24,7 @@ change writes are in [WORKFLOW.md](../../WORKFLOW.md), Part 6.
 | `ai.tool_completed` | It succeeded |
 | `ai.tool_blocked` | It did not start. The reason is `perm_denied`, `bad_confirmation`, `viewing_as` when somebody was looking along as another person, or `needs_confirmation` when a card is waiting |
 | `ai.tool_failed` | It went wrong. The reason is `invalid_input` or `exception` |
+| `ai.tool_undone` | Somebody put back what the assistant did. `after` has the tool, the ids, and how many things went back and how many stayed. No values |
 
 The row holds:
 
@@ -32,7 +33,8 @@ The row holds:
 - `after`: `tool`, `risk`, `channel`, and `_ai` with who asked, the role and the reason. By `_ai` these rows are told
   apart from what somebody did on a screen.
 - Sometimes `detail`: which right was missing, what was wrong with the input, or the error. Not the input itself and not
-  the answer of the tool. What an action would do stands in `ai_actions`.
+  the answer of the tool. What an action would do stands in `ai_actions`. After a card with several lines: every id that
+  was touched, how each line ended, and the id of the action.
 
 A change gives two rows: `ai.tool_completed` and the row of the business action, written by the same domain function
 the screen uses.
@@ -75,7 +77,8 @@ One row per action the assistant prepared. The button "Stel voor" under a list o
 only the normal row of the proposal in `audit_log`.
 
 A row holds the tool, the input, what the card showed, whether text by others was read before it in that chat, until when
-it could be approved, and the result.
+it could be approved, and the result. Also what could put it back, until when, and when it was undone. That part is
+emptied after thirty days, when it was used, when the chat is cleared and with an erasure.
 
 The status is one of `pending`, `running`, `done`, `failed`, `cancelled`, `expired` and
 `unknown`. `unknown` means that the server stopped halfway: look in the business rows whether it happened.

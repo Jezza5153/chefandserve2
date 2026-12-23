@@ -22,7 +22,7 @@ The assistant can do what the person who asks may do on the screens. The rights 
 | Invoices, payroll, what chefs still get | yes | yes | no |
 | Whether a mail arrived, links to other systems, errors, the log | yes | no | no |
 | Privacy requests | yes | no | no |
-| Access to inboxes | yes | looks only | no |
+| Who may see which inbox (changing it is done on `/admin/system/inboxen`) | looks only | looks only | no |
 | Own tasks and facts to remember | yes | yes | yes |
 
 - A tool that is not allowed is not offered to the model for a planner, and refused in the check for everybody.
@@ -30,8 +30,9 @@ The assistant can do what the person who asks may do on the screens. The rights 
   gets the tools of the planner role.
 - `knowledge.search` only finds what the person may read, by meaning and by literal words alike. A note about a client, a
   conversation and a shift need `clients.read`; a placement and what was said about it need `chefs.read` too. So a
-  planner finds notes about chefs there. `contacts.timeline` has the right `chefs.read`, also for conversations with a
-  client.
+  planner finds notes about chefs there. `contacts.timeline` asks `chefs.read`, and for a client `clients.read`
+  as well. The notes about a chef in `knowledge.search` and `chefs.find` ask `chefs.write`, the right of the page they
+  stand on; so does `chefs.dossier`. Contact moments with a chef ask `chefs.read`.
 - The work list of a planner is `planner.cockpit`. Emergencies (`escalations.list`) need `cockpit.read`; a planner sees
   those on the screen.
 - A planner does get the rate and the margin of one shift, because `shifts.margin` needs `shifts.read`. Standard rates,

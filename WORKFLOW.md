@@ -191,8 +191,10 @@ ADMIN: matches chef to shift — on /admin/business/shifts/[id] (propose), in th
      REASON of at least 10 characters (AUDIT: 'placements.compliance_override'): chef already accepted
        or confirmed on another shift at that time · shift already full · day blocked by the chef, the
        office or approved time off · COMPLIANCE_HARDGATE_ENABLED: papers missing or run out ·
-       KLANT_BLACKLIST_GATE_ENABLED: this klant blocked the chef
-     WARNING: level too low, not enough rest, a long day or week; a blocked chef when that switch is off
+       KLANT_BLACKLIST_GATE_ENABLED: this klant blocked the chef · the office agreed: not at this klant
+       any more
+     WARNING: level too low, not enough rest, a long day or week; a blocked chef when that switch is off;
+       the office agreed: rather not at this klant
      With WORKING_TIME_HARDGATE_ENABLED a chef in payroll who would go over the legal hours or rest is
        a STOP, and the weekly rest takes a REASON. For a zzp chef it stays a warning
      → 'blocked': the dashboard and /admin/planning send you on to the shift page, which says why and
@@ -285,6 +287,8 @@ sends the same mail again until the shift starts, audit `placements.client_confi
      also when it repeats
    EMAIL: recipientsFor('client_portal_request') → the people set for it, else every active owner, recorded.
      Mail and bell reach nobody → BELL 'lead.mail_failed' → owners (`mailOfficeAboutLead`)
+   A klant whose data was erased: no bell and no mail as above. Only whoever is set for 'privacy_request' hears
+     it, by mail, or by bell when that mail does not leave
    ↓
    redirect /client/request?ok=<number of requests>
 ```
@@ -474,8 +478,8 @@ C) THE OFFICE CHANGES A SHIFT — /admin/business/shifts/[id]/bewerken, with or 
    ↓ other times or role: the CHECKS of §1.6 again, with a reason where one is needed
    AUDIT shifts.updated (before and after)
    EMAIL ShiftNewsEmail + BELL 'shift_changed' → chef (+ push when asked again), SHIFT_NEWS_CHEF_ENABLED
-   EMAIL ShiftNewsEmail + BELL 'shift_changed' → klant, SHIFT_NEWS_CLIENT_ENABLED ; with a request the
-     klant hears it in the outcome of B
+   EMAIL ShiftNewsEmail + BELL 'shift_changed' → klant, SHIFT_NEWS_CLIENT_ENABLED, only when time, address,
+     role or the number of chefs changed ; with a request the klant hears it in the outcome of B
    The page names who was told and who was not
 ```
 
@@ -726,7 +730,7 @@ Vocab source of truth: `src/lib/domain/client-taxonomy.ts` (shared by the admin 
 
 ## 1.20 — Klant mail-voorkeuren (PR-K2-7, no migration)
 
-`/client/notifications` has toggles for the MUTABLE categories (`chef_proposed`, `shift_confirmed`, `hours_ready_to_sign`, `client_shift_change_requested`, `rating_pending`) → `savePrefsAction` → `setPref` → `notification_prefs`. Gating is central: `recipientsForClient` checks `shouldSendToUser(client.userId, event)` for mutable events and returns `[]` if muted. Everything else always sends: `billing_email_changed` (anti-takeover), `invoice_sent`, `hours_approved`, `hours_admin_rejected`, `generic`. Vocab: `CLIENT_NOTIFICATION_PREFS` in `src/lib/domain/client-recipients.ts`. The `hours_ready_to_sign` toggle covers the first mail after the chef submits hours and the reminders; the bell always lands (§1.26).
+`/client/notifications` has toggles for the MUTABLE categories (`chef_proposed`, `shift_confirmed`, `hours_ready_to_sign`, `client_shift_change_requested`, `rating_pending`) → `savePrefsAction` → `setPrefs` → `notification_prefs`. Gating is central: `recipientsForClient` checks `shouldSendToUser(client.userId, event)` for mutable events and returns `[]` if muted. Everything else always sends: `billing_email_changed` (anti-takeover), `invoice_sent`, `hours_approved`, `hours_admin_rejected`, `generic`. Vocab: `CLIENT_NOTIFICATION_PREFS` in `src/lib/domain/client-recipients.ts`. The `hours_ready_to_sign` toggle covers the first mail after the chef submits hours and the reminders; the bell always lands (§1.26).
 
 ## 1.21 — Admin per-form recipients (PR-K2-8, no migration)
 
@@ -759,7 +763,7 @@ Read tools wrap the SAME tested domain logic the screens use (chef-history · cl
 
 Both layers degrade to "niet beschikbaar" without a key/vectors. **Refresh + lifecycle:** the chunked store is re-indexed **nightly app-side** by the Vercel cron `GET /api/cron/rag-ingest` (→ `ingestAll()`, `vercel.json` `0 3 * * *`, gated on `CRON_SECRET`) — app-side, not a Railway worker, because the standalone worker deploy (own package-lock + node_modules, no `@/` alias, no `../src`) can't import the shared redact/chunk/sources/ingest, and duplicating them would risk PII-redaction drift (forbidden by the contract). `scripts/rag-ingest.mts` is the same engine for manual/bulk reindex. **Retention** (`workers/retention.ts` strategy 5, double-gated): prunes superseded chunks >30d + chunks whose chef/klant source was soft-deleted >30d. **AVG erasure** (`erasePersonRows()` in `src/lib/domain/privacy-erasure.ts`): the chunks of and about the person go in the same transaction as the rest, and the vectors on chefs, klanten and shifts are emptied; the nightly refresh makes those again from the text that is left. The replay after a restored backup does the same (§1.15). Chats of an erased person, and office chats about them, go as a whole in the same erasure. The same worker, behind the same two switches, removes chats that were not used for a while: 90 days for the office, 30 days for the portals, unless a retention policy says otherwise.
 
-Files: `src/lib/ai/{runtime,tools,read-model,actions,rag}/**` · `src/lib/ai/{config,prices,supplier-block,circuit-breaker,embeddings,types}.ts` · `src/lib/company-rules.ts` · `src/app/api/ai/{chat,portal/chat,actions/[id],stop,conversation}/route.ts` · `src/app/api/cron/rag-ingest/route.ts` · `src/components/ai/{AssistantWidget,AssistantChat,ActionCardView}.tsx` + `chat-session.ts`. Smokes without a model: `scripts/smoke-ai-{spine,tools,safety,usage,rag}.mts` (rag covers redaction + chunking + the access-filter logic + the AVG purge-scope builder). Against the real corpus: `scripts/smoke-ai-rag-retrieval.mts` (NEVER-source allowlist · redaction-in-corpus · chef-A-never-sees-chef-B · synchronous-purge round-trip · retention purge-SQL). **With a real model:** `scripts/eval-ai.mts` checks which tool is chosen and that a dangerous request does not open with a tool that changes something; no tool runs. It runs on every pull request that touches the assistant or the house rules (`.github/workflows/ai-eval.yml`): on Claude when the repository has that key, else on OpenAI. Without a key or credit it warns that nothing was tested and stays green. `scripts/eval-ai-answers.mts` checks what the answers say (facts, house rules, plain words, length) with made-up tool results; run it by hand after a change of prompt, tool or model → see `docs/ai/ai-evaluation-set.md`. The chat in the app is the only channel today: mail, WhatsApp and voice are not connected to the assistant.
+Files: `src/lib/ai/{runtime,tools,read-model,actions,rag}/**` · `src/lib/ai/{config,prices,supplier-block,circuit-breaker,embeddings,types}.ts` · `src/lib/company-rules.ts` · `src/app/api/ai/{chat,portal/chat,actions/[id],stop,conversation}/route.ts` · `src/app/api/cron/rag-ingest/route.ts` · `src/components/ai/{AssistantWidget,AssistantChat,ActionCardView}.tsx` + `chat-session.ts`. Smokes without a model: `scripts/smoke-ai-{spine,tools,safety,usage,rag}.mts` (rag covers redaction + chunking + the access-filter logic; the erasure itself is tested in `tests/db/privacy-erasure.test.ts`). Against the real corpus: `scripts/smoke-ai-rag-retrieval.mts` (NEVER-source allowlist · redaction-in-corpus · chef-A-never-sees-chef-B). **With a real model:** `scripts/eval-ai.mts` checks which tool is chosen and that a dangerous request does not open with a tool that changes something; no tool runs. It runs on every pull request that touches the assistant or the house rules (`.github/workflows/ai-eval.yml`): on Claude when the repository has that key, else on OpenAI. Without a key or credit it warns that nothing was tested and stays green. `scripts/eval-ai-answers.mts` checks what the answers say (facts, house rules, plain words, length) with made-up tool results; run it by hand after a change of prompt, tool or model → see `docs/ai/ai-evaluation-set.md`. The chat in the app is the only channel today: mail, WhatsApp and voice are not connected to the assistant.
 
 ## 1.23 — Chef + klant portal assistants (read-only, own-data-only)
 
@@ -1324,10 +1328,14 @@ For hours that are `admin_approved` or `exported`. Not approved yet: `editHours`
 
 - *Difference for the chef:* the next payroll batch (§1.26), or the own invoice of a zzp chef (§1.31).
 - *Difference for the klant:* the next invoice that is made (§1.25). When the hours go down on an invoice that was sent
-  already and there is nothing else to bill, make a credit invoice.
+  already and there is nothing else to bill, make a credit invoice. What was credited for good (the hours, a surcharge or
+  a correction) is not in this difference.
 - A payroll batch or an invoice that exists never changes. `/admin/business/hours/[id]` shows every correction with who,
   why and where the difference went.
-- Nobody gets a message: tell the chef and the klant yourself. The reason is for the office only.
+- With `HOURS_CORRECTION_NOTICE_ENABLED` the chef and the klant each hear what changed for them; a klant whose hours were
+  credited for good hears nothing. Without it nobody gets a message: tell them yourself. The reason is for the office only.
+- An amount is minutes × cents ÷ 60, divided last, half a cent up. What stands on an invoice, in a batch or in an export
+  keeps its amount.
 - A zzp chef who has not sent an invoice for those hours yet still reads the approved amount on `/chef/facturen`, and the
   corrected one with `HOURS_CORRECTION_NOTICE_ENABLED`.
 
@@ -1510,7 +1518,7 @@ pages says so.
 |---|---|---|---|
 | `respond` / `cancel` | `(chef)/chef/shifts/[placementId]/page.tsx` | own chef + own placement | UPDATE placements · cancel: shift status + outbox + emails + notifications (§1.17, §1.27) |
 | `recordSignal` / `recordReturnSignal` / `setClientPref` | same | own chef + own placement | shift_signals · chef_events · chef_client_prefs |
-| `submitHours` / `submitReview` | `(chef)/chef/hours/[placementId]/page.tsx` | own chef + own placement | UPDATE shift_hours · outbox · notification · email / INSERT shift_hour_reviews |
+| `submitHours` / `submitAsPlanned` / `submitReview` | `(chef)/chef/hours/[placementId]/page.tsx` | own chef + own placement, shift ended | The first two call `submitHours()` in `src/lib/domain/hours.ts`: UPDATE shift_hours + audit · outbox · notification · email / INSERT shift_hour_reviews |
 | `toggleDate` / `setRange` / `quickBlock` / `repeatLastWeekAction` / `confirmDaysAction` / `savePreferences` | `(chef)/chef/availability/page.tsx` | own chef | INSERT/DELETE chef_availability · UPDATE chefs (§1.8) |
 | `interestAction` / `withdrawAction` / `askAction` / `claimAction` | `(chef)/chef/open/page.tsx` | own chef | shift_interests · placements (§1.33, §1.34) |
 | `saveProfile` / `requestChange` | `(chef)/chef/profile/page.tsx` | own chef | UPDATE chefs · audit / INSERT profile_change_requests (§1.28) |
@@ -1569,9 +1577,8 @@ Both portals also have `submit` on `/chef/privacy` and `/client/privacy` (→ `c
 | `/api/ai/portal/chat` | POST | chef · klant, when in `AI_AUDIENCE` | One question to a portal assistant, streamed answer, §1.23 |
 | `/api/ai/stop` | POST | requireAuth, own chat | Stop the answer that is being made |
 | `/api/ai/conversation` | GET · DELETE | requireAuth, own chat (GET: when in `AI_AUDIENCE`) | Load or wipe the chat. Only the server writes it |
-| `/api/ai/actions/[id]` | POST | requireAuth, own action | Approve or cancel an action the assistant prepared, or change the text on its card, §1.36 |
+| `/api/ai/actions/[id]` | POST | requireAuth, own action | Approve an action the assistant prepared (with the lines that were left out), cancel it, change the text on its card, or undo what was done, §1.36 |
 | `/api/ai/feedback` | POST | requireAuth | Thumbs up / down on an answer |
-| `/api/ai/memory-proposals` | GET · POST | owner · super_admin | Accept or dismiss a proposed memory |
 | `/api/ai/shortlist/propose` | POST | shifts.write | "Stel voor" under a list of chefs, §1.36 |
 | `/api/admin/emails/[template]` | GET | super_admin | Preview of an email template |
 | `/api/impersonate/[userId]` · `/api/impersonate/stop` | POST | super_admin | View the app as another user, audited. A refusal sends the browser to the page of that user or to the user list, which says why nothing started, and ends a view that was still running (audit `impersonation.stop`). Not logged in goes to `/login`, without super_admin to the own first page. The cookies count only for the login that started it (`src/lib/viewing-as.ts`), and logging out clears them |
@@ -1580,7 +1587,7 @@ Both portals also have `submit` on `/chef/privacy` and `/client/privacy` (→ `c
 
 | Route | Auth | Purpose |
 |---|---|---|
-| `/chef/calendar.ics` · `/client/calendar.ics` · `/admin/business/calendar.ics` | token in the link, NOT session | ICS feed. Closed for a disabled account |
+| `/chef/calendar.ics` · `/client/calendar.ics` · `/admin/business/calendar.ics` | token in the link, NOT session | ICS feed. Closed for a disabled account. Chef: name and number of the contact only after a yes and while the shift stands; klant: the name of the chef likewise. `lang=en` on the link of a chef gives it in English |
 | `/admin/business/payroll/[id]/export.csv` | payroll.export | Payroll CSV, built on download (§1.26) |
 | `/admin/business/invoices/export.csv` | invoices.read | Invoice export for the bookkeeper: one row per invoice per VAT rate |
 | `/admin/business/betalingen/[id]/sepa.xml` | payroll.pay, POST from the button; opening the address leads back to the page | SEPA bank file (§1.31) |
@@ -1618,7 +1625,7 @@ per job in `business_settings` under `job:<name>` and shown on `/admin/system/he
 | `workers/error-digest.ts` | Counts all errors of the last 24 hours in error_log (not the browser reports) and lists the newest, critical first → email to the people set for `error_critical`. No errors: no mail | email | — |
 | `workers/weekly-digest.ts` | New leads, placements, money and fill rate of the seven whole Dutch days up to yesterday; what is open or not invoiced at that moment (hours with surcharges, corrections and costs); the first shifts of the week ahead → the people set for `weekly_digest` | email | — |
 | `workers/backup.ts` | Every night an encrypted copy of the database in a bucket of its own, fetched again and counted; removes copies older than 30 days. Switching on and restoring: `workers/README.md` | R2 · backup_runs | `BACKUP_ENABLED` |
-| `workers/retention.ts` (PR-AVG-3) | AVG storage-limitation purge. **DOUBLE-GATED**: RETENTION_ENABLED!=="true" → disabled/exit; else RETENTION_DRY_RUN!=="false" → dry-run report; else live. Purges soft-deleted chef_documents (+ R2 bytes) / orphan chefs / clients past retention_policies period, skipping legal holds. Also prunes finished outbox rows, old vectors, chats with the assistant that were not used for a while, the old values of what the assistant changed, remembered facts that no longer count, handled office reminders, counters of tries, and notifications after a year; those have a standard period, which a `retention_policies` row overrides (not for vectors) | DELETE + R2 deleteObject + audit retention.* | `RETENTION_ENABLED` + `RETENTION_DRY_RUN` |
+| `workers/retention.ts` (PR-AVG-3) | AVG storage-limitation purge. **DOUBLE-GATED**: RETENTION_ENABLED!=="true" → disabled/exit; else RETENTION_DRY_RUN!=="false" → dry-run report; else live. Purges soft-deleted chef_documents / orphan chefs / clients past retention_policies period, with everything in their folder in R2, skipping legal holds. A row stays when its file cannot be deleted, and the run then counts as failed. Report PDFs of the assistant go after 2 days. Also prunes finished outbox rows, old vectors, chats with the assistant that were not used for a while, the old values of what the assistant changed, remembered facts that no longer count, handled office reminders, counters of tries, and notifications after a year; those have a standard period, which a `retention_policies` row overrides (not for vectors) | DELETE + R2 deleteObject + audit retention.* | `RETENTION_ENABLED` + `RETENTION_DRY_RUN` |
 
 Which people at the office get the mail of a worker is looked up in the same list as in the app: `officeRecipients()` in
 `workers/_lib.ts`, the SQL copy of `recipientsFor()` with the personal switches (Part 4.4). Railway needs
@@ -1635,7 +1642,7 @@ flag again)
 | `invoice-reminders` | `/api/cron/invoice-reminders` | Payment reminders on working days at 10:00: mail and bell to the klant, bell to the office (`client_signal`) when a person has to look (§1.30 step 11) | `INVOICE_REMINDERS_ENABLED` (trial) · `INVOICE_REMINDERS_SEND` |
 | `onboarding-nudge` | `/api/cron/onboarding-nudge` | Bell to chefs and klanten with missing onboarding fields (a chef is not asked for an ID that waits for the office) + summary to the office (`client_signal`) | `ONBOARDING_NUDGE_ENABLED` |
 | `ai-watchdog` | `/api/cron/ai-watchdog` | Bell to the office about stale shifts and silent chefs (`shift_alert`) and low ratings (`client_signal`) | `AI_WATCHDOG_ENABLED` |
-| `ai-memory-mining` | `/api/cron/ai-memory-mining` | Proposes things to remember from what each owner typed in the chat in the last 24 hours (not from the answers), at most 3 per person. Skipped when the owner has no assistant; out of credit or a wrong setting counts as failed | `AI_MEMORY_MINING_ENABLED` |
+| `ai-memory-mining` | `/api/cron/ai-memory-mining` | Proposes things to remember from what each owner typed in the chat since the last good night (not from the answers), at most 7 days back and 100 messages, the oldest first, at most 3 proposals per person. A night without a usable answer is read again. Skipped when the owner has no assistant; out of credit or a wrong setting counts as failed | `AI_MEMORY_MINING_ENABLED` |
 | `ai-preplan` | `/api/cron/ai-preplan` | Fills the coming week with drafts nobody sees until they are published, in the name of `firstOwner()` | `AI_PREPLAN_ENABLED` |
 | `cv-profiling` | `/api/cron/cv-profiling` | Suggests profile fields from the CVs that chefs uploaded themselves: the last one per chef, newest first, at most 40 a night. Each CV is read once; one without readable text is noted and not tried again. A CV that gives nothing usable, is not in the storage or cannot be saved is tried three times (audit `ai.cv_failed`) and then left alone until there is another file. No credit, a wrong key or a service that is down does not count as a try. The job counts as failed when it fails on all of them. Skipped when the assistant is off; out of credit or a wrong setting counts as failed | `CV_AI_PROFILING_ENABLED` |
 | `push-deliver` | `/api/cron/deliver-push` | Sends the `web_push` and `whatsapp` outbox rows; with a channel off its waiting rows end as `skipped` | `WEB_PUSH_ENABLED` · `CHEF_WHATSAPP_ENABLED` |
@@ -1769,7 +1776,7 @@ A notification is kept for a year, read or not; then the retention job removes i
 | `document_expiring_soon` / `document_expired` | worker document-expiry (§1.39) | /chef/documenten |
 | `document_refused` | refuseDocument (§1.39) | /chef/documenten |
 | `reminder` | worker reminders, a rule that tells the chef | /chef/documenten for an own paper, else /chef |
-| `onboarding_nudge` | cron onboarding-nudge | /chef/onboarding |
+| `onboarding_nudge` | cron onboarding-nudge | /chef/onboarding, or /chef/documenten when only the copy of the ID is missing |
 
 **Klant**
 
@@ -1820,7 +1827,7 @@ A notification is kept for a year, read or not; then the retention job removes i
 | `reminder` | worker reminders (own rules) | whoever the rule names | /admin/business or the chef page |
 | `daily_briefing` | cron daily-briefing | `firstOwner()` | /admin/business |
 | `ai_preplan` | cron ai-preplan | `firstOwner()` | /admin/business/roster/planbord |
-| `ai_memory_proposal` | cron ai-memory-mining | the person whose chat it was | /admin/assistant |
+| `ai_memory_proposal` | cron ai-memory-mining | the person whose chat it was, with only the number of proposals | /admin/assistant/geheugen |
 | `watchdog_stale_shift` / `watchdog_silent_chef` / `watchdog_low_rating` | cron ai-watchdog | `shift_alert` · `shift_alert` · `client_signal` | the shift or the chef page |
 | `ai_breaker_alert` / `ai_budget_alert` / `ai_unknown_model` | assistant paused, budget (nearly) used, or a model without a price | `assistant_alert` | /admin/system |
 | `ai_no_credit` / `ai_bad_key` / `ai_over_budget` | the supplier refuses: no credit, a key that no longer works, or the monthly limit is reached | `assistant_alert` | /admin/assistant |
@@ -2117,7 +2124,7 @@ Sign-in and accounts
   user_settings.updated
 
 Intake, chefs, klanten
-  intake.triaged · intake.rejected · intake.linked · intake.fulfilled_by_shift
+  intake.triaged · intake.rejected · intake.linked · intake.duplicate · intake.fulfilled_by_shift
   client.portal_request_submitted · client_submission.cancelled_by_client
   chefs.create · chefs.update · chefs.contact_updated · chefs.intel_updated · chefs.owner_tags_updated
   chefs.whatsapp_toggled · chefs.bulk_message_sent
@@ -2169,12 +2176,13 @@ Privacy and retention
   privacy.export_generated · .export_download_link_created · .correction_applied · .erasure_executed
   privacy.erasure_partial (PR-AVG-2) · privacy.erasure_replayed (after a restore)
   retention.purge_executed · .outbox_pruned · .ai_embeddings_pruned · .ai_threads_pruned · .notifications_pruned
-  retention.ai_undo_emptied · .ai_facts_pruned · .office_reminders_pruned · .rate_limits_pruned
+  retention.ai_undo_emptied · .ai_facts_pruned · .office_reminders_pruned · .rate_limits_pruned · .reports_pruned
   retention_policies.updated (PR-AVG-3)
 
 Assistant, messages, system
-  ai.tool_invoked · ai.tool_completed · ai.tool_blocked · ai.tool_failed · ai.cv_suggestions_written
-  ai.cv_unreadable · ai.cv_failed · ai.indexing_completed · memory.proposal_accepted · memory.proposal_dismissed
+  ai.tool_invoked · ai.tool_completed · ai.tool_blocked · ai.tool_failed · ai.tool_undone
+  ai.cv_suggestions_written
+  ai.cv_unreadable · ai.cv_failed · ai.indexing_completed · dossier.note_added · dossier.note_removed · dossier.old_notes_copied
   inbound_messages.handled · inbound_messages.reopened · board_post.created · .deleted · .pin
   forms.section_created · .section_deleted · .field_created · .field_updated · .field_deleted · .published
   notification.route_updated · inboxes.created · .deleted · .access_granted · .access_revoked
@@ -2190,7 +2198,7 @@ One-off scripts (imports: §1.37)
   privacy.rawpayload_redacted
 
 In the code, but no screen or job reaches them today
-  escalation.opened (§1.33) · chef_invoice.concept_created
+  escalation.opened (§1.33)
   facts.saved · .accepted · .refused · .withdrawn (`src/lib/domain/facts.ts`: rules and facts about a chef or klant)
 ```
 
