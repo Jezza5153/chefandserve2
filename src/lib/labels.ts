@@ -48,7 +48,7 @@ function humanize(value: string): string {
 /** Chef vakniveau → human label (e.g. "sous_chef" → "Sous-chef"). */
 export function formatChefRole(value: string | null | undefined): string {
   if (!value) return "—";
-  return CHEF_ROLE_LABELS[value] ?? humanize(value);
+  return Object.hasOwn(CHEF_ROLE_LABELS, value) ? CHEF_ROLE_LABELS[value]! : humanize(value);
 }
 
 /** Shift `roleNeeded` shares the vakniveau enum. */
@@ -57,13 +57,13 @@ export const formatShiftRole = formatChefRole;
 /** Segment / shift type (e.g. "fine_dining" → "Fine dining"). Empty string if unset. */
 export function formatSegment(value: string | null | undefined): string {
   if (!value) return "";
-  return SEGMENT_LABELS[value] ?? humanize(value);
+  return Object.hasOwn(SEGMENT_LABELS, value) ? SEGMENT_LABELS[value]! : humanize(value);
 }
 
 /** Client type — free text in the DB; map known segment-like values, else humanize. */
 export function formatClientType(value: string | null | undefined): string {
   if (!value) return "—";
-  return SEGMENT_LABELS[value] ?? humanize(value);
+  return Object.hasOwn(SEGMENT_LABELS, value) ? SEGMENT_LABELS[value]! : humanize(value);
 }
 
 /** "Sous-chef · Hotel", skipping blanks. */

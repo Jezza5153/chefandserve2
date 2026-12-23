@@ -62,12 +62,12 @@ export default function Page() {
         image="/images/contact-cover.jpg"
         imageAlt="Twee koks lachen samen aan het werkblad"
       >
-        <a
+        <Link
           href={site.intake.client}
           className="rounded-full bg-white px-6 py-3 font-ui text-xs font-medium uppercase tracking-[0.18em] text-ink-900 transition-colors hover:bg-cream"
         >
           Vraag personeel aan
-        </a>
+        </Link>
         <a
           href={`tel:${site.phone}`}
           className="rounded-full border border-white px-6 py-3 font-ui text-xs font-medium uppercase tracking-[0.18em] text-white transition-colors hover:bg-white hover:text-ink-900"
@@ -92,12 +92,12 @@ export default function Page() {
                 Weet u iets nog niet, laat het dan open. Wij matchen handmatig binnen 4-24 uur.
               </p>
             </div>
-            <a
+            <Link
               href={site.intake.client}
               className="shrink-0 rounded-full bg-burgundy px-6 py-3 font-ui text-xs font-medium uppercase tracking-[0.18em] text-white transition-colors hover:bg-burgundy-900"
             >
               Open aanvraagformulier →
-            </a>
+            </Link>
           </div>
         </div>
       </section>

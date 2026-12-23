@@ -13,14 +13,16 @@
  *   A second filter language would drift, and a drifted filter here means a message to the
  *   wrong people — which cannot be recalled.
  * - `previewBulkMessage` is separate from `sendBulkMessage` on purpose. You always get to
- *   see who and how many BEFORE anything leaves. The send takes a `verwachtAantal` and
- *   refuses if the group changed since the preview, so a chef who went inactive in between
- *   cannot silently alter the audience.
+ *   see who and how many BEFORE anything leaves. The send takes the `groep` of the preview and
+ *   refuses if other chefs are in it now, so a chef who went inactive in between, or one who
+ *   joined, cannot silently alter the audience.
  * - Hard ceiling on group size. A filter typo that matches everyone should hit a wall, not
  *   an outbox.
  * - Dark-launched behind BULK_MESSAGE_ENABLED. Sending is irreversible and outbound; it
  *   stays off until someone deliberately turns it on.
  */
+import { createHash } from "node:crypto";
+
 import { inArray, isNull, and, eq } from "drizzle-orm";
 
 import { db } from "@/lib/db/client";
@@ -34,6 +36,8 @@ import { OwnerMessageEmail } from "@/emails/OwnerMessageEmail";
 
 /** Above this a "message the group" is almost certainly a mis-filter, not an intention. */
 export const MAX_ONTVANGERS = 200;
+/** A subject line. More than this belongs in the message. */
+const MAX_ONDERWERP = 200;
 
 export type BulkOntvanger = {
   chefId: string;
@@ -44,12 +48,17 @@ export type BulkOntvanger = {
 
 export type BulkVoorbeeld = {
   ontvangers: BulkOntvanger[];
+  /** Who the recipients are, as one short code: another chef in the group is another code. */
+  groep: string;
   /** Everyone the filter matched, including those we cannot reach. */
   gevonden: number;
   /** Matched but unreachable — no e-mail and no portal account. */
   onbereikbaar: BulkOntvanger[];
   teGroot: boolean;
 };
+
+const groepVan = (ontvangers: BulkOntvanger[]) =>
+  createHash("sha256").update(ontvangers.map((o) => o.chefId).sort().join()).digest("hex").slice(0, 16);
 
 /** Who WOULD get this. Always call before sending; never sends anything itself. */
 export async function previewBulkMessage(filter: FindChefsInput): Promise<BulkVoorbeeld> {
@@ -62,7 +71,7 @@ export async function previewBulkMessage(filter: FindChefsInput): Promise<BulkVo
     maxLimit: MAX_ONTVANGERS + 1,
   });
   const ids = hits.map((h) => h.id);
-  if (ids.length === 0) return { ontvangers: [], gevonden: 0, onbereikbaar: [], teGroot: false };
+  if (ids.length === 0) return { ontvangers: [], groep: groepVan([]), gevonden: 0, onbereikbaar: [], teGroot: false };
 
   const rows = (await db
     .select({ chefId: chefs.id, naam: chefs.fullName, email: chefs.email, userId: chefs.userId })
@@ -73,6 +82,7 @@ export async function previewBulkMessage(filter: FindChefsInput): Promise<BulkVo
   const onbereikbaar = rows.filter((r) => !r.email && !r.userId);
   return {
     ontvangers: bereikbaar,
+    groep: groepVan(bereikbaar),
     gevonden: rows.length,
     onbereikbaar,
     teGroot: rows.length > MAX_ONTVANGERS,
@@ -95,8 +105,9 @@ export type BulkInvoer = {
   filter: FindChefsInput;
   onderwerp: string;
   bericht: string;
-  /** From the preview. A mismatch aborts — the audience must be the one that was shown. */
+  /** Both from the preview. Another group aborts — the audience must be the one that was shown. */
   verwachtAantal: number;
+  groep: string;
   actorUserId: string;
 };
 
@@ -106,25 +117,30 @@ export function bulkMessageEnabled(): boolean {
 
 export async function sendBulkMessage(inv: BulkInvoer): Promise<BulkResultaat> {
   if (!bulkMessageEnabled()) {
-    return { ok: false, error: "Groepsberichten staan uit (BULK_MESSAGE_ENABLED)." };
+    return { ok: false, error: "Er is niets verstuurd: groepsberichten staan uit." };
   }
   const onderwerp = inv.onderwerp.trim();
   const bericht = inv.bericht.trim();
-  if (!onderwerp) return { ok: false, error: "Geef het bericht een onderwerp." };
-  if (bericht.length < 10) return { ok: false, error: "Het bericht is wel erg kort — schrijf even een hele zin." };
+  if (!onderwerp) return { ok: false, error: "Onderwerp: vul dit veld in." };
+  if (onderwerp.length > MAX_ONDERWERP) {
+    return { ok: false, error: `Onderwerp: dit is te lang. Maak er hooguit ${MAX_ONDERWERP} tekens van en zet de rest in het bericht.` };
+  }
+  if (bericht.length < 10) return { ok: false, error: "Bericht: dit is wel erg kort. Schrijf een hele zin." };
 
   const voorbeeld = await previewBulkMessage(inv.filter);
   if (voorbeeld.teGroot) {
-    return { ok: false, error: `Dit raakt meer dan ${MAX_ONTVANGERS} chefs. Maak de selectie kleiner.` };
+    return { ok: false, error: `Er is niets verstuurd: dit raakt nu meer dan ${MAX_ONTVANGERS} chefs. Maak de selectie kleiner.` };
   }
-  if (voorbeeld.ontvangers.length === 0) return { ok: false, error: "Deze selectie levert niemand op." };
+  if (voorbeeld.ontvangers.length === 0) return { ok: false, error: "Er is niets verstuurd: deze selectie levert nu niemand op." };
   // The group must be the one that was on screen. Between preview and send a chef can go
   // inactive or a filter can be edited in another tab; silently sending to a different set
   // than the one that was confirmed is exactly the mistake this guards.
-  if (voorbeeld.ontvangers.length !== inv.verwachtAantal) {
+  if (voorbeeld.groep !== inv.groep) {
+    const nu = voorbeeld.ontvangers.length;
+    const aantal = nu === inv.verwachtAantal ? "" : ` (${inv.verwachtAantal} → ${nu})`;
     return {
       ok: false,
-      error: `De groep is veranderd sinds je hem bekeek (${inv.verwachtAantal} → ${voorbeeld.ontvangers.length}). Controleer de selectie opnieuw.`,
+      error: `Er is niets verstuurd: de groep is veranderd sinds je hem bekeek${aantal}. Kijk hierboven wie het nu krijgt en verstuur dan opnieuw.`,
     };
   }
 

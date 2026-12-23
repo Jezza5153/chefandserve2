@@ -16,7 +16,7 @@ import {
 import {
   createAgendaEvent,
   setAgendaEventStatus,
-  toggleChecklistItem,
+  setChecklistItem,
   parseChecklist,
   agendaEventLabel,
 } from "@/lib/domain/agenda-events";
@@ -146,12 +146,12 @@ async function liveRoundTrip() {
     assert("read → manual event appears in window", Boolean(found));
     assert("read → type manual", found?.type === "manual");
 
-    const toggled = await toggleChecklistItem(createdId, 0);
+    const toggled = await setChecklistItem(createdId, 0, true);
     assert("toggle → returns true", toggled === true);
     const afterToggle = (await getAgendaEvents({ from, to })).find((e) => e.manual?.eventId === createdId);
     assert("toggle → item 0 now done", afterToggle?.manual?.checklist?.[0].done === true);
     assert("toggle → item 1 still undone", afterToggle?.manual?.checklist?.[1].done === false);
-    const badToggle = await toggleChecklistItem(createdId, 99);
+    const badToggle = await setChecklistItem(createdId, 99, true);
     assert("toggle → out-of-range returns false", badToggle === false);
 
     const done = await setAgendaEventStatus(createdId, "done");

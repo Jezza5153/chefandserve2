@@ -13,13 +13,12 @@ import { alias } from "drizzle-orm/pg-core";
 import { db } from "@/lib/db/client";
 import {
   chefs,
-  chefSubmissions,
   clientShiftChangeRequests,
-  clientSubmissions,
   clients,
   placements,
   shifts,
 } from "@/lib/db/schema";
+import { countInbox } from "@/lib/domain/conversions";
 import { findMatchesForShift, type MatchResult } from "@/lib/domain/matching";
 import { daysAgoISO } from "@/lib/domain/metrics-history";
 import { agreedShift, filledPlaces } from "@/lib/domain/report-definitions";
@@ -57,6 +56,7 @@ export type PendingChangeRequest = {
 };
 
 export type PlannerCockpit = {
+  /** `clients`: new ones, and the ones we have who still wait for an answer. */
   intake: { chefs: number; clients: number; total: number };
   acceptedUnconfirmed: number;
   /** Placements still 'proposed' — chefs who haven't said ja/nee yet (hesitation depth). */
@@ -101,9 +101,8 @@ export async function getPlannerCockpit(now: Date = new Date()): Promise<Planner
     proposedAt: placements.proposedAt,
   };
 
-  const [[chefIntake], [clientIntake], [accepted], [proposed], toConfirmRows, awaitingRows, changeReqRows, open48h, [open7d]] = await Promise.all([
-    db.select({ n: sql<number>`count(*)::int` }).from(chefSubmissions).where(eq(chefSubmissions.status, "new")),
-    db.select({ n: sql<number>`count(*)::int` }).from(clientSubmissions).where(eq(clientSubmissions.status, "new")),
+  const [inbox, [accepted], [proposed], toConfirmRows, awaitingRows, changeReqRows, open48h, [open7d]] = await Promise.all([
+    countInbox(),
     onLiveShift("accepted"),
     onLiveShift("proposed"),
     db
@@ -167,6 +166,7 @@ export async function getPlannerCockpit(now: Date = new Date()): Promise<Planner
       .where(and(underfilled, lt(s.startsAt, amsterdamMidnightUtc(daysAgoISO(-7, now))))),
   ]);
 
+  const clientIntake = inbox.newClients + inbox.portalRequests;
   const open48hSlots = open48h.reduce((a, s) => a + s.open, 0);
 
   // Suggested matches for the top 3 most-urgent open shifts (bounded fan-out: 3 × 2 candidates).
@@ -193,9 +193,9 @@ export async function getPlannerCockpit(now: Date = new Date()): Promise<Planner
 
   return {
     intake: {
-      chefs: chefIntake?.n ?? 0,
-      clients: clientIntake?.n ?? 0,
-      total: (chefIntake?.n ?? 0) + (clientIntake?.n ?? 0),
+      chefs: inbox.chefs,
+      clients: clientIntake,
+      total: inbox.chefs + clientIntake,
     },
     acceptedUnconfirmed: accepted?.n ?? 0,
     proposedPending: proposed?.n ?? 0,

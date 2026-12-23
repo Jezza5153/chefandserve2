@@ -3,9 +3,10 @@
  * and a display string for its value. Shared by the admin review UI
  * (ChangeRequests.tsx), the page's decide action, the domain decision function
  * (chef-profile-changes.tsx) and the assistant's read/act tools, so every surface
- * speaks about a change the same way. No deps → safe to import anywhere (mirrors
- * hours-labels / client-shift-labels). Relocated verbatim from ChangeRequests.tsx.
+ * speaks about a change the same way. Safe to import anywhere, also in the browser.
  */
+import { formatEuro } from "@/lib/hours-labels";
+
 export function chefChangeFieldLabel(field: string): string {
   return (
     {
@@ -21,7 +22,7 @@ export function formatChefChangeValue(field: string, value: unknown): string {
   if (value === null || value === undefined || value === "") return "—";
   if (field === "hourlyRate" && typeof value === "object") {
     const { min, max } = value as { min?: number; max?: number };
-    const fmt = (c?: number) => (typeof c === "number" ? `€${(c / 100).toFixed(0)}` : "—");
+    const fmt = (c?: number) => (typeof c === "number" ? formatEuro(c) : "—");
     return `${fmt(min)} – ${fmt(max)} per uur`;
   }
   if (typeof value === "string" || typeof value === "number") return String(value);

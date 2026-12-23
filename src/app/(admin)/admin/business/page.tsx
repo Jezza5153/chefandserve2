@@ -32,10 +32,8 @@ import {
   chefAvailability,
   chefDocuments,
   chefMetricsDaily,
-  chefSubmissions,
   chefs,
   clientChangeRequests,
-  clientSubmissions,
   clients,
   payrollBatches,
   placements,
@@ -57,6 +55,7 @@ import { CommandBar } from "@/components/dashboard/CommandBar";
 import { BenchStrip } from "@/components/dashboard/BenchStrip";
 import { ChefCard } from "@/components/ChefCard";
 import { getChefCards, type ChefCardData } from "@/lib/domain/chef-cards";
+import { countInbox } from "@/lib/domain/conversions";
 import { agendaToday } from "@/lib/ai/read-model/agenda";
 import { getPeopleMoments } from "@/lib/domain/people-moments";
 import { getLegacySummary } from "@/lib/domain/legacy-ops";
@@ -168,8 +167,7 @@ export default async function BusinessDashboardPage({
     [{ acceptedNotConfirmed }],
     [{ hoursToApprove }],
     [{ hoursKlantTimeout }],
-    [{ newChefSubs }],
-    [{ newClientSubs }],
+    { chefs: newChefSubs, newClients: newClientSubs, portalRequests },
     [{ shiftsThisWeek }],
     [{ shiftsPrevWeek }],
     [{ confirmedThisWeek }],
@@ -272,8 +270,7 @@ export default async function BusinessDashboardPage({
     db.select({ acceptedNotConfirmed: sql<number>`count(*)::int` }).from(placements).innerJoin(shifts, eq(shifts.id, placements.shiftId)).where(and(eq(placements.status, "accepted"), ne(shifts.status, "cancelled"))),
     db.select({ hoursToApprove: sql<number>`count(*)::int` }).from(shiftHours).where(eq(shiftHours.status, "client_signed")),
     db.select({ hoursKlantTimeout: sql<number>`count(*)::int` }).from(shiftHours).where(and(eq(shiftHours.status, "submitted"), lt(shiftHours.submittedAt, fiveDaysAgo))),
-    db.select({ newChefSubs: sql<number>`count(*)::int` }).from(chefSubmissions).where(and(eq(chefSubmissions.status, "new"), gte(chefSubmissions.createdAt, weekAgo))),
-    db.select({ newClientSubs: sql<number>`count(*)::int` }).from(clientSubmissions).where(and(eq(clientSubmissions.status, "new"), gte(clientSubmissions.createdAt, weekAgo))),
+    countInbox(weekAgo),
     db.select({ shiftsThisWeek: sql<number>`count(*)::int` }).from(s).where(and(agreedShift, gte(s.startsAt, week.startUtc), lt(s.startsAt, week.endUtc))),
     db.select({ shiftsPrevWeek: sql<number>`count(*)::int` }).from(s).where(and(agreedShift, gte(s.startsAt, lastWeek.startUtc), lt(s.startsAt, lastWeek.endUtc))),
     // PR-AUDIT-3: bucket by confirmedAt (when it was confirmed), not createdAt
@@ -558,9 +555,14 @@ export default async function BusinessDashboardPage({
   const pendingChanges = pendingProfileChanges + pendingClientChanges;
   if (pendingChanges > 0)
     items.push({ kind: "change_request", tone: "blue", icon: "info", title: `${pendingChanges} ${plural(pendingChanges, "profielupdate wacht", "profielupdates wachten")}`, detail: "wijzigingsverzoeken ter beoordeling", href: pendingProfileChanges >= pendingClientChanges ? to("chefs.read", "/admin/business/chefs") : to("clients.write", "/admin/business/clients"), cta: "Bekijken", signalKey: "change_request", fingerprint: String(pendingChanges) });
-  const inboxCount = newChefSubs + newClientSubs;
+  const inboxCount = newChefSubs + newClientSubs + portalRequests;
+  const inboxParts = [
+    `${newChefSubs} chef`,
+    `${newClientSubs} nieuwe klant`,
+    ...(portalRequests > 0 ? [`${portalRequests} van bestaande klanten`] : []),
+  ].join(" · ");
   if (inboxCount > 0)
-    items.push({ kind: "inbox", tone: "blue", icon: "inbox", title: `${inboxCount} nieuwe ${plural(inboxCount, "aanmelding", "aanmeldingen")}`, detail: `${newChefSubs} chef · ${newClientSubs} klant`, href: inboxHref, cta: "Open inbox", signalKey: "inbox", fingerprint: String(inboxCount) });
+    items.push({ kind: "inbox", tone: "blue", icon: "inbox", title: `${inboxCount} ${plural(inboxCount, "aanmelding of aanvraag", "aanmeldingen en aanvragen")} in de inbox`, detail: inboxParts, href: inboxHref, cta: "Open inbox", signalKey: "inbox", fingerprint: String(inboxCount) });
   if (missingDataCount > 0)
     items.push({ kind: "missing_data", tone: "amber", icon: "user-round", title: `${missingDataCount} chef-${plural(missingDataCount, "profiel", "profielen")} onvolledig`, detail: "postcode of tarief ontbreekt", href: to("chefs.read", "/admin/business/chefs?data=incomplete"), cta: "Aanvullen", signalKey: "missing_data", fingerprint: String(missingDataCount) });
   if (expiringDocs.length > 0) {
@@ -957,7 +959,7 @@ export default async function BusinessDashboardPage({
           <OpsCard icon="users" label="Chefs" value={activeChefs} href={to("chefs.read", "/admin/business/chefs")} cta="Naar chefs"
             lines={[{ text: "actief" }, missingDataCount > 0 ? { text: `${missingDataCount} mist profieldata`, tone: "amber" } : { text: "data compleet", tone: "muted" }]} />
           <OpsCard icon="inbox" label="Inbox" value={inboxCount} badge={inboxCount} href={inboxHref} cta="Naar inbox"
-            lines={[{ text: "nieuwe aanvragen" }, { text: `${newChefSubs} chef · ${newClientSubs} klant`, tone: "muted" }]} />
+            lines={[{ text: "aanmeldingen en aanvragen" }, { text: inboxParts, tone: "muted" }]} />
           {(hoursToApprove > 0 || hoursKlantTimeout > 0) && (
             <OpsCard icon="clock" label="Uren" value={hoursToApprove} href={to("hours.read", "/admin/business/hours?filter=wacht_op_mij")} cta="Naar uren"
               lines={[{ text: "te keuren" }, hoursKlantTimeout > 0 ? { text: `${hoursKlantTimeout} wacht op klant`, tone: "amber" } : { text: "geen achterstand", tone: "muted" }]} />

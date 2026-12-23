@@ -23,8 +23,8 @@ export type CompanyRule = {
 };
 
 /** Article 6 of the terms: which part of the agreed rate for the planned hours a client pays. */
-const FREE_FROM_HOURS = 48;
-const HALF_FROM_HOURS = 24;
+export const FREE_FROM_HOURS = 48;
+export const HALF_FROM_HOURS = 24;
 const PAYMENT_DAYS = 14;
 const OBJECTION_WORKING_DAYS = 5;
 /** The number the portal shows as well. */
@@ -52,7 +52,7 @@ export const COMPANY_RULES = {
     audience: ["client"],
     status: "published",
     text: `Meer dan ${FREE_FROM_HOURS} uur van tevoren kosteloos. Tussen ${FREE_FROM_HOURS} en ${HALF_FROM_HOURS} uur van tevoren 50% en binnen ${HALF_FROM_HOURS} uur 100% van het afgesproken tarief voor de geplande uren. De klant vraagt de annulering aan bij de dienst in het portaal; kantoor bevestigt.`,
-    office: "Het systeem rekent dit niet uit: kantoor zet het bedrag zelf als losse regel op een conceptfactuur.",
+    office: "Het systeem factureert dit niet vanzelf: kantoor zet het bedrag zelf als losse regel op een conceptfactuur. Kreeg de klant bij het aanvragen al een bedrag te zien, dan staat dat bij het verzoek.",
     source: `${TERMS} 6`,
   },
   waiver: {

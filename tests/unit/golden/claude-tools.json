@@ -897,7 +897,7 @@
     },
     {
       "name": "clients__shift_requests",
-      "description": "Verzoeken van klanten om een bevestigde dienst te wijzigen of af te zeggen (annuleren) die nog op een beslissing wachten: klant, dienst, soort, reden en wanneer gevraagd, de eerstvolgende dienst eerst. Voor 'wil een klant een dienst afzeggen / welke klantverzoeken wachten op mij'. Geeft het requestId voor clients.decide_shift_request. Niet voor een chef die afzegt (escalations.list) of een chef die zijn gegevens wil wijzigen (chefs.list_profile_changes). Read-only.",
+      "description": "Verzoeken van klanten om een bevestigde dienst te wijzigen of af te zeggen (annuleren) die nog op een beslissing wachten: klant, dienst, soort, reden, wanneer gevraagd en, als die getoond zijn, de annuleringskosten die de klant zag, de eerstvolgende dienst eerst. Voor 'wil een klant een dienst afzeggen / welke klantverzoeken wachten op mij / welke kosten zag de klant'. Geeft het requestId voor clients.decide_shift_request. Niet voor een chef die afzegt (escalations.list) of een chef die zijn gegevens wil wijzigen (chefs.list_profile_changes). Read-only.",
       "input_schema": {
         "type": "object",
         "properties": {
@@ -2534,7 +2534,7 @@
     },
     {
       "name": "onze__dienst_detail",
-      "description": "De volledige stand van ÉÉN van jullie diensten: wanneer, rol, status, bezetting (ingevuld/nodig) en het team (welke chef(s), met plaatsings- en uren-status). Voor 'wie staat er woensdag op de dienst?' of 'is de chef voor zaterdag al bevestigd?'. Niet voor het overzicht van alle diensten (onze.diensten). Read-only, alleen jullie eigen dienst.",
+      "description": "De volledige stand van ÉÉN van jullie diensten: wanneer, rol, status, bezetting (ingevuld/nodig) en het team (welke chef(s), met plaatsings- en uren-status). Als het bekend is ook het afgesproken tarief en de versie van de algemene voorwaarden per chef, en wat annuleren nu kost. Voor 'wie staat er woensdag op de dienst?', 'is de chef voor zaterdag al bevestigd?', 'welk tarief is afgesproken?' of 'wat kost annuleren?'. Niet voor het overzicht van alle diensten (onze.diensten). Read-only, alleen jullie eigen dienst.",
       "input_schema": {
         "type": "object",
         "properties": {

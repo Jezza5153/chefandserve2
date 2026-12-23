@@ -101,7 +101,7 @@ export async function officeRecipients(event: string): Promise<string[]> {
 
 function cleanAddresses(addresses: (string | undefined)[]): string[] {
   const clean = addresses.map((address) => address?.trim().toLowerCase() ?? "");
-  return [...new Set(clean.filter((address) => /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(address)))];
+  return [...new Set(clean.filter((address) => /^[^\s@,;]+@[^\s@,;]+\.[^\s@,;]+$/.test(address)))];
 }
 
 /** As in src/lib/site.ts, which this deploy cannot read. */

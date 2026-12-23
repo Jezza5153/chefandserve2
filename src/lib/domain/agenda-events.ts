@@ -3,10 +3,9 @@
  * ops entries that aren't derived from another row (intake calls, follow-ups,
  * onboarding tasks, contract starts, internal reminders). Owner-only. neon-http has no
  * interactive transactions → every mutation is a single atomic statement (status
- * transitions reject when already in that state; checklist toggles use optimistic
- * concurrency on updatedAt). The READ/projection side lives in agenda.ts.
+ * transitions reject when already in that state). The READ/projection side lives in agenda.ts.
  */
-import { and, eq, ne } from "drizzle-orm";
+import { and, eq, ne, sql } from "drizzle-orm";
 
 import { db } from "@/lib/db/client";
 import { agendaEvents, type AgendaEventRow } from "@/lib/db/schema";
@@ -112,24 +111,18 @@ export async function reassignAgendaEvent(id: string, assignedTo: string | null)
 }
 
 /**
- * Toggle one checklist item by index (read → flip → write). Last-write-wins, which is
- * fine here: the checklist is owner-only and very low-contention, and an optimistic
- * guard on updatedAt is unreliable (Postgres stores µs precision but the JS Date
- * round-trips at ms, so the equality match silently drops the write). Returns false if
- * the index is out of range or there's no checklist.
+ * Tick or untick one checklist item, by index. In one statement, so two items ticked at the
+ * same moment both stay. Returns false if the index is out of range or there's no checklist.
  */
-export async function toggleChecklistItem(id: string, index: number): Promise<boolean> {
-  const [row] = await db
-    .select({ checklist: agendaEvents.checklist })
-    .from(agendaEvents)
-    .where(eq(agendaEvents.id, id))
-    .limit(1);
-  if (!row?.checklist || index < 0 || index >= row.checklist.length) return false;
-  const next = row.checklist.map((it, i) => (i === index ? { ...it, done: !it.done } : it));
+export async function setChecklistItem(id: string, index: number, done: boolean): Promise<boolean> {
+  const list = agendaEvents.checklist;
   const [updated] = await db
     .update(agendaEvents)
-    .set({ checklist: next, updatedAt: new Date() })
-    .where(eq(agendaEvents.id, id))
+    .set({
+      checklist: sql`jsonb_set(${list}, array[${String(index)}, 'done'], to_jsonb(${done}::boolean))`,
+      updatedAt: new Date(),
+    })
+    .where(and(eq(agendaEvents.id, id), sql`${index}::int >= 0 and ${index}::int < jsonb_array_length(${list})`))
     .returning({ id: agendaEvents.id });
   return Boolean(updated);
 }

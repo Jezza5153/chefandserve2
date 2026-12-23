@@ -24,6 +24,12 @@ test("the numbers are those of the published terms", () => {
   assert.match(COMPANY_RULES.wrongHours.text, /binnen 5 werkdagen/);
 });
 
+test("the office reads who invoices a cancellation, also when the client was shown an amount", () => {
+  const text = COMPANY_RULES.clientCancels.office;
+  assert.doesNotMatch(text, /rekent dit niet uit/);
+  assert.match(text, /factureert dit niet vanzelf.*bedrag te zien, dan staat dat bij het verzoek/);
+});
+
 test("a replacement is looked for and not promised, and hours nobody worked are free, as in the terms", () => {
   assert.match(terms, /binnen redelijke termijn een vervanger/);
   assert.match(terms, /Indien geen vervanger beschikbaar is, vervalt de/);

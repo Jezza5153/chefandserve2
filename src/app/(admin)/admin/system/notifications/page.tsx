@@ -13,6 +13,7 @@ import { db } from "@/lib/db/client";
 import { recordAuditFromRequest } from "@/lib/audit";
 import { notificationRoutes, users } from "@/lib/db/schema";
 import { formatDutchDay } from "@/lib/dutch-time";
+import { isValidEmail } from "@/lib/forms/validation";
 import {
   ALL_EVENTS,
   EVENT_LABELS,
@@ -50,7 +51,7 @@ async function saveRoute(formData: FormData) {
     ),
   );
   for (const r of recipients) {
-    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(r)) {
+    if (!isValidEmail(r)) {
       redirect(
         `/admin/system/notifications?error=bad-email&event=${event}`,
       );

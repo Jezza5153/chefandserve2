@@ -42,7 +42,7 @@ import { recordAuditFromRequest } from "@/lib/audit";
 import { MAARTEN_PHONE, tierForShift, asCancelReason } from "@/lib/cancellation-severity";
 import { formatDutchDay, formatDutchRange, formatDutchStamp } from "@/lib/dutch-time";
 import { formatShiftRole, formatSegment } from "@/lib/labels";
-import { answerOffer, cancelPlacementByChef } from "@/lib/domain/chef-response";
+import { answerOffer, cancelPlacementByChef, type ChefCancelResult, type OfferResult } from "@/lib/domain/chef-response";
 import { listVisibleComments } from "@/lib/domain/comments";
 import { getI18n } from "@/lib/i18n/server";
 import { fill, INTL_TAG, type Locale } from "@/lib/i18n/locales";
@@ -51,6 +51,9 @@ import { requireAuth } from "@/lib/permissions";
 import { whatsAppLink } from "@/lib/phone";
 
 export const metadata = { title: "Shift" };
+
+/** Why a button here did nothing. "not-found" is no shift of this chef: that goes back to the dashboard. */
+type Refusal = Exclude<Extract<OfferResult | ChefCancelResult, { ok: false }>["error"], "not-found">;
 
 /* -------- server action: accept or reject ---------------------------- */
 
@@ -146,8 +149,8 @@ async function recordSignal(formData: FormData) {
   const chef = await db.query.chefs.findFirst({ where: eq(chefs.userId, session.user.id) });
   if (!chef) redirect("/chef");
 
-  await recordShiftSignal({ chefId: chef.id, placementId, kind: kind!, detail });
-  redirect(`/chef/shifts/${placementId}?ok=signal`);
+  const sent = await recordShiftSignal({ chefId: chef.id, placementId, kind: kind!, detail });
+  redirect(`/chef/shifts/${placementId}?${sent.ok ? "ok=signal" : "error=stale"}`);
 }
 
 /* -------- server action: chef→klant preference (CHEF-PR1) ------------ */
@@ -237,7 +240,7 @@ export default async function ChefShiftDetailPage({
   // "Zichtbaar voor chef" thread — previously never rendered to the chef).
   const messages = await listVisibleComments(placement.id, { kind: "chef" });
 
-  const errors: Record<string, string> = {
+  const errors: Record<Refusal, string> = {
     "reason-required": t.shiftDetail.errReasonRequired,
     "cannot-cancel": t.shiftDetail.errCannotCancel,
     stale: t.shiftDetail.errStale,
@@ -245,8 +248,9 @@ export default async function ChefShiftDetailPage({
     expired: t.shiftDetail.errExpired,
     overlap: t.shiftDetail.errOverlap,
     full: t.shiftDetail.errFull,
+    "working-time": t.shiftDetail.errWorkingTime,
   };
-  const errorMsg = sp.error ? (errors[sp.error] ?? null) : null;
+  const errorMsg = sp.error && Object.hasOwn(errors, sp.error) ? errors[sp.error as Refusal] : null;
 
   const now = new Date();
   // Saying yes is no longer possible: say why, and leave only "niet beschikbaar".

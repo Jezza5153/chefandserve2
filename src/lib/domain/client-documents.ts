@@ -11,6 +11,7 @@ import { and, eq, isNull } from "drizzle-orm";
 import { db } from "@/lib/db/client";
 import { clientDocuments } from "@/lib/db/schema";
 import { recordAuditFromRequest } from "@/lib/audit";
+import { NO_STORAGE } from "@/lib/domain/chef-documents";
 import { clientDocumentKey, getUploadUrl, isAllowedFile, r2IsConfigured } from "@/lib/r2";
 
 export type ClientDocumentType = "rie_document" | "other";
@@ -28,7 +29,7 @@ export async function requestClientDocumentUpload(args: {
   sizeBytes: number;
   uploadedBy: string;
 }): Promise<UploadRequestResult> {
-  if (!r2IsConfigured()) return { ok: false, error: "R2 not configured yet" };
+  if (!r2IsConfigured()) return { ok: false, error: NO_STORAGE };
 
   const allowed = isAllowedFile(args.mimeType, args.sizeBytes);
   if (!allowed.ok) return { ok: false, error: allowed.reason };

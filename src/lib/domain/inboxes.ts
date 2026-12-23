@@ -17,8 +17,8 @@ import { and, asc, eq } from "drizzle-orm";
 import { recordAuditFromRequest } from "@/lib/audit";
 import { db } from "@/lib/db/client";
 import { inboxAccess, inboxes, users } from "@/lib/db/schema";
+import { isValidEmail } from "@/lib/forms/validation";
 
-const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/;
 
 export type InboxWithMembers = {
   id: string;
@@ -57,7 +57,7 @@ export async function createInbox(args: {
 }): Promise<{ ok: true } | { ok: false; error: string }> {
   const address = args.address.trim().toLowerCase();
   const label = args.label.trim();
-  if (!EMAIL_RE.test(address)) return { ok: false, error: "Geen geldig e-mailadres." };
+  if (!isValidEmail(address)) return { ok: false, error: "Geen geldig e-mailadres." };
   if (!label) return { ok: false, error: "Label is verplicht." };
   await db.insert(inboxes).values({ address, label }).onConflictDoNothing({ target: inboxes.address });
   await recordAuditFromRequest({

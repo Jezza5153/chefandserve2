@@ -22,16 +22,17 @@
  * before they get an email out of nowhere).
  */
 
-import { eq } from "drizzle-orm";
+import { and, eq, isNull, ne, sql } from "drizzle-orm";
 
 import { db } from "@/lib/db/client";
 import { assertImpersonationAllowed } from "@/lib/domain/impersonation";
+import { mayKnow, type Rights } from "@/lib/domain/new-people";
 import {
   recordAuditCore,
   recordAuditFromRequest,
   stampFromRequest,
 } from "@/lib/audit";
-import { withTx } from "@/lib/db/tx";
+import { withTx, type TxConn } from "@/lib/db/tx";
 import {
   chefs,
   clients,
@@ -42,135 +43,129 @@ import {
 import { sendEmail } from "@/lib/email";
 import { recordEmailMessage } from "@/lib/integrations";
 import { env } from "@/lib/env";
+import { isValidEmail } from "@/lib/forms/validation";
 import { PortalInviteEmail } from "@/emails/PortalInviteEmail";
 
 export type InviteResult =
-  | { ok: true; userId: string; alreadyExisted: boolean }
-  | { ok: false; error: string };
-
-export async function inviteChefToPortal(
-  chefId: string,
-  actingUserId: string,
-): Promise<InviteResult> {
-  const chef = await db.query.chefs.findFirst({ where: eq(chefs.id, chefId) });
-  if (!chef) return { ok: false, error: "Chef not found" };
-  if (!chef.email) {
-    return {
-      ok: false,
-      error: "Chef heeft geen e-mailadres. Voeg er een toe op het profiel.",
-    };
-  }
-
-  // Idempotent: re-invite returns existing user
-  if (chef.userId) {
-    return { ok: true, userId: chef.userId, alreadyExisted: true };
-  }
-
-  // Check if a user already exists with this email (shouldn't, but defensive)
-  const existing = await db.query.users.findFirst({
-    where: eq(users.email, chef.email.toLowerCase()),
-  });
-
-  let userId: string;
-  if (existing) {
-    userId = existing.id;
-    // If user exists but isn't of kind=chef, that's an error — same email
-    // already used as internal / client / etc.
-    if (existing.kind !== "chef") {
-      return {
-        ok: false,
-        error: `E-mail ${chef.email} bestaat al als ${existing.kind}-account.`,
-      };
+  | {
+      ok: true;
+      userId: string;
+      alreadyExisted: boolean;
+      /** This login works already: there is nothing left to activate. */
+      alreadyActive?: true;
+      /** Only from `inviteInternalStaff`: false when a new colleague got no welcome mail. */
+      emailSent?: boolean;
     }
-  } else {
-    const [newUser] = await db
-      .insert(users)
-      .values({
-        email: chef.email.toLowerCase(),
-        name: chef.fullName,
-        kind: "chef",
-        status: "invited",
-      })
-      .returning({ id: users.id });
-    userId = newUser.id;
-  }
+  /** `error` is the Dutch sentence, `code` says which refusal it is. */
+  | { ok: false; error: string; code?: InviteRefusal };
 
-  // Link chef.userId
-  await db
-    .update(chefs)
-    .set({ userId, updatedAt: new Date() })
-    .where(eq(chefs.id, chefId));
+export type InviteRefusal = "gone" | "no_email" | "login_taken";
 
-  await recordAuditFromRequest({
-    userId: actingUserId,
-    action: "portal.invite",
-    resource: "users",
-    resourceId: userId,
-    after: { chefId, email: chef.email, kind: "chef" },
-  });
+type PortalKind = "chef" | "client";
+// Only `id`, `userId`, `email`, `updatedAt` and `deletedAt` are used here, and both tables have those.
+const TABLES = { chef: chefs, client: clients } as unknown as Record<PortalKind, typeof chefs>;
+/** What a person is called in the login, and what their record is called in the office. */
+const LOGIN_NAME = {
+  chef: sql<string>`${chefs.fullName}`,
+  client: sql<string>`coalesce(${clients.contactName}, ${clients.companyName})`,
+};
+const RECORD_NAME = { chef: sql<string>`${chefs.fullName}`, client: sql<string>`${clients.companyName}` };
+const KIND_WORDS = { internal: "medewerker", chef: "chef", client: "klant" };
+const NOBODY: Rights = new Set();
 
-  return { ok: true, userId, alreadyExisted: false };
+/**
+ * Whose login an e-mail address is, for on the screen: "Hotel Zon (klant)". Null when it is nobody's.
+ * `rights` are those of the reader: who may not know this chef or client reads "een chef" or "een klant".
+ */
+export async function loginHolder(
+  email: string,
+  rights: Rights,
+  conn: typeof db | TxConn = db,
+): Promise<string | null> {
+  const [user] = await conn
+    .select({ id: users.id, name: users.name, email: users.email, kind: users.kind })
+    .from(users)
+    .where(eq(users.email, email.trim().toLowerCase()))
+    .limit(1);
+  if (!user) return null;
+  if (user.kind !== "internal" && !mayKnow(user.kind, rights)) return `een ${KIND_WORDS[user.kind]}`;
+  const records =
+    user.kind === "internal"
+      ? []
+      : await conn
+          .select({ name: RECORD_NAME[user.kind] })
+          .from(TABLES[user.kind])
+          .where(eq(TABLES[user.kind].userId, user.id))
+          .limit(1);
+  return `${records[0]?.name ?? user.name ?? user.email} (${KIND_WORDS[user.kind]})`;
 }
 
-export async function inviteClientToPortal(
-  clientId: string,
-  actingUserId: string,
-): Promise<InviteResult> {
-  const client = await db.query.clients.findFirst({
-    where: eq(clients.id, clientId),
-  });
-  if (!client) return { ok: false, error: "Klant niet gevonden" };
-  if (!client.email) {
-    return {
-      ok: false,
-      error: "Klant heeft geen e-mailadres. Voeg er een toe op het profiel.",
-    };
-  }
+/** Without a name: this file does not know what the one who reads it may see. A page adds `loginHolder`. */
+const loginTaken = async (email: string, conn: typeof db | TxConn) => ({
+  ok: false as const,
+  code: "login_taken" as const,
+  error: `Dit e-mailadres hoort al bij de login van ${await loginHolder(email, NOBODY, conn)}.`,
+});
 
-  if (client.userId) {
-    return { ok: true, userId: client.userId, alreadyExisted: true };
-  }
-
-  const existing = await db.query.users.findFirst({
-    where: eq(users.email, client.email.toLowerCase()),
-  });
-
-  let userId: string;
-  if (existing) {
-    userId = existing.id;
-    if (existing.kind !== "client") {
-      return {
-        ok: false,
-        error: `E-mail ${client.email} bestaat al als ${existing.kind}-account.`,
-      };
-    }
-  } else {
-    const [newUser] = await db
-      .insert(users)
-      .values({
-        email: client.email.toLowerCase(),
-        name: client.contactName ?? client.companyName,
-        kind: "client",
-        status: "invited",
-      })
-      .returning({ id: users.id });
-    userId = newUser.id;
-  }
-
-  await db
-    .update(clients)
-    .set({ userId, updatedAt: new Date() })
-    .where(eq(clients.id, clientId));
-
-  await recordAuditFromRequest({
+/**
+ * The login for a chef or client: a new one, or one with this address that nobody uses yet.
+ * One login opens one record, so a login that is already in use is refused.
+ *
+ * The record and the login are locked: two clicks, or two records with the same address, wait for each other.
+ */
+async function invite(kind: PortalKind, recordId: string, actingUserId: string): Promise<InviteResult> {
+  const table = TABLES[kind];
+  const who = kind === "chef" ? "Deze chef" : "Deze klant";
+  const audit = await stampFromRequest({
     userId: actingUserId,
     action: "portal.invite",
     resource: "users",
-    resourceId: userId,
-    after: { clientId, email: client.email, kind: "client" },
+    after: { [`${kind}Id`]: recordId, kind },
   });
+  return withTx(async (tx): Promise<InviteResult> => {
+    const [record] = await tx
+      .select({ name: LOGIN_NAME[kind], email: table.email, userId: table.userId })
+      .from(table)
+      .where(and(eq(table.id, recordId), isNull(table.deletedAt)))
+      .for("update");
+    if (!record) return { ok: false, code: "gone", error: `${who} bestaat niet (meer).` };
+    const email = record.email?.trim().toLowerCase();
+    if (!email) {
+      return { ok: false, code: "no_email", error: `${who} heeft geen e-mailadres. Voeg er een toe op het profiel.` };
+    }
+    const answer = (login: { id: string; status: string }, alreadyExisted: boolean): InviteResult => ({
+      ok: true,
+      userId: login.id,
+      alreadyExisted,
+      ...(login.status === "active" ? { alreadyActive: true as const } : {}),
+    });
+    const columns = { id: users.id, kind: users.kind, status: users.status };
+    if (record.userId) {
+      const [own] = await tx.select(columns).from(users).where(eq(users.id, record.userId));
+      if (own) return answer(own, true);
+    }
 
-  return { ok: true, userId, alreadyExisted: false };
+    await tx
+      .insert(users)
+      .values({ email, name: record.name, kind, status: "invited" })
+      .onConflictDoNothing({ target: users.email });
+    const [user] = await tx.select(columns).from(users).where(eq(users.email, email)).for("update");
+    if (!user || user.kind !== kind) return loginTaken(email, tx);
+    const [holder] = await tx.select({ id: table.id }).from(table).where(eq(table.userId, user.id)).limit(1);
+    if (holder) return loginTaken(email, tx);
+
+    await tx.update(table).set({ userId: user.id, updatedAt: new Date() }).where(eq(table.id, recordId));
+    await recordAuditCore({ ...audit, resourceId: user.id, after: { ...(audit.after as object), email } }, tx);
+    return answer(user, false);
+  });
+}
+
+export async function inviteChefToPortal(chefId: string, actingUserId: string): Promise<InviteResult> {
+  return invite("chef", chefId, actingUserId);
+}
+
+export async function inviteClientToPortal(clientId: string, actingUserId: string): Promise<InviteResult> {
+  return invite("client", clientId, actingUserId);
 }
 
 /**
@@ -178,7 +173,8 @@ export async function inviteClientToPortal(
  * PortalInviteEmail so they know they can log in.
  */
 export type ActivateResult =
-  | { ok: true; emailSent: boolean; emailError?: string }
+  /** `emailError` is for the log, not for on the screen. `alreadyActive`: nothing was done. */
+  | { ok: true; emailSent: boolean; emailError?: string; alreadyActive?: true }
   | { ok: false; error: string };
 
 export async function activatePortalUser(
@@ -186,17 +182,18 @@ export async function activatePortalUser(
   actingUserId: string,
 ): Promise<ActivateResult> {
   const user = await db.query.users.findFirst({ where: eq(users.id, userId) });
-  if (!user) return { ok: false, error: "Gebruiker niet gevonden" };
-  if (user.status === "active") return { ok: true, emailSent: false }; // already active, no-op
+  if (!user) return { ok: false, error: "Dit account bestaat niet (meer)." };
 
-  await db
+  const activated = await db
     .update(users)
     .set({
       status: "active",
       permissionsVersion: user.permissionsVersion + 1, // bump so any cached JWTs invalidate
       updatedAt: new Date(),
     })
-    .where(eq(users.id, userId));
+    .where(and(eq(users.id, userId), ne(users.status, "active")))
+    .returning({ id: users.id });
+  if (activated.length === 0) return { ok: true, emailSent: false, alreadyActive: true };
 
   await recordAuditFromRequest({
     userId: actingUserId,
@@ -245,19 +242,21 @@ export async function activatePortalUser(
     emailError = e instanceof Error ? e.message : String(e);
   }
 
-  // In the audit log too: that is where somebody looks for what happened to an account.
-  if (!emailSent) {
-    console.error("[activate] invite email NOT sent:", emailError);
-    await recordAuditFromRequest({
-      userId: actingUserId,
-      action: "portal.invite_email_failed",
-      resource: "users",
-      resourceId: userId,
-      after: { emailError, toEmail: user.email },
-    }).catch(() => {});
-  }
+  if (!emailSent) await noteMissingMail(actingUserId, userId, user.email, emailError);
 
   return { ok: true, emailSent, emailError };
+}
+
+/** In the audit log too: that is where somebody looks for what happened to an account. */
+async function noteMissingMail(actingUserId: string, userId: string, toEmail: string, emailError?: string) {
+  console.error("[portal-invite] welcome mail NOT sent:", emailError);
+  await recordAuditFromRequest({
+    userId: actingUserId,
+    action: "portal.invite_email_failed",
+    resource: "users",
+    resourceId: userId,
+    after: { emailError, toEmail },
+  }).catch(() => {});
 }
 
 /**
@@ -283,34 +282,15 @@ export async function inviteInternalStaff(args: {
 }): Promise<InviteResult> {
   await assertImpersonationAllowed();
   const email = args.email.trim().toLowerCase();
-  if (!email || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
-    return { ok: false, error: "Ongeldig e-mailadres" };
-  }
-  if (!args.name.trim()) {
-    return { ok: false, error: "Naam is verplicht" };
-  }
-
-  // Check for an existing user
-  const existing = await db.query.users.findFirst({
-    where: eq(users.email, email),
-  });
-  if (existing) {
-    if (existing.kind !== "internal") {
-      return {
-        ok: false,
-        error: `E-mail ${email} bestaat al als ${existing.kind}-account.`,
-      };
-    }
-    // Already an internal user — short-circuit
-    return { ok: true, userId: existing.id, alreadyExisted: true };
-  }
+  if (!isValidEmail(email)) return { ok: false, error: "E-mailadres: dit is geen e-mailadres. Schrijf het zo: naam@bedrijf.nl." };
+  if (!args.name.trim()) return { ok: false, error: "Naam: vul dit veld in." };
 
   // Lookup the role row
   const roleRow = await db.query.roles.findFirst({
     where: eq(roles.key, args.role),
   });
   if (!roleRow) {
-    return { ok: false, error: `Rol '${args.role}' bestaat niet` };
+    return { ok: false, error: "Rol: deze rol bestaat niet (meer). Kies een andere." };
   }
 
   const auditBase = await stampFromRequest({
@@ -331,7 +311,9 @@ export async function inviteInternalStaff(args: {
         kind: "internal",
         status: "active",
       })
+      .onConflictDoNothing({ target: users.email })
       .returning({ id: users.id });
+    if (!newUser) return null;
 
     await tx.insert(userRoles).values({
       userId: newUser.id,
@@ -342,8 +324,11 @@ export async function inviteInternalStaff(args: {
     await recordAuditCore({ ...auditBase, resourceId: newUser.id }, tx);
     return newUser.id;
   });
+  if (!newUserId) return loginTaken(email, db);
 
-  // Best-effort invite email (post-commit).
+  // Best-effort invite email (post-commit). The account stands, also when the mail does not go out.
+  let emailSent = false;
+  let emailError: string | undefined;
   try {
     const send = await sendEmail({
       to: email,
@@ -356,6 +341,7 @@ export async function inviteInternalStaff(args: {
     });
     // PR-AUDIT-4: track the internal-staff invite send.
     if (send.ok) {
+      emailSent = true;
       await recordEmailMessage({
         providerMessageId: send.id,
         toEmail: email,
@@ -365,12 +351,15 @@ export async function inviteInternalStaff(args: {
         entityId: newUserId,
         userId: newUserId,
       });
+    } else {
+      emailError = send.error;
     }
   } catch (e) {
-    console.error("[invite-internal] email failed:", e);
+    emailError = e instanceof Error ? e.message : String(e);
   }
+  if (!emailSent) await noteMissingMail(args.actingUserId, newUserId, email, emailError);
 
-  return { ok: true, userId: newUserId, alreadyExisted: false };
+  return { ok: true, userId: newUserId, alreadyExisted: false, emailSent };
 }
 
 /** Disable a portal user (keeps the row, blocks login). */

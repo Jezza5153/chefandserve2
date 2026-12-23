@@ -11,13 +11,14 @@
 import { redirect } from "next/navigation";
 import { revalidatePath } from "next/cache";
 
+import type { AGENDA_ANSWERS } from "../answers";
 import { readTypedTime } from "../typed-time";
 import { requirePermission } from "@/lib/permissions";
 import { recordAuditFromRequest } from "@/lib/audit";
 import {
   createAgendaEvent,
   setAgendaEventStatus,
-  toggleChecklistItem,
+  setChecklistItem,
   parseChecklist,
   isAgendaEventKind,
 } from "@/lib/domain/agenda-events";
@@ -25,7 +26,7 @@ import {
 const AGENDA = "/admin/business/agenda";
 
 /** Preserve the active lens/view when redirecting back so the flash lands in context. */
-function backTo(formData: FormData, done: string): string {
+function backTo(formData: FormData, done: keyof typeof AGENDA_ANSWERS): string {
   const params = new URLSearchParams();
   const view = String(formData.get("view") ?? "").trim();
   const client = String(formData.get("lensClient") ?? "").trim();
@@ -115,13 +116,17 @@ export async function cancelAgendaEventAction(formData: FormData) {
   redirect(backTo(formData, row ? "agenda-geannuleerd" : "agenda-ongewijzigd"));
 }
 
-/** Toggle one intake/prep checklist item. Revalidates in place (no flash). */
-export async function toggleChecklistItemAction(formData: FormData) {
+/**
+ * Tick or untick one intake/prep checklist item, as the button said: a second click never turns it
+ * back. The box itself shows what happened, unless the item is gone.
+ */
+export async function setChecklistItemAction(formData: FormData) {
   await requirePermission("cockpit", "read");
   const id = String(formData.get("eventId") ?? "").trim();
   const index = Number(formData.get("index"));
-  if (!id || !Number.isInteger(index)) throw new Error("eventId/index ontbreekt");
+  const done = String(formData.get("done") ?? "");
+  if (!id || !Number.isInteger(index) || !/^(true|false)$/.test(done)) throw new Error("eventId/index/done ontbreekt");
 
-  await toggleChecklistItem(id, index);
+  if (!(await setChecklistItem(id, index, done === "true"))) redirect(backTo(formData, "agenda-ongewijzigd"));
   revalidatePath(AGENDA);
 }

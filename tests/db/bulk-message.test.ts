@@ -2,9 +2,11 @@
 import assert from "node:assert/strict";
 import { afterEach, beforeEach, test } from "node:test";
 
+import { eq } from "drizzle-orm";
+
 import { db } from "@/lib/db/client";
-import { auditLog, emailMessages, notifications } from "@/lib/db/schema";
-import { sendBulkMessage } from "@/lib/domain/bulk-message";
+import { auditLog, chefs, emailMessages, notifications } from "@/lib/db/schema";
+import { previewBulkMessage, sendBulkMessage } from "@/lib/domain/bulk-message";
 
 import { useDatabase } from "../_support/db";
 import { makeChef, makeUser } from "../_support/factories";
@@ -19,12 +21,14 @@ async function twoChefs() {
   const login = await makeUser({ kind: "chef" });
   const withLogin = await makeChef({ city: "Amsterdam", userId: login.id });
   const without = await makeChef({ city: "Amsterdam" });
+  const seen = await previewBulkMessage({ city: "Amsterdam" });
   const send = () =>
     sendBulkMessage({
       filter: { city: "Amsterdam" },
       onderwerp: "Spoed",
       bericht: "Wie kan vanavond werken?",
-      verwachtAantal: 2,
+      verwachtAantal: seen.ontvangers.length,
+      groep: seen.groep,
       actorUserId: actor.id,
     });
   return { withLogin, without, send };
@@ -36,6 +40,24 @@ test("everyone gets the mail, and a chef with a login also a message in the app"
   assert.equal(mails.length, 2);
   assert.equal((await db.select().from(notifications)).length, 1);
   assert.equal((await db.select().from(emailMessages)).length, 2);
+});
+
+test("a group of the same size with another chef in it gets nothing", async () => {
+  const { without, send } = await twoChefs();
+  await db.update(chefs).set({ city: "Utrecht" }).where(eq(chefs.id, without.id));
+  const joined = await makeChef({ city: "Amsterdam" });
+  assert.deepEqual(await send(), {
+    ok: false,
+    error: "Er is niets verstuurd: de groep is veranderd sinds je hem bekeek. Kijk hierboven wie het nu krijgt en verstuur dan opnieuw.",
+  });
+  assert.equal(mails.length, 0);
+  assert.equal(await db.$count(notifications), 0);
+
+  // The chefs of the screen again: then it goes out.
+  await db.update(chefs).set({ city: "Utrecht" }).where(eq(chefs.id, joined.id));
+  await db.update(chefs).set({ city: "Amsterdam" }).where(eq(chefs.id, without.id));
+  assert.equal((await send()).ok, true);
+  assert.equal(mails.length, 2);
 });
 
 test("a refused mail is not counted as sent, and result and log say who got nothing", async () => {

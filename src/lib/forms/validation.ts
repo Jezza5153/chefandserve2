@@ -9,7 +9,8 @@ import { amsterdamDayKey, parseDutchDateTime } from "@/lib/dutch-time";
 
 import type { FieldDTO, FormSubmitValue } from "./types";
 
-const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+/** A comma or semicolon is a second address, or what was left after copying one from a list. */
+const EMAIL_RE = /^[^\s@,;]+@[^\s@,;]+\.[^\s@,;]+$/;
 const NL_POSTCODE_RE = /^[1-9][0-9]{3}\s?[A-Za-z]{2}$/;
 
 export function isValidEmail(s: string): boolean {

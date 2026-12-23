@@ -5,23 +5,55 @@ import { notFound, redirect } from "next/navigation";
 import { db } from "@/lib/db/client";
 import { recordAuditFromRequest } from "@/lib/audit";
 import {
+  chefs,
   chefSubmissions,
   clients,
   clientSubmissions,
   shifts,
+  users,
 } from "@/lib/db/schema";
 import {
   convertChefSubmission,
   convertClientSubmission,
+  differences,
+  isOpen,
+  loadSubmission,
+  matchesFor,
+  OPEN,
+  REFUSED,
 } from "@/lib/domain/conversions";
+import { mayKnow, mayOpen, pageOf } from "@/lib/domain/new-people";
+import { originText, sourceText } from "@/lib/domain/origin-label";
+import { requestRoleLabel } from "@/lib/domain/request-role";
 import { formatDutchDateTime, formatDutchStamp } from "@/lib/dutch-time";
 import { createNotification } from "@/lib/integrations";
 import { isErasedResubmission } from "@/lib/domain/privacy-subject";
-import { requirePermission } from "@/lib/permissions";
+import { formatSegment } from "@/lib/labels";
+import { effectivePermissionKeys, requirePermission } from "@/lib/permissions";
+
+import { AddOrLink } from "./AddOrLink";
 
 export const metadata = { title: "Aanmelding" };
 
 type Params = { kind: "chef" | "client"; id: string };
+
+/** What the last button did. */
+const FLASH: Record<string, { tone: "ok" | "todo" | "err"; msg: string }> = {
+  fulfilled: { tone: "ok", msg: "✓ Aanvraag gemarkeerd als opgepakt. De klant heeft een melding in het portaal gekregen." },
+  "fulfilled-untold": {
+    tone: "todo",
+    msg: "Aanvraag gemarkeerd als opgepakt. De klant heeft geen bericht gekregen: bel of mail zelf.",
+  },
+  "added-chef": { tone: "ok", msg: "Chef toegevoegd. Er is geen bericht verstuurd en inloggen kan nog niet." },
+  "added-client": { tone: "ok", msg: "Klant toegevoegd. Er is geen bericht verstuurd en inloggen kan nog niet." },
+  linked: { tone: "ok", msg: "Gekoppeld. In het profiel is niets veranderd en er is geen bericht verstuurd." },
+  already: { tone: "ok", msg: "Dit was al verwerkt. Er is niets veranderd. Hieronder staat het profiel." },
+  "bad-shift": { tone: "err", msg: "Die dienst bestaat niet of hoort niet bij deze klant." },
+  stale: { tone: "err", msg: REFUSED.handled },
+  known_client: { tone: "err", msg: REFUSED.known_client },
+  changed: { tone: "err", msg: REFUSED.changed },
+  same: { tone: "err", msg: "Er is niets toegevoegd: er is intussen iemand bijgekomen die hierop lijkt. Kijk opnieuw." },
+};
 
 export default async function InboxDetailPage({
   params,
@@ -30,30 +62,31 @@ export default async function InboxDetailPage({
   params: Promise<Params>;
   searchParams: Promise<{ ok?: string; err?: string }>;
 }) {
-  await requirePermission("inbox", "triage");
+  const rights = await effectivePermissionKeys(await requirePermission("inbox", "triage"));
   const { kind, id } = await params;
   const sp = await searchParams;
-  const flash =
-    sp.ok === "fulfilled"
-      ? { tone: "ok" as const, msg: "✓ Aanvraag gemarkeerd als opgepakt — de klant is op de hoogte." }
-      : sp.err === "bad-shift"
-        ? { tone: "err" as const, msg: "Die dienst bestaat niet of hoort niet bij deze klant." }
-        : sp.err === "stale"
-          ? { tone: "err" as const, msg: "Deze aanvraag is al verwerkt." }
-          : null;
+  const flash = FLASH[String(sp.err ?? sp.ok ?? "")] ?? null;
 
   if (kind !== "chef" && kind !== "client") notFound();
 
-  const row =
-    kind === "chef"
-      ? await db.query.chefSubmissions.findFirst({
-          where: eq(chefSubmissions.id, id),
-        })
-      : await db.query.clientSubmissions.findFirst({
-          where: eq(clientSubmissions.id, id),
-        });
+  const submission = await loadSubmission(kind, id);
+  if (!submission) notFound();
+  const { row } = submission;
 
-  if (!row) notFound();
+  /* ----- who this is, or could be --------------------------------------- */
+  const known = submission.kind === "client" ? submission.row.clientId : null;
+  const same = await matchesFor(submission, rights);
+  const unlike = await differences(
+    submission,
+    same.filter((match) => match.href).map((match) => match.id),
+  );
+  // Who asked comes first: the shift has to land with the client who can see it in the portal.
+  const profileId =
+    submission.kind === "chef" ? submission.row.convertedToChefId : (known ?? submission.row.convertedToClientId);
+  const profile = profileId ? await loadProfile(kind, profileId) : null;
+  const shiftId = submission.kind === "client" ? submission.row.convertedToShiftId : null;
+  const makesShift =
+    kind === "client" && !shiftId && (isOpen(row) || row.status === "converted") && rights.has("shifts.write");
 
   /* ----- structured fields shown in the detail page ----- */
   const fields: Array<{ label: string; value: string | null | undefined }> =
@@ -95,11 +128,13 @@ export default async function InboxDetailPage({
           { label: "Telefoon", value: row.phone },
           {
             label: "Rol gevraagd",
-            value: (row as typeof clientSubmissions.$inferSelect).roleRequested,
+            value: (row as typeof clientSubmissions.$inferSelect).roleRequested
+              ? requestRoleLabel((row as typeof clientSubmissions.$inferSelect).roleRequested)
+              : null,
           },
           {
             label: "Segment",
-            value: (row as typeof clientSubmissions.$inferSelect).segment,
+            value: formatSegment((row as typeof clientSubmissions.$inferSelect).segment),
           },
           {
             label: "Datum nodig",
@@ -120,16 +155,20 @@ export default async function InboxDetailPage({
           },
           { label: "Notities", value: row.notes },
         ];
+  const cameFrom = originText(row.origin);
+  if (cameFrom) fields.push({ label: "Kwam binnen via", value: cameFrom });
 
   /* ----- server actions ----------------------------------- */
   async function markTriaged() {
     "use server";
     const session = await requirePermission("inbox", "triage");
     const table = kind === "chef" ? chefSubmissions : clientSubmissions;
-    await db
+    const [moved] = await db
       .update(table)
       .set({ status: "triaged", triagedAt: new Date(), triagedBy: session.user.id, updatedAt: new Date() })
-      .where(eq(table.id, id));
+      .where(and(eq(table.id, id), eq(table.status, "new")))
+      .returning({ id: table.id });
+    if (!moved) redirect(`/admin/business/inbox/${kind}/${id}?err=stale`);
     await recordAuditFromRequest({
       userId: session.user.id,
       action: "intake.triaged",
@@ -144,7 +183,7 @@ export default async function InboxDetailPage({
     const session = await requirePermission("inbox", "triage");
     const reason = (formData.get("reason") as string | null)?.trim() || null;
     const table = kind === "chef" ? chefSubmissions : clientSubmissions;
-    await db
+    const [moved] = await db
       .update(table)
       .set({
         status: "rejected",
@@ -153,7 +192,9 @@ export default async function InboxDetailPage({
         triagedBy: session.user.id,
         updatedAt: new Date(),
       })
-      .where(eq(table.id, id));
+      .where(and(eq(table.id, id), inArray(table.status, OPEN)))
+      .returning({ id: table.id });
+    if (!moved) redirect(`/admin/business/inbox/${kind}/${id}?err=stale`);
     await recordAuditFromRequest({
       userId: session.user.id,
       action: "intake.rejected",
@@ -164,16 +205,21 @@ export default async function InboxDetailPage({
     redirect("/admin/business/inbox");
   }
 
-  async function markConverted() {
+  async function convert(formData: FormData) {
     "use server";
     const session = await requirePermission("inbox", "triage");
-    if (kind === "chef") {
-      const { chefId } = await convertChefSubmission(id, session.user.id);
-      redirect(`/admin/business/chefs/${chefId}`);
-    } else {
-      const { clientId } = await convertClientSubmission(id, session.user.id);
-      redirect(`/admin/business/clients/${clientId}`);
-    }
+    const rights = await effectivePermissionKeys(session);
+    const done = await (kind === "chef" ? convertChefSubmission : convertClientSubmission)(id, {
+      userId: session.user.id,
+      rights,
+      via: "office",
+      linkTo: String(formData.get("linkTo") ?? "") || undefined,
+      seen: formData.getAll("seen").map(String),
+    });
+    const here = `/admin/business/inbox/${kind}/${id}`;
+    if (!done.ok) redirect(`${here}?err=${done.reason === "handled" || done.reason === "gone" ? "stale" : done.reason}`);
+    if (done.how !== "created") redirect(`${here}?ok=${done.how}`);
+    redirect(mayOpen(kind, rights) ? pageOf(kind, done.id) : `${here}?ok=added-${kind}`);
   }
 
   // K3: a portal request from an EXISTING klant doesn't need a new client record —
@@ -218,7 +264,7 @@ export default async function InboxDetailPage({
       .where(
         and(
           eq(clientSubmissions.id, id),
-          inArray(clientSubmissions.status, ["new", "triaged"]),
+          inArray(clientSubmissions.status, OPEN),
         ),
       )
       .returning({ id: clientSubmissions.id });
@@ -233,15 +279,17 @@ export default async function InboxDetailPage({
     });
 
     // Tell the klant their request is picked up (best-effort — never blocks the flip).
+    let told = false;
     if (sub!.clientId) {
-      const [c] = await db
-        .select({ userId: clients.userId })
+      const [login] = await db
+        .select({ userId: users.id, status: users.status })
         .from(clients)
+        .innerJoin(users, eq(users.id, clients.userId))
         .where(eq(clients.id, sub!.clientId))
         .limit(1);
-      if (c?.userId) {
-        await createNotification({
-          userId: c.userId,
+      if (login) {
+        const sent = await createNotification({
+          userId: login.userId,
           type: "request_fulfilled",
           title: "Je aanvraag is opgepakt",
           body: linkedShiftId
@@ -251,10 +299,12 @@ export default async function InboxDetailPage({
           entityType: "client_submission",
           entityId: id,
         });
+        // Who cannot log in does not read it.
+        told = sent.ok && login.status === "active";
       }
     }
 
-    redirect(`/admin/business/inbox/client/${id}?ok=fulfilled`);
+    redirect(`/admin/business/inbox/client/${id}?ok=${told ? "fulfilled" : "fulfilled-untold"}`);
   }
 
   /* ----- view -------------------------------------------------------- */
@@ -274,7 +324,9 @@ export default async function InboxDetailPage({
           className={`mb-6 rounded border px-4 py-2 text-sm ${
             flash.tone === "ok"
               ? "border-emerald-200 bg-emerald-50 text-emerald-800"
-              : "border-burgundy/30 bg-burgundy/5 text-burgundy"
+              : flash.tone === "todo"
+                ? "border-amber-300 bg-amber-50 text-amber-900"
+                : "border-burgundy/30 bg-burgundy/5 text-burgundy"
           }`}
         >
           {flash.msg}
@@ -296,13 +348,40 @@ export default async function InboxDetailPage({
           <p className="mt-1 text-xs text-ink-500">
             Ontvangen{" "}
             {formatDutchDateTime(row.createdAt, { dateStyle: "short" })}{" "}
-            · via {row.source}
+            · via {sourceText(row.source)}
             {row.triagedAt &&
               ` · in behandeling sinds ${formatDutchStamp(row.triagedAt)}`}
           </p>
         </div>
         <StatusBadge status={row.status} />
       </div>
+
+      {profile && profileId ? (
+        <p className="mt-6 rounded-lg border border-ink-200 bg-white px-5 py-3 text-sm text-ink-700">
+          {known ? "Aangevraagd door klant" : `Hoort bij ${kind === "chef" ? "chef" : "klant"}`}{" "}
+          {mayOpen(kind, rights) && !profile.gone ? (
+            <Link href={pageOf(kind, profileId)} className="text-burgundy underline-offset-4 hover:underline">
+              {profile.name}
+            </Link>
+          ) : (
+            <strong>{mayKnow(kind, rights) ? profile.name : "(je mag dit profiel niet bekijken)"}</strong>
+          )}
+          {profile.gone ? " (verwijderd)" : null}.{" "}
+          {makesShift && !profile.gone ? (
+            <Link
+              href={`/admin/business/shifts/new?clientId=${profileId}`}
+              className="text-burgundy underline-offset-4 hover:underline"
+            >
+              Maak een dienst voor deze klant
+            </Link>
+          ) : null}
+          {shiftId ? (
+            <Link href={`/admin/business/shifts/${shiftId}`} className="text-burgundy underline-offset-4 hover:underline">
+              Open de dienst
+            </Link>
+          ) : null}
+        </p>
+      ) : null}
 
       {/* AVG: quarantined re-import from an erased subject — needs human review */}
       {isErasedResubmission(row.rejectedReason) && (
@@ -314,7 +393,7 @@ export default async function InboxDetailPage({
             Dit e-mailadres is eerder gewist op verzoek (AVG art. 17). Deze
             aanmelding is <strong>niet</strong> automatisch verwerkt. Beoordeel
             handmatig of dit een nieuwe, rechtmatige relatie is — leg pas
-            gegevens vast (converteren) met een geldige grondslag en verse
+            gegevens vast (toevoegen) met een geldige grondslag en verse
             toestemming; wijs anders af.
           </p>
         </div>
@@ -334,9 +413,11 @@ export default async function InboxDetailPage({
         ))}
       </dl>
 
+      {isOpen(row) && !known ? <AddOrLink kind={kind} same={same} unlike={unlike} convert={convert} /> : null}
+
       {/* Actions */}
-      {row.status !== "converted" && row.status !== "rejected" && (
-        <section className="mt-8 grid gap-3 md:grid-cols-3">
+      {isOpen(row) && (
+        <section className="mt-4 grid gap-3 md:grid-cols-2">
           {row.status === "new" && (
             <form action={markTriaged}>
               <button
@@ -347,16 +428,6 @@ export default async function InboxDetailPage({
               </button>
             </form>
           )}
-
-          <form action={markConverted}>
-            <button
-              type="submit"
-              className="w-full rounded-full bg-burgundy px-5 py-2.5 font-ui text-[11px] font-medium uppercase tracking-[0.18em] text-white transition-colors hover:bg-burgundy-900"
-              title="Phase 2 voegt de echte chef/client-record toe — voor nu wordt alleen de status geupdated"
-            >
-              Converteer naar {kind === "chef" ? "chef" : "klant"}
-            </button>
-          </form>
 
           <form action={markRejected}>
             <div className="flex gap-2">
@@ -381,7 +452,7 @@ export default async function InboxDetailPage({
           already exists; the office just made (or will make) a shift for it.
           Advances the submission to 'converted' + optionally links the shift so
           the klant's "Mijn aanvragen" shows "Omgezet naar dienst". */}
-      {kind === "client" && row.status !== "converted" && row.status !== "rejected" && (
+      {kind === "client" && isOpen(row) && (
         <section className="mt-4 rounded-lg border border-ink-200 bg-white p-5">
           <h2 className="font-ui text-[11px] uppercase tracking-[0.18em] text-burgundy">
             Aanvraag opgepakt?
@@ -421,6 +492,18 @@ export default async function InboxDetailPage({
   );
 }
 
+async function loadProfile(kind: Params["kind"], id: string) {
+  const [row] =
+    kind === "chef"
+      ? await db.select({ name: chefs.fullName, deletedAt: chefs.deletedAt }).from(chefs).where(eq(chefs.id, id)).limit(1)
+      : await db
+          .select({ name: clients.companyName, deletedAt: clients.deletedAt })
+          .from(clients)
+          .where(eq(clients.id, id))
+          .limit(1);
+  return row ? { name: row.name, gone: row.deletedAt !== null } : null;
+}
+
 function StatusBadge({ status }: { status: string }) {
   const tone =
     status === "new"
@@ -438,6 +521,7 @@ function StatusBadge({ status }: { status: string }) {
     converted: "Geconverteerd",
     rejected: "Afgewezen",
     duplicate: "Dubbel",
+    cancelled_by_client: "Ingetrokken door klant",
   };
   const label = LABELS[status] ?? status;
   return (

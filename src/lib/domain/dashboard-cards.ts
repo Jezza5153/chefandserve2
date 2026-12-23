@@ -111,7 +111,7 @@ const NEXT_ACTION: Record<AttentionKind, string> = {
   chef_contact_stale: "Bel of app — een klein contactmoment houdt de relatie warm",
   hours_to_approve: "Keur de getekende uren",
   change_request: "Beoordeel het wijzigingsverzoek",
-  inbox: "Behandel de nieuwe aanmelding(en)",
+  inbox: "Behandel de aanmeldingen en aanvragen",
   missing_data: "Vul de ontbrekende profielgegevens aan",
   system: "Bekijk de systeemmelding",
 };

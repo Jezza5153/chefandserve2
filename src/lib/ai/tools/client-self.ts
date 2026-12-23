@@ -76,7 +76,7 @@ export const clientShiftDetailTool = defineTool({
   name: "onze.dienst_detail",
   title: "Dienst-detail",
   description:
-    "De volledige stand van ÉÉN van jullie diensten: wanneer, rol, status, bezetting (ingevuld/nodig) en het team (welke chef(s), met plaatsings- en uren-status). Voor 'wie staat er woensdag op de dienst?' of 'is de chef voor zaterdag al bevestigd?'. Niet voor het overzicht van alle diensten (onze.diensten). Read-only, alleen jullie eigen dienst.",
+    "De volledige stand van ÉÉN van jullie diensten: wanneer, rol, status, bezetting (ingevuld/nodig) en het team (welke chef(s), met plaatsings- en uren-status). Als het bekend is ook het afgesproken tarief en de versie van de algemene voorwaarden per chef, en wat annuleren nu kost. Voor 'wie staat er woensdag op de dienst?', 'is de chef voor zaterdag al bevestigd?', 'welk tarief is afgesproken?' of 'wat kost annuleren?'. Niet voor het overzicht van alle diensten (onze.diensten). Read-only, alleen jullie eigen dienst.",
   risk: "read",
   permission: null,
   input: z.object({ shiftId: shiftIdField.describe("Id van de dienst (uuid), uit onze.diensten") }),

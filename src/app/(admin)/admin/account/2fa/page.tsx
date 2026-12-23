@@ -4,8 +4,7 @@
  * Whoever gets here has it switched on: `requirePermission` sends everybody else
  * to the setup, which is the only place to enroll.
  *
- * Access: super_admin + owner (any "internal" user). The requireRole helper
- * lets super_admin through the owner gate.
+ * Access: everybody who works in the office.
  */
 
 import { redirect } from "next/navigation";

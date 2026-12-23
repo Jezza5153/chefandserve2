@@ -47,6 +47,9 @@ export type UploadRequestResult =
     }
   | { ok: false; error: string };
 
+/** Why nobody can upload anything when the file storage is not set up. For the documents of clients too. */
+export const NO_STORAGE = "Documenten opslaan kan nu niet. Laat het de beheerder weten.";
+
 /**
  * Create a chef_documents row + return a presigned PUT URL.
  * The row is created BEFORE the upload (in case browser uploads fail, we
@@ -61,9 +64,7 @@ export async function requestChefDocumentUpload(args: {
   sizeBytes: number;
   uploadedBy: string;
 }): Promise<UploadRequestResult> {
-  if (!r2IsConfigured()) {
-    return { ok: false, error: "R2 not configured yet" };
-  }
+  if (!r2IsConfigured()) return { ok: false, error: NO_STORAGE };
 
   const allowed = isAllowedFile(args.mimeType, args.sizeBytes);
   if (!allowed.ok) return { ok: false, error: allowed.reason };
@@ -157,15 +158,12 @@ export async function softDeleteChefDocument(
   documentId: string,
   actingUserId: string,
 ): Promise<{ ok: true } | { ok: false; error: string }> {
-  const doc = await db.query.chefDocuments.findFirst({
-    where: eq(chefDocuments.id, documentId),
-  });
-  if (!doc) return { ok: false, error: "Document not found" };
-
-  await db
+  const deleted = await db
     .update(chefDocuments)
     .set({ deletedAt: new Date() })
-    .where(eq(chefDocuments.id, documentId));
+    .where(and(eq(chefDocuments.id, documentId), isNull(chefDocuments.deletedAt)))
+    .returning({ id: chefDocuments.id });
+  if (deleted.length === 0) return { ok: false, error: "Dit document bestaat niet (meer)." };
 
   await recordAuditFromRequest({
     userId: actingUserId,

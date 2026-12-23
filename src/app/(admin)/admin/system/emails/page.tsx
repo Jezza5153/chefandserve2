@@ -1,7 +1,7 @@
 /**
  * Email template gallery — super_admin only.
  *
- * Shows each transactional template rendered with sample data so we can
+ * Shows some of the transactional templates rendered with sample data so we can
  * sanity-check before sending real ones. Each preview is sandboxed in an
  * iframe so its inline styles don't bleed into the admin shell.
  *
@@ -41,7 +41,14 @@ const TEMPLATES: Array<{
     label: "Shift bevestigd → klant",
     subject: "Je chef is bevestigd",
     description:
-      "Verstuurd naar de klant zodra de chef de shift accepteert.",
+      "Verstuurd naar de klant zodra kantoor de plaatsing bevestigt.",
+  },
+  {
+    key: "shift-confirmed-client-proposal",
+    label: "Shift bevestigd, voor de klant (voorstel)",
+    subject: "Je chef is bevestigd",
+    description:
+      "Nog niet verstuurd: dezelfde mail met het afgesproken tarief, de voorwaarden en de tekst over uitlenen erbij. Een jurist moet die teksten nog goedkeuren.",
   },
   {
     key: "portal-invite",
@@ -64,9 +71,9 @@ export default async function EmailGalleryPage() {
         Transactional templates
       </h1>
       <p className="mt-4 max-w-2xl text-sm leading-relaxed text-ink-700 md:text-base">
-        Alle emails die het systeem verstuurt, met sample-data. Bekijk hier
-        hoe ze er bij Maarten / Gina / de chef / de klant uitzien voordat ze
-        live gaan. Iframes zijn 1:1 wat Resend uitstuurt.
+        Een paar van de mails van het systeem, met voorbeeldgegevens. Zo zien
+        ze eruit bij wie ze krijgt. Het systeem verstuurt er meer; die staan
+        hier niet.
       </p>
 
       <div className="mt-10 grid gap-8 lg:grid-cols-2">

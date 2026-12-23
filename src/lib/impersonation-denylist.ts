@@ -40,6 +40,7 @@ const DESTRUCTIVE_WRITE_PREFIXES = [
   "/admin/business/integrations",
   // Invoices to clients, invoices from chefs, and paying chefs.
   "/admin/business/invoices",
+  "/admin/business/bedrijfsgegevens",
   "/admin/business/chef-invoices",
   "/admin/business/betalingen",
   // AVG self-service privacy flows (consent withdrawal, data requests).

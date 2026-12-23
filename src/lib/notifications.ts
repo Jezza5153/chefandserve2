@@ -17,6 +17,7 @@ import { and, asc, eq, inArray, sql } from "drizzle-orm";
 
 import { db } from "@/lib/db/client";
 import { errorLog, notificationRoutes, roles, userRoles, users } from "@/lib/db/schema";
+import { isValidEmail } from "@/lib/forms/validation";
 import { createNotification, type CreateNotificationArgs } from "@/lib/integrations/notifications";
 
 export type NotificationEvent =
@@ -68,7 +69,7 @@ function settingsFallback(event: NotificationEvent): string[] {
 /** Usable addresses, each once. One wrong address can make the mail fail for everybody. */
 function cleanAddresses(addresses: (string | null | undefined)[]): string[] {
   const clean = addresses.map((a) => a?.trim().toLowerCase() ?? "");
-  return [...new Set(clean.filter((a) => /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(a)))];
+  return [...new Set(clean.filter((a) => isValidEmail(a)))];
 }
 
 /** The people somebody chose, without those whose account was closed: they no longer work here. */

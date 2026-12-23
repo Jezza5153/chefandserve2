@@ -24,8 +24,11 @@ import { changeUserLoginEmail, resetInternalUser2FA } from "@/lib/domain/auth-ad
 import { activatePortalUser, disablePortalUser } from "@/lib/domain/portal-invites";
 import { formatDutchStamp } from "@/lib/dutch-time";
 import { effectivePermissionKeys, requirePermission } from "@/lib/permissions";
+import { activatedAnswer, answerUrl, PORTAL_ANSWERS, shownAnswer } from "@/lib/portal-answers";
 import { CATALOG } from "@/lib/rbac/catalog";
 import { assignRoles, setUserPermission } from "@/lib/rbac/manage";
+
+import { AnswerNote } from "../../../business/AnswerNote";
 
 export const metadata = { title: "Gebruiker", robots: { index: false } };
 export const dynamic = "force-dynamic";
@@ -65,12 +68,13 @@ async function activateAccount(formData: FormData) {
   "use server";
   const session = await requirePermission("users", "write", "/admin/system/users");
   const targetUserId = String(formData.get("targetUserId") ?? "");
-  const res = await activatePortalUser(targetUserId, session.user.id);
-  redirect(
-    res.ok
-      ? `/admin/system/users/${targetUserId}?act=1`
-      : `/admin/system/users/${targetUserId}?error=${encodeURIComponent(res.error)}`,
-  );
+  const code = activatedAnswer(await activatePortalUser(targetUserId, session.user.id));
+  const target = await db.query.users.findFirst({ where: eq(users.id, targetUserId), columns: { kind: true } });
+  // Only a chef or client gets a welcome mail on activation, so for a colleague none has failed.
+  const colleague = target?.kind === "internal" && code === "activated_no_email";
+  // An account that is gone has no page of its own to say it on.
+  const page = target ? `/admin/system/users/${targetUserId}` : "/admin/system/users";
+  redirect(answerUrl(page, PORTAL_ANSWERS, colleague ? "activated_colleague" : code));
 }
 
 async function disableAccount(formData: FormData) {
@@ -179,9 +183,10 @@ export default async function UserDetailPage({
     error?: string;
     roles?: string;
     ovr?: string;
-    act?: string;
     dis?: string;
     email?: string;
+    ok?: string;
+    err?: string;
   }>;
 }) {
   const session = await requirePermission("users", "read");
@@ -240,13 +245,11 @@ export default async function UserDetailPage({
       ? `✓ Rollen bijgewerkt voor ${user.email}. De sessie wordt bij hun volgende request vernieuwd.`
       : sp.ovr === "1"
         ? `✓ Individuele rechten bijgewerkt voor ${user.email}.`
-        : sp.act === "1"
-          ? `✓ Account geactiveerd. ${user.email} kan nu inloggen — en "Bekijk als" is hieronder beschikbaar.`
-          : sp.dis === "1"
-            ? `✓ Toegang ingetrokken voor ${user.email}. Ze worden bij hun volgende request uitgelogd.`
-            : sp.email === "1"
-              ? `✓ Login-e-mailadres gewijzigd naar ${user.email}. Een eventuele lopende sessie wordt uitgelogd.`
-              : null;
+        : sp.dis === "1"
+          ? `✓ Toegang ingetrokken voor ${user.email}. Ze worden bij hun volgende request uitgelogd.`
+          : sp.email === "1"
+            ? `✓ Login-e-mailadres gewijzigd naar ${user.email}. Een eventuele lopende sessie wordt uitgelogd.`
+            : null;
 
   const errorMsg =
     sp.error === "confirmation-mismatch"
@@ -276,6 +279,7 @@ export default async function UserDetailPage({
       </h1>
       <p className="mt-2 text-sm text-ink-500">{user.email}</p>
 
+      <AnswerNote answer={shownAnswer(PORTAL_ANSWERS, sp)} />
       {flashMsg ? (
         <p className="mt-6 rounded border border-emerald-200 bg-emerald-50 px-4 py-2 text-sm text-emerald-800">
           {flashMsg}

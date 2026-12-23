@@ -72,7 +72,8 @@ export async function createChefInvoice(
     await createNotificationsFanOut(await officeUserIds("chef_request"), {
       type: "chef_invoice",
       title: `Factuur ontvangen — ${chef?.fullName ?? "een ZZP-chef"}`,
-      body: `€${(cents / 100).toFixed(2)} ingediend ter goedkeuring.`,
+      // No amount: this also reaches people who may not see invoices.
+      body: "Ingediend ter goedkeuring.",
       actionUrl: "/admin/business/chef-invoices",
       entityType: "chef_invoices",
       entityId: row.id,

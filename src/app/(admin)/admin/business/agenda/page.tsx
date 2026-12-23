@@ -9,10 +9,10 @@
  */
 
 import Link from "next/link";
-import { revalidatePath } from "next/cache";
+import { redirect } from "next/navigation";
 import { asc, eq } from "drizzle-orm";
 
-import { AnswerForm } from "@/components/admin/AnswerForm";
+import { AnswerForm } from "@/components/forms/AnswerForm";
 import { CopyUrlBlock } from "@/components/CopyUrlBlock";
 import { db } from "@/lib/db/client";
 import { chefs, clients, users } from "@/lib/db/schema";
@@ -22,13 +22,16 @@ import { AGENDA_EVENT_KINDS, agendaEventLabel } from "@/lib/domain/agenda-events
 import { formatDutchDay, formatDutchTime } from "@/lib/dutch-time";
 import { amsterdamDayKey, amsterdamMidnightUtc, addDaysToKey } from "@/lib/roster-format";
 import { requirePermission } from "@/lib/permissions";
+import { shownAnswer } from "@/lib/portal-answers";
 import { assistantReady } from "@/lib/ai/read-model/assistant-ready";
 import { AiQuickAsk } from "@/components/ai/AiQuickAsk";
+import { AnswerNote } from "../AnswerNote";
+import { AGENDA_ANSWERS } from "../answers";
 import {
   createAgendaEventAction,
   completeAgendaEventAction,
   cancelAgendaEventAction,
-  toggleChecklistItemAction,
+  setChecklistItemAction,
 } from "./_actions";
 
 export const metadata = { title: "Agenda" };
@@ -44,7 +47,7 @@ async function rotateSecret() {
     .update(users)
     .set({ calendarTokenSecret: newCalendarSecret(), updatedAt: new Date() })
     .where(eq(users.id, session.user.id));
-  revalidatePath("/admin/business/agenda");
+  redirect(`/admin/business/agenda?done=${"agenda-nieuwe-link" satisfies keyof typeof AGENDA_ANSWERS}`);
 }
 
 export default async function OwnerAgendaPage({
@@ -128,7 +131,7 @@ export default async function OwnerAgendaPage({
         />
       )}
 
-      {sp.done && <AgendaFlash done={sp.done} />}
+      <AnswerNote answer={shownAnswer(AGENDA_ANSWERS, { ok: sp.done })} />
 
       {/* View switcher */}
       <div role="group" aria-label="Agendaweergave" className="mt-5 inline-flex rounded-full border border-ink-200 bg-white p-0.5">
@@ -348,15 +351,17 @@ function ManualRow({ e, ctx }: { e: AgendaEvent; ctx: { view: string; lensClient
             <ul className="space-y-1.5">
               {m.checklist.map((it, i) => (
                 <li key={i}>
-                  <form action={toggleChecklistItemAction} className="flex items-center gap-2">
+                  <form action={setChecklistItemAction} className="flex items-center gap-2">
                     <input type="hidden" name="eventId" value={m.eventId} />
                     <input type="hidden" name="index" value={i} />
+                    <input type="hidden" name="done" value={String(!it.done)} />
                     <input type="hidden" name="view" value={ctx.view} />
                     <input type="hidden" name="lensClient" value={ctx.lensClient} />
                     <input type="hidden" name="lensChef" value={ctx.lensChef} />
                     <button
                       type="submit"
                       aria-pressed={it.done}
+                      aria-label={it.label}
                       className={`flex h-4 w-4 shrink-0 items-center justify-center rounded border ${
                         it.done ? "border-emerald-500 bg-emerald-500 text-white" : "border-ink-300 bg-white text-transparent"
                       }`}
@@ -421,18 +426,6 @@ function LensGo() {
       Toon
     </button>
   );
-}
-
-function AgendaFlash({ done }: { done: string }) {
-  const MAP: Record<string, string> = {
-    "agenda-aangemaakt": "✓ Afspraak toegevoegd aan de agenda.",
-    "agenda-afgerond": "✓ Afspraak afgerond.",
-    "agenda-geannuleerd": "✓ Afspraak geannuleerd.",
-    "agenda-ongewijzigd": "Niets gewijzigd — de afspraak stond al zo.",
-  };
-  const msg = MAP[done];
-  if (!msg) return null;
-  return <div className="mt-4 rounded-lg bg-emerald-50 px-4 py-2.5 text-sm text-emerald-800">{msg}</div>;
 }
 
 function toneDot(tone: AgendaTone): string {
