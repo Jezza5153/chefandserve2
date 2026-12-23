@@ -28,7 +28,7 @@ import { useMemo, useState, useTransition } from "react";
 
 import { Icon } from "@/components/admin/icons";
 import { formatDutchDay, formatDutchTime } from "@/lib/dutch-time";
-import { PUBLISH_SKIP_LABEL } from "@/lib/publish-skip-label";
+import { namedRows, passedOverText } from "@/lib/publish-skip-label";
 import {
   autofillWeekAction,
   clearDraftsAction,
@@ -207,8 +207,17 @@ export function Planbord({
     if (match?.warning && !window.confirm(`${match.fullName}: ${match.warning}.\n\nToch als concept plaatsen?`)) return;
     startTransition(async () => {
       const res = await draftChefAction({ shiftId, chefId, ...(match ? { matchScore: match.score } : {}) });
-      if (res.status === "already_active") setMsg(`${chef?.fullName ?? "Chef"} staat al live op deze dienst.`);
+      const name = chef?.fullName ?? "Chef";
+      if (res.status === "already_active") setMsg(`${name} staat al live op deze dienst.`);
       if (res.status === "shift_cancelled") setMsg("Deze dienst is geannuleerd.");
+      if (res.status === "refused") setMsg(`${name} is niet geplaatst: ${res.blockers.join("; ")}.`);
+      if (res.status === "draft") {
+        const parts = [
+          res.blockers.length > 0 ? `Zo wordt dit niet gepubliceerd: ${res.blockers.join("; ")}.` : "",
+          res.warnings.length > 0 ? `Let op: ${res.warnings.join("; ")}.` : "",
+        ].filter(Boolean);
+        setMsg(parts.length > 0 ? `${name} staat als concept. ${parts.join(" ")}` : null);
+      }
       router.refresh();
     });
   }
@@ -229,16 +238,12 @@ export function Planbord({
       return;
     startTransition(async () => {
       const res = await publishWeekAction(weekStartKey);
-      const skip =
-        res.skipped.length > 0
-          ? ` ${res.skipped.length} overgeslagen (${res.skipped
-              .map((s) => `${s.chefName}: ${PUBLISH_SKIP_LABEL[s.reason]}`)
-              .join("; ")}).`
-          : "";
       setMsg(
         res.total === 0
           ? "Geen concepten om te publiceren."
-          : `${res.published} van ${res.total} gepubliceerd — chefs en klanten zijn bericht.${skip}`,
+          : `${res.published} van ${res.total} gepubliceerd${res.published > 0 ? " — chefs en klanten zijn bericht" : ""}.` +
+              namedRows(res.skipped, "overgeslagen") +
+              namedRows(res.warned, "met een let-op"),
       );
       router.refresh();
     });
@@ -254,9 +259,10 @@ export function Planbord({
     startTransition(async () => {
       const res = await confirmWeekAction(weekStartKey);
       setMsg(
-        res.confirmed === 0
+        res.total === 0
           ? "Geen geaccepteerde plaatsingen om te bevestigen."
-          : `${res.confirmed} plaatsing${res.confirmed === 1 ? "" : "en"} bevestigd — chefs en klanten zijn bericht.`,
+          : `${res.confirmed} plaatsing${res.confirmed === 1 ? "" : "en"} bevestigd${res.confirmed > 0 ? " — chefs en klanten zijn bericht" : ""}.` +
+              namedRows(res.skipped, "niet bevestigd"),
       );
       router.refresh();
     });
@@ -272,9 +278,10 @@ export function Planbord({
     startTransition(async () => {
       const res = await autofillWeekAction(weekStartKey);
       setMsg(
-        res.filled === 0
+        (res.filled === 0
           ? "Geen open plekken gevuld (alles vol, of geen passende chefs beschikbaar)."
-          : `${res.filled} concept${res.filled === 1 ? "" : "en"} toegevoegd op ${res.shiftsTouched} dienst${res.shiftsTouched === 1 ? "" : "en"} — controleer en publiceer.`,
+          : `${res.filled} concept${res.filled === 1 ? "" : "en"} toegevoegd op ${res.shiftsTouched} dienst${res.shiftsTouched === 1 ? "" : "en"} — controleer en publiceer.`) +
+          passedOverText(res.passedOver),
       );
       router.refresh();
     });
@@ -290,9 +297,10 @@ export function Planbord({
     startTransition(async () => {
       const res = await copyLastWeekAction(weekStartKey);
       setMsg(
-        res.filled === 0
-          ? "Niets te kopiëren — geen open plekken, of vorige week was er niets ingepland."
-          : `${res.filled} concept${res.filled === 1 ? "" : "en"} gekopieerd van vorige week op ${res.matchedShifts} dienst${res.matchedShifts === 1 ? "" : "en"} — controleer en publiceer.`,
+        (res.filled === 0
+          ? "Niets gekopieerd — geen open plekken, of niemand van vorige week past."
+          : `${res.filled} concept${res.filled === 1 ? "" : "en"} gekopieerd van vorige week op ${res.matchedShifts} dienst${res.matchedShifts === 1 ? "" : "en"} — controleer en publiceer.`) +
+          passedOverText(res.passedOver),
       );
       router.refresh();
     });

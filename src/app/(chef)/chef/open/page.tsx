@@ -8,8 +8,11 @@ import Link from "next/link";
 import { revalidatePath } from "next/cache";
 import { redirect } from "next/navigation";
 
+import { fieldClass } from "@/components/forms/Fields";
 import { db } from "@/lib/db/client";
 import { chefs } from "@/lib/db/schema";
+import { meetsLevel } from "@/lib/domain/chef-level";
+import { checkPlacement, checkPlacements, standsInTheWay, type FindingKind } from "@/lib/domain/placement-guard";
 import {
   askAboutOpenShift,
   chefOpenShiftsEnabled,
@@ -19,7 +22,6 @@ import {
   listOpenShiftsForChef,
   withdrawInterest,
 } from "@/lib/domain/shift-interests";
-import { meetsLevel } from "@/lib/domain/matching";
 import { formatDutchRange } from "@/lib/dutch-time";
 import { formatEuro } from "@/lib/hours-labels";
 import { formatChefRole } from "@/lib/labels";
@@ -52,12 +54,36 @@ function formatKm(km: number): string {
   return km < 10 ? `~${km.toFixed(0)} km` : `~${Math.round(km)} km`;
 }
 
+type ClaimText = keyof Dict["shifts"]["claim"];
+
+/** What the chef reads about something in the way. Never the label: that one is for the office. */
+function claimText(kind: FindingKind): ClaimText {
+  switch (kind) {
+    case "overlap":
+      return "conflict";
+    case "away":
+      return "blocked";
+    case "client_blocked":
+      return "klant_blocked";
+    case "papers":
+      return "documents";
+    case "full":
+    case "level":
+      return kind;
+    default:
+      return "working_time";
+  }
+}
+
 async function interestAction(fd: FormData) {
   "use server";
   const session = await requireAuth();
   const chef = await db.query.chefs.findFirst({ where: eq(chefs.userId, session.user.id) });
   const shiftId = String(fd.get("shiftId") ?? "");
   if (!chef || !shiftId) return;
+  // The list leaves these out, but it may have been open for a while.
+  const block = (await checkPlacement(db, shiftId, [chef.id])).get(chef.id)?.find(standsInTheWay);
+  if (block) redirect(`/chef/open?claim=${claimText(block.kind)}`);
   await expressInterest({ chefId: chef.id, shiftId });
   revalidatePath("/chef/open");
 }
@@ -109,7 +135,7 @@ export default async function ChefOpenShiftsPage({
   const emergencyOn = emergencyClaimEnabled();
   const claimReason = (await searchParams).claim ?? "";
   const claimError = claimReason
-    ? t.shifts.claim[claimReason as keyof Dict["shifts"]["claim"]] ?? null
+    ? t.shifts.claim[claimReason as ClaimText] ?? null
     : null;
 
   if (!chefOpenShiftsEnabled() || !chef) {
@@ -124,7 +150,12 @@ export default async function ChefOpenShiftsPage({
     );
   }
 
-  const open = await listOpenShiftsForChef(chef.id);
+  const listed = await listOpenShiftsForChef(chef.id);
+  const checked = await checkPlacements(db, listed.map((s) => s.shiftId), [chef.id]);
+  const inTheWay = (shiftId: string) => (checked.get(shiftId)?.get(chef.id) ?? []).filter(standsInTheWay);
+  const open = listed.filter((s) => inTheWay(s.shiftId).length === 0);
+  // Papers close every shift at once. Then "geen open diensten" would keep the reason from the chef.
+  const needsPapers = listed.some((s) => inTheWay(s.shiftId).some((f) => f.kind === "papers"));
 
   return (
     <div>
@@ -144,7 +175,7 @@ export default async function ChefOpenShiftsPage({
       <div className="mt-6 space-y-3">
         {open.length === 0 ? (
           <p className="rounded-lg border border-ink-200 bg-white p-8 text-center text-sm text-ink-500">
-            {t.shifts.emptyOpen}
+            {needsPapers ? t.shifts.openNeedsPapers : t.shifts.emptyOpen}
           </p>
         ) : (
           open.map((s) => {
@@ -254,7 +285,7 @@ export default async function ChefOpenShiftsPage({
                           required
                           maxLength={500}
                           placeholder={t.shifts.questionPlaceholder}
-                          className="flex-1 rounded-md border border-ink-200 px-3 py-1.5 text-xs"
+                          className={fieldClass}
                         />
                         <button className="shrink-0 rounded-full border border-ink-300 bg-white px-3 py-1.5 font-ui text-[10px] font-medium uppercase tracking-[0.12em] text-ink-700 hover:bg-bg-gray">
                           {t.shifts.sendToMaarten}

@@ -16,6 +16,7 @@ import { and, inArray, isNull } from "drizzle-orm";
 
 import { db } from "@/lib/db/client";
 import { chefDocuments, chefs } from "@/lib/db/schema";
+import type { TxConn } from "@/lib/db/tx";
 import { CHEF_COLS, readinessFor, type ChefRow } from "@/lib/ai/read-model/onboarding";
 import { evaluateChefBlockers, type DeployabilityGate } from "@/lib/domain/chef-inzetbaarheid";
 
@@ -26,18 +27,22 @@ const NOT_FOUND: DeployabilityGate = { deployable: false, blockers: ["Chef niet 
 /**
  * Deployability verdict for many chefs in 2 queries (chef rows + their docs).
  * Returns a Map keyed by chefId; ids with no row map to fail-closed NOT_FOUND.
+ * Inside a transaction, pass it as `conn`.
  */
-export async function assertChefsDeployable(chefIds: string[]): Promise<Map<string, DeployabilityGate>> {
+export async function assertChefsDeployable(
+  chefIds: string[],
+  conn: typeof db | TxConn = db,
+): Promise<Map<string, DeployabilityGate>> {
   const out = new Map<string, DeployabilityGate>();
   const ids = [...new Set(chefIds.filter(Boolean))];
   if (ids.length === 0) return out;
 
-  const rows = (await db
+  const rows = (await conn
     .select({ ...CHEF_COLS, status: chefs.status })
     .from(chefs)
     .where(inArray(chefs.id, ids))) as (ChefRow & { status: unknown })[];
 
-  const docs = await db
+  const docs = await conn
     .select({ chefId: chefDocuments.chefId, type: chefDocuments.type })
     .from(chefDocuments)
     .where(and(inArray(chefDocuments.chefId, ids), isNull(chefDocuments.deletedAt)));

@@ -17,6 +17,7 @@ import { addDaysToKey, amsterdamDayKey, amsterdamMidnightUtc } from "@/lib/dutch
 import { env } from "@/lib/env";
 import { createNotification } from "@/lib/integrations/notifications";
 import { firstOwner } from "@/lib/notifications";
+import { passedOverText } from "@/lib/publish-skip-label";
 
 export const dynamic = "force-dynamic";
 export const maxDuration = 120;
@@ -60,9 +61,10 @@ export async function GET(req: Request): Promise<Response> {
           ? `Nachtplan: ${res.filled} van ${res.openSlotsBefore} plekken vooringevuld`
           : `Nachtplan: geen kandidaten voor ${res.openSlotsBefore} open plek(ken)`,
       body:
-        res.filled > 0
+        (res.filled > 0
           ? `De matching-engine heeft ${res.shiftsTouched} dienst(en) als concept voorgevuld — onzichtbaar voor chef & klant tot je publiceert. Review & publiceer in het planbord.`
-          : "Overweeg het tarief te verhogen, de selectie te verbreden of nieuwe chefs te werven (zie demand.forecast).",
+          : "Overweeg het tarief te verhogen, de selectie te verbreden of nieuwe chefs te werven (zie demand.forecast).") +
+        passedOverText(res.passedOver),
       actionUrl: "/admin/business/roster/planbord",
     });
     notified = n.ok;

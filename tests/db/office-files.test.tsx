@@ -47,7 +47,7 @@ test("opening a receipt leaves a line with who and which", async () => {
     .insert(chefExpenseClaims)
     .values({ chefId: chef.id, category: "parkeren", amountCents: 850, receiptR2Key: `chefs/${chef.id}/bon.jpg` });
   const user = await signIn({ role: "owner" });
-  const { id, location } = await openLinkOn(RequestsPage(), "receipt");
+  const { id, location } = await openLinkOn(RequestsPage({ searchParams: Promise.resolve({}) }), "receipt");
   assert.match(location, /bon\.jpg/);
   assert.deepEqual(await logged("chef_expense_claims.downloaded"), [[user.id, id]]);
 });

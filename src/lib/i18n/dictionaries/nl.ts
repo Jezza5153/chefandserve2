@@ -6,6 +6,8 @@
  * Namespaces are grouped by surface. Start small (nav + common + language); grow
  * one surface per follow-up so we never ship a half-translated screen.
  */
+import { EURO_ERRORS } from "@/lib/euro";
+
 export const nl = {
   language: {
     label: "Taal",
@@ -27,6 +29,8 @@ export const nl = {
     estimate: "indicatie",
     noteOptional: "Toelichting (optioneel)",
     amountError: "Er ging iets mis — controleer het bedrag en probeer opnieuw.",
+    // Per code of `parseEuroCents`.
+    amountProblem: EURO_ERRORS,
     noChefProfile: "Geen chef-profiel gekoppeld aan dit account.",
     aClient: "een klant",
   },
@@ -296,6 +300,8 @@ export const nl = {
       "Diensten waar nog plek is. Geef aan dat je interesse hebt — wij koppelen terug en bevestigen het definitief.",
     openIntroEmergency: " Spoeddiensten ⚡ kun je meteen vastleggen.",
     emptyOpen: "Geen open diensten op dit moment. Kijk later nog eens.",
+    openNeedsPapers:
+      "Er zijn open diensten, maar je gegevens of documenten zijn niet compleet, of je staat niet op actief. Vul ze aan bij Profiel en Mijn documenten, of bel kantoor.",
     emergencyBadge: "⚡ Spoed",
     matchLabel: "% match",
     perHour: "/uur",
@@ -316,7 +322,7 @@ export const nl = {
     backToPre: "Terug naar je ",
     backToLink: "shifts",
     claim: {
-      full: "Helaas — deze spoeddienst is net door een andere chef opgepakt.",
+      full: "Helaas — deze dienst is net door een andere chef opgepakt.",
       conflict: "Je hebt al een shift die hiermee overlapt.",
       blocked: "Je hebt deze dag geblokkeerd in je beschikbaarheid.",
       klant_blocked: "Deze dienst kan niet aan jou worden toegewezen — neem even contact op met kantoor.",
@@ -329,7 +335,9 @@ export const nl = {
       level:
         "Deze spoeddienst vraagt een ander of hoger niveau dan in je profiel staat. Klopt je niveau niet? Bel of mail Chef & Serve.",
       documents:
-        "Je gegevens of documenten zijn niet compleet, of je ID-bewijs is verlopen. Vul ze aan bij Profiel en Mijn documenten. Daarna kun je spoeddiensten direct aannemen.",
+        "Je gegevens of documenten zijn niet compleet, of je ID-bewijs is verlopen. Vul ze aan bij Profiel en Mijn documenten. Daarna kun je weer diensten kiezen.",
+      working_time:
+        "Met deze dienst werk je te lang of krijg je te weinig rust volgens de wet. Bel kantoor als je hier vragen over hebt.",
       inactive: "Je staat nu niet op actief bij ons. Bel of mail Chef & Serve als je weer wilt werken.",
     },
   },
@@ -433,6 +441,8 @@ export const nl = {
       "De reactietijd voor dit aanbod is voorbij. Wil je de dienst toch? Bel of mail Chef & Serve: is hij nog vrij, dan krijg je een nieuw aanbod.",
     errOverlap:
       "Je hebt al een dienst op dit tijdstip. Kijk bij je shifts. Wil je ruilen? Bel of mail Chef & Serve, dan kijken we samen.",
+    errWorkingTime:
+      "Met deze dienst werk je te lang of krijg je te weinig rust volgens de wet. Je kunt hem daarom niet aannemen. Kantoor weet dat je wilde. Bel kantoor als er iets anders moet.",
     errFull:
       "Deze dienst is net door een andere chef ingevuld. Je hoeft niets te doen. Bij een volgende dienst hoor je van ons.",
     rowWhen: "Wanneer",
@@ -507,6 +517,11 @@ export const nl = {
     periodLast: "Eerste dag: {day}. Tik nu op de laatste dag.",
     periodSaved: "Niet beschikbaar van {from} tot en met {to}. We stellen je dan niet voor.",
     calendarError: "Je wijziging is niet opgeslagen. Kijk of je internet hebt en probeer het opnieuw.",
+    bookedOnBlocked:
+      "Let op: je bent al ingepland op {shifts}. Een dag blokkeren meldt je niet af. Kun je echt niet? Meld je af bij die dienst, of bel kantoor.",
+    heldTimeOff: "Je hebt {day} vrij gevraagd en gekregen. Bel kantoor als je toch kunt.",
+    heldByOffice: "Kantoor heeft {day} op niet beschikbaar gezet. Bel kantoor als je toch kunt.",
+    heldLegend: "Vrij, of gezet door kantoor",
     prefsTitle: "Mijn voorkeuren",
     prefsSubtext: "Helpt ons betere shifts voor te stellen — geen harde blokkade.",
     likeLegend: "Dit doe ik graag",

@@ -9,7 +9,7 @@ import { defineTool } from "@/lib/ai/tools/registry";
 import { loadRosterAiSummary } from "@/lib/ai/read-model/roster";
 import { autofillWeek, copyLastWeek } from "@/lib/domain/roster-autofill";
 import { publishDraftsForPeriod } from "@/lib/domain/roster-publish";
-import { PUBLISH_SKIP_LABEL } from "@/lib/publish-skip-label";
+import { namedRows, passedOverText } from "@/lib/publish-skip-label";
 import {
   addDaysToKey,
   amsterdamDayKey,
@@ -91,18 +91,14 @@ export const rosterPublish = defineTool({
       endUtc,
       actorUserId: ctx.actor.requestedByUserId,
     });
-    const skippedLine =
-      res.skipped.length > 0
-        ? ` ${res.skipped.length} overgeslagen (${res.skipped
-            .map((s) => `${s.chefName}: ${PUBLISH_SKIP_LABEL[s.reason]}`)
-            .join("; ")}).`
-        : "";
     return {
       data: { period, ...res },
       summary:
         res.total === 0
           ? `Geen concepten om te publiceren voor ${label}.`
-          : `${res.published} van ${res.total} concept(en) gepubliceerd voor ${label} — chefs en klanten zijn bericht.${skippedLine}`,
+          : `${res.published} van ${res.total} concept(en) gepubliceerd voor ${label}${res.published > 0 ? " — chefs en klanten zijn bericht" : ""}.` +
+            namedRows(res.skipped, "overgeslagen") +
+            namedRows(res.warned, "met een let-op"),
     };
   },
 });
@@ -131,9 +127,10 @@ export const rosterCopyLastWeek = defineTool({
     return {
       data: { period, ...res },
       summary:
-        res.filled === 0
-          ? `Niets gekopieerd voor ${label} — geen open plekken of vorige week was er niets ingepland.`
-          : `${res.filled} concept(en) gekopieerd van vorige week op ${res.matchedShifts} dienst(en) voor ${label} (van ${res.openSlotsBefore} open plekken). Controleer op het planbord en publiceer daarna.`,
+        (res.filled === 0
+          ? `Niets gekopieerd voor ${label} — geen open plekken, of niemand van vorige week past.`
+          : `${res.filled} concept(en) gekopieerd van vorige week op ${res.matchedShifts} dienst(en) voor ${label} (van ${res.openSlotsBefore} open plekken). Controleer op het planbord en publiceer daarna.`) +
+        passedOverText(res.passedOver),
     };
   },
 });
@@ -163,9 +160,10 @@ export const rosterAutofill = defineTool({
     return {
       data: { period, ...res },
       summary:
-        res.filled === 0
+        (res.filled === 0
           ? `Geen open plekken gevuld voor ${label} (alles vol of geen passende chefs beschikbaar).`
-          : `${res.filled} concept(en) toegevoegd op ${res.shiftsTouched} dienst(en) voor ${label} (van ${res.openSlotsBefore} open plekken). Controleer op het planbord en publiceer daarna.`,
+          : `${res.filled} concept(en) toegevoegd op ${res.shiftsTouched} dienst(en) voor ${label} (van ${res.openSlotsBefore} open plekken). Controleer op het planbord en publiceer daarna.`) +
+        passedOverText(res.passedOver),
     };
   },
 });

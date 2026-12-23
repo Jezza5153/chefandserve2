@@ -7,6 +7,9 @@
  * status='pending' (reject on 0 rows), audited, and notify the chef. The owner is
  * notified on every new request. Free text (note / description) is DATA — trimmed
  * + capped, never interpreted.
+ *
+ * Approved time off blocks those days (`chef_availability`, source "time_off") in the same
+ * transaction. It takes nobody off a shift: the office sees the booked shifts before it decides.
  */
 import { and, desc, eq, ne } from "drizzle-orm";
 
@@ -16,7 +19,11 @@ import {
   chefVacationRequests,
   chefs,
 } from "@/lib/db/schema";
-import { recordAuditFromRequest } from "@/lib/audit";
+import { withTx } from "@/lib/db/tx";
+import { recordAuditCore, recordAuditFromRequest, stampFromRequest } from "@/lib/audit";
+import { bookedShifts, daysOf, periodProblem, writeChefDays, type BookedShift } from "@/lib/domain/chef-availability";
+import { amsterdamDayKey } from "@/lib/dutch-time";
+import { formatEuro } from "@/lib/hours-labels";
 import { createNotification, createNotificationsFanOut } from "@/lib/integrations";
 import { officeUserIds } from "@/lib/notifications";
 
@@ -44,7 +51,8 @@ export type VacationRequestInput = {
   requestedBy: string;
   kind: "payout" | "time_off";
   amountCents?: number | null;
-  startDate?: string | null; // YYYY-MM-DD
+  startDate?: string | null; // YYYY-MM-DD, a Dutch day
+  /** Last day, included. Empty: only the first day. */
   endDate?: string | null;
   note?: string | null;
 };
@@ -57,8 +65,11 @@ export async function createVacationRequest(
     const cents = Math.round(input.amountCents ?? 0);
     if (!Number.isFinite(cents) || cents <= 0) return { ok: false, reason: "bad-amount" };
     if (cents > 1_000_000) return { ok: false, reason: "amount-too-large" }; // €10k sanity cap
-  } else if (!input.startDate) {
-    return { ok: false, reason: "missing-dates" };
+  } else {
+    if (!input.startDate) return { ok: false, reason: "missing-dates" };
+    const problem = periodProblem(input.startDate, input.endDate || input.startDate);
+    if (problem) return { ok: false, reason: problem };
+    if (input.startDate < amsterdamDayKey(new Date())) return { ok: false, reason: "in-the-past" };
   }
 
   const [row] = await db
@@ -69,7 +80,7 @@ export async function createVacationRequest(
       kind: input.kind,
       amountCents: input.kind === "payout" ? Math.round(input.amountCents ?? 0) : null,
       startDate: input.kind === "time_off" ? (input.startDate ?? null) : null,
-      endDate: input.kind === "time_off" ? (input.endDate ?? null) : null,
+      endDate: input.kind === "time_off" ? input.endDate || input.startDate : null,
       note: clamp(input.note),
     })
     .returning({ id: chefVacationRequests.id });
@@ -107,35 +118,59 @@ export async function decideVacationRequest(args: {
   /** Paying out holiday money is a decision about money, unlike time off. */
   mayDecidePayout: boolean;
 }): Promise<{ ok: boolean; reason?: string }> {
-  // Atomic: only a still-pending request can be decided (reject on 0 rows).
-  const updated = await db
-    .update(chefVacationRequests)
-    .set({
-      status: args.decision,
-      decidedBy: args.decidedBy,
-      decidedAt: new Date(),
-      decisionNote: clamp(args.decisionNote),
-      updatedAt: new Date(),
-    })
-    .where(
-      and(
-        eq(chefVacationRequests.id, args.id),
-        eq(chefVacationRequests.status, "pending"),
-        args.mayDecidePayout ? undefined : ne(chefVacationRequests.kind, "payout"),
-      ),
-    )
-    .returning({ id: chefVacationRequests.id, chefId: chefVacationRequests.chefId });
-  if (updated.length === 0) return { ok: false, reason: "not-pending" };
-
-  await recordAuditFromRequest({
+  const audit = await stampFromRequest({
     userId: args.decidedBy,
     action: `chef_vacation_request.${args.decision}`,
     resource: "chef_vacation_requests",
     resourceId: args.id,
     after: { decision: args.decision },
-  }).catch(() => {});
+  });
+  const mine = and(
+    eq(chefVacationRequests.id, args.id),
+    eq(chefVacationRequests.status, "pending"),
+    args.mayDecidePayout ? undefined : ne(chefVacationRequests.kind, "payout"),
+  );
+  const decided = await withTx(async (tx): Promise<{ chefId: string; blocked: number } | string> => {
+    // Held until the end, so a second decision at the same moment finds nothing pending.
+    const [request] = await tx.select().from(chefVacationRequests).where(mine).for("update");
+    if (!request) return "not-pending";
+    const { chefId, kind, startDate, endDate } = request;
+    const timeOff =
+      args.decision === "approved" && kind === "time_off" && startDate
+        ? { from: startDate, to: endDate ?? startDate }
+        : null;
+    const problem = timeOff && periodProblem(timeOff.from, timeOff.to);
+    if (problem) return problem;
 
-  await notifyChefOfDecision(updated[0].chefId, "Vakantieverzoek", args.decision);
+    await tx
+      .update(chefVacationRequests)
+      .set({
+        status: args.decision,
+        decidedBy: args.decidedBy,
+        decidedAt: new Date(),
+        decisionNote: clamp(args.decisionNote),
+        updatedAt: new Date(),
+      })
+      .where(mine);
+    const blocked = timeOff
+      ? await writeChefDays(tx, { chefId, days: daysOf(timeOff.from, timeOff.to), state: "blocked", source: "time_off" })
+      : 0;
+    await recordAuditCore(
+      blocked > 0 ? { ...audit, after: { ...(audit.after as object), blockedDays: blocked } } : audit,
+      tx,
+    );
+    return { chefId, blocked };
+  });
+  if (typeof decided === "string") return { ok: false, reason: decided };
+
+  await notifyChefOfDecision(
+    decided.chefId,
+    "Vakantieverzoek",
+    args.decision,
+    decided.blocked > 0
+      ? " Je staat op die dagen op niet beschikbaar. Ben je dan al ingepland, dan blijft die dienst staan tot je met kantoor belt."
+      : "",
+  );
   return { ok: true };
 }
 
@@ -185,7 +220,7 @@ export async function createExpenseClaim(
   const chef = await db.query.chefs.findFirst({ where: eq(chefs.id, input.chefId) });
   await notifyOwnerNewRequest(
     `Onkostendeclaratie — ${chef?.fullName ?? "een chef"}`,
-    `${input.category} · €${(cents / 100).toFixed(2)}`,
+    `${input.category} · ${formatEuro(cents)}`,
     row.id,
   );
   return { ok: true, id: row.id };
@@ -238,6 +273,8 @@ async function notifyChefOfDecision(
   chefId: string,
   label: string,
   decision: "approved" | "rejected",
+  /** What happens next, after the sentence about the decision. */
+  next = "",
 ): Promise<void> {
   const chef = await db.query.chefs.findFirst({ where: eq(chefs.id, chefId) });
   if (!chef?.userId) return;
@@ -247,7 +284,7 @@ async function notifyChefOfDecision(
     title: `${label} ${decision === "approved" ? "goedgekeurd" : "afgewezen"}`,
     body:
       decision === "approved"
-        ? "Het kantoor heeft je verzoek goedgekeurd."
+        ? `Het kantoor heeft je verzoek goedgekeurd.${next}`
         : "Het kantoor heeft je verzoek afgewezen — neem contact op bij vragen.",
     actionUrl: "/chef/declaraties",
     entityType: "chef_requests",
@@ -257,7 +294,7 @@ async function notifyChefOfDecision(
 
 /** Admin: all pending requests across chefs (for /admin/business/chef-requests). */
 export async function listPendingChefRequests(): Promise<{
-  vacation: Array<{ id: string; chefId: string; chefName: string; kind: string; amountCents: number | null; startDate: string | null; endDate: string | null; note: string | null; createdAt: Date }>;
+  vacation: Array<{ id: string; chefId: string; chefName: string; kind: string; amountCents: number | null; startDate: string | null; endDate: string | null; note: string | null; createdAt: Date; booked: BookedShift[] }>;
   expenses: Array<{ id: string; chefId: string; chefName: string; category: string; amountCents: number; description: string | null; receiptR2Key: string | null; createdAt: Date }>;
 }> {
   const vac = await db
@@ -293,5 +330,23 @@ export async function listPendingChefRequests(): Promise<{
     .where(eq(chefExpenseClaims.status, "pending"))
     .orderBy(desc(chefExpenseClaims.createdAt));
 
-  return { vacation: vac, expenses: exp };
+  // For time off: the shifts in that period on which the chef already is. A payout has no dates.
+  const withDays = vac.flatMap(({ chefId, startDate, endDate }) =>
+    startDate ? [{ chefId, from: startDate, to: endDate ?? startDate }] : [],
+  );
+  const booked =
+    withDays.length > 0
+      ? await bookedShifts(
+          withDays.map((r) => r.chefId),
+          withDays.map((r) => r.from).sort()[0]!,
+          withDays.map((r) => r.to).sort().at(-1)!,
+        )
+      : [];
+  const during = (r: (typeof vac)[number]) =>
+    booked.filter(({ chefId, startsAt }) => {
+      const day = amsterdamDayKey(startsAt);
+      return chefId === r.chefId && r.startDate !== null && day >= r.startDate && day <= (r.endDate ?? r.startDate);
+    });
+
+  return { vacation: vac.map((r) => ({ ...r, booked: during(r) })), expenses: exp };
 }

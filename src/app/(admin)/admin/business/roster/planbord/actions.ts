@@ -14,6 +14,7 @@ import { db } from "@/lib/db/client";
 import { shifts } from "@/lib/db/schema";
 import { draftPlacement, findMatchesForShift, type DraftResult } from "@/lib/domain/matching";
 import { getChefClientHistory } from "@/lib/domain/chef-history";
+import { officeVerdict } from "@/lib/domain/placement-guard";
 import { estimateMargin, estimateTravel } from "@/lib/domain/travel";
 import { autofillWeek, copyLastWeek, type AutofillResult, type CopyResult } from "@/lib/domain/roster-autofill";
 import {
@@ -34,14 +35,15 @@ export async function draftChefAction(input: {
   shiftId: string;
   chefId: string;
   matchScore?: number;
-}): Promise<{ ok: boolean; status: DraftResult["status"] }> {
+}): Promise<{ ok: boolean; status: DraftResult["status"]; blockers: string[]; warnings: string[] }> {
   const session = await requirePermission("shifts", "write");
   const res = await draftPlacement(input.shiftId, input.chefId, {
     proposedBy: session.user.id,
     ...(input.matchScore != null ? { matchScore: input.matchScore } : {}),
   });
   revalidatePath(PLANBORD_PATH);
-  return { ok: res.status === "draft", status: res.status };
+  const { blockers, warnings } = officeVerdict("findings" in res ? res.findings : [], null);
+  return { ok: res.status === "draft", status: res.status, blockers, warnings };
 }
 
 /** Pull a concept back off the board. Atomic — can never touch a published row. */

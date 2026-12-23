@@ -21,16 +21,17 @@ import { redirect } from "next/navigation";
 
 import { db } from "@/lib/db/client";
 import { chefAvailability, chefs, shifts } from "@/lib/db/schema";
+import { fieldClass } from "@/components/forms/Fields";
 import { recordAuditFromRequest } from "@/lib/audit";
-import { recordChefEvent } from "@/lib/chef-events";
-import { confirmDays } from "@/lib/domain/chef-availability";
+import { bookedShifts, confirmDays, repeatLastWeek, setChefDays } from "@/lib/domain/chef-availability";
 import { sanitizeSkillTags, skillTagsByCategory } from "@/lib/domain/skill-tags";
 import {
   addDaysToKey,
-  amsterdamCalendarDayUTC,
   amsterdamDayKey,
   amsterdamMidnightUtc,
   formatDutchDay,
+  formatDutchRange,
+  weekdayOfKey,
 } from "@/lib/dutch-time";
 import { getI18n } from "@/lib/i18n/server";
 import { fill, INTL_TAG } from "@/lib/i18n/locales";
@@ -75,198 +76,50 @@ async function requireChefSelf(): Promise<{ chefId: string; userId: string }> {
   return { chefId: chef.id, userId: session.user.id };
 }
 
-function parseIsoDate(iso: string): Date {
-  // Build a UTC midnight Date — chef_availability column is `date` mode.
-  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(iso);
-  if (!m) throw new Error(`Invalid date: ${iso}`);
-  const [, y, mo, d] = m;
-  const date = new Date(Date.UTC(Number(y), Number(mo) - 1, Number(d)));
-  return date;
-}
-
-function isoOf(d: Date): string {
-  const y = d.getUTCFullYear();
-  const m = String(d.getUTCMonth() + 1).padStart(2, "0");
-  const day = String(d.getUTCDate()).padStart(2, "0");
-  return `${y}-${m}-${day}`;
+/** Block these days, or free them. A day the office set, or that is approved time off, stays. */
+async function changeDays(from: string, to: string, blocked: boolean): Promise<void> {
+  const { chefId, userId } = await requireChefSelf();
+  const result = await setChefDays({
+    chefId,
+    from,
+    to,
+    state: blocked ? "blocked" : "free",
+    source: "chef",
+    actorUserId: userId,
+  });
+  if (!result.ok) throw new Error(result.error);
 }
 
 async function toggleDate(isoDate: string, blocked: boolean): Promise<void> {
   "use server";
-  const { chefId } = await requireChefSelf();
-  const date = parseIsoDate(isoDate);
-  // Guard: past dates are read-only.
-  if (date < amsterdamCalendarDayUTC(new Date())) return;
-
-  if (blocked) {
-    await db
-      .insert(chefAvailability)
-      .values({ chefId, date, available: false })
-      .onConflictDoUpdate({
-        target: [chefAvailability.chefId, chefAvailability.date],
-        set: { available: false },
-      });
-  } else {
-    // Unblock = delete the row (no row = available, our default).
-    await db
-      .delete(chefAvailability)
-      .where(
-        and(eq(chefAvailability.chefId, chefId), eq(chefAvailability.date, date)),
-      );
-  }
-
-  await recordAuditFromRequest({
-    action: "chef.availability_updated",
-    resource: "chef_availability",
-    resourceId: chefId,
-    after: { date: isoDate, blocked },
-  });
-  await recordChefEvent({
-    chefId,
-    eventType: "availability_updated",
-    entityType: "chef_availability",
-    entityId: chefId,
-    payload: { mode: "day", date: isoDate, blocked },
-  });
+  await changeDays(isoDate, isoDate, blocked);
 }
 
-async function setRange(
-  startIso: string,
-  endIso: string,
-  blocked: boolean,
-): Promise<void> {
+async function setRange(startIso: string, endIso: string, blocked: boolean): Promise<void> {
   "use server";
-  const { chefId } = await requireChefSelf();
-  const start = parseIsoDate(startIso);
-  const end = parseIsoDate(endIso);
-  if (end < start) return;
-
-  const today = amsterdamCalendarDayUTC(new Date());
-  const effectiveStart = start < today ? today : start;
-  if (effectiveStart > end) return;
-
-  const dates: Date[] = [];
-  const cursor = new Date(effectiveStart);
-  while (cursor <= end) {
-    dates.push(new Date(cursor));
-    cursor.setUTCDate(cursor.getUTCDate() + 1);
-  }
-  if (dates.length === 0) return;
-
-  if (blocked) {
-    await db
-      .insert(chefAvailability)
-      .values(dates.map((d) => ({ chefId, date: d, available: false })))
-      .onConflictDoUpdate({
-        target: [chefAvailability.chefId, chefAvailability.date],
-        set: { available: false },
-      });
-  } else {
-    await db
-      .delete(chefAvailability)
-      .where(
-        and(
-          eq(chefAvailability.chefId, chefId),
-          gte(chefAvailability.date, effectiveStart),
-          lte(chefAvailability.date, end),
-        ),
-      );
-  }
-
-  await recordAuditFromRequest({
-    action: "chef.availability_range_updated",
-    resource: "chef_availability",
-    resourceId: chefId,
-    after: { startIso, endIso, blocked, affectedDates: dates.length },
-  });
-  await recordChefEvent({
-    chefId,
-    eventType: "availability_updated",
-    entityType: "chef_availability",
-    entityId: chefId,
-    payload: { mode: "range", startIso, endIso, blocked, affectedDates: dates.length },
-  });
+  await changeDays(startIso, endIso, blocked);
 }
 
 /** CHEF-PR1: one-tap "ik ben niet beschikbaar" for a named scope. */
 async function quickBlock(fd: FormData): Promise<void> {
   "use server";
   const scope = String(fd.get("scope") ?? "");
-  const base = amsterdamCalendarDayUTC(new Date());
-  const dow = base.getUTCDay(); // 0=Sun … 6=Sat
-  const add = (n: number) => {
-    const d = new Date(base);
-    d.setUTCDate(d.getUTCDate() + n);
-    return d;
-  };
-  const toSun = (7 - dow) % 7;
-  let start = base;
-  let end = base;
-  if (scope === "today") {
-    start = base;
-    end = base;
-  } else if (scope === "tomorrow") {
-    start = add(1);
-    end = add(1);
-  } else if (scope === "weekend") {
-    // On a Sunday only today is left of it.
-    start = add(Math.max(0, toSun - 1));
-    end = add(toSun);
-  } else if (scope === "week") {
-    start = base;
-    end = add(toSun);
-  } else {
-    return;
-  }
-  await setRange(isoOf(start), isoOf(end), true);
+  const today = amsterdamDayKey(new Date());
+  const sunday = addDaysToKey(today, (7 - weekdayOfKey(today)) % 7);
+  const tomorrow = addDaysToKey(today, 1);
+  // On a Sunday only today is left of the weekend.
+  const saturday = sunday === today ? today : addDaysToKey(sunday, -1);
+  if (scope === "today") await changeDays(today, today, true);
+  else if (scope === "tomorrow") await changeDays(tomorrow, tomorrow, true);
+  else if (scope === "weekend") await changeDays(saturday, sunday, true);
+  else if (scope === "week") await changeDays(today, sunday, true);
   revalidatePath("/chef/availability");
 }
 
-/** CHEF-PR1: copy last week's blocks (today-7 … yesterday) forward 7 days. */
-async function repeatLastWeek(): Promise<void> {
+/** CHEF-PR1: copy last week's own blocks (today-7 … yesterday) forward 7 days. */
+async function repeatLastWeekAction(): Promise<void> {
   "use server";
-  const { chefId } = await requireChefSelf();
-  const base = amsterdamCalendarDayUTC(new Date());
-  const weekAgo = new Date(base);
-  weekAgo.setUTCDate(weekAgo.getUTCDate() - 7);
-  const yesterday = new Date(base);
-  yesterday.setUTCDate(yesterday.getUTCDate() - 1);
-
-  const prev = await db
-    .select({ date: chefAvailability.date })
-    .from(chefAvailability)
-    .where(
-      and(
-        eq(chefAvailability.chefId, chefId),
-        eq(chefAvailability.available, false),
-        gte(chefAvailability.date, weekAgo),
-        lte(chefAvailability.date, yesterday),
-      ),
-    );
-
-  const newDates = prev
-    .map((r) => {
-      const d = new Date(r.date);
-      d.setUTCDate(d.getUTCDate() + 7);
-      return d;
-    })
-    .filter((d) => d >= base);
-
-  if (newDates.length > 0) {
-    await db
-      .insert(chefAvailability)
-      .values(newDates.map((d) => ({ chefId, date: d, available: false })))
-      .onConflictDoUpdate({
-        target: [chefAvailability.chefId, chefAvailability.date],
-        set: { available: false },
-      });
-    await recordAuditFromRequest({
-      action: "chef.availability_repeat_week",
-      resource: "chef_availability",
-      resourceId: chefId,
-      after: { affectedDates: newDates.length },
-    });
-  }
+  await repeatLastWeek(await requireChefSelf());
   revalidatePath("/chef/availability");
 }
 
@@ -339,23 +192,36 @@ export default async function ChefAvailabilityPage({
   const chef = await db.query.chefs.findFirst({ where: eq(chefs.id, chefId) });
 
   // Load blocked rows for the next 8 weeks (anything else = available).
-  const today = amsterdamCalendarDayUTC(new Date());
-  const todayKey = isoOf(today);
-  const horizon = new Date(today);
-  horizon.setUTCDate(horizon.getUTCDate() + WEEKS_AHEAD * 7);
+  const todayKey = amsterdamDayKey(new Date());
+  const today = new Date(todayKey);
+  const horizonKey = addDaysToKey(todayKey, WEEKS_AHEAD * 7);
+  const keyOf = (r: { date: Date }) => r.date.toISOString().slice(0, 10);
 
   const rows = await db
-    .select({ date: chefAvailability.date })
+    .select({ date: chefAvailability.date, source: chefAvailability.source })
     .from(chefAvailability)
     .where(
       and(
         eq(chefAvailability.chefId, chefId),
         gte(chefAvailability.date, today),
-        lte(chefAvailability.date, horizon),
+        lte(chefAvailability.date, new Date(horizonKey)),
         eq(chefAvailability.available, false),
       ),
-    );
-  const blockedDates = rows.map((r) => isoOf(new Date(r.date)));
+    )
+    .orderBy(chefAvailability.date);
+  const blockedDates = rows.map(keyOf);
+  // Set by the office or by approved time off: the chef sees them but cannot change them here.
+  const heldDays: Record<string, "office" | "time_off"> = {};
+  for (const r of rows) if (r.source !== "chef") heldDays[keyOf(r)] = r.source;
+
+  // A blocked day takes nobody off a shift. The chef reads on which shifts that matters.
+  const bookedDays: Record<string, string> = {};
+  for (const b of await bookedShifts([chefId], todayKey, horizonKey)) {
+    const day = amsterdamDayKey(b.startsAt);
+    const text = `${formatDutchRange(b.startsAt, b.endsAt, undefined, INTL_TAG[locale])} (${b.client})`;
+    bookedDays[day] = bookedDays[day] ? `${bookedDays[day]}, ${text}` : text;
+  }
+  const bookedOnBlocked = blockedDates.flatMap((d) => bookedDays[d] ?? []).join(", ");
 
   // FLYWHEEL: explicit "ik kan" rows (bounded to the next 14 days) + the payoff count.
   const lastKey = addDaysToKey(todayKey, 14);
@@ -366,11 +232,11 @@ export default async function ChefAvailabilityPage({
       and(
         eq(chefAvailability.chefId, chefId),
         gte(chefAvailability.date, today),
-        lte(chefAvailability.date, parseIsoDate(lastKey)),
+        lte(chefAvailability.date, new Date(lastKey)),
         eq(chefAvailability.available, true),
       ),
     );
-  const confirmedDates = new Set(confirmedRows.map((r) => isoOf(new Date(r.date))));
+  const confirmedDates = new Set(confirmedRows.map(keyOf));
   let payoffCount = 0;
   if (confirmedDates.size > 0) {
     const openRows = await db
@@ -478,13 +344,18 @@ export default async function ChefAvailabilityPage({
               </button>
             </form>
           ))}
-          <form action={repeatLastWeek}>
+          <form action={repeatLastWeekAction}>
             <button className="rounded-full border border-ink-200 bg-bg-gray px-4 py-2 font-ui text-[11px] font-medium text-ink-700 hover:bg-ink-100">
               {t.availability.repeatLastWeek}
             </button>
           </form>
         </div>
         <p className="mt-2 text-xs text-ink-500">{t.availability.unblockHint}</p>
+        {bookedOnBlocked ? (
+          <p role="status" className="mt-3 rounded border border-amber-300 bg-amber-50 px-3 py-2 text-sm text-amber-900">
+            {fill(t.availability.bookedOnBlocked, { shifts: bookedOnBlocked })}
+          </p>
+        ) : null}
       </section>
 
       {/* 2 — Calendar */}
@@ -493,6 +364,8 @@ export default async function ChefAvailabilityPage({
           today={todayKey}
           weeks={WEEKS_AHEAD}
           initialBlockedDates={blockedDates}
+          heldDays={heldDays}
+          bookedDays={bookedDays}
           toggleDate={toggleDate}
           setRange={setRange}
         />
@@ -576,7 +449,7 @@ export default async function ChefAvailabilityPage({
                 max={300}
                 defaultValue={chef?.travelRadiusKm ?? ""}
                 placeholder={t.availability.travelRadiusPlaceholder}
-                className="mt-1 w-full rounded-md border border-ink-200 px-3 py-2 text-sm"
+                className={`mt-1 ${fieldClass}`}
               />
             </label>
             <label className="block">
@@ -584,7 +457,7 @@ export default async function ChefAvailabilityPage({
               <select
                 name="minStartHour"
                 defaultValue={chef?.minStartHour != null ? String(chef.minStartHour) : ""}
-                className="mt-1 w-full rounded-md border border-ink-200 px-3 py-2 text-sm"
+                className={`mt-1 ${fieldClass}`}
               >
                 {START_HOURS.map((v) => (
                   <option key={v} value={v}>
@@ -622,7 +495,7 @@ export default async function ChefAvailabilityPage({
               maxLength={1000}
               defaultValue={chef?.availabilityNotes ?? ""}
               placeholder={t.availability.notePlaceholder}
-              className="mt-1 w-full rounded-md border border-ink-200 px-3 py-2 text-sm"
+              className={`mt-1 ${fieldClass}`}
             />
           </label>
 

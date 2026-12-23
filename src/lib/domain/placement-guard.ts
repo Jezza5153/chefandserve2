@@ -1,32 +1,86 @@
 /**
- * May this chef be put on this shift? One answer for every route: propose, publish,
- * accept, claim, confirm (single, batch, assistant).
+ * May this chef work this shift? `checkPlacement` is the one answer, for every route: propose,
+ * publish, draft, automatic planning, accept, claim, confirm (single, batch, assistant).
  *
- *   overlap: the chef already said yes to, or is confirmed on, another shift at that time.
- *   full:    the shift already has as many confirmed chefs as the client asked for.
+ * It gives findings, each with a weight:
  *
- * For the office two gates come on top, each behind its own flag: `gateBlockers`.
+ *   stop:    nobody gets past it, not with a reason either.
+ *   reason:  the office may go on with a reason of ten letters or more, which is audited.
+ *   warn:    shown, never in the way.
+ *
+ * A chef never gets past a stop or a reason, and neither does a program that picks a chef: see
+ * `standsInTheWay` and `programPassesOver`.
  *
  * A check alone is not enough: two people can press at the same moment. So a route that
  * writes calls `lockForPlacement` first, inside its `withTx`, and checks after that.
- * The office may go on with a reason (audited); a chef may not.
+ *
+ * The old system still plans shifts this one does not know. So a chef without a finding may
+ * still be busy, and the labels about working time say "volgens dit systeem".
  */
 import { and, eq, gt, inArray, lt, ne, sql } from "drizzle-orm";
 
-import { clients, placements, shifts } from "@/lib/db/schema";
+import { chefAvailability, chefs, clients, placements, shifts } from "@/lib/db/schema";
 import { db } from "@/lib/db/client";
 import type { TxConn } from "@/lib/db/tx";
 import { assertChefsDeployable } from "@/lib/domain/chef-deployability-gate";
-import { formatDutchDay, formatDutchTime } from "@/lib/dutch-time";
+import { meetsLevel } from "@/lib/domain/chef-level";
+import { workingTimeFindings, type Slot, type WorkingTimeFinding } from "@/lib/domain/working-time";
+import { amsterdamCalendarDayUTC, formatDutchDay, formatDutchTime } from "@/lib/dutch-time";
 import { env } from "@/lib/env";
+import { formatChefRole } from "@/lib/labels";
 
 type Conn = typeof db | TxConn;
+
+export type FindingKind =
+  /** The chef is on another shift at that time. */
+  | "overlap"
+  /** The shift has as many confirmed chefs as the client asked for. */
+  | "full"
+  /** The chef cannot work on the Dutch day the shift starts. */
+  | "away"
+  /** Below the level asked, another trade, or no level filled in. */
+  | "level"
+  /** Papers or status, behind COMPLIANCE_HARDGATE_ENABLED. */
+  | "papers"
+  /** On the block list of the client, behind KLANT_BLACKLIST_GATE_ENABLED. */
+  | "client_blocked"
+  | WorkingTimeFinding["kind"];
+
+export type Finding = {
+  kind: FindingKind;
+  weight: "stop" | "reason" | "warn";
+  /** For the office: may name another client. Never show this to a chef or a client. */
+  label: string;
+  /** Over a hard limit of the working time law, also when it only warns now. */
+  overLimit?: true;
+};
 
 export type PlacementBlock = {
   kind: "overlap" | "full";
   /** For the office: names the other client. Never show this to a chef or a client. */
   label: string;
 };
+
+export type CheckOptions = {
+  /** Drafts or offers on other shifts count as well. Without this only a yes counts. */
+  alsoCount?: ("draft" | "proposed")[];
+};
+
+/** This finding needs a person with a reason, or stops everybody. */
+export const standsInTheWay = (f: Finding): boolean => f.weight !== "warn";
+
+/** A program that picks a chef leaves this one out. Nobody looks at what it chose before it is there. */
+export const programPassesOver = (f: Finding): boolean => standsInTheWay(f) || f.overLimit === true;
+
+/** What the office may do with these findings, given the reason it wrote (`overrideReason`). */
+export function officeVerdict(findings: Finding[], reason: string | null) {
+  const blocking = findings.filter(standsInTheWay);
+  return {
+    refused: blocking.some((f) => f.weight === "stop") || (blocking.length > 0 && !reason),
+    blockers: blocking.map((f) => f.label),
+    warnings: findings.filter((f) => !standsInTheWay(f)).map((f) => f.label),
+  };
+}
 
 /** The shortest reason that counts as one when the office goes against a check. */
 const OVERRIDE_MIN_REASON = 10;
@@ -51,27 +105,47 @@ export async function lockForPlacement(
 const shortWhen = (start: Date, end: Date) =>
   `${formatDutchDay(start)} ${formatDutchTime(start)}–${formatDutchTime(end)}`;
 
-/** What stands in the way, per chef. A chef without an entry is free to go. */
-export async function placementBlocks(
-  conn: Conn,
-  shiftId: string,
-  chefIds: string[],
-): Promise<Map<string, PlacementBlock[]>> {
-  const blocks = new Map<string, PlacementBlock[]>();
-  if (chefIds.length === 0) return blocks;
-  const add = (chefId: string, block: PlacementBlock) =>
-    blocks.set(chefId, [...(blocks.get(chefId) ?? []), block]);
+/* ----- what is read, once for all chefs and all shifts ----------------------- */
 
-  const [shift] = await conn
-    .select({ startsAt: shifts.startsAt, endsAt: shifts.endsAt, headcount: shifts.headcount })
+type AskedShift = Slot & {
+  id: string;
+  headcount: number;
+  roleNeeded: string;
+  blockedChefIds: string[] | null;
+};
+type OtherShift = Slot & { chefId: string; shiftId: string; status: string; company: string };
+
+async function askedShifts(conn: Conn, shiftIds: string[]): Promise<AskedShift[]> {
+  return conn
+    .select({
+      id: shifts.id,
+      startsAt: shifts.startsAt,
+      endsAt: shifts.endsAt,
+      headcount: shifts.headcount,
+      roleNeeded: shifts.roleNeeded,
+      blockedChefIds: clients.blockedChefIds,
+    })
     .from(shifts)
-    .where(eq(shifts.id, shiftId))
-    .limit(1);
-  if (!shift) return blocks;
+    .innerJoin(clients, eq(clients.id, shifts.clientId))
+    .where(inArray(shifts.id, shiftIds));
+}
 
-  const elsewhere = await conn
+/** What these chefs have on the days around these shifts. Cancelled shifts do not count. */
+async function shiftsOfChefs(
+  conn: Conn,
+  chefIds: string[],
+  around: Slot[],
+  days: number,
+  statuses: ("draft" | "proposed" | "accepted" | "confirmed" | "completed")[],
+): Promise<OtherShift[]> {
+  const margin = days * 86_400_000;
+  const from = Math.min(...around.map((s) => s.startsAt.getTime())) - margin;
+  const to = Math.max(...around.map((s) => s.endsAt.getTime())) + margin;
+  return conn
     .select({
       chefId: placements.chefId,
+      shiftId: placements.shiftId,
+      status: placements.status,
       company: clients.companyName,
       startsAt: shifts.startsAt,
       endsAt: shifts.endsAt,
@@ -82,52 +156,205 @@ export async function placementBlocks(
     .where(
       and(
         inArray(placements.chefId, chefIds),
-        ne(placements.shiftId, shiftId),
-        inArray(placements.status, ["accepted", "confirmed"]),
+        inArray(placements.status, statuses),
         ne(shifts.status, "cancelled"),
-        lt(shifts.startsAt, shift.endsAt),
-        gt(shifts.endsAt, shift.startsAt),
+        lt(shifts.startsAt, new Date(to)),
+        gt(shifts.endsAt, new Date(from)),
       ),
-    );
-  for (const o of elsewhere) {
-    add(o.chefId, {
-      kind: "overlap",
-      label: `staat al op een andere dienst: ${o.company}, ${shortWhen(o.startsAt, o.endsAt)}`,
-    });
-  }
+    )
+    .orderBy(shifts.startsAt);
+}
 
-  const confirmed = await conn
-    .select({ chefId: placements.chefId })
+async function confirmedOn(conn: Conn, shiftIds: string[]): Promise<{ shiftId: string; chefId: string }[]> {
+  return conn
+    .select({ shiftId: placements.shiftId, chefId: placements.chefId })
     .from(placements)
-    .where(and(eq(placements.shiftId, shiftId), inArray(placements.status, ["confirmed", "completed"])));
-  const asked = Math.max(1, shift.headcount ?? 1);
-  for (const chefId of chefIds) {
-    const others = confirmed.filter((c) => c.chefId !== chefId).length;
-    if (others >= asked) {
-      add(chefId, { kind: "full", label: `dienst is al vol: ${others} van ${asked} chefs bevestigd` });
-    }
+    .where(and(inArray(placements.shiftId, shiftIds), inArray(placements.status, ["confirmed", "completed"])));
+}
+
+/* ----- overlap and full ------------------------------------------------------- */
+
+/** How the chef is tied to the other shift. Everything else is a yes. */
+const NOT_A_YES: Record<string, string> = {
+  draft: "staat als concept op een andere dienst",
+  proposed: "heeft al een voorstel voor een andere dienst",
+};
+
+function blocksFor(
+  chefId: string,
+  shift: AskedShift,
+  others: OtherShift[],
+  confirmed: { shiftId: string; chefId: string }[],
+): PlacementBlock[] {
+  const blocks: PlacementBlock[] = others
+    .filter(
+      (o) =>
+        o.chefId === chefId &&
+        o.shiftId !== shift.id &&
+        o.status !== "completed" &&
+        o.startsAt < shift.endsAt &&
+        o.endsAt > shift.startsAt,
+    )
+    .map((o) => ({
+      kind: "overlap",
+      label: `${NOT_A_YES[o.status] ?? "staat al op een andere dienst"}: ${o.company}, ${shortWhen(o.startsAt, o.endsAt)}`,
+    }));
+  const taken = confirmed.filter((c) => c.shiftId === shift.id && c.chefId !== chefId).length;
+  const asked = Math.max(1, shift.headcount);
+  if (taken >= asked) {
+    blocks.push({ kind: "full", label: `dienst is al vol: ${taken} van ${asked} chefs bevestigd` });
   }
   return blocks;
 }
 
+/** Overlap and full only, per chef. A chef without an entry has neither. For history that is being written. */
+export async function placementBlocks(
+  conn: Conn,
+  shiftId: string,
+  chefIds: string[],
+): Promise<Map<string, PlacementBlock[]>> {
+  const blocks = new Map<string, PlacementBlock[]>();
+  if (chefIds.length === 0) return blocks;
+  const [shift] = await askedShifts(conn, [shiftId]);
+  if (!shift) return blocks;
+  const others = await shiftsOfChefs(conn, chefIds, [shift], 0, ["accepted", "confirmed"]);
+  const confirmed = await confirmedOn(conn, [shiftId]);
+  for (const chefId of chefIds) {
+    const found = blocksFor(chefId, shift, others, confirmed);
+    if (found.length > 0) blocks.set(chefId, found);
+  }
+  return blocks;
+}
+
+/* ----- the check -------------------------------------------------------------- */
+
+/** Per chef what there is to say about this shift, the heaviest first. No entry: nothing to say. */
+export async function checkPlacement(
+  conn: Conn,
+  shiftId: string,
+  chefIds: string[],
+  opts: CheckOptions = {},
+): Promise<Map<string, Finding[]>> {
+  return (await checkPlacements(conn, [shiftId], chefIds, opts)).get(shiftId) ?? new Map();
+}
+
 /**
- * The office's own gates, per chef: papers and status (P3a) and the client's block list.
- * Both dark-launched: flag off, no query. Uses `db`, so call it before a transaction.
+ * The same for many shifts at once, by shift and then by chef. The number of queries is the same
+ * for one chef and one shift as for a hundred.
+ */
+export async function checkPlacements(
+  conn: Conn,
+  shiftIds: string[],
+  chefIds: string[],
+  opts: CheckOptions = {},
+): Promise<Map<string, Map<string, Finding[]>>> {
+  const answer = new Map<string, Map<string, Finding[]>>();
+  if (shiftIds.length === 0 || chefIds.length === 0) return answer;
+  const asked = await askedShifts(conn, shiftIds);
+  if (asked.length === 0) return answer;
+
+  const people = await conn
+    .select({ id: chefs.id, level: chefs.vakniveau, employmentType: chefs.employmentType })
+    .from(chefs)
+    .where(inArray(chefs.id, chefIds));
+  const others = await shiftsOfChefs(conn, chefIds, asked, 8, [
+    "accepted",
+    "confirmed",
+    "completed",
+    ...(opts.alsoCount ?? []),
+  ]);
+  const confirmed = await confirmedOn(conn, shiftIds);
+  const awayDays = await conn
+    .select({ chefId: chefAvailability.chefId, date: chefAvailability.date, source: chefAvailability.source })
+    .from(chefAvailability)
+    .where(
+      and(
+        inArray(chefAvailability.chefId, chefIds),
+        eq(chefAvailability.available, false),
+        inArray(chefAvailability.date, asked.map((s) => amsterdamCalendarDayUTC(s.startsAt))),
+      ),
+    );
+  const papers = env.COMPLIANCE_HARDGATE_ENABLED === "true" ? await assertChefsDeployable(chefIds, conn) : null;
+  const blockList = env.KLANT_BLACKLIST_GATE_ENABLED === "true";
+
+  for (const shift of asked) {
+    const day = amsterdamCalendarDayUTC(shift.startsAt).getTime();
+    const perChef = new Map<string, Finding[]>();
+    for (const chefId of new Set(chefIds)) {
+      const chef = people.find((p) => p.id === chefId);
+      const found: Finding[] = (papers?.get(chefId)?.blockers ?? []).map((label) => ({
+        kind: "papers",
+        weight: "reason",
+        label,
+      }));
+      if (blockList && shift.blockedChefIds?.includes(chefId)) {
+        found.push({ kind: "client_blocked", weight: "reason", label: CLIENT_BLOCKED });
+      }
+      const away = awayDays.find((a) => a.chefId === chefId && a.date.getTime() === day);
+      if (away) found.push({ kind: "away", weight: "reason", label: awayLabel(away.source, shift.startsAt) });
+      for (const block of blocksFor(chefId, shift, others, confirmed)) found.push({ ...block, weight: "reason" });
+      if (chef && !meetsLevel(chef.level, shift.roleNeeded)) {
+        found.push({ kind: "level", weight: "warn", label: levelLabel(chef.level, shift.roleNeeded) });
+      }
+      const mine = others.filter((o) => o.chefId === chefId && o.shiftId !== shift.id);
+      for (const f of workingTimeFindings(mine, shift)) {
+        found.push(weighWorkingTime(f, chef?.employmentType === "zzp"));
+      }
+      const order = ["stop", "reason", "warn"];
+      found.sort((a, b) => order.indexOf(a.weight) - order.indexOf(b.weight));
+      if (found.length > 0) perChef.set(chefId, found);
+    }
+    answer.set(shift.id, perChef);
+  }
+  return answer;
+}
+
+const CLIENT_BLOCKED = "door deze klant geblokkeerd";
+
+function awayLabel(source: "chef" | "office" | "time_off", startsAt: Date): string {
+  const day = formatDutchDay(startsAt);
+  if (source === "time_off") return `heeft ${day} vrij gevraagd en gekregen: bel eerst of kies een andere chef`;
+  if (source === "office") return `is door kantoor op ${day} op niet beschikbaar gezet: vraag na of het toch kan of kies een andere chef`;
+  return `heeft ${day} geblokkeerd: bel eerst of kies een andere chef`;
+}
+
+function levelLabel(level: string | null, asked: string): string {
+  if (!level) return "geen niveau ingevuld: vul het aan op het chefprofiel";
+  // The shift asks for more than the chef has, on the same ladder.
+  const what = meetsLevel(asked, level) ? "niveau lager dan gevraagd" : "ander vak dan gevraagd";
+  return `${what}: ${formatChefRole(level)} (gevraagd: ${formatChefRole(asked)}), overleg met de klant of kies een andere chef`;
+}
+
+/**
+ * The limits of the law stop only with WORKING_TIME_HARDGATE_ENABLED on. A self-employed chef is
+ * never stopped by them; "both" counts as employed, because the shift does not say which it is.
+ */
+function weighWorkingTime(f: WorkingTimeFinding, selfEmployed: boolean): Finding {
+  const { kind, overLimit, label } = f;
+  if (selfEmployed) {
+    return { kind, weight: "warn", label: `${label}. Werkt als zzp'er: regels voor werktijd gelden mogelijk niet` };
+  }
+  const gate = env.WORKING_TIME_HARDGATE_ENABLED === "true";
+  if (gate && overLimit) {
+    return { kind, weight: "stop", overLimit, label: `${label}. Dit kan ook niet met een reden` };
+  }
+  const weight = gate && kind === "weekly_rest" ? "reason" : "warn";
+  return overLimit ? { kind, weight, overLimit, label } : { kind, weight, label };
+}
+
+/* ----- the older questions ----------------------------------------------------- */
+
+const ABOUT_THE_CHEF: FindingKind[] = ["papers", "client_blocked", "away"];
+
+/**
+ * What the office needs a reason for besides `placementBlocks`: papers and status, the client's
+ * block list, and a day the chef is away. For the shift page and the confirm, which do not ask
+ * `checkPlacement` yet. Uses `db`, so call it before a transaction.
  */
 export async function gateBlockers(shiftId: string, chefIds: string[]): Promise<Map<string, string[]>> {
   const blockers = new Map(chefIds.map((id) => [id, [] as string[]]));
-  if (chefIds.length === 0) return blockers;
-  if (env.COMPLIANCE_HARDGATE_ENABLED === "true") {
-    for (const [id, gate] of await assertChefsDeployable(chefIds)) blockers.get(id)?.push(...gate.blockers);
-  }
-  if (env.KLANT_BLACKLIST_GATE_ENABLED === "true") {
-    const [client] = await db
-      .select({ blocked: clients.blockedChefIds })
-      .from(shifts)
-      .innerJoin(clients, eq(clients.id, shifts.clientId))
-      .where(eq(shifts.id, shiftId))
-      .limit(1);
-    for (const id of client?.blocked ?? []) blockers.get(id)?.push("door deze klant geblokkeerd");
+  for (const [id, found] of await checkPlacement(db, shiftId, chefIds)) {
+    blockers.set(id, found.filter((f) => ABOUT_THE_CHEF.includes(f.kind)).map((f) => f.label));
   }
   return blockers;
 }

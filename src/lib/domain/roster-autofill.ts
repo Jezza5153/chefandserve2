@@ -8,6 +8,10 @@
  * is never placed twice on one shift. A light fairness tiebreak spreads load:
  * among candidates within 12 pts of the best, take the least-assigned this pass.
  *
+ * Nobody looks at a pick before it is there. So a chef about whom somebody should
+ * think first is left out and counted (`programPassesOver`): too little rest or too
+ * many hours by law, papers, the client's block list.
+ *
  * Picks land as DRAFTS (concepts) — invisible to chef + klant until the planner
  * reviews and hits Publiceer. Deterministic today; the LLM/embedding scorer can
  * swap in behind findMatchesForShift later with NO change here.
@@ -17,6 +21,7 @@ import { and, asc, eq, gte, inArray, lt, sql } from "drizzle-orm";
 import { db } from "@/lib/db/client";
 import { placements, shifts } from "@/lib/db/schema";
 import { draftPlacement, findMatchesForShift } from "@/lib/domain/matching";
+import { programPassesOver, type Finding, type FindingKind } from "@/lib/domain/placement-guard";
 import { addDaysToKey, amsterdamDayKey, amsterdamMidnightUtc, weekdayOfKey } from "@/lib/dutch-time";
 
 /** Live placements (draft/proposed/accepted/confirmed) per shift — grouped query + Map.
@@ -39,6 +44,22 @@ async function liveCounts(shiftIds: string[]): Promise<Map<string, number>> {
   return map;
 }
 
+/** How many chefs were left out, by the heaviest thing in the way. A chef counts once. */
+export type PassedOver = Partial<Record<FindingKind, number>>;
+
+/** `out`: per chef what was found the first time. */
+function countPassedOver(out: Map<string, FindingKind>): PassedOver {
+  const counts: PassedOver = {};
+  for (const kind of out.values()) counts[kind] = (counts[kind] ?? 0) + 1;
+  return counts;
+}
+
+function passOver(out: Map<string, FindingKind>, chefId: string, findings: Finding[]): void {
+  const why = findings.find(programPassesOver);
+  // A full shift says nothing about the chef.
+  if (why && why.kind !== "full" && !out.has(chefId)) out.set(chefId, why.kind);
+}
+
 export type AutofillResult = {
   /** Concepts created this pass. */
   filled: number;
@@ -46,6 +67,8 @@ export type AutofillResult = {
   openSlotsBefore: number;
   /** Distinct shifts that got at least one concept. */
   shiftsTouched: number;
+  /** Chefs who fitted better than the one that was picked, or the only ones who fitted. */
+  passedOver: PassedOver;
 };
 
 export async function autofillWeek(args: {
@@ -78,12 +101,18 @@ export async function autofillWeek(args: {
   let filled = 0;
   const touched = new Set<string>();
   const assigned = new Map<string, number>(); // chefId → # assigned this pass
+  const passed = new Map<string, FindingKind>();
 
   for (const shift of openShifts) {
     for (let slot = 0; slot < shift.open; slot++) {
       // Re-query each slot: a chef drafted a moment ago is now excluded from this
       // shift (already-placed) and from any overlapping shift (draft conflict).
-      const matches = await findMatchesForShift(shift.id, { limit: 6 });
+      const ranked = await findMatchesForShift(shift.id, { limit: Infinity, alsoCount: ["draft", "proposed"] });
+      const matches = ranked.filter((m) => !m.findings.some(programPassesOver)).slice(0, 6);
+      for (const m of ranked) {
+        if (m === matches[0]) break;
+        passOver(passed, m.chef.id, m.findings);
+      }
       if (matches.length === 0) break; // nobody fits this shift right now
 
       // Fairness: within 12 pts of the best, prefer the least-loaded chef.
@@ -95,15 +124,16 @@ export async function autofillWeek(args: {
       const res = await draftPlacement(shift.id, pick.chef.id, {
         proposedBy: args.actorUserId,
         matchScore: pick.score,
+        pickedByProgram: true,
       });
-      if (res.status !== "draft") break; // already placed (defensive) — next shift
+      if (res.status !== "draft") break; // somebody else was planning too (defensive) — next shift
       filled++;
       touched.add(shift.id);
       assigned.set(pick.chef.id, (assigned.get(pick.chef.id) ?? 0) + 1);
     }
   }
 
-  return { filled, openSlotsBefore, shiftsTouched: touched.size };
+  return { filled, openSlotsBefore, shiftsTouched: touched.size, passedOver: countPassedOver(passed) };
 }
 
 /* ----- "Kopieer vorige week" (PR-PLANBORD-9) ------------------------------- */
@@ -121,13 +151,16 @@ export type CopyResult = {
   matchedShifts: number;
   /** Open slots in the period before the copy. */
   openSlotsBefore: number;
+  /** Chefs of last week who cannot come back this week. */
+  passedOver: PassedOver;
 };
 
 /**
  * Seed this week's open slots from LAST week's roster: for each open shift, find
  * last week's placement(s) on the same (klant, weekday, rol) and draft that chef
- * as a CONCEPT — the "same chef every Friday at Hotel X" pattern. Drafts only;
- * publish re-validates (a chef now blocked / double-booked is skipped there).
+ * as a CONCEPT — the "same chef every Friday at Hotel X" pattern. Drafts only. A chef
+ * who is away or busy that day, or about whom somebody should think first, is left out
+ * and counted.
  */
 export async function copyLastWeek(args: {
   startUtc: Date;
@@ -167,7 +200,7 @@ export async function copyLastWeek(args: {
     }))
     .filter((s) => s.open > 0);
   const openSlotsBefore = openShifts.reduce((a, s) => a + s.open, 0);
-  if (openShifts.length === 0) return { filled: 0, matchedShifts: 0, openSlotsBefore: 0 };
+  if (openShifts.length === 0) return { filled: 0, matchedShifts: 0, openSlotsBefore: 0, passedOver: {} };
 
   // Last week: who worked what (klant, weekday, rol) → ordered chef list.
   const prevRows = await db
@@ -185,7 +218,8 @@ export async function copyLastWeek(args: {
         lt(shifts.startsAt, prevEnd),
         inArray(placements.status, ["proposed", "accepted", "confirmed", "completed"]),
       ),
-    );
+    )
+    .orderBy(asc(shifts.startsAt), asc(placements.proposedAt));
 
   const byKey = new Map<string, string[]>();
   for (const r of prevRows) {
@@ -197,17 +231,26 @@ export async function copyLastWeek(args: {
 
   let filled = 0;
   const matched = new Set<string>();
+  const passed = new Map<string, FindingKind>();
+  const cameBack = new Set<string>();
   for (const s of openShifts) {
     let slotsLeft = s.open;
     for (const chefId of byKey.get(s.key) ?? []) {
       if (slotsLeft <= 0) break;
-      const res = await draftPlacement(s.id, chefId, { proposedBy: args.actorUserId });
+      const place = `${s.key}|${chefId}`;
+      const res = await draftPlacement(s.id, chefId, { proposedBy: args.actorUserId, pickedByProgram: true });
       if (res.status === "draft") {
         filled++;
         slotsLeft--;
         matched.add(s.id);
+        cameBack.add(place);
+      } else if (res.status === "no_place") {
+        break; // somebody else filled it meanwhile
+      } else if (res.status === "refused" && !cameBack.has(place)) {
+        // The early and the late shift of one day share a key: nobody missed a chef who has the other one.
+        passOver(passed, chefId, res.findings);
       }
     }
   }
-  return { filled, matchedShifts: matched.size, openSlotsBefore };
+  return { filled, matchedShifts: matched.size, openSlotsBefore, passedOver: countPassedOver(passed) };
 }

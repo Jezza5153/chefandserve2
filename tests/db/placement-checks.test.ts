@@ -229,13 +229,28 @@ test("confirming checks the client's block list", async () => {
   assert.equal((await rowOf(p.id)).status, "accepted");
 });
 
+test("confirming asks for papers and status once that switch is on", async () => {
+  const shift = await newShift();
+  const p = await makePlacement({ shiftId: shift.id, chefId: (await makeChef()).id, status: "accepted" });
+  const actor = await makeUser();
+  const confirm = (extra = {}) => transitionPlacement({ placementId: p.id, newStatus: "confirmed", actorUserId: actor.id, ...extra });
+  flags.COMPLIANCE_HARDGATE_ENABLED = "true";
+  const res = await confirm();
+  assert.equal(res.ok, false);
+  assert.ok("blockers" in res && res.blockers?.includes("Ontbreekt: ID-kopie"));
+  assert.equal((await rowOf(p.id)).status, "accepted");
+  const override = { overriddenBy: actor.id, reason: "Kopie ligt op kantoor, vandaag erin" };
+  assert.deepEqual(await confirm({ override }), { ok: true, changed: true });
+});
+
 test("confirming a whole period stops when a shift is full", async () => {
   const shift = await newShift();
   for (let i = 0; i < 2; i++) {
     await makePlacement({ shiftId: shift.id, chefId: (await makeChef()).id, status: "accepted" });
   }
-  const res = await confirmAcceptedForPeriod({ ...PERIOD, actorUserId: (await makeUser()).id });
-  assert.deepEqual(res, { confirmed: 1, total: 2, blocked: 1 });
+  const { skipped, ...counts } = await confirmAcceptedForPeriod({ ...PERIOD, actorUserId: (await makeUser()).id });
+  assert.deepEqual(counts, { confirmed: 1, total: 2, blocked: 1 });
+  assert.equal(skipped[0]!.label, "dienst is al vol: 1 van 1 chefs bevestigd");
 });
 
 test("the assistant is held to the same checks, and says where a person can go on", async () => {
@@ -253,7 +268,7 @@ test("the assistant is held to the same checks, and says where a person can go o
 });
 
 test("an offer that ran out can be sent again, one that still stands cannot", async () => {
-  const chef = await makeChef();
+  const chef = await makeChef({ vakniveau: "sous_chef" });
   const shift = await newShift();
   const actor = await makeUser();
   const old = await makePlacement({
@@ -264,7 +279,7 @@ test("an offer that ran out can be sent again, one that still stands cannot", as
     expiresAt: new Date(Date.now() - 1000),
   });
   const again = () => proposePlacement(shift.id, chef.id, { proposedBy: actor.id });
-  assert.deepEqual(await again(), { placementId: old.id, status: "proposed" });
+  assert.deepEqual(await again(), { placementId: old.id, status: "proposed", warnings: [] });
   const fresh = await rowOf(old.id);
   assert.equal(fresh.seenAt, null);
   assert.ok(fresh.expiresAt! > new Date());

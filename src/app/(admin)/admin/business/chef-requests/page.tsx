@@ -6,6 +6,8 @@
  * notify the chef. Reached from the "chef_request" notification's deep link.
  */
 import { revalidatePath } from "next/cache";
+import Link from "next/link";
+import { redirect } from "next/navigation";
 
 import { Icon } from "@/components/admin/icons";
 import {
@@ -13,12 +15,24 @@ import {
   decideVacationRequest,
   listPendingChefRequests,
 } from "@/lib/domain/chef-requests";
+import { formatDutchDay, formatDutchRange } from "@/lib/dutch-time";
 import { formatEuro } from "@/lib/hours-labels";
 import { hasPermission, requirePermission } from "@/lib/permissions";
 import { r2IsConfigured } from "@/lib/r2";
 
 export const metadata = { title: "Chef-verzoeken" };
 export const dynamic = "force-dynamic";
+
+/** Why a decision was not saved, by the reason of `decideVacationRequest`. */
+const NOT_SAVED: Record<string, string> = {
+  "not-pending": "Dit verzoek was al beslist, of jij mag hier niet over beslissen. Er is niets veranderd.",
+  "bad-dates":
+    "Niet goedgekeurd: de laatste vrije dag ligt voor de eerste. Wijs het verzoek af en vraag de chef om een nieuw verzoek.",
+  "too-many-days":
+    "Niet goedgekeurd: de periode is langer dan een jaar. Wijs het verzoek af en vraag de chef om een nieuw verzoek.",
+};
+
+const day = (key: string) => formatDutchDay(key, { weekday: "short", day: "numeric", month: "short", year: "numeric" });
 
 const CATEGORY_LABEL: Record<string, string> = {
   reiskosten: "Reiskosten",
@@ -35,8 +49,9 @@ async function decideVacation(formData: FormData) {
   const decision = String(formData.get("decision") ?? "");
   if (!id || (decision !== "approved" && decision !== "rejected")) return;
   const mayDecidePayout = await hasPermission(session, "payroll", "write");
-  await decideVacationRequest({ id, decidedBy: session.user.id, decision, mayDecidePayout });
+  const res = await decideVacationRequest({ id, decidedBy: session.user.id, decision, mayDecidePayout });
   revalidatePath("/admin/business/chef-requests");
+  if (!res.ok) redirect(`/admin/business/chef-requests?error=${res.reason}`);
 }
 
 async function decideExpense(formData: FormData) {
@@ -76,13 +91,18 @@ function DecideButtons({
   );
 }
 
-export default async function AdminChefRequestsPage() {
+export default async function AdminChefRequestsPage({
+  searchParams,
+}: {
+  searchParams: Promise<{ error?: string }>;
+}) {
   const session = await requirePermission("cockpit", "read");
   const mayDecideTimeOff = await hasPermission(session, "chefs", "write");
   const mayDecideMoney = await hasPermission(session, "payroll", "write");
   const { vacation, expenses } = await listPendingChefRequests();
   const total = vacation.length + expenses.length;
 
+  const notSaved = NOT_SAVED[(await searchParams).error ?? ""];
   const canOpen = r2IsConfigured();
 
   return (
@@ -91,8 +111,14 @@ export default async function AdminChefRequestsPage() {
       <h1 className="mt-2 font-serif text-3xl text-ink-900">Vakantie &amp; declaraties</h1>
       <p className="mt-3 max-w-prose text-sm text-ink-700">
         Openstaande verzoeken van chefs. Goedkeuren of afwijzen wordt vastgelegd en de chef
-        krijgt een melding. Payroll verwerkt de uiteindelijke uitbetaling.
+        krijgt een melding. Bij goedgekeurde vrije dagen staat de chef die dagen op niet
+        beschikbaar. Payroll verwerkt de uiteindelijke uitbetaling.
       </p>
+      {notSaved ? (
+        <p role="alert" className="mt-4 rounded border border-burgundy/30 bg-burgundy/5 px-4 py-2 text-sm text-burgundy">
+          {notSaved}
+        </p>
+      ) : null}
 
       {total === 0 ? (
         <p className="mt-6 rounded-lg border border-ink-200 bg-white p-8 text-center text-sm text-ink-500">
@@ -113,9 +139,23 @@ export default async function AdminChefRequestsPage() {
                       <p className="text-xs text-ink-500">
                         {r.kind === "payout"
                           ? `Uitbetaling ${r.amountCents != null ? formatEuro(r.amountCents) : "—"}`
-                          : `Vrij ${r.startDate ?? "?"}${r.endDate ? ` – ${r.endDate}` : ""}`}
+                          : `Vrij: ${r.startDate ? day(r.startDate) : "geen datum ingevuld"}${r.endDate && r.endDate !== r.startDate ? ` t/m ${day(r.endDate)}` : ""}`}
                         {r.note ? ` · ${r.note}` : ""}
                       </p>
+                      {r.booked.length > 0 ? (
+                        <div className="mt-1 text-xs text-burgundy">
+                          <p>Staat in die periode al ingepland. Goedkeuren haalt de chef daar niet af:</p>
+                          <ul className="list-disc pl-4">
+                            {r.booked.map((b) => (
+                              <li key={b.shiftId}>
+                                <Link href={`/admin/business/shifts/${b.shiftId}`} className="underline">
+                                  {b.client}, {formatDutchRange(b.startsAt, b.endsAt)}
+                                </Link>
+                              </li>
+                            ))}
+                          </ul>
+                        </div>
+                      ) : null}
                     </div>
                     {(r.kind === "payout" ? mayDecideMoney : mayDecideTimeOff) ? <DecideButtons id={r.id} action={decideVacation} /> : null}
                   </li>

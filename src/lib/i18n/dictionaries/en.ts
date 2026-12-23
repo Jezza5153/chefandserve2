@@ -26,6 +26,13 @@ export const en: Dict = {
     estimate: "estimate",
     noteOptional: "Note (optional)",
     amountError: "Something went wrong — check the amount and try again.",
+    amountProblem: {
+      not_a_number: "This is not an amount. Write it like this: 42.50.",
+      separators: "The dots and commas are not in the right place. Write it like this: 1250.00.",
+      too_many_decimals: "An amount has at most two digits for the cents. Write a thousand as 1000.",
+      negative: "An amount below zero is not possible here.",
+      too_large: "This amount is too high. The highest is € 9999999.99.",
+    },
     noChefProfile: "No chef profile linked to this account.",
     aClient: "a client",
   },
@@ -294,6 +301,8 @@ export const en: Dict = {
       "Shifts that still have room. Let us know you're interested — we'll follow up and confirm it for good.",
     openIntroEmergency: " Urgent shifts ⚡ you can lock in straight away.",
     emptyOpen: "No open shifts right now. Check back later.",
+    openNeedsPapers:
+      "There are open shifts, but your details or documents are not complete, or you are not active with us. Complete them under Profile and My documents, or call the office.",
     emergencyBadge: "⚡ Urgent",
     matchLabel: "% match",
     perHour: "/hr",
@@ -314,7 +323,7 @@ export const en: Dict = {
     backToPre: "Back to your ",
     backToLink: "shifts",
     claim: {
-      full: "Sorry — this urgent shift was just picked up by another chef.",
+      full: "Sorry — this shift was just picked up by another chef.",
       conflict: "You already have a shift that overlaps with this one.",
       blocked: "You've blocked this day in your availability.",
       klant_blocked: "This shift can't be assigned to you — please contact the office.",
@@ -327,7 +336,9 @@ export const en: Dict = {
       level:
         "This urgent shift asks for a different or higher level than your profile shows. Is your level wrong? Call or email Chef & Serve.",
       documents:
-        "Your details or documents are not complete, or your ID has expired. Complete them under Profile and My documents. After that you can take urgent shifts right away.",
+        "Your details or documents are not complete, or your ID has expired. Complete them under Profile and My documents. After that you can choose shifts again.",
+      working_time:
+        "With this shift you would work too long or get too little rest under the law. Call the office if you have questions about this.",
       inactive: "You are not active with us right now. Call or email Chef & Serve if you want to work again.",
     },
   },
@@ -428,6 +439,8 @@ export const en: Dict = {
       "The time to respond to this offer has passed. Still want the shift? Call or email Chef & Serve: if it is still free, you'll get a new offer.",
     errOverlap:
       "You already have a shift at this time. Check your shifts. Want to swap? Call or email Chef & Serve and we'll look at it together.",
+    errWorkingTime:
+      "With this shift you would work too long or get too little rest under the law, so you cannot accept it. The office knows you wanted it. Call the office if something else needs to change.",
     errFull:
       "This shift was just filled by another chef. You don't need to do anything. We'll contact you for the next one.",
     rowWhen: "When",
@@ -502,6 +515,11 @@ export const en: Dict = {
     periodLast: "First day: {day}. Now tap the last day.",
     periodSaved: "Not available from {from} up to and including {to}. We won't propose you on those days.",
     calendarError: "Your change was not saved. Check your connection and try again.",
+    bookedOnBlocked:
+      "Please note: you are already booked on {shifts}. Blocking a day does not take you off a shift. Really can't make it? Cancel on that shift, or call the office.",
+    heldTimeOff: "You asked for time off on {day} and got it. Call the office if you can work after all.",
+    heldByOffice: "The office marked {day} as not available. Call the office if you can work after all.",
+    heldLegend: "Time off, or set by the office",
     prefsTitle: "My preferences",
     prefsSubtext: "Helps us propose better shifts — not a hard block.",
     likeLegend: "I enjoy doing this",

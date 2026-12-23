@@ -3,7 +3,7 @@
  * saying yes. The chef is always looked up through the logged-in user, never through an id
  * from the form.
  */
-import { and, eq } from "drizzle-orm";
+import { and, eq, gte } from "drizzle-orm";
 
 import { ShiftCancelledByChefAdminEmail } from "@/emails/ShiftCancelledByChefAdminEmail";
 import { ShiftCancelledByChefClientEmail } from "@/emails/ShiftCancelledByChefClientEmail";
@@ -11,11 +11,11 @@ import { recordAuditCore, stampFromRequest } from "@/lib/audit";
 import { cancelReasonLabel } from "@/lib/cancellation-severity";
 import { diffSeconds, recordChefEvent } from "@/lib/chef-events";
 import { db } from "@/lib/db/client";
-import { chefs, clients, placements, roles, shifts, userRoles, users } from "@/lib/db/schema";
+import { chefs, clients, notifications, placements, roles, shifts, userRoles, users } from "@/lib/db/schema";
 import { withTx } from "@/lib/db/tx";
 import { recipientsForClient } from "@/lib/domain/client-recipients";
 import { addPlacementComment } from "@/lib/domain/comments";
-import { lockForPlacement, placementBlocks } from "@/lib/domain/placement-guard";
+import { checkPlacement, lockForPlacement } from "@/lib/domain/placement-guard";
 import { recomputeShiftStatus } from "@/lib/domain/shift-status";
 import { formatDutchDateTime, formatDutchTime } from "@/lib/dutch-time";
 import { sendEmail } from "@/lib/email";
@@ -27,7 +27,7 @@ import {
   recordEmailMessage,
 } from "@/lib/integrations";
 import { formatShiftRole } from "@/lib/labels";
-import { recipientsFor } from "@/lib/notifications";
+import { recipientsFor, tellOffice } from "@/lib/notifications";
 import { computeEffectivePermissionSet } from "@/lib/permissions";
 
 /** The chef's own placement with its shift, or null when it is not theirs. */
@@ -62,9 +62,13 @@ async function keepReason(placementId: string, userId: string, body: string): Pr
 
 export type OfferResult =
   | { ok: true }
-  | { ok: false; error: "not-found" | "stale" | "past" | "expired" | "overlap" | "full" };
+  | { ok: false; error: "not-found" | "stale" | "past" | "expired" | "overlap" | "full" | "working-time" };
 
-/** Only an answer to an open offer counts. Saying no is always possible, saying yes is checked. */
+/**
+ * Only an answer to an open offer counts. Saying no is always possible, saying yes is checked:
+ * another shift at that time, a full shift and the hard limits of the working time law refuse
+ * it. Anything else was known to the office when it sent the offer.
+ */
 export async function answerOffer(args: {
   chefUserId: string;
   placementId: string;
@@ -87,6 +91,7 @@ export async function answerOffer(args: {
     resourceId: placement.id,
     after: declineReason ? { declineReason } : null,
   });
+  let tooMuchWork = "";
   const refused = await withTx(async (tx): Promise<Exclude<OfferResult, { ok: true }>["error"] | null> => {
     await lockForPlacement(tx, { chefId: chef.id, shiftId: shift.id });
     const [current] = await tx
@@ -97,8 +102,14 @@ export async function answerOffer(args: {
     if (args.answer === "accepted") {
       if (shift.startsAt <= now) return "past";
       if (current.expiresAt && current.expiresAt <= now) return "expired";
-      const [block] = (await placementBlocks(tx, shift.id, [chef.id])).get(chef.id) ?? [];
-      if (block) return block.kind;
+      const found = (await checkPlacement(tx, shift.id, [chef.id])).get(chef.id) ?? [];
+      if (found.some((f) => f.kind === "overlap")) return "overlap";
+      if (found.some((f) => f.kind === "full")) return "full";
+      const stops = found.filter((f) => f.weight === "stop");
+      if (stops.length > 0) {
+        tooMuchWork = stops.map((f) => f.label).join("; ");
+        return "working-time";
+      }
     }
     await tx
       .update(placements)
@@ -112,6 +123,10 @@ export async function answerOffer(args: {
     await recordAuditCore(audit, tx);
     return null;
   });
+  if (refused === "working-time") {
+    // The chef said yes, so nobody should wait for an answer that was given.
+    await tellOfficeOfRefusedYes(own, tooMuchWork).catch((e) => console.error("[chef-response] office not told:", e));
+  }
   if (refused) return { ok: false, error: refused };
 
   if (explanation) {
@@ -130,6 +145,28 @@ export async function answerOffer(args: {
     },
   });
   return { ok: true };
+}
+
+/** Once per offer: a chef who gets a no often presses again. */
+async function tellOfficeOfRefusedYes({ placement, chef, shift, client }: OwnPlacement, why: string): Promise<void> {
+  const type = "offer_refused_working_time";
+  const known = await db.$count(
+    notifications,
+    and(
+      eq(notifications.type, type),
+      eq(notifications.entityId, placement.id),
+      gte(notifications.createdAt, placement.proposedAt),
+    ),
+  );
+  if (known > 0) return;
+  await tellOffice("shift_alert", {
+    type,
+    title: `${chef.fullName} wil werken, maar dat mag niet`,
+    body: `${formatShiftRole(shift.roleNeeded)} bij ${client.companyName}, ${whenOf(shift)}. ${chef.fullName} ${why}. Het voorstel staat nog open.`,
+    actionUrl: `/admin/business/shifts/${shift.id}`,
+    entityType: "placement",
+    entityId: placement.id,
+  });
 }
 
 /* ----- cancel after saying yes ---------------------------------------------- */

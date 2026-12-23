@@ -15,6 +15,10 @@ type Props = {
   weeks: number; // typically 8
   /** Server-side set of ISO YYYY-MM-DD strings that are currently BLOCKED. */
   initialBlockedDates: string[];
+  /** Blocked by the office or by approved time off: only the office can change these. */
+  heldDays: Record<string, "office" | "time_off">;
+  /** Days on which the chef is booked, with the shift in words. */
+  bookedDays: Record<string, string>;
   /** Server action that flips a single date. */
   toggleDate: (isoDate: string, blocked: boolean) => Promise<void>;
   /** Server action that flips a range. */
@@ -25,6 +29,8 @@ export function AvailabilityCalendar({
   today,
   weeks,
   initialBlockedDates,
+  heldDays,
+  bookedDays,
   toggleDate,
   setRange,
 }: Props) {
@@ -35,6 +41,7 @@ export function AvailabilityCalendar({
   const [blocked, setBlocked] = useState(() => new Set(initialBlockedDates));
   const [period, setPeriod] = useState<Period | null>(null);
   const [saved, setSaved] = useState<string | null>(null);
+  const [note, setNote] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
 
   // The quick buttons above the calendar change these days too.
@@ -64,6 +71,8 @@ export function AvailabilityCalendar({
       try {
         await action();
         setSaved(message);
+        const booked = block ? days.flatMap((d) => bookedDays[d] ?? []).join(", ") : "";
+        setNote(booked ? fill(t.availability.bookedOnBlocked, { shifts: booked }) : null);
         router.refresh();
       } catch {
         setBlocked(blocked);
@@ -76,6 +85,7 @@ export function AvailabilityCalendar({
     if (day < today) return;
     setError(null);
     setSaved(null);
+    setNote(null);
     const tap = readTap(day, period, shift);
     if (tap.kind === "from") {
       setPeriod({ from: tap.day });
@@ -83,6 +93,12 @@ export function AvailabilityCalendar({
     }
     setPeriod(null);
     if (tap.kind === "flip") {
+      const held = heldDays[tap.day];
+      if (held) {
+        const text = held === "office" ? t.availability.heldByOffice : t.availability.heldTimeOff;
+        setNote(fill(text, { day: dayLabel(tap.day) }));
+        return;
+      }
       const block = !blocked.has(tap.day);
       save([tap.day], block, () => toggleDate(tap.day, block));
       return;
@@ -117,6 +133,7 @@ export function AvailabilityCalendar({
           disabled={pending}
           onClick={() => {
             setSaved(null);
+            setNote(null);
             setError(null);
             setPeriod({ from: null });
           }}
@@ -149,6 +166,11 @@ export function AvailabilityCalendar({
             ✓ {saved}
           </p>
         )}
+        {note && (
+          <p role="status" className="mt-1 rounded border border-amber-300 bg-amber-50 px-4 py-2 text-amber-900">
+            {note}
+          </p>
+        )}
         {error && (
           <p role="alert" className="rounded border border-burgundy/30 bg-white px-4 py-2 text-burgundy">
             ⚠ {error}
@@ -179,7 +201,8 @@ export function AvailabilityCalendar({
               {m.days.map((d) => {
                 const isPast = d < today;
                 const isToday = d === today;
-                const isBlocked = blocked.has(d);
+                const isHeld = d in heldDays;
+                const isBlocked = isHeld || blocked.has(d);
                 const isRangeStart = period?.from === d;
                 // Today ring beats the range ring (range ring still wins
                 // if the user explicitly shift-clicked today as the anchor).
@@ -197,18 +220,22 @@ export function AvailabilityCalendar({
                     className={`aspect-square rounded text-xs font-medium transition-all ${
                       isPast
                         ? "cursor-not-allowed bg-bg-gray text-ink-200"
-                        : isBlocked
-                          ? "bg-burgundy text-white hover:bg-burgundy-900"
-                          : "bg-emerald-50 text-emerald-900 hover:bg-emerald-100"
+                        : isHeld
+                          ? "bg-ink-700 text-white hover:bg-ink-900"
+                          : isBlocked
+                            ? "bg-burgundy text-white hover:bg-burgundy-900"
+                            : "bg-emerald-50 text-emerald-900 hover:bg-emerald-100"
                     } ${ring}`}
                     title={
                       isPast
                         ? "Verleden"
                         : isToday
                           ? "Vandaag"
-                          : isBlocked
-                            ? "Niet beschikbaar"
-                            : "Beschikbaar"
+                          : isHeld
+                            ? t.availability.heldLegend
+                            : isBlocked
+                              ? "Niet beschikbaar"
+                              : "Beschikbaar"
                     }
                   >
                     {Number(d.slice(8))}
@@ -228,6 +255,10 @@ export function AvailabilityCalendar({
         <span className="flex items-center gap-2">
           <span className="inline-block size-3 rounded bg-burgundy" />
           Niet beschikbaar
+        </span>
+        <span className="flex items-center gap-2">
+          <span className="inline-block size-3 rounded bg-ink-700" />
+          {t.availability.heldLegend}
         </span>
         <span className="flex items-center gap-2">
           <span className="inline-block size-3 rounded bg-bg-gray" />

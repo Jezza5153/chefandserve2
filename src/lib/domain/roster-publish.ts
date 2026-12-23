@@ -3,9 +3,8 @@
  *
  * Walks every draft placement whose shift starts in [startUtc, endUtc):
  *   1. RE-VALIDATES at commit time (a concept built days ago can go stale): the
- *      chef must not be blocked that calendar day, must not now overlap a
- *      LIVE (proposed/accepted/confirmed) placement on another shift, and the
- *      shift must not be full.
+ *      shift must not be cancelled, and `checkPlacement` may find nothing that
+ *      stands in the way. An offer for another shift counts as well.
  *   2. Atomically flips draft → proposed (guarded `WHERE status = 'draft'`, so a
  *      concurrent publish/remove can never double-fire the mails), recomputes the
  *      shift status and audits the publish.
@@ -15,7 +14,7 @@
  * planbord can surface "2 concepten conflicteren — fix eerst". One transaction
  * per draft, so one stale draft never holds back the rest.
  */
-import { and, eq, gte, inArray, lt, ne, sql } from "drizzle-orm";
+import { and, asc, eq, gte, inArray, lt } from "drizzle-orm";
 
 import { ChefWeekPlanningEmail } from "@/emails/ChefWeekPlanningEmail";
 import { KlantWeekPlanningEmail } from "@/emails/KlantWeekPlanningEmail";
@@ -23,13 +22,18 @@ import { recordAuditCore } from "@/lib/audit";
 import { buildIcs, placementUid } from "@/lib/calendar/ics";
 import { db } from "@/lib/db/client";
 import { withTx } from "@/lib/db/tx";
-import { chefAvailability, chefs, clients, placements, shifts } from "@/lib/db/schema";
+import { chefs, clients, placements, shifts } from "@/lib/db/schema";
 import { recipientsForClient } from "@/lib/domain/client-recipients";
-import { isChefBlockedByShiftClient } from "@/lib/domain/matching";
-import { lockForPlacement, placementBlocks } from "@/lib/domain/placement-guard";
+import {
+  checkPlacement,
+  lockForPlacement,
+  standsInTheWay,
+  type Finding,
+  type FindingKind,
+} from "@/lib/domain/placement-guard";
 import { recomputeShiftStatus } from "@/lib/domain/shift-status";
 import { transitionPlacement } from "@/lib/domain/placement-transition";
-import { amsterdamCalendarDayUTC, formatDutchDay } from "@/lib/dutch-time";
+import { formatDutchDay } from "@/lib/dutch-time";
 import { sendEmail, formatShiftWhen } from "@/lib/email";
 import { env } from "@/lib/env";
 import { createNotification, recordEmailMessage } from "@/lib/integrations";
@@ -38,14 +42,35 @@ import { formatChefRole } from "@/lib/labels";
 export type PublishSkip = {
   placementId: string;
   chefName: string;
-  reason: "blocked" | "conflict" | "klant_blocked" | "full" | "shift_cancelled";
+  reason: "blocked" | "conflict" | "klant_blocked" | "full" | "shift_cancelled" | "papers" | "working_time";
+  /** Everything that stands in the way, in words for the office. */
+  label: string;
 };
+
+function skipReason(kind: FindingKind): PublishSkip["reason"] {
+  switch (kind) {
+    case "away":
+      return "blocked";
+    case "overlap":
+      return "conflict";
+    case "client_blocked":
+      return "klant_blocked";
+    case "full":
+    case "papers":
+      return kind;
+    default:
+      return "working_time";
+  }
+}
+const inWords = (findings: Finding[]) => findings.map((f) => f.label).join("; ");
 
 export type PublishResult = {
   /** Drafts flipped → proposed (chef + klant notified). */
   published: number;
   /** Drafts left untouched because they went stale — show these to the planner. */
   skipped: PublishSkip[];
+  /** Published, but with something the planner should know. */
+  warned: { placementId: string; chefName: string; label: string }[];
   /** Total drafts considered in the period. */
   total: number;
 };
@@ -61,8 +86,6 @@ export async function publishDraftsForPeriod(args: {
       chefId: placements.chefId,
       chefName: chefs.fullName,
       shiftId: shifts.id,
-      startsAt: shifts.startsAt,
-      endsAt: shifts.endsAt,
     })
     .from(placements)
     .innerJoin(shifts, eq(shifts.id, placements.shiftId))
@@ -73,74 +96,29 @@ export async function publishDraftsForPeriod(args: {
         gte(shifts.startsAt, args.startUtc),
         lt(shifts.startsAt, args.endUtc),
       ),
-    );
+    )
+    .orderBy(asc(shifts.startsAt), asc(chefs.fullName));
 
   const skipped: PublishSkip[] = [];
+  const warned: PublishResult["warned"] = [];
   const publishedIds: string[] = [];
   let published = 0;
 
   for (const d of drafts) {
-    // 1a. Chef explicitly blocked on this calendar day? Match the chef's LOCAL (Amsterdam)
-    // day — chefAvailability.date is UTC-midnight of the local day, so a raw UTC truncation
-    // would miss the block for a past-midnight / very-early draft and publish it anyway.
-    const dayStart = amsterdamCalendarDayUTC(d.startsAt);
-    const blocked = await db
-      .select({ chefId: chefAvailability.chefId })
-      .from(chefAvailability)
-      .where(
-        and(
-          eq(chefAvailability.chefId, d.chefId),
-          eq(chefAvailability.date, dayStart),
-          eq(chefAvailability.available, false),
-        ),
-      )
-      .limit(1);
-    if (blocked.length > 0) {
-      skipped.push({ placementId: d.placementId, chefName: d.chefName, reason: "blocked" });
-      continue;
-    }
-
-    // 1a-bis. Klant-blacklist gate: publishing flips draft → proposed WITHOUT going
-    // through proposePlacement, so the blacklist must be enforced here too. No
-    // override on the bulk path — push the single chef through the shift page if
-    // it really must happen (that path carries the override-with-reason UI).
-    if (env.KLANT_BLACKLIST_GATE_ENABLED === "true" && (await isChefBlockedByShiftClient(d.shiftId, d.chefId))) {
-      skipped.push({ placementId: d.placementId, chefName: d.chefName, reason: "klant_blocked" });
-      continue;
-    }
-
-    // 1b. Would publishing now create a real double-book against a LIVE placement
-    //     on another shift? (Other still-draft concepts don't count yet — each is
-    //     re-checked when ITS publish runs.)
-    const conflict = await db
-      .select({ id: placements.id })
-      .from(placements)
-      .innerJoin(shifts, eq(shifts.id, placements.shiftId))
-      .where(
-        and(
-          eq(placements.chefId, d.chefId),
-          ne(placements.shiftId, d.shiftId),
-          inArray(placements.status, ["proposed", "accepted", "confirmed"]),
-          sql`NOT (${shifts.endsAt} <= ${d.startsAt} OR ${shifts.startsAt} >= ${d.endsAt})`,
-        ),
-      )
-      .limit(1);
-    if (conflict.length > 0) {
-      skipped.push({ placementId: d.placementId, chefName: d.chefName, reason: "conflict" });
-      continue;
-    }
-
-    // 2. Atomic flip draft → proposed. The WHERE guard means a concurrent
+    // Atomic flip draft → proposed. The WHERE guard means a concurrent
     //    publish/remove resolves to 0 rows here instead of double-notifying.
     //    An offer from a published week has no deadline: a stamp left over from an
     //    earlier offer to this chef would make the new one expired at once.
     const now = new Date();
-    const outcome = await withTx(async (tx) => {
+    const outcome = await withTx(async (tx): Promise<"gone" | Finding[] | Pick<PublishSkip, "reason" | "label">> => {
       await lockForPlacement(tx, d);
       const [shift] = await tx.select({ status: shifts.status }).from(shifts).where(eq(shifts.id, d.shiftId));
-      if (shift?.status === "cancelled") return "shift_cancelled";
-      const [block] = (await placementBlocks(tx, d.shiftId, [d.chefId])).get(d.chefId) ?? [];
-      if (block) return block.kind;
+      if (shift?.status === "cancelled") return { reason: "shift_cancelled", label: "dienst is geannuleerd" };
+      // No override on the bulk path: a chef who really must go passes through the shift page.
+      const found =
+        (await checkPlacement(tx, d.shiftId, [d.chefId], { alsoCount: ["proposed"] })).get(d.chefId) ?? [];
+      const blocking = found.filter(standsInTheWay);
+      if (blocking.length > 0) return { reason: skipReason(blocking[0]!.kind), label: inWords(blocking) };
       const flipped = await tx
         .update(placements)
         .set({
@@ -165,19 +143,17 @@ export async function publishDraftsForPeriod(args: {
         },
         tx,
       );
-      return "published";
+      return found;
     });
     if (outcome === "gone") continue;
-    if (outcome !== "published") {
-      skipped.push({
-        placementId: d.placementId,
-        chefName: d.chefName,
-        reason: outcome === "overlap" ? "conflict" : outcome,
-      });
+    const row = { placementId: d.placementId, chefName: d.chefName };
+    if (!Array.isArray(outcome)) {
+      skipped.push({ ...row, ...outcome });
       continue;
     }
+    if (outcome.length > 0) warned.push({ ...row, label: inWords(outcome) });
 
-    // 3. Notifications go out as ONE weekly digest per chef + per klant AFTER
+    // Notifications go out as ONE weekly digest per chef + per klant AFTER
     //    the loop — not N per-placement mails.
     publishedIds.push(d.placementId);
     published++;
@@ -191,7 +167,7 @@ export async function publishDraftsForPeriod(args: {
     );
   }
 
-  return { published, skipped, total: drafts.length };
+  return { published, skipped, warned, total: drafts.length };
 }
 
 /**
@@ -244,7 +220,13 @@ export async function clearDraftsForPeriod(args: {
  * the chef + klant confirmation mails). Sequential + best-effort; a stale row
  * just no-ops (changed=false).
  */
-export type ConfirmResult = { confirmed: number; total: number; blocked: number };
+export type ConfirmResult = {
+  confirmed: number;
+  total: number;
+  blocked: number;
+  /** The blocked ones, with everything that stands in the way in words for the office. */
+  skipped: { placementId: string; chefName: string; label: string }[];
+};
 
 export async function confirmAcceptedForPeriod(args: {
   startUtc: Date;
@@ -252,21 +234,23 @@ export async function confirmAcceptedForPeriod(args: {
   actorUserId: string;
 }): Promise<ConfirmResult> {
   const accepted = await db
-    .select({ placementId: placements.id })
+    .select({ placementId: placements.id, chefName: chefs.fullName })
     .from(placements)
     .innerJoin(shifts, eq(shifts.id, placements.shiftId))
+    .innerJoin(chefs, eq(chefs.id, placements.chefId))
     .where(
       and(
         eq(placements.status, "accepted"),
         gte(shifts.startsAt, args.startUtc),
         lt(shifts.startsAt, args.endUtc),
       ),
-    );
+    )
+    .orderBy(asc(shifts.startsAt), asc(chefs.fullName));
   let confirmed = 0;
-  let blocked = 0;
+  const skipped: ConfirmResult["skipped"] = [];
   for (const a of accepted) {
     // No override possible in a batch (no human reason): a chef who is blocked (documents,
-    // block list, another shift at that time, shift already full) is SKIPPED, and counted
+    // block list, another shift at that time, shift already full) is SKIPPED, and named
     // so the planner can see it rather than it vanishing silently.
     const res = await transitionPlacement({
       placementId: a.placementId,
@@ -276,9 +260,9 @@ export async function confirmAcceptedForPeriod(args: {
       // changed since the select resolves to changed:false, never a duplicate mail-cascade.
     });
     if (res.ok && res.changed) confirmed++;
-    else if (!res.ok && res.reason === "blocked") blocked++;
+    else if (!res.ok && res.reason === "blocked") skipped.push({ ...a, label: (res.blockers ?? []).join("; ") });
   }
-  return { confirmed, total: accepted.length, blocked };
+  return { confirmed, total: accepted.length, blocked: skipped.length, skipped };
 }
 
 /* ----- weekly publish digests (PR-PLANBORD-2) ------------------------------ */

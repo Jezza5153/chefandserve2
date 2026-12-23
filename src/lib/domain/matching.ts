@@ -10,7 +10,7 @@
  * function signature stable — UI never changes when AI ships.
  */
 
-import { and, eq, inArray, isNull, lte, ne, or, sql } from "drizzle-orm";
+import { and, eq, inArray, isNull, lte, or, sql } from "drizzle-orm";
 
 import { db } from "@/lib/db/client";
 import { withTx, type TxConn } from "@/lib/db/tx";
@@ -25,8 +25,17 @@ import {
 } from "@/lib/db/schema";
 import { getReliabilityForChefs, type ChefReliabilitySignal } from "@/lib/chef-events";
 import { recordAuditCore } from "@/lib/audit";
+import { BEDIENING_LADDER, meetsLevel, VAKNIVEAU_LADDER } from "@/lib/domain/chef-level";
 import { recipientsForClient } from "@/lib/domain/client-recipients";
-import { gateBlockers, lockForPlacement, overrideReason, placementBlocks } from "@/lib/domain/placement-guard";
+import {
+  checkPlacement,
+  lockForPlacement,
+  officeVerdict,
+  overrideReason,
+  programPassesOver,
+  type CheckOptions,
+  type Finding,
+} from "@/lib/domain/placement-guard";
 import { skillTagLabel, skillTagOverlap } from "@/lib/domain/skill-tags";
 import { getClientPrefsForChefs, type ChefClientPrefKind } from "@/lib/domain/chef-client-prefs";
 import { type LatLng } from "@/lib/domain/geo";
@@ -39,41 +48,17 @@ import { createNotification, notifyUser, recordEmailMessage } from "@/lib/integr
 import { ChefProposedKlantEmail } from "@/emails/ChefProposedKlantEmail";
 import { ShiftProposedEmail } from "@/emails/ShiftProposedEmail";
 
-/* ----- ladder (used for vakniveau scoring) -------------------------- */
-/** Higher index = more senior. Same level = perfect match. */
-const VAKNIVEAU_LADDER = [
-  "keukenhulp",
-  "commis",
-  "chef_de_partie",
-  "sous_chef",
-  "chef_de_cuisine",
-  "executive_chef",
-] as const;
+export { meetsLevel };
 
-const BEDIENING_LADDER = ["runner", "host", "bediening"] as const;
+/* ----- scoring helpers --------------------------------------------- */
 
+/** Only for their own role, so no ladder. */
 const SPECIALISTS = [
   "patissier",
   "banqueting",
   "breakfast",
   "roomservice",
 ] as const;
-
-/**
- * Is the chef at the level the shift asks for, or above it on the same ladder?
- * Specialists count for their own role only. No level known is a no.
- */
-export function meetsLevel(chefLevel: string | null, shiftLevel: string): boolean {
-  if (!chefLevel) return false;
-  if (chefLevel === shiftLevel) return true;
-  for (const ladder of [VAKNIVEAU_LADDER, BEDIENING_LADDER] as (readonly string[])[]) {
-    const asked = ladder.indexOf(shiftLevel);
-    if (asked !== -1) return ladder.indexOf(chefLevel) > asked;
-  }
-  return false;
-}
-
-/* ----- scoring helpers --------------------------------------------- */
 
 function vakniveauScore(chefLevel: string | null, shiftLevel: string): number {
   if (!chefLevel) return 0;
@@ -566,6 +551,8 @@ export type MatchResult = {
   };
   reasons: string[];
   warnings: string[];
+  /** What `checkPlacement` says about this chef on this shift. */
+  findings: Finding[];
 };
 
 /**
@@ -590,16 +577,18 @@ export function applyFavoriteBlockedOrder<T extends { chef: { id: string }; scor
 /**
  * Find the best chefs for a shift. Filters out:
  *   - Inactive / archived / soft-deleted chefs
- *   - Chefs explicitly blocked on shift date (chef_availability.available=false)
+ *   - Chefs who cannot work on the day of the shift, or are on another shift at that time.
+ *     A concept there counts as well; `alsoCount` adds offers.
  *   - Chefs already placed on this shift (no double-rows)
- *   - Chefs with conflicting placements on the same day (overlap detection)
+ *
+ * Everything else the check finds stays in the list, with a warning.
  *
  * Ranks remaining chefs by composite score (P3b: klant favorites up / blocked down when
  * MATCHING_FAVORITES_ENABLED). Returns top `limit` (default 10).
  */
 export async function findMatchesForShift(
   shiftId: string,
-  options: { limit?: number; includeOverqualified?: boolean } = {},
+  options: { limit?: number; includeOverqualified?: boolean } & CheckOptions = {},
 ): Promise<MatchResult[]> {
   const limit = options.limit ?? 10;
 
@@ -629,21 +618,18 @@ export async function findMatchesForShift(
       ),
     );
 
-  // 2. Exclude chefs blocked on this date. Match the chef's LOCAL (Amsterdam) calendar day
-  // — chefAvailability.date is stored as UTC-midnight of the local day, so truncating the
-  // shift's instant to its UTC day silently missed blocks for past-midnight / very-early
-  // shifts (local date ≠ UTC date).
-  const shiftDate = amsterdamCalendarDayUTC(shift.startsAt);
-  const availabilityRows = await db
-    .select({ chefId: chefAvailability.chefId, available: chefAvailability.available })
-    .from(chefAvailability)
-    .where(eq(chefAvailability.date, shiftDate));
-  const blockedSet = new Set(availabilityRows.filter((r) => !r.available).map((r) => r.chefId));
-  // FLYWHEEL: explicit available:true = the chef THEMSELF confirmed this day. The
+  // 2. FLYWHEEL: explicit available:true = the chef THEMSELF confirmed this day. The
   // confirm-strip copy promises "sta je hoger bij het matchen" — this is the read half
   // that makes that true. A flat +8 with a visible reason: enough to break the dense
   // score ties (composite quantises to ~60 values), never enough to beat a vakniveau gap.
-  const confirmedSet = new Set(availabilityRows.filter((r) => r.available).map((r) => r.chefId));
+  // The date is the Dutch day the shift starts, stored as UTC midnight.
+  const confirmedRows = await db
+    .select({ chefId: chefAvailability.chefId })
+    .from(chefAvailability)
+    .where(
+      and(eq(chefAvailability.date, amsterdamCalendarDayUTC(shift.startsAt)), eq(chefAvailability.available, true)),
+    );
+  const confirmedSet = new Set(confirmedRows.map((r) => r.chefId));
 
   // Oude-systeem historie bij DEZE klant. "Die heeft daar al eens gestaan" is the planner's
   // strongest human signal, and for the 204 migrated chefs it exists nowhere else — our own
@@ -685,22 +671,10 @@ export async function findMatchesForShift(
     .where(and(eq(placements.shiftId, shift.id), eq(placements.status, "rejected")));
   const rejectedSet = new Set(rejectedRows.map((r) => r.chefId));
 
-  // 4. Exclude chefs with conflicting confirmed placements that overlap in time
-  const conflictRows = await db
-    .select({ chefId: placements.chefId })
-    .from(placements)
-    .innerJoin(shifts, eq(shifts.id, placements.shiftId))
-    .where(
-      and(
-        ne(placements.shiftId, shift.id),
-        // PR-PLANBORD-1: a "draft" tentatively occupies the chef's time too, so an
-        // overlapping concept excludes them from suggestions (no self-double-booking).
-        inArray(placements.status, ["draft", "accepted", "confirmed"]),
-        // shift overlap: not (other.endsAt <= this.startsAt OR other.startsAt >= this.endsAt)
-        sql`NOT (${shifts.endsAt} <= ${shift.startsAt} OR ${shifts.startsAt} >= ${shift.endsAt})`,
-      ),
-    );
-  const conflictSet = new Set(conflictRows.map((r) => r.chefId));
+  // 4. May they work this shift? Somebody who is away or already busy then is no candidate.
+  const checked = await checkPlacement(db, shift.id, candidateChefs.map((c) => c.id), {
+    alsoCount: options.alsoCount ?? ["draft"],
+  });
 
   // CHEF-PR6: batch-load reliability for all candidates in ONE query (flag-gated;
   // when MATCHING_RELIABILITY_ENABLED is off the map is unused, so skip the query).
@@ -719,9 +693,9 @@ export async function findMatchesForShift(
   // 5. Score remaining candidates
   const results: MatchResult[] = [];
   for (const chef of candidateChefs) {
-    if (blockedSet.has(chef.id)) continue;
     if (placedSet.has(chef.id)) continue;
-    if (conflictSet.has(chef.id)) continue;
+    const findings = checked.get(chef.id) ?? [];
+    if (findings.some((f) => f.kind === "away" || f.kind === "overlap")) continue;
 
     const v = vakniveauScore(chef.vakniveau, shift.roleNeeded);
     const s = segmentScore(chef.segments, shift.segment);
@@ -797,6 +771,12 @@ export async function findMatchesForShift(
           : []),
       ],
       warnings: [
+        // The level and the block list have their own words below, and a full shift says
+        // nothing about this chef.
+        ...findings
+          .filter((f) => !["level", "full"].includes(f.kind))
+          .filter((f) => f.kind !== "client_blocked" || !klantBlockedSet.has(chef.id))
+          .map((f) => f.label),
         ...warnings,
         ...adj.warnings,
         ...rel.warnings,
@@ -804,6 +784,7 @@ export async function findMatchesForShift(
         ...(klantBlockedSet.has(chef.id) ? ["door klant geblokkeerd"] : []),
         ...(rejectedSet.has(chef.id) ? ["heeft deze dienst eerder afgewezen"] : []),
       ],
+      findings,
     });
   }
 
@@ -871,10 +852,11 @@ export async function isChefBlockedByShiftClient(shiftId: string, chefId: string
  * second notification fires. `proposed` covers a fresh row AND a re-proposal
  * that reset a prior rejected/cancelled/expired row back to `proposed`. */
 export type ProposeResult =
-  | { placementId: string; status: "proposed" | "already_proposed" }
-  /** The chef cannot be proposed (documents, the client's block list, another shift at that
-   *  time, shift already full) and no valid override was given. No placement was created.
-   *  `blockers` are Dutch labels for the office. */
+  /** `warnings`: what the office should know but need not solve, in Dutch. */
+  | { placementId: string; status: "proposed"; warnings: string[] }
+  | { placementId: string; status: "already_proposed" }
+  /** Something stands in the way (see `checkPlacement`) and no valid override was given, or no
+   *  reason helps. No placement was created. `blockers` are Dutch labels for the office. */
   | { status: "blocked"; blockers: string[] };
 
 /** P3a override: the office goes on anyway WITH a reason (audited).
@@ -936,7 +918,6 @@ export async function proposePlacement(
   const existing = await current(db);
   if (existing) return { placementId: existing, status: "already_proposed" };
 
-  const blockers = (await gateBlockers(shiftId, [chefId])).get(chefId) ?? [];
   // A human may push through WITH a reason (audited); the AI propose-tool passes no
   // override and can therefore never bypass a check.
   const reason = overrideReason(options.override);
@@ -950,10 +931,11 @@ export async function proposePlacement(
     const [shift] = await tx.select({ status: shifts.status }).from(shifts).where(eq(shifts.id, shiftId)).limit(1);
     // Nobody works a cancelled shift, so no reason gets past this one.
     if (shift?.status === "cancelled") return { status: "blocked", blockers: ["dienst is geannuleerd"] };
-    for (const block of (await placementBlocks(tx, shiftId, [chefId])).get(chefId) ?? []) {
-      blockers.push(block.label);
-    }
-    if (blockers.length > 0 && !reason) return { status: "blocked", blockers };
+    const { refused, blockers, warnings } = officeVerdict(
+      (await checkPlacement(tx, shiftId, [chefId])).get(chefId) ?? [],
+      reason,
+    );
+    if (refused) return { status: "blocked", blockers };
 
     // Insert-or-reset on the unique (chefId, shiftId) target. A prior
     // rejected/cancelled/expired row is reset to a clean `proposed` state.
@@ -1013,7 +995,7 @@ export async function proposePlacement(
       .update(shifts)
       .set({ status: "open", updatedAt: now })
       .where(and(eq(shifts.id, shiftId), eq(shifts.status, "request")));
-    return { placementId: placement.id, status: "proposed" };
+    return { placementId: placement.id, status: "proposed", warnings };
   });
   if (result.status !== "proposed") return result;
   const { placementId } = result;
@@ -1173,58 +1155,85 @@ export async function sendProposalNotifications(placementId: string): Promise<vo
  * shiftId) index) but: status = 'draft', NO notifications, NO shift recompute —
  * a draft is invisible to chef + klant and to shift-status until "Publiceer".
  * Refuses to overwrite a live or finished row.
+ *
+ * A person may draft anything that a reason could allow: the findings come back, and
+ * publishing asks again. A program may not: `pickedByProgram` keeps out every chef
+ * somebody should look at first. It also leaves a concept that is there alone, and adds
+ * nobody to a shift that has a chef for every place (`no_place`), also when two people
+ * fill the same week at the same moment.
  */
 export type DraftResult =
-  | { placementId: string; status: "draft" | "already_active" }
-  | { placementId: null; status: "shift_cancelled" };
+  | { placementId: string; status: "draft"; findings: Finding[] }
+  | { placementId: string; status: "already_active" }
+  | { placementId: null; status: "shift_cancelled" | "no_place" }
+  | { placementId: null; status: "refused"; findings: Finding[] };
 
 export async function draftPlacement(
   shiftId: string,
   chefId: string,
-  options: { proposedBy: string; matchScore?: number; notes?: string },
+  options: { proposedBy: string; matchScore?: number; notes?: string; pickedByProgram?: boolean },
 ): Promise<DraftResult> {
-  const [shift] = await db.select({ status: shifts.status }).from(shifts).where(eq(shifts.id, shiftId)).limit(1);
-  if (shift?.status === "cancelled") return { placementId: null, status: "shift_cancelled" };
+  return withTx(async (tx): Promise<DraftResult> => {
+    const current = () =>
+      tx
+        .select({ id: placements.id, status: placements.status })
+        .from(placements)
+        .where(and(eq(placements.shiftId, shiftId), eq(placements.chefId, chefId)));
+    await lockForPlacement(tx, { chefId, shiftId });
+    const [shift] = await tx
+      .select({ status: shifts.status, headcount: shifts.headcount })
+      .from(shifts)
+      .where(eq(shifts.id, shiftId))
+      .limit(1);
+    if (shift?.status === "cancelled") return { placementId: null, status: "shift_cancelled" };
 
-  const existing = await db
-    .select({ id: placements.id, status: placements.status })
-    .from(placements)
-    .where(and(eq(placements.shiftId, shiftId), eq(placements.chefId, chefId)))
-    .limit(1);
-  if (existing.length > 0 && !REOPENABLE.includes(existing[0].status)) {
-    return { placementId: existing[0].id, status: "already_active" };
-  }
+    const [existing] = await current();
+    if (existing && (!REOPENABLE.includes(existing.status) || (options.pickedByProgram && existing.status === "draft"))) {
+      return { placementId: existing.id, status: "already_active" };
+    }
+    if (options.pickedByProgram && shift) {
+      const taken = await tx.$count(
+        placements,
+        and(eq(placements.shiftId, shiftId), inArray(placements.status, ["draft", "proposed", "accepted", "confirmed"])),
+      );
+      if (taken >= shift.headcount) return { placementId: null, status: "no_place" };
+    }
 
-  const now = new Date();
-  const [placement] = await db
-    .insert(placements)
-    .values({
-      shiftId,
-      chefId,
-      status: "draft",
-      proposedBy: options.proposedBy,
-      matchScore: options.matchScore ?? null,
-      notes: options.notes ?? null,
-    })
-    .onConflictDoUpdate({
-      target: [placements.chefId, placements.shiftId],
-      set: {
+    const checked = await checkPlacement(tx, shiftId, [chefId], { alsoCount: ["draft", "proposed"] });
+    const findings = checked.get(chefId) ?? [];
+    const refuses = options.pickedByProgram ? programPassesOver : (f: Finding) => f.weight === "stop";
+    if (findings.some(refuses)) return { placementId: null, status: "refused", findings };
+
+    const now = new Date();
+    const [placement] = await tx
+      .insert(placements)
+      .values({
+        shiftId,
+        chefId,
         status: "draft",
         proposedBy: options.proposedBy,
         matchScore: options.matchScore ?? null,
         notes: options.notes ?? null,
-        // Re-drafting a prior rejected/cancelled row clears its lifecycle stamps.
-        respondedAt: null,
-        confirmedAt: null,
-        cancelledAt: null,
-        completedAt: null,
-        updatedAt: now,
-      },
-      setWhere: inArray(placements.status, REOPENABLE),
-    })
-    .returning({ id: placements.id });
-  // Between the check and this write the chef got a live offer: leave that alone.
-  if (!placement) return draftPlacement(shiftId, chefId, options);
-
-  return { placementId: placement.id, status: "draft" };
+      })
+      .onConflictDoUpdate({
+        target: [placements.chefId, placements.shiftId],
+        set: {
+          status: "draft",
+          proposedBy: options.proposedBy,
+          matchScore: options.matchScore ?? null,
+          notes: options.notes ?? null,
+          // Re-drafting a prior rejected/cancelled row clears its lifecycle stamps.
+          respondedAt: null,
+          confirmedAt: null,
+          cancelledAt: null,
+          completedAt: null,
+          updatedAt: now,
+        },
+        setWhere: inArray(placements.status, REOPENABLE),
+      })
+      .returning({ id: placements.id });
+    // Between the check and this write the chef got a live offer: leave that alone.
+    if (!placement) return { placementId: (await current())[0]!.id, status: "already_active" };
+    return { placementId: placement.id, status: "draft", findings };
+  });
 }
