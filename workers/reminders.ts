@@ -201,6 +201,35 @@ function emailContent(rule: Rule, c: Candidate): { subject: string; body: string
   }
 }
 
+const APP = process.env.NEXT_PUBLIC_APP_URL ?? "https://chefandserve2.vercel.app";
+
+/** What the chef reads about the own paper, and where the chef goes. The other text is for the office. */
+function forTheChef(rule: Rule, c: Candidate): { subject: string; body: string; path: string } {
+  const paper = { id_document_expiry: "Je ID-bewijs", certificate_expiry: "Je certificaat" }[rule.trigger_type];
+  if (!paper) return { ...emailContent(rule, c), path: "/chef" };
+  return {
+    subject: `${paper} verloopt binnenkort`,
+    body: `Zet een nieuw exemplaar bij Mijn documenten. ${paper} verloopt op ${c.targetDate}.`,
+    path: "/chef/documenten",
+  };
+}
+
+/** `document-expiry.ts` told the chef about this paper before this rule was there. Once is enough. */
+async function chefHeard(rule: Rule, c: Candidate): Promise<boolean> {
+  if (!c.chefUserId || !["id_document_expiry", "certificate_expiry"].includes(rule.trigger_type)) return false;
+  const isId = rule.trigger_type === "id_document_expiry";
+  const earlier = await sql`
+    SELECT 1 FROM notifications n
+    JOIN chef_documents d ON d.id::text = n.entity_id
+    WHERE n.user_id = ${c.chefUserId} AND n.entity_type = 'chef_document' AND n.type = 'document_expiring_soon'
+      AND (d.expires_at AT TIME ZONE ${TZ})::date = ${c.targetDate}::date
+      AND ((${isId}::boolean AND d.type IN ('id_document', 'id_copy_front', 'id_copy_back'))
+        OR d.id::text = ${c.occurrenceKey.split(":")[0]!})
+    LIMIT 1
+  `;
+  return earlier.length > 0;
+}
+
 async function main() {
   if (!ENABLED) {
     log("reminders: disabled (set REMINDERS_ENABLED=true to activate)");
@@ -218,14 +247,16 @@ async function main() {
       const candidates = await findCandidates(rule, today);
       for (const c of candidates) {
         // Resolve recipients (emails) + in-app user ids.
+        const tellChef = rule.notify_subject_chef && !(await chefHeard(rule, c));
+        const chefEmail = tellChef ? c.chefEmail?.trim().toLowerCase() : undefined;
         const emailSet = new Set<string>();
         for (const e of rule.recipients) emailSet.add(e);
         for (const e of await expandRoleEmails(rule.recipient_roles)) emailSet.add(e);
-        if (rule.notify_subject_chef && c.chefEmail) emailSet.add(c.chefEmail);
+        if (chefEmail) emailSet.add(chefEmail);
         const emails = [...emailSet].map((e) => e.trim().toLowerCase()).filter((e) => EMAIL_RE.test(e));
 
         const userIdSet = new Set<string>();
-        if (rule.notify_subject_chef && c.chefUserId) userIdSet.add(c.chefUserId);
+        if (tellChef && c.chefUserId) userIdSet.add(c.chefUserId);
         for (const id of await expandRoleUserIds(rule.recipient_roles)) userIdSet.add(id);
         const userIds = [...userIdSet];
 
@@ -256,14 +287,16 @@ async function main() {
         }
 
         const { subject, body } = emailContent(rule, c);
+        const own = forTheChef(rule, c);
 
         // sendPlainEmail never throws — it returns { ok, error }. Count failures so
         // we don't record a green 'sent' when nothing was actually delivered.
         let emailFailures = 0;
         if (wantsEmail) {
           const html = `<div><p>${body}</p><p style="color:#888;font-size:12px">Herinnering: ${rule.name} · ${Number(rule.lead_days) || 0} dag(en) vooraf</p></div>`;
+          const ownHtml = `<div><p>${own.body}</p><p><a href="${APP}${own.path}">Open de app</a></p></div>`;
           for (const to of emails) {
-            const res = await sendPlainEmail(to, subject, html);
+            const res = to === chefEmail ? await sendPlainEmail(to, own.subject, ownHtml) : await sendPlainEmail(to, subject, html);
             if (!res.ok) {
               emailFailures++;
               log(`reminders: email to ${to} failed for rule '${rule.name}': ${res.error ?? "unknown"}`);
@@ -272,10 +305,12 @@ async function main() {
         }
         let inAppDelivered = 0;
         if (wantsInApp) {
+          const office = { subject, body, path: c.chefId ? `/admin/business/chefs/${c.chefId}` : "/admin/business" };
           for (const uid of userIds) {
+            const read = uid === c.chefUserId ? own : office;
             await sql`
               INSERT INTO notifications (user_id, type, title, body, action_url, entity_type, entity_id)
-              VALUES (${uid}, 'reminder', ${subject}, ${body}, ${c.chefId ? `/admin/business/chefs/${c.chefId}` : "/admin/business"}, 'reminder_rules', ${rule.id})
+              VALUES (${uid}, 'reminder', ${read.subject}, ${read.body}, ${read.path}, 'reminder_rules', ${rule.id})
             `;
             inAppDelivered++;
           }

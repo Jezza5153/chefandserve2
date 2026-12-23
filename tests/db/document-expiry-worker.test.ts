@@ -7,7 +7,7 @@ import { afterEach, test, type TestContext } from "node:test";
 import { eq } from "drizzle-orm";
 
 import { db } from "@/lib/db/client";
-import { auditLog, chefDocuments, notifications } from "@/lib/db/schema";
+import { auditLog, chefDocuments, notifications, reminderRules, roles, userRoles } from "@/lib/db/schema";
 import { addDaysToKey, amsterdamDayKey, formatDutchDay, parseDutchDateTime } from "@/lib/dutch-time";
 
 import { useDatabase } from "../_support/db";
@@ -16,15 +16,18 @@ import { mails, stubModule } from "../_support/preload";
 
 useDatabase();
 stubModule("dotenv", { config: () => ({}) });
-afterEach(() => void delete process.env.DOCUMENT_CHEF_MESSAGES_ENABLED);
+const MAIL = { RESEND_API_KEY: "test", RESEND_FROM_EMAIL: "Test <test@test.invalid>", APP_ENV: "production" };
+afterEach(() => {
+  for (const name of ["DOCUMENT_CHEF_MESSAGES_ENABLED", "REMINDERS_ENABLED"]) delete process.env[name];
+});
 
 const load = createRequire(join(process.cwd(), "workers/_"));
-async function run(t: TestContext) {
+async function run(t: TestContext, job: "document-expiry" | "reminders" = "document-expiry") {
   const exit = new Promise<number>((resolve) => {
     t.mock.method(process, "exit", ((code: number) => resolve(code)) as never);
   });
-  delete load.cache[load.resolve("./document-expiry")];
-  load("./document-expiry");
+  delete load.cache[load.resolve(`./${job}`)];
+  load(`./${job}`);
   assert.equal(await exit, 0);
   await new Promise((resolve) => setImmediate(resolve));
 }
@@ -98,4 +101,102 @@ test("nothing is said about an ID that a newer one replaced", async (t) => {
   await run(t);
   assert.deepEqual(await chef.states(), ["expired", "verified", "verified"]);
   assert.deepEqual(await chef.told(), []);
+});
+
+/* ----- together with the reminder rules of the office ----------------------------- */
+
+type Rule = Partial<typeof reminderRules.$inferInsert>;
+const rule = (triggerType: "id_document_expiry" | "certificate_expiry", leadDays: number, v: Rule = {}) =>
+  db.insert(reminderRules).values({ name: "Regel van kantoor", triggerType, leadDays, channel: "in_app", notifySubjectChef: true, ...v });
+/** A night: first the documents, half an hour later the rules. */
+async function night(t: TestContext) {
+  await run(t);
+  await run(t, "reminders");
+}
+function bothOn() {
+  process.env.DOCUMENT_CHEF_MESSAGES_ENABLED = process.env.REMINDERS_ENABLED = "true";
+}
+const titles = async (chef: Awaited<ReturnType<typeof chefWith>>) => (await chef.told()).map(([title]) => title);
+
+test("a chef hears about one paper once: from the rule when that is on, now or on a later day", async (t) => {
+  bothOn();
+  await rule("id_document_expiry", 10);
+  await rule("certificate_expiry", 5);
+  const today = await chefWith(day(10), ["id_copy_front", 10], ["id_copy_back", 10]);
+  const later = await chefWith(day(25), ["id_document", 25]);
+  const certificate = await chefWith(null, ["certificate", 5], ["bank_card", 5]);
+  await night(t);
+  await night(t);
+  assert.deepEqual(await today.told(), [
+    ["Je ID-bewijs verloopt binnenkort", `Zet een nieuw exemplaar bij Mijn documenten. Je ID-bewijs verloopt op ${day(10)}.`, "/chef/documenten"],
+  ]);
+  assert.deepEqual(await later.told(), [], "the rule tells it in fifteen days");
+  assert.deepEqual((await titles(certificate)).sort(), ["De kopie van je bankpas verloopt binnen 5 dagen", "Je certificaat verloopt binnenkort"]);
+});
+
+test("what a rule told, is not told again when the paper is over", async (t) => {
+  bothOn();
+  await rule("certificate_expiry", 0);
+  const chef = await chefWith(null, ["certificate", 0]);
+  await night(t);
+  assert.deepEqual(await titles(chef), ["Je certificaat verloopt binnenkort"]);
+  await db.update(chefDocuments).set({ expiresAt: parseDutchDateTime(day(-1), "12:00") });
+  const { reminderSends } = await import("@/lib/db/schema");
+  await db.update(reminderSends).set({ occurrenceKey: `${chef.ids[0]}:${day(-1)}`, targetDate: day(-1) });
+  await night(t);
+  assert.deepEqual([await chef.states(), await titles(chef)], [["expired"], ["Je certificaat verloopt binnenkort"]]);
+});
+
+test("without a rule that reaches this chef in time, the chef still hears it from the documents", async (t) => {
+  bothOn();
+  await rule("id_document_expiry", 10, { enabled: false });
+  await rule("id_document_expiry", 10, { notifySubjectChef: false });
+  await rule("certificate_expiry", 20);
+  const chef = await chefWith(day(10), ["id_document", 10], ["certificate", 5]);
+  await night(t);
+  assert.deepEqual((await titles(chef)).sort(), ["Je ID-bewijs verloopt binnen 10 dagen", "Je certificaat verloopt binnen 5 dagen"]);
+
+  delete process.env.REMINDERS_ENABLED;
+  await db.delete(reminderRules);
+  await rule("id_document_expiry", 10);
+  const off = await chefWith(day(10), ["id_document", 10]);
+  await run(t);
+  assert.deepEqual(await titles(off), ["Je ID-bewijs verloopt binnen 10 dagen"], "the rules are switched off as a whole");
+});
+
+test("a chef who was told before the rules went on, is not told again; the office is", async (t) => {
+  Object.assign(process.env, MAIL);
+  t.after(() => Object.keys(MAIL).forEach((name) => delete process.env[name]));
+  process.env.DOCUMENT_CHEF_MESSAGES_ENABLED = "true";
+  const [role] = await db.insert(roles).values({ key: "owner", label: "Eigenaar" }).returning();
+  const boss = await makeUser({ status: "active" });
+  await db.insert(userRoles).values({ userId: boss.id, roleId: role!.id });
+  const chef = await chefWith(day(10), ["id_copy_front", 10], ["certificate", 10]);
+  await run(t);
+  const before = await titles(chef);
+  assert.equal(before.length, 2);
+
+  process.env.REMINDERS_ENABLED = "true";
+  for (const trigger of ["id_document_expiry", "certificate_expiry"] as const) await rule(trigger, 10, { channel: "both", recipientRoles: ["owner"] });
+  await night(t);
+  assert.deepEqual(await titles(chef), before);
+  const office = await db.select().from(notifications).where(eq(notifications.userId, boss.id));
+  assert.equal(office.length, 2);
+  assert.ok(office.every((n) => n.actionUrl!.startsWith("/admin/business/chefs/")));
+  assert.deepEqual([...new Set(mails.flatMap((mail) => mail.to))], [boss.email]);
+});
+
+test("the mail of a rule sends the chef to the own documents, and the office to the chef", async (t) => {
+  Object.assign(process.env, MAIL);
+  t.after(() => Object.keys(MAIL).forEach((name) => delete process.env[name]));
+  bothOn();
+  await rule("certificate_expiry", 3, { channel: "email", recipients: ["kantoor@test.invalid"] });
+  await chefWith(null, ["certificate", 3]);
+  await night(t);
+  const [toOffice, toChef] = [true, false].map((office) => mails.filter((mail) => mail.to.includes("kantoor@test.invalid") === office));
+  assert.equal(toOffice!.length + toChef!.length, 2);
+  assert.match(toChef![0]!.subject, /^Je certificaat verloopt binnenkort/);
+  assert.match(toChef![0]!.html, /\/chef\/documenten/);
+  assert.doesNotMatch(toChef![0]!.html, /Regel van kantoor|\/admin/);
+  assert.match(toOffice![0]!.html, /Regel van kantoor/);
 });

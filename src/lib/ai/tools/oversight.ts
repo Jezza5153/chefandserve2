@@ -8,7 +8,7 @@ import { z } from "zod";
 
 import { chefIdField, limitField } from "@/lib/ai/tools/fields";
 import { defineTool } from "@/lib/ai/tools/registry";
-import { searchAudit, chefDocumentsForAi, expiringDocumentsForAi, listPrivacyRequestsForAi, emailStatusForAi, payrollBatchesForAi } from "@/lib/ai/read-model/oversight";
+import { searchAudit, chefDocumentsForAi, documentsToReviewForAi, expiringDocumentsForAi, listPrivacyRequestsForAi, emailStatusForAi, payrollBatchesForAi } from "@/lib/ai/read-model/oversight";
 
 export const auditSearch = defineTool({
   name: "audit.search",
@@ -61,7 +61,7 @@ export const documentsExpiring = defineTool({
   name: "documents.expiring",
   title: "Verlopende documenten",
   description:
-    "Documenten van ALLE chefs die al verlopen zijn of binnenkort verlopen, de meest dringende eerst: chef met chefId, soort (ID, certificaat), status en verloopdatum. Nooit het bestand zelf. Voor 'wie heeft een verlopen certificaat / welke documenten verlopen binnenkort'. Niet voor één chef (documents.list_for_chef) of documenten die er nooit waren (onboarding.missing). Read-only.",
+    "Documenten van ALLE chefs die al verlopen zijn of binnenkort verlopen, de meest dringende eerst: chef met chefId, soort (ID, certificaat), status en verloopdatum. Nooit het bestand zelf. Voor 'wie heeft een verlopen certificaat / welke documenten verlopen binnenkort'. Niet voor één chef (documents.list_for_chef), documenten die er nooit waren (onboarding.missing) of wat nog op controle wacht (documents.to_review). Read-only.",
   risk: "read",
   permission: { resource: "chefs", action: "read" },
   input: z.object({
@@ -78,6 +78,27 @@ export const documentsExpiring = defineTool({
         rows.length === 0
           ? `Geen documenten die binnen ${days} dagen verlopen. 👍`
           : `${rows.length} document(en) verlopen binnen ${days} dagen${expired > 0 ? ` — ⚠ waarvan ${expired} al verlopen` : ""}.`,
+    };
+  },
+});
+
+export const documentsToReview = defineTool({
+  name: "documents.to_review",
+  title: "Documenten te controleren",
+  description:
+    "Documenten van ALLE chefs die op controle door kantoor wachten: chef met chefId, soort (ID, certificaat), hoe lang het wacht en de eerste dienst als de chef binnen twee weken werkt; die staan bovenaan, daarna wat het langst wacht. Hetzelfde getal als op het startscherm. Goedkeuren of afkeuren kan alleen op de chefpagina, want daarvoor moet iemand het document zien. Voor 'welke papieren moet ik nog nakijken'. Niet voor documenten die aflopen (documents.expiring), alle documenten van één chef (documents.list_for_chef) of gegevens die een chef nog moet insturen (onboarding.missing). Read-only.",
+  risk: "read",
+  permission: { resource: "chefs", action: "read" },
+  input: z.object({ limit: limitField(100, 30) }),
+  run: async (input) => {
+    const data = await documentsToReviewForAi(input.limit ?? 30);
+    const soon = data.werkt_binnen_twee_weken;
+    return {
+      data,
+      summary:
+        data.count === 0
+          ? "Er wacht geen document op controle."
+          : `${data.count} document(en) te controleren${soon > 0 ? `, waarvan ${soon} van een chef die binnen twee weken werkt` : ""}. Dat doe je op de pagina "Documenten te controleren".`,
     };
   },
 });

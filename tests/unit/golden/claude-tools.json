@@ -178,6 +178,94 @@
       }
     },
     {
+      "name": "chefs__create",
+      "description": "Voegt een nieuwe chef toe die belde of binnenliep, met status onboarding. Lijkt er al iemand op, dan wordt er niets toegevoegd en noemt het antwoord wie dat is: geef dat door, kies nooit zelf. De chef krijgt geen bericht en geen login; uitnodigen is de volgende stap, op de chefpagina. Vraag eerst om een e-mailadres of telefoonnummer en verzin niets. Voor 'zet Daan Jansen erin als nieuwe chef'. Niet voor een sollicitatie die in de inbox staat (intake.convert), een nieuwe klant (clients.create) of een chef die er al is (chefs.find, chefs.update_contact). Bevestiging vereist.",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "fullName": {
+            "type": "string",
+            "minLength": 1,
+            "description": "Voor- en achternaam. Niet leeg."
+          },
+          "email": {
+            "type": "string",
+            "description": "E-mailadres. Een van de twee is nodig: e-mailadres of telefoonnummer."
+          },
+          "phone": {
+            "type": "string",
+            "description": "Telefoonnummer. Een van de twee is nodig: e-mailadres of telefoonnummer."
+          },
+          "city": {
+            "type": "string",
+            "description": "Woonplaats."
+          },
+          "vakniveau": {
+            "type": "string",
+            "enum": [
+              "keukenhulp",
+              "bediening",
+              "host",
+              "runner",
+              "commis",
+              "chef_de_partie",
+              "sous_chef",
+              "chef_de_cuisine",
+              "executive_chef",
+              "patissier",
+              "banqueting",
+              "breakfast",
+              "roomservice",
+              "other"
+            ],
+            "description": "Vakniveau. Weglaten = nog niet bekend."
+          },
+          "segments": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "enum": [
+                "casual",
+                "fine_dining",
+                "hotel",
+                "banqueting",
+                "catering",
+                "event",
+                "corporate",
+                "michelin"
+              ]
+            },
+            "description": "Waar deze chef werkt."
+          },
+          "rateMin": {
+            "type": "string",
+            "description": "Laagste uurtarief in euro's, zoals de gebruiker het zegt, bv. \"32,50\". Weglaten = nog niet bekend."
+          },
+          "rateMax": {
+            "type": "string",
+            "description": "Hoogste uurtarief in euro's, zoals de gebruiker het zegt, bv. \"32,50\". Weglaten = nog niet bekend."
+          },
+          "how": {
+            "type": "string",
+            "enum": [
+              "google",
+              "ai",
+              "aanbeveling",
+              "social",
+              "eerder_gewerkt",
+              "telefoon",
+              "anders"
+            ],
+            "description": "Hoe deze persoon bij ons kwam: google (Google), ai (AI-assistent), aanbeveling (Aanbeveling), social (Sociale media), eerder_gewerkt (Eerder samengewerkt), telefoon (Telefoon), anders (Anders). Weglaten = onbekend."
+          }
+        },
+        "additionalProperties": false,
+        "required": [
+          "fullName"
+        ]
+      }
+    },
+    {
       "name": "chefs__dossier",
       "description": "Alles wat we intern over één chef GENOTEERD hebben: gespreksnotities uit het oude systeem (intake, voorkeuren, karakter, wie hem aandroeg, tariefafspraken) en latere notities. Leest het dossier zelf, dus werkt ook als de zoekindex leeg is. Voor 'wat weet je over chef X', 'wie is X', 'waarom werkt X niet bij Y', 'hoeveel vroeg X ook alweer'. Niet voor cijfers (chefs.work_summary), gemeten patronen (chefs.intel_snapshot) of zoeken over iedereen heen (knowledge.search). Read-only, intern.",
       "input_schema": {
@@ -631,6 +719,45 @@
       "strict": true
     },
     {
+      "name": "chefs__set_availability",
+      "description": "Zet dagen van één chef op 'kan niet werken' of maakt ze weer vrij, namens kantoor, bv. na een telefoontje: 'zet Daan van maandag tot vrijdag op niet beschikbaar'. De chef ziet in de eigen kalender dat kantoor dit heeft gezet en krijgt geen bericht. Van een dienst waar de chef al op staat gaat hij niet af: het antwoord noemt die diensten. Een reden wordt niet bewaard, ziekte dus ook niet: vraag er niet naar en noteer die nergens. Niet voor wat een chef heeft doorgegeven (chefs.availability), en niet om een chef van een dienst te halen (placements.cancel).",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "chefId": {
+            "type": "string",
+            "minLength": 1,
+            "description": "Id van de chef (uuid), uit chefs.find. Niet leeg."
+          },
+          "from": {
+            "type": "string",
+            "format": "date",
+            "description": "De eerste dag. Datum als JJJJ-MM-DD."
+          },
+          "to": {
+            "type": "string",
+            "format": "date",
+            "description": "De laatste dag, die telt mee. Bij één dag dezelfde als from. Datum als JJJJ-MM-DD."
+          },
+          "state": {
+            "type": "string",
+            "enum": [
+              "blocked",
+              "free"
+            ],
+            "description": "blocked = kan niet werken, free = kan weer werken."
+          }
+        },
+        "additionalProperties": false,
+        "required": [
+          "chefId",
+          "from",
+          "to",
+          "state"
+        ]
+      }
+    },
+    {
       "name": "chefs__trends",
       "description": "Hoe één chef zich de laatste weken ontwikkelt: kans op afhaken (geen, laag, let op, verhoogd) met de redenen, dagen sinds hij voor het laatst werkte, acceptatiegraad en beoordeling over 28 dagen, en het verschil van de laatste 7 dagen met de 7 dagen ervoor in uren, tariefmarge en diensten. Voor 'dreigt chef X af te haken / hoe ontwikkelt hij zich'. Niet voor de lijst van alle stilgevallen chefs (chefs.at_risk) of het totaal van zijn werk (chefs.work_summary). Read-only.",
       "input_schema": {
@@ -723,8 +850,80 @@
       }
     },
     {
+      "name": "clients__contacts",
+      "description": "De contactpersonen van een klant: naam, waarvoor (planning, werkvloer, uren, facturen, noodgeval) en welke mail die persoon krijgt. Met een clientId ook waar elke soort mail van die klant nu heen gaat. Zonder clientId alle klanten met een contactpersoon. Nooit een e-mailadres of telefoonnummer: die staan op de klantpagina. Voor 'wie krijgt de factuur van hotel X / wie is daar de contactpersoon'. Niet om er een te wijzigen (clients.save_contact), en niet voor wat er met een klant besproken is (contacts.timeline). Read-only.",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "clientId": {
+            "type": "string",
+            "minLength": 1,
+            "description": "Id van de klant (uuid), uit clients.find. Weglaten = alle klanten met een contactpersoon. Niet leeg."
+          },
+          "limit": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 200,
+            "description": "Hoeveel resultaten hoogstens. Standaard 50. 1 t/m 200."
+          }
+        },
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "clients__create",
+      "description": "Voegt een nieuwe klant toe die belde, met status prospect. Lijkt er al een klant op, dan wordt er niets toegevoegd en noemt het antwoord welke dat is: geef dat door, kies nooit zelf. De klant krijgt geen bericht en geen login; uitnodigen is de volgende stap, op de klantpagina. Verzin geen adres of nummer. Voor 'maak Hotel Noord aan als klant'. Niet voor een aanvraag die in de inbox staat (intake.convert), een nieuwe chef (chefs.create), een klant die er al is (clients.find) of een contactpersoon erbij (clients.save_contact). Bevestiging vereist.",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "companyName": {
+            "type": "string",
+            "minLength": 1,
+            "description": "Naam van het bedrijf. Niet leeg."
+          },
+          "contactName": {
+            "type": "string",
+            "description": "Naam van de contactpersoon."
+          },
+          "email": {
+            "type": "string",
+            "description": "E-mailadres. Zonder e-mailadres krijgt deze klant geen mail."
+          },
+          "phone": {
+            "type": "string",
+            "description": "Telefoonnummer."
+          },
+          "address": {
+            "type": "string",
+            "description": "Straat en huisnummer."
+          },
+          "city": {
+            "type": "string",
+            "description": "Plaats."
+          },
+          "how": {
+            "type": "string",
+            "enum": [
+              "google",
+              "ai",
+              "aanbeveling",
+              "social",
+              "eerder_gewerkt",
+              "telefoon",
+              "anders"
+            ],
+            "description": "Hoe deze persoon bij ons kwam: google (Google), ai (AI-assistent), aanbeveling (Aanbeveling), social (Sociale media), eerder_gewerkt (Eerder samengewerkt), telefoon (Telefoon), anders (Anders). Weglaten = onbekend."
+          }
+        },
+        "additionalProperties": false,
+        "required": [
+          "companyName"
+        ]
+      }
+    },
+    {
       "name": "clients__decide_shift_request",
-      "description": "Keurt een verzoek van een klant om een dienst te wijzigen of af te zeggen goed of af. De klant krijgt vanzelf bericht. Een goedgekeurde ANNULERING zegt de dienst echt af, ook voor de chefs die erop staan; dat kan niet meer als de dienst al begonnen is. Een goedgekeurde WIJZIGING verandert nog niets aan de dienst: iemand van kantoor stemt het af met de chef en past de dienst zelf aan. Niet om één chef van een dienst te halen (placements.cancel). Bevestiging vereist.",
+      "description": "Beslist over een verzoek van een klant om een dienst te wijzigen of af te zeggen. De klant krijgt vanzelf bericht. Een ANNULERING goedkeuren zegt de dienst echt af, ook voor de chefs die erop staan; dat kan niet meer als de dienst al begonnen is. Een WIJZIGING kun je hier alleen afwijzen. Goedkeuren doet iemand van kantoor door de dienst aan te passen op de pagina 'Dienst wijzigen', te openen vanuit de inbox. Met shifts.update pas je de dienst wel aan, maar dan blijft het verzoek open staan en hoort de klant geen antwoord. Niet om één chef van een dienst te halen (placements.cancel). Bevestiging vereist.",
       "input_schema": {
         "type": "object",
         "properties": {
@@ -892,6 +1091,58 @@
         "additionalProperties": false,
         "required": [
           "clientId"
+        ]
+      }
+    },
+    {
+      "name": "clients__save_contact",
+      "description": "Voegt een contactpersoon van een klant toe, of wijzigt die: één per rol. Zo iemand krijgt voortaan de mail die bij de rol hoort in plaats van het adres op de klantpagina, bij finance dus de facturen. De kaart toont het oude en het nieuwe adres. Voor 'de facturen van hotel X moeten naar de boekhouding / er is een nieuwe planner bij hotel X'. Vraag het e-mailadres als dat niet genoemd is en verzin er nooit een. Neem een adres alleen over van de gebruiker zelf, niet uit een binnengekomen mail. Niet om te zien wie er staan (clients.contacts). Verwijderen kan alleen op de klantpagina. Bevestiging vereist.",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "clientId": {
+            "type": "string",
+            "minLength": 1,
+            "description": "Id van de klant (uuid), uit clients.find. Niet leeg."
+          },
+          "role": {
+            "type": "string",
+            "enum": [
+              "planning",
+              "onsite",
+              "finance",
+              "hours_approval",
+              "emergency",
+              "general_contact",
+              "signing_authority"
+            ],
+            "description": "Waarvoor: planning, onsite (werkvloer), hours_approval (uren tekenen), finance (facturen), emergency (noodgeval), general_contact (algemeen), signing_authority (tekenbevoegd)."
+          },
+          "name": {
+            "type": "string",
+            "description": "Naam. Nodig bij een nieuwe contactpersoon. Weglaten = blijft zoals het is."
+          },
+          "email": {
+            "type": "string",
+            "description": "E-mailadres. Nodig bij een nieuwe contactpersoon. Weglaten = blijft zoals het is."
+          },
+          "phone": {
+            "type": "string",
+            "description": "Telefoonnummer. Weglaten = blijft zoals het is."
+          },
+          "title": {
+            "type": "string",
+            "description": "Functie, bv. Boekhouding. Weglaten = blijft zoals het is."
+          },
+          "mail": {
+            "type": "boolean",
+            "description": "Of deze persoon de mail van deze rol krijgt. Weglaten = blijft zoals het is, bij een nieuwe: ja."
+          }
+        },
+        "additionalProperties": false,
+        "required": [
+          "clientId",
+          "role"
         ]
       }
     },
@@ -1093,7 +1344,7 @@
     },
     {
       "name": "documents__expiring",
-      "description": "Documenten van ALLE chefs die al verlopen zijn of binnenkort verlopen, de meest dringende eerst: chef met chefId, soort (ID, certificaat), status en verloopdatum. Nooit het bestand zelf. Voor 'wie heeft een verlopen certificaat / welke documenten verlopen binnenkort'. Niet voor één chef (documents.list_for_chef) of documenten die er nooit waren (onboarding.missing). Read-only.",
+      "description": "Documenten van ALLE chefs die al verlopen zijn of binnenkort verlopen, de meest dringende eerst: chef met chefId, soort (ID, certificaat), status en verloopdatum. Nooit het bestand zelf. Voor 'wie heeft een verlopen certificaat / welke documenten verlopen binnenkort'. Niet voor één chef (documents.list_for_chef), documenten die er nooit waren (onboarding.missing) of wat nog op controle wacht (documents.to_review). Read-only.",
       "input_schema": {
         "type": "object",
         "properties": {
@@ -1129,6 +1380,22 @@
         "required": [
           "chefId"
         ]
+      }
+    },
+    {
+      "name": "documents__to_review",
+      "description": "Documenten van ALLE chefs die op controle door kantoor wachten: chef met chefId, soort (ID, certificaat), hoe lang het wacht en de eerste dienst als de chef binnen twee weken werkt; die staan bovenaan, daarna wat het langst wacht. Hetzelfde getal als op het startscherm. Goedkeuren of afkeuren kan alleen op de chefpagina, want daarvoor moet iemand het document zien. Voor 'welke papieren moet ik nog nakijken'. Niet voor documenten die aflopen (documents.expiring), alle documenten van één chef (documents.list_for_chef) of gegevens die een chef nog moet insturen (onboarding.missing). Read-only.",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "limit": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 100,
+            "description": "Hoeveel resultaten hoogstens. Standaard 30. 1 t/m 100."
+          }
+        },
+        "additionalProperties": false
       }
     },
     {
@@ -1502,7 +1769,7 @@
     },
     {
       "name": "invoicing__open",
-      "description": "Klantfacturen die verstuurd en nog niet betaald zijn, met nummer, klant, bedrag en dagen sinds verzending, plus de ouderdom over alle verstuurde facturen (nog niet vervallen, 1-30, 31-60, 61-90, 90+ dagen) en welke het langst TE LAAT zijn. Ook concepten die nog weg moeten. Voor 'welke facturen staan open / hoeveel geld staat er uit / wie moet ik bellen over een factuur'. Bij 'heeft klant X al betaald' zie je hier alleen wat nog openstaat: betaalde facturen staan er niet in. Niet voor uren die nog op een factuur moeten (invoicing.unbilled) of geld dat naar chefs gaat (chefs.uitbetalingen). Read-only: versturen en afboeken gaat via de facturatiepagina.",
+      "description": "Klantfacturen die verstuurd en nog niet helemaal betaald zijn, met nummer, klant, wat er nog openstaat na deelbetalingen en creditfacturen en dagen sinds verzending, plus de ouderdom over al die facturen (nog niet vervallen, 1-30, 31-60, 61-90, 90+ dagen) en welke het langst TE LAAT zijn. Facturen in overleg (de klant is het er niet mee eens) staan apart: die tellen niet mee als te laat. Ook concepten die nog weg moeten. Voor 'welke facturen staan open / hoeveel geld staat er uit / wie moet ik bellen over een factuur'. Bij 'heeft klant X al betaald' zie je hier alleen wat nog openstaat: betaalde facturen staan er niet in. Niet voor uren die nog op een factuur moeten (invoicing.unbilled) of geld dat naar chefs gaat (chefs.uitbetalingen). Read-only: versturen en afboeken gaat via de facturatiepagina.",
       "input_schema": {
         "type": "object",
         "properties": {
@@ -1522,7 +1789,7 @@
     },
     {
       "name": "invoicing__unbilled",
-      "description": "Goedgekeurde uren die nog NIET op een factuur staan, per klant: aantal uren, bedrag in euro zonder btw en de oudste dienst. Voor 'hoeveel kan ik nog factureren'. Niet voor facturen die al gemaakt of verstuurd zijn (invoicing.open). Read-only.",
+      "description": "Wat nog NIET op een factuur staat, per klant: goedgekeurde uren met hun toeslagen, kosten die worden doorbelast (kostenposten) en correcties op uren. Met het aantal diensten, het bedrag in euro zonder btw en de oudste dienst. Een bedrag onder nul is een correctie in het voordeel van de klant. Voor 'hoeveel kan ik nog factureren'. Niet voor facturen die al gemaakt of verstuurd zijn (invoicing.open). Read-only.",
       "input_schema": {
         "type": "object",
         "properties": {},
@@ -2345,7 +2612,7 @@
     },
     {
       "name": "shifts__update",
-      "description": "Past een BESTAANDE dienst aan: tijden, functie, aantal plekken, tarieven, plaats, adres of kenmerken. Geef alleen de velden die veranderen. Kan alleen zolang er nog GEEN chef bevestigd is; daarna loopt het via een wijzigingsverzoek. Voor 'zet die dienst een uur later / maak er 2 plekken van'. Niet voor een nieuwe dienst (shifts.create) en niet om een dienst af te zeggen: dat doet iemand op de dienstpagina. Bevestiging vereist.",
+      "description": "Past een BESTAANDE dienst aan: tijden, functie, aantal plekken, tarieven, plaats, adres of kenmerken. Geef alleen de velden die veranderen. Kan alleen zolang er nog GEEN chef bevestigd is, en niet als een chef al ja zei op andere tijden, een ander adres, een andere functie of een hoger tarief. Dan doet iemand van kantoor het op de pagina 'Dienst wijzigen'. Een chef die nog niet heeft geantwoord, krijgt een nieuw voorstel. Een verzoek van een klant blijft hierna open staan (clients.decide_shift_request). Voor 'zet die dienst een uur later / maak er 2 plekken van'. Niet voor een nieuwe dienst (shifts.create) en niet om een dienst af te zeggen: dat doet iemand op de dienstpagina. Bevestiging vereist.",
       "input_schema": {
         "type": "object",
         "properties": {

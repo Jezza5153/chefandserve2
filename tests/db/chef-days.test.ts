@@ -8,6 +8,7 @@ import { afterEach, beforeEach, mock, test } from "node:test";
 import { eq } from "drizzle-orm";
 
 import RequestsPage from "@/app/(admin)/admin/business/chef-requests/page";
+import ChefPage from "@/app/(admin)/admin/business/chefs/[id]/page";
 import ShiftDetailPage from "@/app/(admin)/admin/business/shifts/[id]/page";
 import ChefAvailabilityPage from "@/app/(chef)/chef/availability/page";
 import ChefOpenPage from "@/app/(chef)/chef/open/page";
@@ -25,7 +26,7 @@ import { nl } from "@/lib/i18n/dictionaries/nl";
 
 import { useDatabase } from "../_support/db";
 import { makeChef, makeClient, makePlacement, makeShift, makeUser, redirectOf, signIn } from "../_support/factories";
-import { transaction } from "../_support/preload";
+import { cookieJar, login, transaction } from "../_support/preload";
 import { actionOf, chefLogin, show, words } from "./_chef-portal";
 
 useDatabase();
@@ -361,4 +362,89 @@ test("a period over a night the clock changes has every day once", async () => {
     const shift = await shiftOn(day, time);
     assert.deepEqual(await findMatchesForShift(shift.id), [], `${day} ${time}`);
   }
+});
+
+/* ----- the office does it on the page of the chef ------------------------------- */
+
+const officePage = async (id: string, query: Record<string, string> = {}) =>
+  ChefPage({ params: Promise.resolve({ id }), searchParams: Promise.resolve(query) });
+/** Fill in the card: the refusal, or what the page says after saving. */
+async function fillIn(page: unknown, chefId: string, fields: { from: string; to?: string; state?: string }) {
+  const action = actionOf(page, { prop: "setDays" }) as unknown as (was: null, form: FormData) => Promise<string>;
+  const form = new FormData();
+  for (const [name, value] of Object.entries({ to: "", state: "blocked", ...fields })) form.set(name, value);
+  const done = await action(null, form).catch((e) => redirectOf(Promise.reject(e)));
+  if (!done.startsWith("/")) return done;
+  return words(await show(await officePage(chefId, Object.fromEntries(new URL(done, "https://x.test").searchParams)), "/admin"));
+}
+
+test("the office blocks days for a chef: the shift stays and is named, and the chef sees who did it", async () => {
+  await signIn({ role: "owner" });
+  const user = await makeUser({ kind: "chef", status: "active" });
+  const chef = await makeChef({ userId: user.id });
+  const client = await makeClient();
+  const placement = await makePlacement({ shiftId: (await shiftOn("2027-07-06", "10:00", { clientId: client.id })).id, chefId: chef.id });
+  assert.match(words(await show(await officePage(chef.id), "/admin")), /Er is nog niets ingevuld\. We weten dus niet of deze chef kan\./);
+
+  const text = await fillIn(await officePage(chef.id), chef.id, { from: MONDAY, to: FRIDAY });
+  assert.deepEqual(await daysOnFile(chef.id), offDays("office"));
+  assert.match(text, /ma 5 jul 2027 t\/m vr 9 jul 2027: kan niet werken \(door het kantoor\)/);
+  assert.match(text, new RegExp(`al ingepland\\. Blokkeren haalt de chef daar niet af: ${client.companyName}, `));
+  assert.equal((await db.select().from(placements).where(eq(placements.id, placement.id)))[0]!.status, "confirmed");
+
+  // One day free again, without a last day.
+  await fillIn(await officePage(chef.id), chef.id, { from: "2027-07-07", state: "free" });
+  assert.deepEqual(await daysOnFile(chef.id), offDays("office", WEEK.filter((d) => d !== "2027-07-07")));
+
+  login.session = { ...(login.session as object), user: { id: user.id, email: user.email, name: user.name, kind: "chef", roles: [] } };
+  assert.match(await calendarText(), /kantoor/i);
+});
+
+test("the office blocks a day the chef confirmed, and a cancelled shift on it is not called planned", async () => {
+  const chef = await makeChef();
+  await db.insert(chefAvailability).values({ chefId: chef.id, date: new Date("2027-07-01"), available: true });
+  const startsAt = parseDutchDateTime("2027-07-01", "10:00")!;
+  const cancelled = await makeShift({ clientId: (await makeClient()).id, startsAt, status: "cancelled" });
+  await makePlacement({ shiftId: cancelled.id, chefId: chef.id, status: "confirmed" });
+  assert.deepEqual(await setDays(chef.id, "2027-07-01", "2027-07-01", "blocked"), { ok: true, days: 1, kept: 0, booked: [] });
+  assert.deepEqual(await daysOnFile(chef.id), ["2027-07-01 office"]);
+});
+
+test("while looking along as somebody else the office changes no days", async () => {
+  const me = await signIn({ role: "owner" });
+  const chef = await makeChef();
+  const page = await officePage(chef.id);
+  cookieJar.set("cs_impersonate_target", "somebody");
+  cookieJar.set("cs_impersonate_actor", me.id);
+  assert.match(await fillIn(page, chef.id, { from: MONDAY }), /terwijl je met iemand meekijkt/);
+  assert.deepEqual(await daysOnFile(chef.id), []);
+});
+
+test("the page says who set which day: the chef, the office or time off", async () => {
+  await signIn({ role: "owner" });
+  const chef = await makeChef();
+  await setDays(chef.id, "2027-07-01", "2027-07-02", "blocked", "chef");
+  await setDays(chef.id, "2027-07-03", "2027-07-03", "blocked", "office");
+  await (await requestTimeOff(chef.id)).decide();
+  await db.insert(chefAvailability).values({ chefId: chef.id, date: new Date("2027-07-20"), available: true });
+  const text = words(await show(await officePage(chef.id), "/admin"));
+  assert.match(text, /do 1 jul 2027 t\/m vr 2 jul 2027: kan niet werken \(door de chef\)/);
+  assert.match(text, /za 3 jul 2027: kan niet werken \(door het kantoor\)/);
+  assert.match(text, /ma 5 jul 2027 t\/m vr 9 jul 2027: kan niet werken \(goedgekeurd vrij\)/);
+  assert.match(text, /di 20 jul 2027: kan werken \(door de chef\)/);
+});
+
+test("wrong or past days are refused in words, and without the right nothing changes", async () => {
+  await signIn({ role: "owner" });
+  const chef = await makeChef();
+  const page = await officePage(chef.id);
+  assert.match(await fillIn(page, chef.id, { from: "2027-06-01", to: "2027-06-10" }), /al voorbij/);
+  assert.match(await fillIn(page, chef.id, { from: FRIDAY, to: MONDAY }), /laatste kan niet voor de eerste/);
+  assert.match(await fillIn(page, chef.id, { from: "" }), /Kies een eerste/);
+  await signIn();
+  const action = actionOf(page, { prop: "setDays" }) as unknown as (was: null, form: FormData) => Promise<string>;
+  const form = new FormData();
+  form.set("from", MONDAY);
+  await redirectOf(action(null, form));
+  assert.deepEqual(await daysOnFile(chef.id), []);
 });

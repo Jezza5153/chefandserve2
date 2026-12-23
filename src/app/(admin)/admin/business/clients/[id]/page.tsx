@@ -47,6 +47,7 @@ import {
 } from "@/lib/portal-answers";
 import { DetailShell } from "@/components/ui/DetailShell";
 import { AnswerNote } from "../../AnswerNote";
+import { GiveAccessBack } from "../../GiveAccessBack";
 import { BasicsForm } from "./_components/BasicsForm";
 import { ChangeRequestsSection } from "./_components/ChangeRequestsSection";
 import { ClientDocumentsSection } from "./_components/ClientDocumentsSection";
@@ -241,6 +242,7 @@ export default async function ClientDetailPage({
   async function doActivatePortal() {
     "use server";
     const session = await requirePermission("clients", "write");
+    if (await isImpersonating()) redirect(clientUrl(id, "viewing_as"));
     if (!client!.userId) redirect(clientUrl(id, "activate_failed"));
     redirect(clientUrl(id, activatedAnswer(await activatePortalUser(client!.userId, session.user.id))));
   }
@@ -419,6 +421,7 @@ export default async function ClientDetailPage({
         doActivatePortal={doActivatePortal}
         doDisablePortal={doDisablePortal}
       />
+      <GiveAccessBack record={client} login={portalUser} giveBack={doActivatePortal} />
 
       {/* PR-KLANT-1: Wijzigingsverzoeken */}
       <ChangeRequestsSection

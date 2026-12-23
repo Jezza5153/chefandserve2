@@ -15,6 +15,7 @@ import {
   chefs,
   chefSubmissions,
   chefVacationRequests,
+  clientContacts,
   clients,
   clientMetricsDaily,
   clientShiftChangeRequests,
@@ -215,6 +216,7 @@ test("an open invoice and a shift that ran over carry the ids behind them", asyn
       status: "sent",
       sentAt: day,
       billToName: client.companyName,
+      totalCents: 12_100,
       periodStart: day,
       periodEnd: day,
       issueDate: day,
@@ -260,6 +262,7 @@ test("a list that names a chef, client, shift or request gives its id too", asyn
   const other = await makeChef();
   await makePlacement({ shiftId: next.id, chefId: other.id, status: "confirmed" });
   await db.insert(chefDocuments).values({ chefId: other.id, type: "certificate", filename: "haccp.pdf", r2Key: "chefs/haccp.pdf", expiresAt: ago(-10) });
+  await db.insert(clientContacts).values({ clientId: client.id, role: "planning", name: "Plan Test", email: "plan@test.invalid" });
   await db.insert(clientShiftChangeRequests).values({ shiftId: next.id, clientId: client.id, kind: "change", reason: "Later" });
   const [privacy] = await db.insert(privacyRequests).values({ type: "access", requesterEmail: "vraag@test.invalid", dueDate: ago(-30) }).returning();
   await db.insert(agendaEvents).values({ type: "follow_up", title: "Bellen", startsAt: new Date(), linkedChefId: chef.id, linkedClientId: client.id });
@@ -270,6 +273,8 @@ test("a list that names a chef, client, shift or request gives its id too", asyn
     ["clients.shift_requests", {}, { shiftId: next.id, clientId: client.id }],
     ["agenda.vandaag", {}, ids],
     ["documents.expiring", {}, { chefId: other.id }],
+    ["documents.to_review", {}, { chefId: other.id }],
+    ["clients.contacts", {}, { clientId: client.id }],
     ["privacy.list_requests", {}, { requestId: privacy!.id }],
     ["clients.loss_making", {}, { clientId: client.id }],
     ["clients.signoff_backlog", {}, { clientId: client.id }],

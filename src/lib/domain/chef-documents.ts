@@ -19,9 +19,19 @@ import { db } from "@/lib/db/client";
 import { withTx } from "@/lib/db/tx";
 import { chefDocuments, chefs, users } from "@/lib/db/schema";
 import { recordAuditCore, recordAuditFromRequest, stampFromRequest } from "@/lib/audit";
-import { ID_COPIES, isIdentityPaper, REFUSALS, type DocumentStatus, type DocumentType } from "@/lib/domain/chef-papers";
-import { settleDataRequests } from "@/lib/domain/profile-data-requests";
+import {
+  DOCUMENT_LABELS,
+  ID_COPIES,
+  isIdentityPaper,
+  REFUSALS,
+  type DocumentStatus,
+  type DocumentType,
+} from "@/lib/domain/chef-papers";
+import { chefsWhoCanLogIn, settleDataRequests } from "@/lib/domain/profile-data-requests";
 import { amsterdamDayKey, parseDutchDateTime } from "@/lib/dutch-time";
+import { sendEmail } from "@/lib/email";
+import { env } from "@/lib/env";
+import { createNotification, recordEmailMessage } from "@/lib/integrations";
 import {
   chefDocumentKey,
   getUploadUrl,
@@ -29,6 +39,7 @@ import {
   objectExists,
   r2IsConfigured,
 } from "@/lib/r2";
+import { DocumentRefusedEmail } from "@/emails/DocumentRefusedEmail";
 
 export type { DocumentStatus, DocumentType } from "@/lib/domain/chef-papers";
 
@@ -174,15 +185,63 @@ function refusalText({ why, explanation }: { why: keyof typeof REFUSALS; explana
 }
 
 /**
+ * The chef hears which kind of paper was refused and why, never the name of the file: a message in the
+ * app and a mail. Only when these messages are on, and only a chef who can log in to send a new one.
+ * True when the mail went out. It never breaks the judgement it follows.
+ */
+async function tellRefused(doc: { id: string; chefId: string; type: DocumentType }, reason: string): Promise<boolean> {
+  if (env.DOCUMENT_CHEF_MESSAGES_ENABLED !== "true") return false;
+  try {
+    if (!(await chefsWhoCanLogIn([doc.chefId])).has(doc.chefId)) return false;
+    const [chef] = await db
+      .select({ userId: chefs.userId, email: chefs.email, name: chefs.fullName })
+      .from(chefs)
+      .where(eq(chefs.id, doc.chefId))
+      .limit(1);
+    if (!chef?.userId) return false;
+    const kind = DOCUMENT_LABELS[doc.type];
+    await createNotification({
+      userId: chef.userId,
+      type: "document_refused",
+      title: `Niet goedgekeurd: ${kind}`,
+      body: `${reason} Zet een nieuw exemplaar bij Mijn documenten.`,
+      actionUrl: "/chef/documenten",
+      entityType: "chef_document",
+      entityId: doc.id,
+    });
+    if (!chef.email) return false;
+    const send = await sendEmail({
+      to: chef.email,
+      subject: "Een document is niet goedgekeurd — Chef & Serve",
+      react: DocumentRefusedEmail({ chefName: chef.name, kind, reason, pageUrl: `${env.NEXT_PUBLIC_APP_URL}/chef/documenten` }),
+    });
+    if (!send.ok) return false;
+    await recordEmailMessage({
+      providerMessageId: send.id,
+      toEmail: chef.email,
+      template: "DocumentRefusedEmail",
+      eventKey: "document_refused",
+      entityType: "chefs",
+      entityId: doc.chefId,
+    });
+    return true;
+  } catch (err) {
+    console.error("[chef-documents] telling the chef failed:", err instanceof Error ? err.message : err);
+    return false;
+  }
+}
+
+/**
  * The office looked at a document: it is right until a date, or it is not right for a reason.
  * One judgement at a time; the second of two colleagues hears that it was done already.
+ * `told`: the chef got a mail about the refusal.
  */
 export async function reviewChefDocument(args: {
   chefId: string;
   documentId: string;
   actorUserId: string;
   verdict: DocumentVerdict;
-}): Promise<{ ok: true } | { ok: false; error: string }> {
+}): Promise<{ ok: true; told?: true } | { ok: false; error: string }> {
   const { verdict } = args;
   const mine = and(
     eq(chefDocuments.id, args.documentId),
@@ -260,7 +319,10 @@ export async function reviewChefDocument(args: {
   if (!judged) return { ok: false, error: "Iemand anders heeft dit document net beoordeeld." };
 
   await settleDataRequests(args.chefId);
-  return { ok: true };
+  const told = set.rejectionReason
+    ? await tellRefused({ id: args.documentId, chefId: args.chefId, type: doc.type }, set.rejectionReason)
+    : false;
+  return { ok: true, ...(told && { told }) };
 }
 
 /** A judgement by mistake: the document waits for the office again. The date on the chef stays. */

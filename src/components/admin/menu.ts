@@ -45,7 +45,9 @@ const MENU: MenuGroup[] = [
     label: "Mensen",
     items: [
       { label: "Chefs", href: "/admin/business/chefs", right: "chefs.read", icon: "users", words: "koks personeel profiel documenten contracten paspoort vog zzpers beschikbaarheid" },
+      { label: "Documenten te controleren", href: "/admin/business/chefs/documenten", right: "chefs.write", icon: "upload", words: "papieren paspoort vog certificaten nakijken goedkeuren afkeuren verlopen verloopt" },
       { label: "Klanten", href: "/admin/business/clients", right: "clients.write", icon: "building", words: "hotels restaurants opdrachtgevers contactpersonen" },
+      { label: "Contactpersonen", href: "/admin/business/clients/contacten", right: "clients.write", icon: "user-round", words: "contactpersoon contacten klanten wie krijgt welke mail" },
     ],
   },
   {

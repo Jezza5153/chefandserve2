@@ -7,11 +7,12 @@
  *
  * Read-only, owner-scoped. Severity-sorted (hoog → middel).
  */
-import { and, asc, eq, gte, inArray, isNotNull, isNull, lt, notInArray, or, sql } from "drizzle-orm";
+import { and, asc, eq, gte, inArray, isNotNull, lt, notInArray, or, sql } from "drizzle-orm";
 import { alias } from "drizzle-orm/pg-core";
 
 import { db } from "@/lib/db/client";
 import { chefDocuments, chefs, clients, placements, shiftHours, shifts } from "@/lib/db/schema";
+import { lastDayMatters } from "@/lib/domain/documents-to-check";
 import { filledPlaces } from "@/lib/domain/report-definitions";
 import {
   addDaysToKey,
@@ -74,7 +75,7 @@ export async function scanRisksForAi(now: Date): Promise<{ risks: Risk[]; count:
       .innerJoin(shifts, eq(shifts.id, placements.shiftId))
       .where(
         and(
-          isNull(chefDocuments.deletedAt),
+          lastDayMatters,
           isNotNull(chefDocuments.expiresAt),
           lt(chefDocuments.expiresAt, in30d),
           inArray(placements.status, ["confirmed", "accepted"]),

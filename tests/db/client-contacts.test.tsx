@@ -5,6 +5,7 @@ import { afterEach, test } from "node:test";
 import { and, asc, eq } from "drizzle-orm";
 
 import ClientPage from "@/app/(admin)/admin/business/clients/[id]/page";
+import ContactsPage from "@/app/(admin)/admin/business/clients/contacten/page";
 import { sendHoursReminder } from "@/lib/ai/actions/send-hours-reminder";
 import { db } from "@/lib/db/client";
 import {
@@ -17,7 +18,7 @@ import {
   users,
 } from "@/lib/db/schema";
 import { decideClientChange } from "@/lib/domain/client-changes";
-import { listContacts, mailRoutes, saveContact, versionOf } from "@/lib/domain/client-contacts";
+import { allContacts, listContacts, mailRoutes, saveContact, versionOf } from "@/lib/domain/client-contacts";
 import { EVENT_ROLE_MAP, recipientsForClient, type ClientEmailEvent } from "@/lib/domain/client-recipients";
 import { sendInvoice } from "@/lib/domain/invoice-issue";
 import { generateInvoiceForPeriod } from "@/lib/domain/invoicing";
@@ -408,4 +409,66 @@ test("only somebody who may change clients can press these buttons, and not for 
   await setClient(client.id, { deletedAt: new Date() });
   const late = await saveContact({ clientId: client.id, form: form(change), editorUserId: owner.id });
   assert.ok(!late.ok && /bestaat niet/.test(late.error));
+});
+
+/* ----- all clients on one page ------------------------------------------------ */
+
+for (const [name, { setup }] of Object.entries(SITUATIONS)) {
+  test(`the overview gives every contact the mails that really go there: ${name}`, async () => {
+    const client = await makeClient();
+    await setup(client.id);
+    const routes = (await mailRoutes(client.id)).filter((route) => route.because === "contact");
+    for (const contact of await allContacts()) {
+      const address = contact.email.toLowerCase().split(",")[0]!;
+      const mine = routes.filter((route) => EVENT_ROLE_MAP[route.event].includes(contact.role) && route.to.includes(address));
+      assert.deepEqual(contact.gets, mine.map((route) => route.what), contact.role);
+    }
+  });
+}
+
+test("the overview shows every contact, and first where invoices go to another address than on the client page", async () => {
+  await signIn({ role: "owner" });
+  const [other, same, gone] = [
+    await makeClient({ companyName: "Hotel B", email: "main@test.invalid", billingEmail: "bill@test.invalid" }),
+    await makeClient({ companyName: "Hotel A", email: "a@test.invalid" }),
+    await makeClient({ companyName: "Hotel Weg", deletedAt: new Date() }),
+  ];
+  await addContact(other.id, "finance", { name: "Fien Test", title: "Boekhouding" });
+  await addContact(other.id, "planning", { name: "Piet Test", receivesNotifications: false });
+  await addContact(other.id, "general_contact", { name: "Alg Test" });
+  await addContact(same.id, "finance", { name: "Ans Test", email: "A@test.invalid" });
+  await addContact(same.id, "hours_approval", { name: "Uur Test", email: "onbekend" });
+  await addContact(gone.id, "finance");
+
+  const html = await show(await ContactsPage(), "/admin/business/clients/contacten");
+  const text = words(html);
+  assert.match(text, /Facturen naar een ander adres dan op de klantpagina \(1\) Hotel B : naar finance@test\.invalid\. Op de klantpagina staat bill@test\.invalid/);
+  assert.match(text, /Hotel A .*Ans Test .*Hotel B .*Fien Test/);
+  assert.match(text, /Facturen: Fien Test · Boekhouding · finance@test\.invalid Krijgt: Uren die klaar zijn, met het bedrag · Facturen en betalingsherinneringen Laatst gewijzigd op \d/);
+  assert.match(text, /Piet Test · planning@test\.invalid De mail staat uit voor deze persoon\./);
+  assert.match(text, /Alg Test · general_contact@test\.invalid Krijgt vanzelf geen mail\./);
+  assert.match(text, /Uur Test · onbekend Dit is geen goed e-mailadres/);
+  assert.doesNotMatch(text, /Hotel Weg/);
+  assert.ok(html.includes(`href="/admin/business/clients/${other.id}"`));
+});
+
+test("an address too many or too few for the invoices is on the list, and the same addresses are not", async () => {
+  const added = async (email: string, client: Parameters<typeof makeClient>[0]) => {
+    const { id } = await makeClient(client);
+    await addContact(id, "finance", { email });
+    const [contact] = await allContacts(id);
+    assert.deepEqual((await routeOf(id, "invoice_sent")).because, "contact");
+    return contact!.takesInvoicesFrom;
+  };
+  const bill = { billingEmail: "bill@test.invalid" };
+  assert.equal(await added("bill@test.invalid, extra@test.invalid", bill), "bill@test.invalid");
+  assert.equal(await added("bill@test.invalid", { billingEmail: "bill@test.invalid; books@test.invalid" }), "bill@test.invalid en books@test.invalid");
+  assert.equal(await added("Bill@test.invalid", bill), null);
+  assert.equal(await added("books@test.invalid bill@test.invalid", { billingEmail: "bill@test.invalid, books@test.invalid" }), null);
+  assert.equal(await added("fien@test.invalid", { email: null }), null, "there is no other address");
+});
+
+test("the overview is closed for somebody who may not work with clients", async () => {
+  await signIn({ role: "planner" });
+  assert.doesNotMatch(await redirectOf(ContactsPage()), /contacten/);
 });

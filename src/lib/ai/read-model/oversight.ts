@@ -6,15 +6,14 @@
  *   - documents.list     → type/status/expiry/verified ONLY (never bytes or a download URL)
  *   - privacy.list       → type/status/due/requester ONLY (never the raw request text)
  */
-import { and, asc, desc, eq, gte, ilike, inArray, isNull, lt, not, sql } from "drizzle-orm";
+import { and, desc, eq, gte, ilike, isNull } from "drizzle-orm";
 
 import { db } from "@/lib/db/client";
 import { auditLog, chefDocuments, chefs, emailMessages, payrollBatches, privacyRequests, users } from "@/lib/db/schema";
-import { ID_COPIES, isIdentityPaper } from "@/lib/domain/chef-papers";
+import { isIdentityPaper } from "@/lib/domain/chef-papers";
+import { documentsRunningOut, documentsToCheck } from "@/lib/domain/documents-to-check";
 import {
-  addDaysToKey,
   amsterdamDayKey,
-  amsterdamMidnightUtc,
   daysBetweenKeys,
   formatDutchDateTime,
   formatDutchDay,
@@ -132,48 +131,40 @@ export async function chefDocumentsForAi(chefId: string) {
   };
 }
 
+const inDays = (n: number) => `${n} ${n === 1 ? "dag" : "dagen"}`;
+
 /** All chef documents expiring within `days` (or already expired), across ALL chefs — metadata
  *  only, sorted soonest-first. Answers "welke documenten/VOG's verlopen binnenkort?" in one shot
- *  instead of looping documents.list_for_chef per chef. An ID that a newer one replaced is left out. */
+ *  instead of looping documents.list_for_chef per chef. The same list as the office page. */
 export async function expiringDocumentsForAi(args: { days: number; limit: number }) {
-  const horizon = amsterdamMidnightUtc(addDaysToKey(amsterdamDayKey(new Date()), args.days + 1));
-  const rows = await db
-    .select({
-      chefId: chefs.id,
-      chef: chefs.fullName,
-      type: chefDocuments.type,
-      status: chefDocuments.status,
-      expiresAt: chefDocuments.expiresAt,
-    })
-    .from(chefDocuments)
-    .innerJoin(chefs, eq(chefs.id, chefDocuments.chefId))
-    .where(
-      and(
-        isNull(chefDocuments.deletedAt),
-        lt(chefDocuments.expiresAt, horizon),
-        not(
-          and(
-            inArray(chefDocuments.type, [...ID_COPIES]),
-            sql`coalesce(${chefs.idExpiresAt} > (${chefDocuments.expiresAt} at time zone 'Europe/Amsterdam')::date, false)`,
-          )!,
-        ),
-      ),
-    )
-    .orderBy(asc(chefDocuments.expiresAt))
-    .limit(args.limit);
-
-  return rows.map((r) => {
-    const on = day(r.expiresAt!);
-    const left = daysLeft(r.expiresAt!);
+  const rows = (await documentsRunningOut(args.days)).slice(0, args.limit);
+  return rows.map(({ chefId, chef, type, status, lastDay, daysLeft: left }) => {
+    const on = day(lastDay);
     return {
-      chefId: r.chefId,
-      chef: r.chef,
-      soort: DOC_TYPE_NL[r.type] ?? r.type,
-      status: DOC_STATUS_NL[r.status] ?? r.status,
-      verloopt: left < 0 ? `verlopen (${on})` : left === 0 ? `${on} (vandaag)` : `${on} (over ${left} ${left === 1 ? "dag" : "dagen"})`,
+      chefId,
+      chef,
+      soort: DOC_TYPE_NL[type] ?? type,
+      status: status ? (DOC_STATUS_NL[status] ?? status) : "alleen de datum is bekend, er is geen kopie",
+      verloopt: left < 0 ? `verlopen (${on})` : left === 0 ? `${on} (vandaag)` : `${on} (over ${inDays(left)})`,
       verlopen: left < 0,
     };
   });
+}
+
+/** The papers that wait for the office, as on the office page. Kind and days only, never the file. */
+export async function documentsToReviewForAi(limit: number) {
+  const rows = await documentsToCheck();
+  return {
+    count: rows.length,
+    werkt_binnen_twee_weken: rows.filter((row) => row.nextShift).length,
+    documents: rows.slice(0, limit).map(({ chefId, chef, type, waiting, nextShift }) => ({
+      chefId,
+      chef,
+      soort: DOC_TYPE_NL[type] ?? type,
+      wacht: waiting === 0 ? "vandaag binnengekomen" : inDays(waiting),
+      eerste_dienst: nextShift ? formatDutchDateTime(nextShift) : null,
+    })),
+  };
 }
 
 /** Privacy requests — METADATA only (type/status/due/requester). Never the raw request text. */
@@ -233,6 +224,14 @@ export async function emailStatusForAi(args: { toEmail?: string; limit: number }
   }));
 }
 
+const BATCH_STATUS_NL: Record<(typeof payrollBatches.$inferSelect)["status"], string> = {
+  draft: "concept",
+  exported: "geëxporteerd",
+  partially_failed: "deels mislukt",
+  corrected: "gecorrigeerd",
+  void: "geannuleerd",
+};
+
 /** Recent payroll batches — period, status, totals, margin (EUR). Financial; read-only. */
 export async function payrollBatchesForAi(limit: number) {
   const rows = await db
@@ -254,7 +253,7 @@ export async function payrollBatchesForAi(limit: number) {
 
   return rows.map((r) => ({
     periode: `${periodDay(r.periodStart)} – ${periodDay(r.periodEnd)}`,
-    status: r.status,
+    status: BATCH_STATUS_NL[r.status],
     provider: r.provider,
     regels: r.rowCount,
     omzet: eur(r.clientRevenue),

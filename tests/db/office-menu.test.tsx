@@ -67,7 +67,7 @@ test("a planner is not sent to pages that close the door", async () => {
   assert.deepEqual(labels(part(html, "Menu")), [
     "Spoed",
     "Planning", "Rooster", "Planbord", "Diensten", "Vaste diensten",
-    "Chefs",
+    "Chefs", "Documenten te controleren",
     "Vakantie & declaraties",
     "Inbox", "Meldingen", "Groepsbericht", "Prikbord",
     "Herinneringen", "Formulieren", "Mijn instellingen", "Inloggen met 2FA", "Wachtwoord wijzigen",

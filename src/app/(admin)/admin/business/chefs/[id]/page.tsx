@@ -21,8 +21,10 @@ import {
   type DocumentType,
 } from "@/lib/domain/chef-documents";
 import type { REFUSALS } from "@/lib/domain/chef-papers";
+import { bookedShifts, PERIOD_PROBLEMS, setChefDays, setPeriods } from "@/lib/domain/chef-availability";
 import { chefBasics, updateChefBasics } from "@/lib/domain/chef-edit";
 import { isImpersonating } from "@/lib/domain/impersonation";
+import { originText } from "@/lib/domain/origin-label";
 import {
   activatePortalUser,
   disablePortalUser,
@@ -57,7 +59,7 @@ import {
 } from "@/lib/domain/profile-suggestions";
 import { getChefAverageForAdmin, submitInternalRating } from "@/lib/domain/ratings";
 import { entityAuditTrail } from "@/lib/domain/audit-trail";
-import { formatDutchDateTime, formatDutchDay } from "@/lib/dutch-time";
+import { amsterdamDayKey, formatDutchDateTime, formatDutchDay } from "@/lib/dutch-time";
 import { effectivePermissionKeys, requirePermission } from "@/lib/permissions";
 import {
   activatedAnswer,
@@ -71,6 +73,8 @@ import { r2IsConfigured } from "@/lib/r2";
 import { DetailShell } from "@/components/ui/DetailShell";
 
 import { AnswerNote } from "../../AnswerNote";
+import { GiveAccessBack } from "../../GiveAccessBack";
+import { AvailabilityCard } from "./_components/AvailabilityCard";
 import { RatingSummary } from "./_components/RatingSummary";
 import { ChangeRequests } from "./_components/ChangeRequests";
 import { CvSuggestions } from "./_components/CvSuggestions";
@@ -91,10 +95,14 @@ const CHEF_ANSWERS = {
   data_nothing: { tone: "refused", text: "Er is niets gevraagd: deze chef hoeft zelf niets aan te vullen." },
   document_approved: { tone: "done", text: "Document goedgekeurd." },
   document_refused: { tone: "attention", text: "Document afgekeurd. De chef krijgt hier geen bericht van. Bel of mail zelf." },
+  document_refused_told: { tone: "done", text: "Document afgekeurd. De chef heeft een mail gekregen met de reden." },
   document_reopened: {
     tone: "attention",
     text: "Dit document staat weer op 'Te controleren'. Was het een ID-bewijs? Dan blijft de vervaldatum bij de chef staan tot je het opnieuw goedkeurt.",
   },
+  days_blocked: { tone: "done", text: "Opgeslagen: de chef kan deze dagen niet werken." },
+  days_freed: { tone: "done", text: "Opgeslagen: deze dagen zijn weer vrijgegeven." },
+  days_same: { tone: "attention", text: "Er is niets veranderd: deze dagen stonden al zo." },
 } as const satisfies Record<string, Answer>;
 
 const chefUrl = (id: string, code: keyof typeof CHEF_ANSWERS) =>
@@ -292,7 +300,7 @@ export default async function ChefDetailPage({
       },
     });
     if (!res.ok) return res.error;
-    redirect(chefUrl(id, "document_refused"));
+    redirect(chefUrl(id, res.told ? "document_refused_told" : "document_refused"));
   }
 
   async function reopenDocument(_previous: string | null, formData: FormData): Promise<string> {
@@ -303,6 +311,30 @@ export default async function ChefDetailPage({
     const res = await reopenChefDocument({ chefId: id, documentId, actorUserId: session.user.id });
     if (!res.ok) return res.error;
     redirect(chefUrl(id, "document_reopened"));
+  }
+
+  /* ---------- availability ------------------------------------ */
+  const periods = await setPeriods(id);
+  const today = amsterdamDayKey(new Date());
+  const blocked = periods.filter((p) => !p.available);
+  const bookedWhileBlocked = blocked.length
+    ? (await bookedShifts([id], today, blocked.at(-1)!.to)).filter(({ startsAt }) => {
+        const day = amsterdamDayKey(startsAt);
+        return blocked.some((p) => p.from <= day && day <= p.to);
+      })
+    : [];
+
+  async function setDays(_previous: string | null, formData: FormData): Promise<string> {
+    "use server";
+    const session = await requirePermission("chefs", "write");
+    if (await isImpersonating()) return CHEF_ANSWERS.viewing_as.text;
+    const from = String(formData.get("from") ?? "").trim();
+    const to = String(formData.get("to") ?? "").trim() || from;
+    const state = formData.get("state") === "free" ? "free" : "blocked";
+    const res = await setChefDays({ chefId: id, from, to, state, source: "office", actorUserId: session.user.id });
+    if (!res.ok) return PERIOD_PROBLEMS[res.error];
+    if (to < amsterdamDayKey(new Date())) return PERIOD_PROBLEMS.past;
+    redirect(chefUrl(id, res.days === 0 ? "days_same" : state === "free" ? "days_freed" : "days_blocked"));
   }
 
   /* ---------- server actions ----------------------------------- */
@@ -318,6 +350,7 @@ export default async function ChefDetailPage({
   async function doActivatePortal() {
     "use server";
     const session = await requirePermission("chefs", "write");
+    if (await isImpersonating()) redirect(chefUrl(id, "viewing_as"));
     if (!chef!.userId) redirect(chefUrl(id, "activate_failed"));
     redirect(chefUrl(id, activatedAnswer(await activatePortalUser(chef!.userId, session.user.id))));
   }
@@ -473,6 +506,8 @@ export default async function ChefDetailPage({
     redirect(chefUrl(id, res.ok ? "cv-dismissed" : "cv-gone"));
   }
 
+  const cameFrom = originText(chef.origin);
+
   /* ---------- view --------------------------------------------- */
   return (
     <DetailShell
@@ -499,6 +534,7 @@ export default async function ChefDetailPage({
             </Link>
           </>
         )}
+        {cameFrom ? <> · Kwam binnen via: {cameFrom}</> : null}
       </p>
 
       <AnswerNote answer={shownAnswer(CHEF_ANSWERS, sp)} more={takenBy ? `Die is van ${takenBy}.` : null} />
@@ -521,6 +557,8 @@ export default async function ChefDetailPage({
         doInviteAndActivate={doInviteAndActivate}
         doActivatePortal={doActivatePortal}
       />
+
+      <AvailabilityCard periods={periods} booked={bookedWhileBlocked} today={today} setDays={setDays} />
 
       {/* PR-INTEL-P2: the "voor je belt" glance — composed from the snapshot; falls
           back to the newest oude-systeem notitie so the card never claims ignorance
@@ -631,17 +669,19 @@ export default async function ChefDetailPage({
         )}
       </section>
 
-      {/* Documents */}
-      <DocumentsSection
-        chef={chef}
-        documents={documents}
-        approveDocument={approveDocument}
-        refuseDocument={refuseDocument}
-        reopenDocument={reopenDocument}
-        deleteDocument={deleteDocument}
-        uploadRequest={uploadRequest}
-        r2Ready={r2Ready}
-      />
+      {/* Documents: the list of papers to check links to this spot. */}
+      <div id="documenten" className="scroll-mt-6">
+        <DocumentsSection
+          chef={chef}
+          documents={documents}
+          approveDocument={approveDocument}
+          refuseDocument={refuseDocument}
+          reopenDocument={reopenDocument}
+          deleteDocument={deleteDocument}
+          uploadRequest={uploadRequest}
+          r2Ready={r2Ready}
+        />
+      </div>
 
       {/* Bewerken — pushed below the overview; anchor target for the verdict card's
           "Gegevens bewerken ↓" link. */}
@@ -708,6 +748,7 @@ export default async function ChefDetailPage({
         doActivatePortal={doActivatePortal}
         doDisablePortal={doDisablePortal}
       />
+      <GiveAccessBack record={chef} login={portalUser} giveBack={doActivatePortal} />
     </DetailShell>
   );
 }

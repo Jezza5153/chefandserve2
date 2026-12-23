@@ -18,6 +18,7 @@ import {
   amsterdamDayKey,
   amsterdamMidnightUtc,
   daysBetweenKeys,
+  formatDutchDay,
 } from "@/lib/dutch-time";
 
 /* ----- cannot work, or can again ---------------------------------------------- */
@@ -47,6 +48,19 @@ export function periodProblem(from: string, to: string): "bad-dates" | "too-many
 /** Every Dutch day of a period, both ends included. */
 export const daysOf = (from: string, to: string) =>
   Array.from({ length: daysBetweenKeys(from, to) + 1 }, (_, i) => addDaysToKey(from, i));
+
+/** "ma 5 jul 2027 t/m vr 9 jul 2027", or the one day. */
+export function periodInWords(from: string, to: string): string {
+  const day = (key: string) => formatDutchDay(key, { weekday: "short", day: "numeric", month: "short", year: "numeric" });
+  return from === to ? day(from) : `${day(from)} t/m ${day(to)}`;
+}
+
+/** Why a period was not taken, for the office. */
+export const PERIOD_PROBLEMS = {
+  "bad-dates": "Kies een eerste en een laatste dag. De laatste kan niet voor de eerste liggen.",
+  "too-many-days": "Kies hooguit een jaar.",
+  past: "Deze dagen zijn al voorbij.",
+};
 
 /** Whose days are taken over by a new block. Approved time off says more than a block of the office. */
 const TAKES_OVER: Record<DaySource, DaySource[]> = {
@@ -153,6 +167,33 @@ export async function setChefDays(args: DaysChange & { from: string; to: string 
     ),
   );
   return { ok: true, days, kept, booked: [] };
+}
+
+/** Who set a day, in words. */
+export const SET_BY: Record<DaySource, string> = {
+  chef: "door de chef",
+  office: "door het kantoor",
+  time_off: "goedgekeurd vrij",
+};
+
+/** Days in a row that say the same, both ends included, as Dutch day keys. */
+export type SetPeriod = { from: string; to: string; available: boolean; source: DaySource };
+
+/** What is set for this chef from today on, and by whom. A day that is not in here is not known. */
+export async function setPeriods(chefId: string): Promise<SetPeriod[]> {
+  const rows = await db
+    .select({ date: chefAvailability.date, available: chefAvailability.available, source: chefAvailability.source })
+    .from(chefAvailability)
+    .where(and(eq(chefAvailability.chefId, chefId), gte(chefAvailability.date, new Date(amsterdamDayKey(new Date())))))
+    .orderBy(chefAvailability.date);
+  const periods: SetPeriod[] = [];
+  for (const { date, available, source } of rows) {
+    const day = date.toISOString().slice(0, 10);
+    const last = periods.at(-1);
+    if (last && last.available === available && last.source === source && addDaysToKey(last.to, 1) === day) last.to = day;
+    else periods.push({ from: day, to: day, available, source });
+  }
+  return periods;
 }
 
 /** Block the same days as the chef blocked in the seven days before today, a week later. */

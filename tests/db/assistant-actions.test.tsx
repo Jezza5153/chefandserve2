@@ -477,7 +477,7 @@ test("everything that changes something has a card in words, without ids", async
     clientId: late.client.id,
     status: "submitted",
   });
-  const chefUser = await makeUser({ kind: "chef" });
+  const chefUser = await makeUser({ kind: "chef", status: "active" });
   await db.update(chefs).set({ userId: chefUser.id }).where(eq(chefs.id, chef.id));
   const openShift = await makeShift({ clientId: client.id, startsAt: new Date(Date.now() + 3600_000) });
   await makePlacement({ shiftId: openShift.id, chefId: late.chef.id, status: "draft" });
@@ -534,6 +534,18 @@ test("everything that changes something has a card in words, without ids", async
     "chefs.send_availability_reminder": [{}, [chef.fullName, chef.email!]],
     "onboarding.request_missing": [{ chefId: chef.id }, [chef.fullName, chef.email!]],
     "intake.convert": [{ submissionId: application!.id, kind: "chef" }, ["Nieuwe Chef", "nieuw@test.invalid"]],
+    "chefs.create": [
+      { fullName: "Kees Nieuw", email: "Kees@Test.invalid", vakniveau: "sous_chef", rateMin: "27,50" },
+      ["Kees Nieuw", "kees@test.invalid", "Sous", "27,50", "nog niemand", "Niemand krijgt"],
+    ],
+    "clients.create": [
+      { companyName: "Bistro Nieuw", phone: "020 1234567", city: "Haarlem" },
+      ["Bistro Nieuw", "020 1234567", "Haarlem", "nog niemand", "Niemand krijgt"],
+    ],
+    "clients.save_contact": [
+      { clientId: client.id, role: "finance", name: "Fien Test", email: "fien@test.invalid" },
+      [client.companyName, "Facturen", "niemand", "Fien Test · fien@test.invalid", `gaat nu naar ${client.email}`, "kijk of het adres klopt"],
+    ],
     "inboxes.grant_access": [{ inboxId: inbox!.id, userEmail: worker.email }, ["Planning", "Kantoor Een", worker.email]],
     "inboxes.revoke_access": [{ inboxId: inbox!.id, userEmail: worker.email }, ["Planning", "Kantoor Een", worker.email]],
     "shifts.create": [
@@ -554,6 +566,10 @@ test("everything that changes something has a card in words, without ids", async
     "agenda.remember": [{ title: "Bellen", date: "2027-03-01", time: "10:00", linkedChefId: chef.id }, ["Bellen", "1 mrt", "10:00", chef.fullName]],
     "chefs.update_contact": [{ chefId: chef.id, phone: "0612345678" }, [chef.fullName, "0612345678"]],
     "chefs.enrich_from_cv": [{ chefId: chef.id }, [chef.fullName]],
+    "chefs.set_availability": [
+      { chefId: chef.id, from: "2027-03-01", to: "2027-03-05", state: "blocked" },
+      [chef.fullName, "niet beschikbaar", "1 mrt 2027", "5 mrt 2027", "tekst van anderen", "Niemand krijgt"],
+    ],
   };
 
   const tools = buildRegistry().list().filter((tool) => tool.risk !== "read");

@@ -23,6 +23,7 @@ export function shownAnswer(answers: Record<string, Answer>, query: { ok?: strin
 
 export const PORTAL_ANSWERS = {
   saved: { tone: "done", text: "Opgeslagen." },
+  added: { tone: "done", text: "Toegevoegd. Uitnodigen kan hieronder." },
 
   // The login
   invited: {

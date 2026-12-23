@@ -37,6 +37,8 @@ export type Match = {
   why: string;
   /** The page of this chef or client, for who may open it. */
   href: string | null;
+  /** On the last one that is shown for its name alone: how many more names look like it. */
+  more?: number;
 };
 
 type Who = { name?: string | null; email?: string | null; phone?: string | null };
@@ -54,6 +56,10 @@ export const NO_NAME = "(naam ontbreekt)";
 const MAX_ON_NAME = 5;
 const LOGIN_OF = { internal: "iemand van kantoor", chef: "een chef", client: "een klant" };
 
+/** "N.H. Hotel" and "N H Hotel" are "NH Hotel". */
+const joinInitials = (name: string) =>
+  name.replace(/(?<![\p{L}\p{N}])\p{L}(?:[. ]+\p{L})+(?![\p{L}\p{N}])/gu, (letters) => letters.replace(/[. ]/g, ""));
+
 const plainEmail = (email: string | null | undefined) => email?.trim().toLowerCase() || null;
 /** All words of a name in one order, without capitals, accents and commas: "Li, Bó" is "bo", "li". */
 const allWords = (name: string) =>
@@ -63,7 +69,8 @@ const allWords = (name: string) =>
  * How many words two names share when all telling words of the shorter one stand in the longer one,
  * else 0. "Hotel Noord" is "Noord Hotel BV". Never how much they look alike.
  */
-function wordsInCommon(kind: PersonKind, a: string, b: string): number {
+function wordsInCommon(kind: PersonKind, nameA: string, nameB: string): number {
+  const [a, b] = [joinInitials(nameA), joinInitials(nameB)];
   const [mine, theirs] = [allWords(a), allWords(b)];
   // Short words are not telling, so "Hotel W" is only found when all of it is the same.
   if (mine.length > 0 && mine.join(" ") === theirs.join(" ")) return Infinity;
@@ -191,7 +198,9 @@ export async function findSame(kind: PersonKind, who: Who, rights: Rights, conn:
     const why = "Deze persoon vroeg eerder om verwijdering. Voeg alleen toe als die persoon zelf opnieuw contact zocht.";
     others.push({ id: "erased", record: false, name: null, why, href: null });
   }
-  return [...sure, ...onName.slice(0, MAX_ON_NAME).map((o) => o.match), ...others];
+  const shown = onName.slice(0, MAX_ON_NAME).map((o) => o.match);
+  if (onName.length > shown.length) shown.at(-1)!.more = onName.length - shown.length;
+  return [...sure, ...shown, ...others];
 }
 
 /** Somebody who may not know who it is, cannot say that it is somebody else. */
@@ -238,7 +247,10 @@ const ASK_SOMEBODY: Record<PersonKind, string> = {
 export function whyNotAdded(kind: PersonKind, same: Match[]): string {
   if (!canJudge(same)) return ASK_SOMEBODY[kind];
   if (!same.some((match) => match.record)) return "Er is iets met dit e-mailadres. Lees het eerst. Er is nog niets toegevoegd.";
-  return MAYBE_KNOWN[kind];
+  const more = same.find((match) => match.more)?.more;
+  if (!more) return MAYBE_KNOWN[kind];
+  const names = more === 1 ? "lijkt nog 1 naam" : `lijken nog ${more} namen`;
+  return `${MAYBE_KNOWN[kind]} Er ${names} op die hier niet ${more === 1 ? "staat" : "staan"}: zoek ook in de lijst met ${kind === "chef" ? "chefs" : "klanten"}.`;
 }
 
 export const whoIs = ({ kind, values }: NewPerson): Who => ({
@@ -294,21 +306,19 @@ function contactProblem({ email, phone }: Who): string | null {
   return null;
 }
 
-/** A chef who called or walked in. Starts at "onboarding", as after an application. */
-export async function createChef({ fields, ...by }: By & { fields: ChefFields }): Promise<Added> {
+/** The new chef as it will be saved, or what is wrong with it. */
+function newChef(fields: ChefFields): NewPerson | string {
   const values = { ...fields, fullName: fields.fullName.trim(), city: fields.city?.trim() || null };
-  if (!values.fullName) return { ok: false, error: "Vul de naam van de chef in." };
-  if (!values.email?.trim() && !values.phone?.trim()) return { ok: false, error: "Vul een e-mailadres of een telefoonnummer in." };
-  const problem = contactProblem(values);
-  if (problem) return { ok: false, error: problem };
+  if (!values.fullName) return "Vul de naam van de chef in.";
+  if (!values.email?.trim() && !values.phone?.trim()) return "Vul een e-mailadres of een telefoonnummer in.";
   if ((values.hourlyRateMinCents ?? 0) > (values.hourlyRateMaxCents ?? Infinity)) {
-    return { ok: false, error: "Het laagste uurtarief is hoger dan het hoogste." };
+    return "Het laagste uurtarief is hoger dan het hoogste.";
   }
-  return create({ kind: "chef", values }, by);
+  return contactProblem(values) ?? { kind: "chef", values };
 }
 
-/** A client who called. Starts at "prospect", as after a request. */
-export async function createClient({ fields, ...by }: By & { fields: ClientFields }): Promise<Added> {
+/** The new client as it will be saved, or what is wrong with it. */
+function newClient(fields: ClientFields): NewPerson | string {
   const values = {
     ...fields,
     companyName: fields.companyName.trim(),
@@ -316,8 +326,25 @@ export async function createClient({ fields, ...by }: By & { fields: ClientField
     address: fields.address?.trim() || null,
     city: fields.city?.trim() || null,
   };
-  if (!values.companyName) return { ok: false, error: "Vul de naam van het bedrijf in." };
-  const problem = contactProblem(values);
-  if (problem) return { ok: false, error: problem };
-  return create({ kind: "client", values }, by);
+  if (!values.companyName) return "Vul de naam van het bedrijf in.";
+  return contactProblem(values) ?? { kind: "client", values };
+}
+
+const add = async (person: NewPerson | string, by: By): Promise<Added> =>
+  typeof person === "string" ? { ok: false, error: person } : create(person, by);
+
+/** A chef who called or walked in. Starts at "onboarding", as after an application. */
+export const createChef = ({ fields, ...by }: By & { fields: ChefFields }): Promise<Added> => add(newChef(fields), by);
+
+/** A client who called. Starts at "prospect", as after a request. */
+export const createClient = ({ fields, ...by }: By & { fields: ClientFields }): Promise<Added> => add(newClient(fields), by);
+
+export type NewFields = { kind: "chef"; fields: ChefFields } | { kind: "client"; fields: ClientFields };
+
+/** Why these fields would add nobody, before somebody is asked to say yes to them. Null: nothing in the way. */
+export async function whyNotNew(asked: NewFields, rights: Rights): Promise<Extract<Added, { ok: false }> | null> {
+  const person = asked.kind === "chef" ? newChef(asked.fields) : newClient(asked.fields);
+  if (typeof person === "string") return { ok: false, error: person };
+  const same = await findSame(person.kind, whoIs(person), rights);
+  return same.length > 0 ? { ok: false, error: whyNotAdded(person.kind, same), same } : null;
 }

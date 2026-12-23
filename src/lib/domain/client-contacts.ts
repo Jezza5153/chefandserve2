@@ -8,9 +8,10 @@ import { and, asc, eq, isNull, sql } from "drizzle-orm";
 
 import { recordAuditCore, stampFromRequest } from "@/lib/audit";
 import { db } from "@/lib/db/client";
-import { clientContactRoleEnum, clientContacts, clients, type ClientContact } from "@/lib/db/schema";
+import { clientContactRoleEnum, clientContacts, clients, notificationPrefs, type ClientContact } from "@/lib/db/schema";
 import { withTx, type TxConn } from "@/lib/db/tx";
 import {
+  CLIENT_NOTIFICATION_PREFS,
   EVENT_ROLE_MAP,
   resolveRecipients,
   type ClientContactRole,
@@ -18,6 +19,7 @@ import {
   type Recipients,
 } from "@/lib/domain/client-recipients";
 import { env } from "@/lib/env";
+import { isValidEmail } from "@/lib/forms/validation";
 import { changedFields, typedFields } from "@/lib/typed-fields";
 
 /* ----- who gets which mail ------------------------------------------------ */
@@ -49,6 +51,11 @@ const MAILS: Record<Exclude<ClientEmailEvent, "billing_email_changed">, string> 
   generic: "Overige berichten, zoals een chef die uitvalt",
 };
 
+type ShownEvent = keyof typeof MAILS;
+const SHOWN = Object.keys(MAILS) as ShownEvent[];
+const mailInWords = (event: ShownEvent): string =>
+  event === "shift_confirmed" && env.CLIENT_TERMS_ENABLED === "true" ? `${MAILS[event]}, met tarief` : MAILS[event];
+
 /** Whether a contact with this role gets mail by itself. */
 export const getsMail = (role: ClientContactRole): boolean =>
   Object.values(EVENT_ROLE_MAP).some((roles) => roles.includes(role));
@@ -77,23 +84,20 @@ function whyText({ because, roles }: Recipients): string {
 /** Where every kind of mail to this client goes now, as the code that sends it decides. */
 export async function mailRoutes(clientId: string): Promise<MailRoute[]> {
   return Promise.all(
-    (Object.keys(MAILS) as (keyof typeof MAILS)[]).map(async (event) => {
+    SHOWN.map(async (event) => {
       const found = await resolveRecipients(clientId, event);
-      const withRate = event === "shift_confirmed" && env.CLIENT_TERMS_ENABLED === "true";
-      return {
-        event,
-        what: withRate ? `${MAILS[event]}, met tarief` : MAILS[event],
-        to: found.to,
-        because: found.because,
-        why: whyText(found),
-      };
+      return { event, what: mailInWords(event), to: found.to, because: found.because, why: whyText(found) };
     }),
   );
 }
 
+/** The mails of a role, out of all mails of a client. */
+export const routesOf = (routes: MailRoute[], role: string): MailRoute[] =>
+  routes.filter((route) => EVENT_ROLE_MAP[route.event].some((known) => known === role));
+
 /** What a change of the contact with this role came down to: where each of its mails goes now. */
 export function goesNowTo(routes: MailRoute[], role: string): string | null {
-  const mine = routes.filter((route) => EVENT_ROLE_MAP[route.event].some((known) => known === role));
+  const mine = routesOf(routes, role);
   const lines = mine.map((r) => `${r.what}: gaat nu naar ${r.to.join(" en ") || "niemand"} (${r.why}).`);
   return lines.join(" ") || null;
 }
@@ -102,6 +106,70 @@ export function goesNowTo(routes: MailRoute[], role: string): string | null {
 
 export async function listContacts(clientId: string): Promise<ClientContact[]> {
   return db.select().from(clientContacts).where(eq(clientContacts.clientId, clientId)).orderBy(asc(clientContacts.role));
+}
+
+export type ContactInList = {
+  clientId: string;
+  client: string;
+  role: ClientContactRole;
+  name: string;
+  title: string | null;
+  email: string;
+  mailOn: boolean;
+  /** No mail can be sent to what is filled in as address. */
+  badAddress: boolean;
+  /** The mails that go to this contact, in words. */
+  gets: string[];
+  /** The invoices go to this contact, and what stands on the client page for them is not the same: this. */
+  takesInvoicesFrom: string | null;
+  changedAt: Date;
+};
+
+/** The addresses in a field, as `resolveRecipients` reads them: an imported field can hold two. */
+const addressesIn = (typed: string | null) =>
+  (typed ?? "").toLowerCase().split(/[\s,;<>]+/).filter(isValidEmail);
+
+/**
+ * The contacts of every client, or of one, with what `resolveRecipients` sends them. In one query:
+ * asking that function for all mails of every client would be thousands of them.
+ */
+export async function allContacts(clientId?: string): Promise<ContactInList[]> {
+  const rows = await db
+    .select({
+      contact: clientContacts,
+      client: clients.companyName,
+      email: clients.email,
+      billingEmail: clients.billingEmail,
+      prefs: notificationPrefs.prefs,
+    })
+    .from(clientContacts)
+    .innerJoin(clients, eq(clients.id, clientContacts.clientId))
+    .leftJoin(notificationPrefs, eq(notificationPrefs.userId, clients.userId))
+    .where(and(isNull(clients.deletedAt), clientId ? eq(clients.id, clientId) : undefined))
+    .orderBy(asc(clients.companyName), asc(clients.id), asc(clientContacts.role));
+  return rows.map(({ contact, client, email, billingEmail, prefs }) => {
+    const mine = addressesIn(contact.email);
+    const reached = contact.receivesNotifications && mine.length > 0;
+    const off = (event: ShownEvent) =>
+      CLIENT_NOTIFICATION_PREFS.some((pref) => pref.event === event) && (prefs as Record<string, boolean> | null)?.[event] === false;
+    const usual = [billingEmail, email].map(addressesIn).find((found) => found.length > 0) ?? [];
+    const takesInvoices = reached && EVENT_ROLE_MAP.invoice_sent.includes(contact.role);
+    // One address too many counts as well: somebody reads the invoices who is not on the client page.
+    const differs = usual.length > 0 && [...usual, ...mine].some((address) => !usual.includes(address) || !mine.includes(address));
+    return {
+      clientId: contact.clientId,
+      client,
+      role: contact.role,
+      name: contact.name,
+      title: contact.title,
+      email: contact.email,
+      mailOn: contact.receivesNotifications,
+      badAddress: mine.length === 0,
+      gets: reached ? SHOWN.filter((event) => EVENT_ROLE_MAP[event].includes(contact.role) && !off(event)).map(mailInWords) : [],
+      takesInvoicesFrom: takesInvoices && differs ? usual.join(" en ") : null,
+      changedAt: contact.updatedAt,
+    };
+  });
 }
 
 export type ContactSaved = { ok: true } | { ok: false; error: string };
@@ -146,18 +214,23 @@ async function onContact(
   });
 }
 
-/** Adds the contact for a role, or changes the one that is there. */
-export async function saveContact(args: { clientId: string; form: FormData; editorUserId: string }): Promise<ContactSaved> {
-  const typed = typedFields(args.form);
+/** The contact as it will be saved, and what is wrong with it. */
+export function typedContact(form: FormData) {
+  const typed = typedFields(form);
   const contact = {
     name: typed.required("name", "Naam"),
     email: typed.email("email", "E-mail") ?? "",
     phone: typed.text("phone") || null,
     title: typed.text("title") || null,
-    receivesNotifications: args.form.get("mail") === "on",
+    receivesNotifications: form.get("mail") === "on",
   };
   if (!typed.text("email")) typed.refuse("E-mail", "vul dit veld in.");
-  const problem = typed.problem();
+  return { contact, problem: typed.problem() };
+}
+
+/** Adds the contact for a role, or changes the one that is there. */
+export async function saveContact(args: { clientId: string; form: FormData; editorUserId: string }): Promise<ContactSaved> {
+  const { contact, problem } = typedContact(args.form);
   if (problem) return { ok: false, error: problem };
 
   return onContact({ ...args, action: "clients.contact_saved" }, async (tx, role, now) => {

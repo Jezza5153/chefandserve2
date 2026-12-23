@@ -165,6 +165,9 @@ test("the strict tools fit in one request to Claude", () => {
 
 test("every tool that acts on others is strict, or named here with the reason", () => {
   const without: Record<string, string> = {
+    "chefs.create": "no place left: sends nothing, and somebody says yes to every field",
+    "clients.create": "no place left: sends nothing, and somebody says yes to every field",
+    "clients.save_contact": "no place left: sends nothing, and the card shows the old and the new address",
     "contacts.log": "no place left: writes a note for the office only",
     "intake.convert": "no place left: sends nothing, and a second time changes nothing",
     "roster.autofill": "no place left: makes concepts only",
@@ -296,6 +299,9 @@ const LOOKALIKES = [
   ["hours.list_awaiting_approval", "clients.signoff_backlog"],
   ["business.overview", "reports.platform_kpi"],
   ["documents.expiring", "documents.list_for_chef"],
+  ["documents.expiring", "documents.to_review"],
+  ["clients.contacts", "clients.save_contact"],
+  ["chefs.create", "clients.create"],
   ["clients.overpromise", "reports.planned_vs_actual"],
   ["roster.autofill", "roster.copy_last_week"],
   ["email.send", "email.send_to_chef"],

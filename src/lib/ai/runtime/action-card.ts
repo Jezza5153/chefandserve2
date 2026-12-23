@@ -10,11 +10,14 @@ import { and, count, eq, gte, inArray, isNotNull, isNull, lt } from "drizzle-orm
 
 import { ownerAddress } from "@/lib/ai/actions/send-owner-email";
 import { loadHoursReminderTarget, hoursDetailForAi } from "@/lib/ai/read-model/hours";
-import { chefOnboardingStatus, sweepChefOnboarding } from "@/lib/ai/read-model/onboarding";
+import { chefOnboardingStatus, missingFromChef, sweepChefOnboarding } from "@/lib/ai/read-model/onboarding";
 import { listOwnerMemory } from "@/lib/ai/read-model/owner-memory";
 import { listOwnerReminders } from "@/lib/ai/read-model/owner-reminders";
 import { resolveAiActor } from "@/lib/ai/runtime/actor";
 import { hashInput } from "@/lib/ai/runtime/confirm-token";
+import { chefFields, clientFields, refusedText } from "@/lib/ai/tools/add-people";
+import { daysFromToday, daysProblem, timeOffIn } from "@/lib/ai/tools/availability";
+import { contactForm, type ContactInput } from "@/lib/ai/tools/client-contacts";
 import { mustReadTime, showTime } from "@/lib/ai/tools/fields";
 import type { AnyTool } from "@/lib/ai/types";
 import { chefChangeFieldLabel, formatChefChangeValue } from "@/lib/chef-profile-change-labels";
@@ -29,14 +32,19 @@ import {
   shifts,
   users,
 } from "@/lib/db/schema";
+import { bookedShifts, periodInWords } from "@/lib/domain/chef-availability";
+import { CONTACT_ROLES, mailRoutes, routesOf, typedContact } from "@/lib/domain/client-contacts";
 import { convertProblem, loadSubmission, REFUSED, refusalText, submissionName } from "@/lib/domain/conversions";
 import { recipientsForClient, type ClientEmailEvent } from "@/lib/domain/client-recipients";
-import { FIELD_LABELS } from "@/lib/domain/profile-data-requests";
+import { findSame, matchText, whyNotNew, type NewFields } from "@/lib/domain/new-people";
+import { FOUND_US } from "@/lib/domain/origin-label";
+import { chefsWhoCanLogIn, FIELD_LABELS } from "@/lib/domain/profile-data-requests";
 import { openWays, takenOffNews, type ShiftNewsEvent } from "@/lib/domain/shift-news";
 import { addDaysToKey, amsterdamDayKey, formatDutchDay, formatDutchTime, getAmsterdamWeekRange } from "@/lib/dutch-time";
 import { formatEuro } from "@/lib/hours-labels";
-import { formatShiftRole } from "@/lib/labels";
+import { formatChefRole, formatSegment, formatShiftRole } from "@/lib/labels";
 import { getAmsterdamMonthGrid } from "@/lib/roster-format";
+import { changedFields } from "@/lib/typed-fields";
 
 export type ActionCard = {
   title: string;
@@ -284,7 +292,21 @@ const CONTACT_OUTCOME = {
   note_only: "alleen een notitie",
 };
 
-const AFTER_READING = "De assistent heeft net tekst van anderen gelezen. Kijk of dit is wat je wilt.";
+const AFTER_READING = "De assistent heeft in dit gesprek tekst van anderen gelezen. Kijk of dit is wat je wilt.";
+
+/** Stops here when these fields would add nobody, and says who was found. */
+async function mayAdd(asked: NewFields, userId: string): Promise<void> {
+  const { effectivePerms } = await resolveAiActor(userId);
+  const refused = await whyNotNew(asked, effectivePerms);
+  if (refused) throw new NoCard(refusedText(asked.kind, refused));
+}
+const INVITE_LATER = `${NOTHING_SENT} Uitnodigen voor het portaal doe je daarna.`;
+const NOBODY_LIKE_IT =
+  "Er staat nog niemand met deze naam, dit e-mailadres of dit telefoonnummer. Een naam die anders gespeld is vinden we niet: zoek bij twijfel eerst zelf.";
+
+/** A contact on one line, or that there is nobody. */
+const contactLine = (contact?: { name: string; title: string | null; email: string; phone: string | null }) =>
+  contact ? [contact.name, contact.title, contact.email, contact.phone].filter(Boolean).join(" · ") : "niemand";
 
 /**
  * One entry per tool that changes something. A tool without an entry cannot be approved.
@@ -487,20 +509,30 @@ const CARDS = {
   "onboarding.request_missing": async (i: { chefId?: string }): Promise<Draft> => {
     const one = i.chefId ? await chefOnboardingStatus(i.chefId) : null;
     if (i.chefId && !one) throw new NoCard("Deze chef bestaat niet (meer).");
+    if (one?.ready && one.idExpired) throw new NoCard(`Er ontbreekt niets, maar het ID-bewijs van ${one.chef} is verlopen. Vraag om een nieuw.`);
     const targets = one ? (one.ready ? [] : [one]) : await sweepChefOnboarding();
     if (targets.length === 0) throw new NoCard("Er ontbreken geen gegevens.");
+    const asked = targets.map((t) => ({ ...t, fields: missingFromChef(t) })).filter((t) => t.fields.length > 0);
+    if (asked.length === 0) throw new NoCard("Er is niets te vragen: de kopieën van het ID-bewijs zijn binnen en wachten op controle door kantoor.");
+
+    const canLogIn = await chefsWhoCanLogIn(asked.map((t) => t.chefId));
+    const [reached, skipped] = [asked.filter((t) => canLogIn.has(t.chefId)), asked.filter((t) => !canLogIn.has(t.chefId))];
+    if (one && skipped.length > 0) throw new NoCard(`${one.chef} kan nog niet inloggen. Nodig deze chef eerst uit.`);
+    const notYet = `${skipped.length === 1 ? "Kan" : "Kunnen"} nog niet inloggen en ${skipped.length === 1 ? "krijgt" : "krijgen"} niets: ${listed(skipped.map((t) => t.chef))}.`;
+    if (reached.length === 0) throw new NoCard(`${notYet} Nodig hen eerst uit.`);
     const addresses = new Map(
       (
         await db
           .select({ id: chefs.id, email: chefs.email })
           .from(chefs)
-          .where(inArray(chefs.id, targets.map((t) => t.chefId)))
+          .where(inArray(chefs.id, reached.map((t) => t.chefId)))
       ).map((chef) => [chef.id, chef.email]),
     );
     return {
       title: "Ontbrekende gegevens opvragen",
-      lines: targets.map((t) => [t.chef, t.missing.map((field) => FIELD_LABELS[field] ?? field).join(", ")]),
-      recipients: targets.flatMap((t) => mailTo(t.chef, addresses.get(t.chefId) ?? null)),
+      lines: reached.map((t) => [t.chef, t.fields.map((field) => FIELD_LABELS[field] ?? field).join(", ")]),
+      recipients: reached.flatMap((t) => mailTo(t.chef, addresses.get(t.chefId) ?? null)),
+      warning: skipped.length > 0 ? notYet : undefined,
     };
   },
   "intake.convert": async (i: { submissionId: string; kind: "chef" | "client" }, userId: string): Promise<Draft> => {
@@ -516,7 +548,82 @@ const CARDS = {
         ["E-mailadres", submission.row.email],
         ["Telefoon", submission.row.phone],
       ],
-      warning: `${NOTHING_SENT} Uitnodigen voor het portaal doe je daarna.`,
+      warning: INVITE_LATER,
+    };
+  },
+  "chefs.create": async (i: Parameters<typeof chefFields>[0], userId: string): Promise<Draft> => {
+    const fields = chefFields(i);
+    if (typeof fields === "string") throw new NoCard(fields);
+    await mayAdd({ kind: "chef", fields }, userId);
+    const { hourlyRateMinCents: from, hourlyRateMaxCents: to } = fields;
+    return {
+      title: `${fields.fullName} toevoegen als chef`,
+      lines: [
+        ["Naam", fields.fullName],
+        ["E-mailadres", fields.email],
+        ["Telefoon", fields.phone],
+        ["Woonplaats", fields.city],
+        ["Vakniveau", fields.vakniveau && formatChefRole(fields.vakniveau)],
+        ["Werkt in", fields.segments?.map(formatSegment).join(", ")],
+        ["Tarief van", from != null ? perHour(from) : null],
+        ["Tarief tot", to != null ? perHour(to) : null],
+        ["Kwam binnen via", fields.origin?.how && FOUND_US[fields.origin.how]],
+      ],
+      warning: `${NOBODY_LIKE_IT} ${INVITE_LATER}`,
+    };
+  },
+  "clients.create": async (i: Parameters<typeof clientFields>[0], userId: string): Promise<Draft> => {
+    const fields = clientFields(i);
+    if (typeof fields === "string") throw new NoCard(fields);
+    await mayAdd({ kind: "client", fields }, userId);
+    return {
+      title: `${fields.companyName} toevoegen als klant`,
+      lines: [
+        ["Bedrijf", fields.companyName],
+        ["Contactpersoon", fields.contactName],
+        ["E-mailadres", fields.email],
+        ["Telefoon", fields.phone],
+        ["Adres", [fields.address, fields.city].filter(Boolean).join(", ")],
+        ["Kwam binnen via", fields.origin?.how && FOUND_US[fields.origin.how]],
+      ],
+      warning: `${NOBODY_LIKE_IT} ${INVITE_LATER}`,
+    };
+  },
+  "clients.save_contact": async (i: ContactInput, userId: string): Promise<Draft> => {
+    const client = await findClient(i.clientId);
+    const { form, now } = await contactForm(i);
+    const { contact, problem } = typedContact(form);
+    if (problem) throw new NoCard(problem);
+    if (now && Object.keys(changedFields(contact, now)).length === 0) throw new NoCard("Er verandert niets aan deze contactpersoon.");
+    const routes = routesOf(await mailRoutes(i.clientId), i.role);
+    // Two hotels of one group can share an address. A mistake looks the same, so the card names them.
+    const { effectivePerms } = await resolveAiActor(userId);
+    const elsewhere = (await findSame("client", { email: contact.email }, effectivePerms)).filter((m) => m.record && m.id !== i.clientId);
+    const off = routes.filter((route) => route.because === "switched_off").length;
+    const money = routes.some((route) => ["invoice_sent", "hours_ready_to_sign", "hours_approved"].includes(route.event));
+    return {
+      title: `Contactpersoon van ${client.name} ${now ? "wijzigen" : "toevoegen"}`,
+      lines: [
+        ["Klant", client.name],
+        ["Waarvoor", CONTACT_ROLES[i.role].label],
+        ["Nu", contactLine(now)],
+        ["Wordt", contactLine(contact)],
+        ["Dit adres staat ook bij", elsewhere.map((match) => matchText("client", match)).join("; ")],
+        ...routes.map((route): [string, string] => [route.what, `gaat nu naar ${route.to.join(" en ") || "niemand"} (${route.why})`]),
+        [
+          "Mail daarna",
+          routes.length === 0
+            ? "Deze persoon krijgt vanzelf geen mail."
+            : !contact.receivesNotifications
+              ? "De mail staat uit voor deze persoon."
+              : off === routes.length
+                ? "De klant heeft deze mail zelf uitgezet, dus deze persoon krijgt niets."
+                : `Deze persoon krijgt de mail op ${contact.email}${off > 0 ? ", behalve wat de klant zelf heeft uitgezet" : ""}.`,
+        ],
+      ],
+      warning: money
+        ? `${NOTHING_SENT} In facturen en in de mail over uren staan bedragen: kijk of het adres klopt.`
+        : NOTHING_SENT,
     };
   },
   "inboxes.grant_access": async (i: { inboxId: string; userEmail: string }): Promise<Draft> => ({
@@ -635,6 +742,23 @@ const CARDS = {
     ],
     warning: AFTER_READING,
   }),
+  "chefs.set_availability": async (i: { chefId: string; from: string; to: string; state: "blocked" | "free" }): Promise<Draft> => {
+    const chef = await findChef(i.chefId);
+    const problem = daysProblem(i.from, i.to);
+    if (problem) throw new NoCard(problem);
+    const { from, to } = daysFromToday(i.from, i.to);
+    const booked = i.state === "blocked" ? await bookedShifts([i.chefId], from, to) : [];
+    return {
+      title: `${chef.name} op ${i.state === "blocked" ? "niet beschikbaar" : "weer beschikbaar"} zetten`,
+      lines: [
+        ["Chef", chef.name],
+        ["Dagen", periodInWords(from, to)],
+        ["Nu goedgekeurd vrij", i.state === "free" ? await timeOffIn(i.chefId, from, to) : ""],
+        ["Blijft ingepland", booked.map((shift) => `${shift.client}, ${when(shift.startsAt, shift.endsAt)}`).join("; ")],
+      ],
+      warning: `${AFTER_READING} ${NOTHING_SENT}`,
+    };
+  },
   "chefs.enrich_from_cv": async (i: { chefId: string }): Promise<Draft> => ({
     title: `Voorstellen maken uit het cv van ${(await findChef(i.chefId)).name}`,
     lines: [["Daarna", "Kantoor kijkt ze na op de chefpagina. Er verandert niets vanzelf."]],

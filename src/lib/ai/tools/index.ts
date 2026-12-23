@@ -28,7 +28,9 @@ import {
   chefsApproveProfileChange,
   chefsRejectProfileChange,
 } from "@/lib/ai/tools/profile-changes";
-import { chefsSendAvailabilityReminder } from "@/lib/ai/tools/availability";
+import { chefsSendAvailabilityReminder, chefsSetAvailability } from "@/lib/ai/tools/availability";
+import { chefsCreate, clientsCreate } from "@/lib/ai/tools/add-people";
+import { clientsContacts, clientsSaveContact } from "@/lib/ai/tools/client-contacts";
 import {
   chefsWorkSummary,
   chefsFeedback,
@@ -50,7 +52,7 @@ import { knowledgeSearch } from "@/lib/ai/tools/knowledge";
 import { chefsDossier, clientsDossier } from "@/lib/ai/tools/dossier";
 import { opsHistory } from "@/lib/ai/tools/legacy-ops";
 import { ratesCard } from "@/lib/ai/tools/rates";
-import { auditSearch, documentsListForChef, documentsExpiring, privacyListRequests, emailStatus, payrollRead } from "@/lib/ai/tools/oversight";
+import { auditSearch, documentsListForChef, documentsExpiring, documentsToReview, privacyListRequests, emailStatus, payrollRead } from "@/lib/ai/tools/oversight";
 import { briefingDaily } from "@/lib/ai/tools/briefing";
 import { shiftsDetail, shiftsInterestedChefs } from "@/lib/ai/tools/shift-detail";
 import { boardRecent } from "@/lib/ai/tools/board";
@@ -148,6 +150,8 @@ export const ALL_TOOLS: AnyTool[] = [
   auditSearch,
   documentsListForChef,
   documentsExpiring,
+  documentsToReview,
+  clientsContacts,
   privacyListRequests,
   emailStatus,
   payrollRead,
@@ -171,6 +175,10 @@ export const ALL_TOOLS: AnyTool[] = [
   chefsApproveProfileChange,
   chefsRejectProfileChange,
   chefsSendAvailabilityReminder,
+  chefsSetAvailability,
+  chefsCreate,
+  clientsCreate,
+  clientsSaveContact,
   contactsLog,
   clientsDecideShiftRequest,
   chefsRequestProfileData,

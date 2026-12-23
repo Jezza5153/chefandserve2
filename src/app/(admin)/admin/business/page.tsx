@@ -30,7 +30,6 @@ import { emergencyModeEnabled, syncEmergencies, listOpenEscalations } from "@/li
 import { db } from "@/lib/db/client";
 import {
   chefAvailability,
-  chefDocuments,
   chefMetricsDaily,
   chefs,
   clientChangeRequests,
@@ -56,6 +55,7 @@ import { BenchStrip } from "@/components/dashboard/BenchStrip";
 import { ChefCard } from "@/components/ChefCard";
 import { getChefCards, type ChefCardData } from "@/lib/domain/chef-cards";
 import { countInbox } from "@/lib/domain/conversions";
+import { documentsRunningOut, documentsToCheck, SOON_DAYS } from "@/lib/domain/documents-to-check";
 import { agendaToday } from "@/lib/ai/read-model/agenda";
 import { getPeopleMoments } from "@/lib/domain/people-moments";
 import { getLegacySummary } from "@/lib/domain/legacy-ops";
@@ -64,6 +64,7 @@ import { createAgendaEvent } from "@/lib/domain/agenda-events";
 import { recordAuditFromRequest } from "@/lib/audit";
 import { assistantReady } from "@/lib/ai/read-model/assistant-ready";
 import { snoozeSignal, dismissSignal } from "./_actions";
+import { PLANNING_ANSWERS } from "./answers";
 import { formatShiftRole } from "@/lib/labels";
 import { getProfileCompleteness } from "@/lib/domain/profile-completeness";
 import { getRosterSettings } from "@/lib/domain/user-settings";
@@ -112,6 +113,7 @@ export default async function BusinessDashboardPage({
   const inboxHref = to("inbox.triage", "/admin/business/inbox");
   const invoicesHref = to("invoices.read", "/admin/business/invoices");
   const newShiftHref = to("shifts.write", "/admin/business/shifts/new");
+  const papersHref = to("chefs.write", "/admin/business/chefs/documenten");
   const rosterSettings = await getRosterSettings(session.user.id);
   const intelSettings = {
     criticalHours: rosterSettings.criticalHours,
@@ -124,7 +126,7 @@ export default async function BusinessDashboardPage({
     "use server";
     const s = await requirePermission("planning", "write");
     const title = String(formData.get("title") ?? "").trim().slice(0, 200);
-    if (title.length < 3) redirect("/admin/business");
+    if (title.length < 3) redirect("/admin/business?done=belofte-te-kort");
     const chefId = String(formData.get("chefId") ?? "").trim() || null;
     const day = String(formData.get("date") ?? "").trim();
     const startsAt =
@@ -177,7 +179,8 @@ export default async function BusinessDashboardPage({
     chefNameRows,
     blockedTodayRows,
     lifetimeRows,
-    expiringDocs,
+    runningOut,
+    toCheck,
     staleContacts,
     roll,
     unbilledList,
@@ -297,30 +300,8 @@ export default async function BusinessDashboardPage({
       })
       .from(chefMetricsDaily)
       .groupBy(chefMetricsDaily.chefId),
-    // Compliance horizon: documents (VOG/certificaat/ID) expiring within 30 days.
-    // The document-expiry worker mails at 30d; this is the dashboard mirror so the
-    // deadline is visible where decisions happen, not only in a mailbox.
-    db
-      .select({
-        chefId: chefDocuments.chefId,
-        chefName: chefs.fullName,
-        docType: chefDocuments.type,
-        expiresAt: chefDocuments.expiresAt,
-      })
-      .from(chefDocuments)
-      .innerJoin(chefs, eq(chefs.id, chefDocuments.chefId))
-      .where(
-        and(
-          isNull(chefDocuments.deletedAt),
-          isNull(chefs.deletedAt),
-          // Today through the 30th day after it: on its last day a document still counts.
-          gte(chefDocuments.expiresAt, todayStart),
-          lt(chefDocuments.expiresAt, amsterdamMidnightUtc(addDaysToKey(todayKey, 31))),
-          sql`${chefDocuments.status} not in ('rejected', 'expired')`,
-        ),
-      )
-      .orderBy(chefDocuments.expiresAt)
-      .limit(5),
+    documentsRunningOut(30),
+    documentsToCheck(),
     // Relationship rot: active chefs nobody has TOUCHED in 21+ days (contact log or,
     // for never-contacted chefs, their join date as the baseline). Chef intimacy is a
     // practice, not a feeling — this is the quiet-Tuesday work list.
@@ -565,10 +546,11 @@ export default async function BusinessDashboardPage({
     items.push({ kind: "inbox", tone: "blue", icon: "inbox", title: `${inboxCount} ${plural(inboxCount, "aanmelding of aanvraag", "aanmeldingen en aanvragen")} in de inbox`, detail: inboxParts, href: inboxHref, cta: "Open inbox", signalKey: "inbox", fingerprint: String(inboxCount) });
   if (missingDataCount > 0)
     items.push({ kind: "missing_data", tone: "amber", icon: "user-round", title: `${missingDataCount} chef-${plural(missingDataCount, "profiel", "profielen")} onvolledig`, detail: "postcode of tarief ontbreekt", href: to("chefs.read", "/admin/business/chefs?data=incomplete"), cta: "Aanvullen", signalKey: "missing_data", fingerprint: String(missingDataCount) });
-  if (expiringDocs.length > 0) {
-    const first = expiringDocs[0]!;
-    const firstDate = first.expiresAt ? formatDutchDay(first.expiresAt, { day: "numeric", month: "short" }) : "";
-    items.push({ kind: "doc_expiring", tone: "amber", icon: "clock", title: `${expiringDocs.length} ${plural(expiringDocs.length, "document verloopt", "documenten verlopen")} binnen 30 dagen`, detail: `eerste: ${first.chefName} (${firstDate})`, href: to("chefs.write", `/admin/business/chefs/${first.chefId}`), cta: "Bekijk", signalKey: "doc_expiring", fingerprint: `${expiringDocs.length}:${first.chefId}` });
+  // On its last day a document still counts.
+  const expiring = runningOut.filter((doc) => doc.daysLeft >= 0);
+  if (expiring.length > 0) {
+    const first = expiring[0]!;
+    items.push({ kind: "doc_expiring", tone: "amber", icon: "clock", title: `${expiring.length} ${plural(expiring.length, "document verloopt", "documenten verlopen")} binnen 30 dagen`, detail: `eerste: ${first.chef} (${formatDutchDay(first.lastDay, { day: "numeric", month: "short" })})`, href: papersHref, cta: "Bekijk", signalKey: "doc_expiring", fingerprint: `${expiring.length}:${first.chefId}` });
   }
   {
     const stale = (Array.isArray(staleContacts) ? staleContacts : (staleContacts as { rows?: unknown[] }).rows ?? []) as { id: string; fullName: string; daysSilent: number; totalStale: number }[];
@@ -662,6 +644,8 @@ export default async function BusinessDashboardPage({
         ? `${ranked.length} ${plural(ranked.length, "ding vraagt", "dingen vragen")} je aandacht.`
         : "Alles loopt. Bekijk het rooster of de openstaande acties.";
 
+  const longestWait = Math.max(0, ...toCheck.map((doc) => doc.waiting));
+  const soonAtWork = new Set(toCheck.filter((doc) => doc.nextShift).map((doc) => doc.chefId)).size;
   const shiftsDelta = weekDelta(shiftsThisWeek, shiftsPrevWeek);
   const confirmedDelta = weekDelta(confirmedThisWeek, confirmedPrevWeek);
 
@@ -960,6 +944,10 @@ export default async function BusinessDashboardPage({
             lines={[{ text: "actief" }, missingDataCount > 0 ? { text: `${missingDataCount} mist profieldata`, tone: "amber" } : { text: "data compleet", tone: "muted" }]} />
           <OpsCard icon="inbox" label="Inbox" value={inboxCount} badge={inboxCount} href={inboxHref} cta="Naar inbox"
             lines={[{ text: "aanmeldingen en aanvragen" }, { text: inboxParts, tone: "muted" }]} />
+          {toCheck.length > 0 && (
+            <OpsCard icon="upload" label="Documenten te controleren" value={toCheck.length} href={papersHref} cta="Naar documenten"
+              lines={[{ text: longestWait === 0 ? "vandaag binnengekomen" : `de oudste wacht al ${longestWait} ${plural(longestWait, "dag", "dagen")}`, tone: "muted" }, ...(soonAtWork > 0 ? [{ text: `${soonAtWork} ${plural(soonAtWork, "chef werkt", "chefs werken")} binnen ${SOON_DAYS} dagen`, tone: "amber" as const }] : [])]} />
+          )}
           {(hoursToApprove > 0 || hoursKlantTimeout > 0) && (
             <OpsCard icon="clock" label="Uren" value={hoursToApprove} href={to("hours.read", "/admin/business/hours?filter=wacht_op_mij")} cta="Naar uren"
               lines={[{ text: "te keuren" }, hoursKlantTimeout > 0 ? { text: `${hoursKlantTimeout} wacht op klant`, tone: "amber" } : { text: "geen achterstand", tone: "muted" }]} />
@@ -1210,15 +1198,18 @@ function DoneFlash({ done }: { done: string }) {
     "uren-geen-tarief": { msg: `Niet goedgekeurd. ${approvalRefusedText("no_rate")}`, tone: "warn" },
     "uren-veranderd": { msg: `Niet goedgekeurd. ${approvalRefusedText("stale")}`, tone: "warn" },
     "contact-gelogd": { msg: "✓ Contact gelogd — zichtbaar op de tijdlijn.", tone: "good" },
+    belofte: { msg: "✓ Belofte vastgelegd — staat op de agenda.", tone: "good" },
+    "belofte-te-kort": { msg: "Niet vastgelegd — schrijf in een paar woorden wat je hebt beloofd.", tone: "warn" },
     snoozed: { msg: "Signaal gesnoozed — komt over 4 uur terug.", tone: "info" },
     opgelost: { msg: "✓ Gemarkeerd als opgelost. Komt terug als de situatie verandert.", tone: "good" },
     "reden-vereist": { msg: "Geef een reden op om een signaal als opgelost te markeren.", tone: "warn" },
-    geblokkeerd: { msg: "Niet voorgesteld — deze chef kan nu niet: papieren niet op orde, op de blokkeerlijst van de klant, een andere dienst op dat tijdstip, of de dienst is al vol. Open de dienst: daar staat de reden en kun je met een reden toch doorgaan.", tone: "warn" },
+    geblokkeerd: { msg: PLANNING_ANSWERS.geblokkeerd.text, tone: "warn" },
     "spoed-opgelost": { msg: "✓ Spoedsituatie opgelost. Gelogd.", tone: "good" },
     "spoed-stilgelegd": { msg: "Spoedsituatie stilgelegd (loos alarm / extern afgehandeld).", tone: "info" },
     "spoed-ongewijzigd": { msg: "Niets gewijzigd — de spoedsituatie was al afgehandeld.", tone: "warn" },
   };
-  const f = MAP[done] ?? { msg: "✓ Gelogd.", tone: "good" as const };
+  const f = Object.hasOwn(MAP, done) ? MAP[done] : null;
+  if (!f) return null;
   const cls =
     f.tone === "good"
       ? "border-emerald-200 bg-emerald-50 text-emerald-800"

@@ -7,7 +7,7 @@
  *   2. The chef hears about it, and about a document that runs out within 30 days (once per 30 days).
  *      Only with DOCUMENT_CHEF_MESSAGES_ENABLED=true. The message names the kind of document and the
  *      date, never the name of the file. One message for all copies of the same ID, and none about an
- *      ID that a newer one replaced.
+ *      ID that a newer one replaced, or a paper about which a rule in `reminders.ts` tells the chef.
  *
  * Run manually: `tsx workers/document-expiry.ts`
  */
@@ -29,6 +29,32 @@ const LONG_DAY = new Intl.DateTimeFormat("nl-NL", { dateStyle: "long", timeZone:
 /** `lastDay` is a day key. */
 const advice = (lastDay: string) =>
   `Geldig tot en met ${LONG_DAY.format(new Date(lastDay))}. Zet een nieuw exemplaar bij Mijn documenten.`;
+
+/** Whether a rule that is on tells this chef about this paper: it still will, or it did. Then this job is silent. */
+async function toldByRule(d: { id: string; chef_id: string; type: string; last_day: string }): Promise<boolean> {
+  if (process.env.REMINDERS_ENABLED !== "true") return false;
+  const rules = await sql`
+    SELECT 1 FROM reminder_rules r
+    INNER JOIN chefs c ON c.id = ${d.chef_id}
+    WHERE r.enabled AND r.notify_subject_chef
+      AND ((r.channel IN ('in_app', 'both') AND c.user_id IS NOT NULL) OR (r.channel IN ('email', 'both') AND c.email IS NOT NULL))
+      AND CASE r.trigger_type::text
+        WHEN 'id_document_expiry' THEN ${ID_COPIES.includes(d.type)}::boolean AND c.id_expires_at::date = ${d.last_day}::date
+        WHEN 'certificate_expiry' THEN ${d.type === "certificate"}::boolean
+        ELSE false
+      END
+      AND (
+        ${d.last_day}::date - r.lead_days >= (now() AT TIME ZONE 'Europe/Amsterdam')::date
+        OR EXISTS (
+          SELECT 1 FROM reminder_sends s
+          WHERE s.rule_id = r.id AND s.chef_id = c.id AND s.status = 'sent'
+            AND s.occurrence_key IN (${d.last_day}, ${`${d.id}:${d.last_day}`})
+        )
+      )
+    LIMIT 1
+  `;
+  return rules.length > 0;
+}
 
 async function main() {
   log("document-expiry: starting");
@@ -54,7 +80,7 @@ async function main() {
     `) as Array<{ user_id: string | null; has_valid_id: boolean | null }>;
     const isId = ID_COPIES.includes(d.type);
     const once = `${d.chef_id}:${isId ? "id" : d.id}`;
-    if (tellChefs && chef?.user_id && !(isId && chef.has_valid_id) && !told.has(once)) {
+    if (tellChefs && chef?.user_id && !(isId && chef.has_valid_id) && !told.has(once) && !(await toldByRule(d))) {
       told.add(once);
       await sql`
         INSERT INTO notifications (user_id, type, title, body, action_url, entity_type, entity_id)
@@ -130,7 +156,7 @@ async function main() {
   told.clear();
   for (const d of warnings) {
     const once = `${d.chef_id}:${d.is_id ? "id" : d.id}`;
-    if (told.has(once)) continue;
+    if (told.has(once) || (await toldByRule(d))) continue;
     told.add(once);
     const daysLeft = d.days_left;
     const when = daysLeft === 0 ? "vandaag" : `binnen ${daysLeft} ${daysLeft === 1 ? "dag" : "dagen"}`;
