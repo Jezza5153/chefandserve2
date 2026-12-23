@@ -4,7 +4,7 @@
  * Public-by-token ICS feed of the operations calendar: every shift in a forward
  * window with its fill status, so the owner/planner can see staffing in their phone
  * agenda. Token-authed via users.calendarTokenSecret (rotate to revoke); the
- * token-user MUST be owner/super_admin. Middleware lets calendar.ics through before auth.
+ * token-user MUST be owner/super_admin, with a login that still works. Middleware lets calendar.ics through before auth.
  */
 
 import { and, eq, gte, inArray, lte, ne, sql } from "drizzle-orm";
@@ -72,7 +72,7 @@ export async function GET(req: Request) {
       const [u] = await db
         .select({ secret: users.calendarTokenSecret })
         .from(users)
-        .where(eq(users.id, uid))
+        .where(and(eq(users.id, uid), ne(users.status, "disabled")))
         .limit(1);
       return u?.secret ?? null;
     },

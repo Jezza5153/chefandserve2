@@ -72,7 +72,7 @@ export async function clientShiftDetail(clientId: string, shiftId: string) {
       return {
         chef: r.chefName,
         status: PLACEMENT_STATUS_NL[r.status] ?? r.status,
-        uren: r.hoursStatus ? humanStatus(r.hoursStatus) : null,
+        uren: r.hoursStatus ? humanStatus(r.hoursStatus, "klant") : null,
         ...(agreed && {
           tarief: agreed.rate,
           bevestigdOp: agreed.confirmedOn,

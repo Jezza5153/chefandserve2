@@ -91,10 +91,10 @@ export function CancelRequestModal({
         gaat de shift gewoon door.
       </p>
 
-      <div className="mt-3 flex gap-2">
+      <div className="mt-3 flex flex-wrap gap-2">
         <button
           type="submit"
-          className="rounded-full bg-red-700 px-5 py-2 font-ui text-[11px] font-medium uppercase tracking-[0.18em] text-white hover:bg-red-800"
+          className="min-h-11 rounded-full bg-red-700 px-5 py-2 font-ui text-[11px] font-medium uppercase tracking-[0.18em] text-white hover:bg-red-800"
         >
           Annuleringsverzoek versturen
         </button>
@@ -104,7 +104,7 @@ export function CancelRequestModal({
             setOpen(false);
             opener.current?.focus();
           }}
-          className="rounded-full border border-ink-200 bg-white px-5 py-2 font-ui text-[11px] font-medium uppercase tracking-[0.18em] text-ink-700 hover:bg-bg-gray"
+          className="min-h-11 rounded-full border border-ink-200 bg-white px-5 py-2 font-ui text-[11px] font-medium uppercase tracking-[0.18em] text-ink-700 hover:bg-bg-gray"
         >
           Terug, niet annuleren
         </button>
@@ -120,7 +120,7 @@ export function CancelRequestModal({
         aria-expanded={open}
         aria-controls="cancel-request-form"
         onClick={() => setOpen((v) => !v)}
-        className="rounded-full border border-red-300 bg-white px-4 py-2 font-ui text-[10px] font-medium uppercase tracking-[0.15em] text-red-700 hover:bg-red-50"
+        className="min-h-11 rounded-full border border-red-300 bg-white px-4 py-2 font-ui text-[10px] font-medium uppercase tracking-[0.15em] text-red-700 hover:bg-red-50"
       >
         Annulering aanvragen
       </button>

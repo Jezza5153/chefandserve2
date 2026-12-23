@@ -3,10 +3,11 @@
  * Every klant screen that shows a shift reads its chefs here, and so does the assistant.
  * Never add the rate of the chef or a note of the office.
  */
+import { cache } from "react";
 import { and, desc, eq, inArray, ne } from "drizzle-orm";
 
 import { db } from "@/lib/db/client";
-import { chefs, placements, shiftHours } from "@/lib/db/schema";
+import { chefs, clients, placements, shiftHours, shifts } from "@/lib/db/schema";
 import { formatDutchDay } from "@/lib/dutch-time";
 import { env } from "@/lib/env";
 import { rateText, TERMS } from "@/lib/terms";
@@ -62,3 +63,31 @@ export function clientAgreement(
     termsPath: p.termsVersion === TERMS.version ? TERMS.path : null,
   };
 }
+
+/** The client behind a login. Once per page view: the layout and the page both ask. */
+export const clientIdOf = cache(async (userId: string): Promise<string | null> => {
+  const [row] = await db.select({ id: clients.id }).from(clients).where(eq(clients.userId, userId)).limit(1);
+  return row?.id ?? null;
+});
+
+/**
+ * The hours that wait for the signature of this client, the oldest shift first. The menu, the
+ * dashboard, `/client/hours` and the assistant all count these rows, once per page view.
+ */
+export const hoursToSign = cache(async (clientId: string) =>
+  db
+    .select({
+      id: shiftHours.id,
+      shiftId: shifts.id,
+      shiftStart: shifts.startsAt,
+      chefName: chefs.fullName,
+      startedAt: shiftHours.startedAt,
+      endedAt: shiftHours.endedAt,
+      workedMinutes: shiftHours.workedMinutes,
+    })
+    .from(shiftHours)
+    .innerJoin(chefs, eq(chefs.id, shiftHours.chefId))
+    .innerJoin(shifts, eq(shifts.id, shiftHours.shiftId))
+    .where(and(eq(shiftHours.clientId, clientId), eq(shiftHours.status, "submitted")))
+    .orderBy(shifts.startsAt, chefs.fullName),
+);

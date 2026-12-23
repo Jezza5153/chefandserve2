@@ -11,6 +11,7 @@
 
 import { db } from "@/lib/db/client";
 import { clientSubmissions } from "@/lib/db/schema";
+import { keptApart, tellPrivacyAboutReturn } from "@/lib/domain/erased-resubmission";
 import { mailOfficeAboutLead, type Lead } from "@/lib/domain/lead-mail";
 import { requestRoleLabel } from "@/lib/domain/request-role";
 import { isUrgent } from "@/lib/domain/urgent-words";
@@ -54,6 +55,7 @@ export async function submitContactMessage(
   const company = s(input.company);
   const role = s(input.role);
   const phone = s(input.phone);
+  const apart = await keptApart(email);
 
   const [row] = await db
     .insert(clientSubmissions)
@@ -69,8 +71,15 @@ export async function submitContactMessage(
       notes: message,
       origin: cleanOrigin(origin),
       status: "new",
+      ...apart,
     })
     .returning({ id: clientSubmissions.id });
+
+  // The sender sees the same page as everybody: it does not tell who was erased.
+  if (apart) {
+    await tellPrivacyAboutReturn({ kind: "client", submissionId: row.id, source: "/contact-us" });
+    return { ok: true, submissionId: row.id };
+  }
 
   const lead: Lead = {
     kind: "client",

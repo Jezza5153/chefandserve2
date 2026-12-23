@@ -53,20 +53,23 @@ async function request(kind: "cancel" | "change", startsAt = tomorrow()) {
 }
 const receivers = () => mails.map((m) => m.to).flat().sort();
 
-test("an approved cancellation tells the client and every chef, and says so", async () => {
+test("an approved cancellation tells the client and every chef, and names who was told", async () => {
   const { requestId, client, chefs, status } = await request("cancel");
   const { summary } = await ask("clients.decide_shift_request", { requestId, decision: "approved" }, await actor());
-  assert.match(summary, /De dienst is geannuleerd.*De klant krijgt bericht, en ook elke chef/);
+  assert.match(summary, /^De dienst is geannuleerd\. Bericht gestuurd aan /);
+  for (const name of [client.companyName, ...chefs.map((c) => c.fullName)]) assert.ok(summary.includes(name), name);
   assert.equal(await status(), "cancelled");
   assert.deepEqual(receivers(), [client.email, ...chefs.map((c) => c.email)].sort());
 });
 
-test("an approved change alters nothing yet, and says what is left to do", async () => {
-  const { requestId, client, status } = await request("change");
-  const { summary } = await ask("clients.decide_shift_request", { requestId, decision: "approved" }, await actor());
-  assert.match(summary, /nog niets aangepast, en alleen de klant krijgt bericht\. Overleg met de chef/);
+test("a change is not approved here: the answer names the page where the shift is changed", async () => {
+  const { requestId, shift, status } = await request("change");
+  const why = await refusal("clients.decide_shift_request", { requestId, decision: "approved" }, await actor());
+  assert.ok(why.includes(`/admin/business/shifts/${shift.id}/bewerken?verzoek=${requestId}`), why);
   assert.equal(await status(), "filled");
-  assert.deepEqual(receivers(), [client.email]);
+  assert.deepEqual(receivers(), []);
+  const [row] = await db.select().from(clientShiftChangeRequests).where(eq(clientShiftChangeRequests.id, requestId));
+  assert.equal(row!.status, "pending");
 });
 
 test("a refused request leaves the shift as it was", async () => {

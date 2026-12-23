@@ -34,12 +34,12 @@ export function CopyUrlBlock({ url }: { url: string }) {
           readOnly
           value={url}
           onClick={(e) => (e.target as HTMLInputElement).select()}
-          className="w-full flex-1 rounded border border-ink-200 bg-white px-3 py-2 font-mono text-xs text-ink-700 focus:border-burgundy focus:outline-none focus:ring-1 focus:ring-burgundy"
+          className="min-h-11 w-full flex-1 rounded border border-ink-200 bg-white px-3 py-2 font-mono text-base text-ink-700 focus:border-burgundy focus:outline-none focus:ring-1 focus:ring-burgundy"
         />
         <button
           type="button"
           onClick={copy}
-          className="shrink-0 rounded-full bg-burgundy px-5 py-2 font-ui text-[11px] font-medium uppercase tracking-[0.18em] text-white hover:bg-burgundy-900"
+          className="min-h-11 shrink-0 rounded-full bg-burgundy px-5 py-2 font-ui text-[11px] font-medium uppercase tracking-[0.18em] text-white hover:bg-burgundy-900"
         >
           {copied ? "Gekopieerd ✓" : "Kopieer"}
         </button>

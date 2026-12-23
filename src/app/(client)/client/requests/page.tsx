@@ -8,9 +8,8 @@
  *   B. Wijzigings- & annuleringsverzoeken — change/cancel requests filed on
  *      existing shifts, with their decision status.
  *
- * Ownership is the auth lookup (session.user.id → clients.userId). Submissions
- * have no clientId FK yet, so "mine" = source='client_portal' + companyName
- * match (same rule as the dashboard).
+ * Ownership is the auth lookup (session.user.id → clients.userId); a submission is
+ * "mine" by its `clientId`.
  */
 
 import { and, desc, eq } from "drizzle-orm";
@@ -25,6 +24,7 @@ import {
 } from "../_components/RequestStatusBadge";
 import { CallOffice } from "@/components/CallOffice";
 import { fieldClass } from "@/components/forms/Fields";
+import { SubmitButton } from "@/components/forms/SubmitButton";
 import { db } from "@/lib/db/client";
 import {
   clientShiftChangeRequests,
@@ -32,6 +32,7 @@ import {
   clients,
   shifts,
 } from "@/lib/db/schema";
+import { readRequestDetails, requestTimes } from "@/lib/domain/portal-request-details";
 import { cancelClientSubmission } from "@/lib/domain/shift-change-requests";
 import { formatDutchDay } from "@/lib/dutch-time";
 import { formatShiftRole } from "@/lib/labels";
@@ -140,12 +141,12 @@ export default async function ClientRequestsPage({
       </p>
 
       {flashOk ? (
-        <p className="mt-4 rounded border border-emerald-200 bg-emerald-50 px-4 py-2 text-sm text-emerald-800">
+        <p role="status" className="mt-4 rounded border border-emerald-200 bg-emerald-50 px-4 py-2 text-sm text-emerald-800">
           {flashOk}
         </p>
       ) : null}
       {flashErr ? (
-        <p className="mt-4 rounded border border-burgundy/30 bg-burgundy/5 px-4 py-2 text-sm text-burgundy">
+        <p role="alert" className="mt-4 rounded border border-burgundy/30 bg-burgundy/5 px-4 py-2 text-sm text-burgundy">
           {flashErr}
           {sp.err === "wrong_status" ? (
             <>
@@ -158,13 +159,13 @@ export default async function ClientRequestsPage({
 
       {/* A. Submissions */}
       <section className="mt-8">
-        <div className="flex items-baseline justify-between">
+        <div className="flex flex-wrap items-center justify-between gap-x-4">
           <h2 className="font-ui text-[11px] uppercase tracking-[0.18em] text-burgundy">
             Personeelsaanvragen ({submissions.length})
           </h2>
           <Link
             href="/client/request"
-            className="font-ui text-[11px] uppercase tracking-[0.18em] text-burgundy hover:underline"
+            className="inline-flex min-h-11 items-center font-ui text-[11px] uppercase tracking-[0.18em] text-burgundy hover:underline"
           >
             + Nieuwe aanvraag
           </Link>
@@ -175,7 +176,7 @@ export default async function ClientRequestsPage({
             <p className="text-sm text-ink-500">Nog geen aanvragen.</p>
             <Link
               href="/client/request"
-              className="mt-3 inline-block rounded-full bg-burgundy px-5 py-2 font-ui text-[11px] font-medium uppercase tracking-[0.18em] text-white hover:bg-burgundy-900"
+              className="mt-3 inline-flex min-h-11 items-center rounded-full bg-burgundy px-5 py-2 font-ui text-[11px] font-medium uppercase tracking-[0.18em] text-white hover:bg-burgundy-900"
             >
               Dien je eerste aanvraag in →
             </Link>
@@ -184,12 +185,13 @@ export default async function ClientRequestsPage({
           <ul className="mt-3 space-y-2">
             {submissions.map((s) => {
               const canCancel = s.status === "new" || s.status === "triaged";
+              const times = requestTimes(readRequestDetails(s.rawPayload));
               return (
                 <li
                   key={s.id}
                   className="rounded-lg border border-ink-200 bg-white p-4"
                 >
-                  <div className="flex items-start justify-between gap-3">
+                  <div className="flex flex-wrap items-start justify-between gap-3">
                     <div className="min-w-0 break-words">
                       <p className="font-serif text-base text-ink-900">
                         {requestRoleWords(s.roleRequested)}
@@ -198,13 +200,14 @@ export default async function ClientRequestsPage({
                       <p className="mt-0.5 text-xs text-ink-500">
                         {requestDayWords(s.dateNeeded) || "Datum n.t.b."}
                       </p>
+                      {times ? <p className="text-xs text-ink-500">Tijden: {times}</p> : null}
                       <p className="mt-1 text-xs text-ink-700">
                         <RequestNextStep status={s.status} />
                       </p>
                       {s.convertedToShiftId ? (
                         <Link
                           href={`/client/shifts/${s.convertedToShiftId}`}
-                          className="mt-1 inline-block font-ui text-[10px] uppercase tracking-[0.15em] text-burgundy hover:underline"
+                          className="mt-1 inline-flex min-h-11 items-center font-ui text-[10px] uppercase tracking-[0.15em] text-burgundy hover:underline"
                         >
                           Omgezet naar dienst — bekijk dienst →
                         </Link>
@@ -222,16 +225,14 @@ export default async function ClientRequestsPage({
                         <input type="hidden" name="submissionId" value={s.id} />
                         <textarea
                           name="reason"
+                          aria-label="Reden (optioneel)"
                           rows={2}
                           placeholder="Reden (optioneel) — helpt ons je beter te begrijpen"
                           className={`${fieldClass} placeholder-ink-500`}
                         />
-                        <button
-                          type="submit"
-                          className="mt-2 min-h-11 rounded-full border border-red-300 bg-white px-4 py-1.5 font-ui text-[10px] font-medium uppercase tracking-[0.15em] text-red-700 hover:bg-red-50"
-                        >
+                        <SubmitButton className="mt-2 rounded-full border border-red-300 bg-white px-4 py-1.5 font-ui text-[10px] font-medium uppercase tracking-[0.15em] text-red-700 hover:bg-red-50">
                           Bevestig intrekken
-                        </button>
+                        </SubmitButton>
                       </form>
                     </details>
                   ) : null}
@@ -254,7 +255,7 @@ export default async function ClientRequestsPage({
                 key={r.id}
                 className="rounded-lg border border-ink-200 bg-white p-4"
               >
-                <div className="flex items-start justify-between gap-3">
+                <div className="flex flex-wrap items-start justify-between gap-3">
                   <div className="min-w-0 break-words">
                     <p className="font-serif text-base text-ink-900">
                       {r.kind === "cancel" ? "Annulering" : "Wijziging"} ·{" "}
@@ -274,7 +275,7 @@ export default async function ClientRequestsPage({
                 </div>
                 <Link
                   href={`/client/shifts/${r.shiftId}`}
-                  className="mt-2 inline-block font-ui text-[10px] uppercase tracking-[0.15em] text-burgundy hover:underline"
+                  className="mt-1 inline-flex min-h-11 items-center font-ui text-[10px] uppercase tracking-[0.15em] text-burgundy hover:underline"
                 >
                   Bekijk shift →
                 </Link>

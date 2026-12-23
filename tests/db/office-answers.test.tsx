@@ -78,9 +78,14 @@ test("who is refused because the chef is away reads that a day off can be the re
   const owner = await signIn({ role: "owner" });
   const { chef, shift, placement } = await makeJob({ placement: { status: "accepted" } });
   const day = amsterdamDayKey(shift.startsAt);
+  // The page was open before the chef said so. A page opened after it has no button to press.
+  const open = await PlanningPage(search());
   await setChefDays({ chefId: chef.id, from: day, to: day, state: "blocked", source: "chef", actorUserId: owner.id });
+  const later = await PlanningPage(search());
+  assert.throws(() => actionOf(later, { button: "Bevestig" }));
+  assert.match(words(await show(later)), /Bevestigen kan alleen met reden heeft [^:]* geblokkeerd/);
 
-  const planned = await press(await PlanningPage(search()), "Bevestig", { placementId: placement.id });
+  const planned = await press(open, "Bevestig", { placementId: placement.id });
   assert.equal(pathOf(planned), "/admin/planning");
   assert.match(words(await show(await PlanningPage(search(queryOf(planned))))), /Deze kok kan nu niet: [^.]*niet beschikbaar op die dag/);
 
@@ -228,7 +233,7 @@ test("the page with the mails says when each goes out, and that there are more",
   assert.match(text, /Shift bevestigd, voor de klant \(voorstel\)[^→]*→ [^.]*Nog niet verstuurd/);
   // Every mail on the page can be opened.
   const mailsOnPage = [...html.matchAll(/<iframe src="\/api\/admin\/emails\/([^"]+)"/g)].map((m) => m[1]!);
-  assert.equal(new Set(mailsOnPage).size, 5, "five different ones");
+  assert.equal(new Set(mailsOnPage).size, 6, "six different ones");
   for (const template of mailsOnPage) {
     const response = await previewMail(new NextRequest(`${APP}/api/admin/emails/${template}`), { params: Promise.resolve({ template }) });
     assert.equal(response.status, 200, template);

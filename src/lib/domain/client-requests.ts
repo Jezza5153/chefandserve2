@@ -15,6 +15,7 @@
 
 import { db } from "@/lib/db/client";
 import { clientSubmissions } from "@/lib/db/schema";
+import { keptApart, tellPrivacyAboutReturn } from "@/lib/domain/erased-resubmission";
 import { flattenFields, getPublishedForm } from "@/lib/domain/forms";
 import { confirmLeadToSender, mailOfficeAboutLead, type Lead } from "@/lib/domain/lead-mail";
 import { requestRoleLabel } from "@/lib/domain/request-role";
@@ -70,6 +71,9 @@ export async function submitClientRequest(args: {
           : val;
   }
 
+  const email = str(args.values.email)?.toLowerCase() ?? null;
+  const apart = await keptApart(email);
+
   const [row] = await db
     .insert(clientSubmissions)
     .values({
@@ -78,7 +82,7 @@ export async function submitClientRequest(args: {
       rawPayload: sanitized,
       companyName: str(args.values.company),
       contactName: str(args.values.full_name),
-      email: str(args.values.email)?.toLowerCase() ?? null,
+      email,
       phone: str(args.values.phone),
       roleRequested: str(args.values.role_sought),
       segment: str(args.values.segment),
@@ -88,8 +92,15 @@ export async function submitClientRequest(args: {
       notes: str(args.values.message),
       origin: cleanOrigin(args.origin),
       status: "new",
+      ...apart,
     })
     .returning({ id: clientSubmissions.id });
+
+  // The sender sees the same page as everybody: it does not tell who was erased.
+  if (apart) {
+    await tellPrivacyAboutReturn({ kind: "client", submissionId: row.id, source: "/horeca-personeel-aanvragen" });
+    return { ok: true, submissionId: row.id };
+  }
 
   const fullName = str(args.values.full_name);
   const company = str(args.values.company) ?? fullName ?? "onbekend";
@@ -107,14 +118,14 @@ export async function submitClientRequest(args: {
       "Nieuwe aanvraag via /horeca-personeel-aanvragen.",
       `Bedrijf: ${company}`,
       `Contact: ${fullName ?? "—"}`,
-      `E-mail: ${str(args.values.email) ?? "—"}`,
+      `E-mail: ${email ?? "—"}`,
       `Telefoon: ${str(args.values.phone) ?? "—"}`,
       `Zoekt: ${requestRoleLabel(str(args.values.role_sought))} · ${str(args.values.headcount) ?? "?"} pers.`,
       "Bekijk + triageer in de inbox (/admin/business/inbox).",
     ],
     eventKey: "client_submission_received",
   });
-  await confirmLeadToSender({ lead, email: str(args.values.email)?.toLowerCase() ?? null, fullName });
+  await confirmLeadToSender({ lead, email, fullName });
 
   return { ok: true, submissionId: row.id };
 }

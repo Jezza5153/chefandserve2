@@ -42,7 +42,7 @@ export function CancelShiftSection({
         <button
           type="button"
           onClick={() => setOpen(true)}
-          className="rounded-full border border-ink-300 bg-white px-4 py-2 font-ui text-[10px] font-medium uppercase tracking-[0.15em] text-ink-700 hover:border-burgundy/40 hover:text-burgundy"
+          className="min-h-11 rounded-full border border-ink-300 bg-white px-4 py-2 font-ui text-[10px] font-medium uppercase tracking-[0.15em] text-ink-700 hover:border-burgundy/40 hover:text-burgundy"
         >
           {t.shiftDetail.cancel.button}
         </button>
@@ -74,7 +74,7 @@ export function CancelShiftSection({
         {copy.showCallCta ? (
           <a
             href={`tel:${MAARTEN_PHONE}`}
-            className="mt-4 inline-block rounded-full bg-burgundy px-6 py-3 font-ui text-[12px] font-medium uppercase tracking-[0.18em] text-white hover:bg-burgundy-900"
+            className="mt-4 inline-flex min-h-11 items-center rounded-full bg-burgundy px-6 py-3 font-ui text-[12px] font-medium uppercase tracking-[0.18em] text-white hover:bg-burgundy-900"
           >
             {fill(t.shiftDetail.cancel.callMaarten, { phone: MAARTEN_PHONE })}
           </a>
@@ -90,7 +90,7 @@ export function CancelShiftSection({
               {CANCEL_REASONS.map((r) => (
                 <label
                   key={r.key}
-                  className="cursor-pointer rounded-full border border-ink-200 px-3 py-1.5 text-xs text-ink-700 has-[:checked]:border-burgundy has-[:checked]:bg-burgundy has-[:checked]:text-white"
+                  className="inline-flex min-h-11 cursor-pointer items-center rounded-full border border-ink-200 px-3 text-xs text-ink-700 has-[:checked]:border-burgundy has-[:checked]:bg-burgundy has-[:checked]:text-white"
                 >
                   <input
                     type="radio"
@@ -119,17 +119,17 @@ export function CancelShiftSection({
             />
           </label>
           <p className="text-xs text-ink-500">{t.shiftDetail.cancel.explanationHint}</p>
-          <div className="flex gap-2">
+          <div className="flex flex-wrap gap-2">
             <button
               type="submit"
-              className="rounded-full bg-burgundy px-5 py-2.5 font-ui text-[11px] font-medium uppercase tracking-[0.18em] text-white hover:bg-burgundy-900"
+              className="min-h-11 rounded-full bg-burgundy px-5 py-2.5 font-ui text-[11px] font-medium uppercase tracking-[0.18em] text-white hover:bg-burgundy-900"
             >
               {tier === "urgent" ? t.shiftDetail.cancel.submitUrgent : t.shiftDetail.cancel.submit}
             </button>
             <button
               type="button"
               onClick={() => setOpen(false)}
-              className="rounded-full border border-ink-200 bg-white px-5 py-2.5 font-ui text-[11px] font-medium uppercase tracking-[0.18em] text-ink-700 hover:bg-bg-gray"
+              className="min-h-11 rounded-full border border-ink-200 bg-white px-5 py-2.5 font-ui text-[11px] font-medium uppercase tracking-[0.18em] text-ink-700 hover:bg-bg-gray"
             >
               {t.shiftDetail.cancel.abort}
             </button>

@@ -27,7 +27,7 @@ async function ask(more: Record<string, string> = {}, ownerStatus: "active" | "d
   const page = await ClientRequestPage({ searchParams: Promise.resolve({}) });
   const send = actionOn(page, "submitPortalRequest");
   const fields = { roleNeeded: "sous_chef", startDate: "2027-03-01", notes: "Graag met ervaring", ...more };
-  const to = await redirectOf(send(form(fields)));
+  const to = await redirectOf(send(null, form(fields)));
   const requests = await db.select().from(clientSubmissions).where(eq(clientSubmissions.clientId, client.id));
   assert.equal(to, `/client/request?ok=${requests.length}`);
   const bells = await db.select().from(notifications).where(eq(notifications.userId, owner.id));
@@ -84,10 +84,12 @@ test("when the people of the office cannot be looked up, the request is kept and
   assert.deepEqual(bells.map((b) => b.type), ["lead.mail_failed"]);
 });
 
-test("when the mail is refused, the request is kept and the owner hears it in the app", async () => {
+test("when the mail is refused, the request is kept and the owner hears it in the app, once", async () => {
   mailService.refuse = "daily quota";
   const { request, bells } = await ask();
   assert.equal(request.status, "triaged");
-  assert.ok(bells.some((b) => /geen mail naar kantoor/.test(b.body ?? "")));
-  assert.deepEqual([...new Set(bells.map((b) => b.actionUrl))], [`/admin/business/inbox/client/${request.id}`]);
+  assert.deepEqual(bells.map((b) => [b.type, b.actionUrl]), [
+    ["client_portal_request", `/admin/business/inbox/client/${request.id}`],
+  ]);
+  assert.ok((await db.select().from(errorLog)).some((e) => /klant-aanvraag niet verstuurd/.test(e.message)));
 });

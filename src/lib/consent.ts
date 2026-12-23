@@ -8,7 +8,7 @@
  * MDX with the real text before AVG_CONSENT_ENFORCED is flipped on.
  */
 
-import { and, desc, eq } from "drizzle-orm";
+import { and, desc, eq, inArray } from "drizzle-orm";
 
 import { auth } from "@/lib/auth";
 import { db } from "@/lib/db/client";
@@ -32,27 +32,35 @@ export function currentDocumentKey(kind: ConsentKind): string {
   return CURRENT_VERSIONS[kind];
 }
 
+/** Taking back is a row of its own, under the key of the text it takes back. */
+const takenBack = (key: string) => `${key}:ingetrokken`;
+
+/** What this person last said about the current version for their kind, and when. Null: nothing yet. */
+export async function latestConsent(args: {
+  userId: string;
+  kind: ConsentKind;
+}): Promise<{ agreed: boolean; at: Date } | null> {
+  const key = currentDocumentKey(args.kind);
+  const [row] = await db
+    .select({ key: consentLog.documentKey, at: consentLog.acceptedAt })
+    .from(consentLog)
+    .where(and(eq(consentLog.userId, args.userId), inArray(consentLog.documentKey, [key, takenBack(key)])))
+    .orderBy(desc(consentLog.acceptedAt))
+    .limit(1);
+  return row ? { agreed: row.key === key, at: row.at } : null;
+}
+
 /**
- * Has the user accepted the current version for their kind?
+ * Has the user accepted the current version for their kind, and not taken it back since?
  */
 export async function hasCurrentConsent(args: {
   userId: string;
   kind: ConsentKind;
 }): Promise<boolean> {
-  const key = currentDocumentKey(args.kind);
-  const [row] = await db
-    .select({ id: consentLog.id })
-    .from(consentLog)
-    .where(
-      and(
-        eq(consentLog.userId, args.userId),
-        eq(consentLog.documentKey, key),
-      ),
-    )
-    .orderBy(desc(consentLog.acceptedAt))
-    .limit(1);
-  return Boolean(row);
+  return (await latestConsent(args))?.agreed ?? false;
 }
+
+type Said = { userId: string; kind: ConsentKind; ip?: string; userAgent?: string };
 
 /**
  * Append a consent row. Never updates — every accept is a new row, so
@@ -61,20 +69,20 @@ export async function hasCurrentConsent(args: {
  * Only for the person who is really logged in. Under "Bekijk als" the caller passes
  * the other person's id: then nothing is stored and the answer is `false`.
  */
-export async function recordConsent(args: {
-  userId: string;
-  kind: ConsentKind;
-  ip?: string;
-  userAgent?: string;
-}): Promise<boolean> {
+export async function recordConsent(args: Said): Promise<boolean> {
+  return say(args, currentDocumentKey(args.kind));
+}
+
+/** Take the agreement back. For the same person only, and `false` when there is none to take back. */
+export async function withdrawConsent(args: Said): Promise<boolean> {
+  if (!(await hasCurrentConsent(args))) return false;
+  return say(args, takenBack(currentDocumentKey(args.kind)));
+}
+
+async function say({ userId, ip, userAgent }: Said, documentKey: string): Promise<boolean> {
   const real = await auth();
-  if (real?.user?.id !== args.userId) return false;
-  await db.insert(consentLog).values({
-    userId: args.userId,
-    documentKey: currentDocumentKey(args.kind),
-    ip: args.ip,
-    userAgent: args.userAgent,
-  });
+  if (real?.user?.id !== userId) return false;
+  await db.insert(consentLog).values({ userId, documentKey, ip, userAgent });
   return true;
 }
 

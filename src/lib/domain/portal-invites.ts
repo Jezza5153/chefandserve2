@@ -215,8 +215,8 @@ export async function activatePortalUser(
       to: user.email,
       subject:
         user.kind === "chef"
-          ? "Welkom bij Chef & Serve — toegang tot je chef-portaal"
-          : "Welkom bij Chef & Serve — toegang tot je klant-portaal",
+          ? "Welkom bij Chef & Serve — toegang tot je chefportaal"
+          : "Welkom bij Chef & Serve — toegang tot je klantportaal",
       react: PortalInviteEmail({
         recipientName: user.name ?? user.email,
         recipientKind: user.kind as "chef" | "client",
@@ -332,7 +332,7 @@ export async function inviteInternalStaff(args: {
   try {
     const send = await sendEmail({
       to: email,
-      subject: "Welkom bij Chef & Serve — toegang tot het medewerker-portaal",
+      subject: "Welkom bij Chef & Serve — toegang tot het medewerkersportaal",
       react: PortalInviteEmail({
         recipientName: args.name.trim(),
         recipientKind: "internal",

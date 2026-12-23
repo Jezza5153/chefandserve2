@@ -3,7 +3,8 @@
  *
  * Klant calendar feed. Shows confirmed/accepted shifts where any chef
  * is placed for this klant. Cancelled placements emitted with
- * STATUS:CANCELLED so calendar apps remove them.
+ * STATUS:CANCELLED so calendar apps remove them. Without access to the portal
+ * the feed is closed too.
  */
 
 import { and, eq, ne } from "drizzle-orm";
@@ -18,6 +19,7 @@ import {
   placementUid,
 } from "@/lib/calendar/ics";
 import { getClientShiftLabel } from "@/lib/client-shift-labels";
+import { clientAddress, shiftAddress } from "@/lib/domain/chef-today";
 import { formatShiftRole } from "@/lib/labels";
 
 export const runtime = "nodejs";
@@ -34,7 +36,7 @@ export async function GET(req: Request) {
       const [u] = await db
         .select({ secret: users.calendarTokenSecret })
         .from(users)
-        .where(eq(users.id, uid))
+        .where(and(eq(users.id, uid), ne(users.status, "disabled")))
         .limit(1);
       return u?.secret ?? null;
     },
@@ -56,11 +58,13 @@ export async function GET(req: Request) {
       shiftStart: shifts.startsAt,
       shiftEnd: shifts.endsAt,
       shiftRole: shifts.roleNeeded,
-      shiftLocation: shifts.location,
+      place: { location: shifts.location, city: shifts.city },
+      clientPlace: clientAddress,
       chefName: chefs.fullName,
     })
     .from(placements)
     .innerJoin(shifts, eq(shifts.id, placements.shiftId))
+    .innerJoin(clients, eq(clients.id, shifts.clientId))
     .innerJoin(chefs, eq(chefs.id, placements.chefId))
     // PR-PLANBORD-1: a draft concept must NEVER reach the klant's calendar feed.
     .where(and(eq(shifts.clientId, client.id), ne(placements.status, "draft")));
@@ -73,7 +77,7 @@ export async function GET(req: Request) {
       description: `Chef: ${r.chefName} · ${
         getClientShiftLabel({ shiftStatus: r.shiftStatus, hasPlacement: true, placementStatus: r.status }).humanStatus
       }`,
-      location: r.shiftLocation ?? undefined,
+      location: shiftAddress(r.place, r.clientPlace) ?? undefined,
       startsAt: new Date(r.shiftStart),
       endsAt: new Date(r.shiftEnd),
       status:

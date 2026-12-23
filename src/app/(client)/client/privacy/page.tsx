@@ -5,8 +5,10 @@
 
 import { redirect } from "next/navigation";
 
-import { fieldClass } from "@/components/forms/Fields";
+import { btnClass, fieldClass } from "@/components/forms/Fields";
+import { SubmitButton } from "@/components/forms/SubmitButton";
 import { ClientDataOverview } from "@/components/privacy/ClientDataOverview";
+import { ConsentWithdrawal } from "@/components/privacy/ConsentWithdrawal";
 import { CLIENT_ONBOARDING_FORM_SLUG, getClientByUserId, hydrateFormState } from "@/lib/domain/client-onboarding";
 import { getPublishedForm } from "@/lib/domain/forms";
 import { createPrivacyRequest } from "@/lib/domain/privacy";
@@ -59,7 +61,7 @@ export default async function ClientPrivacyPage({
       <p className="font-ui text-[11px] uppercase tracking-[0.18em] text-burgundy">
         Privacy
       </p>
-      <h1 className="mt-2 font-serif text-3xl text-ink-900">Privacyverzoek indienen</h1>
+      <h1 className="mt-2 break-words font-serif text-3xl text-ink-900">Privacyverzoek indienen</h1>
       <p className="mt-2 text-sm text-ink-500">
         Op grond van de AVG kun je inzage, een kopie, correctie of verwijdering
         van je persoonsgegevens vragen. We reageren binnen 30 dagen. Let op:
@@ -67,7 +69,7 @@ export default async function ClientPrivacyPage({
       </p>
 
       {sp.ok ? (
-        <p className="mt-4 rounded border border-emerald-200 bg-emerald-50 px-4 py-2 text-sm text-emerald-800">
+        <p role="status" className="mt-4 rounded border border-emerald-200 bg-emerald-50 px-4 py-2 text-sm text-emerald-800">
           ✓ Je verzoek is ontvangen. We reageren binnen 30 dagen.
         </p>
       ) : null}
@@ -97,13 +99,10 @@ export default async function ClientPrivacyPage({
             className={`${fieldClass} placeholder-ink-500`}
           />
         </label>
-        <button
-          type="submit"
-          className="rounded-full bg-burgundy px-6 py-2.5 font-ui text-[11px] font-medium uppercase tracking-[0.18em] text-white hover:bg-burgundy-900"
-        >
-          Verzoek indienen
-        </button>
+        <SubmitButton className={btnClass}>Verzoek indienen</SubmitButton>
       </form>
+
+      <ConsentWithdrawal portal="client" user={session.user} />
 
       {form && overviewInitial ? (
         <section className="mt-12">

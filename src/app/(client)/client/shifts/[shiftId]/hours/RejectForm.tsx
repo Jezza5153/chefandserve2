@@ -43,7 +43,7 @@ export function RejectForm({
           setOpen(true);
           setTimeout(() => textareaRef.current?.focus(), 0);
         }}
-        className="rounded-full border border-burgundy/40 bg-white px-6 py-3 font-ui text-[11px] font-medium uppercase tracking-[0.18em] text-burgundy hover:bg-burgundy/5"
+        className="min-h-11 rounded-full border border-burgundy/40 bg-white px-6 py-3 font-ui text-[11px] font-medium uppercase tracking-[0.18em] text-burgundy hover:bg-burgundy/5"
       >
         ✗ Niet akkoord
       </button>
@@ -71,17 +71,17 @@ export function RejectForm({
       <p className="text-xs text-ink-500">
         De chef krijgt jouw toelichting per mail en kan de uren aanpassen.
       </p>
-      <div className="flex gap-2">
+      <div className="flex flex-wrap gap-2">
         <button
           type="submit"
-          className="rounded-full bg-burgundy px-5 py-2.5 font-ui text-[11px] font-medium uppercase tracking-[0.18em] text-white hover:bg-burgundy-900"
+          className="min-h-11 rounded-full bg-burgundy px-5 py-2.5 font-ui text-[11px] font-medium uppercase tracking-[0.18em] text-white hover:bg-burgundy-900"
         >
           Stuur terug naar chef
         </button>
         <button
           type="button"
           onClick={() => setOpen(false)}
-          className="rounded-full border border-ink-200 bg-white px-5 py-2.5 font-ui text-[11px] font-medium uppercase tracking-[0.18em] text-ink-700 hover:bg-bg-gray"
+          className="min-h-11 rounded-full border border-ink-200 bg-white px-5 py-2.5 font-ui text-[11px] font-medium uppercase tracking-[0.18em] text-ink-700 hover:bg-bg-gray"
         >
           Annuleer
         </button>

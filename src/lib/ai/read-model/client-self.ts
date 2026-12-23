@@ -7,7 +7,10 @@ import { and, count, desc, eq, gte, inArray, isNull, ne, sql } from "drizzle-orm
 
 import { db } from "@/lib/db/client";
 import { chefs, clientSubmissions, placements, ratings, shiftHours, shiftTemplates, shifts } from "@/lib/db/schema";
+import { hoursToSign } from "@/lib/domain/client-shifts";
 import { daysAgoISO } from "@/lib/domain/metrics-history";
+import { requestRoleLabel } from "@/lib/domain/request-role";
+import { clientSurchargeCents } from "@/lib/domain/surcharges";
 import { addDaysToKey, amsterdamDayKey, amsterdamMidnightUtc, formatDutchDateTime } from "@/lib/dutch-time";
 import { formatShiftRole } from "@/lib/labels";
 import { formatPattern } from "@/lib/shift-template-format";
@@ -75,24 +78,18 @@ export async function clientMyShifts(clientId: string) {
 
 /** Hours awaiting this klant's signature + 30-day spend (approved/exported). */
 export async function clientMyHours(clientId: string) {
-  const toSign = await db
-    .select({ shiftId: shifts.id, chef: chefs.fullName, when: shifts.startsAt })
-    .from(shiftHours)
-    .innerJoin(chefs, eq(chefs.id, shiftHours.chefId))
-    .innerJoin(shifts, eq(shifts.id, shiftHours.shiftId))
-    .where(and(eq(shiftHours.clientId, clientId), eq(shiftHours.status, "submitted")))
-    .orderBy(shifts.startsAt);
+  const toSign = await hoursToSign(clientId);
 
   const [spendRow] = await db
-    .select({ raw: sql<string>`coalesce(sum(${shiftHours.workedMinutes}::bigint * ${shiftHours.clientRateCents}), 0)` })
+    .select({ raw: sql<string>`coalesce(sum(${shiftHours.workedMinutes}::bigint * ${shiftHours.clientRateCents} + 60 * ${clientSurchargeCents}), 0)` })
     .from(shiftHours)
     .where(and(eq(shiftHours.clientId, clientId), inArray(shiftHours.status, ["admin_approved", "exported"]), gte(shiftHours.adminApprovedAt, amsterdamMidnightUtc(daysAgoISO(30)))));
   const spendEur = Number(spendRow?.raw ?? 0) / 6000;
 
   return {
-    toSign: toSign.map((r) => ({ shiftId: r.shiftId, chef: r.chef, when: formatDutchDateTime(r.when) })),
+    toSign: toSign.map((r) => ({ shiftId: r.shiftId, chef: r.chefName, when: formatDutchDateTime(r.shiftStart) })),
     spend30dEur: spendEur > 0 ? `€ ${spendEur.toLocaleString("nl-NL", { maximumFractionDigits: 0 })}` : "€ 0",
-    uitleg: "Besteed = de goedgekeurde uren van de laatste 30 dagen, exclusief btw, geteld op de dag van goedkeuring.",
+    uitleg: "Besteed = de goedgekeurde uren en toeslagen van de laatste 30 dagen, exclusief btw, geteld op de dag van goedkeuring.",
   };
 }
 
@@ -145,7 +142,7 @@ export async function clientMyRequests(clientId: string) {
     .limit(5);
 
   return {
-    openRequests: pending.map((r) => ({ requestId: r.id, role: r.role ?? "Personeel-aanvraag", date: r.date ?? null })),
+    openRequests: pending.map((r) => ({ requestId: r.id, role: r.role ? requestRoleLabel(r.role) : "Personeelsaanvraag", date: r.date ?? null })),
     awaitingFeedback: feedback.map((r) => ({ shiftId: r.shiftId, chef: r.chef, when: formatDutchDateTime(r.when) })),
   };
 }

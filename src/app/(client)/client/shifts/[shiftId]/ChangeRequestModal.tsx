@@ -40,7 +40,7 @@ export function ChangeRequestModal({
         aria-expanded={open}
         aria-controls="change-request-form"
         onClick={() => setOpen((v) => !v)}
-        className="rounded-full border border-burgundy/40 bg-white px-4 py-2 font-ui text-[10px] font-medium uppercase tracking-[0.15em] text-burgundy hover:bg-burgundy/5"
+        className="min-h-11 rounded-full border border-burgundy/40 bg-white px-4 py-2 font-ui text-[10px] font-medium uppercase tracking-[0.15em] text-burgundy hover:bg-burgundy/5"
       >
         Wijziging aanvragen
       </button>
@@ -55,9 +55,9 @@ export function ChangeRequestModal({
         <p className="font-ui text-[10px] uppercase tracking-[0.18em] text-burgundy">
           Wat wil je wijzigen?
         </p>
-        <div className="mt-2 space-y-1.5">
+        <div className="mt-2">
           {Object.entries(SHIFT_CHANGE_TOPICS).map(([value, label], i) => (
-            <label key={value} className="flex items-center gap-2 text-sm text-ink-900">
+            <label key={value} className="flex min-h-11 items-center gap-2 text-sm text-ink-900">
               <input
                 type="radio"
                 name="topic"
@@ -89,10 +89,10 @@ export function ChangeRequestModal({
           de wijziging samen af.
         </p>
 
-        <div className="mt-3 flex gap-2">
+        <div className="mt-3 flex flex-wrap gap-2">
           <button
             type="submit"
-            className="rounded-full bg-burgundy px-5 py-2 font-ui text-[11px] font-medium uppercase tracking-[0.18em] text-white hover:bg-burgundy-900"
+            className="min-h-11 rounded-full bg-burgundy px-5 py-2 font-ui text-[11px] font-medium uppercase tracking-[0.18em] text-white hover:bg-burgundy-900"
           >
             Verzoek versturen
           </button>
@@ -102,7 +102,7 @@ export function ChangeRequestModal({
               setOpen(false);
               opener.current?.focus();
             }}
-            className="rounded-full border border-ink-200 bg-white px-5 py-2 font-ui text-[11px] font-medium uppercase tracking-[0.18em] text-ink-700 hover:bg-bg-gray"
+            className="min-h-11 rounded-full border border-ink-200 bg-white px-5 py-2 font-ui text-[11px] font-medium uppercase tracking-[0.18em] text-ink-700 hover:bg-bg-gray"
           >
             Terug, niets wijzigen
           </button>

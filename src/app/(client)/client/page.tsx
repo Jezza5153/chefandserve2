@@ -34,7 +34,9 @@ import {
   formatDutchTime,
   getDutchPeriod,
 } from "@/lib/dutch-time";
+import { hoursToSign } from "@/lib/domain/client-shifts";
 import { clientSurchargeCents } from "@/lib/domain/surcharges";
+import { env } from "@/lib/env";
 import { formatChefRole } from "@/lib/labels";
 import { requireAuth } from "@/lib/permissions";
 import { site } from "@/lib/site";
@@ -74,21 +76,7 @@ export default async function ClientDashboardPage() {
   const sevenDays = getDutchPeriod(todayKey, addDaysToKey(todayKey, 6));
   const daysAgo = (n: number) => amsterdamMidnightUtc(addDaysToKey(todayKey, -n));
 
-  // Hours to sign (submitted)
-  const hoursToSign = await db
-    .select({
-      h: shiftHours,
-      chefName: chefs.fullName,
-      shiftStart: shifts.startsAt,
-      shiftId: shifts.id,
-    })
-    .from(shiftHours)
-    .innerJoin(chefs, eq(chefs.id, shiftHours.chefId))
-    .innerJoin(shifts, eq(shifts.id, shiftHours.shiftId))
-    .where(
-      and(eq(shiftHours.clientId, client.id), eq(shiftHours.status, "submitted")),
-    )
-    .orderBy(shifts.startsAt);
+  const toSign = await hoursToSign(client.id);
 
   // Recently confirmed chefs (last 7d)
   const recentConfirms = await db
@@ -222,7 +210,7 @@ export default async function ClientDashboardPage() {
     .limit(1);
 
   const hasActions =
-    hoursToSign.length +
+    toSign.length +
       recentConfirms.length +
       myPending.length +
       ratingsPending.length >
@@ -268,8 +256,8 @@ export default async function ClientDashboardPage() {
           <Stat label="Afgeronde shifts" value={String(completed?.n ?? 0)} />
           <Stat
             label="Uren te tekenen"
-            value={String(hoursToSign.length)}
-            tone={hoursToSign.length > 0 ? "urgent" : "default"}
+            value={String(toSign.length)}
+            tone={toSign.length > 0 ? "urgent" : "default"}
           />
           <Stat
             label="Besteed (30 dagen)"
@@ -294,25 +282,26 @@ export default async function ClientDashboardPage() {
           Actie nodig
         </h2>
         <div className="mt-3 grid grid-cols-1 gap-3 md:grid-cols-2">
-          {hoursToSign.length > 0 && (
+          {toSign.length > 0 && (
             <ActionCard
               icon="✅"
-              title={`${hoursToSign.length} ${hoursToSign.length === 1 ? "uurbriefje wacht" : "uurbriefjes wachten"} op akkoord`}
+              title={`${toSign.length} ${toSign.length === 1 ? "uurbriefje wacht" : "uurbriefjes wachten"} op akkoord`}
               subtitle="Controleer de uren en keur goed of af — dit houdt de uitbetaling van de chef tegen."
               tone="urgent"
+              {...(env.CLIENT_PORTAL_NEW_ENABLED === "true" && { ctaLabel: "Uren tekenen", ctaHref: "/client/hours" })}
             >
-              {hoursToSign.slice(0, 4).map(({ h, chefName, shiftId, shiftStart }) => (
+              {toSign.slice(0, 4).map(({ id, chefName, shiftId, shiftStart }) => (
                 <ActionRow
-                  key={h.id}
+                  key={id}
                   label={chefName}
                   meta={formatDutchDay(shiftStart)}
                   href={`/client/shifts/${shiftId}`}
                   cta="Controleer →"
                 />
               ))}
-              {hoursToSign.length > 4 && (
+              {toSign.length > 4 && (
                 <p className="px-2 pt-2 text-xs text-ink-500">
-                  + {hoursToSign.length - 4} meer
+                  + {toSign.length - 4} meer
                 </p>
               )}
             </ActionCard>

@@ -2,8 +2,8 @@
  * The mail around a new lead from the website: one to the office, one to the sender.
  *
  * The lead is stored before this runs, so nothing here throws. A mail that does not leave is
- * written to the error log. When nobody at the office was reached, the owners get a message in
- * the app: otherwise the lead waits until somebody happens to open the inbox.
+ * written to the error log. When nobody at the office was reached, by mail or in the app, the owners
+ * get a message in the app: otherwise the lead waits until somebody happens to open the inbox.
  */
 import { and, eq } from "drizzle-orm";
 import { createElement } from "react";
@@ -78,13 +78,16 @@ async function tellOwners(lead: Lead) {
   }
 }
 
+/** True when the mail service took the mail for at least one person. */
 export async function mailOfficeAboutLead(args: {
   lead: Lead;
   recipients: () => Promise<string[]>;
   subject: string;
   lines: string[];
   eventKey: string;
-}): Promise<void> {
+  /** Somebody at the office already has a message in the app about this lead: then no second one. */
+  toldInApp?: boolean;
+}): Promise<boolean> {
   const { lead } = args;
   const what = lead.kind === "chef" ? "Mail over nieuwe chef-aanmelding" : "Mail over nieuwe klant-aanvraag";
   let reached = false;
@@ -113,7 +116,8 @@ export async function mailOfficeAboutLead(args: {
   } catch (e) {
     await logMailFailure(lead, what, e instanceof Error ? e.message : "onbekende fout", "error");
   }
-  if (!reached) await tellOwners(lead);
+  if (!reached && !args.toldInApp) await tellOwners(lead);
+  return reached;
 }
 
 /** A client is addressed with "u" and a chef with "je", as on the site. */
