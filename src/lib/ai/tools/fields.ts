@@ -3,15 +3,25 @@ import { z } from "zod";
 
 import { formatDutchDateTime, parseDutchDateTime, skippedTimeMessage } from "@/lib/dutch-time";
 
-export const chefIdField = z.string().min(1, "chefId is verplicht").describe("Id van de chef (uuid), uit chefs.find");
-export const clientIdField = z.string().min(1, "clientId is verplicht").describe("Id van de klant (uuid), uit clients.find");
-export const shiftIdField = z.string().min(1, "shiftId is verplicht").describe("Id van de dienst (uuid), uit shifts.find");
+export const chefIdField = z.string().min(1, "chefId is verplicht").describe("Id van de chef, uit chefs.find");
+export const clientIdField = z.string().min(1, "clientId is verplicht").describe("Id van de klant, uit clients.find");
+export const shiftIdField = z.string().min(1, "shiftId is verplicht").describe("Id van de dienst, uit shifts.find");
 export const hoursIdField = z
   .string()
   .min(1, "hoursId is verplicht")
-  .describe("Id van de urenregel (uuid), uit hours.list_awaiting_approval");
+  .describe("Id van de urenregel, uit hours.list_awaiting_approval");
 
-export const placementIdField = z.string().min(1, "placementId is verplicht").describe("Id van de plaatsing (uuid), uit shifts.detail");
+export const placementIdField = z.string().min(1, "placementId is verplicht").describe("Id van de plaatsing, uit shifts.detail");
+
+/** `mustReadDay` reads it. */
+export const dayField = (what: string) => z.string().describe(`${what}, als JJJJ-MM-DD`);
+
+/** "2026-11-01", when that day exists. The confirmation card has to read a day with this same function. */
+export function mustReadDay(text: string): string {
+  const day = text.trim();
+  if (!/^\d{4}-\d\d-\d\d$/.test(day) || !parseDutchDateTime(day, "12:00")) throw new Error(`"${text}" is geen bestaande datum. Geef hem als JJJJ-MM-DD`);
+  return day;
+}
 
 const TIME_WORDS = "Nederlandse tijd als JJJJ-MM-DDTUU:MM, bv. 2026-10-12T08:00";
 export const timeField = (what: string) => z.string().describe(`${what}, ${TIME_WORDS}`);

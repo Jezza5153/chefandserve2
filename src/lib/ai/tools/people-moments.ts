@@ -13,9 +13,9 @@ import { getPeopleMomentsDetailed } from "@/lib/domain/people-moments";
 
 export const chefsMomenten = defineTool({
   name: "chefs.momenten",
-  title: "Verjaardagen, jubilea en mijlpalen",
+  title: "Wie er jarig is of een jubileum heeft",
   description:
-    "Welke actieve chefs binnenkort jarig zijn, een werkjubileum hebben of bijna een mijlpaal halen (bijvoorbeeld de 100e dienst). Voor 'is er iemand jarig / wie heeft een jubileum / wie moet ik feliciteren'. Niet voor afspraken en beloftes (agenda.vandaag). Read-only, intern.",
+    "Welke actieve chefs binnenkort jarig zijn, een werkjubileum hebben of bijna een mijlpaal halen (bijvoorbeeld de 100e dienst). Voor 'is er iemand jarig / wie heeft een jubileum / wie moet ik feliciteren'. Niet voor afspraken en beloftes (agenda.vandaag).",
   risk: "read",
   permission: { resource: "chefs", action: "read" },
   input: z.object({

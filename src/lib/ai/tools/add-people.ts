@@ -107,7 +107,7 @@ export const chefsCreate = defineTool({
   name: "chefs.create",
   title: "Nieuwe chef toevoegen",
   description:
-    "Voegt een nieuwe chef toe die belde of binnenliep, met status onboarding. Lijkt er al iemand op, dan wordt er niets toegevoegd en noemt het antwoord wie dat is: geef dat door, kies nooit zelf. De chef krijgt geen bericht en geen login; uitnodigen is de volgende stap, op de chefpagina. Vraag eerst om een e-mailadres of telefoonnummer en verzin niets. Voor 'zet Daan Jansen erin als nieuwe chef'. Niet voor een sollicitatie die in de inbox staat (intake.convert), een nieuwe klant (clients.create) of een chef die er al is (chefs.find, chefs.update_contact). Bevestiging vereist.",
+    "Voegt een nieuwe chef toe die belde of binnenliep, met status onboarding. Lijkt er al iemand op, dan wordt er niets toegevoegd en noemt het antwoord wie dat is: geef dat door, kies nooit zelf. De chef krijgt geen bericht en geen login; uitnodigen is de volgende stap, op de chefpagina. Vraag eerst om een e-mailadres of telefoonnummer en verzin niets. Voor 'zet Daan Jansen erin als nieuwe chef'. Niet voor een sollicitatie die in de inbox staat (intake.convert), een nieuwe klant (clients.create) of een chef die er al is (chefs.find, chefs.update_contact).",
   risk: "outbound",
   permission: { resource: "chefs", action: "write" },
   input: chefInput,
@@ -128,7 +128,7 @@ export const clientsCreate = defineTool({
   name: "clients.create",
   title: "Nieuwe klant toevoegen",
   description:
-    "Voegt een nieuwe klant toe die belde, met status prospect. Lijkt er al een klant op, dan wordt er niets toegevoegd en noemt het antwoord welke dat is: geef dat door, kies nooit zelf. De klant krijgt geen bericht en geen login; uitnodigen is de volgende stap, op de klantpagina. Verzin geen adres of nummer. Voor 'maak Hotel Noord aan als klant'. Niet voor een aanvraag die in de inbox staat (intake.convert), een nieuwe chef (chefs.create), een klant die er al is (clients.find) of een contactpersoon erbij (clients.save_contact). Bevestiging vereist.",
+    "Voegt een nieuwe klant toe die belde, met status prospect. Lijkt er al een klant op, dan wordt er niets toegevoegd en noemt het antwoord welke dat is: geef dat door, kies nooit zelf. De klant krijgt geen bericht en geen login; uitnodigen is de volgende stap, op de klantpagina. Verzin geen adres of nummer. Voor 'maak Hotel Noord aan als klant'. Niet voor een aanvraag die in de inbox staat (intake.convert), een nieuwe chef (chefs.create), een klant die er al is (clients.find) of een contactpersoon erbij (clients.save_contact).",
   risk: "outbound",
   permission: { resource: "clients", action: "write" },
   input: clientInput,

@@ -10,6 +10,7 @@ import { fromChat } from "@/lib/ai/read-model/facts-in-words";
 import { limitField, shiftIdField } from "@/lib/ai/tools/fields";
 import { defineTool } from "@/lib/ai/tools/registry";
 import {
+  chefOnShift,
   plannerCockpit,
   suggestChefsForShift,
   shiftMargin,
@@ -20,7 +21,7 @@ export const plannerCockpitTool = defineTool({
   name: "planner.cockpit",
   title: "Wat heeft vandaag mijn aandacht",
   description:
-    "De werklijst van dit moment: nieuwe intake, geaccepteerde plaatsingen die nog bevestigd moeten worden, open plekken binnen 48 uur en 7 dagen, verzoeken van klanten, en voor de dringendste open diensten welke chefs passen. Voor 'wat heeft vandaag mijn aandacht / wat moet ik oppakken / wat staat er nog open'. Niet voor diensten van een bepaalde klant, chef of datum (shifts.find), een verhaal over gisteren en vandaag (briefing.daily), noodgevallen (escalations.list) of omzet en tariefmarge (business.overview). Read-only.",
+    "De werklijst van dit moment: nieuwe intake, geaccepteerde plaatsingen die nog bevestigd moeten worden, open plekken binnen 48 uur en 7 dagen, verzoeken van klanten, en voor de dringendste open diensten welke chefs passen. Voor 'wat heeft vandaag mijn aandacht / wat moet ik oppakken / wat staat er nog open'. Niet voor diensten van een bepaalde klant, chef of datum (shifts.find), een verhaal over gisteren en vandaag (briefing.daily), noodgevallen (escalations.list) of omzet en tariefmarge (business.overview).",
   risk: "read",
   permission: { resource: "planning", action: "read" },
   input: z.object({}),
@@ -37,14 +38,26 @@ export const shiftsSuggestChefs = defineTool({
   name: "shifts.suggest_chefs",
   title: "Beste chefs voor een dienst",
   description:
-    "De best passende chefs voor een dienst die AL in het systeem staat, met score, redenen en waarschuwingen (vakniveau, segment, ervaring, beschikbaarheid, afstand). Voor 'wie past er op dienst X / wie kan er invallen'. Daarna stel je iemand voor met placements.propose. Niet als er nog geen dienst is (chefs.match_requirement) of voor wie zich zelf aanmeldde (shifts.interested_chefs). Read-only.",
+    "De best passende chefs voor een dienst die AL in het systeem staat, met score, redenen en waarschuwingen (vakniveau, segment, ervaring, beschikbaarheid, afstand). Voor 'wie past er op dienst X / wie kan er invallen', en met chefId voor één chef: 'kan Sofie op die dienst, en waarom niet'. Daarna stel je iemand voor met placements.propose. Niet als er nog geen dienst is (chefs.match_requirement) of voor wie zich zelf aanmeldde (shifts.interested_chefs).",
   risk: "read",
   permission: { resource: "shifts", action: "read" },
   input: z.object({
     shiftId: shiftIdField,
     limit: limitField(10, 5),
+    chefId: z.string().optional().describe("Id van één chef, uit chefs.find: dan alles wat voor die chef in de weg staat"),
   }),
   run: async (input, ctx) => {
+    if (input.chefId) {
+      const one = await chefOnShift(input.shiftId, input.chefId);
+      if (!one) throw new Error("deze dienst of deze chef bestaat niet (meer)");
+      const remarks = one.letOp.length > 0 ? ` Let op: ${one.letOp.join("; ")}.` : "";
+      return {
+        data: one,
+        summary: one.kan
+          ? `${one.chefName} kan op deze dienst.${remarks}`
+          : `${one.chefName} kan niet: ${one.staatInDeWeg.join("; ")}.${one.redenHelpt ? " Iemand van kantoor kan dit op de dienstpagina met een reden toch doen." : ""}${remarks}`,
+      };
+    }
     const found = await suggestChefsForShift(input.shiftId, input.limit ?? 5, fromChat(ctx));
     if (found === null) throw new Error("deze dienst bestaat niet (meer)");
     const { matches, keptOut, aboutClient } = found;
@@ -65,7 +78,7 @@ export const shiftsMargin = defineTool({
   name: "shifts.margin",
   title: "Marge van een dienst",
   description:
-    "Of één dienst geld oplevert: omzet min chefkosten met werkgeverslasten, per chef en in totaal, in euro. Het is een indicatie: reiskosten, no-shows en onbetaalde facturen zitten er niet in, zeg dat erbij als het krap is. Voor 'is dienst X winstgevend'. Niet voor de standaardtarieven (rates.card) of de tariefmarge van een klant (clients.history). Read-only.",
+    "Of één dienst geld oplevert: omzet min chefkosten met werkgeverslasten, per chef en in totaal, in euro. Het is een indicatie: reiskosten, no-shows en onbetaalde facturen zitten er niet in, zeg dat erbij als het krap is. Voor 'is dienst X winstgevend'. Niet voor de standaardtarieven (rates.card) of de tariefmarge van een klant (clients.history).",
   risk: "read",
   // As the page of the shift, which shows the same rates.
   permission: { resource: "shifts", action: "write" },
@@ -88,7 +101,7 @@ export const chefsMatchRequirement = defineTool({
   name: "chefs.match_requirement",
   title: "Beste chefs voor een omschrijving",
   description:
-    "De best passende chefs voor werk dat nog NIET als dienst in het systeem staat, met score, redenen en waarschuwingen. Voor 'wie kan zaterdag invallen in Rotterdam', 'ik zoek een sous-chef voor vrijdag'. In nearMisses staan chefs die op ÉÉN eis afvielen, met die eis: noem ze als er weinig of geen treffers zijn. In notes staat wat niet getoetst kon worden. Niet als de dienst er al is (shifts.suggest_chefs) of als je alleen iemand opzoekt (chefs.find). Read-only.",
+    "De best passende chefs voor werk dat nog NIET als dienst in het systeem staat, met score, redenen en waarschuwingen. Voor 'wie kan zaterdag invallen in Rotterdam', 'ik zoek een sous-chef voor vrijdag'. In nearMisses staan chefs die op ÉÉN eis afvielen, met die eis: noem ze als er weinig of geen treffers zijn. In notes staat wat niet getoetst kon worden. Niet als de dienst er al is (shifts.suggest_chefs) of als je alleen iemand opzoekt (chefs.find).",
   risk: "read",
   permission: { resource: "shifts", action: "read" },
   input: z.object({
@@ -109,7 +122,7 @@ export const chefsMatchRequirement = defineTool({
     clientId: z
       .string()
       .optional()
-      .describe("Id van de klant (uuid), uit clients.find. Dan tellen hun favorieten, blokkades en locatie mee"),
+      .describe("Id van de klant, uit clients.find. Dan tellen hun favorieten, blokkades en locatie mee"),
     limit: limitField(20, 8),
   }),
   run: async (input) => {

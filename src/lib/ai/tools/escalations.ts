@@ -19,9 +19,9 @@ const KIND_LABEL: Record<string, string> = {
 
 export const escalationsList = defineTool({
   name: "escalations.list",
-  title: "Open spoedsituaties",
+  title: "Spoedgevallen en noodgevallen",
   description:
-    "De spoedgevallen die nu open staan: een chef die laat afzegt, een dienst die binnenkort onbemand is, een dienst die vlak voor de start nog niet bevestigd is, of een noodsignaal van een chef tijdens de dienst. Voor 'heeft er iemand afgezegd / zijn er noodgevallen'. Geeft het shiftId, zodat je met shifts.suggest_chefs ziet wie kan invallen. Niet voor een klant die een dienst wil afzeggen (clients.shift_requests), het gewone werk van vandaag (planner.cockpit) of wat er later deze week mis kan gaan (risks.scan). Read-only.",
+    "De spoedgevallen die nu open staan: een chef die laat afzegt, een dienst die binnenkort onbemand is, een dienst die vlak voor de start nog niet bevestigd is, of een noodsignaal van een chef tijdens de dienst. Voor 'heeft er iemand afgezegd / zijn er noodgevallen'. Geeft het shiftId, zodat je met shifts.suggest_chefs ziet wie kan invallen. Niet voor een klant die een dienst wil afzeggen (clients.shift_requests), het gewone werk van vandaag (planner.cockpit) of wat er later deze week mis kan gaan (risks.scan).",
   risk: "read",
   permission: { resource: "cockpit", action: "read" },
   input: z.object({}),
@@ -39,6 +39,7 @@ export const escalationsList = defineTool({
     }
     const clientIds = await clientsOfShifts(rows.map((e) => e.shiftId));
     const escalations = rows.map((e) => ({
+      escalationId: e.id,
       soort: KIND_LABEL[e.kind] ?? e.kind,
       reden: e.reason,
       klant: e.companyName,

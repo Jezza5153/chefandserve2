@@ -17,7 +17,7 @@ export const clientsShiftRequests = defineTool({
   name: "clients.shift_requests",
   title: "Klant-verzoeken (wijziging/annulering)",
   description:
-    "Verzoeken van klanten om een bevestigde dienst te wijzigen of af te zeggen (annuleren) die nog op een beslissing wachten: klant, dienst, soort, reden, wanneer gevraagd en, als die getoond zijn, de annuleringskosten die de klant zag, de eerstvolgende dienst eerst. Voor 'wil een klant een dienst afzeggen / welke klantverzoeken wachten op mij / welke kosten zag de klant'. Geeft het requestId voor clients.decide_shift_request. Niet voor een chef die afzegt (escalations.list) of een chef die zijn gegevens wil wijzigen (chefs.list_profile_changes). Read-only.",
+    "Verzoeken van klanten om een bevestigde dienst te wijzigen of af te zeggen (annuleren) die nog op een beslissing wachten: klant, dienst, soort, reden, wanneer gevraagd en, als die getoond zijn, de annuleringskosten die de klant zag, de eerstvolgende dienst eerst. Voor 'wil een klant een dienst afzeggen / welke klantverzoeken wachten op mij / welke kosten zag de klant'. Geeft het requestId voor clients.decide_shift_request. Niet voor een chef die afzegt (escalations.list) of een chef die zijn gegevens wil wijzigen (chefs.list_profile_changes).",
   risk: "read",
   permission: { resource: "shifts", action: "read" },
   input: z.object({ limit: limitField(50, 20) }),
@@ -38,11 +38,11 @@ export const clientsDecideShiftRequest = defineTool({
   name: "clients.decide_shift_request",
   title: "Klant-verzoek beslissen",
   description:
-    "Beslist over een verzoek van een klant om een dienst te wijzigen of af te zeggen. De klant krijgt vanzelf bericht. Een ANNULERING goedkeuren zegt de dienst echt af, ook voor de chefs die erop staan; dat kan niet meer als de dienst al begonnen is. Een WIJZIGING kun je hier alleen afwijzen. Goedkeuren doet iemand van kantoor door de dienst aan te passen op de pagina 'Dienst wijzigen', te openen vanuit de inbox. Met shifts.update pas je de dienst wel aan, maar dan blijft het verzoek open staan en hoort de klant geen antwoord. Niet om één chef van een dienst te halen (placements.cancel). Bevestiging vereist.",
+    "Beslist over een verzoek van een klant om een dienst te wijzigen of af te zeggen. De klant krijgt vanzelf bericht. Een ANNULERING goedkeuren zegt de dienst echt af, ook voor de chefs die erop staan; dat kan niet meer als de dienst al begonnen is. Een WIJZIGING kun je hier alleen afwijzen. Goedkeuren doet iemand van kantoor door de dienst aan te passen op de pagina 'Dienst wijzigen', te openen vanuit de inbox. Met shifts.update pas je de dienst wel aan, maar dan blijft het verzoek open staan en hoort de klant geen antwoord. Niet om één chef van een dienst te halen (placements.cancel).",
   risk: "financial",
   permission: { resource: "shifts", action: "write" },
   input: z.object({
-    requestId: z.string().min(1, "requestId is verplicht").describe("Id van het verzoek (uuid), uit clients.shift_requests"),
+    requestId: z.string().min(1, "requestId is verplicht").describe("Id van het verzoek, uit clients.shift_requests"),
     decision: z.enum(["approved", "rejected"]).describe("approved = goedkeuren, rejected = afwijzen"),
     decisionNotes: z.string().optional().describe("Toelichting. De klant leest die in de mail, en bij een goedgekeurde annulering ook de chefs die al ja hadden gezegd"),
   }),

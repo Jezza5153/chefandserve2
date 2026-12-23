@@ -82,7 +82,7 @@ export const remindersList = defineTool({
   name: "reminders.list",
   title: "Herinneringen tonen",
   description:
-    "De openstaande taken op de eigen lijst van de gebruiker, met per taak het id voor reminders.complete. Voor 'wat staat er op mijn lijstje'. Niet voor afspraken en beloftes (agenda.vandaag) of het werk dat op kantoor wacht (planner.cockpit). Read-only.",
+    "De openstaande taken op de eigen lijst van de gebruiker, met per taak het id voor reminders.complete. Voor 'wat staat er op mijn lijstje'. Niet voor afspraken en beloftes (agenda.vandaag) of het werk dat op kantoor wacht (planner.cockpit).",
   risk: "read",
   permission: null,
   input: z.object({ includeDone: z.boolean().optional().describe("Ook afgevinkte taken tonen. Standaard nee") }),

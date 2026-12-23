@@ -12,7 +12,7 @@ export const chefsAvailability = defineTool({
   name: "chefs.availability",
   title: "Beschikbaarheid van een chef",
   description:
-    "Wat er over de beschikbaarheid van één chef bekend is: welke dagen geblokkeerd zijn (door de chef zelf, door kantoor of als goedgekeurd vrij, met de reden als die er is) en welke dagen als vrij zijn gemarkeerd. Geen blokkade betekent 'niet bekend', niet 'zeker vrij'. Voor 'wanneer is chef X beschikbaar / is hij zaterdag vrij'. Niet om een dag te wijzigen (chefs.set_availability) en niet voor de vraag wie er op een dag kan (chefs.match_requirement, of shifts.suggest_chefs als de dienst er al is). Read-only.",
+    "Wat er over de beschikbaarheid van één chef bekend is: welke dagen geblokkeerd zijn (door de chef zelf, door kantoor of als goedgekeurd vrij, met de reden als die er is) en welke dagen als vrij zijn gemarkeerd. Geen blokkade betekent 'niet bekend', niet 'zeker vrij'. Voor 'wanneer is chef X beschikbaar / is hij zaterdag vrij'. Niet om een dag te wijzigen (chefs.set_availability) en niet voor de vraag wie er op een dag kan (chefs.match_requirement, of shifts.suggest_chefs als de dienst er al is).",
   risk: "read",
   permission: { resource: "chefs", action: "read" },
   input: z.object({

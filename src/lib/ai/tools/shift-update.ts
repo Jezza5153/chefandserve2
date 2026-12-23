@@ -35,28 +35,28 @@ const changeInput = z.object({
   endsAt: timeField("Nieuwe eindtijd").optional(),
   roleNeeded: z.enum(SHIFT_ROLE_VALUES as [ShiftRole, ...ShiftRole[]]).optional().describe("Nieuwe functie"),
   headcount: z.number().int().min(1).max(20).optional().describe("Nieuw aantal plekken"),
-  clientRateCents: z.number().int().min(0).optional().describe("Wat de klant per uur betaalt, in centen (€45 = 4500)"),
-  chefRateCents: z.number().int().min(0).optional().describe("Wat de chef per uur verdient, in centen (€28 = 2800)"),
-  city: z.string().optional().describe("Nieuwe plaats van de dienst"),
-  location: z.string().optional().describe("Nieuw adres van de dienst"),
-  onsiteContactName: z.string().max(200).optional().describe("Bij wie de chef zich meldt, voor deze dienst"),
+  clientRateCents: z.number().int().min(0).optional().describe("Klanttarief per uur in centen (€45 = 4500)"),
+  chefRateCents: z.number().int().min(0).optional().describe("Cheftarief per uur in centen"),
+  city: z.string().optional().describe("Nieuwe plaats"),
+  location: z.string().optional().describe("Nieuw adres"),
+  onsiteContactName: z.string().max(200).optional().describe("Bij wie de chef zich meldt"),
   onsiteContactPhone: z.string().max(40).optional().describe("Telefoonnummer van die persoon"),
-  clientReference: z.string().max(MAX_ORDER_NUMBER).optional().describe("Ordernummer van de klant, voor op de factuur"),
+  clientReference: z.string().max(MAX_ORDER_NUMBER).optional().describe("Ordernummer van de klant"),
   // Kenmerken van de dienst. Een veld dat je niet meestuurt blijft ongemoeid —
   // dit wist nooit iets wat er al stond.
-  dressCode: z.string().max(200).optional().describe("Kledingeis."),
-  languageRequired: z.string().max(100).optional().describe("Vereiste taal."),
-  minExperience: z.number().int().min(0).max(40).optional().describe("Minimale ervaring in jaren."),
-  kitchenType: z.string().max(100).optional().describe("Keukentype."),
-  soloOrTeam: z.enum(["solo", "team"]).optional().describe("Werkt de chef alleen of in een team"),
+  dressCode: z.string().max(200).optional().describe("Kleding"),
+  languageRequired: z.string().max(100).optional().describe("Vereiste taal"),
+  minExperience: z.number().int().min(0).max(40).optional().describe("Jaren ervaring"),
+  kitchenType: z.string().max(100).optional().describe("Keukentype"),
+  soloOrTeam: z.enum(["solo", "team"]).optional().describe("Alleen of in een team"),
   serviceStyle: z.enum(["prep", "live", "buffet", "fine_dining"]).optional().describe("Servicestijl"),
-  parkingAvailable: z.boolean().optional().describe("Is er parkeergelegenheid"),
-  mealIncluded: z.boolean().optional().describe("Krijgt de chef een maaltijd"),
-  startFlexible: z.boolean().optional().describe("Mag de starttijd schuiven"),
+  parkingAvailable: z.boolean().optional().describe("Parkeren kan"),
+  mealIncluded: z.boolean().optional().describe("Met maaltijd"),
+  startFlexible: z.boolean().optional().describe("Begintijd mag schuiven"),
   askAgain: z
     .string()
     .optional()
-    .describe("Laat leeg. Hier komen de namen van de chefs die al ja zeiden en opnieuw worden gevraagd, zoals ze op de kaart staan."),
+    .describe("Laat leeg: het systeem vult in wie opnieuw wordt gevraagd"),
 });
 type ChangeInput = z.infer<typeof changeInput>;
 
@@ -104,7 +104,7 @@ export const shiftsUpdate = defineTool({
   name: "shifts.update",
   title: "Dienst wijzigen",
   description:
-    "Past een BESTAANDE dienst aan: tijden, functie, aantal plekken, tarieven, plaats, adres, contactpersoon, ordernummer of kenmerken. Geef alleen de velden die veranderen. Een chef die al ja zei op andere tijden, een ander adres, een andere functie of een hoger tarief, wordt opnieuw gevraagd en staat tot het nieuwe ja niet vast. Op de kaart staat wie dat zijn. Kan opnieuw vragen niet, dan hoor je waarom en doet iemand van kantoor het op de pagina 'Dienst wijzigen'. Een chef die nog niet heeft geantwoord, krijgt een nieuw voorstel. Een verzoek van een klant blijft hierna open staan (clients.decide_shift_request). Voor 'zet die dienst een uur later / maak er 2 plekken van'. Niet voor een nieuwe dienst (shifts.create) en niet om een dienst af te zeggen: dat doet iemand op de dienstpagina. Bevestiging vereist.",
+    "Past een BESTAANDE dienst aan: tijden, functie, aantal plekken, tarieven, plaats, adres, contactpersoon, ordernummer of kenmerken. Geef alleen de velden die veranderen. Een chef die al ja zei op andere tijden, een ander adres, een andere functie of een hoger tarief, wordt opnieuw gevraagd en staat tot het nieuwe ja niet vast. Op de kaart staat wie dat zijn. Kan opnieuw vragen niet, dan hoor je waarom. Een chef die nog niet heeft geantwoord, krijgt een nieuw voorstel. Een verzoek van een klant blijft hierna open staan (clients.decide_shift_request). Voor 'zet die dienst een uur later / maak er 2 plekken van'. Niet voor een nieuwe dienst (shifts.create) of om een dienst af te zeggen.",
   risk: "outbound",
   permission: { resource: "shifts", action: "write" },
   input: changeInput,

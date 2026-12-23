@@ -22,12 +22,12 @@ export const contactsTimeline = defineTool({
   name: "contacts.timeline",
   title: "Contactgeschiedenis (chef of klant)",
   description:
-    "Wanneer en hoe er contact was met één chef of klant: kanaal (telefoon, WhatsApp, e-mail, persoonlijk), uitkomst en notitie, nieuwste eerst. Voor 'wanneer spraken we chef X voor het laatst'. Niet voor de vraag of iemand te bereiken is (chefs.reachability, clients.reachability) of zoeken in alle notities (knowledge.search). Read-only.",
+    "Wanneer en hoe er contact was met één chef of klant: kanaal (telefoon, WhatsApp, e-mail, persoonlijk), uitkomst en notitie, nieuwste eerst. Voor 'wanneer spraken we chef X voor het laatst'. Niet voor de vraag of iemand te bereiken is (chefs.reachability, clients.reachability) of zoeken in alle notities (knowledge.search).",
   risk: "read",
   permission: { resource: "chefs", action: "read" },
   input: z.object({
     targetType: z.enum(["chef", "client"]).describe("chef of client (klant)"),
-    targetId: z.string().min(1, "targetId is verplicht").describe("Id (uuid) van de chef uit chefs.find, of van de klant uit clients.find"),
+    targetId: z.string().min(1, "targetId is verplicht").describe("Id van de chef uit chefs.find, of van de klant uit clients.find"),
     limit: limitField(25, 10),
   }),
   run: async (input, ctx) => {
@@ -57,12 +57,12 @@ export const contactsLog = defineTool({
   name: "contacts.log",
   title: "Contact vastleggen",
   description:
-    "Legt een gesprek of contact met een chef of klant vast dat al geweest is: kanaal, uitkomst en een notitie. Het staat daarna in contacts.timeline. Er gaat niets naar de chef of klant. Voor 'noteer dat ik chef X net sprak en ...'. Niet voor een belofte of afspraak die nog komt (agenda.remember). Bevestiging vereist.",
+    "Legt een gesprek of contact met een chef of klant vast dat al geweest is: kanaal, uitkomst en een notitie. Het staat daarna in contacts.timeline. Er gaat niets naar de chef of klant. Voor 'noteer dat ik chef X net sprak en ...'. Niet voor een belofte of afspraak die nog komt (agenda.remember).",
   risk: "outbound",
   permission: { resource: "chefs", action: "write" },
   input: z.object({
     targetType: z.enum(["chef", "client"]).describe("chef of client (klant)"),
-    targetId: z.string().min(1, "targetId is verplicht").describe("Id (uuid) van de chef uit chefs.find, of van de klant uit clients.find"),
+    targetId: z.string().min(1, "targetId is verplicht").describe("Id van de chef uit chefs.find, of van de klant uit clients.find"),
     targetName: z.string().optional().describe("Naam van de chef of klant, zodat de gebruiker bij het bevestigen ziet om wie het gaat"),
     channel: z.enum(["phone", "whatsapp", "email", "in_person"]).describe("phone = telefoon, in_person = persoonlijk"),
     outcome: z

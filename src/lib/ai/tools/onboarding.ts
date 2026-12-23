@@ -19,10 +19,10 @@ export const onboardingMissing = defineTool({
   name: "onboarding.missing",
   title: "Ontbrekende onboarding-gegevens",
   description:
-    "Welke verplichte gegevens chefs nog missen om te mogen werken en betaald te worden (BSN, IBAN, ID-kopie, adres, rekeninghouder, dienstverband). Met een chefId die ene chef, zonder chefId alle actieve chefs die nog niet compleet zijn, minst compleet eerst. Geeft alleen de namen van de velden, nooit de gegevens zelf. Niet voor velden die helpen bij het voorstellen (chefs.profile_completeness), documenten die verlopen (documents.expiring) of klanten (client_onboarding.missing). Read-only.",
+    "Welke verplichte gegevens chefs nog missen om te mogen werken en betaald te worden (BSN, IBAN, ID-kopie, adres, rekeninghouder, dienstverband). Met een chefId die ene chef, zonder chefId alle actieve chefs die nog niet compleet zijn, minst compleet eerst. Geeft alleen de namen van de velden, nooit de gegevens zelf. Niet voor velden die helpen bij het voorstellen (chefs.profile_completeness), documenten die verlopen (documents.expiring) of klanten (client_onboarding.missing).",
   risk: "read",
   permission: { resource: "chefs", action: "read" },
-  input: z.object({ chefId: z.string().optional().describe("Id van de chef (uuid), uit chefs.find. Weglaten = alle actieve chefs die iets missen") }),
+  input: z.object({ chefId: z.string().optional().describe("Id van de chef, uit chefs.find. Weglaten = alle actieve chefs die iets missen") }),
   pages: "chefs",
   run: async (input) => {
     if (input.chefId) {
@@ -50,10 +50,10 @@ export const onboardingRequestMissing = defineTool({
   name: "onboarding.request_missing",
   title: "Ontbrekende gegevens opvragen",
   description:
-    "Mailt chefs welke verplichte gegevens ze nog moeten aanvullen, ieder met zijn eigen lijst en een link naar zijn eigen pagina, achter de login. Met een chefId alleen die chef, zonder chefId ALLE actieve chefs die nog iets missen, behalve wie de afgelopen week al gevraagd is. Wie nog niet kan inloggen krijgt niets en staat met naam in het antwoord. In de mail staan alleen soorten gegevens. Kijk eerst met onboarding.missing wie wat mist. Niet voor velden die je zelf kiest (chefs.request_profile_data) of beschikbaarheid (chefs.send_availability_reminder). Bevestiging vereist.",
+    "Mailt chefs welke verplichte gegevens ze nog moeten aanvullen, ieder met zijn eigen lijst en een link naar zijn eigen pagina, achter de login. Met een chefId alleen die chef, zonder chefId ALLE actieve chefs die nog iets missen, behalve wie de afgelopen week al gevraagd is. Wie nog niet kan inloggen krijgt niets en staat met naam in het antwoord. In de mail staan alleen soorten gegevens. Kijk eerst met onboarding.missing wie wat mist. Niet voor velden die je zelf kiest (chefs.request_profile_data) of beschikbaarheid (chefs.send_availability_reminder).",
   risk: "outbound",
   permission: { resource: "chefs", action: "write" },
-  input: z.object({ chefId: chefIdField.optional().describe("Id van de chef (uuid), uit chefs.find. Weglaten = ALLE actieve chefs die iets missen") }),
+  input: z.object({ chefId: chefIdField.optional().describe("Id van de chef, uit chefs.find. Weglaten = ALLE actieve chefs die iets missen") }),
   describeAction: (i) =>
     i.chefId
       ? `Verzoek om ontbrekende gegevens sturen naar chef ${i.chefId}.`

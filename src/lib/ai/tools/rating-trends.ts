@@ -12,7 +12,7 @@ export const ratingsTrends = defineTool({
   name: "ratings.trends",
   title: "Beoordelings-trends (kwaliteitsradar)",
   description:
-    "Kwaliteit over ALLE chefs in de laatste 90 dagen: wie daalt in beoordeling (laatste 30 dagen tegen de 60 dagen ervoor), en welke chef bij welke klant vaker 3 sterren of minder kreeg. Voor 'welke chefs gaan achteruit / waar moet ik op letten qua kwaliteit'. Intern: niet doorgeven aan een chef of klant. Niet voor de beoordelingen van één chef (chefs.feedback). Read-only.",
+    "Kwaliteit over ALLE chefs in de laatste 90 dagen: wie daalt in beoordeling (laatste 30 dagen tegen de 60 dagen ervoor), en welke chef bij welke klant vaker 3 sterren of minder kreeg. Voor 'welke chefs gaan achteruit / waar moet ik op letten qua kwaliteit'. Intern: niet doorgeven aan een chef of klant. Niet voor de beoordelingen van één chef (chefs.feedback).",
   risk: "read",
   permission: { resource: "chefs", action: "read" },
   input: z.object({}),

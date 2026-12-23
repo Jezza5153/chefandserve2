@@ -15,7 +15,7 @@ export const clientsHistory = defineTool({
   name: "clients.history",
   title: "Klant-overzicht (360)",
   description:
-    "Eén klant in cijfers: diensten (totaal, afgerond, open, komend), bezetting, gewerkte uren, omzet (wat de klant betaalt) en tariefmarge in euro, vaste en losse chefs met de top, gegeven beoordelingen, en hoe snel ze uren aftekenen. Voor 'hoeveel besteedt klant X / welke chefs werken er / wat verdienen we aan ze'. Niet voor het korte oordeel (clients.health) of wat er over de klant genoteerd is (clients.dossier). Read-only.",
+    "Eén klant in cijfers: diensten (totaal, afgerond, open, komend), bezetting, gewerkte uren, omzet (wat de klant betaalt) en tariefmarge in euro, vaste en losse chefs met de top, gegeven beoordelingen, en hoe snel ze uren aftekenen. Voor 'hoeveel besteedt klant X / welke chefs werken er / wat verdienen we aan ze'. Niet voor het korte oordeel (clients.health) of wat er over de klant genoteerd is (clients.dossier).",
   risk: "read",
   permission: { resource: "clients", action: "read" },
   input: z.object({ clientId: clientIdField }),
@@ -35,7 +35,7 @@ export const clientsHealth = defineTool({
   name: "clients.health",
   title: "Is dit een goede klant? (verdict)",
   description:
-    "Een kort oordeel over één klant: sterk, goed of vraagt aandacht, met de sterke punten (volume, tariefmarge, vaste chefs, snel tekenen) en de aandachtspunten (negatieve tariefmarge, openstaande handtekeningen, geen nieuwe diensten, geen feedback). Voor 'is dit een goede klant'. Niet voor de cijfers zelf (clients.history) of een lijst van klanten die geld kosten (clients.loss_making). Read-only.",
+    "Een kort oordeel over één klant: sterk, goed of vraagt aandacht, met de sterke punten (volume, tariefmarge, vaste chefs, snel tekenen) en de aandachtspunten (negatieve tariefmarge, openstaande handtekeningen, geen nieuwe diensten, geen feedback). Voor 'is dit een goede klant'. Niet voor de cijfers zelf (clients.history) of een lijst van klanten die geld kosten (clients.loss_making).",
   risk: "read",
   permission: { resource: "clients", action: "read" },
   input: z.object({ clientId: clientIdField }),
@@ -57,7 +57,7 @@ export const clientsReachability = defineTool({
   name: "clients.reachability",
   title: "Bereikbaarheid van een klant",
   description:
-    "Langs welke wegen één klant te bereiken is: portaal, pushbericht en e-mail, elk ja of nee, met het AANTAL adressen waar een algemene mail aankomt en of er een apart factuuradres is. Voor 'krijgt klant X mijn mails wel'. Geeft geen e-mailadressen of telefoonnummer. Niet voor wanneer we ze voor het laatst spraken (contacts.timeline) of of één mail is aangekomen (email.status). Read-only.",
+    "Langs welke wegen één klant te bereiken is: portaal, pushbericht en e-mail, elk ja of nee, met het AANTAL adressen waar een algemene mail aankomt en of er een apart factuuradres is. Ook welke mails niet naar deze klant gaan en waarom (zelf uitgezet, geen adres, staat uit voor iedereen) en wat terugkwam. Voor 'krijgt klant X mijn mails wel / waarom kreeg klant X geen mail'. Geeft geen e-mailadressen of telefoonnummer. Niet voor wanneer we ze voor het laatst spraken (contacts.timeline) of of één mail is aangekomen (email.status).",
   risk: "read",
   permission: { resource: "clients", action: "read" },
   input: z.object({ clientId: clientIdField }),
@@ -68,7 +68,9 @@ export const clientsReachability = defineTool({
       [r.portalAccess && "portaal", r.push && "push", r.email && `e-mail (${r.emailRecipientCount})`]
         .filter(Boolean)
         .join(", ") || "geen kanaal";
-    return { data: r, summary: `${r.client.name} bereikbaar via: ${channels}.` };
+    const missed = r.nietVerstuurd.map(({ mail, waarom }) => `${mail} (${waarom})`).join("; ");
+    const back = r.nietAangekomen.length > 0 ? ` ⚠ ${r.nietAangekomen.length} mail(s) niet aangekomen, de laatste: ${r.nietAangekomen[0]!.mail}.` : "";
+    return { data: r, summary: `${r.client.name} bereikbaar via: ${channels}.${missed && ` Gaat niet: ${missed}.`}${back}` };
   },
 });
 
@@ -76,7 +78,7 @@ export const clientsShiftTemplates = defineTool({
   name: "clients.shift_templates",
   title: "Vaste diensten van een klant",
   description:
-    "De vaste diensten van één klant die steeds terugkomen: rol, aantal, welke dag en welke tijden. Voor 'welke vaste diensten heeft klant X'. Niet voor diensten die al op een datum gepland staan (shifts.find). Read-only.",
+    "De vaste diensten van één klant die steeds terugkomen: rol, aantal, welke dag en welke tijden. Voor 'welke vaste diensten heeft klant X'. Niet voor diensten die al op een datum gepland staan (shifts.find).",
   risk: "read",
   permission: { resource: "clients", action: "read" },
   input: z.object({ clientId: clientIdField }),

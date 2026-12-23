@@ -12,7 +12,7 @@ export const insightsLeaderboards = defineTool({
   name: "insights.leaderboards",
   title: "Ranglijsten (chefs & klanten)",
   description:
-    "Ranglijsten over een periode, steeds de top 5: chefs die het meest verdienden, het drukst waren, het betrouwbaarst zijn en het hoogst gewaardeerd worden, en de grootste klanten. Voor 'wie zijn mijn beste chefs / wat zijn mijn grootste klanten'. Niet voor één chef of klant (chefs.work_summary, clients.history) of een PDF (reports.chefs, reports.clients). Read-only.",
+    "Ranglijsten over een periode, steeds de top 5: chefs die het meest verdienden, het drukst waren, het betrouwbaarst zijn en het hoogst gewaardeerd worden, en de grootste klanten. Voor 'wie zijn mijn beste chefs / wat zijn mijn grootste klanten'. Niet voor één chef of klant (chefs.work_summary, clients.history) of een PDF (reports.chefs, reports.clients).",
   risk: "read",
   permission: { resource: "cockpit", action: "read" },
   input: z.object({ windowDays: z.number().int().min(1).max(365).optional().describe("Hoeveel dagen terug. Standaard 90") }),

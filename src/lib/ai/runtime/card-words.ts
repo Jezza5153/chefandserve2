@@ -36,19 +36,24 @@ const ONLY_SENDS: ReadonlySet<string> = new Set([
 /** Where the title of the card is not something you do. */
 const YES: Record<string, string> = {
   "placements.reply": "Plaats dit bericht",
+  "shifts.add": "Maak aan",
   "shifts.create": "Maak deze dienst aan",
 };
 /** Internal, and to be undone on its own page. Whatever is not here is approved one by one. */
 const TOGETHER: Record<string, string> = {
   "agenda.remember": "op de agenda zetten",
+  "agenda.update": "agendapunten bijwerken",
   "chefs.enrich_from_cv": "voorstellen uit een cv maken",
   "chefs.update_contact": "gegevens van een chef wijzigen",
+  "chefs.update": "gegevens van een chef wijzigen",
+  "clients.update": "gegevens van een klant wijzigen",
   "contacts.log": "contact vastleggen",
   "intake.convert": "profielen maken",
   "memory.forget": "niet meer onthouden",
   "memory.remember": "onthouden",
   "reminders.complete": "afvinken",
   "reminders.create": "op je takenlijst zetten",
+  "shifts.add": "nieuwe diensten",
   "shifts.create": "nieuwe diensten",
   "shifts.update": "diensten wijzigen",
 };

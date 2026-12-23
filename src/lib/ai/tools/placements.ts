@@ -17,10 +17,10 @@ import { newsInWords } from "@/lib/domain/shift-news";
 import { completePlacement } from "@/lib/domain/hours-admin";
 
 /** What the office should know about this chef on this shift, although it stopped nothing. */
-const letOp = (warnings: string[] = []) => (warnings.length > 0 ? ` Let op: ${warnings.join("; ")}.` : "");
+export const letOp = (warnings: string[] = []) => (warnings.length > 0 ? ` Let op: ${warnings.join("; ")}.` : "");
 
 /** What stands in the way, and who can do something about it. A tool never gives a reason itself. */
-const inTheWay = (blockers: string[], page = "") => {
+export const inTheWay = (blockers: string[], page = "") => {
   const why = `want er staat iets in de weg: ${blockers.join("; ")}.`;
   if (reasonHelps(blockers)) {
     return `${why} Op de dienstpagina${page && ` (${page})`} kan iemand van kantoor dit met een reden toch doen; ik kan dat niet.`;
@@ -115,7 +115,7 @@ export const placementsCancel = defineTool({
   name: "placements.cancel",
   title: "Plaatsing annuleren",
   description:
-    "Haalt één chef van een dienst af (ONOMKEERBAAR). Zijn plek komt weer open te staan, de dienst zelf blijft. Voor 'haal chef X van die dienst, hij kan toch niet' als de chef afzegt. Werkt niet op een al afgeronde of geannuleerde plaatsing. Niet voor een klant die een dienst wil afzeggen (clients.decide_shift_request). Bevestiging vereist.",
+    "Haalt één chef van een dienst af (ONOMKEERBAAR). Zijn plek komt weer open te staan, de dienst zelf blijft. Voor 'haal chef X van die dienst, hij kan toch niet' als de chef afzegt. Werkt niet op een al afgeronde of geannuleerde plaatsing. Niet voor een klant die een dienst wil afzeggen (clients.decide_shift_request).",
   risk: "financial",
   permission: { resource: "shifts", action: "write" },
   input: z.object({ placementId: placementIdField }),

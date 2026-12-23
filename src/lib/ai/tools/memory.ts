@@ -28,8 +28,8 @@ export const memoryRemember = defineTool({
   permission: null,
   input: z.object({
     text: z.string().min(1, "Wat moet ik onthouden?").describe("Wat je onthoudt, in één zin. Bij een vaste regel: de reden zoals de gebruiker die gaf"),
-    chefId: chefIdField.optional().describe("Over welke chef het gaat. Id (uuid), uit chefs.find"),
-    clientId: clientIdField.optional().describe("Over welke klant het gaat. Id (uuid), uit clients.find"),
+    chefId: chefIdField.optional().describe("Over welke chef het gaat. Id, uit chefs.find"),
+    clientId: clientIdField.optional().describe("Over welke klant het gaat. Id, uit clients.find"),
     effect: z
       .enum(["block", "penalty", "boost"])
       .optional()
@@ -68,13 +68,13 @@ export const memoryList = defineTool({
   name: "memory.list",
   title: "Onthouden kennis tonen",
   description:
-    "Wat er onthouden is: de wensen van deze gebruiker, de vaste regels tussen een chef en een klant, en wat kantoor over chefs en klanten vastlegde, met per regel het id voor memory.forget. Voor 'wat heb je onthouden', 'welke vaste regels zijn er' en 'waarom mag chef X niet bij hotel Y'. Niet voor notities en het verleden (chefs.dossier, clients.dossier, knowledge.search) of de takenlijst (reminders.list). Read-only.",
+    "Wat er onthouden is: de wensen van deze gebruiker, de vaste regels tussen een chef en een klant, en wat kantoor over chefs en klanten vastlegde, met per regel het id voor memory.forget. Voor 'wat heb je onthouden', 'welke vaste regels zijn er' en 'waarom mag chef X niet bij hotel Y'. Niet voor notities en het verleden (chefs.dossier, clients.dossier, knowledge.search) of de takenlijst (reminders.list).",
   risk: "read",
   permission: null,
   pages: "onthouden",
   input: z.object({
-    chefId: chefIdField.optional().describe("Alleen over deze chef. Id (uuid), uit chefs.find"),
-    clientId: clientIdField.optional().describe("Alleen over deze klant. Id (uuid), uit clients.find"),
+    chefId: chefIdField.optional().describe("Alleen over deze chef. Id, uit chefs.find"),
+    clientId: clientIdField.optional().describe("Alleen over deze klant. Id, uit clients.find"),
   }),
   run: async (input, ctx) => {
     const all = await listFacts(input, fromChat(ctx));

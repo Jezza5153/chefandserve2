@@ -12,12 +12,12 @@ import { CARDS, prepareAction, type CardItem } from "@/lib/ai/runtime/action-car
 import { whenTicked } from "@/lib/ai/runtime/card-words";
 import { NoCard, noUndo, UNDO, type Draft } from "@/lib/ai/runtime/cards/find";
 import { runLines } from "@/lib/ai/runtime/lines";
-import { chefContactSteps } from "@/lib/ai/runtime/undo/chefs";
+import { chefSteps } from "@/lib/ai/runtime/undo/chefs";
 import { ACTING } from "@/lib/ai/tools";
 import { defineTool } from "@/lib/ai/tools/registry";
 import { db } from "@/lib/db/client";
 import { aiActions, auditLog, chefs } from "@/lib/db/schema";
-import { updateChefContact } from "@/lib/domain/chef-edit";
+import { changeChef } from "@/lib/domain/chef-edit";
 import { env } from "@/lib/env";
 
 import { calls, says, type Block } from "../../scripts/lib/fake-claude";
@@ -49,8 +49,8 @@ const move = defineTool({
     const ran = await runLines(chefIds, async (chefId) => {
       if (goesWrong[chefId] === "breaks") throw new Error("connection lost");
       if (goesWrong[chefId] === "refused") return { ok: false, why: "zit in de payroll" };
-      const done = await updateChefContact({ chefId, city, editorUserId: ctx.actor.requestedByUserId });
-      return done.ok ? { ok: true, undo: chefContactSteps(done), ids: [chefId] } : { ok: false, why: done.error };
+      const done = await changeChef({ chefId, set: { city }, editorUserId: ctx.actor.requestedByUserId });
+      return done.ok ? { ok: true, undo: chefSteps(done), ids: [chefId] } : { ok: false, why: done.error };
     });
     return { data: null, summary: "Verwerkt.", ...ran };
   },

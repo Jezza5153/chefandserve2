@@ -14,7 +14,7 @@ export const boardRecent = defineTool({
   name: "board.recent",
   title: "Recente prikbord-berichten",
   description:
-    "De laatste berichten op het prikbord: het begin van de tekst, vastgepind ja of nee, de doelgroep en het aantal reacties. Voor 'wat staat er op het prikbord / hoeveel reacties kreeg dat bericht'. Niet voor binnengekomen mail (inbound.list). Read-only.",
+    "De laatste berichten op het prikbord: het begin van de tekst, vastgepind ja of nee, de doelgroep en het aantal reacties. Voor 'wat staat er op het prikbord / hoeveel reacties kreeg dat bericht'. Niet voor binnengekomen mail (inbound.list).",
   risk: "read",
   permission: { resource: "board", action: "read" },
   input: z.object({ limit: limitField(50, 20) }),

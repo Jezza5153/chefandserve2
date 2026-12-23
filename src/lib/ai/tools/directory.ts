@@ -54,7 +54,7 @@ export const chefsFind = defineTool({
   name: "chefs.find",
   title: "Chefs opzoeken",
   description:
-    "Zoekt chefs op naam of op harde eisen en geeft per chef het id dat andere tools vragen. Alle eisen samen moeten kloppen, dus zet elke eis in zijn eigen veld: 'sous-chef in Utrecht die Nederlands spreekt onder €35' wordt vakniveau=sous_chef, city=Utrecht, language=NL, maxRateCents=3500. Zonder eisen krijg je de best beoordeelde chefs. Gebruik query alleen voor losse tekst (een naam, 'sushi', een hotel waar iemand werkte); die zoekt ook in de interne notities, maar de notitie zelf komt niet mee. In notes staat wat niet gefilterd kon worden: zeg dat er altijd bij. Staat er bedoel_je in het antwoord, dan is niemand gevonden: vraag wie bedoeld is en zet niets klaar. Niet voor de vraag wie er kan werken of invallen (chefs.match_requirement, of shifts.suggest_chefs als de dienst er al is). Read-only.",
+    "Zoekt chefs op naam of op harde eisen en geeft per chef het id dat andere tools vragen. Alle eisen samen moeten kloppen, dus zet elke eis in zijn eigen veld: 'sous-chef in Utrecht die Nederlands spreekt onder €35' wordt vakniveau=sous_chef, city=Utrecht, language=NL, maxRateCents=3500. Zonder eisen krijg je de best beoordeelde chefs. Gebruik query alleen voor losse tekst (een naam, 'sushi', een hotel waar iemand werkte); die zoekt ook in de interne notities, maar de notitie zelf komt niet mee. In notes staat wat niet gefilterd kon worden: zeg dat er altijd bij. Staat er bedoel_je in het antwoord, dan is niemand gevonden: vraag wie bedoeld is en zet niets klaar. Niet voor de vraag wie er kan werken of invallen (chefs.match_requirement, of shifts.suggest_chefs als de dienst er al is).",
   risk: "read",
   permission: { resource: "chefs", action: "read" },
   input: z.object({
@@ -108,7 +108,7 @@ export const clientsFind = defineTool({
   name: "clients.find",
   title: "Klanten opzoeken",
   description:
-    "Zoekt klanten op naam, contactpersoon of stad en op soort zaak, en geeft per klant het id dat andere tools vragen. Zonder zoekterm of eis: de klanten op naam. Voor 'wie is de contactpersoon bij klant X', 'welke klanten zitten in Rotterdam', 'welke fine dining hotels hebben we'. Staat er bedoel_je in het antwoord, dan is niemand gevonden: vraag wie bedoeld is en zet niets klaar. Niet voor klanten die niet meer boeken (clients.stil). Read-only.",
+    "Zoekt klanten op naam, contactpersoon of stad en op soort zaak, en geeft per klant het id dat andere tools vragen. Zonder zoekterm of eis: de klanten op naam. Voor 'wie is de contactpersoon bij klant X', 'welke klanten zitten in Rotterdam', 'welke fine dining hotels hebben we'. Staat er bedoel_je in het antwoord, dan is niemand gevonden: vraag wie bedoeld is en zet niets klaar. Niet voor klanten die niet meer boeken (clients.stil).",
   risk: "read",
   // As the page where a shift is made: who plans picks a client there. See `nameOnly`.
   permission: { resource: "shifts", action: "read" },
@@ -144,7 +144,7 @@ export const shiftsFind = defineTool({
   name: "shifts.find",
   title: "Diensten opzoeken",
   description:
-    "Zoekt diensten op klantnaam, rol, locatie, stad, status of datum en geeft per dienst het id dat andere tools vragen. Met een chefId de diensten waar die chef op staat of voor gevraagd is, met hoe het ervoor staat: voor 'welke diensten heeft chef X volgende week'. Vul bij ELKE datumvraag ('zaterdag', 'volgende week') from en to in; zonder datum krijg je de verste diensten in de toekomst eerst. Niet voor alleen de open plekken van de komende 48 uur (planner.cockpit) of de bezetting van een hele week (roster.overview). Read-only.",
+    "Zoekt diensten op klantnaam, rol, locatie, stad, status of datum en geeft per dienst het id dat andere tools vragen. Met een chefId de diensten waar die chef op staat of voor gevraagd is, met hoe het ervoor staat: voor 'welke diensten heeft chef X volgende week'. Vul bij ELKE datumvraag ('zaterdag', 'volgende week') from en to in; zonder datum krijg je de verste diensten in de toekomst eerst. Niet voor alleen de open plekken van de komende 48 uur (planner.cockpit) of de bezetting van een hele week (roster.overview).",
   risk: "read",
   permission: { resource: "shifts", action: "read" },
   input: z.object({
@@ -155,8 +155,8 @@ export const shiftsFind = defineTool({
       .describe("request = aanvraag, open = nog plek, filled = ingevuld, completed = afgerond, cancelled = geannuleerd"),
     from: z.string().date().optional().describe("Eerste dag. Vul die bij elke datumvraag in"),
     to: z.string().date().optional().describe("Laatste dag, die telt mee. Zelfde dag als from = alleen die dag"),
-    chefId: chefIdField.optional().describe("Alleen de diensten van deze chef. Id (uuid), uit chefs.find"),
-    clientId: clientIdField.optional().describe("Alleen de diensten van deze klant. Id (uuid), uit clients.find"),
+    chefId: chefIdField.optional().describe("Alleen de diensten van deze chef. Id, uit chefs.find"),
+    clientId: clientIdField.optional().describe("Alleen de diensten van deze klant. Id, uit clients.find"),
     limit: limitField(25, 10),
   }),
   run: async ({ query, ...input }) => {

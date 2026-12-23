@@ -12,7 +12,7 @@ export const chefsHistoryAtClient = defineTool({
   name: "chefs.history_at_client",
   title: "Chef-historie bij een klant",
   description:
-    "De staat van dienst van één chef bij één klant: hoe vaak gewerkt, in welke rollen, wanneer voor het laatst, no-shows en annuleringen, en de interne beoordeling (sterren, tags, opmerkingen). Ook de historie uit het oude systeem staat erbij (uren, uitnodigingen, cijfer op een schaal van 1 tot 10): voor overgezette chefs zit het hele trackrecord daar. Voor 'hoe ging het de vorige keren / kan ik chef X weer naar klant Y sturen'. Niet voor het hele oordeel over de koppeling, met duimen en notities (match.intel). Read-only, intern.",
+    "De staat van dienst van één chef bij één klant: hoe vaak gewerkt, in welke rollen, wanneer voor het laatst, no-shows en annuleringen, en de interne beoordeling (sterren, tags, opmerkingen). Ook de historie uit het oude systeem staat erbij (uren, uitnodigingen, cijfer op een schaal van 1 tot 10): voor overgezette chefs zit het hele trackrecord daar. Voor 'hoe ging het de vorige keren / kan ik chef X weer naar klant Y sturen'. Niet voor het hele oordeel over de koppeling, met duimen en notities (match.intel).",
   risk: "read",
   permission: { resource: "chefs", action: "read" },
   input: z.object({

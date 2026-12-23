@@ -147,7 +147,7 @@ export const chefsDossier = defineTool({
   name: "chefs.dossier",
   title: "Wat weten we over deze chef",
   description:
-    "Alles wat we intern over één chef GENOTEERD hebben: gespreksnotities uit het oude systeem (intake, voorkeuren, karakter, wie hem aandroeg, tariefafspraken) en latere notities. Leest het dossier zelf, dus werkt ook als de zoekindex leeg is. Voor 'wat weet je over chef X', 'wie is X', 'waarom werkt X niet bij Y', 'hoeveel vroeg X ook alweer'. Niet voor cijfers (chefs.work_summary), gemeten patronen (chefs.intel_snapshot) of zoeken over iedereen heen (knowledge.search). Read-only, intern.",
+    "Alles wat we intern over één chef GENOTEERD hebben: gespreksnotities uit het oude systeem (intake, voorkeuren, karakter, wie hem aandroeg, tariefafspraken) en latere notities. Leest het dossier zelf, dus werkt ook als de zoekindex leeg is. Voor 'wat weet je over chef X', 'wie is X', 'waarom werkt X niet bij Y', 'hoeveel vroeg X ook alweer'. Niet voor cijfers (chefs.work_summary), gemeten patronen (chefs.intel_snapshot) of zoeken over iedereen heen (knowledge.search).",
   risk: "read",
   permission: { resource: "chefs", action: "write" },
   input: z.object({ chefId: chefIdField }),
@@ -174,7 +174,7 @@ export const clientsDossier = defineTool({
   name: "clients.dossier",
   title: "Wat weten we over deze klant",
   description:
-    "Alles wat we intern over één klant GENOTEERD hebben: relatie en evaluaties uit het oude systeem (met hoeveel diensten ze daar afnamen), briefings (kleding, parkeren, eigen messen), tarieven, en de favoriete en geblokkeerde chefs met de reden. Leest het dossier zelf, dus werkt ook als de zoekindex leeg is. Voor 'wat moet ik weten voor ik klant X bel', 'waarom staat Y op hun blokkeerlijst', 'wat zijn de afspraken bij X'. Niet voor cijfers (clients.history), gemeten patronen (clients.intel_snapshot) of zoeken over iedereen heen (knowledge.search). Read-only, intern.",
+    "Alles wat we intern over één klant GENOTEERD hebben: relatie en evaluaties uit het oude systeem (met hoeveel diensten ze daar afnamen), briefings (kleding, parkeren, eigen messen), tarieven, en de favoriete en geblokkeerde chefs met de reden. Leest het dossier zelf, dus werkt ook als de zoekindex leeg is. Voor 'wat moet ik weten voor ik klant X bel', 'waarom staat Y op hun blokkeerlijst', 'wat zijn de afspraken bij X'. Niet voor cijfers (clients.history), gemeten patronen (clients.intel_snapshot) of zoeken over iedereen heen (knowledge.search).",
   risk: "read",
   permission: { resource: "clients", action: "read" },
   input: z.object({ clientId: clientIdField }),

@@ -11,7 +11,7 @@ export const inboxesList = defineTool({
   name: "inboxes.list",
   title: "Inboxen & toegang",
   description:
-    "Welke mailboxen (inboxen) er zijn en wie tot welke toegang heeft: per inbox het id, de naam, het adres en de leden. Voor 'wie ziet de planning-inbox'. Toegang geven of intrekken kan alleen een beheerder, op /admin/system/inboxen. Niet voor de berichten zelf (inbound.list). Read-only.",
+    "Welke mailboxen (inboxen) er zijn en wie tot welke toegang heeft: per inbox het id, de naam, het adres en de leden. Voor 'wie ziet de planning-inbox'. Toegang geven of intrekken kan alleen een beheerder, op /admin/system/inboxen. Niet voor de berichten zelf (inbound.list).",
   risk: "read",
   permission: { resource: "cockpit", action: "read" },
   input: z.object({}),

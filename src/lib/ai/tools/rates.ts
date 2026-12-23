@@ -20,7 +20,7 @@ export const ratesCard = defineTool({
   name: "rates.card",
   title: "Standaardtarieven per functie",
   description:
-    "De standaardtarieven per functie: wat we een klant per uur rekenen en wat de chef per uur verdient. Voor 'wat rekenen we voor een sous-chef', 'hoeveel tariefmarge zit er op een commis', en om te zien of een tarief op een dienst normaal is. Het zijn normen, geen vaste prijzen: per klant of dienst kan er een andere afspraak zijn, en toeslagen voor nacht, weekend of spoed zitten er niet in. Niet voor de marge van een bestaande dienst (shifts.margin). Read-only.",
+    "De standaardtarieven per functie: wat we een klant per uur rekenen en wat de chef per uur verdient. Voor 'wat rekenen we voor een sous-chef', 'hoeveel tariefmarge zit er op een commis', en om te zien of een tarief op een dienst normaal is. Het zijn normen, geen vaste prijzen: per klant of dienst kan er een andere afspraak zijn, en toeslagen voor nacht, weekend of spoed zitten er niet in. Niet voor de marge van een bestaande dienst (shifts.margin).",
   risk: "read",
   permission: { resource: "settings", action: "write" }, // the right of /admin/business/tarieven
   input: z.object({

@@ -12,7 +12,8 @@ const LIMIT_MS = 200_000;
 
 /** `why`: in plain Dutch, for the person. */
 type Done = Pick<ToolRunResult, "undo" | "ids"> & { ok: true };
-type Refused = { ok: false; why: string };
+/** `stop`: it is half done, or the next one would go wrong in the same way. */
+type Refused = { ok: false; why: string; stop?: true };
 
 /**
  * Carries out `one` for each thing. Only a reason that is known comes back as `ok: false`; whatever
@@ -36,7 +37,8 @@ export async function runLines<T>(
     }
     try {
       const result = await within(until, one(thing));
-      lines.push(result.ok ? { ended: "done" } : { ended: "skipped", why: result.why });
+      lines.push(result.ok ? { ended: "done" } : { ended: result.stop ? "unsure" : "skipped", why: result.why });
+      stop = !result.ok && result.stop === true;
       if (result.ok) {
         undo.push(...(result.undo ?? []));
         ids.push(...(result.ids ?? []));

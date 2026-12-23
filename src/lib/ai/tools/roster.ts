@@ -21,7 +21,7 @@ export const rosterOverview = defineTool({
   name: "roster.overview",
   title: "Bezetting / staffing-overzicht",
   description:
-    "De bezetting van één dag, week of maand: open plekken, kritieke diensten, het drukste dagdeel, hotels die aandacht vragen en wat er binnen 48 uur openstaat. Bij 'today' ook hoeveel passende chefs vandaag nog niet ingepland zijn. Dezelfde cijfers als het roosterscherm. Voor 'hoe is de bezetting deze week / hoe ziet het rooster eruit'. Niet voor tekorten per rol over meer weken (demand.forecast), losse diensten van een klant of datum (shifts.find) of de werklijst van vandaag (planner.cockpit). Read-only.",
+    "De bezetting van één dag, week of maand: open plekken, kritieke diensten, het drukste dagdeel, hotels die aandacht vragen en wat er binnen 48 uur openstaat. Bij 'today' ook hoeveel passende chefs vandaag nog niet ingepland zijn. Dezelfde cijfers als het roosterscherm. Voor 'hoe is de bezetting deze week / hoe ziet het rooster eruit'. Niet voor tekorten per rol over meer weken (demand.forecast), losse diensten van een klant of datum (shifts.find) of de werklijst van vandaag (planner.cockpit).",
   risk: "read",
   permission: { resource: "roster", action: "read" },
   input: z.object({
@@ -69,7 +69,7 @@ export const rosterPublish = defineTool({
   name: "roster.publish",
   title: "Concept-rooster publiceren",
   description:
-    "Publiceert alle CONCEPT-plaatsingen van een periode: elke chef krijgt zijn uitnodiging en elke klant ziet de voorgestelde chef. Concepten die niet meer kunnen (chef geblokkeerd op die dag of bij die klant, al een andere dienst, dienst vol) worden overgeslagen en gemeld. Voor 'publiceer het rooster van volgende week'. Niet om het rooster te vullen (roster.autofill, roster.copy_last_week) of één chef voor te stellen (placements.propose). Bevestiging vereist.",
+    "Publiceert alle CONCEPT-plaatsingen van een periode: elke chef krijgt zijn uitnodiging en elke klant ziet de voorgestelde chef. Concepten die niet meer kunnen (chef geblokkeerd op die dag of bij die klant, al een andere dienst, dienst vol) worden overgeslagen en gemeld. Voor 'publiceer het rooster van volgende week'. Niet om het rooster te vullen (roster.autofill, roster.copy_last_week) of één chef voor te stellen (placements.propose).",
   risk: "outbound",
   permission: { resource: "shifts", action: "write" },
   input: z.object({
@@ -107,7 +107,7 @@ export const rosterCopyLastWeek = defineTool({
   name: "roster.copy_last_week",
   title: "Kopieer vorige week (concepten)",
   description:
-    "Vult open plekken met de chefs van VORIGE week: wie toen bij dezelfde klant, op dezelfde weekdag en in dezelfde rol stond, komt terug als CONCEPT. Niemand krijgt bericht: controleer de concepten op het planbord en publiceer ze met roster.publish. Voor 'zet dezelfde chefs als vorige week neer'. Niet als het systeem zelf de best passende chef moet zoeken (roster.autofill). Bevestiging vereist.",
+    "Vult open plekken met de chefs van VORIGE week: wie toen bij dezelfde klant, op dezelfde weekdag en in dezelfde rol stond, komt terug als CONCEPT. Niemand krijgt bericht: controleer de concepten op het planbord en publiceer ze met roster.publish. Voor 'zet dezelfde chefs als vorige week neer'. Niet als het systeem zelf de best passende chef moet zoeken (roster.autofill).",
   risk: "outbound",
   permission: { resource: "shifts", action: "write" },
   input: z.object({
@@ -139,7 +139,7 @@ export const rosterAutofill = defineTool({
   name: "roster.autofill",
   title: "Rooster automatisch vullen (concepten)",
   description:
-    "Vult open plekken met de best passende beschikbare chef als CONCEPT, zonder dubbele boekingen en eerlijk verdeeld. Niemand krijgt bericht: controleer de concepten op het planbord en publiceer ze met roster.publish. Voor 'vul het rooster van volgende week'. Niet om dezelfde chefs als vorige week terug te zetten (roster.copy_last_week) of één dienst te vullen (shifts.suggest_chefs). Bevestiging vereist.",
+    "Vult open plekken met de best passende beschikbare chef als CONCEPT, zonder dubbele boekingen en eerlijk verdeeld. Niemand krijgt bericht: controleer de concepten op het planbord en publiceer ze met roster.publish. Voor 'vul het rooster van volgende week'. Niet om dezelfde chefs als vorige week terug te zetten (roster.copy_last_week) of één dienst te vullen (shifts.suggest_chefs).",
   risk: "outbound",
   permission: { resource: "shifts", action: "write" },
   input: z.object({

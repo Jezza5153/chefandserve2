@@ -12,7 +12,7 @@ export const feedbackReview = defineTool({
   name: "feedback.review",
   title: "AI-feedback terugkijken",
   description:
-    "Hoe het team de antwoorden van deze assistent beoordeelde (duim omhoog of omlaag): de telling en de laatste vragen die een duim omlaag kregen, met een stukje van het antwoord. Voor 'wat ging er mis in je antwoorden'. Niet voor beoordelingen van chefs (chefs.feedback, ratings.trends). Read-only.",
+    "Hoe het team de antwoorden van deze assistent beoordeelde (duim omhoog of omlaag): de telling en de laatste vragen die een duim omlaag kregen, met een stukje van het antwoord. Voor 'wat ging er mis in je antwoorden'. Niet voor beoordelingen van chefs (chefs.feedback, ratings.trends).",
   risk: "read",
   permission: { resource: "cockpit", action: "read" },
   input: z.object({ windowDays: z.number().int().min(1).max(120).optional().describe("Hoeveel dagen terug. Standaard 30") }),

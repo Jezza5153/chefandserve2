@@ -9,9 +9,9 @@ import { defineTool } from "@/lib/ai/tools/registry";
 
 export const demandForecast = defineTool({
   name: "demand.forecast",
-  title: "Vraag & bezetting vooruit",
+  title: "Waar we chefs tekort komen",
   description:
-    "Waar de KOMENDE WEKEN chefs tekort komen: het aantal open plekken (nodig min bevestigd) over alle afgesproken diensten in de rest van deze week en de weken erna, per week en per rol. Alleen aantallen, geen namen. Voor 'waar kom ik chefs tekort / voor welke rollen moet ik werven'. Niet voor het rooster van één week (roster.overview) of de open diensten van de komende twee dagen (planner.cockpit). Read-only.",
+    "Waar de KOMENDE WEKEN chefs tekort komen: het aantal open plekken (nodig min bevestigd) over alle afgesproken diensten in de rest van deze week en de weken erna, per week en per rol. Alleen aantallen, geen namen. Voor 'waar kom ik chefs tekort / voor welke rollen moet ik werven'. Niet voor het rooster van één week (roster.overview) of de open diensten van de komende twee dagen (planner.cockpit).",
   risk: "read",
   permission: { resource: "shifts", action: "read" },
   input: z.object({ weeks: z.number().int().min(1).max(26).optional().describe("Hoeveel hele weken vooruit, na deze week. Standaard 6") }),

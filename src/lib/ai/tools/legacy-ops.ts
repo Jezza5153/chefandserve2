@@ -42,7 +42,7 @@ export const opsHistory = defineTool({
   name: "ops.history",
   title: "Historie uit het oude systeem",
   description:
-    "Cijfers uit het OUDE systeem, vanaf 2022: diensten en gewerkte uren per maand, bezetting, en welke klanten hoeveel boekten. Het is een KOPIE die stopt op de dag dat hij gemaakt is: noem die datum altijd. Voor vroeger en voor wat normaal is: 'hoe druk is juli normaal', 'hoeveel diensten deden we vorig jaar'. Bij 'welke klanten zijn we kwijt' laat per_klant alleen zien wie toen al maanden niet boekte, niet wie er weg is: het oude systeem liep daarna door. Tel deze cijfers NOOIT op bij die van dit systeem, noem ze apart. Niet voor de cijfers van dit systeem (business.overview, reports.platform_kpi). Read-only.",
+    "Cijfers uit het OUDE systeem, vanaf 2022: diensten en gewerkte uren per maand, bezetting, en welke klanten hoeveel boekten. Het is een KOPIE die stopt op de dag dat hij gemaakt is: noem die datum altijd. Voor vroeger en voor wat normaal is: 'hoe druk is juli normaal', 'hoeveel diensten deden we vorig jaar'. Bij 'welke klanten zijn we kwijt' laat per_klant alleen zien wie toen al maanden niet boekte, niet wie er weg is: het oude systeem liep daarna door. Tel deze cijfers NOOIT op bij die van dit systeem, noem ze apart. Niet voor de cijfers van dit systeem (business.overview, reports.platform_kpi).",
   risk: "read",
   permission: { resource: "shifts", action: "read" },
   input: z.object({

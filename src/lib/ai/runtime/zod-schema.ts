@@ -43,61 +43,53 @@ const sentences = (parts: (string | undefined)[]) =>
     .join(" ");
 
 /**
- * Every limit is written into the description as well: a strict schema may not carry the
- * keyword, and a model follows a sentence better than a keyword.
+ * A limit stands in the description, not in a keyword such as `maxLength`: a strict tool may not carry
+ * most of them, and a model follows a sentence better. The gate in execute.ts checks the full zod schema.
  *
- * `strict` leaves out the keywords that Claude refuses or does not enforce in a strict tool. The gate in
- * execute.ts checks the full zod schema either way.
+ * `required`: this field has to be there. That it may not be empty goes without saying then.
  */
-export function zodToJsonSchema(schema: ZodTypeAny, opts: { strict?: boolean } = {}): JsonSchema {
+export function zodToJsonSchema(schema: ZodTypeAny, required = false): JsonSchema {
   const def = defOf(schema);
   const checks = def.checks ?? [];
-  const limits: JsonSchema = {};
   const words: string[] = [];
   const finish = (js: JsonSchema): JsonSchema => {
     const description = sentences([def.description, ...words]);
-    return { ...js, ...(opts.strict ? {} : limits), ...(description ? { description } : {}) };
+    return { ...js, ...(description ? { description } : {}) };
   };
 
   switch (def.typeName) {
     case "ZodObject": {
       const shape = (schema as unknown as { shape: Record<string, ZodTypeAny> }).shape;
       const all = Object.keys(shape);
-      const required = all.filter((key) => !shape[key]!.isOptional());
+      const must = all.filter((key) => !shape[key]!.isOptional());
       // Required fields first: in a strict tool Claude can skip an optional field that is listed first.
-      const keys = [...required, ...all.filter((key) => !required.includes(key))];
+      const keys = [...must, ...all.filter((key) => !must.includes(key))];
       return finish({
         type: "object",
-        properties: Object.fromEntries(keys.map((key) => [key, zodToJsonSchema(shape[key]!, opts)])),
+        properties: Object.fromEntries(keys.map((key) => [key, zodToJsonSchema(shape[key]!, must.includes(key))])),
         additionalProperties: false,
-        ...(required.length > 0 ? { required } : {}),
+        ...(must.length > 0 ? { required: must } : {}),
       });
     }
     case "ZodString": {
       const js: JsonSchema = { type: "string" };
       const min = checks.find((c) => c.kind === "min")?.value;
       const max = checks.find((c) => c.kind === "max")?.value;
-      if (min !== undefined) limits.minLength = min;
-      if (max !== undefined) limits.maxLength = max;
-      words.push(min === 1 && max === undefined ? "Niet leeg" : range(min, max, " tekens"));
+      if (min !== 1 || max !== undefined) words.push(range(min, max, " tekens"));
+      else if (!required) words.push("Niet leeg");
       for (const c of checks) {
         const known = STRING_FORMATS[c.kind];
         if (known) {
           js.format = known[0];
           words.push(known[1]);
         }
-        if (c.regex) {
-          limits.pattern = c.regex.source;
-          words.push(`Vorm: ${c.regex.source}`);
-        }
+        if (c.regex) words.push(`Vorm: ${c.regex.source}`);
       }
       return finish(js);
     }
     case "ZodNumber": {
       const min = checks.find((c) => c.kind === "min");
       const max = checks.find((c) => c.kind === "max");
-      if (min) limits[min.inclusive ? "minimum" : "exclusiveMinimum"] = min.value;
-      if (max) limits[max.inclusive ? "maximum" : "exclusiveMaximum"] = max.value;
       words.push(range(min?.inclusive ? min.value : undefined, max?.inclusive ? max.value : undefined));
       if (min && !min.inclusive) words.push(`Meer dan ${min.value}`);
       if (max && !max.inclusive) words.push(`Minder dan ${max.value}`);
@@ -108,11 +100,10 @@ export function zodToJsonSchema(schema: ZodTypeAny, opts: { strict?: boolean } =
     case "ZodEnum":
       return finish({ type: "string", enum: Array.isArray(def.values) ? def.values : [] });
     case "ZodArray": {
-      const js: JsonSchema = { type: "array", items: def.type ? zodToJsonSchema(def.type, opts) : {} };
+      const js: JsonSchema = { type: "array", items: def.type ? zodToJsonSchema(def.type, true) : {} };
       const min = def.minLength?.value;
       const max = def.maxLength?.value;
-      if (min !== undefined) (min <= 1 ? js : limits).minItems = min;
-      if (max !== undefined) limits.maxItems = max;
+      if (min !== undefined && min <= 1) js.minItems = min;
       words.push(range(min, max, " in de lijst"));
       return finish(js);
     }
@@ -121,7 +112,7 @@ export function zodToJsonSchema(schema: ZodTypeAny, opts: { strict?: boolean } =
     case "ZodDefault": {
       if (!def.innerType) return {};
       // The outer description is the latest one; without it the one on the type inside counts.
-      const js = zodToJsonSchema(def.description ? def.innerType.describe(def.description) : def.innerType, opts);
+      const js = zodToJsonSchema(def.description ? def.innerType.describe(def.description) : def.innerType, required);
       if (def.typeName === "ZodOptional") return js;
       const { description, ...rest } = js;
       if (def.typeName === "ZodNullable") {

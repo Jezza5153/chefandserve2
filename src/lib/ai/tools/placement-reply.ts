@@ -21,11 +21,11 @@ export const placementsReply = defineTool({
   name: "placements.reply",
   title: "Reageren bij een plaatsing (klant-hub)",
   description:
-    "Plaatst namens Chef & Serve een bericht in de gesprekslijn van één plaatsing. visibility bepaalt wie het leest: de klant op de dienstpagina, de chef bij zijn plaatsing, of alleen kantoor. Voor 'laat het hotel weten dat ... bij de dienst van zaterdag' en 'bericht de chef van deze dienst'. Niet voor een losse mail (email.send_to_client, email.send_to_chef). Bevestiging vereist.",
+    "Plaatst namens Chef & Serve een bericht in de gesprekslijn van één plaatsing. visibility bepaalt wie het leest: de klant op de dienstpagina, de chef bij zijn plaatsing, of alleen kantoor. Voor 'laat het hotel weten dat ... bij de dienst van zaterdag' en 'bericht de chef van deze dienst'. Niet voor een losse mail (email.send_to_client, email.send_to_chef).",
   risk: "outbound",
   permission: { resource: "shifts", action: "write" },
   input: z.object({
-    placementId: z.string().min(1, "placementId is verplicht").describe("Id van de plaatsing (uuid), uit shifts.detail"),
+    placementId: z.string().min(1, "placementId is verplicht").describe("Id van de plaatsing, uit shifts.detail"),
     body: z.string().min(1, "bericht mag niet leeg zijn").max(1000, "max. 1000 tekens").describe("Tekst van het bericht"),
     visibility: z
       .enum(["client_visible", "chef_visible", "internal"])

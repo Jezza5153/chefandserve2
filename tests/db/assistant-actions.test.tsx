@@ -17,10 +17,12 @@ import {
   auditLog,
   businessSettings,
   chefs,
+  chefExpenseClaims,
   chefSubmissions,
   clients,
   clientShiftChangeRequests,
   clientSubmissions,
+  escalations,
   placements,
   profileChangeRequests,
   rolePermissions,
@@ -28,6 +30,7 @@ import {
 } from "@/lib/db/schema";
 import { saveFact } from "@/lib/domain/facts";
 import { addReminder } from "@/lib/domain/office-reminders";
+import { createAgendaEvent } from "@/lib/domain/agenda-events";
 import { AI_AREAS, env } from "@/lib/env";
 
 import { calls, says, type Block } from "../../scripts/lib/fake-claude";
@@ -35,6 +38,8 @@ import { useDatabase } from "../_support/db";
 import { makeChef, makeClient, makeHours, makeJob, makePlacement, makeShift, makeUser, signIn } from "../_support/factories";
 import { login, mails, mailService } from "../_support/preload";
 import { assistantOn, decide, open, send, settings } from "./_assistant";
+import { makeWorkedJob } from "./_hours";
+import { makeSentInvoice } from "./_sent-invoice";
 import { crowd } from "./_shift-crowd";
 import { actor, ask } from "./_tools";
 
@@ -620,6 +625,7 @@ test("everything that changes something has a card in words, without ids", async
     status: "client_signed",
   });
   const accepted = await makeJob({ placement: { status: "accepted" } });
+  const asked = await makeJob({ placement: { status: "proposed" } });
   const late = await makeJob();
   const unsigned = await makeHours({
     placementId: late.placement.id,
@@ -632,6 +638,7 @@ test("everything that changes something has a card in words, without ids", async
   await db.update(chefs).set({ userId: chefUser.id }).where(eq(chefs.id, chef.id));
   const openShift = await makeShift({ clientId: client.id, startsAt: new Date(Date.now() + 3600_000) });
   await makePlacement({ shiftId: openShift.id, chefId: late.chef.id, status: "draft" });
+  const [emergency] = await db.insert(escalations).values({ shiftId: openShift.id, kind: "unassigned_soon", reason: "Nog niemand" }).returning();
   const [clientRequest] = await db
     .insert(clientShiftChangeRequests)
     .values({ shiftId: shift.id, clientId: client.id, kind: "cancel", reason: "Verbouwing" })
@@ -644,10 +651,14 @@ test("everything that changes something has a card in words, without ids", async
     .insert(chefSubmissions)
     .values({ externalId: "c1", rawPayload: {}, fullName: "Nieuwe Chef", email: "nieuw@test.invalid" })
     .returning();
-  const worker = await makeUser({ name: "Kantoor Een" });
+  const worker = await signIn({ role: "planner", user: { name: "Kantoor Een" } });
+  const call = await createAgendaEvent({ type: "follow_up", title: "Terugbellen", startsAt: new Date("2027-03-01T09:00:00Z"), createdBy: worker.id });
   const own = await saveFact({ text: "Hotel Noord wil twee koks" }, { userId: worker.id, rights: new Set() });
   assert.ok(own.ok);
   const task = await addReminder({ userId: worker.id, body: "Hotel bellen", dueAt: null, wholeDay: false });
+  const sent = await makeSentInvoice();
+  const billable = await makeWorkedJob({ status: "admin_approved" });
+  const [claim] = await db.insert(chefExpenseClaims).values({ chefId: chef.id, category: "parkeren", amountCents: 1_250 }).returning();
 
   const mail = { subject: "Vraag", body };
   const time = { startsAt: "2027-03-01T08:00:00Z", endsAt: "2027-03-01T16:00:00Z" };
@@ -672,6 +683,25 @@ test("everything that changes something has a card in words, without ids", async
       { hoursId: hours.id },
       [chef.fullName, client.companyName, "224,00", "360,00", chef.email!, client.email!],
     ],
+    "hours.finalize": [
+      { hoursIds: [hours.id] },
+      [chef.fullName, client.companyName, "224,00", "360,00", chef.email!, client.email!],
+    ],
+    "hours.correct": [
+      { hoursId: hours.id, breakMinutes: 30, reason: "Pauze vergeten" },
+      [chef.fullName, client.companyName, "0 min wordt 30 min", "360,00", "Pauze vergeten", client.email!, "tekent opnieuw"],
+    ],
+    "hours.void": [{ hoursId: hours.id, reason: "Niet gekomen" }, [chef.fullName, client.companyName, "Niet gekomen", "360,00", "niet terugdraaien", "Niemand krijgt"]],
+    "invoices.prepare": [
+      { from: "2026-10-01", to: "2026-10-31", clientIds: [billable.client.id] },
+      [billable.client.companyName, "435,60", "31 oktober 2026", "Niemand krijgt"],
+    ],
+    "invoices.send": [{ invoiceIds: [sent.id] }, [sent.client.companyName, sent.invoice.number, "459,65", "facturen@test.invalid", "kreeg deze factuur al"]],
+    "invoices.change": [
+      { invoiceId: sent.id, action: "payment", amountCents: 5_000, date: "2026-11-05" },
+      [sent.client.companyName, sent.invoice.number, "50,00", "5 november 2026", "459,65", "409,65", "Niemand krijgt"],
+    ],
+    "payouts.decide": [{ kind: "claim", id: claim!.id, decision: "approve" }, [chef.fullName, "12,50", "de kosten zijn voor ons", "geen bonnetje", "nog niets betaald"]],
     "hours.reject": [{ hoursId: hours.id, reason: "Pauze ontbreekt" }, [chef.fullName, "Pauze ontbreekt", chef.email!, client.email!]],
     "hours.send_reminder": [{ hoursId: unsigned.id }, [late.client.companyName, late.client.email!]],
     "clients.decide_shift_request": [
@@ -708,12 +738,41 @@ test("everything that changes something has a card in words, without ids", async
     "roster.autofill": [{ period: "this_month" }, ["Open diensten"]],
     "roster.copy_last_week": [{ period: rosterWeekOf(openShift.startsAt) }, ["Open diensten"]],
     "roster.concept": [{ action: "clear", period: "this_month" }, [late.chef.fullName, client.companyName, "tot en met", "Niemand krijgt"]],
+    "placements.confirm_accepted": [
+      { placementIds: [accepted.placement.id] },
+      [accepted.chef.fullName, accepted.client.companyName, accepted.chef.email!, accepted.client.email!],
+    ],
+    "placements.answer": [{ placementId: asked.placement.id, answer: "yes" }, [asked.chef.fullName, asked.client.companyName, "Niemand krijgt"]],
+    "placements.take_off": [
+      { placementId: placement.id, reason: "ziek", note: "Griep" },
+      [chef.fullName, client.companyName, "telt mee", "Griep", "niet terugdraaien", `Geen bericht voor ${chef.fullName}`],
+    ],
+    "shifts.add": [
+      { clientId: client.id, roleNeeded: "sous_chef", ...time, dates: ["2027-03-01", "2027-03-02"] },
+      [client.companyName, "Sous", "maandag 1 maart 2027, 09:00 tot 17:00", "dinsdag 2 maart 2027", "Niemand krijgt"],
+    ],
+    "shifts.cancel": [{ shiftId: openShift.id, reason: "Verbouwing" }, [client.companyName, "Verbouwing", "niet terugdraaien", "bel zelf"]],
+    "escalations.close": [{ escalationId: emergency!.id, outcome: "solved" }, [client.companyName, "Nog niemand", "Niemand krijgt"]],
     "memory.remember": [{ text: "Hotel Zon wil twee koks" }, ["Hotel Zon wil twee koks", "tekst van anderen"]],
     "memory.forget": [{ id: own.id }, ["Hotel Noord wil twee koks"]],
     "reminders.create": [{ body: "Contract mailen", dueAt: "2027-03-01T09:00" }, ["Contract mailen", "1 mrt", "09:00"]],
     "reminders.complete": [{ id: task.id }, ["Hotel bellen"]],
     "agenda.remember": [{ title: "Bellen", date: "2027-03-01", time: "10:00", linkedChefId: chef.id }, ["Bellen", "1 mrt", "10:00", chef.fullName]],
     "chefs.update_contact": [{ chefId: chef.id, phone: "0612345678" }, [chef.fullName, "0612345678"]],
+    "chefs.update": [
+      { chefId: chef.id, set: [{ field: "hourlyRateMinCents", value: "29,50" }, { field: "phone", value: "0612345678" }] },
+      [chef.fullName, "29,50", "0612345678", "Niemand krijgt"],
+    ],
+    "chefs.decide_request": [
+      { kind: "profile_change", requestIds: [chefRequest!.id], decision: "refuse", note: "Eerst bellen" },
+      [chef.fullName, "Utrecht", "Amsterdam", "Eerst bellen", chef.email!],
+    ],
+    "clients.update": [
+      { clientId: client.id, set: [{ field: "arrivalInstructions", value: "Achterom, bel aan" }, { field: "paymentTermsDays", value: "30" }] },
+      [client.companyName, "Achterom, bel aan", "30 dagen", "Dit lezen de chefs", "Niemand krijgt"],
+    ],
+    "portal.invite": [{ kind: "chef", id: late.chef.id }, [late.chef.fullName, late.chef.email!, "Open portaal"]],
+    "agenda.update": [{ id: call.id, action: "move", date: "2027-03-02" }, ["Terugbellen", "ma 1 mrt", "di 2 mrt"]],
     "chefs.enrich_from_cv": [{ chefId: chef.id }, [chef.fullName]],
     "chefs.set_availability": [
       { chefId: chef.id, from: "2027-03-01", to: "2027-03-05", state: "blocked" },
@@ -737,7 +796,7 @@ test("everything that changes something has a card in words, without ids", async
     assert.equal(typeof undo.can, "boolean", `${tool.name} does not say whether it can be undone`);
     if (undo.can) goesBack.push(tool.name);
   }
-  assert.deepEqual(goesBack.sort(), ["agenda.remember", "chefs.update_contact", "memory.forget", "memory.remember", "reminders.complete", "reminders.create", "roster.concept"]);
+  assert.deepEqual(goesBack.sort(), ["agenda.remember", "agenda.update", "chefs.update", "chefs.update_contact", "clients.update", "escalations.close", "invoices.change", "invoices.prepare", "memory.forget", "memory.remember", "reminders.complete", "reminders.create", "roster.concept", "shifts.add"]);
 });
 
 /** The next hour can fall in the next week. */

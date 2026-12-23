@@ -15,6 +15,7 @@ import { hoursCards } from "@/lib/ai/runtime/cards/hours";
 import { moneyCards } from "@/lib/ai/runtime/cards/money";
 import { officeCards } from "@/lib/ai/runtime/cards/office";
 import { planningCards } from "@/lib/ai/runtime/cards/planning";
+import { shiftCards } from "@/lib/ai/runtime/cards/shifts";
 import { hashInput } from "@/lib/ai/runtime/confirm-token";
 import { riskOf } from "@/lib/ai/runtime/execute";
 import { MAX_LINES } from "@/lib/ai/runtime/lines";
@@ -48,6 +49,7 @@ export type ActionCard = {
 /** One entry per tool that changes something. A tool without an entry cannot be approved. `userId` is who asks. */
 export const CARDS = {
   ...planningCards,
+  ...shiftCards,
   ...hoursCards,
   ...moneyCards,
   ...chefsCards,

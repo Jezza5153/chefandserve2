@@ -18,7 +18,7 @@ export const clientsOverpromise = defineTool({
   name: "clients.overpromise",
   title: "Klanten die meer beloven dan ze waarmaken",
   description:
-    "Klanten bij wie het werk vaak anders is dan afgesproken: diensten die uitlopen, een briefing die niet klopte, gemiste pauzes, chefs die niet terug willen. Per klant een score van 0 tot 100 (hoger is erger) met de percentages en het aantal diensten. Alleen klanten met genoeg diensten waarvan de chef de uren indiende, zonder namen van chefs. Voor 'welke hotels beloven meer dan ze waarmaken / waar willen chefs niet terug'. Niet voor de losse diensten van de laatste dagen (reports.planned_vs_actual). Read-only.",
+    "Klanten bij wie het werk vaak anders is dan afgesproken: diensten die uitlopen, een briefing die niet klopte, gemiste pauzes, chefs die niet terug willen. Per klant een score van 0 tot 100 (hoger is erger) met de percentages en het aantal diensten. Alleen klanten met genoeg diensten waarvan de chef de uren indiende, zonder namen van chefs. Voor 'welke hotels beloven meer dan ze waarmaken / waar willen chefs niet terug'. Niet voor de losse diensten van de laatste dagen (reports.planned_vs_actual).",
   risk: "read",
   permission: { resource: "clients", action: "read" },
   input: z.object({ windowDays: z.number().int().min(14).max(365).optional().describe("Hoeveel dagen terug. Standaard 90") }),
@@ -44,7 +44,7 @@ export const reportsPlannedVsActual = defineTool({
   name: "reports.planned_vs_actual",
   title: "Gepland vs. werkelijk — uitloop & aandachtspunten",
   description:
-    "De diensten die net zijn afgerond en anders liepen dan gepland: uitloop in minuten en wat de chef meldde (niet zoals afgesproken, geen pauze, extra uren, wil niet terug). Per dienst de klant, de chef, geplande en gewerkte tijd, en het shiftId. Voor 'waar liepen de laatste diensten uit'. Niet voor een patroon per klant over maanden (clients.overpromise). Read-only.",
+    "De diensten die net zijn afgerond en anders liepen dan gepland: uitloop in minuten en wat de chef meldde (niet zoals afgesproken, geen pauze, extra uren, wil niet terug). Per dienst de klant, de chef, geplande en gewerkte tijd, en het shiftId. Voor 'waar liepen de laatste diensten uit'. Niet voor een patroon per klant over maanden (clients.overpromise).",
   risk: "read",
   permission: { resource: "cockpit", action: "read" },
   input: z.object({ windowHours: z.number().int().min(6).max(720).optional().describe("Hoeveel uur terug. Standaard 36") }),

@@ -17,11 +17,11 @@ export const chefsSendAvailabilityReminder = defineTool({
   name: "chefs.send_availability_reminder",
   title: "Beschikbaarheidsherinnering sturen",
   description:
-    "Stuurt chefs een herinnering om hun beschikbaarheid voor volgende week in te vullen (e-mail en een melding in de app). Zonder chefId gaat het naar ALLE actieve chefs, met een chefId alleen naar die ene chef. Niet om te zien wat een chef al heeft doorgegeven (chefs.availability) of om uren na te vragen (hours.send_reminder). Bevestiging vereist.",
+    "Stuurt chefs een herinnering om hun beschikbaarheid voor volgende week in te vullen (e-mail en een melding in de app). Zonder chefId gaat het naar ALLE actieve chefs, met een chefId alleen naar die ene chef. Niet om te zien wat een chef al heeft doorgegeven (chefs.availability) of om uren na te vragen (hours.send_reminder).",
   risk: "outbound",
   permission: { resource: "reminders", action: "write" },
   input: z.object({
-    chefId: chefIdField.optional().describe("Id van de chef (uuid), uit chefs.find. Weglaten = ALLE actieve chefs"),
+    chefId: chefIdField.optional().describe("Id van de chef, uit chefs.find. Weglaten = ALLE actieve chefs"),
   }),
   describeAction: (input) =>
     input.chefId

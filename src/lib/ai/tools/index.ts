@@ -211,11 +211,11 @@ export const ACTING: Record<AiArea, ActingTools> = {
 };
 
 function toolsWith(areas: readonly AiArea[]): AnyTool[] {
-  const replaced = new Set(areas.flatMap((area) => ACTING[area].replaces));
-  if (replaced.size === 0 && areas.length === 0) return ALL_TOOLS;
-  return [...ALL_TOOLS.filter((tool) => !replaced.has(tool.name)), ...areas.flatMap((area) => ACTING[area].tools)].map((tool) => ({
+  if (areas.length === 0) return ALL_TOOLS;
+  const newer = new Map(areas.flatMap((area) => Object.entries(ACTING[area].replaces)));
+  return [...ALL_TOOLS.filter((tool) => !newer.has(tool.name)), ...areas.flatMap((area) => ACTING[area].tools)].map((tool) => ({
     ...tool,
-    description: withoutNames(tool.description, [...replaced]),
+    description: withNewNames(tool.description, newer),
   }));
 }
 
@@ -236,6 +236,13 @@ export function buildScopedRegistry(perms: ReadonlySet<string>, areas: readonly 
     else others.push(tool.name);
   }
   return createRegistry(mine.map((tool) => ({ ...tool, description: withoutNames(tool.description, others) })));
+}
+
+/** An older tool is named by the one that came in its place, and once when two of them became one. */
+function withNewNames(description: string, newer: ReadonlyMap<string, string>): string {
+  const renamed = description.replace(/[a-z_]+\.[a-z_]+/g, (name) => newer.get(name) ?? name);
+  if (renamed === description) return description;
+  return renamed.replace(/\(([^()]*)\)/g, (_, inside: string) => `(${[...new Set(inside.split(", "))].join(", ")})`);
 }
 
 /** "Niet voor stille klanten (clients.stil)" points to another tool. The name goes when that tool is not there. */

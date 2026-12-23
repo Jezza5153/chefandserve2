@@ -20,9 +20,9 @@ import { formatEuro } from "@/lib/hours-labels";
 
 export const clientsLossMaking = defineTool({
   name: "clients.loss_making",
-  title: "Verlieslatende klanten",
+  title: "Klanten die ons geld kosten",
   description:
-    "De klanten met een NEGATIEVE tariefmarge over een periode, dus waar de chefs meer kosten dan de klant betaalt: omzet, tariefmarge in euro en een korte toelichting, het grootste verlies eerst. Voor 'welke klanten kosten me geld'. Niet voor één klant (clients.history) of één dienst (shifts.margin). Read-only.",
+    "De klanten met een NEGATIEVE tariefmarge over een periode, dus waar de chefs meer kosten dan de klant betaalt: omzet, tariefmarge in euro en een korte toelichting, het grootste verlies eerst. Voor 'welke klanten kosten me geld'. Niet voor één klant (clients.history) of één dienst (shifts.margin).",
   risk: "read",
   permission: { resource: "clients", action: "read" },
   input: z.object({ rangeDays: z.number().int().min(7).max(365).optional().describe("Hoeveel dagen terug. Standaard 30") }),
@@ -44,7 +44,7 @@ export const invoicingUnbilled = defineTool({
   name: "invoicing.unbilled",
   title: "Nog te factureren",
   description:
-    "Wat nog NIET op een factuur staat, per klant: goedgekeurde uren met hun toeslagen, kosten die worden doorbelast (kostenposten) en correcties op uren. Met het aantal diensten, het bedrag in euro zonder btw en de oudste dienst. Een bedrag onder nul is een correctie in het voordeel van de klant. Voor 'hoeveel kan ik nog factureren'. Niet voor facturen die al gemaakt of verstuurd zijn (invoicing.open). Read-only.",
+    "Wat nog NIET op een factuur staat, per klant: goedgekeurde uren met hun toeslagen, kosten die worden doorbelast (kostenposten) en correcties op uren. Met het aantal diensten, het bedrag in euro zonder btw en de oudste dienst. Een bedrag onder nul is een correctie in het voordeel van de klant. Voor 'hoeveel kan ik nog factureren'. Niet voor facturen die al gemaakt of verstuurd zijn (invoicing.open).",
   risk: "read",
   permission: { resource: "invoices", action: "read" },
   input: z.object({}),
@@ -66,7 +66,7 @@ export const clientsSignoffBacklog = defineTool({
   name: "clients.signoff_backlog",
   title: "Klanten die uren niet aftekenen",
   description:
-    "Klanten die uurbriefjes nog niet hebben GETEKEND: het aantal per klant en hoe lang de oudste al wacht, de meeste eerst. Voor 'welke klanten tekenen hun uren niet af'. Niet voor uren die al getekend zijn en op kantoor wachten (hours.list_awaiting_approval). Read-only.",
+    "Klanten die uurbriefjes nog niet hebben GETEKEND: het aantal per klant en hoe lang de oudste al wacht, de meeste eerst. Voor 'welke klanten tekenen hun uren niet af'. Niet voor uren die al getekend zijn en op kantoor wachten (hours.list_awaiting_approval).",
   risk: "read",
   permission: { resource: "clients", action: "read" },
   input: z.object({}),
@@ -88,7 +88,7 @@ export const reportsPlatformKpi = defineTool({
   name: "reports.platform_kpi",
   title: "Platform-KPI trend",
   description:
-    "Het verloop van omzet, tariefmarge en bezetting over 12 maanden of 13 weken, met een uitschieter van 30% of meer tussen de laatste twee volle maanden of weken. De maand of week die nog loopt staat er apart in: vergelijk die nooit met een volle. Cijfers in het gesprek, geen bestand. Voor 'hoe ontwikkelt mijn omzet zich / wat was de omzet in november'. Niet voor de stand van nu (business.overview), een PDF (reports.business_kpi) of jaren uit het oude systeem (ops.history). Read-only.",
+    "Het verloop van omzet, tariefmarge en bezetting over 12 maanden of 13 weken, met een uitschieter van 30% of meer tussen de laatste twee volle maanden of weken. De maand of week die nog loopt staat er apart in: vergelijk die nooit met een volle. Cijfers in het gesprek, geen bestand. Voor 'hoe ontwikkelt mijn omzet zich / wat was de omzet in november'. Niet voor de stand van nu (business.overview), een PDF (reports.business_kpi) of jaren uit het oude systeem (ops.history).",
   risk: "read",
   permission: { resource: "cockpit", action: "read" },
   input: z.object({ bucket: z.enum(["week", "month"]).optional().describe("Per week of per maand (month). Standaard month") }),
@@ -107,9 +107,9 @@ export const reportsPlatformKpi = defineTool({
 
 export const chefsAtRisk = defineTool({
   name: "chefs.at_risk",
-  title: "Chefs met afhaak-risico",
+  title: "Goede chefs die dreigen af te haken",
   description:
-    "Chefs met minstens 2 afgeronde diensten die 21 dagen of langer niet werkten en niets op de planning hebben: naam, dagen sinds de laatste dienst en aantal diensten. Wie het langst niet werkte staat bovenaan. Voor 'welke goede chefs dreigen af te haken / wie moet ik weer eens bellen'. Niet voor één chef (chefs.trends), chefs zonder enig contact (watchdog.findings) of klanten die stil zijn (clients.stil). Read-only.",
+    "Chefs met minstens 2 afgeronde diensten die 21 dagen of langer niet werkten en niets op de planning hebben: naam, dagen sinds de laatste dienst en aantal diensten. Wie het langst niet werkte staat bovenaan. Voor 'welke goede chefs dreigen af te haken / wie moet ik weer eens bellen'. Niet voor één chef (chefs.trends), chefs zonder enig contact (watchdog.findings) of klanten die stil zijn (clients.stil).",
   risk: "read",
   permission: { resource: "chefs", action: "read" },
   input: z.object({ sort: silenceField("werkte"), limit: limitField(25, 10) }),

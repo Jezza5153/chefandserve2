@@ -22,7 +22,7 @@ export const clientMyShiftsTool = defineTool({
   name: "onze.diensten",
   title: "Onze diensten",
   description:
-    "Jullie geplande diensten: de komende 7 dagen (chef, rol, wanneer, status) plus het aantal bevestigde komende diensten, en de eerstvolgende 20 diensten met hun shiftId, ook als er nog geen chef is. Niet voor het hele team en de uren van één dienst (onze.dienst_detail) of de diensten die elke week terugkomen (onze.vaste_diensten). Read-only, alleen jullie eigen diensten.",
+    "Jullie geplande diensten: de komende 7 dagen (chef, rol, wanneer, status) plus het aantal bevestigde komende diensten, en de eerstvolgende 20 diensten met hun shiftId, ook als er nog geen chef is. Niet voor het hele team en de uren van één dienst (onze.dienst_detail) of de diensten die elke week terugkomen (onze.vaste_diensten). Alleen jullie eigen diensten.",
   risk: "read",
   permission: null,
   input: z.object({}),
@@ -39,7 +39,7 @@ export const clientMyHoursTool = defineTool({
   name: "onze.uren",
   title: "Uren te tekenen",
   description:
-    "Uurbriefjes die op jullie akkoord wachten (chef + wanneer), plus de besteding van de afgelopen 30 dagen. Read-only — alleen jullie eigen uren.",
+    "Uurbriefjes die op jullie akkoord wachten (chef + wanneer), plus de besteding van de afgelopen 30 dagen. Alleen jullie eigen uren.",
   risk: "read",
   permission: null,
   input: z.object({}),
@@ -56,7 +56,7 @@ export const clientMyTemplatesTool = defineTool({
   name: "onze.vaste_diensten",
   title: "Onze vaste diensten",
   description:
-    "Jullie vaste diensten die steeds terugkomen: rol, aantal en patroon (bijv. 'Elke maandag · 18:00–23:00'). Niet voor de diensten die al op een datum gepland staan (onze.diensten). Read-only, alleen jullie eigen vaste diensten.",
+    "Jullie vaste diensten die steeds terugkomen: rol, aantal en patroon (bijv. 'Elke maandag · 18:00–23:00'). Niet voor de diensten die al op een datum gepland staan (onze.diensten). Alleen jullie eigen vaste diensten.",
   risk: "read",
   permission: null,
   input: z.object({}),
@@ -76,10 +76,10 @@ export const clientShiftDetailTool = defineTool({
   name: "onze.dienst_detail",
   title: "Dienst-detail",
   description:
-    "De volledige stand van ÉÉN van jullie diensten: wanneer, rol, status, bezetting (ingevuld/nodig) en het team (welke chef(s), met plaatsings- en uren-status). Als het bekend is ook het afgesproken tarief en de versie van de algemene voorwaarden per chef, en wat annuleren nu kost. Voor 'wie staat er woensdag op de dienst?', 'is de chef voor zaterdag al bevestigd?', 'welk tarief is afgesproken?' of 'wat kost annuleren?'. Niet voor het overzicht van alle diensten (onze.diensten). Read-only, alleen jullie eigen dienst.",
+    "De volledige stand van ÉÉN van jullie diensten: wanneer, rol, status, bezetting (ingevuld/nodig) en het team (welke chef(s), met plaatsings- en uren-status). Als het bekend is ook het afgesproken tarief en de versie van de algemene voorwaarden per chef, en wat annuleren nu kost. Voor 'wie staat er woensdag op de dienst?', 'is de chef voor zaterdag al bevestigd?', 'welk tarief is afgesproken?' of 'wat kost annuleren?'. Niet voor het overzicht van alle diensten (onze.diensten). Alleen jullie eigen dienst.",
   risk: "read",
   permission: null,
-  input: z.object({ shiftId: shiftIdField.describe("Id van de dienst (uuid), uit onze.diensten") }),
+  input: z.object({ shiftId: shiftIdField.describe("Id van de dienst, uit onze.diensten") }),
   run: async (input, ctx) => {
     const data = await clientShiftDetail(requireClientId(ctx), input.shiftId);
     if (!data) throw new Error("die dienst bestaat niet of hoort niet bij jullie");
@@ -95,7 +95,7 @@ export const clientMyRequestsTool = defineTool({
   name: "onze.aanvragen",
   title: "Onze aanvragen & feedback",
   description:
-    "Openstaande aanvragen die nog op planning wachten, en chefs die op jullie feedback wachten. Read-only — alleen jullie eigen aanvragen.",
+    "Openstaande aanvragen die nog op planning wachten, en chefs die op jullie feedback wachten. Alleen jullie eigen aanvragen.",
   risk: "read",
   permission: null,
   input: z.object({}),

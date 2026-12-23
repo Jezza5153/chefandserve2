@@ -19,7 +19,7 @@ export const knowledgeSearch = defineTool({
   name: "knowledge.search",
   title: "Doorzoek wat we weten (notities & contact)",
   description:
-    "Doorzoekt alle notities tegelijk: over chefs en klanten, contactmomenten, hoe een chef het bij een klant deed en opmerkingen bij plaatsingen. Elk resultaat zegt over wie het gaat en van welke dag het is. Voor 'wat is er afgesproken over ...', 'welke allergieën of wensen kennen we', 'bij wie was er gedoe over parkeren'. Zoekt op woorden, niet op een hele vraag. Geef ook andere woorden voor hetzelfde: allergie, noten, dieet. Vind je niets, zeg dan niet dat het er niet is maar probeer andere woorden. Niet om een chef of klant te VINDEN (chefs.find, clients.find) en niet voor alles wat er over één persoon of zaak staat (chefs.dossier, clients.dossier). Read-only.",
+    "Doorzoekt alle notities tegelijk: over chefs en klanten, contactmomenten, hoe een chef het bij een klant deed en opmerkingen bij plaatsingen. Elk resultaat zegt over wie het gaat en van welke dag het is. Voor 'wat is er afgesproken over ...', 'welke allergieën of wensen kennen we', 'bij wie was er gedoe over parkeren'. Zoekt op woorden, niet op een hele vraag. Geef ook andere woorden voor hetzelfde: allergie, noten, dieet. Vind je niets, zeg dan niet dat het er niet is maar probeer andere woorden. Niet om een chef of klant te VINDEN (chefs.find, clients.find) en niet voor alles wat er over één persoon of zaak staat (chefs.dossier, clients.dossier).",
   risk: "read",
   permission: { resource: "chefs", action: "read" },
   input: z.object({
@@ -28,8 +28,8 @@ export const knowledgeSearch = defineTool({
       .min(1, "geef minstens één zoekwoord")
       .max(6, "geef hoogstens zes zoekwoorden")
       .describe("Een tot zes zoekwoorden of korte combinaties, elk apart: het woord zelf en andere woorden voor hetzelfde"),
-    chefId: chefIdField.optional().describe("Alleen notities over deze chef. Id (uuid), uit chefs.find"),
-    clientId: clientIdField.optional().describe("Alleen notities over deze klant. Id (uuid), uit clients.find"),
+    chefId: chefIdField.optional().describe("Alleen notities over deze chef. Id, uit chefs.find"),
+    clientId: clientIdField.optional().describe("Alleen notities over deze klant. Id, uit clients.find"),
     limit: limitField(10, 10),
   }),
   run: async ({ queries, chefId, clientId, limit }, ctx) => {

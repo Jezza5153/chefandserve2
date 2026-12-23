@@ -50,13 +50,13 @@ export const inboundList = defineTool({
   name: "inbound.list",
   title: "Binnengekomen berichten",
   description:
-    "De e-mail die bij ons is BINNENGEKOMEN: afzender, onderwerp, soort (klacht, spoed, vraag, overig) en in welke inbox, nieuwste eerst. Je ziet alleen de inboxen waar de vrager toegang toe heeft. De tekst van de mail komt bewust niet mee; met messageId krijg je van één mail welke diensten erin worden gevraagd (dag, tijden, functie, aantal, plaats). Voor 'wat is er binnengekomen / heeft er iemand geklaagd'. Niet voor nieuwe aanmeldingen van chefs en klanten (intake.list) of mail die wij zelf stuurden (email.status). Read-only.",
+    "De e-mail die bij ons is BINNENGEKOMEN: afzender, onderwerp, soort (klacht, spoed, vraag, overig) en in welke inbox, nieuwste eerst. Je ziet alleen de inboxen waar de vrager toegang toe heeft. De tekst van de mail komt bewust niet mee; met messageId krijg je van één mail welke diensten erin worden gevraagd (dag, tijden, functie, aantal, plaats). Voor 'wat is er binnengekomen / heeft er iemand geklaagd'. Niet voor nieuwe aanmeldingen van chefs en klanten (intake.list) of mail die wij zelf stuurden (email.status).",
   risk: "read",
   permission: { resource: "clients", action: "read" },
   input: z.object({
     unhandledOnly: z.boolean().optional().describe("Alleen mail die nog niet is afgehandeld. Standaard nee"),
     limit: limitField(50, 20),
-    messageId: z.string().uuid().optional().describe("Lees de diensten uit deze ene mail. Id (uuid), uit inbound.list zonder messageId"),
+    messageId: z.string().uuid().optional().describe("Lees de diensten uit deze ene mail. Id, uit inbound.list zonder messageId"),
   }),
   run: async (input, ctx) => {
     // The assistant's inbox view = the asking human's inbox view. Same policy as Berichten.
