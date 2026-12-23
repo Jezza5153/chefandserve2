@@ -9,6 +9,9 @@
  * Sending mails what was issued. When the mail does not leave, the invoice stays as it is, and the
  * next try sends the same one.
  */
+import { createHash } from "node:crypto";
+
+import { render } from "@react-email/components";
 import { and, eq, inArray, isNull, lt, or, sql } from "drizzle-orm";
 
 import { InvoiceKlantEmail } from "@/emails/InvoiceKlantEmail";
@@ -20,11 +23,12 @@ import { withTx, type TxConn } from "@/lib/db/tx";
 import { recipientsForClient } from "@/lib/domain/client-recipients";
 import { listInvoiceLines, recomputeInvoiceTotals, type FactuurRegel } from "@/lib/domain/invoice-lines";
 import { addDaysToKey, amsterdamDayKey, formatDutchDay } from "@/lib/dutch-time";
-import { sendEmail } from "@/lib/email";
+import { sendEmail, type SendEmailResult } from "@/lib/email";
 import { recordEmailMessage } from "@/lib/integrations/email";
 import { createNotification } from "@/lib/integrations/notifications";
-import { isDraftNumber, vatLabel } from "@/lib/invoice-labels";
+import { isDraftNumber } from "@/lib/invoice-labels";
 import { invoiceTotals } from "@/lib/invoice-totals";
+import { invoiceView, type InvoiceView } from "@/lib/invoice-view";
 
 type Conn = typeof db | TxConn;
 export type Invoice = typeof invoices.$inferSelect;
@@ -122,8 +126,31 @@ export async function detailsForIssue(invoice: Pick<Invoice, "id" | "clientId" |
     billTo,
     company,
     termDays: client!.paymentTermsDays ?? DEFAULT_TERM_DAYS,
+    lines,
     missing: missingInvoiceDetails({ company, billTo, lines, isCredit: Boolean(invoice.creditsInvoiceId) }),
   };
+}
+
+/**
+ * What stands on this invoice, for the page, the PDF and the mail. An open draft shows our details
+ * and those of the client as they are now, everything else what was fixed on it.
+ */
+export async function viewOfInvoice(invoice: Invoice): Promise<InvoiceView> {
+  if (invoice.status === "draft" && !invoice.issuedAt) {
+    const { billTo, company, lines } = await detailsForIssue(invoice);
+    return invoiceView({ ...invoice, ...billTo, seller: company.legalName ? sellerFrom(company) : null }, lines, await originalOf(invoice));
+  }
+  return invoiceView(invoice, await listInvoiceLines(invoice.id), await originalOf(invoice));
+}
+
+/** The invoice that a credit invoice takes back. */
+async function originalOf({ creditsInvoiceId }: Invoice) {
+  if (!creditsInvoiceId) return null;
+  const [original] = await db
+    .select({ number: invoices.number, issueDate: invoices.issueDate })
+    .from(invoices)
+    .where(eq(invoices.id, creditsInvoiceId));
+  return original;
 }
 
 /**
@@ -143,11 +170,23 @@ export type IssueResult =
   | { ok: true; invoice: Invoice }
   | { ok: false; error: "not_found" }
   | { ok: false; error: "void" }
+  /** Another total than `seenTotalCents`. */
+  | { ok: false; error: "changed" }
   | { ok: false; error: "missing"; missing: MissingDetail[] };
 
-/** Makes a draft final. An invoice that is final already comes back as it is. */
-export async function issueInvoice(args: { invoiceId: string; actorUserId: string }): Promise<IssueResult> {
-  const { invoiceId, actorUserId } = args;
+/**
+ * Makes a draft final. An invoice that is final already comes back as it is.
+ *
+ * `seenTotalCents` is the total on the screen of whoever presses the button. A colleague can have
+ * added a line since: then nothing happens, because what is issued cannot be changed any more.
+ */
+export async function issueInvoice(args: {
+  invoiceId: string;
+  actorUserId: string;
+  seenTotalCents?: number;
+}): Promise<IssueResult> {
+  const { invoiceId, actorUserId, seenTotalCents } = args;
+  const changed = (totalCents: number) => seenTotalCents !== undefined && seenTotalCents !== totalCents;
   const stamp = await stampFromRequest({
     userId: actorUserId,
     action: "invoices.issued",
@@ -159,9 +198,13 @@ export async function issueInvoice(args: { invoiceId: string; actorUserId: strin
     const [invoice] = await tx.select().from(invoices).where(eq(invoices.id, invoiceId)).for("update");
     if (!invoice) return { ok: false, error: "not_found" };
     if (invoice.status === "void") return { ok: false, error: "void" };
-    if (invoice.status !== "draft" || invoice.issuedAt) return invoice.seller ? { ok: true, invoice } : addSeller(invoice, tx);
+    if (invoice.status !== "draft" || invoice.issuedAt) {
+      if (changed(invoice.totalCents)) return { ok: false, error: "changed" };
+      return invoice.seller ? { ok: true, invoice } : addSeller(invoice, tx);
+    }
 
-    const { billTo, company, termDays, missing } = await detailsForIssue(invoice, tx);
+    const { billTo, company, termDays, lines, missing } = await detailsForIssue(invoice, tx);
+    if (changed(invoiceTotals(lines).totalCents)) return { ok: false, error: "changed" };
     if (missing.length > 0) return { ok: false, error: "missing", missing };
 
     const now = new Date();
@@ -209,8 +252,11 @@ const claimIsFree = or(isNull(invoices.sendClaimedAt), lt(invoices.sendClaimedAt
 
 export type SendInvoiceResult =
   | { ok: true; recipientCount: number; number: string }
-  /** `busy`: another click is sending it now. `already_sent`: sent since the screen was opened. */
-  | { ok: false; error: "not_found" | "not_sendable" | "no_recipient" | "busy" | "already_sent" }
+  /**
+   * `busy`: another click is sending it now. `already_sent`: sent since the screen was opened.
+   * `changed`: the total is not the one on the screen.
+   */
+  | { ok: false; error: "not_found" | "not_sendable" | "no_recipient" | "busy" | "already_sent" | "changed" }
   | { ok: false; error: "missing"; missing: MissingDetail[] }
   /** The invoice is issued, with this number, but the client does not have it. */
   | { ok: false; error: "email_failed"; number: string };
@@ -225,19 +271,21 @@ export async function sendInvoice(args: {
   invoiceId: string;
   actorUserId: string;
   seenSentAt: Date | null;
+  /** See `issueInvoice`. */
+  seenTotalCents?: number;
   /** Absolute base URL (e.g. https://app.chefandserve.nl) for the portal CTA. */
   portalBaseUrl?: string;
 }): Promise<SendInvoiceResult> {
-  const { invoiceId, actorUserId, seenSentAt, portalBaseUrl } = args;
+  const { invoiceId, actorUserId, seenSentAt, seenTotalCents, portalBaseUrl } = args;
   const [found] = await db.select().from(invoices).where(eq(invoices.id, invoiceId));
   if (!found) return { ok: false, error: "not_found" };
   if (!SENDABLE.includes(found.status)) return { ok: false, error: "not_sendable" };
 
   // Before issuing: an invoice nobody can receive should not get a number.
-  const recipients = await recipientsForClient(found.clientId, "invoice_sent");
+  const recipients = (await recipientsForClient(found.clientId, "invoice_sent")).sort();
   if (recipients.length === 0) return { ok: false, error: "no_recipient" };
 
-  const issued = await issueInvoice({ invoiceId, actorUserId });
+  const issued = await issueInvoice({ invoiceId, actorUserId, seenTotalCents });
   if (!issued.ok) return issued.error === "void" ? { ok: false, error: "not_sendable" } : issued;
 
   const [invoice] = await db
@@ -259,7 +307,10 @@ export async function sendInvoice(args: {
   }
 
   const about = { template: "InvoiceKlantEmail", eventKey: "invoice_sent", entityType: "invoices", entityId: invoice.id };
-  const mail = await sendEmail({ to: recipients, ...(await invoiceMail(invoice, portalBaseUrl)), about });
+  const mail = await mailInvoice(invoice, recipients, about, portalBaseUrl).catch((e: unknown): SendEmailResult => {
+    console.error("[invoice] not mailed:", e instanceof Error ? e.message : e);
+    return { ok: false, error: "the mail or its PDF could not be made" };
+  });
   if (!mail.ok) {
     await db.update(invoices).set({ sendClaimedAt: null }).where(eq(invoices.id, invoice.id));
     return { ok: false, error: "email_failed", number: invoice.number };
@@ -285,27 +336,35 @@ export async function sendInvoice(args: {
 
 const dayText = (d: Date) => formatDutchDay(d, { day: "numeric", month: "long", year: "numeric" });
 
-/** Everything in the mail comes from the issued invoice itself. */
-async function invoiceMail(invoice: Invoice, portalBaseUrl?: string) {
-  const lines = await listInvoiceLines(invoice.id);
-  const dueDateLabel = dayText(invoice.dueDate);
-  return {
-    subject: `Factuur ${invoice.number} — te voldoen vóór ${dueDateLabel}`,
-    react: InvoiceKlantEmail({
-      recipientName: invoice.billToName,
-      billToName: invoice.billToName,
-      invoiceNumber: invoice.number,
-      periodLabel: `${dayText(invoice.periodStart)} – ${dayText(invoice.periodEnd)}`,
-      issueDateLabel: dayText(invoice.issueDate),
-      dueDateLabel,
-      lines: lines.map(({ description, amountCents }) => ({ description, amountCents })),
-      subtotalCents: invoice.subtotalCents,
-      vatCents: invoice.vatCents,
-      vatRateLabel: invoiceTotals(lines).perRate.map(vatLabel).join(" en "),
-      totalCents: invoice.totalCents,
-      ...(portalBaseUrl ? { invoiceUrl: `${portalBaseUrl.replace(/\/$/, "")}/client/invoices/${invoice.id}` } : {}),
-    }),
-  };
+/**
+ * Mails the issued invoice with its PDF. Everything in it comes from the invoice itself.
+ *
+ * The mail service sends one mail per key and day. When it gave no answer, nobody knows whether the
+ * mail left: the next press makes the same mail with the same key, so the client still gets one.
+ * After a mail that did leave, `sentAt` is another one, and sending again really sends.
+ */
+async function mailInvoice(
+  invoice: Invoice,
+  recipients: string[],
+  about: NonNullable<Parameters<typeof sendEmail>[0]["about"]>,
+  portalBaseUrl?: string,
+): Promise<SendEmailResult> {
+  const view = await viewOfInvoice(invoice);
+  const { invoicePdf } = await import("@/lib/domain/invoice-pdf"); // Heavy, and only needed here.
+  const pdf = await invoicePdf(invoice.id);
+  if (!pdf) throw new Error("no PDF for this invoice");
+
+  const order = invoice.clientReference ? `, ordernummer ${invoice.clientReference}` : "";
+  const subject = `${view.heading}${order}${view.isCredit ? "" : ` — te voldoen vóór ${dayText(invoice.dueDate)}`}`;
+  const react = InvoiceKlantEmail({
+    view,
+    ...(portalBaseUrl ? { invoiceUrl: `${portalBaseUrl.replace(/\/$/, "")}/client/invoices/${invoice.id}` } : {}),
+  });
+  const attachments = [{ filename: pdf.filename, content: Buffer.from(pdf.bytes).toString("base64"), contentType: "application/pdf" }];
+  // The same key with another mail is refused for a day, so the key follows from the mail.
+  const same = createHash("sha256").update(JSON.stringify([recipients, subject, await render(react), attachments]));
+  const idempotencyKey = `invoice-${invoice.id}-${invoice.sentAt?.getTime() ?? "first"}-${same.digest("hex").slice(0, 32)}`;
+  return sendEmail({ to: recipients, subject, react, attachments, about, idempotencyKey });
 }
 
 /** The client has it now. A draft becomes a sent invoice; what was sent before only gets a new moment. */

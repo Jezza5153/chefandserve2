@@ -9,7 +9,7 @@ import InvoicePage from "@/app/(admin)/admin/business/invoices/[id]/page";
 import InvoicesPage from "@/app/(admin)/admin/business/invoices/page";
 import type { CompanyDetails } from "@/lib/company-details";
 import { db } from "@/lib/db/client";
-import { auditLog, clients, emailMessages, invoiceLines, invoices, notifications } from "@/lib/db/schema";
+import { auditLog, clients, emailMessages, invoiceLines, invoices, notifications, shifts } from "@/lib/db/schema";
 import { issueInvoice } from "@/lib/domain/invoice-issue";
 import { generateInvoiceForPeriod, markInvoicePaid } from "@/lib/domain/invoicing";
 import { parseDutchDateTime } from "@/lib/dutch-time";
@@ -294,6 +294,52 @@ test("the client pays while the mail goes once more: the invoice stays paid", as
   assert.equal((await row(id)).status, "paid");
 });
 
+/** Press send with what is on this screen, as a browser does. */
+function sendFrom(html: string) {
+  const value = (name: string) => new RegExp(`name="${name}" value="([^"]*)"`).exec(html)![1]!;
+  const fields = { invoiceId: value("invoiceId"), sentAt: value("sentAt"), totalCents: value("totalCents") };
+  return redirectOf(buttons.sendInvoiceAction(form(fields)));
+}
+
+test("a total that changed since the screen was opened is not sent, and the page shows the new one", async () => {
+  await signIn({ role: "owner" });
+  await fillCompany();
+  const { id } = await makeDraft();
+  const opened = show(await page(id));
+  // A colleague adds something.
+  await redirectOf(buttons.addLineAction(null, form({ invoiceId: id, kind: "fee", description: "Extra", amountEur: "50", vat: "2100" })));
+  const before = await row(id);
+  assert.match(await sendFrom(opened), /err=changed$/);
+  assert.deepEqual([await row(id), mails], [before, []]);
+
+  const now = await page(id, { err: "changed" });
+  assert.match(await read(now), /Er is niets verstuurd: het totaal is veranderd .*Totaal € 496,10/);
+  assert.match(await sendFrom(show(now)), /ok=sent$/);
+  assert.equal((await row(id)).totalCents, 49_610);
+  // Sending again is about the same total.
+  assert.match(await sendFrom(show(await page(id))), /ok=sent$/);
+});
+
+test("the order number is typed on the draft and stands on the page, in the mail and in its subject", async () => {
+  await signIn({ role: "owner" });
+  await fillCompany();
+  const { id } = await makeDraft();
+  const save = (orderNumber: string) => buttons.setOrderNumberAction(null, form({ invoiceId: id, orderNumber }));
+  assert.match(await save("x".repeat(61)), /^Dit ordernummer is te lang\./);
+  assert.match(await redirectOf(save(" PO-4711 ")), /ok=order-number$/);
+  assert.match(await read(await page(id)), /Ordernummer PO-4711/);
+  await send(id);
+  assert.match(mails[0]!.subject, /^Factuur \d{4}-0001, ordernummer PO-4711 — te voldoen vóór /);
+  assert.match(mails[0]!.html, /PO-4711/);
+  // Final now, also for whoever still has the draft on the screen.
+  assert.match(await save("PO-1"), /^Er is niets veranderd: deze factuur is geen concept meer/);
+  assert.equal((await row(id)).clientReference, "PO-4711");
+  // The client gives the shift another number later: what goes again is what went before.
+  await db.update(shifts).set({ clientReference: "PO-9" });
+  await send(id);
+  assert.deepEqual(mails[1], mails[0]);
+});
+
 /* ----- when the mail does not get through ----------------------------------- */
 
 test("the mail is refused: the invoice stays as issued, nobody gets a bell, and the next try sends the same one", async (t) => {
@@ -327,6 +373,29 @@ test("the mail is refused: the invoice stays as issued, nobody gets a bell, and 
   assert.deepEqual({ ...sent, status: "draft", sentAt: null, updatedAt: null }, { ...issued, updatedAt: null });
   const [bell] = await db.select().from(notifications);
   assert.deepEqual([bell!.userId, bell!.title], [portal.id, "Nieuwe factuur 2026-0001"]);
+});
+
+test("the mail service gave no answer: the next press is recognised as the same mail, a later one is not", async (t) => {
+  await signIn({ role: "owner" });
+  await fillCompany();
+  const { id } = await makeDraft();
+  const keys: string[] = [];
+  let answers = false;
+  t.after(
+    onFetch((url, init) => {
+      if (!url.startsWith("https://api.resend.com/")) return undefined;
+      keys.push(new Headers(init?.headers).get("Idempotency-Key") ?? "");
+      return answers ? undefined : Promise.reject(new Error("timeout"));
+    }),
+  );
+  assert.deepEqual(await send(id), { err: "mail-failed" });
+  answers = true;
+  assert.deepEqual(await send(id), SENT);
+  assert.deepEqual(await send(id), SENT);
+  const [first, again, later] = [keys[0], keys.at(-2), keys.at(-1)];
+  assert.ok(first && first.length <= 256);
+  assert.equal(again, first);
+  assert.notEqual(later, first);
 });
 
 test("somebody sends the issued invoice from their own mailbox and says so", async () => {

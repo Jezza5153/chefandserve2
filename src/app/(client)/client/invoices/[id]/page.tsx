@@ -8,15 +8,21 @@
  * No raw status reaches the UI: invoiceStatusView(status,"klant") gives the
  * human label + tone + the "wat gebeurt er nu?" next-step line.
  * This page has no buttons/actions — it is purely a view.
+ *
+ * With CLIENT_INVOICE_DETAILS_ENABLED on it shows the whole invoice as `invoiceView` gives it, like
+ * the PDF and the mail: who sends it, hours and price per line, BTW per rate, how to pay, and the PDF.
  */
 
-import { asc, eq } from "drizzle-orm";
+import { asc, eq, sql } from "drizzle-orm";
 import Link from "next/link";
 import { notFound } from "next/navigation";
 
+import { InvoicePaper } from "@/components/invoices/InvoicePaper";
 import { db } from "@/lib/db/client";
 import { clients, invoiceLines, invoices } from "@/lib/db/schema";
+import { viewOfInvoice } from "@/lib/domain/invoice-issue";
 import { formatDutchDay } from "@/lib/dutch-time";
+import { env } from "@/lib/env";
 import { formatEuro } from "@/lib/hours-labels";
 import { invoiceStatusView, invoiceToneClasses } from "@/lib/invoice-labels";
 import { requireAuth } from "@/lib/permissions";
@@ -77,12 +83,7 @@ export default async function ClientInvoiceDetailPage({
     notFound();
   }
 
-  const lines = await db
-    .select()
-    .from(invoiceLines)
-    .where(eq(invoiceLines.invoiceId, invoice.id))
-    .orderBy(asc(invoiceLines.shiftDate));
-
+  const paper = env.CLIENT_INVOICE_DETAILS_ENABLED === "true" ? await viewOfInvoice(invoice) : null;
   const view = invoiceStatusView(invoice.status, "klant");
 
   return (
@@ -95,7 +96,7 @@ export default async function ClientInvoiceDetailPage({
       </Link>
 
       <h1 className="mt-3 font-serif text-3xl text-ink-900 md:text-4xl">
-        Factuur {invoice.number}
+        {paper?.heading ?? `Factuur ${invoice.number}`}
       </h1>
 
       {/* Status block — badge + "wat gebeurt er nu?" */}
@@ -117,6 +118,59 @@ export default async function ClientInvoiceDetailPage({
         ) : null}
       </section>
 
+      {paper ? (
+        <>
+          {invoice.seller ? (
+            <a
+              href={`/api/invoice/${invoice.id}/pdf`}
+              target="_blank"
+              rel="noopener"
+              className="mt-6 inline-flex min-h-11 items-center rounded-full bg-burgundy px-6 font-ui text-[11px] font-medium uppercase tracking-[0.18em] text-white hover:bg-burgundy-900"
+            >
+              Open de PDF
+            </a>
+          ) : null}
+          <InvoicePaper view={paper} />
+        </>
+      ) : (
+        <ShortInvoice invoice={invoice} lines={await shortLines(invoice.id)} />
+      )}
+
+      <Link
+        href="/client/invoices"
+        className="mt-6 inline-block font-ui text-[11px] uppercase tracking-[0.18em] text-burgundy hover:underline"
+      >
+        ← Terug naar facturen
+      </Link>
+    </div>
+  );
+}
+
+/** Hours by day, each with its surcharges under it. */
+function shortLines(invoiceId: string) {
+  return db
+    .select()
+    .from(invoiceLines)
+    .where(eq(invoiceLines.invoiceId, invoiceId))
+    .orderBy(
+      asc(invoiceLines.shiftDate),
+      asc(invoiceLines.shiftHoursId),
+      sql`case when ${invoiceLines.kind} = 'hours' then 0 else 1 end`,
+      asc(invoiceLines.createdAt),
+      asc(invoiceLines.id),
+    );
+}
+
+/** The invoice without who sends it, hours, prices and how to pay. */
+function ShortInvoice({
+  invoice,
+  lines,
+}: {
+  invoice: typeof invoices.$inferSelect;
+  lines: (typeof invoiceLines.$inferSelect)[];
+}) {
+  return (
+    <>
       {/* Meta + bill-to */}
       <section className="mt-6 grid gap-6 rounded-lg border border-ink-200 bg-white p-5 sm:grid-cols-2">
         <div>
@@ -198,7 +252,10 @@ export default async function ClientInvoiceDetailPage({
             </dd>
           </div>
           <div className="flex justify-between gap-4">
-            <dt className="text-ink-500">Btw {invoice.vatRateBps / 100}%</dt>
+            {/* The invoice has room for one rate. */}
+            <dt className="text-ink-500">
+              Btw{lines.some((line) => line.vatRateBps !== invoice.vatRateBps) ? "" : ` ${invoice.vatRateBps / 100}%`}
+            </dt>
             <dd className="tabular-nums text-ink-900">
               {formatEuro(invoice.vatCents)}
             </dd>
@@ -211,13 +268,6 @@ export default async function ClientInvoiceDetailPage({
           </div>
         </dl>
       </section>
-
-      <Link
-        href="/client/invoices"
-        className="mt-6 inline-block font-ui text-[11px] uppercase tracking-[0.18em] text-burgundy hover:underline"
-      >
-        ← Terug naar facturen
-      </Link>
-    </div>
+    </>
   );
 }

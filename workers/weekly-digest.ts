@@ -48,7 +48,7 @@ async function main() {
   `;
 
   // Money + KPIs from the nightly metrics snapshot (client_metrics_daily) +
-  // the "te factureren" backlog (approved hours, in payroll or not, that are on no live invoice).
+  // the "te factureren" backlog.
   const last7 = await sql`
     SELECT COALESCE(SUM(spend_cents),0)::bigint AS rev,
            COALESCE(SUM(margin_cents),0)::bigint AS margin,
@@ -61,12 +61,30 @@ async function main() {
     FROM client_metrics_daily
     WHERE snapshot_date BETWEEN ${today}::date - 14 AND ${today}::date - 8
   `;
+  // What is on no live invoice yet, as `collectBillable` in src/lib/domain/invoicing.ts decides it:
+  // final hours (in payroll or not) with their surcharges, costs to pass on and corrections. Hours
+  // that are final are billed or in this same sum, so every correction of them counts.
   const unbilled = await sql`
-    SELECT COALESCE(SUM(ROUND(sh.worked_minutes / 60.0 * sh.client_rate_cents)),0)::bigint AS cents
-    FROM shift_hours sh
-    LEFT JOIN invoice_lines il
-      ON il.shift_hours_id = sh.id AND il.kind = 'hours' AND il.released_at IS NULL
-    WHERE sh.status IN ('admin_approved', 'exported') AND il.id IS NULL
+    SELECT (
+      (SELECT COALESCE(SUM(ROUND(sh.worked_minutes / 60.0 * sh.client_rate_cents) + (
+          SELECT COALESCE(SUM(s.client_amount_cents), 0) FROM shift_hour_surcharges s WHERE s.shift_hours_id = sh.id
+        )), 0)
+       FROM shift_hours sh
+       LEFT JOIN invoice_lines il
+         ON il.shift_hours_id = sh.id AND il.kind = 'hours' AND il.released_at IS NULL
+       WHERE sh.status IN ('admin_approved', 'exported') AND il.id IS NULL)
+      + (SELECT COALESCE(SUM(c.sell_amount_cents), 0) FROM chef_expense_claims c
+         WHERE c.status = 'approved' AND c.sell_amount_cents > 0
+           AND c.client_id IS NOT NULL AND c.invoice_line_id IS NULL)
+      + (SELECT COALESCE(SUM(k.delta_client_amount_cents), 0)
+         FROM shift_hour_corrections k
+         JOIN shift_hours sh ON sh.id = k.original_shift_hours_id
+         WHERE k.status IN ('approved', 'exported') AND sh.status IN ('admin_approved', 'exported')
+           AND NOT EXISTS (
+             SELECT 1 FROM invoice_lines il
+             WHERE il.correction_id = k.id AND il.released_at IS NULL AND il.credits_line_id IS NULL
+           ))
+    )::bigint AS cents
   `;
   const topClient = await sql`
     SELECT c.company_name AS name, COALESCE(SUM(cmd.spend_cents),0)::bigint AS rev
@@ -108,7 +126,7 @@ async function main() {
         <li>Omzet: <strong>${eur(revNow)}</strong>${deltaLabel}</li>
         <li>Tariefmarge: <strong>${eur(Number(last7[0]?.margin ?? 0))}</strong></li>
         <li>Bezettingsgraad: <strong>${fillPct == null ? "—" : `${fillPct}%`}</strong></li>
-        <li>Te factureren: <strong>${eur(unbilledCents)}</strong> aan goedgekeurde uren</li>
+        <li>Te factureren: <strong>${eur(unbilledCents)}</strong> aan goedgekeurde uren en kosten</li>
         ${
           topClient[0] && Number(topClient[0].rev) > 0
             ? `<li>Grootste klant: <strong>${topClient[0].name}</strong> (${eur(Number(topClient[0].rev))})</li>`

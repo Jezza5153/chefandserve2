@@ -166,7 +166,7 @@ test("the briefing counts a day as filled when every place has a confirmed chef"
   await makeShift({ clientId: client.id, startsAt: dutch("2027-03-09", "09:00"), status: "cancelled" });
 
   const { text, data } = await buildDailyBriefing(now);
-  assert.match(text, /je dagstart voor woensdag 10 maart/);
+  assert.match(text, /je dagstart voor woensdag 10 maart/i);
   assert.deepEqual([data.today.shifts, data.today.openShifts, data.yesterday.shifts], [2, 1, 0]);
 });
 

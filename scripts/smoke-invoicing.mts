@@ -2,7 +2,8 @@
  * Invoicing (facturatie) smoke — proves the klant-billing core is correct +
  * properly wired:
  *   - generateInvoiceForPeriod bills ONLY admin_approved hours whose shift falls
- *     in the period, with correct line math + 21% BTW, and is IDEMPOTENT.
+ *     in the period, with correct line math + 21% BTW, and is IDEMPOTENT: once more puts only
+ *     what is new on the open draft.
  *   - already-invoiced + out-of-range + not-approved hours are never billed.
  *   - voidInvoice frees the period (partial unique index) AND re-frees its hours,
  *     for a draft only.
@@ -23,7 +24,7 @@ const {
   generateInvoiceForPeriod,
   markInvoicePaid,
   voidInvoice,
-  getUnbilledHoursByClient,
+  getUnbilledByClient,
 } = await import("@/lib/domain/invoicing");
 const { sendInvoice } = await import("@/lib/domain/invoice-issue");
 const { isDraftNumber } = await import("@/lib/invoice-labels");
@@ -123,7 +124,7 @@ try {
   await makeHours({ startsAt: d("2099-03-04"), workedMinutes: 600, clientRateCents: 9999, status: "client_signed" });
 
   // Unbilled worklist (the fn is global → filter to our throwaway client).
-  const u0 = (await getUnbilledHoursByClient()).find((u) => u.clientId === clientId);
+  const u0 = (await getUnbilledByClient()).find((u) => u.clientId === clientId);
   assert("unbilled: 3 approved hours waiting (client_signed excluded)", u0?.hoursCount === 3, JSON.stringify(u0));
   assert("unbilled: total = 139990c", u0?.totalCents === 139990, `=${u0?.totalCents}`);
   assert(
@@ -160,7 +161,7 @@ try {
   );
 
   // Invoiced hours leave the worklist (only the out-of-period 03-20 remains).
-  const u1 = (await getUnbilledHoursByClient()).find((u) => u.clientId === clientId);
+  const u1 = (await getUnbilledByClient()).find((u) => u.clientId === clientId);
   assert("unbilled drops to 1 after invoicing P1's 2 hours", u1?.hoursCount === 1, JSON.stringify(u1));
 
   // 3. Void frees the period AND its hours.
@@ -210,6 +211,19 @@ try {
   await voidInvoice({ invoiceId: p2Id, actorUserId });
   const sendVoided = await sendInvoice({ invoiceId: p2Id, actorUserId, seenSentAt: null });
   assert("send a voided invoice → not_sendable", !sendVoided.ok, JSON.stringify(sendVoided));
+
+  // 5b. Hours approved while the draft is open go on that draft.
+  const P2b = { periodStart: d("2099-08-01"), periodEnd: d("2099-08-07") };
+  await makeHours({ startsAt: d("2099-08-02"), workedMinutes: 60, clientRateCents: 6000 });
+  const open = await generateInvoiceForPeriod({ clientId, ...P2b, actorUserId });
+  await makeHours({ startsAt: d("2099-08-03"), workedMinutes: 60, clientRateCents: 6000 });
+  const extended = await generateInvoiceForPeriod({ clientId, ...P2b, actorUserId });
+  assert(
+    "new hours in the period → same draft, 1 line more",
+    open.ok && open.status === "created" && extended.ok && extended.status === "extended" &&
+      extended.invoiceId === open.invoiceId && extended.lineCount === 1 && extended.subtotalCents === 12000,
+    JSON.stringify(extended),
+  );
 
   // 6. Empty period.
   const gEmpty = await generateInvoiceForPeriod({

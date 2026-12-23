@@ -8,7 +8,7 @@ import { db } from "@/lib/db/client";
 import { invoiceLines, invoices, payrollBatches } from "@/lib/db/schema";
 import { sendInvoice } from "@/lib/domain/invoice-issue";
 import { claimAanmaning, getAanmaningKandidaten } from "@/lib/domain/invoice-reminders";
-import { generateInvoiceForPeriod, getUnbilledHoursByClient } from "@/lib/domain/invoicing";
+import { generateInvoiceForPeriod, getUnbilledByClient } from "@/lib/domain/invoicing";
 import { createPayrollBatch, getPayrollPreview, parsePayrollPeriod } from "@/lib/domain/payroll";
 import { getPlatformTimeSeries } from "@/lib/domain/reporting";
 import { addDaysToKey, getDutchMonthRange, parseDutchDateTime } from "@/lib/dutch-time";
@@ -93,10 +93,10 @@ test("the button on the list of unbilled hours bills all of them, also just afte
   const { bill, work } = await worker();
   await work(dutch("2026-07-01", "00:30"));
   await work(dutch("2026-07-05", "01:00"));
-  const [waiting] = await getUnbilledHoursByClient();
+  const [waiting] = await getUnbilledByClient();
   assert.deepEqual([waiting!.oldestShiftDate, waiting!.newestShiftDate], ["2026-07-01", "2026-07-05"]);
   await linesOf(await bill(waiting!.oldestShiftDate, waiting!.newestShiftDate));
-  assert.deepEqual(await getUnbilledHoursByClient(), []);
+  assert.deepEqual(await getUnbilledByClient(), []);
 });
 
 test("just after midnight on 1 January an invoice gets the new year in its date and its number", async (t) => {

@@ -4,22 +4,44 @@ import { test, type TestContext } from "node:test";
 
 import { eq } from "drizzle-orm";
 
+import { generateInvoiceAction } from "@/app/(admin)/admin/business/invoices/actions";
+import InvoicesPage from "@/app/(admin)/admin/business/invoices/page";
 import { db } from "@/lib/db/client";
-import { auditLog, chefExpenseClaims, clients, invoiceLines, invoices, shiftHours } from "@/lib/db/schema";
+import {
+  auditLog,
+  chefExpenseClaims,
+  clients,
+  invoiceLines,
+  invoices,
+  shiftHourCorrections,
+  shiftHours,
+  shifts,
+} from "@/lib/db/schema";
 import { voidHours } from "@/lib/domain/hours-admin";
 import { issueInvoice } from "@/lib/domain/invoice-issue";
-import { addInvoiceLine, deleteInvoiceLine, listInvoiceLines } from "@/lib/domain/invoice-lines";
+import { addInvoiceLine, deleteInvoiceLine, listInvoiceLines, setOrderNumber } from "@/lib/domain/invoice-lines";
 import {
   generateInvoiceForPeriod,
-  getUnbilledHoursByClient,
+  getUnbilledByClient,
   markInvoicePaid,
   voidInvoice,
 } from "@/lib/domain/invoicing";
 
 import { useDatabase } from "../_support/db";
-import { makeClient, makeChef, makeHours, makePlacement, makeShift, makeUser } from "../_support/factories";
-import { mails, transaction } from "../_support/preload";
+import {
+  makeClient,
+  makeChef,
+  makeHours,
+  makePlacement,
+  makeShift,
+  makeUser,
+  redirectOf,
+  signIn,
+} from "../_support/factories";
+import { transaction } from "../_support/preload";
 import { fillCompany } from "./_company";
+import { form, read } from "./_hours";
+import { weeklyMail } from "./_weekly-mail";
 
 useDatabase();
 
@@ -85,18 +107,18 @@ async function invoiceOf(res: Awaited<ReturnType<typeof generateInvoiceForPeriod
 
 test("hours that payroll already has are still billed", async () => {
   const { client, bill } = await clientWithHours([5, 6], { status: "exported", payingitExportedAt: day(20) });
-  const [waiting] = await getUnbilledHoursByClient();
+  const [waiting] = await getUnbilledByClient();
   assert.equal(waiting!.clientId, client.id);
   assert.equal(waiting!.hoursCount, 2);
   assert.equal(waiting!.totalCents, 72_000);
 
   assert.equal((await invoiceOf(await bill(1, 31))).subtotalCents, 72_000);
-  assert.deepEqual(await getUnbilledHoursByClient(), []);
+  assert.deepEqual(await getUnbilledByClient(), []);
 });
 
 test("hours that are not approved are not billed", async () => {
   const { bill } = await clientWithHours([5], { status: "client_signed" });
-  assert.deepEqual(await getUnbilledHoursByClient(), []);
+  assert.deepEqual(await getUnbilledByClient(), []);
   assert.deepEqual(await bill(1, 31), { ok: true, status: "empty" });
 });
 
@@ -133,19 +155,92 @@ test("a receipt is on one invoice, also when another invoice takes it at the sam
   assert.equal((await invoiceOf(other!)).subtotalCents, 37_500);
 });
 
-test("hours approved after their period was billed stay on the list until another invoice has them", async () => {
-  const { bill, hours } = await clientWithHours([5, 6]);
-  const setLate = (status: "client_signed" | "admin_approved") =>
-    db.update(shiftHours).set({ status }).where(eq(shiftHours.id, hours[1]!.id));
-  await setLate("client_signed");
-  const first = await invoiceOf(await bill(1, 31));
-  await setLate("admin_approved");
+test("a receipt that gets another amount while the invoice is being made is billed for that amount", async (t) => {
+  const { chef, client, bill } = await clientWithHours([5]);
+  await passOn(chef.id, client.id);
+  justBeforeWriting(t, () => db.update(chefExpenseClaims).set({ sellAmountCents: 1_200 }));
+  assert.equal((await invoiceOf(await bill(1, 31))).subtotalCents, 37_200);
+});
 
+test("hours approved while the draft is open are added to it, and what somebody typed on it stays", async () => {
+  const { actor, bill, hours } = await clientWithHours([5, 6, 7], { status: "client_signed" });
+  const approve = (i: number) => db.update(shiftHours).set({ status: "admin_approved" }).where(eq(shiftHours.id, hours[i]!.id));
+  await approve(0);
+  const first = await invoiceOf(await bill(1, 31));
+  const typed = await addInvoiceLine({ invoiceId: first.id, kind: "fee", description: "Voorrijden", amountCents: 1000, userId: actor.id });
+  assert.ok(typed.ok);
+
+  await approve(1);
+  assert.equal((await getUnbilledByClient())[0]!.hoursCount, 1);
   const again = await bill(1, 31);
-  assert.ok(again.ok && again.status === "exists" && again.invoiceId === first.id);
-  assert.equal((await getUnbilledHoursByClient())[0]!.hoursCount, 1);
-  assert.equal((await invoiceOf(await bill(6, 6))).subtotalCents, 36_000);
-  assert.deepEqual(await getUnbilledHoursByClient(), []);
+  assert.ok(again.ok && again.status === "extended", JSON.stringify(again));
+  assert.deepEqual([again.invoiceId, again.lineCount, again.subtotalCents, again.vatCents], [first.id, 1, 73_000, 15_330]);
+
+  // The button on the list asks only for the days that are left: the same draft has them.
+  await approve(2);
+  const left = await bill(7, 7);
+  assert.ok(left.ok && left.status === "extended" && left.invoiceId === first.id);
+  assert.deepEqual(await moneyOf(first.id), [109_000, 22_890, 131_890, 2100]);
+  assert.deepEqual((await listInvoiceLines(first.id)).map((line) => line.kind), ["hours", "hours", "hours", "fee"]);
+
+  const nothing = await bill(1, 31);
+  assert.ok(nothing.ok && nothing.status === "exists" && nothing.invoiceId === first.id);
+  assert.equal((await db.select().from(invoices)).length, 1);
+});
+
+test("hours approved after the invoice of their period was issued come on a second one", async () => {
+  const { client, actor, bill, hours } = await clientWithHours([5, 6]);
+  await fillCompany();
+  await db.update(clients).set({ address: "Kade 2", city: "Teststad" }).where(eq(clients.id, client.id));
+  await db.update(shiftHours).set({ status: "client_signed" }).where(eq(shiftHours.id, hours[1]!.id));
+  const first = await invoiceOf(await bill(1, 31));
+  assert.ok((await issueInvoice({ invoiceId: first.id, actorUserId: actor.id })).ok);
+  await db.update(shiftHours).set({ status: "admin_approved" }).where(eq(shiftHours.id, hours[1]!.id));
+
+  const res = await bill(1, 31);
+  assert.ok(res.ok && res.status === "created");
+  const second = await invoiceOf(res);
+  assert.notEqual(second.id, first.id);
+  assert.deepEqual([second.periodStart, second.periodEnd, second.subtotalCents], [first.periodStart, first.periodEnd, 36_000]);
+  assert.deepEqual(await moneyOf(first.id), [36_000, 7_560, 43_560, 2100]);
+  assert.deepEqual(await getUnbilledByClient(), []);
+});
+
+test("a draft that is issued while hours are added to it stays as it was, and the hours come on a next one", async (t) => {
+  const { client, actor, bill, hours } = await clientWithHours([5, 6]);
+  await fillCompany();
+  await db.update(clients).set({ address: "Kade 2", city: "Teststad" }).where(eq(clients.id, client.id));
+  await db.update(shiftHours).set({ status: "client_signed" }).where(eq(shiftHours.id, hours[1]!.id));
+  const first = await invoiceOf(await bill(1, 31));
+  await db.update(shiftHours).set({ status: "admin_approved" }).where(eq(shiftHours.id, hours[1]!.id));
+
+  justBeforeWriting(t, async () => assert.ok((await issueInvoice({ invoiceId: first.id, actorUserId: actor.id })).ok));
+  const res = await bill(1, 31);
+  assert.ok(res.ok && res.status === "created", JSON.stringify(res));
+  assert.notEqual(res.invoiceId, first.id);
+  assert.equal((await listInvoiceLines(first.id)).length, 1);
+  assert.deepEqual([await moneyOf(first.id), await moneyOf(res.invoiceId)], [[36_000, 7_560, 43_560, 2100], [36_000, 7_560, 43_560, 2100]]);
+});
+
+test("new hours never land on the draft of a credit invoice", async () => {
+  const { client, bill } = await clientWithHours([5, 6]);
+  const first = await invoiceOf(await bill(5, 5));
+  await db.update(invoices).set({ status: "sent", number: "2026-0001" }).where(eq(invoices.id, first.id));
+  const [credit] = await db
+    .insert(invoices)
+    .values({ number: "concept-1", clientId: client.id, billToName: "Hotel", periodStart: day(1), periodEnd: day(31), issueDate: day(31), dueDate: day(31), creditsInvoiceId: first.id })
+    .returning();
+  const res = await bill(1, 31);
+  assert.ok(res.ok && res.status === "created" && res.invoiceId !== credit!.id, JSON.stringify(res));
+  assert.deepEqual(await listInvoiceLines(credit!.id), []);
+});
+
+test("two clicks at the same moment give one draft", async () => {
+  const { bill } = await clientWithHours([5, 6]);
+  const [one, two] = await Promise.all([bill(1, 31), bill(1, 31)]);
+  assert.equal((await invoiceOf(one)).id, (await invoiceOf(two)).id);
+  assert.equal((await db.select().from(invoices)).length, 1);
+  assert.equal((await db.select().from(invoiceLines)).length, 2);
 });
 
 test("the database refuses the same hours on a second live line", async () => {
@@ -166,12 +261,12 @@ test("cancelling an invoice frees its hours, and the cancelled one still reads t
   assert.deepEqual(await listInvoiceLines(first.id), before);
   const kept = await db.select().from(invoiceLines).where(eq(invoiceLines.invoiceId, first.id));
   assert.deepEqual(kept.map((l) => l.shiftHoursId).sort(), hours.map((h) => h.id).sort());
-  assert.equal((await getUnbilledHoursByClient())[0]!.totalCents, 72_000);
+  assert.equal((await getUnbilledByClient())[0]!.totalCents, 72_000);
 
   const second = await invoiceOf(await bill(1, 31));
   assert.notEqual(second.id, first.id);
   assert.equal(second.subtotalCents, 72_000);
-  assert.deepEqual(await getUnbilledHoursByClient(), []);
+  assert.deepEqual(await getUnbilledByClient(), []);
 });
 
 test("cancelling an invoice frees its receipts too", async () => {
@@ -190,7 +285,7 @@ test("an invoice that is issued, sent or paid cannot be cancelled or changed and
     assert.equal((await voidInvoice({ invoiceId: invoice.id, actorUserId: actor.id })).ok, false);
     const extra = { invoiceId: invoice.id, kind: "fee" as const, description: "Extra", amountCents: 1000, userId: actor.id };
     assert.equal((await addInvoiceLine(extra)).ok, false);
-    assert.deepEqual(await getUnbilledHoursByClient(), []);
+    assert.deepEqual(await getUnbilledByClient(), []);
   };
   await db.update(invoices).set({ issuedAt: new Date() }).where(eq(invoices.id, invoice.id));
   await refused();
@@ -277,20 +372,178 @@ test("costs to pass on are billed when no hours are left", async () => {
   assert.equal((await invoiceOf(await bill(1, 31))).subtotalCents, 1500);
 });
 
+test("a client with only a parking receipt is on the list, and its button makes the invoice", async () => {
+  const actor = await signIn({ role: "owner" });
+  const [chef, client] = [await makeChef(), await makeClient()];
+  await passOn(chef.id, client.id);
+  const [waiting] = await getUnbilledByClient();
+  assert.deepEqual([waiting!.clientId, waiting!.hoursCount, waiting!.costsCount, waiting!.totalCents], [client.id, 0, 1, 1500]);
+  assert.match(await read(await InvoicesPage({ searchParams: Promise.resolve({}) })), /€ 15,00 excl\. btw wacht op een factuur .*1 kostenpost € 15,00 Maak factuur/);
+
+  const made = await generateInvoiceForPeriod({
+    clientId: client.id,
+    periodStart: new Date(waiting!.oldestShiftDate),
+    periodEnd: new Date(waiting!.newestShiftDate),
+    actorUserId: actor.id,
+  });
+  assert.deepEqual(await moneyOf((await invoiceOf(made)).id), [1500, 315, 1815, 2100]);
+  assert.deepEqual(await getUnbilledByClient(), []);
+});
+
+/* ----- corrections ---------------------------------------------------------- */
+
+/** Half an hour less: from 8:00 to 7:30, so 22.50 euro less for the client. */
+const halfHourLess = (hoursId: string, v: Partial<typeof shiftHourCorrections.$inferInsert> = {}) =>
+  db.insert(shiftHourCorrections).values({
+    originalShiftHoursId: hoursId, correctionType: "time_change", reason: "Eerder klaar", status: "approved",
+    deltaWorkedMinutes: -30, deltaChefAmountCents: -1400, deltaClientAmountCents: -2250, newWorkedMinutes: 450, newClientRateCents: 4500, ...v,
+  });
+
+test("a correction of hours that are billed comes on the next invoice, once", async () => {
+  const { chef, actor, client, bill, hours } = await clientWithHours([5, 20]);
+  await fillCompany();
+  await db.update(clients).set({ address: "Kade 2", city: "Teststad" }).where(eq(clients.id, client.id));
+  const first = await invoiceOf(await bill(1, 10));
+  const issued = await issueInvoice({ invoiceId: first.id, actorUserId: actor.id });
+  assert.ok(issued.ok);
+  await halfHourLess(hours[0]!.id);
+  // Nobody has agreed to this one yet.
+  await halfHourLess(hours[0]!.id, { status: "pending", deltaClientAmountCents: -9_999 });
+  const [waiting] = await getUnbilledByClient();
+  assert.deepEqual([waiting!.hoursCount, waiting!.correctionsCount, waiting!.totalCents], [1, 1, 33_750]);
+
+  const next = await invoiceOf(await bill(11, 31));
+  assert.equal(next.subtotalCents, 33_750);
+  const line = (await listInvoiceLines(next.id)).at(-1)!;
+  assert.equal(line.description, `Correctie op factuur ${issued.invoice.number} – ${chef.fullName}, 5 oktober, van 8:00 naar 7:30 uur`);
+  assert.deepEqual([line.kind, line.amountCents, line.removable], ["other", -2250, false]);
+  assert.deepEqual(await getUnbilledByClient(), []);
+  assert.deepEqual(await moneyOf(first.id), [36_000, 7_560, 43_560, 2100]);
+
+  // The draft goes: the correction waits again.
+  assert.ok((await voidInvoice({ invoiceId: next.id, actorUserId: actor.id })).ok);
+  assert.equal((await getUnbilledByClient())[0]!.totalCents, 33_750);
+});
+
+test("a correction that lapses with its hours while the invoice is being made is not on it", async (t) => {
+  const { actor, bill, hours } = await clientWithHours([5, 20]);
+  const first = await invoiceOf(await bill(1, 10));
+  await halfHourLess(hours[0]!.id, { deltaClientAmountCents: 2_250 });
+  justBeforeWriting(t, async () => {
+    assert.ok((await voidInvoice({ invoiceId: first.id, actorUserId: actor.id })).ok);
+    assert.ok((await voidHours({ hoursId: hours[0]!.id, actorUserId: actor.id, reason: "No-show" })).ok);
+  });
+  assert.equal((await invoiceOf(await bill(11, 31))).subtotalCents, 36_000);
+  assert.deepEqual(await getUnbilledByClient(), []);
+});
+
+test("hours that are not billed yet come with their correction on the same invoice", async () => {
+  const { bill, hours } = await clientWithHours([5, 20]);
+  await halfHourLess(hours[1]!.id, { deltaWorkedMinutes: 0, newWorkedMinutes: 480, deltaClientAmountCents: 800, newClientRateCents: 4600 });
+  // The hours of the 20th are not in this period, so their correction is not either.
+  assert.equal((await invoiceOf(await bill(1, 10))).subtotalCents, 36_000);
+  const later = await invoiceOf(await bill(11, 31));
+  assert.equal(later.subtotalCents, 36_800);
+  assert.match((await listInvoiceLines(later.id)).at(-1)!.description.replace(/\u00a0/g, " "), /^Correctie – .*, 20 oktober, tarief van € 45,00 naar € 46,00$/);
+});
+
+test("a second correction names the rate that the first one made of it", async () => {
+  const { bill, hours } = await clientWithHours([5]);
+  const rate = (newClientRateCents: number, createdAt: string) =>
+    halfHourLess(hours[0]!.id, {
+      correctionType: "rate_change", deltaWorkedMinutes: 0, newWorkedMinutes: 480, deltaClientAmountCents: 800,
+      newClientRateCents, createdAt: new Date(createdAt),
+    });
+  await rate(4600, "2026-10-20T10:00:00Z");
+  await rate(4700, "2026-10-20T10:00:01Z");
+  const { id } = await invoiceOf(await bill(1, 31));
+  const says = (await listInvoiceLines(id)).slice(1).map((line) => line.description.replace(/\u00a0/g, " ").replace(/^.*oktober, /, ""));
+  assert.deepEqual(says, ["tarief van € 45,00 naar € 46,00", "tarief van € 46,00 naar € 47,00"]);
+  assert.equal((await moneyOf(id))[0], 37_600);
+});
+
+test("with nothing to bill but a correction downwards there is no invoice below zero, and the page says what to do", async () => {
+  await signIn({ role: "owner" });
+  const { client, bill, hours } = await clientWithHours([5]);
+  const first = await invoiceOf(await bill(1, 10));
+  await db.update(invoices).set({ status: "sent", number: "2026-0001" }).where(eq(invoices.id, first.id));
+  await halfHourLess(hours[0]!.id);
+  const [waiting] = await getUnbilledByClient();
+  assert.equal(waiting!.totalCents, -2250);
+  assert.deepEqual(await bill(5, 5), { ok: false, error: "below_zero" });
+  assert.equal((await db.select().from(invoices)).length, 1);
+
+  const to = await redirectOf(generateInvoiceAction(form({ clientId: client.id, periodStart: "2026-10-05", periodEnd: "2026-10-05" })));
+  const { err } = Object.fromEntries(new URL(to, "https://app.test.invalid").searchParams);
+  const page = await InvoicesPage({ searchParams: Promise.resolve({ err }) });
+  assert.match(await read(page), /onder nul.*maak een creditfactuur.*1 correctie · 5 okt.*Dit komt onder nul uit/);
+});
+
+/* ----- the order number of the client --------------------------------------- */
+
+const withOrderNumbers = async (numbers: (string | null)[]) => {
+  const work = await clientWithHours(numbers.map((_, i) => i + 1));
+  for (const [i, clientReference] of numbers.entries()) {
+    await db.update(shifts).set({ clientReference }).where(eq(shifts.id, work.hours[i]!.shiftId));
+  }
+  return work;
+};
+const workLines = async (id: string) => (await listInvoiceLines(id)).map((line) => line.description.replace(/^.*2026/, ""));
+
+test("one order number on every shift is the order number of the invoice", async () => {
+  const { bill } = await withOrderNumbers(["PO-1", " PO-1 "]);
+  const invoice = await invoiceOf(await bill(1, 31));
+  assert.equal(invoice.clientReference, "PO-1");
+  assert.deepEqual(await workLines(invoice.id), ["", ""]);
+});
+
+test("different order numbers stand on the lines of their shifts, also when the second one comes later", async () => {
+  // Pasted with a line end in it, which the subject of a mail cannot have.
+  const { bill, hours } = await withOrderNumbers(["PO-1", "PO-2\n A", null]);
+  await db.update(shiftHours).set({ status: "client_signed" }).where(eq(shiftHours.id, hours[1]!.id));
+  await db.update(shiftHours).set({ status: "client_signed" }).where(eq(shiftHours.id, hours[2]!.id));
+  const invoice = await invoiceOf(await bill(1, 31));
+  assert.equal(invoice.clientReference, "PO-1");
+  await db.update(shiftHours).set({ status: "admin_approved" });
+  const more = await invoiceOf(await bill(1, 31));
+  assert.deepEqual([more.id, more.clientReference], [invoice.id, null]);
+  assert.deepEqual(await workLines(invoice.id), [", ordernummer PO-1", ", ordernummer PO-2 A", ""]);
+});
+
+test("an order number that the office typed on the draft stays when hours are added", async () => {
+  const { actor, bill, hours } = await withOrderNumbers(["PO-1", "PO-1"]);
+  await db.update(shiftHours).set({ status: "client_signed" }).where(eq(shiftHours.id, hours[1]!.id));
+  const invoice = await invoiceOf(await bill(1, 31));
+  assert.deepEqual(await setOrderNumber({ invoiceId: invoice.id, typed: " K-9 ", userId: actor.id }), { ok: true });
+  await db.update(shiftHours).set({ status: "admin_approved" });
+  assert.equal((await invoiceOf(await bill(1, 31))).clientReference, "K-9");
+});
+
 test("the weekly mail counts unbilled hours until they are on an invoice", async () => {
   const { bill, hours } = await clientWithHours([5, 20], { status: "exported" });
   await bill(1, 10);
   assert.equal(hours.length, 2);
 
-  const exit = process.exit;
-  const done = new Promise<number | undefined>((resolve) => {
-    process.exit = ((code?: number) => resolve(code)) as typeof process.exit;
-  });
-  try {
-    await import("../../workers/weekly-digest");
-    assert.equal(await done, 0);
-  } finally {
-    process.exit = exit;
-  }
-  assert.match(mails.at(-1)!.html, /Te factureren: <strong>€360,00<\/strong>/);
+  assert.match(await weeklyMail(), /Te factureren: €360,00 aan goedgekeurde uren en kosten/);
+});
+
+test("the weekly mail has the same amount as the list: hours, receipts and corrections", async () => {
+  const { chef, client, bill, hours } = await clientWithHours([5, 20, 28]);
+  // These are billed with the hours of the 5th, so they wait no longer.
+  await passOn(chef.id, client.id);
+  await halfHourLess(hours[0]!.id);
+  assert.equal((await invoiceOf(await bill(1, 10))).subtotalCents, 36_000 + 1500 - 2250);
+  await passOn(chef.id, client.id);
+  await db.insert(chefExpenseClaims).values([
+    // Not for the client, not decided yet, and without an amount for the client.
+    { chefId: chef.id, category: "parkeren", amountCents: 1000, sellAmountCents: 1500, status: "approved" },
+    { chefId: chef.id, clientId: client.id, category: "parkeren", amountCents: 1000, sellAmountCents: 1500, status: "pending" },
+    { chefId: chef.id, clientId: client.id, category: "parkeren", amountCents: 1000, status: "approved" },
+  ]);
+  await halfHourLess(hours[0]!.id);
+  await halfHourLess(hours[1]!.id);
+  await halfHourLess(hours[2]!.id, { status: "rejected" });
+  const [waiting] = await getUnbilledByClient();
+  assert.equal(waiting!.totalCents, 2 * 36_000 + 1500 - 2 * 2250);
+  assert.match(await weeklyMail(), /Te factureren: €690,00 /);
 });

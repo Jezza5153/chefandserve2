@@ -68,7 +68,7 @@ import { formatShiftRole } from "@/lib/labels";
 import { getProfileCompleteness } from "@/lib/domain/profile-completeness";
 import { getRosterSettings } from "@/lib/domain/user-settings";
 import { getPlatformRollups } from "@/lib/domain/platform-rollups";
-import { getUnbilledHoursByClient } from "@/lib/domain/invoicing";
+import { getUnbilledByClient } from "@/lib/domain/invoicing";
 import { formatDutchDay, formatDutchTime, getAmsterdamWeekRange, parseDutchDateTime } from "@/lib/dutch-time";
 import { agreedShift, filledPlaces } from "@/lib/domain/report-definitions";
 import { detectSwing, getPlatformTimeSeries, getUnapprovedHours } from "@/lib/domain/reporting";
@@ -339,7 +339,7 @@ export default async function BusinessDashboardPage({
     // Previously 5 sequential awaits AFTER this block — each its own neon-http round trip,
     // serialized for no reason. ~100-150ms off every render by riding the same Promise.all.
     getPlatformRollups(),
-    getUnbilledHoursByClient(),
+    getUnbilledByClient(),
     getPlatformTimeSeries({ bucket: "week" }),
     getUnapprovedHours(),
     listOpenEscalations(),
@@ -1020,7 +1020,7 @@ export default async function BusinessDashboardPage({
             >
               <span className="text-sm text-ink-700">
                 <strong className="text-ink-900">{formatEuro(unbilledCents)}</strong> aan
-                goedgekeurde uren te factureren
+                kosten en goedgekeurde uren te factureren
               </span>
               {invoicesHref && (
                 <span className="shrink-0 font-ui text-[10px] uppercase tracking-[0.18em] text-burgundy">

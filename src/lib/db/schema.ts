@@ -3825,13 +3825,6 @@ export const invoices = pgTable(
     updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
   },
   (t) => ({
-    /**
-     * One LIVE invoice per (client, period) — generation is idempotent. Partial
-     * so a voided invoice frees its period to be re-billed on a corrected one.
-     */
-    clientPeriodUnique: uniqueIndex("invoices_client_period_unique")
-      .on(t.clientId, t.periodStart, t.periodEnd)
-      .where(sql`${t.status} <> 'void'`),
     statusIdx: index("invoices_status_idx").on(t.status),
     /** One open draft per client and period. */
     openDraftUnique: uniqueIndex("invoices_open_draft_unique")

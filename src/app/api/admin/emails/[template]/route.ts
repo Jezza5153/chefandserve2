@@ -14,6 +14,7 @@ import { NextResponse } from "next/server";
 import { render } from "@react-email/render";
 
 import { requireRole } from "@/lib/permissions";
+import { InvoiceKlantEmail } from "@/emails/InvoiceKlantEmail";
 import { MagicLinkEmail } from "@/emails/MagicLinkEmail";
 import { ShiftProposedEmail } from "@/emails/ShiftProposedEmail";
 import { ShiftConfirmedClientEmail } from "@/emails/ShiftConfirmedClientEmail";
@@ -33,6 +34,7 @@ const VALID: TemplateKey[] = [
   "shift-confirmed-client",
   "shift-confirmed-client-proposal",
   "portal-invite",
+  "invoice",
 ];
 
 function isValidKey(s: string): s is TemplateKey {
@@ -68,6 +70,9 @@ export async function GET(
       break;
     case "portal-invite":
       html = await render(PortalInviteEmail(sampleProps["portal-invite"]));
+      break;
+    case "invoice":
+      html = await render(InvoiceKlantEmail(sampleProps.invoice));
       break;
   }
 

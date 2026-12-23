@@ -617,6 +617,13 @@
       "when": 1797971400000,
       "tag": "0087_invoices_corrections_agreements",
       "breakpoints": true
+    },
+    {
+      "idx": 88,
+      "version": "7",
+      "when": 1797975000000,
+      "tag": "0088_invoice_period_index",
+      "breakpoints": true
     }
   ]
 }

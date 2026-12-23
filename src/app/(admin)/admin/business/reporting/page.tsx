@@ -15,7 +15,7 @@ import { TrendChart } from "@/components/dashboard/TrendChart";
 import { getLeaderboards } from "@/lib/domain/leaderboards";
 import { getPlatformRollups } from "@/lib/domain/platform-rollups";
 import { getPlannerReport } from "@/lib/domain/planner-intel";
-import { getUnbilledHoursByClient } from "@/lib/domain/invoicing";
+import { getUnbilledByClient } from "@/lib/domain/invoicing";
 import {
   getReactivationChefs,
   getQuietClients,
@@ -71,7 +71,7 @@ export default async function ReportingPage({
     getLeaderboards(rangeDays, 5),
     getClientRevenueBreakdown(rangeDays, { limit: 10 }),
     getChefRevenueBreakdown(rangeDays, { limit: 10 }),
-    getUnbilledHoursByClient(),
+    getUnbilledByClient(),
     getUnapprovedHours(),
     getActivityKpis(),
     getReactivationChefs(),
@@ -121,7 +121,7 @@ export default async function ReportingPage({
         </p>
       ) : null}
 
-      {/* Insight → action: approved hours waiting to be invoiced */}
+      {/* Insight → action: what waits to be invoiced */}
       {unbilledTotal > 0 ? (
         <Link
           href="/admin/business/invoices"
@@ -129,7 +129,7 @@ export default async function ReportingPage({
         >
           <span className="text-sm text-ink-700">
             <strong className="text-ink-900">{formatEuro(unbilledTotal)}</strong> aan goedgekeurde
-            uren wacht op een factuur ({unbilled.length}{" "}
+            uren en kosten wacht op een factuur ({unbilled.length}{" "}
             {unbilled.length === 1 ? "klant" : "klanten"}).
           </span>
           <span className="shrink-0 font-ui text-[10px] uppercase tracking-[0.18em] text-burgundy">

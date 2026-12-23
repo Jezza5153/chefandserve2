@@ -2,7 +2,7 @@
  * /admin/business/invoices — facturatie (PR-INVOICE-A5).
  *
  * Owner surface (looking: invoices.read, acting: invoices.write) to:
- *   - Generate an invoice for a klant + period from approved hours.
+ *   - Generate an invoice for a klant + period from approved hours, costs and corrections.
  *   - See every invoice with its status + "wat gebeurt er nu?".
  * Sending / mark-paid / void live on the per-invoice detail page.
  */
@@ -18,7 +18,7 @@ import { invoiceStatusView, invoiceToneClasses, isDraftNumber, shownInvoiceNumbe
 import { hasPermission, requirePermission } from "@/lib/permissions";
 import { shownAnswer } from "@/lib/portal-answers";
 
-import { getUnbilledHoursByClient } from "@/lib/domain/invoicing";
+import { getUnbilledByClient, type UnbilledClient } from "@/lib/domain/invoicing";
 
 import { AnswerNote } from "../AnswerNote";
 import { generateInvoiceAction } from "./actions";
@@ -29,6 +29,21 @@ export const dynamic = "force-dynamic";
 
 function fmtDate(d: Date | string): string {
   return formatDutchDay(d, { day: "numeric", month: "short", year: "numeric" });
+}
+
+/** "2 diensten · 1 kostenpost · 1 correctie · 3 okt 2026 – 7 okt 2026" */
+function whatWaits(u: UnbilledClient): string {
+  const days = [...new Set([u.oldestShiftDate, u.newestShiftDate])].map(fmtDate).join(" – ");
+  const count = (n: number, one: string, more: string) => (n > 0 ? `${n} ${n === 1 ? one : more}` : "");
+  return [
+    count(u.hoursCount, "dienst", "diensten"),
+    count(u.costsCount, "kostenpost", "kostenposten"),
+    count(u.correctionsCount, "correctie", "correcties"),
+    // A receipt says little about a day.
+    u.hoursCount + u.correctionsCount > 0 ? days : "",
+  ]
+    .filter(Boolean)
+    .join(" · ");
 }
 
 export default async function InvoicesPage({
@@ -59,8 +74,8 @@ export default async function InvoicesPage({
     .orderBy(desc(invoices.issueDate), desc(invoices.createdAt), invoices.id)
     .limit(100);
 
-  // Proactive worklist: approved hours not on a live invoice, per klant.
-  const unbilled = await getUnbilledHoursByClient();
+  // Proactive worklist: what is on no live invoice yet, per klant.
+  const unbilled = await getUnbilledByClient();
   const unbilledTotal = unbilled.reduce((sum, u) => sum + u.totalCents, 0);
 
   // Over ALLE verstuurde facturen, niet over de 100 rijen hierboven: met een statusfilter
@@ -76,8 +91,8 @@ export default async function InvoicesPage({
       <h1 className="mt-3 font-serif text-4xl text-ink-900 md:text-5xl">Facturen</h1>
       <p className="mt-4 max-w-prose text-sm leading-relaxed text-ink-700">
         Maak een factuur uit goedgekeurde uren, verstuur die naar de klant en volg
-        de betaling. Eén factuur per klant per periode — opnieuw aanmaken opent de
-        bestaande.
+        de betaling. Staat er voor die periode nog een concept open, dan komt wat nieuw is
+        daarbij. Is de factuur al weg, dan komt het op een nieuwe.
       </p>
 
       <AnswerNote answer={shownAnswer(INVOICE_ANSWERS, sp)} />
@@ -88,7 +103,7 @@ export default async function InvoicesPage({
           <h2 className="font-serif text-xl text-ink-900">Nieuwe factuur</h2>
           <p className="mt-1 text-sm text-ink-500">
             Alle goedgekeurde uren in de periode die nog niet op een factuur staan, ook als ze
-            al naar payroll zijn.
+            al naar payroll zijn. Kosten die je doorbelast en correcties op eerdere uren gaan altijd mee.
           </p>
           <form action={generateInvoiceAction} className="mt-4 flex flex-wrap items-end gap-3">
             <label className="block">
@@ -151,7 +166,7 @@ export default async function InvoicesPage({
           <div className="flex items-baseline justify-between">
             <h2 className="font-serif text-xl text-ink-900">Te factureren</h2>
             <p className="text-sm text-ink-500">
-              {formatEuro(unbilledTotal)} aan goedgekeurde uren wacht op een factuur
+              {formatEuro(unbilledTotal)} excl. btw wacht op een factuur
             </p>
           </div>
           <ul className="mt-3 space-y-2">
@@ -163,13 +178,17 @@ export default async function InvoicesPage({
                 <div className="min-w-0">
                   <p className="font-serif text-base text-ink-900">{u.companyName}</p>
                   <p className="mt-0.5 text-xs text-ink-500">
-                    {u.hoursCount} {u.hoursCount === 1 ? "dienst" : "diensten"} ·{" "}
-                    {fmtDate(u.oldestShiftDate)} – {fmtDate(u.newestShiftDate)}
+                    {whatWaits(u)}
                   </p>
+                  {u.totalCents < 0 ? (
+                    <p className="mt-0.5 text-xs text-amber-800">
+                      Dit komt onder nul uit. Het gaat mee met een volgende factuur, of maak een creditfactuur.
+                    </p>
+                  ) : null}
                 </div>
                 <div className="flex items-center gap-3">
                   <span className="font-mono text-sm text-ink-900">{formatEuro(u.totalCents)}</span>
-                  {mayWrite ? (
+                  {mayWrite && u.totalCents >= 0 ? (
                     <form action={generateInvoiceAction}>
                       <input type="hidden" name="clientId" value={u.clientId} />
                       <input type="hidden" name="periodStart" value={u.oldestShiftDate} />
@@ -264,7 +283,7 @@ export default async function InvoicesPage({
                 href={`/admin/business/invoices/export.csv${statusFilter ? `?status=${statusFilter}` : ""}`}
                 className="font-ui text-[11px] uppercase tracking-[0.18em] text-burgundy hover:underline"
               >
-                Exporteer CSV ↓
+                {statusFilter ? "Exporteer CSV ↓" : "Exporteer CSV, zonder concepten ↓"}
               </a>
             ) : null}
           </div>
@@ -276,6 +295,7 @@ export default async function InvoicesPage({
             { k: "draft", label: "Concept" },
             { k: "sent", label: "Verstuurd" },
             { k: "paid", label: "Betaald" },
+            { k: "credit", label: "Creditfactuur" },
             { k: "void", label: "Geannuleerd" },
           ].map((f) => {
             const active = (statusFilter ?? "") === f.k;

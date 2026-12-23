@@ -7,12 +7,13 @@ import { test, type TestContext } from "node:test";
 import { desc, eq, sql } from "drizzle-orm";
 
 import { batchAanmaken } from "@/app/(admin)/admin/business/betalingen/actions";
-import { GET as bankFile } from "@/app/(admin)/admin/business/betalingen/[id]/sepa.xml/route";
+import { POST as bankFile } from "@/app/(admin)/admin/business/betalingen/[id]/sepa.xml/route";
 import { GET as invoicesCsv } from "@/app/(admin)/admin/business/invoices/export.csv/route";
 import { GET as payrollCsv } from "@/app/(admin)/admin/business/payroll/[id]/export.csv/route";
 import { GET as chefDocument } from "@/app/api/chef-document/[id]/route";
 import { GET as chefPhoto } from "@/app/api/chef-photo/[id]/route";
 import { GET as officeFile } from "@/app/api/office-file/[kind]/[id]/route";
+import { nextBankDay } from "@/lib/bank-days";
 import { encryptPii } from "@/lib/crypto";
 import { db } from "@/lib/db/client";
 import {
@@ -23,14 +24,17 @@ import {
   clientDocuments,
   chefs,
   clients,
+  invoiceLines,
   invoices,
 } from "@/lib/db/schema";
 import { listChefDocuments } from "@/lib/domain/chef-documents";
 import { listClientDocuments } from "@/lib/domain/client-documents";
 import { createPayrollBatch, parsePayrollPeriod } from "@/lib/domain/payroll";
+import { addDaysToKey, amsterdamDayKey } from "@/lib/dutch-time";
 
 import { useDatabase } from "../_support/db";
 import { makeChef, makeHours, makeJob, redirectOf, signIn } from "../_support/factories";
+import { fillCompany } from "./_company";
 import { form } from "./_hours";
 
 useDatabase();
@@ -105,20 +109,68 @@ test("the invoice file is logged with the number of rows, and amounts are number
   assert.deepEqual([line!.userId, line!.after], [owner.id, { rows: 1, status: "credit" }]);
 });
 
+test("the invoice file has a row per VAT rate that add up to the invoice, and drafts only when asked", async () => {
+  const owner = await signIn({ role: "owner" });
+  const { client } = await makeJob();
+  const invoice = {
+    clientId: client.id, periodStart: new Date("2026-10-01"), periodEnd: new Date("2026-10-31"),
+    issueDate: new Date("2026-11-01"), dueDate: new Date("2026-11-15"), billToName: "Hotel",
+  };
+  const make = async (values: Partial<typeof invoices.$inferInsert> & { number: string }) =>
+    (await db.insert(invoices).values({ ...invoice, ...values }).returning())[0]!;
+  // One cent more VAT than the lines give now: the client has it like this.
+  const sent = await make({ number: "2026-0001", status: "sent", clientReference: "PO-1", subtotalCents: 11_055, vatCents: 2_196, totalCents: 13_251 });
+  await db.insert(invoiceLines).values([
+    { invoiceId: sent.id, kind: "fee", description: "Voorrijden", amountCents: 10_000 },
+    { invoiceId: sent.id, kind: "expense", description: "Maaltijden", amountCents: 1_055, vatRateBps: 900 },
+  ]);
+  const credit = await make({ number: "2026-0002", status: "credit", creditsInvoiceId: sent.id, subtotalCents: -5_000, vatCents: 0, totalCents: -5_000 });
+  await db.insert(invoiceLines).values({ invoiceId: credit.id, kind: "other", description: "Terug", amountCents: -5_000, vatRateBps: 0, vatNote: "reverse_charged" });
+  await make({ number: "2026-0003", status: "draft", issuedAt: new Date(), totalCents: 0 });
+  await make({ number: "concept-1234", status: "draft", subtotalCents: 77_700, periodEnd: new Date("2026-10-15") });
+  await make({ number: "concept-5678", status: "void" });
+
+  const rowsOf = async (query = "") => {
+    const text = (await (await invoicesCsv(request(query))).text()).replace("\uFEFF", "").trim();
+    const [header, ...rows] = text.split("\r\n").map((line) => line.split(";"));
+    return rows.map((cells) => Object.fromEntries(header!.map((name, i) => [name, cells[i]!])));
+  };
+  const rows = await rowsOf();
+  assert.deepEqual(rows.map((r) => [r.number, r.subtotal_eur, r.vat_rate_pct, r.vat_eur, r.total_eur, r.status]), [
+    ["2026-0003", "0,00", "21", "0,00", "0,00", "issued"],
+    ["2026-0002", "-50,00", "0", "0,00", "-50,00", "credit"],
+    ["2026-0001", "100,00", "21", "21,01", "121,01", "sent"],
+    ["2026-0001", "10,55", "9", "0,95", "11,50", "sent"],
+  ]);
+  assert.deepEqual(rows.slice(1, 3).map((r) => [r.factuursoort, r.crediteert_factuur, r.ordernummer, r.btw_reden]), [
+    ["creditfactuur", "2026-0001", "", "verlegd"],
+    ["factuur", "", "PO-1", ""],
+  ]);
+  const [line] = await lines("invoices.downloaded");
+  assert.deepEqual([line!.userId, line!.after], [owner.id, { rows: 4, status: "issued" }]);
+
+  const drafts = await rowsOf("?status=draft");
+  assert.deepEqual(drafts.map((r) => [r.number, r.issue_date, r.due_date, r.status]).sort(), [
+    ["", "", "", "draft"],
+    ["2026-0003", "2026-11-01", "2026-11-15", "issued"],
+  ]);
+});
+
 test("the bank file is not given, and the batch stays as it was, when it cannot be logged", async (t) => {
   await signIn({ role: "owner" });
+  await fillCompany();
   const chef = await makeChef({ employmentType: "zzp", ibanEncrypted: await encryptPii("NL91ABNA0417164300") });
   const [invoice] = await db
     .insert(chefInvoices)
     .values({ chefId: chef.id, amountCents: 50_000, status: "approved", reference: "F-1", submittedAt: new Date() })
     .returning();
-  await redirectOf(batchAanmaken(form({ factuur: [invoice!.id], uitvoerDatum: "2026-11-02" })));
+  await redirectOf(batchAanmaken(form({ factuur: [invoice!.id], uitvoerDatum: nextBankDay(addDaysToKey(amsterdamDayKey(new Date()), 1)) })));
   const batch = async () => (await db.select().from(betaalbatches))[0]!;
 
   await db.execute(sql`alter table audit_log add constraint log_is_down check (false) not valid`);
   t.after(() => db.execute(sql`alter table audit_log drop constraint if exists log_is_down`));
   const refused = await bankFile(request(), at((await batch()).id));
-  assert.equal(refused.status, 400);
+  assert.equal(refused.status, 303);
   assert.doesNotMatch(await refused.text(), /NL91/);
   assert.equal((await batch()).status, "concept");
 

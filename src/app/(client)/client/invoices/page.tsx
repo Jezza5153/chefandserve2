@@ -57,7 +57,7 @@ export default async function ClientInvoicesPage() {
         inArray(invoices.status, ["sent", "paid", "credit"]),
       ),
     )
-    .orderBy(desc(invoices.issueDate))
+    .orderBy(desc(invoices.issueDate), desc(invoices.number))
     .limit(100);
 
   return (

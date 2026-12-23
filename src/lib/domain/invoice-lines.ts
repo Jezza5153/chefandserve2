@@ -1,8 +1,9 @@
 /**
  * The lines of a draft invoice, and what they add up to.
  *
- * Hours and passed-on costs come onto an invoice when it is made (`invoicing.ts`). Here a person
- * adds what is not a worked hour: a no-show fee, travel costs, materials, a discount.
+ * Hours, surcharges, corrections and passed-on costs come onto an invoice when it is made
+ * (`invoicing.ts`). Here a person adds what is not a worked hour: a no-show fee, travel costs,
+ * materials, a discount. The order number of the client is filled in here too.
  *
  * TWO RULES HOLD THIS TOGETHER.
  *
@@ -133,6 +134,32 @@ export async function addInvoiceLine(args: {
   });
 }
 
+/** Room for the order number of a client. */
+export const MAX_ORDER_NUMBER = 60;
+
+/** The order number of the client on a draft. Empty takes it off. */
+export async function setOrderNumber(args: { invoiceId: string; typed: string; userId: string }): Promise<MutatieResultaat> {
+  const { invoiceId, userId } = args;
+  const clientReference = args.typed.replace(/\s+/g, " ").trim() || null;
+  if (clientReference && clientReference.length > MAX_ORDER_NUMBER) {
+    return { ok: false, error: `Dit ordernummer is te lang. Het mag hooguit ${MAX_ORDER_NUMBER} tekens zijn.` };
+  }
+  const stamp = await stampFromRequest({
+    userId,
+    action: "invoices.order_number_set",
+    resource: "invoices",
+    resourceId: invoiceId,
+    after: { clientReference },
+  });
+  return withTx(async (tx) => {
+    const refused = await lockDraft(invoiceId, tx);
+    if (refused) return { ok: false as const, error: refused };
+    await tx.update(invoices).set({ clientReference, updatedAt: new Date() }).where(eq(invoices.id, invoiceId));
+    await recordAuditCore(stamp, tx);
+    return { ok: true as const };
+  });
+}
+
 /** Lines that follow from other records are taken off there, not here. */
 const mayRemove = (line: Pick<typeof invoiceLines.$inferSelect, "kind" | "correctionId" | "creditsLineId">) =>
   HANDMATIGE_SOORTEN.includes(line.kind) && !line.correctionId && !line.creditsLineId;
@@ -186,6 +213,11 @@ export type FactuurRegel = {
   kind: InvoiceLineKind;
   soortLabel: string;
   description: string;
+  /** The day of the shift, midnight UTC. */
+  shiftDate: Date | null;
+  /** For hours and surcharges: the minutes, and the rate per hour the client pays for the hours. */
+  workedMinutes: number | null;
+  rateCents: number | null;
   amountCents: number;
   vatRateBps: number;
   vatNote: VatNote | null;
@@ -194,13 +226,19 @@ export type FactuurRegel = {
   removable: boolean;
 };
 
-/** All lines of one invoice in the order everybody sees them: the hours by day, then the rest. */
+/**
+ * All lines of one invoice in the order everybody sees them: the hours by day, each with its
+ * surcharges under it, then corrections, then the rest.
+ */
 export async function listInvoiceLines(invoiceId: string, conn: typeof db | TxConn = db): Promise<FactuurRegel[]> {
   const rows = await conn
     .select({
       id: invoiceLines.id,
       kind: invoiceLines.kind,
       description: invoiceLines.description,
+      shiftDate: invoiceLines.shiftDate,
+      workedMinutes: invoiceLines.workedMinutes,
+      rateCents: invoiceLines.rateCents,
       amountCents: invoiceLines.amountCents,
       vatRateBps: invoiceLines.vatRateBps,
       vatNote: invoiceLines.vatNote,
@@ -211,9 +249,13 @@ export async function listInvoiceLines(invoiceId: string, conn: typeof db | TxCo
     .from(invoiceLines)
     .where(eq(invoiceLines.invoiceId, invoiceId))
     .orderBy(
-      sql`case when ${invoiceLines.kind} = 'hours' then 0 else 1 end`,
+      sql`case when ${invoiceLines.kind} in ('hours', 'surcharge') then 0 when ${invoiceLines.correctionId} is not null then 1 else 2 end`,
       invoiceLines.shiftDate,
+      invoiceLines.chefName,
+      invoiceLines.shiftHoursId,
+      sql`case when ${invoiceLines.kind} = 'hours' then 0 else 1 end`,
       invoiceLines.createdAt,
+      invoiceLines.description,
       invoiceLines.id,
     );
   return rows.map((r) => ({
@@ -221,6 +263,9 @@ export async function listInvoiceLines(invoiceId: string, conn: typeof db | TxCo
     kind: r.kind,
     soortLabel: SOORT_LABEL[r.kind] ?? r.kind,
     description: r.description,
+    shiftDate: r.shiftDate,
+    workedMinutes: r.workedMinutes,
+    rateCents: r.rateCents,
     amountCents: r.amountCents,
     vatRateBps: r.vatRateBps,
     vatNote: r.vatNote,

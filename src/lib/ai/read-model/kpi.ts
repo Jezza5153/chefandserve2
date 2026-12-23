@@ -14,7 +14,7 @@ import {
   getPlatformTimeSeries,
   type TimeBucket,
 } from "@/lib/domain/reporting";
-import { getUnbilledHoursByClient } from "@/lib/domain/invoicing";
+import { getUnbilledByClient } from "@/lib/domain/invoicing";
 import { getReactivationChefs } from "@/lib/domain/intel";
 import { DEFINITIONS } from "@/lib/domain/report-definitions";
 import { amsterdamDayKey } from "@/lib/dutch-time";
@@ -35,9 +35,12 @@ export async function lossMakingClients(rangeDays = 30) {
   return { rangeDays, count: losing.length, clients: losing, uitleg: moneyNote };
 }
 
-/** Approved-but-uninvoiced hours per client — "wat kan ik nog factureren". Wraps the cockpit nudge. */
+/**
+ * What is on no invoice yet, per client — "wat kan ik nog factureren": approved hours with their
+ * surcharges, costs to pass on and corrections. The same figures as the invoices page.
+ */
 export async function unbilledByClient() {
-  const rows = await getUnbilledHoursByClient();
+  const rows = await getUnbilledByClient();
   return {
     count: rows.length,
     totalEur: eur(rows.reduce((a, r) => a + r.totalCents, 0)),
@@ -45,6 +48,8 @@ export async function unbilledByClient() {
       clientId: r.clientId,
       name: r.companyName,
       hours: r.hoursCount,
+      ...(r.costsCount > 0 ? { kostenposten: r.costsCount } : {}),
+      ...(r.correctionsCount > 0 ? { correcties: r.correctionsCount } : {}),
       amountEur: eur(r.totalCents),
       oldestShift: r.oldestShiftDate,
     })),

@@ -14,7 +14,7 @@ import { env } from "@/lib/env";
 import { euroError, parseEuroCents } from "@/lib/euro";
 import { assertImpersonationAllowed } from "@/lib/domain/impersonation";
 import { markInvoiceSentByHand, sendInvoice, type SendInvoiceResult } from "@/lib/domain/invoice-issue";
-import { addInvoiceLine, BTW_TARIEVEN, deleteInvoiceLine, HANDMATIGE_SOORTEN } from "@/lib/domain/invoice-lines";
+import { addInvoiceLine, BTW_TARIEVEN, deleteInvoiceLine, HANDMATIGE_SOORTEN, setOrderNumber } from "@/lib/domain/invoice-lines";
 import { generateInvoiceForPeriod, markInvoicePaid, voidInvoice } from "@/lib/domain/invoicing";
 import { requirePermission } from "@/lib/permissions";
 import { answerUrl } from "@/lib/portal-answers";
@@ -39,7 +39,7 @@ function backTo(invoiceId: string, answer: InvoiceAnswer): never {
   redirect(answerUrl(`${LIST}/${invoiceId}`, INVOICE_ANSWERS, answer));
 }
 
-/** Generate (or find the existing) invoice for a klant over a period. */
+/** Put what is still to bill for a klant and period on a draft: a new one, or the one that is open. */
 export async function generateInvoiceAction(formData: FormData): Promise<void> {
   const session = await requirePermission("invoices", "write");
   await assertImpersonationAllowed();
@@ -51,9 +51,9 @@ export async function generateInvoiceAction(formData: FormData): Promise<void> {
   const res = await generateInvoiceForPeriod({ clientId, periodStart, periodEnd, actorUserId: session.user.id });
 
   revalidatePath(LIST);
-  if (!res.ok) return back("not-made");
+  if (!res.ok) return back(res.error === "below_zero" ? "below-zero" : "not-made");
   if (res.status === "empty") return back("empty");
-  // created | exists → straight to the invoice.
+  // created | extended | exists → straight to the invoice.
   backTo(res.invoiceId, res.status);
 }
 
@@ -63,6 +63,7 @@ const NOT_SENT = {
   no_recipient: "no-recipient",
   busy: "busy",
   already_sent: "already-sent",
+  changed: "changed",
   missing: "missing",
   email_failed: "mail-failed",
 } as const satisfies Record<Extract<SendInvoiceResult, { ok: false }>["error"], InvoiceAnswer>;
@@ -71,9 +72,11 @@ const NOT_SENT = {
 export async function sendInvoiceAction(formData: FormData): Promise<void> {
   const on = await onInvoice(formData);
   const seen = String(formData.get("sentAt") ?? "");
+  const total = String(formData.get("totalCents") ?? "");
   const res = await sendInvoice({
     ...on,
     seenSentAt: seen ? new Date(seen) : null,
+    ...(total ? { seenTotalCents: Number(total) } : {}),
     portalBaseUrl: env.NEXT_PUBLIC_APP_URL,
   });
   backTo(on.invoiceId, res.ok ? "sent" : NOT_SENT[res.error]);
@@ -127,6 +130,13 @@ export async function addLineAction(_previous: string | null, formData: FormData
     userId: actorUserId,
   });
   return res.ok ? backTo(invoiceId, "line-added") : res.error;
+}
+
+/** The order number of the client on a DRAFT invoice. */
+export async function setOrderNumberAction(_previous: string | null, formData: FormData): Promise<string> {
+  const { invoiceId, actorUserId } = await onInvoice(formData);
+  const res = await setOrderNumber({ invoiceId, typed: String(formData.get("orderNumber") ?? ""), userId: actorUserId });
+  return res.ok ? backTo(invoiceId, "order-number") : res.error;
 }
 
 /** Take a line off a DRAFT invoice. Lines that follow from the hours are refused by the domain. */

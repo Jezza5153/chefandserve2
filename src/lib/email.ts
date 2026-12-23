@@ -26,6 +26,8 @@ export type SendEmailArgs = {
   cc?: string | string[];
   /** Optional attachments (e.g. a week .ics so recipients add it to their calendar). */
   attachments?: MailAttachment[];
+  /** The mail service sends the same key with the same mail only once a day. At most 256 characters. */
+  idempotencyKey?: string;
   /** What the mail is about, for the record. */
   about?: MailSubject;
 };
