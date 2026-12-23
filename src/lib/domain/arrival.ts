@@ -15,10 +15,11 @@ import { and, eq } from "drizzle-orm";
 
 import { db } from "@/lib/db/client";
 import { chefs, clients, placements, shiftArrivalChecks, shifts } from "@/lib/db/schema";
+import { shortWhen } from "@/lib/domain/shift-news";
 import { env } from "@/lib/env";
 import { createNotification, createNotificationsFanOut } from "@/lib/integrations";
+import { formatShiftRole } from "@/lib/labels";
 import { officeUserIds } from "@/lib/notifications";
-import { amsterdamDayKey } from "@/lib/roster-format";
 
 export type ArrivalEvent = "monitoring" | "nearby" | "no_signal" | "permission_missing" | "stopped";
 
@@ -77,11 +78,11 @@ export async function recordArrivalEvent(args: {
 
 /**
  * CHEF-PR2 (R2#13): force-stop arrival monitoring for a placement, regardless of
- * the placement's current status. Used by replacement-handover — by the time a
- * confirmed chef is pulled off the shift the placement is already 'cancelled', so
- * recordArrivalEvent's accepted/confirmed gate wouldn't apply. Only flips an
- * EXISTING active row to 'stopped' (never creates one). No-op when there's nothing
- * being monitored. Safe to call unconditionally (idempotent).
+ * the placement's current status. `transitionPlacement` calls it when a chef goes off a
+ * shift: by then the placement is already 'cancelled', so recordArrivalEvent's
+ * accepted/confirmed gate wouldn't apply. Only flips an EXISTING active row to
+ * 'stopped' (never creates one). No-op when there's nothing being monitored. Safe to
+ * call unconditionally (idempotent).
  */
 export async function stopArrivalMonitoring(args: {
   chefId: string;
@@ -106,14 +107,13 @@ async function notifyNearby(chefId: string, shiftId: string): Promise<void> {
   const shift = await db.query.shifts.findFirst({ where: eq(shifts.id, shiftId) });
   if (!shift) return;
   const client = await db.query.clients.findFirst({ where: eq(clients.id, shift.clientId) });
-  const when = amsterdamDayKey(shift.startsAt);
   const chefName = chef?.fullName ?? "De chef";
 
   // Owner — full detail (no map, no coords).
   await createNotificationsFanOut(await officeUserIds("shift_alert"), {
     type: "arrival_nearby",
     title: `${chefName} is binnen 1 km van ${client?.companyName ?? "de locatie"}`,
-    body: `${shift.roleNeeded} — ${when}. Aankomstsignaal ontvangen.`,
+    body: `${formatShiftRole(shift.roleNeeded)}, ${shortWhen(shift)}. Aankomstsignaal ontvangen.`,
     actionUrl: `/admin/business/shifts/${shiftId}`,
     entityType: "shifts",
     entityId: shiftId,

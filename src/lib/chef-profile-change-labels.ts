@@ -6,6 +6,7 @@
  * speaks about a change the same way. Safe to import anywhere, also in the browser.
  */
 import { formatEuro } from "@/lib/hours-labels";
+import { formatChefRole } from "@/lib/labels";
 
 export function chefChangeFieldLabel(field: string): string {
   return (
@@ -25,6 +26,7 @@ export function formatChefChangeValue(field: string, value: unknown): string {
     const fmt = (c?: number) => (typeof c === "number" ? formatEuro(c) : "—");
     return `${fmt(min)} – ${fmt(max)} per uur`;
   }
+  if (field === "vakniveau" && typeof value === "string") return formatChefRole(value);
   if (typeof value === "string" || typeof value === "number") return String(value);
   return JSON.stringify(value);
 }

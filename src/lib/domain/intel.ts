@@ -26,6 +26,8 @@ import {
 import { getChefClientHistory } from "@/lib/domain/chef-history";
 import { daysAgoISO } from "@/lib/domain/metrics-history";
 import { amsterdamDayKey, amsterdamMidnightUtc, daysBetweenKeys } from "@/lib/dutch-time";
+import { nl } from "@/lib/i18n/dictionaries/nl";
+import { rejectReason } from "@/lib/reject-reasons";
 
 /** FINAL hours = money is real (admin-approved or already exported). */
 const FINAL_HOURS = ["admin_approved", "exported"] as const;
@@ -198,14 +200,11 @@ export async function getClientPatterns(clientId: string): Promise<ClientPattern
   return { bookingDays, busiestDayLabel, roleMix, repeatChefs };
 }
 
-const DECLINE_LABELS: Record<string, string> = {
-  te_ver: "Te ver",
-  verkeerd_tijdstip: "Verkeerd tijdstip",
-  al_bezet: "Al bezet",
-  type_keuken: "Type keuken",
-  tarief: "Tarief",
-  anders: "Anders",
-};
+/** In the words the chef chose from. */
+function declineLabel(stored: string): string {
+  const reason = rejectReason(stored);
+  return reason ? nl.shiftDetail.decline.reasons[reason] : "Onbekende reden";
+}
 
 /** Aggregated decline reasons (the 1-tap chips) for a chef — a preference signal. */
 export async function getChefDeclineSignals(
@@ -227,7 +226,7 @@ export async function getChefDeclineSignals(
     .filter((r) => r.reason)
     .map((r) => ({
       reason: r.reason as string,
-      label: DECLINE_LABELS[r.reason as string] ?? (r.reason as string),
+      label: declineLabel(r.reason as string),
       count: Number(r.count),
     }));
 }

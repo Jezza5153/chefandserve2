@@ -34,7 +34,7 @@ export const hoursDetail = defineTool({
   name: "hours.detail",
   title: "Urenregel in detail",
   description:
-    "Eén urenregel volledig: chef, klant, dienst, gepland en werkelijk gewerkt, pauze, omzet, uurloon van de chef en tariefmarge, status en wanneer de klant tekende. Afwijkingen staan vooraan (meer dan 30 minuten verschil met het rooster, notities van chef of klant, ontbrekend tarief), met een advies of je kunt goedkeuren. Voor 'klopt deze regel / kan ik deze uren goedkeuren'. Niet voor de lijst van wat er wacht (hours.list_awaiting_approval). Read-only.",
+    "Eén urenregel volledig: chef, klant, dienst, gepland en werkelijk gewerkt, pauze, omzet, uurloon van de chef en tariefmarge, status en wanneer de klant tekende. Afwijkingen staan vooraan (begin of einde meer dan 30 minuten naast het rooster, een pauze langer dan een uur, notities van chef of klant, ontbrekend tarief), met een advies of je kunt goedkeuren. Voor 'klopt deze regel / kan ik deze uren goedkeuren'. Niet voor de lijst van wat er wacht (hours.list_awaiting_approval). Read-only.",
   risk: "read",
   permission: { resource: "hours", action: "read" },
   input: z.object({ hoursId: hoursIdField.describe("Id van de urenregel (uuid), uit hours.list_awaiting_approval of shifts.detail") }),

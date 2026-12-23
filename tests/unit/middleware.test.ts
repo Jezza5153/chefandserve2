@@ -10,6 +10,19 @@ stubModule("@/lib/auth", { auth: (handler: unknown) => handler });
 
 type Middleware = (request: NextRequest & { auth: unknown }) => Promise<Response>;
 
+test("looking along as somebody closes what cannot be undone, only for whoever started it", async () => {
+  const run = (await import("@/middleware")).default as unknown as Middleware;
+  const post = async (id: string, cookie: string) => {
+    const user = { id, kind: "internal", roles: ["super_admin"], hasPassword: true, totpEnabled: true };
+    const request = new NextRequest("https://app.test.invalid/admin/business/invoices", { method: "POST", headers: { cookie } });
+    return (await run(Object.assign(request, { auth: { user } }))).status;
+  };
+  const cookie = "cs_impersonate_target=chef; cs_impersonate_actor=admin";
+  assert.equal(await post("admin", cookie), 403);
+  assert.equal(await post("next", cookie), 200);
+  assert.equal(await post("admin", ""), 200);
+});
+
 /** Where a visit ends up: another path, or `null` when the page opens. */
 async function sentTo(path: string, user: object | null): Promise<string | null> {
   const run = (await import("@/middleware")).default as unknown as Middleware;

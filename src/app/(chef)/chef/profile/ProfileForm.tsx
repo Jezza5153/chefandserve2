@@ -5,13 +5,15 @@
  *
  * Phone · city · transport · languages (comma-separated) · specialties · segments (checkboxes).
  *
- * Native HTML form posting to the server action.
+ * What cannot be saved stays in the fields, with the reason under them.
  */
 
 import { useState } from "react";
 
+import { AnswerForm } from "@/components/forms/AnswerForm";
 import { fieldClass } from "@/components/forms/Fields";
 import { useT } from "@/lib/i18n/LocaleProvider";
+import { LONGEST } from "@/lib/profile-limits";
 
 /** Segment enum values (server-validated); labels come from the dict. */
 const SEGMENT_VALUES = [
@@ -34,7 +36,8 @@ type Props = {
     specialties: string | null;
     segments: readonly string[];
   };
-  saveAction: (formData: FormData) => Promise<void> | void;
+  /** Answers why nothing was saved. */
+  saveAction: (formData: FormData) => Promise<string | null>;
 };
 
 export function ProfileForm({ chef, saveAction }: Props) {
@@ -54,7 +57,7 @@ export function ProfileForm({ chef, saveAction }: Props) {
       </h2>
       <p className="mt-1 text-xs text-ink-500">{t.profileForm.directIntro}</p>
 
-      <form action={saveAction} className="mt-4 space-y-4">
+      <AnswerForm action={(_previous, formData) => saveAction(formData)} className="mt-4 space-y-4">
         <label className="block">
           <span className="mb-1 block font-ui text-[10px] uppercase tracking-[0.18em] text-burgundy">
             {t.profileForm.phone}
@@ -62,6 +65,7 @@ export function ProfileForm({ chef, saveAction }: Props) {
           <input
             type="tel"
             name="phone"
+            maxLength={LONGEST.phone}
             defaultValue={chef.phone ?? ""}
             placeholder="06 …"
             className={`${fieldClass} placeholder-ink-500`}
@@ -75,6 +79,7 @@ export function ProfileForm({ chef, saveAction }: Props) {
           <input
             type="text"
             name="city"
+            maxLength={LONGEST.city}
             defaultValue={chef.city ?? ""}
             placeholder="Amsterdam"
             className={`${fieldClass} placeholder-ink-500`}
@@ -102,6 +107,7 @@ export function ProfileForm({ chef, saveAction }: Props) {
           <input
             type="text"
             name="languages"
+            maxLength={LONGEST.languages}
             defaultValue={chef.languages?.join(", ") ?? ""}
             placeholder="nl, en, fr"
             className={`${fieldClass} placeholder-ink-500`}
@@ -114,6 +120,7 @@ export function ProfileForm({ chef, saveAction }: Props) {
           </span>
           <textarea
             name="specialties"
+            maxLength={LONGEST.text}
             rows={3}
             defaultValue={chef.specialties ?? ""}
             placeholder={t.profileForm.specialtiesPlaceholder}
@@ -158,7 +165,7 @@ export function ProfileForm({ chef, saveAction }: Props) {
         >
           {t.profileForm.save}
         </button>
-      </form>
+      </AnswerForm>
     </section>
   );
 }

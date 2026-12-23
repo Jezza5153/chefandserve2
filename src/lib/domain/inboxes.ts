@@ -11,12 +11,14 @@
  *  - otherwise              → only messages addressed to an inbox the viewer has access to;
  *                             owners additionally see messages matching NO configured inbox
  *                             (the stray-mail safety net), other roles don't.
+ * The bell of the fallback follows it too: whoever may not see the mail reads that there is one, not
+ * who sent it or what it is about.
  */
-import { and, asc, eq } from "drizzle-orm";
+import { and, asc, eq, not, or, sql, type SQL } from "drizzle-orm";
 
 import { recordAuditFromRequest } from "@/lib/audit";
 import { db } from "@/lib/db/client";
-import { inboxAccess, inboxes, users } from "@/lib/db/schema";
+import { inboundMessages, inboxAccess, inboxes, roles, userRoles, users } from "@/lib/db/schema";
 import { isValidEmail } from "@/lib/forms/validation";
 
 
@@ -143,13 +145,57 @@ export async function viewerInboxFilter(
   };
 }
 
-/** PURE: may a message addressed to `toEmail` be shown under this filter? */
+/*
+ * "To" as it came in is a list, with or without names: `Planning <planning@x.nl>, jan@x.nl`. Only a
+ * whole address counts: jan@x.nl is not an@x.nl, and an address inside a name is only a name.
+ * JavaScript and Postgres read the same two patterns, so write only what both understand. The sender
+ * decides how long "To" is: a pattern may not start over at every letter.
+ */
+const NAME = String.raw`(?:^|[,;>])(?:"[^"]*"|[^",;<>])*<`;
+const BETWEEN = String.raw`'?[\u0001-\u0020\u00a0,;:<>"()]+'?`;
+const CAPITALS = "ABCDEFGHIJKLMNOPQRSTUVWXYZ";
+
+/** PURE: the addresses in "To", in small letters. */
+function addressesIn(toEmail: string | null): string[] {
+  return ` ${toEmail ?? ""} `
+    .replace(/[A-Z]/g, (letter) => letter.toLowerCase())
+    .replace(new RegExp(NAME, "g"), " ")
+    .split(new RegExp(BETWEEN));
+}
+
+/** The same list, made by the database. */
+const addressesInSql = sql`regexp_split_to_array(regexp_replace(' ' || translate(coalesce(${inboundMessages.toEmail}, ''), ${CAPITALS}, ${CAPITALS.toLowerCase()}) || ' ', ${NAME}, ' ', 'g'), ${BETWEEN})`;
+
+/**
+ * PURE: may a message addressed to `toEmail` be shown under this filter? For one message. A list asks
+ * `viewerInboxWhere`: whoever filters after a limit loses messages behind those of others.
+ */
 export function matchesViewer(toEmail: string | null, filter: ViewerInboxFilter): boolean {
   if (filter.all) return true;
-  const lower = (toEmail ?? "").toLowerCase();
-  if (filter.addresses.some((a) => lower.includes(a))) return true;
-  const matchesAnyConfigured = filter.configured.some((a) => lower.includes(a));
-  return filter.includeUnmatched && !matchesAnyConfigured;
+  const to = addressesIn(toEmail);
+  const sentToOneOf = (addresses: string[]) => addresses.some((a) => to.includes(a));
+  return sentToOneOf(filter.addresses) || (filter.includeUnmatched && !sentToOneOf(filter.configured));
+}
+
+/** May this person see mail to `toEmail`? For somebody who is not asking, such as who gets a bell. */
+export async function maySeeMailTo(userId: string, toEmail: string | null): Promise<boolean> {
+  const held = await db
+    .select({ key: roles.key })
+    .from(userRoles)
+    .innerJoin(roles, eq(roles.id, userRoles.roleId))
+    .where(eq(userRoles.userId, userId));
+  const has = (key: string) => held.some((r) => r.key === key);
+  return matchesViewer(toEmail, await viewerInboxFilter(userId, { superAdmin: has("super_admin"), owner: has("owner") }));
+}
+
+/** `matchesViewer` as a condition on `inbound_messages`. Undefined: this person may see everything. */
+export function viewerInboxWhere(filter: ViewerInboxFilter): SQL | undefined {
+  if (filter.all) return undefined;
+  const sentToOneOf = (addresses: string[]) =>
+    addresses.length > 0
+      ? sql`(${addressesInSql} && ARRAY[${sql.join(addresses.map((a) => sql`${a}`), sql`, `)}]::text[])`
+      : sql`false`;
+  return or(sentToOneOf(filter.addresses), filter.includeUnmatched ? not(sentToOneOf(filter.configured)) : undefined);
 }
 
 /** PURE: label of the configured inbox this message belongs to (badge on Berichten). */
@@ -157,8 +203,8 @@ export function inboxLabelFor(
   toEmail: string | null,
   all: { address: string; label: string }[],
 ): string | null {
-  const lower = (toEmail ?? "").toLowerCase();
-  return all.find((i) => lower.includes(i.address))?.label ?? null;
+  const to = addressesIn(toEmail);
+  return all.find((i) => to.includes(i.address))?.label ?? null;
 }
 
 /** Light list for label badges / AI summaries (no members). */
@@ -168,12 +214,12 @@ export async function listInboxLabels(): Promise<{ address: string; label: strin
 
 /** Active users with access to the inbox `toEmail` belongs to (inbound-notification routing). */
 export async function inboxRecipients(toEmail: string | null): Promise<string[]> {
-  const lower = (toEmail ?? "").toLowerCase();
-  if (!lower) return [];
+  if (!toEmail) return [];
+  const to = addressesIn(toEmail);
   const rows = await db
     .select({ address: inboxes.address, userId: inboxAccess.userId })
     .from(inboxes)
     .innerJoin(inboxAccess, eq(inboxAccess.inboxId, inboxes.id))
     .innerJoin(users, and(eq(users.id, inboxAccess.userId), eq(users.status, "active")));
-  return [...new Set(rows.filter((r) => lower.includes(r.address)).map((r) => r.userId))];
+  return [...new Set(rows.filter((r) => to.includes(r.address)).map((r) => r.userId))];
 }

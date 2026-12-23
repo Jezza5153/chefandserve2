@@ -446,12 +446,13 @@ test("a right that was taken away while the form was open: nothing is saved", as
 });
 
 test("while looking along as somebody else, the destructive buttons say why they do nothing", async () => {
-  await signIn({ role: "super_admin" });
+  const me = await signIn({ role: "super_admin" });
   await db.insert(roles).values({ key: "planner", label: "Planner" });
   const { chef, client, shift } = await makeJob();
   const [shiftPage, chefPage, clientPage] = [await ShiftPage(at(shift.id)), await ChefPage(at(chef.id)), await ClientPage(at(client.id))];
   const [teamPage, newUserPage] = [await TeamPage(search()), await NewUserPage(search())];
   cookieJar.set("cs_impersonate_target", "somebody");
+  cookieJar.set("cs_impersonate_actor", me.id);
   assert.equal(codeOf(await press(shiftPage, { prop: "cancelShift" }, { shiftId: shift.id })), "viewing-as");
   for (const page of [chefPage, clientPage]) assert.equal(codeOf(await press(page, { prop: "doDisablePortal" })), "viewing_as");
   const colleague = { name: "Nieuwe Collega", email: "nieuw@test.invalid" };

@@ -14,8 +14,27 @@ import { formatDutchDay } from "@/lib/dutch-time";
 
 export type HoursStatus = ShiftHours["status"];
 
-/** Map status → Dutch user-facing label. Used as a pill + as inline copy. */
-export function humanStatus(status: HoursStatus): string {
+/** Who reads the screen. */
+export type Viewer = "chef" | "klant" | "admin";
+
+/** Where the words for the office say nothing to somebody else, or say it about them. */
+const FOR_VIEWER: Partial<Record<Viewer, Partial<Record<HoursStatus, string>>>> = {
+  chef: { submitted: "Wacht op de klant", exported: "Doorgezet voor uitbetaling" },
+  klant: {
+    submitted: "Wacht op je akkoord",
+    client_signed: "Door jou akkoord",
+    client_rejected: "Door jou teruggegeven",
+    exported: "Afgerond",
+  },
+};
+
+/**
+ * Map status → Dutch user-facing label. Used as a pill + as inline copy. Without a viewer these
+ * are the words of the office.
+ */
+export function humanStatus(status: HoursStatus, viewer: Viewer = "admin"): string {
+  const own = FOR_VIEWER[viewer]?.[status];
+  if (own) return own;
   switch (status) {
     case "draft":
       return "Concept";
@@ -102,8 +121,6 @@ export function chefPaymentStep(employmentType: "payroll" | "zzp" | "both" | nul
  * Per-viewer "wat moet ik nu doen?" line. The viewer's role contextualizes
  * the message so /chef shows action-for-chef, /client shows action-for-klant, etc.
  */
-export type Viewer = "chef" | "klant" | "admin";
-
 export function humanNextAction(status: HoursStatus, viewer: Viewer): string {
   const actor = nextActor(status);
   if (actor === "none") {
@@ -149,7 +166,7 @@ export function approvalRefusedText(reason: ApprovalRefusal): string {
     case "no_rate":
       return "Er ontbreekt een tarief (chef of klant). Vul het op het uurbriefje in bij ‘Uren corrigeren’ en keur daarna goed.";
     case "deviates":
-      return "De gewerkte tijd wijkt meer dan 30 minuten af van de planning. Open het uurbriefje en controleer de tijden.";
+      return "Het begin of het einde ligt meer dan 30 minuten naast de planning, of de pauze is langer dan een uur. Open het uurbriefje en controleer de tijden.";
     case "chef_note":
       return "De chef heeft er een opmerking bij gezet. Open het uurbriefje en lees die eerst.";
     case "client_note":

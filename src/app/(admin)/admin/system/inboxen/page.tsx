@@ -112,12 +112,6 @@ export default async function InboxenPage({
               <div className="flex flex-wrap items-center gap-3">
                 <h3 className="font-serif text-lg text-ink-900">{b.label}</h3>
                 <span className="font-ui text-[11px] text-ink-500">{b.address}</span>
-                <form action={deleteAction} className="ml-auto">
-                  <input type="hidden" name="inboxId" value={b.id} />
-                  <button type="submit" className="rounded-full border border-ink-200 px-3 py-1 font-ui text-[10px] uppercase tracking-[0.15em] text-ink-500 hover:border-burgundy/40 hover:text-burgundy">
-                    Verwijder inbox
-                  </button>
-                </form>
               </div>
 
               <div className="mt-3">
@@ -146,6 +140,23 @@ export default async function InboxenPage({
                   </button>
                 </form>
               </div>
+
+              <details className="mt-4 border-t border-ink-100 pt-3">
+                <summary className="cursor-pointer font-ui text-[11px] uppercase tracking-[0.15em] text-ink-500 hover:text-burgundy">
+                  Inbox verwijderen
+                </summary>
+                <p className="mt-2 max-w-2xl text-sm text-ink-700">
+                  {boxes.length === 1
+                    ? "Dit is de laatste inbox. Zonder inboxen ziet iedereen die Berichten mag openen alle mail, ook de oude, van elk adres."
+                    : `De mail aan ${b.address} blijft bewaard, ook de oude. Alle eigenaren kunnen die daarna lezen. Wie nu toegang heeft en geen eigenaar is, ziet de mail niet meer.`}
+                </p>
+                <form action={deleteAction} className="mt-3">
+                  <input type="hidden" name="inboxId" value={b.id} />
+                  <button type="submit" className="rounded-full border border-burgundy px-4 py-1.5 font-ui text-[11px] font-medium uppercase tracking-[0.15em] text-burgundy hover:bg-burgundy hover:text-white">
+                    Verwijder {b.label}
+                  </button>
+                </form>
+              </details>
             </section>
           ))}
         </div>

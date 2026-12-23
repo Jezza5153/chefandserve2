@@ -9,13 +9,17 @@
  * SECURITY: bodyPreview is untrusted sender text — rendered as escaped plain text only
  * (React default), never as HTML.
  */
+import type { Session } from "next-auth";
 import Link from "next/link";
 import { redirect } from "next/navigation";
 
 import { listInboundAdmin, setInboundHandled, type InboundCategory } from "@/lib/domain/inbound";
-import { inboxLabelFor, listInboxesWithMembers, matchesViewer, viewerInboxFilter } from "@/lib/domain/inboxes";
+import { inboxLabelFor, listInboxesWithMembers, viewerInboxFilter } from "@/lib/domain/inboxes";
 import { formatDutchDateTime } from "@/lib/dutch-time";
-import { hasRole, requireAuth, requirePermission } from "@/lib/permissions";
+import { hasRole, requirePermission } from "@/lib/permissions";
+import { answerUrl, shownAnswer, type Answer } from "@/lib/portal-answers";
+
+import { AnswerNote } from "../AnswerNote";
 
 export const metadata = { title: "Berichten" };
 export const dynamic = "force-dynamic";
@@ -35,48 +39,65 @@ const CATEGORIES: { value: string; label: string }[] = [
   { value: "other", label: "Overig" },
 ];
 
+/** How many messages one page shows. The rest is behind "Oudere berichten". */
+const SHOWN = 100;
+
+const ANSWERS = {
+  "niet-gevonden": {
+    tone: "refused",
+    text: "Er is niets veranderd: dit bericht staat niet in een mailbox waar je toegang toe hebt. Klopt dat niet? Vraag het de beheerder.",
+  },
+} satisfies Record<string, Answer>;
+
+/**
+ * Inbox access (roles ≠ inboxes): super_admin sees all; otherwise only the viewer's inboxes
+ * (owners also see mail matching no configured inbox — the stray-mail safety net).
+ */
+const mailboxesOf = (session: Session) =>
+  viewerInboxFilter(session.user.id, {
+    superAdmin: hasRole(session, "super_admin"),
+    owner: hasRole(session, "owner", "super_admin"),
+  });
+
 export default async function BerichtenPage({
   searchParams,
 }: {
-  searchParams: Promise<{ filter?: string; kat?: string }>;
+  searchParams: Promise<{ filter?: string; kat?: string; ouder?: string; err?: string }>;
 }) {
   const session = await requirePermission("clients", "read");
   const sp = await searchParams;
   const showAll = sp.filter === "alles";
   const kat = CATEGORIES.some((c) => c.value === sp.kat) && sp.kat !== "all" ? (sp.kat as InboundCategory) : undefined;
 
-  // Inbox access (roles ≠ inboxes): super_admin sees all; otherwise only the viewer's inboxes
-  // (owners also see mail matching no configured inbox — the stray-mail safety net).
-  const [filter, allInboxes] = await Promise.all([
-    viewerInboxFilter(session.user.id, {
-      superAdmin: hasRole(session, "super_admin"),
-      owner: hasRole(session, "owner", "super_admin"),
-    }),
-    listInboxesWithMembers(),
-  ]);
-  const rows = (await listInboundAdmin({ unhandledOnly: !showAll, category: kat })).filter((r) =>
-    matchesViewer(r.toEmail, filter),
-  );
+  const [viewer, allInboxes] = await Promise.all([mailboxesOf(session), listInboxesWithMembers()]);
+  const found = await listInboundAdmin({
+    unhandledOnly: !showAll, category: kat, viewer, olderThan: sp.ouder, limit: SHOWN + 1,
+  });
+  const rows = found.slice(0, SHOWN);
+  const older = found.length > SHOWN ? rows.at(-1)!.id : undefined;
 
   async function toggleHandled(formData: FormData) {
     "use server";
-    const session = await requireAuth();
-    await requirePermission("clients", "write");
+    const session = await requirePermission("clients", "write");
     const id = String(formData.get("id") ?? "");
     const handled = String(formData.get("handled") ?? "") === "true";
-    if (id) await setInboundHandled({ id, handled, actorId: session.user.id });
+    const { ok } = await setInboundHandled({ id, handled, actorId: session.user.id, viewer: await mailboxesOf(session) });
     const qs = new URLSearchParams();
     const f = String(formData.get("f") ?? "");
     const k = String(formData.get("k") ?? "");
+    const o = String(formData.get("o") ?? "");
     if (f) qs.set("filter", f);
     if (k) qs.set("kat", k);
-    redirect(`/admin/business/berichten${qs.size ? `?${qs}` : ""}`);
+    if (o) qs.set("ouder", o);
+    const back = `/admin/business/berichten${qs.size ? `?${qs}` : ""}`;
+    redirect(ok ? back : answerUrl(back, ANSWERS, "niet-gevonden"));
   }
 
-  const filterHref = (filter: "open" | "alles", k?: string) => {
+  const filterHref = (filter: "open" | "alles", k?: string, ouder?: string) => {
     const qs = new URLSearchParams();
     if (filter === "alles") qs.set("filter", "alles");
     if (k && k !== "all") qs.set("kat", k);
+    if (ouder) qs.set("ouder", ouder);
     return `/admin/business/berichten${qs.size ? `?${qs}` : ""}`;
   };
 
@@ -88,6 +109,7 @@ export default async function BerichtenPage({
         E-mail van chefs en klanten, automatisch herkend en geclassificeerd. De berichttekst is
         afzender-inhoud — links erin niet zomaar vertrouwen.
       </p>
+      <AnswerNote answer={shownAnswer(ANSWERS, sp)} />
 
       <div className="mt-5 flex flex-wrap items-center gap-2">
         {(["open", "alles"] as const).map((f) => (
@@ -119,9 +141,26 @@ export default async function BerichtenPage({
         ))}
       </div>
 
+      {sp.ouder ? (
+        <p className="mt-6 text-sm text-ink-600">
+          Je bekijkt oudere berichten.{" "}
+          <Link href={filterHref(showAll ? "alles" : "open", kat)} className="text-burgundy hover:underline">
+            Naar de nieuwste
+          </Link>
+        </p>
+      ) : null}
+      {older ? (
+        <p className="mt-6 rounded border border-amber-200 bg-amber-50 px-4 py-2 text-sm text-amber-900">
+          Je ziet {SHOWN} berichten, de nieuwste eerst. Er zijn er meer: onder aan de lijst staat de knop
+          &lsquo;Oudere berichten&rsquo;.
+        </p>
+      ) : null}
+
       {rows.length === 0 ? (
         <div className="mt-6 rounded-lg border border-ink-200 bg-white p-8 text-center text-sm text-ink-500">
-          {showAll ? "Nog geen binnengekomen berichten." : "Niets onafgehandeld. 👍"}
+          {sp.ouder
+            ? "Er zijn geen oudere berichten."
+            : showAll ? "Nog geen binnengekomen berichten." : "Niets onafgehandeld. 👍"}
         </div>
       ) : (
         <ul className="mt-6 space-y-3">
@@ -185,6 +224,7 @@ export default async function BerichtenPage({
                   <input type="hidden" name="handled" value={m.handledAt ? "false" : "true"} />
                   <input type="hidden" name="f" value={showAll ? "alles" : ""} />
                   <input type="hidden" name="k" value={kat ?? ""} />
+                  <input type="hidden" name="o" value={sp.ouder ?? ""} />
                   <button
                     type="submit"
                     className={`rounded-full px-4 py-1.5 font-ui text-[11px] font-medium uppercase tracking-[0.15em] ${
@@ -201,6 +241,14 @@ export default async function BerichtenPage({
           })}
         </ul>
       )}
+      {older ? (
+        <Link
+          href={filterHref(showAll ? "alles" : "open", kat, older)}
+          className="mt-6 inline-block rounded-full border border-ink-200 bg-white px-5 py-2 font-ui text-[11px] font-medium uppercase tracking-[0.15em] text-ink-700 hover:border-burgundy/40"
+        >
+          Oudere berichten
+        </Link>
+      ) : null}
     </div>
   );
 }

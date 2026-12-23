@@ -27,9 +27,12 @@ import {
   transportModeEnum,
 } from "@/lib/db/schema";
 import { recordAuditFromRequest } from "@/lib/audit";
+import { chefChangeFieldLabel, formatChefChangeValue } from "@/lib/chef-profile-change-labels";
+import { settleDataRequests } from "@/lib/domain/profile-data-requests";
 import { getChefSummaryForChef } from "@/lib/domain/ratings";
 import { listPendingSuggestions } from "@/lib/domain/profile-suggestions";
 import { formatDutchDay } from "@/lib/dutch-time";
+import { env } from "@/lib/env";
 import { parseEuroCents } from "@/lib/euro";
 import { formatEuro } from "@/lib/hours-labels";
 import { formatChefRole } from "@/lib/labels";
@@ -44,6 +47,7 @@ import { getI18n } from "@/lib/i18n/server";
 import { fill, INTL_TAG } from "@/lib/i18n/locales";
 import { type Dict } from "@/lib/i18n/get-dict";
 import { requireAuth } from "@/lib/permissions";
+import { LONGEST, tooLong } from "@/lib/profile-limits";
 import { CHEF_AVERAGE_MIN_COUNT } from "@/lib/rating-tags";
 import { redirect } from "next/navigation";
 
@@ -60,13 +64,23 @@ type Segment =
   | "corporate"
   | "michelin";
 
-async function saveProfile(formData: FormData) {
+/** Answers why nothing was saved. */
+async function saveProfile(formData: FormData): Promise<string | null> {
   "use server";
   const session = await requireAuth();
+  const { dict: t } = await getI18n();
   const chef = await db.query.chefs.findFirst({
     where: eq(chefs.userId, session.user.id),
   });
-  if (!chef) return;
+  if (!chef) return t.common.noChefProfile;
+
+  const long = tooLong(formData, [
+    { name: "phone", label: t.profileForm.phone, max: LONGEST.phone, stored: chef.phone },
+    { name: "city", label: t.profileForm.city, max: LONGEST.city, stored: chef.city },
+    { name: "languages", label: t.profileForm.languages, max: LONGEST.languages, stored: chef.languages?.join(", ") },
+    { name: "specialties", label: t.profileForm.specialties, max: LONGEST.text, stored: chef.specialties },
+  ]);
+  if (long) return fill(t.profile.errTooLong, { field: long.label, max: long.max });
 
   const phone = String(formData.get("phone") ?? "").trim() || null;
   const city = String(formData.get("city") ?? "").trim() || null;
@@ -118,6 +132,7 @@ async function saveProfile(formData: FormData) {
     payload: { phone, city, transportMode, languages, specialties, segments },
     idempotencyKey: `chef.updated:${chef.id}:${Date.now()}`,
   });
+  await settleDataRequests(chef.id);
 
   redirect("/chef/profile?ok=saved");
 }
@@ -135,6 +150,11 @@ async function requestChange(formData: FormData): Promise<string | null> {
   const field = String(formData.get("field") ?? "");
   const reason = String(formData.get("reason") ?? "").trim();
   if (!field || reason.length < 5) return t.profile.errIncomplete;
+  const long = tooLong(formData, [
+    { name: "proposed", label: t.profile.field[field as keyof Dict["profile"]["field"]] ?? field, max: field === "email" ? LONGEST.email : LONGEST.name },
+    { name: "reason", label: t.profileForm.reasonLabel, max: LONGEST.reason },
+  ]);
+  if (long) return fill(t.profile.errTooLong, { field: long.label, max: long.max });
 
   let currentValue: unknown = null;
   let proposedValue: unknown = null;
@@ -196,6 +216,7 @@ async function requestChange(formData: FormData): Promise<string | null> {
   // is added later in notification routes admin UI.
   const adminEmails = await recipientsFor("chef_submission_received");
   if (adminEmails.length > 0) {
+    const label = chefChangeFieldLabel(field);
     const about = {
       template: "ChefProfileChangeRequestInline",
       eventKey: "profile_change_request",
@@ -204,7 +225,7 @@ async function requestChange(formData: FormData): Promise<string | null> {
     };
     const sent = await sendEmail({
       to: adminEmails,
-      subject: `Wijzigingsverzoek van ${chef.fullName}: ${field}`,
+      subject: `Wijzigingsverzoek van ${chef.fullName}: ${label}`,
       about,
       // Plain text via a tiny inline template — no React Email needed for V1
       // (we'll add a proper template in PR-CHEF-5 polish if it gets noisy).
@@ -212,11 +233,11 @@ async function requestChange(formData: FormData): Promise<string | null> {
         <div>
           <h1>{`Wijzigingsverzoek van ${chef.fullName}`}</h1>
           <p>
-            <strong>Veld:</strong> {field}
+            <strong>Veld:</strong> {label}
             <br />
-            <strong>Huidige waarde:</strong> {JSON.stringify(currentValue)}
+            <strong>Huidige waarde:</strong> {formatChefChangeValue(field, currentValue)}
             <br />
-            <strong>Voorgesteld:</strong> {JSON.stringify(proposedValue)}
+            <strong>Voorgesteld:</strong> {formatChefChangeValue(field, proposedValue)}
             <br />
             <strong>Toelichting:</strong> {reason}
           </p>
@@ -490,6 +511,9 @@ async function DocumentsSection({ chefId }: { chefId: string }) {
     .orderBy(desc(chefDocuments.createdAt));
 
   const dateOpts = { day: "numeric", month: "short", year: "numeric" } as const;
+  // Until chefs get messages about their documents, the office tells about a refusal itself.
+  const shownStatus = (status: string) =>
+    status === "rejected" && env.DOCUMENT_CHEF_MESSAGES_ENABLED !== "true" ? "uploaded" : status;
 
   return (
     <section className="mt-10">
@@ -524,7 +548,7 @@ async function DocumentsSection({ chefId }: { chefId: string }) {
               </div>
               <div className="shrink-0 space-x-2">
                 <DocVisibilityChip clientVisible={d.clientVisible} t={t} />
-                <DocStatusChip status={d.status} t={t} />
+                <DocStatusChip status={shownStatus(d.status)} t={t} />
               </div>
             </li>
           ))}

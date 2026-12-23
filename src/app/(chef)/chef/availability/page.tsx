@@ -24,6 +24,7 @@ import { chefAvailability, chefs, shifts } from "@/lib/db/schema";
 import { fieldClass } from "@/components/forms/Fields";
 import { recordAuditFromRequest } from "@/lib/audit";
 import { bookedShifts, confirmDays, repeatLastWeek, setChefDays } from "@/lib/domain/chef-availability";
+import { settleDataRequests } from "@/lib/domain/profile-data-requests";
 import { sanitizeSkillTags, skillTagsByCategory } from "@/lib/domain/skill-tags";
 import {
   addDaysToKey,
@@ -175,6 +176,7 @@ async function savePreferences(fd: FormData): Promise<void> {
     resourceId: chefId,
     after: { likes: likes.length, avoid: avoid.length, travelRadiusKm: num("travelRadiusKm") },
   });
+  await settleDataRequests(chefId);
   revalidatePath("/chef/availability");
 }
 

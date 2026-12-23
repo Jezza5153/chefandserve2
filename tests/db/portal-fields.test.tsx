@@ -131,7 +131,7 @@ test("the note a chef writes after the shift", async () => {
 test("the client's forms", async () => {
   const client = await makeClient({ userId: (await signIn({ user: { kind: "client" } })).id });
   await check("request", await ClientRequestPage(query()), 9, "/client/request");
-  await check("profile", <ClientProfileForm client={client} saveAction={() => {}} />, 8, "/client/profile");
+  await check("profile", <ClientProfileForm client={client} saveAction={refused} />, 8, "/client/profile");
   await check("onboarding", <ClientOnboarding {...wizard} />, 10, "/client/onboarding");
 });
 
@@ -145,7 +145,7 @@ test("the forms that open after a tap, in both profiles", async (t) => {
   const client = { companyName: "Hotel", kvk: null, btw: null, paymentTermsDays: null, billingAddress: null, authEmail: null };
   for (const field of ["companyName", "kvk", "paymentTermsDays", "billingAddress", "authEmail"]) {
     browser.open = field;
-    await check(`client ${field}`, <ClientRequestChangeFormSection client={client} requestAction={() => {}} />, 2, "/client/profile");
+    await check(`client ${field}`, <ClientRequestChangeFormSection client={client} requestAction={refused} />, 2, "/client/profile");
   }
 });
 

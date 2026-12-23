@@ -2,7 +2,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
-import { eq } from "drizzle-orm";
+import { eq, sql } from "drizzle-orm";
 import { createElement } from "react";
 
 import HoursDetailPage from "@/app/(admin)/admin/business/hours/[id]/page";
@@ -23,6 +23,7 @@ import {
 } from "@/lib/db/schema";
 import { approveHoursBulk, type BulkApproval } from "@/lib/domain/hours";
 import { voidHours } from "@/lib/domain/hours-admin";
+import { addDaysToKey, amsterdamDayKey, dutchInputValue } from "@/lib/dutch-time";
 
 import { useDatabase } from "../_support/db";
 import { redirectOf, signIn } from "../_support/factories";
@@ -41,10 +42,10 @@ const statusOf = async (id: string) =>
 
 /** Press a button on the detail page and see the page it leads to. */
 async function pressOnDetail(id: string, action: string, fields: Record<string, string> = {}) {
-  const to = new URL(
-    await redirectOf(actionOn(await detail(id), action)(form({ hoursId: id, ...fields }))),
-    "https://app.test.invalid",
-  );
+  const press = actionOn(await detail(id), action);
+  const typed = form({ hoursId: id, ...fields });
+  // An action behind a form that can answer gets that answer first.
+  const to = new URL(await redirectOf(press.length > 1 ? press(null, typed) : press(typed)), "https://app.test.invalid");
   const query = Object.fromEntries(to.searchParams);
   return { to: to.pathname, text: read(to.pathname.endsWith(id) ? await detail(id, query) : await queue(query)) };
 }
@@ -194,6 +195,88 @@ test("hours sent back from the detail page: both sides hear the reason and the d
   assert.match((await pressOnDetail(short.hours.id, "reject", { adminNotes: "nee" })).text, /minimaal 5 tekens/);
 });
 
+/** Save the fields of the detail page, with `more` changed. */
+async function edit(job: Awaited<ReturnType<typeof signed>>, more: Record<string, string>) {
+  const { hours } = job;
+  return pressOnDetail(hours.id, "editHours", {
+    startedAt: dutchInputValue(hours.startedAt), endedAt: dutchInputValue(hours.endedAt), breakMinutes: String(hours.breakMinutes), ...more,
+  });
+}
+const rowOf = async (id: string) => (await db.select().from(shiftHours).where(eq(shiftHours.id, id)))[0]!;
+
+test("the client signs again when the office changes signed hours", async () => {
+  const owner = await signIn({ role: "owner" });
+  const job = await signed({ clientSignedBy: owner.id });
+  const after = await edit(job, { endedAt: "2026-10-12T17:30" });
+  assert.match(after.text, /De klant moet opnieuw tekenen en krijgt daar bericht van/);
+  const row = await rowOf(job.hours.id);
+  assert.deepEqual([row.status, row.clientSignedAt, row.clientSignedBy, row.workedMinutes], ["submitted", null, null, 450]);
+  assert.deepEqual(mails.map((m) => [m.to[0], m.subject.split(" — ")[0]]), [[job.client.email, "Uren te ondertekenen"]]);
+  // The signature that was there is kept where it can be looked up.
+  const [audit] = await db.select().from(auditLog).where(eq(auditLog.action, "shift_hours.admin_edited"));
+  const before = audit!.before as { status: string; clientSignedBy: string; workedMinutes: number };
+  assert.deepEqual([before.status, before.clientSignedBy, before.workedMinutes], ["client_signed", owner.id, 480]);
+});
+
+test("the signature stays when the client agreed, and the log says who and when", async () => {
+  await signIn({ role: "owner" });
+  const job = await signed();
+  const page = await detail(job.hours.id);
+  const half = await actionOn(page, "editHours")(
+    null,
+    form({ hoursId: job.hours.id, startedAt: "2026-10-12T10:00", endedAt: "2026-10-12T17:30", signed: "agreed", agreedBy: "", agreedOn: "" }),
+  );
+  assert.match(String(half), /Wie is akkoord: vul dit veld in\. Op welke dag: vul dit veld in\./);
+  for (const agreedOn of [addDaysToKey(amsterdamDayKey(new Date()), 1), "2026-02-30"]) {
+    const answer = await actionOn(page, "editHours")(
+      null,
+      form({ hoursId: job.hours.id, startedAt: "2026-10-12T10:00", endedAt: "2026-10-12T17:30", signed: "agreed", agreedBy: "Bedrijfsleider", agreedOn }),
+    );
+    assert.match(String(answer), /Op welke dag: kies vandaag of een dag die geweest is\./, agreedOn);
+  }
+  await edit(job, { endedAt: "2026-10-12T17:30", signed: "agreed", agreedBy: "Bedrijfsleider", agreedOn: "2026-10-13" });
+  const row = await rowOf(job.hours.id);
+  assert.deepEqual([row.status, row.workedMinutes], ["client_signed", 450]);
+  assert.ok(row.clientSignedAt);
+  assert.equal(mails.length, 0);
+  const [audit] = await db.select().from(auditLog).where(eq(auditLog.action, "shift_hours.admin_edited"));
+  assert.deepEqual((audit!.after as { clientAgreed: object }).clientAgreed, { who: "Bedrijfsleider", when: "2026-10-13" });
+});
+
+test("a rate that was missing, or another rate for the chef, needs no new signature", async () => {
+  await signIn({ role: "owner" });
+  const noRate = await signed({ clientRateCents: 0 });
+  assert.match((await edit(noRate, { clientRateEur: "45,00" })).text, /Uren bijgewerkt/);
+  const chefRate = await signed();
+  await edit(chefRate, { chefRateEur: "29,00", clientRateEur: "45,00" });
+  assert.deepEqual([await statusOf(noRate.hours.id), await statusOf(chefRate.hours.id)], ["client_signed", "client_signed"]);
+  const clientRate = await signed();
+  await edit(clientRate, { clientRateEur: "46,00" });
+  assert.equal(await statusOf(clientRate.hours.id), "submitted");
+});
+
+test("the office reads the surcharge before and after the approval, and that a failed approval did nothing", async () => {
+  await signIn({ role: "owner" });
+  await db.insert(surchargeRules).values({
+    code: "eve", label: "Avondtoeslag", kind: "time_window", startMinuteOfDay: 17 * 60, endMinuteOfDay: 23 * 60,
+    clientPctBps: 5000, chefPctBps: 5000, enabled: true,
+  });
+  const job = await signed();
+  assert.match(read(await detail(job.hours.id)), /Chef kost € 224,00 .*Bij het goedkeuren komt er met de regels van nu toeslag bij: voor de chef € 14,00, voor de klant € 22,50 \(Avondtoeslag, 60 min\)/);
+
+  await db.execute(sql`alter table shift_hour_surcharges add constraint no_store check (minutes < 0)`);
+  try {
+    assert.match((await pressOnDetail(job.hours.id, "approve")).text, /Goedkeuren is niet gelukt.*Er is niets goedgekeurd/);
+  } finally {
+    await db.execute(sql`alter table shift_hour_surcharges drop constraint no_store`);
+  }
+  assert.equal(await statusOf(job.hours.id), "client_signed");
+
+  await pressOnDetail(job.hours.id, "approve");
+  assert.match(read(await detail(job.hours.id)), /Chef kost € 238,00 Klant omzet € 382,50 .*Hierin zit toeslag: voor de chef € 14,00, voor de klant € 22,50 \(Avondtoeslag, 60 min\)/);
+  assert.match(read(await queue({ filter: "afgerond" })), /8 uur € 238,00 € 144,50/);
+});
+
 /* ---------- the queue ---------- */
 
 test("bulk approval does the good rows and names the others with the reason", async () => {
@@ -202,29 +285,41 @@ test("bulk approval does the good rows and names the others with the reason", as
   const gone = await signed();
   const noRate = await signed({ clientRateCents: 0 });
   const long = await signed({ endedAt: new Date("2026-10-12T17:00:00Z"), workedMinutes: 540 });
+  // The same number of hours as planned, but an hour later, and a break of an hour and a quarter.
+  const late = await signed({ startedAt: new Date("2026-10-12T09:00:00Z"), endedAt: new Date("2026-10-12T17:00:00Z") });
+  const pause = await signed({ breakMinutes: 75, workedMinutes: 405 });
+  // Half an hour at both ends and an hour of break is close enough.
+  good.push(
+    await signed({
+      startedAt: new Date("2026-10-12T08:30:00Z"), endedAt: new Date("2026-10-12T15:30:00Z"), breakMinutes: 60, workedMinutes: 360,
+    }),
+  );
   const chefNote = await signed({ chefNotes: "Was later klaar" });
   const clientNote = await signed({ clientNotes: "Klopt dit?" });
   const page = await queue();
+  assert.match(read(page), /einde 60 min later dan gepland/);
+  assert.match(read(page), /begin 60 min later dan gepland, einde 60 min later dan gepland/);
+  assert.match(read(page), /pauze van 75 min/);
   // Somebody else is faster with one of them.
   await db.update(shiftHours).set({ status: "admin_rejected" }).where(eq(shiftHours.id, gone.hours.id));
 
-  const jobs = [...good, gone, noRate, long, chefNote, clientNote];
+  const jobs = [...good, gone, noRate, long, late, pause, chefNote, clientNote];
   const result = (await actionOn(page, "bulkApprove")(
     null,
     form({ hoursId: jobs.map((j) => j.hours.id) }),
   )) as BulkApproval;
 
-  assert.equal(result.approved, 2);
+  assert.equal(result.approved, 3);
   for (const job of good) assert.equal(await statusOf(job.hours.id), "admin_approved");
-  for (const job of [noRate, long, chefNote, clientNote]) {
+  for (const job of [noRate, long, late, pause, chefNote, clientNote]) {
     assert.equal(await statusOf(job.hours.id), "client_signed");
   }
   assert.equal(await statusOf(gone.hours.id), "admin_rejected");
   assert.ok(revalidated.includes("/admin/business/hours"));
 
   const text = read(createElement(ApprovalResult, { result }));
-  assert.match(text, /2 uurbriefjes goedgekeurd/);
-  assert.match(text, /5 uurbriefjes overgeslagen/);
+  assert.match(text, /3 uurbriefjes goedgekeurd/);
+  assert.match(text, /7 uurbriefjes overgeslagen/);
   const says = (job: typeof gone, why: string) =>
     assert.ok(
       text.includes(`${job.chef.fullName} · ${job.client.companyName} · maandag 12 oktober: ${why}`),
@@ -232,7 +327,8 @@ test("bulk approval does the good rows and names the others with the reason", as
     );
   says(gone, "De status is intussen veranderd");
   says(noRate, "Er ontbreekt een tarief");
-  says(long, "De gewerkte tijd wijkt meer dan 30 minuten af");
+  const deviates = "Het begin of het einde ligt meer dan 30 minuten naast de planning, of de pauze is langer dan een uur";
+  for (const job of [long, late, pause]) says(job, deviates);
   says(chefNote, "De chef heeft er een opmerking bij gezet");
   says(clientNote, "De klant heeft er een opmerking bij gezet");
 });

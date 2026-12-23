@@ -39,6 +39,18 @@ const SEGMENT_LABELS: Record<string, string> = {
   michelin: "Michelin",
 };
 
+/** placement_status enum, for the office. Source: schema `placementStatusEnum`. */
+const PLACEMENT_STATUS_LABELS: Record<string, string> = {
+  draft: "Concept",
+  proposed: "Gevraagd",
+  accepted: "Zei ja",
+  rejected: "Afgewezen",
+  confirmed: "Bevestigd",
+  completed: "Afgerond",
+  cancelled: "Geannuleerd",
+  no_show: "Niet verschenen",
+};
+
 /** snake_case → "Snake case" — graceful fallback for unknown / free-text values. */
 function humanize(value: string): string {
   const s = value.replace(/_/g, " ").trim();
@@ -59,6 +71,10 @@ export function formatSegment(value: string | null | undefined): string {
   if (!value) return "";
   return Object.hasOwn(SEGMENT_LABELS, value) ? SEGMENT_LABELS[value]! : humanize(value);
 }
+
+/** Where a chef stands on a shift, for the office (e.g. "accepted" → "Zei ja"). */
+export const formatPlacementStatus = (value: string): string =>
+  Object.hasOwn(PLACEMENT_STATUS_LABELS, value) ? PLACEMENT_STATUS_LABELS[value]! : "Onbekend";
 
 /** Client type — free text in the DB; map known segment-like values, else humanize. */
 export function formatClientType(value: string | null | undefined): string {

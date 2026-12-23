@@ -111,9 +111,10 @@ test("two colleagues have the form open: what the first one saved stays", async 
 });
 
 test("a planner cannot open or save them, and nobody can while viewing as somebody else", async () => {
-  await signIn({ role: "owner", grants: ["settings.write"] });
+  const me = await signIn({ role: "owner", grants: ["settings.write"] });
   const page = await openPage();
   cookieJar.set("cs_impersonate_target", "somebody");
+  cookieJar.set("cs_impersonate_actor", me.id);
   assert.match(await save({ ...COMPANY, ibanAgain: COMPANY.iban }, page), /niets opgeslagen.*meekijkt/);
   cookieJar.clear();
 

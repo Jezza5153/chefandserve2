@@ -7,6 +7,7 @@
  * one surface per follow-up so we never ship a half-translated screen.
  */
 import { EURO_ERRORS } from "@/lib/euro";
+import { humanNextAction, humanStatus } from "@/lib/hours-labels";
 
 export const nl = {
   language: {
@@ -31,6 +32,13 @@ export const nl = {
     amountError: "Er ging iets mis — controleer het bedrag en probeer opnieuw.",
     // Per code of `parseEuroCents`.
     amountProblem: EURO_ERRORS,
+    amountZero: "Vul een bedrag in dat hoger is dan nul.",
+    amountTooHigh: "Dit bedrag is hoger dan je hier kunt aanvragen. Kijk of het klopt. Klopt het? Bel dan kantoor.",
+    pageLoading: "Even geduld, de pagina wordt geladen.",
+    questions: "Vragen of haast?",
+    signOut: "Uitloggen",
+    signOutFailed:
+      "Je bent nog niet uitgelogd. Wat op dit toestel bewaard was, is al gewist. Kijk of je verbinding hebt en probeer het opnieuw.",
     noChefProfile: "Geen chef-profiel gekoppeld aan dit account.",
     aClient: "een klant",
   },
@@ -59,6 +67,11 @@ export const nl = {
     calendarFeed: "Agenda-feed",
     onboarding: "Onboarding",
     privacy: "Privacy",
+  },
+  /** "Vandaag" on the chef's home. The rest of that page is not in here yet. */
+  today: {
+    callClient: "Bel klant",
+    notConfirmed: "Kantoor bevestigt deze dienst nog. Daarna krijg je bericht.",
   },
   earnings: {
     eyebrow: "Verdiensten",
@@ -143,7 +156,11 @@ export const nl = {
     submitClaim: "Declaratie indienen",
     yourRequests: "Je verzoeken",
     vacationItem: "Vakantiegeld",
+    timeOffItem: "Vrije dagen",
     receiptLabel: "Bon (foto, optioneel)",
+    vacationExample: "bijv. 150,00",
+    claimExample: "bijv. 12,50",
+    reason: "Reden: {note}",
     categories: {
       reiskosten: "Reiskosten",
       parkeren: "Parkeren",
@@ -183,12 +200,34 @@ export const nl = {
     buttonEdit: "Pas aan →",
     waitingOnOthers: "Wachten op anderen",
     completedThisMonth: "Afgerond deze maand",
+    rateUnknown: "tarief nog niet bekend",
     emptyHeading: "Geen uren om in te dienen",
     emptyDescription: "Na je shift verschijnt hier automatisch je urenbriefje.",
     profileNotFound: "Geen profiel gevonden",
     profileNotFoundBody:
       "Er is nog geen chef-profiel aan je account gekoppeld. Stuur een berichtje naar Maarten of Gina.",
     accessDenied: "Geen toegang.",
+    /** The words of `humanStatus` for a chef. */
+    statusWords: {
+      draft: humanStatus("draft", "chef"),
+      submitted: humanStatus("submitted", "chef"),
+      client_signed: humanStatus("client_signed", "chef"),
+      client_rejected: humanStatus("client_rejected", "chef"),
+      admin_approved: humanStatus("admin_approved", "chef"),
+      admin_rejected: humanStatus("admin_rejected", "chef"),
+      exported: humanStatus("exported", "chef"),
+      void: humanStatus("void", "chef"),
+    },
+    nextStep: {
+      draft: humanNextAction("draft", "chef"),
+      submitted: humanNextAction("submitted", "chef"),
+      client_signed: humanNextAction("client_signed", "chef"),
+      client_rejected: humanNextAction("client_rejected", "chef"),
+      admin_approved: humanNextAction("admin_approved", "chef"),
+      admin_rejected: humanNextAction("admin_rejected", "chef"),
+      exported: humanNextAction("exported", "chef"),
+      void: humanNextAction("void", "chef"),
+    },
     // detail page
     detailTitle: "Uren invullen",
     backLink: "← Mijn uren",
@@ -436,6 +475,9 @@ export const nl = {
     errReasonRequired: "Kies een reden en licht die kort toe (minimaal 5 tekens).",
     errCannotCancel: "Deze shift kun je niet meer annuleren.",
     errStale: "Status is in de tussentijd veranderd.",
+    errSignal: "Je bericht is niet aangekomen. Heb je ons nu nodig?",
+    offline:
+      "Geen verbinding. Dit is de stand van {time}. Antwoorden of iets doorgeven kan pas als je weer verbinding hebt.",
     errPast: "Deze dienst is al begonnen of voorbij. Je kunt hem niet meer aannemen.",
     errExpired:
       "De reactietijd voor dit aanbod is voorbij. Wil je de dienst toch? Bel of mail Chef & Serve: is hij nog vrij, dan krijg je een nieuw aanbod.",
@@ -448,11 +490,17 @@ export const nl = {
     rowWhen: "Wanneer",
     rowLocation: "Locatie",
     rowCompensation: "Vergoeding",
-    ratePerHour: "€{rate} per uur",
+    ratePerHour: "{rate} per uur",
     ratePending: "Nog te bevestigen door Chef & Serve",
     infoFromStaff: "Info van Chef & Serve",
+    practical: "Praktisch",
+    practicalLines: {
+      arrivalInstructions: "Waar meld je je",
+      parkingInfo: "Parkeren",
+      dressCodeDefault: "Wat draag je",
+      bringAlong: "Wat neem je mee",
+    },
     briefLabel: "Brief",
-    dressCode: "Dresscode",
     language: "Taal",
     minExperience: "Min. ervaring",
     yearsValue: "{years} jaar",
@@ -575,6 +623,7 @@ export const nl = {
     flashSaved: "✓ Profiel opgeslagen.",
     flashRequested: "✓ Verzoek verstuurd naar Chef & Serve.",
     errIncomplete: "Vul alle velden in (toelichting min 5 tekens).",
+    errTooLong: "{field}: dit is te lang. Het mag hooguit {max} tekens zijn.",
     errBadRate: "Tarief klopt niet — max moet groter of gelijk aan min zijn.",
     detailsHeading: "Mijn gegevens & werkprofiel",
     emailLabel: "E-mail",
@@ -664,6 +713,8 @@ export const nl = {
     title: "Mijn agenda — abonneer op je telefoon",
     intro:
       "Krijg al je bevestigde shifts automatisch in je telefoon-agenda. Wijzigen of annuleren? Je agenda werkt zichzelf bij.",
+    open: "Openen in je agenda",
+    openHint: "Je telefoon vraagt of je op deze agenda wilt abonneren. Gebeurt er niets? Volg dan de stappen hieronder.",
     howTo: "Hoe abonneer ik?",
     stepCopy: "Kopieer de URL hierboven.",
     iphoneLabel: "iPhone:",
@@ -715,13 +766,23 @@ export const nl = {
     intro:
       "Je contract, loonstroken, jaaropgave, ID en certificaten op één plek. Het kantoor zet betaaldocumenten hier neer; jij kunt zelf documenten toevoegen.",
     deleted: "Document verwijderd.",
+    notDeleted: {
+      checked: "Dit document is niet verwijderd: kantoor heeft het al gecontroleerd. Klopt het niet meer?",
+      office: "Dit document is niet verwijderd: kantoor heeft het hier neergezet. Klopt het niet?",
+      gone: "Dit document stond er al niet meer. Je hoeft niets te doen.",
+    },
+    locked: "Een document van kantoor, of een dat al gecontroleerd is, kun je niet zelf verwijderen. Klopt er iets niet?",
+    kind: "Soort document",
+    passport: "Paspoort (de pagina met je foto)",
     addDoc: "Document toevoegen",
     yourDocs: "Je documenten",
     empty:
       "Nog geen documenten. Voeg er hierboven een toe, of wacht tot het kantoor je loonstrook of contract plaatst.",
     verified: "✓ geverifieerd",
     view: "Bekijk",
-    delete: "Verwijder",
+    delete: "Verwijderen",
+    deleteSure: "Dan zien jij en kantoor dit document niet meer.",
+    deleteYes: "Ja, verwijder",
     expired: "Verlopen — upload een nieuwe",
     expiresIn: "Verloopt over {days} {unit}",
     dayOne: "dag",
@@ -737,6 +798,20 @@ export const nl = {
       bank_card: "Bankpas",
       other: "Overig",
     },
+  },
+  upload: {
+    label: "Kies een bestand",
+    hint: "Hoogstens {mb} MB. Een PDF of een foto (JPG, PNG, WebP of HEIC).",
+    hintPdf: "Hoogstens {mb} MB. Alleen een PDF.",
+    busy: "Bestand wordt verstuurd: {progress}%",
+    wait: "Wacht tot het bestand verstuurd is. Verstuur daarna het formulier.",
+    failed: "Het bestand is niet aangekomen. Kies het opnieuw.",
+    failedOptional: "Het bestand is niet aangekomen. Kies het bestand opnieuw, of verstuur zonder bestand.",
+    without: "Verder zonder bestand",
+    remove: "Bestand weghalen",
+    unavailable: "Een bestand versturen kan nu niet. Bel of mail kantoor.",
+    wrongType: "Dit soort bestand kan niet. Kies een PDF of een foto (JPG, PNG, WebP of HEIC).",
+    tooBig: "Dit bestand is te groot ({size} MB). Het mag hoogstens {mb} MB zijn.",
   },
   onboarding: {
     profileMissing: "Profiel ontbreekt",

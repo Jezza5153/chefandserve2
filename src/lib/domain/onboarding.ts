@@ -15,11 +15,13 @@ import { and, eq, isNull } from "drizzle-orm";
 
 import { recordAuditCore, stampFromRequest } from "@/lib/audit";
 import { db } from "@/lib/db/client";
-import { withTx } from "@/lib/db/tx";
+import { withTx, type TxConn } from "@/lib/db/tx";
 import { chefDocuments, chefFieldValues, chefs } from "@/lib/db/schema";
 import { encryptPii } from "@/lib/crypto";
 import { recordConsent } from "@/lib/consent";
+import { countingTypes, ID_COPIES, paperState } from "@/lib/domain/chef-papers";
 import { flattenFields, getPublishedForm } from "@/lib/domain/forms";
+import { amsterdamDayKey } from "@/lib/dutch-time";
 import { getSystemBinding } from "@/lib/forms/system-bindings";
 import { maskPiiHint, toColumnValue, toEavValue } from "@/lib/forms/serialization";
 import { validateForm } from "@/lib/forms/validation";
@@ -39,16 +41,41 @@ export async function getChefByUserId(userId: string): Promise<ChefRow | null> {
   return row ?? null;
 }
 
-/** Latest non-deleted document per type for a chef. */
-async function docsByType(chefId: string): Promise<Map<string, { filename: string }>> {
-  const rows = await db
-    .select({ type: chefDocuments.type, filename: chefDocuments.filename, createdAt: chefDocuments.createdAt })
+const papersOf = (chefId: string, conn: typeof db | TxConn = db) =>
+  conn
+    .select({
+      type: chefDocuments.type,
+      status: chefDocuments.status,
+      expiresAt: chefDocuments.expiresAt,
+      filename: chefDocuments.filename,
+    })
     .from(chefDocuments)
     .where(and(eq(chefDocuments.chefId, chefId), isNull(chefDocuments.deletedAt)))
-    .orderBy(chefDocuments.createdAt);
-  const map = new Map<string, { filename: string }>();
-  for (const r of rows) map.set(r.type, { filename: r.filename }); // last (newest) wins
-  return map;
+    .orderBy(chefDocuments.createdAt, chefDocuments.id);
+
+/**
+ * The documents this form does not have to ask for, with the newest file of each kind. A copy that waits
+ * for the office is sent; one that was refused or ran out has to come again.
+ */
+async function docsByType(chefId: string): Promise<Map<string, { filename: string | null }>> {
+  const papers = await papersOf(chefId);
+  const today = amsterdamDayKey(new Date());
+  const files = new Map<string, string>();
+  for (const paper of papers) {
+    const state = paperState(paper, today);
+    if (state === "open" || state === "approved") files.set(paper.type, paper.filename);
+  }
+  const sent = countingTypes(papers, today, { onlyChecked: false });
+  // An approved passport is front and back at once: then that is the file the chef sees there.
+  return new Map([...sent].map((type) => [type, { filename: files.get(type) ?? files.get("id_document") ?? null }]));
+}
+
+/** The office read the last day from an ID that is still valid. */
+async function idIsChecked(chefId: string, tx: TxConn): Promise<boolean> {
+  const today = amsterdamDayKey(new Date());
+  return (await papersOf(chefId, tx)).some(
+    (paper) => ID_COPIES.includes(paper.type) && paper.expiresAt && paperState(paper, today) === "approved",
+  );
 }
 
 /** Build the prefill state for the wizard. Never sends encrypted plaintext. */
@@ -174,6 +201,11 @@ async function persist(
   action: string,
 ): Promise<void> {
   await withTx(async (tx) => {
+    if ("idExpiresAt" in chefsUpdate) {
+      // In turn with a colleague who approves the ID at this moment.
+      await tx.select({ id: chefs.id }).from(chefs).where(eq(chefs.id, chef.id)).for("update");
+      if (await idIsChecked(chef.id, tx)) delete chefsUpdate.idExpiresAt;
+    }
     await tx
       .update(chefs)
       .set({ ...chefsUpdate, ...extraChefSet, updatedAt: new Date() } as Partial<typeof chefs.$inferInsert>)

@@ -5,9 +5,11 @@ import { test } from "node:test";
 import { eq } from "drizzle-orm";
 
 import * as payments from "@/app/(admin)/admin/business/betalingen/actions";
-import { GET as downloadBankFile } from "@/app/(admin)/admin/business/betalingen/[id]/sepa.xml/route";
+import { POST as downloadBankFile } from "@/app/(admin)/admin/business/betalingen/[id]/sepa.xml/route";
 import BetalingenPage from "@/app/(admin)/admin/business/betalingen/page";
 import { decideAction } from "@/app/(admin)/admin/business/chef-invoices/actions";
+import ChefRequestsPage from "@/app/(admin)/admin/business/chef-requests/page";
+import HoursDetailPage from "@/app/(admin)/admin/business/hours/[id]/page";
 import ChefInvoicesPage from "@/app/(admin)/admin/business/chef-invoices/page";
 import * as invoicing from "@/app/(admin)/admin/business/invoices/actions";
 import { INVOICE_ANSWERS } from "@/app/(admin)/admin/business/invoices/answers";
@@ -15,23 +17,28 @@ import InvoicePage from "@/app/(admin)/admin/business/invoices/[id]/page";
 import InvoicesPage from "@/app/(admin)/admin/business/invoices/page";
 import * as payroll from "@/app/(admin)/admin/business/payroll/actions";
 import PayrollPage from "@/app/(admin)/admin/business/payroll/page";
+import { nextBankDay } from "@/lib/bank-days";
 import { encryptPii } from "@/lib/crypto";
 import { db } from "@/lib/db/client";
 import {
   betaalbatches,
+  chefExpenseClaims,
   chefInvoices,
   clients,
   invoiceLines,
   invoices,
   payrollBatches,
+  shiftHourCorrections,
   shiftHours,
+  userPermissions,
 } from "@/lib/db/schema";
+import { addDaysToKey, amsterdamDayKey } from "@/lib/dutch-time";
 
 import { useDatabase } from "../_support/db";
 import { makeChef, redirectOf, signIn } from "../_support/factories";
 import { cookieJar, mails } from "../_support/preload";
 import { fillCompany } from "./_company";
-import { form, makeWorkedJob, show } from "./_hours";
+import { actionOn, form, makeWorkedJob, show } from "./_hours";
 
 useDatabase();
 
@@ -39,6 +46,8 @@ const VIEWER = {
   role: "boekhouder",
   grants: ["cockpit.read", "invoices.read", "payroll.read", "payroll.export", "hours.read"],
 };
+/** The bank works on this day. */
+const payDay = nextBankDay(addDaysToKey(amsterdamDayKey(new Date()), 1));
 const october = { periodStart: "2026-10-01", periodEnd: "2026-10-31" };
 const props = <T extends object>(query: T) => ({ searchParams: Promise.resolve(query) });
 
@@ -85,10 +94,15 @@ async function office() {
     .returning();
   const [payment] = await db
     .insert(betaalbatches)
-    .values({ nummer: "BET-2026-0009", status: "generated", uitvoerDatum: "2026-11-02" })
+    .values({ nummer: "BET-2026-0009", status: "generated", uitvoerDatum: payDay })
+    .returning();
+  const [claim] = await db
+    .insert(chefExpenseClaims)
+    .values({ chefId: job.chef.id, category: "parkeren", amountCents: 1250, status: "approved" })
     .returning();
   return {
     clientId: job.client.id,
+    claimId: claim!.id,
     invoiceId: invoice!.id,
     draftId: draft!.id,
     issuedId: issued!.id,
@@ -113,15 +127,16 @@ const everyAction = (o: Office): Record<string, () => Promise<unknown>> => ({
   "make a payroll batch": () => payroll.createBatchAction(form(october)),
   "close a payroll batch": () => payroll.markExportedAction(form({ batchId: o.batchId })),
   "cancel a payroll batch": () => payroll.cancelBatchAction(form({ batchId: o.batchId })),
+  "settle a claim outside the system": () => payroll.settleClaimAction(form({ claimId: o.claimId })),
   "approve a chef invoice": () => decideAction(form({ id: o.submittedId, decision: "approved" })),
   "reject a chef invoice": () => decideAction(form({ id: o.submittedId, decision: "rejected" })),
   "mark a chef invoice paid": () => decideAction(form({ id: o.approvedId, decision: "paid" })),
   "make a payment batch": () =>
-    payments.batchAanmaken(form({ factuur: o.approvedId, uitvoerDatum: "2026-11-02" })),
+    payments.batchAanmaken(form({ factuur: o.approvedId, uitvoerDatum: payDay })),
   "confirm a payment batch": () => payments.betaaldMarkeren(form({ batchId: o.paymentId })),
   "cancel a payment batch": () => payments.batchAnnuleren(form({ batchId: o.paymentId })),
   "make the bank file": () =>
-    downloadBankFile(new Request("https://app.test.invalid"), { params: Promise.resolve({ id: o.paymentId }) }),
+    downloadBankFile(new Request("https://app.test.invalid", { method: "POST" }), { params: Promise.resolve({ id: o.paymentId }) }),
 });
 
 /** Everything the actions can change. */
@@ -130,6 +145,7 @@ const books = async () => ({
   lines: await db.select().from(invoiceLines),
   hours: await db.select().from(shiftHours),
   payroll: await db.select().from(payrollBatches),
+  claims: await db.select().from(chefExpenseClaims),
   chefInvoices: await db.select().from(chefInvoices).orderBy(chefInvoices.amountCents),
   payments: await db.select().from(betaalbatches).orderBy(betaalbatches.nummer),
 });
@@ -177,7 +193,7 @@ const allPages = async (o: Office) => {
   ];
   return pages.map(show);
 };
-/** What a person can press: submit buttons and the bank file. */
+/** What a person can press. */
 const pressable = (html: string) =>
   [...html.matchAll(/<(button|a)\b[^>]*>([\s\S]*?)<\/\1>/g)].map((m) => m[2]!.replace(/<!-- -->/g, "").trim());
 
@@ -250,11 +266,30 @@ test("approving a chef invoice and paying it are separate rights", async () => {
   assert.doesNotMatch(show(await ChefInvoicesPage(props({}))), /Markeer betaald/);
 });
 
+test("deciding on a claim is for who may pay, and correcting hours for who may approve them", async () => {
+  const owner = await signIn({ role: "owner" });
+  const { hours, chef } = await makeWorkedJob();
+  const [claim] = await db.insert(chefExpenseClaims).values({ chefId: chef.id, category: "ov", amountCents: 900 }).returning();
+  const decide = actionOn(await ChefRequestsPage(props({})), "decideExpense");
+  const correct = actionOn(await HoursDetailPage({ params: Promise.resolve({ id: hours.id }), ...props({}) }), "correctHours");
+  // The pages were open when these two rights were taken away; reading and the rights next to them stay.
+  await db.insert(userPermissions).values([
+    { userId: owner.id, resource: "payroll", action: "write", effect: "revoke" },
+    { userId: owner.id, resource: "hours", action: "approve", effect: "revoke" },
+  ]);
+  const home = "/admin/business";
+  assert.equal(await redirectOf(decide(null, form({ id: claim!.id, decision: "approved" }))), home);
+  assert.equal(await redirectOf(correct(null, form({ hoursId: hours.id, step: "preview" }))), home);
+  assert.equal((await db.select().from(chefExpenseClaims))[0]!.status, "pending");
+  assert.deepEqual(await db.select().from(shiftHourCorrections), []);
+});
+
 test("money stays put while viewing as somebody else", async () => {
   const o = await office();
-  await signIn({ role: "owner" });
+  const me = await signIn({ role: "owner" });
   const before = await books();
   cookieJar.set("cs_impersonate_target", "somebody");
+  cookieJar.set("cs_impersonate_actor", me.id);
   for (const [name, act] of Object.entries(everyAction(o))) {
     await assert.rejects(act(), /IMPERSONATION_DESTRUCTIVE_BLOCKED/, name);
   }

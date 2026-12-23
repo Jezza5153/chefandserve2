@@ -3,8 +3,8 @@
  * human: the assistant inherits exactly the inbox-access mapping (/admin/system/inboxen) of
  * whoever is chatting — a planner's AI never surfaces the owners' mailboxes; owners see per
  * their own grants (+ stray mail); super_admin sees everything. Returns sender + subject +
- * classification + inbox label — NEVER the raw body (untrusted content stays out of the
- * model's context; open the mail itself for the full text).
+ * classification + inbox label + the id of the chef or klant — NEVER the raw body (untrusted
+ * content stays out of the model's context; open the mail itself for the full text).
  */
 import { z } from "zod";
 

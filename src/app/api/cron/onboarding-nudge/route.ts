@@ -18,7 +18,7 @@ import { NextResponse } from "next/server";
 import { and, eq, gt, inArray } from "drizzle-orm";
 
 import { sweepClientOnboarding } from "@/lib/ai/read-model/client-onboarding";
-import { sweepChefOnboarding } from "@/lib/ai/read-model/onboarding";
+import { missingFromChef, sweepChefOnboarding } from "@/lib/ai/read-model/onboarding";
 import { db } from "@/lib/db/client";
 import { chefs, clients, notifications } from "@/lib/db/schema";
 import { env } from "@/lib/env";
@@ -86,12 +86,13 @@ export async function GET(req: Request): Promise<Response> {
     const skip = await recentlyNudged(targets, CHEF_NUDGE);
     for (const c of chefSweep) {
       const userId = userByChef.get(c.chefId);
-      if (!userId || skip.has(userId)) continue;
+      const missing = missingFromChef(c);
+      if (!userId || skip.has(userId) || missing.length === 0) continue;
       const res = await createNotification({
         userId,
         type: CHEF_NUDGE,
         title: "Maak je profiel compleet",
-        body: `Je mist nog: ${c.missing.join(", ")}. Vul deze aan zodat we je kunnen inplannen én uitbetalen.`,
+        body: `Je mist nog: ${missing.join(", ")}. Vul deze aan zodat we je kunnen inplannen én uitbetalen.`,
         actionUrl: "/chef/onboarding",
         entityType: "chefs",
         entityId: c.chefId,

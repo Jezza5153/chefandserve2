@@ -27,13 +27,12 @@ import {
   placements,
   shifts,
 } from "@/lib/db/schema";
+import { isIdentityPaper } from "@/lib/domain/chef-papers";
 import { logDownload } from "@/lib/download-log";
 import { hasPermission } from "@/lib/permissions";
 import { getDownloadUrl, r2IsConfigured } from "@/lib/r2";
 
 export const dynamic = "force-dynamic";
-
-const IDENTITY_PAPERS = ["id_document", "id_copy_front", "id_copy_back", "bsn_registration", "bank_card"];
 
 export async function GET(
   _request: Request,
@@ -71,7 +70,7 @@ export async function GET(
       resource: "chef_documents",
       resourceId: id,
       details: { chefId: doc.chefId, type: doc.type },
-      required: IDENTITY_PAPERS.includes(doc.type),
+      required: isIdentityPaper(doc.type),
     });
     if (stop) return stop;
     const answer = NextResponse.redirect(await getDownloadUrl(doc.r2Key), 302);

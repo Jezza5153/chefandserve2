@@ -4,8 +4,10 @@ import { ChefCard } from "@/components/ChefCard";
 import { fieldClass } from "@/components/forms/Fields";
 import type { ChefCardData } from "@/lib/domain/chef-cards";
 import { listVisibleComments } from "@/lib/domain/comments";
-import { formatChefRole } from "@/lib/labels";
+import { formatChefRole, formatPlacementStatus } from "@/lib/labels";
 import type { Chef, Placement } from "@/lib/db/schema";
+
+import { SubmitOnce } from "./SubmitOnce";
 
 type PlacementComment = Awaited<ReturnType<typeof listVisibleComments>>[number];
 
@@ -25,7 +27,7 @@ export function ExistingPlacements({
   completePlacementAction,
   chefValtUit,
   cards,
-  blockersFor,
+  checkOf,
 }: {
   existingPlacements: { placement: Placement; chef: Chef }[];
   commentsByPlacement: Map<string, PlacementComment[]>;
@@ -35,14 +37,14 @@ export function ExistingPlacements({
   completePlacementAction: (formData: FormData) => Promise<void>;
   chefValtUit: (formData: FormData) => Promise<void>;
   cards: Map<string, ChefCardData>;
-  /** What stands in the way of the next step. Not empty → it takes a reason. */
-  blockersFor: (chefId: string, step: "accept" | "confirm") => string[];
+  /** What stands in the way of the next step (it takes a reason, or is `final`), and what to know. */
+  checkOf: (chefId: string) => Check;
 }) {
   const nextStep = (p: Placement): NextStep | null =>
     p.status === "proposed"
-      ? { to: "accepted", cta: "Accepteren", blockers: blockersFor(p.chefId, "accept") }
+      ? { to: "accepted", cta: "Accepteren", ...checkOf(p.chefId) }
       : p.status === "accepted"
-        ? { to: "confirmed", cta: "Bevestigen", blockers: blockersFor(p.chefId, "confirm") }
+        ? { to: "confirmed", cta: "Bevestigen", ...checkOf(p.chefId) }
         : null;
   const now = new Date();
   // The chef can no longer accept this offer. Without a new one it stays stuck here.
@@ -135,8 +137,8 @@ export function ExistingPlacements({
                 )}
                 {/* DASH-PANIC: the 09:40 sick call. Reason is required — it decides
                     whether the chef's reliability score takes the hit (ziek/no-show)
-                    or not (anders: klant verzette, onze fout). Submitting lands
-                    straight in the dashboard fill drawer. */}
+                    or not (anders: klant verzette, onze fout). Submitting lands in the
+                    dashboard fill drawer, or here when somebody still has to be called. */}
                 {["accepted", "confirmed"].includes(placement.status) && (
                   <details className="relative">
                     <summary className="cursor-pointer list-none rounded-full border border-red-200 bg-white px-3 py-1.5 font-ui text-[11px] font-medium text-red-700 hover:bg-red-50">
@@ -161,19 +163,21 @@ export function ExistingPlacements({
                         placeholder="Notitie (optioneel)"
                         className={`${fieldClass} mt-2 placeholder-ink-500`}
                       />
-                      <button
-                        type="submit"
-                        className="mt-2 w-full rounded bg-red-700 px-3 py-2 font-ui text-[11px] font-semibold uppercase tracking-[0.12em] text-white hover:bg-red-800"
-                      >
+                      <SubmitOnce className="mt-2 w-full rounded bg-red-700 px-3 py-2 font-ui text-[11px] font-semibold uppercase tracking-[0.12em] text-white hover:bg-red-800">
                         Bevestig uitval → zoek vervanging
-                      </button>
+                      </SubmitOnce>
                     </form>
                   </details>
                 )}
               </div>
             </div>
 
-            {nextStep(placement)?.blockers.length ? (
+            {["proposed", "accepted", "confirmed"].includes(placement.status) && (
+              <LetOp warnings={checkOf(chef.id).warnings} />
+            )}
+            {nextStep(placement)?.final ? (
+              <NotPossible step={nextStep(placement)!.cta} blockers={nextStep(placement)!.blockers} />
+            ) : nextStep(placement)?.blockers.length ? (
               <OnlyWithReason
                 action={setPlacementStatus}
                 placementId={placement.id}
@@ -228,12 +232,9 @@ export function ExistingPlacements({
                     <option value="chef_visible">Zichtbaar voor chef</option>
                     <option value="internal">Interne notitie</option>
                   </select>
-                  <button
-                    type="submit"
-                    className="rounded-full bg-burgundy px-4 py-1.5 font-ui text-[10px] font-medium uppercase tracking-[0.15em] text-white hover:bg-burgundy-900"
-                  >
+                  <SubmitOnce className="rounded-full bg-burgundy px-4 py-1.5 font-ui text-[10px] font-medium uppercase tracking-[0.15em] text-white hover:bg-burgundy-900">
                     Plaats bericht
-                  </button>
+                  </SubmitOnce>
                 </div>
               </form>
             </div>
@@ -244,7 +245,28 @@ export function ExistingPlacements({
   );
 }
 
-type NextStep = { to: "accepted" | "confirmed"; cta: string; blockers: string[] };
+type Check = { blockers: string[]; warnings: string[]; final: boolean };
+type NextStep = Check & { to: "accepted" | "confirmed"; cta: string };
+
+/** What the office should know about this chef on this shift. It stops nothing. */
+export function LetOp({ warnings }: { warnings: string[] }) {
+  if (warnings.length === 0) return null;
+  return <p className="mt-2 text-xs text-amber-800">Let op: {warnings.join("; ")}</p>;
+}
+
+/** Something that no reason gets past. */
+export function NotPossible({ step, blockers }: { step: string; blockers: string[] }) {
+  return (
+    <div className="mt-3 rounded-lg border border-red-300 bg-red-50/50 p-3 text-sm text-red-700">
+      <p className="font-medium">{step} kan niet</p>
+      <ul className="mt-1 list-disc pl-5">
+        {blockers.map((b) => (
+          <li key={b}>{b}</li>
+        ))}
+      </ul>
+    </div>
+  );
+}
 
 /** What stands in the way of the next step, and the form to go on anyway. */
 function OnlyWithReason({
@@ -303,12 +325,9 @@ function PlacementAction({
     <form action={action}>
       <input type="hidden" name="placementId" value={placementId} />
       <input type="hidden" name="newStatus" value={newStatus} />
-      <button
-        type="submit"
-        className={`rounded-full border px-3 py-1.5 font-ui text-[10px] font-medium uppercase tracking-[0.15em] ${c}`}
-      >
+      <SubmitOnce className={`rounded-full border px-3 py-1.5 font-ui text-[10px] font-medium uppercase tracking-[0.15em] ${c}`}>
         {label}
-      </button>
+      </SubmitOnce>
     </form>
   );
 }
@@ -348,7 +367,7 @@ function PlacementStatusBadge({ status }: { status: string }) {
     <span
       className={`rounded-full px-2.5 py-1 font-ui text-[9px] font-medium uppercase tracking-wider ${tone}`}
     >
-      {status}
+      {formatPlacementStatus(status)}
     </span>
   );
 }

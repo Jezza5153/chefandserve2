@@ -9,7 +9,10 @@
  */
 import { NextResponse } from "next/server";
 
+import { memoryMiningEnabled } from "@/lib/ai/config";
+import { VIEWING_AS } from "@/lib/ai/runtime/agent";
 import { auth } from "@/lib/auth";
+import { isImpersonating } from "@/lib/domain/impersonation";
 import { hasRole } from "@/lib/permissions";
 import {
   acceptMemoryProposal,
@@ -18,8 +21,6 @@ import {
 } from "@/lib/domain/memory-proposals";
 
 export const dynamic = "force-dynamic";
-
-const enabled = () => process.env.AI_MEMORY_MINING_ENABLED === "true";
 
 async function ownerId(): Promise<string | Response> {
   const session = await auth();
@@ -31,7 +32,7 @@ async function ownerId(): Promise<string | Response> {
 export async function GET(): Promise<Response> {
   const id = await ownerId();
   if (id instanceof Response) return id;
-  if (!enabled()) return NextResponse.json({ proposals: [] });
+  if (!memoryMiningEnabled()) return NextResponse.json({ proposals: [] });
   const proposals = await listPendingProposals(id);
   return NextResponse.json({ proposals });
 }
@@ -42,7 +43,8 @@ export async function POST(req: Request): Promise<Response> {
   // Dark-launch parity with GET + the miner: when the flag is off the surface doesn't exist, so
   // never touch ai_memory_proposals (the table may not be in prod yet). Defense-in-depth — the UI
   // already hides the buttons when disabled.
-  if (!enabled()) return new NextResponse("Not Found", { status: 404 });
+  if (!memoryMiningEnabled()) return new NextResponse("Not Found", { status: 404 });
+  if (await isImpersonating()) return NextResponse.json({ ok: false, error: VIEWING_AS }, { status: 403 });
 
   let body: { id?: unknown; action?: unknown };
   try {

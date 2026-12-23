@@ -16,7 +16,14 @@ import { and, desc, eq, isNull, sql, type SQL } from "drizzle-orm";
 import { recordAuditFromRequest } from "@/lib/audit";
 import { db } from "@/lib/db/client";
 import { chefs, clientContacts, clients, inboundMessages, users } from "@/lib/db/schema";
-import { inboxLabelFor, inboxRecipients, matchesViewer } from "@/lib/domain/inboxes";
+import {
+  inboxLabelFor,
+  inboxRecipients,
+  matchesViewer,
+  maySeeMailTo,
+  viewerInboxWhere,
+  type ViewerInboxFilter,
+} from "@/lib/domain/inboxes";
 import { isUrgent } from "@/lib/domain/urgent-words";
 import { createNotification } from "@/lib/integrations/notifications";
 import { officeUserIds } from "@/lib/notifications";
@@ -161,7 +168,8 @@ export async function processInboundEmail(input: ProcessInboundInput): Promise<{
   // Notify — only for what matters (a known sender, or urgent/complaint from anyone).
   // Unknown-sender "other" (likely spam/newsletter) is stored but stays quiet.
   // Recipients: the members of the inbox this mail was addressed to (inbox-access mapping);
-  // nobody there → the office people set for this event, or else every owner.
+  // nobody there → the office people set for this event, or else every owner. Who of them may not see
+  // the mail itself only hears that there is one.
   let notified = false;
   if (!deduped && (matched || category === "urgent" || category === "complaint")) {
     let recipientIds = await inboxRecipients(input.to ?? null).catch(() => [] as string[]);
@@ -169,15 +177,19 @@ export async function processInboundEmail(input: ProcessInboundInput): Promise<{
     const who = m.userId ? `${m.label ?? email} (intern)` : (m.label ?? name ?? email);
     const tag = category === "complaint" ? "⚠ Klacht" : category === "urgent" ? "⏱ Spoed" : "Bericht";
     for (const userId of recipientIds) {
-      const res = await createNotification({
-        userId,
-        type: "inbound_message",
-        title: `${tag} van ${who}`,
-        body: subject ? `Onderwerp: "${subject}".` : "Nieuw binnengekomen bericht.",
-        actionUrl: "/admin/business/berichten",
-        entityType: m.chefId ? "chefs" : m.clientId ? "clients" : undefined,
-        entityId: m.chefId ?? m.clientId ?? undefined,
-      });
+      const about = (await maySeeMailTo(userId, input.to ?? null).catch(() => false))
+        ? {
+            title: `${tag} van ${who}`,
+            body: subject ? `Onderwerp: "${subject}".` : "Nieuw binnengekomen bericht.",
+            actionUrl: "/admin/business/berichten",
+            entityType: m.chefId ? "chefs" : m.clientId ? "clients" : undefined,
+            entityId: m.chefId ?? m.clientId ?? undefined,
+          }
+        : {
+            title: `${tag} in een mailbox waar je geen toegang toe hebt`,
+            body: "Daarom staat hier niet van wie het is of waar het over gaat. Vraag de beheerder om toegang.",
+          };
+      const res = await createNotification({ userId, type: "inbound_message", ...about });
       notified = notified || res.ok;
     }
   }
@@ -190,6 +202,8 @@ export type InboundListItem = {
   subject: string | null;
   category: InboundCategory;
   matchedTo: "chef" | "klant" | "intern" | null;
+  chefId: string | null;
+  clientId: string | null;
   /** Label of the configured inbox this mail belongs to (null = no configured inbox matches). */
   inbox: string | null;
   receivedAt: string;
@@ -215,15 +229,8 @@ export type InboundAdminRow = {
   createdAt: Date;
 };
 
-/** Admin (Berichten page) read: full rows incl. body, joined chef/klant names. */
-export async function listInboundAdmin(opts?: {
-  unhandledOnly?: boolean;
-  category?: InboundCategory;
-  limit?: number;
-}): Promise<InboundAdminRow[]> {
-  const conditions: SQL[] = [];
-  if (opts?.unhandledOnly) conditions.push(isNull(inboundMessages.handledAt));
-  if (opts?.category) conditions.push(eq(inboundMessages.category, opts.category));
+/** Full rows incl. body, joined chef/klant names, newest first. */
+async function adminRows(where: SQL | undefined, limit: number): Promise<InboundAdminRow[]> {
   const rows = await db
     .select({
       id: inboundMessages.id,
@@ -246,18 +253,63 @@ export async function listInboundAdmin(opts?: {
     .leftJoin(chefs, eq(inboundMessages.matchedChefId, chefs.id))
     .leftJoin(clients, eq(inboundMessages.matchedClientId, clients.id))
     .leftJoin(users, eq(inboundMessages.matchedUserId, users.id))
-    .where(conditions.length ? and(...conditions) : undefined)
-    .orderBy(desc(inboundMessages.createdAt))
-    .limit(Math.min(opts?.limit ?? 100, 200));
+    .where(where)
+    .orderBy(desc(inboundMessages.createdAt), desc(inboundMessages.id))
+    .limit(limit);
   return rows.map((r) => ({ ...r, category: r.category as InboundCategory }));
 }
 
-/** Mark a message afgehandeld (or reopen it). Audited; no message content in the audit. */
+/**
+ * Admin (Berichten page) read. Pass `viewer` for a list that a person sees: without it the rows of
+ * every mailbox come back, and what is thrown away afterwards has pushed other mail out of the limit.
+ * `olderThan` is the last message of the page before; anything else gives the newest.
+ */
+export async function listInboundAdmin(opts?: {
+  unhandledOnly?: boolean;
+  category?: InboundCategory;
+  limit?: number;
+  olderThan?: string;
+  viewer?: ViewerInboxFilter;
+}): Promise<InboundAdminRow[]> {
+  return adminRows(
+    and(
+      opts?.unhandledOnly ? isNull(inboundMessages.handledAt) : undefined,
+      opts?.category ? eq(inboundMessages.category, opts.category) : undefined,
+      opts?.viewer ? viewerInboxWhere(opts.viewer) : undefined,
+      opts?.olderThan && UUID.test(opts.olderThan)
+        ? sql`(${inboundMessages.createdAt}, ${inboundMessages.id}) < (select m.created_at, m.id from ${inboundMessages} m where m.id = ${opts.olderThan}::uuid)`
+        : undefined,
+    ),
+    Math.min(opts?.limit ?? 100, 200),
+  );
+}
+
+const UUID = /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
+
+/**
+ * One message, for a person who may see its mailbox. Null for every other id: whoever may not see it
+ * does not learn that it exists either.
+ */
+export async function inboundForViewer(args: {
+  id: string;
+  viewer: ViewerInboxFilter;
+}): Promise<InboundAdminRow | null> {
+  if (!UUID.test(args.id)) return null;
+  const [row] = await adminRows(eq(inboundMessages.id, args.id), 1);
+  return row && matchesViewer(row.toEmail, args.viewer) ? row : null;
+}
+
+/**
+ * Mark a message afgehandeld (or reopen it), only in a mailbox this person may see. Audited; no
+ * message content in the audit.
+ */
 export async function setInboundHandled(args: {
   id: string;
   handled: boolean;
   actorId: string;
+  viewer: ViewerInboxFilter;
 }): Promise<{ ok: boolean }> {
+  if (!(await inboundForViewer(args))) return { ok: false };
   const [row] = await db
     .update(inboundMessages)
     .set({ handledAt: args.handled ? new Date() : null })
@@ -276,18 +328,17 @@ export async function setInboundHandled(args: {
 
 /**
  * The AI's read surface — subject + classification only (never the raw untrusted body).
- * Pass `viewer` (the asking human's inbox filter) so the assistant inherits EXACTLY the same
+ * `viewer` is the asking human's inbox filter, so the assistant inherits EXACTLY the same
  * inbox access as the person asking: a planner's AI never sees the owners' boxes; the owners
- * see per their own grants (+ stray mail); super_admin sees all. No filter = unrestricted
- * (only for internal/cron callers — never for a chat surface).
+ * see per their own grants (+ stray mail); super_admin sees all. A caller without a person says
+ * so with `{ all: true }`, never for a chat surface.
  */
-export async function listRecentInbound(opts?: {
+export async function listRecentInbound(opts: {
   unhandledOnly?: boolean;
   limit?: number;
-  viewer?: import("@/lib/domain/inboxes").ViewerInboxFilter;
+  viewer: ViewerInboxFilter;
   inboxLabels?: { address: string; label: string }[];
 }): Promise<InboundListItem[]> {
-  const limit = Math.min(opts?.limit ?? 20, 50);
   const rows = await db
     .select({
       id: inboundMessages.id,
@@ -303,18 +354,18 @@ export async function listRecentInbound(opts?: {
       handledAt: inboundMessages.handledAt,
     })
     .from(inboundMessages)
-    .where(opts?.unhandledOnly ? isNull(inboundMessages.handledAt) : undefined)
+    .where(and(opts.unhandledOnly ? isNull(inboundMessages.handledAt) : undefined, viewerInboxWhere(opts.viewer)))
     .orderBy(desc(inboundMessages.createdAt))
-    .limit(limit);
-  const viewer = opts?.viewer;
-  const visible = viewer ? rows.filter((r) => matchesViewer(r.toEmail, viewer)) : rows;
-  return visible.map((r) => ({
+    .limit(Math.min(opts.limit ?? 20, 50));
+  return rows.map((r) => ({
     id: r.id,
     from: r.fromName ? `${r.fromName} <${r.fromEmail}>` : r.fromEmail,
     subject: r.subject,
     category: r.category as InboundCategory,
     matchedTo: r.chefId ? "chef" : r.clientId ? "klant" : r.userId ? "intern" : null,
-    inbox: opts?.inboxLabels ? inboxLabelFor(r.toEmail, opts.inboxLabels) : null,
+    chefId: r.chefId,
+    clientId: r.clientId,
+    inbox: opts.inboxLabels ? inboxLabelFor(r.toEmail, opts.inboxLabels) : null,
     receivedAt: r.createdAt.toISOString(),
     handled: r.handledAt != null,
   }));

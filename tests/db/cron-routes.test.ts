@@ -4,6 +4,8 @@ import { cronRequest } from "./_ops-settings";
 import assert from "node:assert/strict";
 import { beforeEach, test, type TestContext } from "node:test";
 
+import { eq } from "drizzle-orm";
+
 import { GET as preplan } from "@/app/api/cron/ai-preplan/route";
 import { GET as watchdog } from "@/app/api/cron/ai-watchdog/route";
 import { GET as clockoutDigest } from "@/app/api/cron/clockout-digest/route";
@@ -13,7 +15,7 @@ import { GET as onboardingNudge } from "@/app/api/cron/onboarding-nudge/route";
 import { GET as ragIngest } from "@/app/api/cron/rag-ingest/route";
 import { invalidateSettingCache } from "@/lib/business-settings";
 import { db } from "@/lib/db/client";
-import { businessSettings, notificationRoutes, notifications, roles, userRoles } from "@/lib/db/schema";
+import { businessSettings, chefDocuments, notificationRoutes, notifications, roles, userRoles } from "@/lib/db/schema";
 import { env } from "@/lib/env";
 import { invalidateCache } from "@/lib/notifications";
 
@@ -147,6 +149,39 @@ const news = {
   },
 };
 type News = keyof typeof news;
+
+/** A chef who sent in everything, except the copy of an ID. */
+const ALL_BUT_ID = {
+  firstName: "Chef", surname: "Een", dateOfBirth: "1990-01-01", bsnEncrypted: "x", ibanEncrypted: "x",
+  bankAccountHolderName: "Chef Een", idType: "passport", idNumberEncrypted: "x", idExpiresAt: "2090-01-01",
+  street: "Straat", houseNumber: "1", postcode: "1011 AB", applyingAs: "chef", employmentType: "payroll",
+} satisfies Parameters<typeof makeChef>[0];
+
+test("a chef is asked for what is missing, not for an ID that waits for the office", async (t) => {
+  process.env.ONBOARDING_NUDGE_ENABLED = "true";
+  const settings = env as Record<string, unknown>;
+  settings.DOCUMENT_REVIEW_REQUIRED = "true";
+  t.after(() => {
+    delete process.env.ONBOARDING_NUDGE_ENABLED;
+    settings.DOCUMENT_REVIEW_REQUIRED = undefined;
+  });
+  const chefWith = async (v: Parameters<typeof makeChef>[0], sent: ("id_copy_front" | "id_copy_back")[]) => {
+    const user = await makeUser({ kind: "chef", status: "active" });
+    const chef = await makeChef({ ...ALL_BUT_ID, userId: user.id, ...v });
+    for (const type of sent) await db.insert(chefDocuments).values({ chefId: chef.id, type, status: "uploaded", filename: "a.pdf", r2Key: crypto.randomUUID() });
+    return async () => (await db.select().from(notifications).where(eq(notifications.userId, user.id))).map((n) => n.body);
+  };
+  const waits = await chefWith({}, ["id_copy_front", "id_copy_back"]);
+  const waitsWithoutCity = await chefWith({ street: null }, ["id_copy_front", "id_copy_back"]);
+  const sentNothing = await chefWith({}, []);
+  assert.equal((await onboardingNudge(cronRequest())).status, 200);
+  assert.deepEqual(await waits(), []);
+  const [body, ...more] = await waitsWithoutCity();
+  assert.equal(more.length, 0);
+  assert.match(body!, /^Je mist nog: /);
+  assert.doesNotMatch(body!, /ID-kopie/);
+  assert.match((await sentNothing())[0]!, /^Je mist nog: .*ID-kopie/);
+});
 
 /** It happens, with two owners, and the job runs twice. */
 async function runTwice(t: TestContext, what: News, route?: { recipients: string[]; enabled: boolean }) {

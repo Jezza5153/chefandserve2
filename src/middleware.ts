@@ -5,6 +5,7 @@ import { auth } from "@/lib/auth";
 import { setupComplete } from "@/lib/auth-guard";
 import { isImpersonationDeniedPath } from "@/lib/impersonation-denylist";
 import { TWOFA_COOKIE_NAME, validateCookieValue } from "@/lib/totp-cookie";
+import { VIEW_AS_ACTOR, VIEW_AS_TARGET } from "@/lib/viewing-as";
 
 /**
  * Middleware — auth + role + 2FA gates.
@@ -58,7 +59,7 @@ export default auth(async (request: NextRequest & {
   }
 
   // Impersonation write-gate (broad write-impersonation — FLIPPED). While a
-  // super_admin views AS someone (cs_impersonate_target set), most writes are
+  // super_admin views AS someone (their own cookies are set), most writes are
   // allowed and audited as the impersonator (recordAuditFromRequest stamps
   // impersonator_user_id + after._imp). GENUINELY DESTRUCTIVE / irreversible /
   // sensitive-export ops stay blocked by the verified path+method denylist;
@@ -66,7 +67,8 @@ export default auth(async (request: NextRequest & {
   // for the path-shared actions this can't split. Stop lives at
   // /api/impersonate/* (not matched here), so it always works.
   if (
-    request.cookies.get("cs_impersonate_target")?.value &&
+    request.cookies.has(VIEW_AS_TARGET) &&
+    request.cookies.get(VIEW_AS_ACTOR)?.value === request.auth?.user?.id &&
     isImpersonationDeniedPath(path, request.method)
   ) {
     return NextResponse.json(

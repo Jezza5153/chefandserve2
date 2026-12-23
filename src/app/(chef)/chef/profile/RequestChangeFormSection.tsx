@@ -20,6 +20,7 @@ import { formatEuro } from "@/lib/hours-labels";
 import { formatChefRole } from "@/lib/labels";
 import { fill } from "@/lib/i18n/locales";
 import { useT } from "@/lib/i18n/LocaleProvider";
+import { LONGEST } from "@/lib/profile-limits";
 
 /** Vakniveau enum values (server-validated); labels come from the dict. */
 const VAKNIVEAU_VALUES = [
@@ -131,6 +132,7 @@ export function RequestChangeFormSection({ chef, requestAction }: Props) {
               <input
                 type="email"
                 name="proposed"
+                maxLength={LONGEST.email}
                 required
                 defaultValue={chef.email ?? ""}
                 className={inputCls}
@@ -142,6 +144,7 @@ export function RequestChangeFormSection({ chef, requestAction }: Props) {
               <input
                 type="text"
                 name="proposed"
+                maxLength={LONGEST.name}
                 required
                 defaultValue={chef.fullName}
                 className={inputCls}
@@ -156,6 +159,7 @@ export function RequestChangeFormSection({ chef, requestAction }: Props) {
               rows={3}
               required
               minLength={5}
+              maxLength={LONGEST.reason}
               placeholder={t.profileForm.reasonPlaceholder}
               className={`${inputCls} placeholder-ink-500`}
             />

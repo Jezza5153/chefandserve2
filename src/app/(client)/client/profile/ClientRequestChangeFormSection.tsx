@@ -14,7 +14,9 @@
 
 import { useState } from "react";
 
+import { AnswerForm } from "@/components/forms/AnswerForm";
 import { fieldClass } from "@/components/forms/Fields";
+import { LONGEST } from "@/lib/profile-limits";
 
 type Field =
   | "companyName"
@@ -35,7 +37,8 @@ type Props = {
     /** The login/auth email (lives on users, shown read-only here). */
     authEmail: string | null;
   };
-  requestAction: (formData: FormData) => Promise<void> | void;
+  /** Answers why a request is refused. */
+  requestAction: (formData: FormData) => Promise<string | null>;
 };
 
 const ROWS: Array<{ field: Exclude<Field, null>; label: string }> = [
@@ -94,8 +97,9 @@ export function ClientRequestChangeFormSection({ client, requestAction }: Props)
       </ul>
 
       {open !== null ? (
-        <form
-          action={requestAction}
+        <AnswerForm
+          key={open}
+          action={(_previous, formData) => requestAction(formData)}
           className="mt-4 rounded-lg border border-ink-200 bg-white p-4"
         >
           <input type="hidden" name="field" value={open} />
@@ -126,6 +130,7 @@ export function ClientRequestChangeFormSection({ client, requestAction }: Props)
               </span>
               <textarea
                 name="proposed"
+                maxLength={LONGEST.address}
                 rows={3}
                 required
                 defaultValue={client.billingAddress ?? ""}
@@ -141,6 +146,7 @@ export function ClientRequestChangeFormSection({ client, requestAction }: Props)
               <input
                 type="email"
                 name="proposed"
+                maxLength={LONGEST.email}
                 required
                 defaultValue={client.authEmail ?? ""}
                 className={inputCls}
@@ -154,6 +160,7 @@ export function ClientRequestChangeFormSection({ client, requestAction }: Props)
               <input
                 type="text"
                 name="proposed"
+                maxLength={open === "companyName" ? LONGEST.name : LONGEST.number}
                 required
                 defaultValue={currentFor(open) === "—" ? "" : currentFor(open)}
                 className={inputCls}
@@ -170,6 +177,7 @@ export function ClientRequestChangeFormSection({ client, requestAction }: Props)
               rows={3}
               required
               minLength={5}
+              maxLength={LONGEST.reason}
               placeholder="Bijv. ‘nieuw KvK na overname’ of ‘betaaltermijn naar 30 dagen i.v.m. interne administratie’"
               className={inputCls}
             />
@@ -190,7 +198,7 @@ export function ClientRequestChangeFormSection({ client, requestAction }: Props)
               Annuleer
             </button>
           </div>
-        </form>
+        </AnswerForm>
       ) : null}
     </section>
   );
