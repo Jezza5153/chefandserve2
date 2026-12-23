@@ -1,6 +1,6 @@
 /**
- * Oversight tools — let the owner assistant reach the Restricted (tool-only) data that RAG
- * never indexes: the audit trail, chef-document metadata, and privacy requests. All read-only,
+ * Oversight tools — let the owner assistant reach the Restricted data, that the search in notes
+ * never finds: the audit trail, chef-document metadata, and privacy requests. All read-only,
  * permission-gated (audit.read / chefs.read / privacy.read), metadata-only (the read-models
  * strip payloads/bytes/raw text). Per docs/ai/rag-source-catalog.md §Restricted.
  */
@@ -8,6 +8,7 @@ import { z } from "zod";
 
 import { chefIdField, limitField } from "@/lib/ai/tools/fields";
 import { defineTool } from "@/lib/ai/tools/registry";
+import { howMany } from "@/lib/domain/part-of-list";
 import { searchAudit, chefDocumentsForAi, documentsToReviewForAi, expiringDocumentsForAi, listPrivacyRequestsForAi, emailStatusForAi, payrollBatchesForAi } from "@/lib/ai/read-model/oversight";
 
 export const auditSearch = defineTool({
@@ -25,13 +26,15 @@ export const auditSearch = defineTool({
     limit: limitField(50, 20),
   }),
   run: async (input) => {
-    const rows = await searchAudit({ ...input, limit: input.limit ?? 20 });
+    const found = await searchAudit({ ...input, limit: input.limit ?? 20 });
+    const { rows, total } = found;
     return {
-      data: { count: rows.length, entries: rows },
+      data: { entries: rows },
+      lists: [{ field: "entries", total }],
       summary:
         rows.length === 0
           ? "Geen auditregels gevonden voor deze zoekopdracht."
-          : `${rows.length} auditregel(s) — laatste: ${rows[0].action} (${rows[0].resource}) door ${rows[0].by} op ${rows[0].when}.`,
+          : `${howMany(found)} auditregel(s) — laatste: ${rows[0].action} (${rows[0].resource}) door ${rows[0].by} op ${rows[0].when}.`,
     };
   },
 });
@@ -70,14 +73,14 @@ export const documentsExpiring = defineTool({
   }),
   run: async (input) => {
     const days = input.days ?? 30;
-    const rows = await expiringDocumentsForAi({ days, limit: input.limit ?? 30 });
-    const expired = rows.filter((r) => r.verlopen).length;
+    const { rows, total, expired } = await expiringDocumentsForAi({ days, limit: input.limit ?? 30 });
     return {
-      data: { count: rows.length, days, documents: rows },
+      data: { count: total, days, documents: rows },
+      lists: [{ field: "documents", total }],
       summary:
-        rows.length === 0
+        total === 0
           ? `Geen documenten die binnen ${days} dagen verlopen. 👍`
-          : `${rows.length} document(en) verlopen binnen ${days} dagen${expired > 0 ? ` — ⚠ waarvan ${expired} al verlopen` : ""}.`,
+          : `${total} document(en) verlopen binnen ${days} dagen${expired > 0 ? ` — ⚠ waarvan ${expired} al verlopen` : ""}.`,
     };
   },
 });
@@ -95,6 +98,7 @@ export const documentsToReview = defineTool({
     const soon = data.werkt_binnen_twee_weken;
     return {
       data,
+      lists: [{ field: "documents", total: data.count }],
       summary:
         data.count === 0
           ? "Er wacht geen document op controle."
@@ -107,7 +111,7 @@ export const emailStatus = defineTool({
   name: "email.status",
   title: "E-mail-aflevering",
   description:
-    "Of e-mails die wij stuurden zijn aangekomen: verzonden, afgeleverd, teruggekomen (bounce) of als spam gemeld, met de foutmelding. Filter op het e-mailadres van de ontvanger. Nooit de inhoud van de mail. Voor 'is mijn mail aan hotel X aangekomen'. Niet voor mail die wij kregen (inbound.list) of het totaal over 7 dagen (integrations.health). Read-only.",
+    "Of e-mails die wij stuurden zijn aangekomen: verzonden, afgeleverd, teruggekomen (bounce) of als spam gemeld, met de foutmelding. Filter op het e-mailadres van de ontvanger. Nooit de inhoud van de mail. Voor 'is mijn mail aan hotel X aangekomen'. Niet voor mail die wij kregen (inbound.list) of het totaal over 7 dagen (system.health). Read-only.",
   risk: "read",
   permission: { resource: "emails", action: "read" },
   input: z.object({
@@ -115,16 +119,19 @@ export const emailStatus = defineTool({
     limit: limitField(50, 15),
   }),
   run: async (input) => {
-    const rows = await emailStatusForAi({ toEmail: input.toEmail, limit: input.limit ?? 15 });
+    const found = await emailStatusForAi({ toEmail: input.toEmail, limit: input.limit ?? 15 });
+    const { rows, total } = found;
     const problems = rows.filter((r) => r.probleem).length;
+    const these = total === "meer" ? ` van de laatste ${rows.length}` : "";
     return {
-      data: { count: rows.length, messages: rows },
+      data: { messages: rows },
+      lists: [{ field: "messages", total }],
       summary:
         rows.length === 0
           ? input.toEmail
             ? `Geen e-mails gevonden naar ${input.toEmail}.`
             : "Geen recente e-mails gevonden."
-          : `${rows.length} e-mail(s)${problems > 0 ? ` — ⚠ ${problems} niet goed aangekomen` : " — geen problemen bekend"}.`,
+          : `${howMany(found)} e-mail(s)${problems > 0 ? ` — ⚠ ${problems}${these} niet goed aangekomen` : ` — geen problemen bekend${these && ` bij de laatste ${rows.length}`}`}.`,
     };
   },
 });
@@ -133,15 +140,16 @@ export const payrollRead = defineTool({
   name: "payroll.read",
   title: "Payroll-batches",
   description:
-    "De laatste payroll-batches: periode, status, aantal regels, omzet, uurloon van de chefs en tariefmarge in euro, en of ze geëxporteerd zijn. Voor 'wat staat er klaar voor uitbetaling / wat was de tariefmarge vorige periode'. Niet voor facturen van zzp-chefs, vakantiegeld en declaraties (chefs.uitbetalingen) of uren die nog goedgekeurd moeten worden (hours.list_awaiting_approval). Read-only.",
+    "De laatste payroll-batches: batchId, periode, status, aantal regels, omzet, uurloon van de chefs en tariefmarge in euro, en of ze geëxporteerd zijn. Voor 'wat staat er klaar voor uitbetaling / wat was de tariefmarge vorige periode'. Niet voor facturen van zzp-chefs, vakantiegeld en declaraties (chefs.uitbetalingen) of uren die nog goedgekeurd moeten worden (hours.list_awaiting_approval). Read-only.",
   risk: "read",
   permission: { resource: "payroll", action: "read" },
   input: z.object({ limit: limitField(24, 6) }),
   run: async (input) => {
-    const rows = await payrollBatchesForAi(input.limit ?? 6);
+    const found = await payrollBatchesForAi(input.limit ?? 6);
+    const { rows, total } = found;
     return {
+      lists: [{ field: "batches", total }],
       data: {
-        count: rows.length,
         batches: rows,
         uitleg:
           "Omzet en loonkosten zijn alles wat in de batch zit: uren met toeslagen, correcties en declaraties. Tariefmarge = het verschil. Werkgeverslasten en vaste kosten zijn er nog niet af.",
@@ -149,7 +157,7 @@ export const payrollRead = defineTool({
       summary:
         rows.length === 0
           ? "Nog geen payroll-batches."
-          : `${rows.length} batch(es) — laatste: ${rows[0].periode} (${rows[0].status}), tariefmarge ${rows[0].tariefmarge}.`,
+          : `${howMany(found)} batch(es) — laatste: ${rows[0].periode} (${rows[0].status}), tariefmarge ${rows[0].tariefmarge}.`,
     };
   },
 });
@@ -169,14 +177,16 @@ export const privacyListRequests = defineTool({
     limit: limitField(50, 20),
   }),
   run: async (input) => {
-    const rows = await listPrivacyRequestsForAi({ ...input, limit: input.limit ?? 20 });
+    const found = await listPrivacyRequestsForAi({ ...input, limit: input.limit ?? 20 });
+    const { rows, total } = found;
     const overdue = rows.filter((r) => r.due?.includes("verlopen")).length;
     return {
-      data: { count: rows.length, requests: rows },
+      data: { requests: rows },
+      lists: [{ field: "requests", total }],
       summary:
         rows.length === 0
           ? "Geen privacyverzoeken gevonden."
-          : `${rows.length} privacyverzoek(en)${overdue > 0 ? ` — ⚠ ${overdue} over de behandeltermijn` : ""}.`,
+          : `${howMany(found)} privacyverzoek(en)${overdue > 0 ? ` — ⚠ ${overdue}${total === "meer" ? ` van de nieuwste ${rows.length}` : ""} over de behandeltermijn` : ""}.`,
     };
   },
 });

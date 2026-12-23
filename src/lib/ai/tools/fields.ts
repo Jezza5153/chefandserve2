@@ -47,3 +47,13 @@ export function showTime(text: string): string {
 /** `standard` is the number the tool uses when the model gives none. */
 export const limitField = (max: number, standard: number) =>
   z.number().int().min(1).max(max).optional().describe(`Hoeveel resultaten hoogstens. Standaard ${standard}`);
+
+/** For a tool with `pages`. */
+export const skipField = z.number().int().min(0).optional().describe("Hoeveel regels overslaan. Alleen om de rest van een lijst te lezen");
+
+/** Of a list with who is silent. `did` is what they did before: "werkte", "boekte". */
+export const silenceField = (did: string) =>
+  z
+    .enum(["longest", "recent"])
+    .optional()
+    .describe(`Wie bovenaan staat: longest = wie het langst niet ${did}, recent = wie kort geleden nog ${did}. Standaard longest`);

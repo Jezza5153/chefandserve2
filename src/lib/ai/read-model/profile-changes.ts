@@ -28,8 +28,7 @@ export async function listPendingProfileChanges() {
     .from(profileChangeRequests)
     .innerJoin(chefs, eq(chefs.id, profileChangeRequests.chefId))
     .where(eq(profileChangeRequests.status, "pending"))
-    .orderBy(asc(profileChangeRequests.createdAt))
-    .limit(200);
+    .orderBy(asc(profileChangeRequests.createdAt), asc(profileChangeRequests.id));
 
   // Pre-format the field + values so the brain gets human-readable text, not raw
   // cents/enum codes (the read-model's "no raw backend values" intent).

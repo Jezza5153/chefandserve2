@@ -88,7 +88,7 @@ export async function getClockoutSignals(windowHours = 36): Promise<ClockoutDige
         gte(shiftHours.submittedAt, since),
       ),
     )
-    .orderBy(desc(shifts.startsAt));
+    .orderBy(desc(shifts.startsAt), shiftHours.id);
 
   // Pull the matching reviews in one query (placement-keyed).
   const placementIds = rows.map((r) => r.placementId);

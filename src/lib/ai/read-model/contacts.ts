@@ -7,6 +7,7 @@ import { and, desc, eq, isNull } from "drizzle-orm";
 
 import { db } from "@/lib/db/client";
 import { chefs, clients, contactLogs } from "@/lib/db/schema";
+import { partOf } from "@/lib/domain/part-of-list";
 
 export async function contactTimeline(args: {
   targetType: "chef" | "client";
@@ -33,8 +34,8 @@ export async function contactTimeline(args: {
     })
     .from(contactLogs)
     .where(and(eq(contactLogs.targetType, args.targetType), eq(contactLogs.targetId, args.targetId)))
-    .orderBy(desc(contactLogs.createdAt))
-    .limit(args.limit);
+    .orderBy(desc(contactLogs.createdAt), contactLogs.id)
+    .limit(args.limit + 1);
 
-  return { target: { type: args.targetType, id: args.targetId, name }, entries };
+  return { target: { type: args.targetType, id: args.targetId, name }, ...partOf(entries, args.limit) };
 }

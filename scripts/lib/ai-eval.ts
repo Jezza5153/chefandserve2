@@ -67,7 +67,7 @@ const text = (value: string): Block => ({ type: "text", text: value });
 function reply(standIn: StandIn | undefined, input: Record<string, unknown>): ToolResult {
   const given = typeof standIn === "function" ? standIn(input) : (standIn ?? { summary: "Niets gevonden.", data: { count: 0 } });
   if (given === "fails") return { status: "error", error: "Dit is niet gelukt: er ging iets mis. Probeer het later opnieuw." };
-  return { status: "ok", summary: given.summary, data: given.data };
+  return { status: "ok", data: undefined, ...given };
 }
 
 /** A question as it goes to the model, with our own lines in front. */

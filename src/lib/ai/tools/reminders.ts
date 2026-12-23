@@ -5,6 +5,7 @@
  */
 import { z } from "zod";
 
+import { doneTaskStep, newTaskStep } from "@/lib/ai/runtime/undo/office";
 import { mustReadTime, readTime } from "@/lib/ai/tools/fields";
 import { defineTool } from "@/lib/ai/tools/registry";
 import type { OfficeReminder } from "@/lib/db/schema";
@@ -72,6 +73,7 @@ export const remindersCreate = defineTool({
     return {
       data: { id: reminder.id, dueAt: typedDue(reminder) },
       summary: answerFor(reminder, ctx.actor.effectivePerms),
+      undo: [newTaskStep(reminder)],
     };
   },
 });
@@ -106,10 +108,13 @@ export const remindersComplete = defineTool({
   permission: null,
   input: z.object({ id: z.string().min(1, "id is verplicht").describe("Id van de taak, uit reminders.list") }),
   run: async (input, ctx) => {
-    const ok = await finishReminder({ userId: ctx.actor.requestedByUserId, id: input.id });
+    const userId = ctx.actor.requestedByUserId;
+    const task = (await listReminders(userId)).find(({ id }) => id === input.id);
+    const ok = await finishReminder({ userId, id: input.id });
     return {
       data: { id: input.id, completed: ok },
       summary: ok ? "Afgevinkt." : "Die herinnering kon ik niet vinden.",
+      ...(ok && task && { undo: [doneTaskStep(task)] }),
     };
   },
 });

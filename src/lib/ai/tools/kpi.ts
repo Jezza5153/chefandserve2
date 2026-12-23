@@ -6,6 +6,7 @@
  */
 import { z } from "zod";
 
+import { limitField, silenceField } from "@/lib/ai/tools/fields";
 import { defineTool } from "@/lib/ai/tools/registry";
 import {
   atRiskChefs,
@@ -25,6 +26,7 @@ export const clientsLossMaking = defineTool({
   risk: "read",
   permission: { resource: "clients", action: "read" },
   input: z.object({ rangeDays: z.number().int().min(7).max(365).optional().describe("Hoeveel dagen terug. Standaard 30") }),
+  pages: "clients",
   run: async (input) => {
     const data = await lossMakingClients(input.rangeDays ?? 30);
     const summary =
@@ -46,6 +48,7 @@ export const invoicingUnbilled = defineTool({
   risk: "read",
   permission: { resource: "invoices", action: "read" },
   input: z.object({}),
+  pages: "clients",
   run: async () => {
     const data = await unbilledByClient();
     const summary =
@@ -67,6 +70,7 @@ export const clientsSignoffBacklog = defineTool({
   risk: "read",
   permission: { resource: "clients", action: "read" },
   input: z.object({}),
+  pages: "clients",
   run: async () => {
     const data = await signoffBacklog();
     const summary =
@@ -105,19 +109,19 @@ export const chefsAtRisk = defineTool({
   name: "chefs.at_risk",
   title: "Chefs met afhaak-risico",
   description:
-    "Chefs met minstens 2 afgeronde diensten die 21 dagen of langer niet werkten en niets op de planning hebben: naam, dagen sinds de laatste dienst en aantal diensten. Wie het laatst nog werkte staat bovenaan. Voor 'welke goede chefs dreigen af te haken / wie moet ik weer eens bellen'. Niet voor één chef (chefs.trends), chefs zonder enig contact (watchdog.findings) of klanten die stil zijn (clients.stil). Read-only.",
+    "Chefs met minstens 2 afgeronde diensten die 21 dagen of langer niet werkten en niets op de planning hebben: naam, dagen sinds de laatste dienst en aantal diensten. Wie het langst niet werkte staat bovenaan. Voor 'welke goede chefs dreigen af te haken / wie moet ik weer eens bellen'. Niet voor één chef (chefs.trends), chefs zonder enig contact (watchdog.findings) of klanten die stil zijn (clients.stil). Read-only.",
   risk: "read",
   permission: { resource: "chefs", action: "read" },
-  input: z.object({}),
-  run: async () => {
-    const data = await atRiskChefs();
+  input: z.object({ sort: silenceField("werkte"), limit: limitField(25, 10) }),
+  run: async ({ sort = "longest", limit = 10 }) => {
+    const data = await atRiskChefs({ sort, limit });
     const summary =
       data.count === 0
         ? "Geen chefs met verhoogd afhaak-risico — iedereen met historie is recent ingezet."
-        : `${data.count} chef(s) met afhaak-risico: ${data.chefs
+        : `${data.count} chef(s) werkten 21 dagen of langer niet en hebben niets gepland. ${sort === "longest" ? "Het langst stil" : "Het laatst nog aan het werk"}: ${data.chefs
             .slice(0, 5)
             .map((c) => `${c.name} (${c.daysSinceLastShift}d stil)`)
             .join(", ")}.`;
-    return { data, summary };
+    return { data, summary, lists: [{ field: "chefs", total: data.count }] };
   },
 });

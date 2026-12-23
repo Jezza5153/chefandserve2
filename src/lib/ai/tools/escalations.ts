@@ -25,6 +25,7 @@ export const escalationsList = defineTool({
   risk: "read",
   permission: { resource: "cockpit", action: "read" },
   input: z.object({}),
+  pages: "escalations",
   run: async () => {
     const rows = await listOpenEscalations();
     const mode = emergencyModeEnabled();

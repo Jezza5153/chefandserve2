@@ -21,10 +21,14 @@ export const intakeList = defineTool({
     const d = await intakeInboxForAi({ limit: input.limit ?? 15 });
     return {
       data: d,
+      lists: [
+        { field: "chefs", total: d.aantalChefs },
+        { field: "klanten", total: d.aantalKlanten },
+      ],
       summary:
         d.totaal === 0
           ? "De intake-inbox is leeg — geen openstaande aanmeldingen."
-          : `${d.totaal} openstaande aanmelding(en): ${d.chefs.length} chef(s) + ${d.klanten.length} klant(en).`,
+          : `${d.totaal} openstaande aanmelding(en): ${d.aantalChefs} chef(s) + ${d.aantalKlanten} klant(en)${d.totaal > d.chefs.length + d.klanten.length ? ", de nieuwste eerst" : ""}.`,
     };
   },
 });

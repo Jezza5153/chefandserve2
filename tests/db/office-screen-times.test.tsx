@@ -88,7 +88,7 @@ test("a shift just after midnight stands on its own day everywhere in the office
   assert.match(await read(HoursPage(search())), /10 jul /);
   assert.match(await read(InboxPage(search({ tab: "wijzigingen" }))), /· 10 jul →/);
   const open = { shiftId: shift.id, chefId: chef.id, chefName: "Chef", companyName: "Hotel", roleNeeded: "sous_chef", startsAt: start };
-  const card = DaglijstCard({ opportunities: [open] as never, reactivationChefs: [], quietClients: [] });
+  const card = DaglijstCard({ opportunities: [open] as never, reactivationChefs: { rows: [], total: 0 }, quietClients: { rows: [], total: 0 } });
   assert.match(await read(card), /za 10 jul/);
 });
 

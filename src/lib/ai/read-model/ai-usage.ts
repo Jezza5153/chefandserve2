@@ -1,7 +1,6 @@
 /**
  * AI token-usage tally: what the assistant uses and what that costs. Stored in
- * business_settings (jsonb), mirroring the owner-memory / owner-reminders pattern, no
- * migration. Bucketed per Dutch day, per model, so the blob stays bounded (pruned after 120 days).
+ * business_settings (jsonb), so without a table of its own. Bucketed per Dutch day, per model, so the blob stays bounded (pruned after 120 days).
  *
  * Every call to a model is counted by itself, at the price of the model that answered
  * (lib/ai/prices.ts). Older days hold tokens without an amount; those are priced when read.

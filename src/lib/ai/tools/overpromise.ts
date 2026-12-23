@@ -48,6 +48,7 @@ export const reportsPlannedVsActual = defineTool({
   risk: "read",
   permission: { resource: "cockpit", action: "read" },
   input: z.object({ windowHours: z.number().int().min(6).max(720).optional().describe("Hoeveel uur terug. Standaard 36") }),
+  pages: "items",
   run: async (input) => {
     const digest = await getClockoutSignals(input.windowHours ?? 36);
     // Trim to AVG-safe shape: labels + minute deltas, never the raw issue note.

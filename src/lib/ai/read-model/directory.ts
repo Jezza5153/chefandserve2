@@ -13,13 +13,15 @@
  * because that eval never executes a tool. Always go through `arrayText()` below, and keep
  * scripts/smoke-chefs-find.ts green — it RUNS the query.
  */
-import { and, asc, desc, eq, ilike, inArray, isNull, or, sql, type SQL, type SQLWrapper } from "drizzle-orm";
+import { and, asc, desc, eq, ilike, inArray, isNotNull, isNull, notInArray, or, sql, type SQL, type SQLWrapper } from "drizzle-orm";
 
+import { PLACEMENT_STATUS_NL } from "@/lib/ai/read-model/shift-detail";
 import { db } from "@/lib/db/client";
 import {
   chefAvailability,
   chefs,
   clients,
+  placements,
   shifts,
   vakniveauEnum,
   type chefStatusEnum,
@@ -27,6 +29,7 @@ import {
   type segmentEnum,
 } from "@/lib/db/schema";
 import { guessNames } from "@/lib/domain/name-guess";
+import { countAll } from "@/lib/domain/part-of-list";
 import { plainColumn, plainWords, textArray } from "@/lib/domain/plain-text";
 import { formatShiftRole } from "@/lib/labels";
 import { CHEF_AVERAGE_MIN_COUNT } from "@/lib/rating-tags";
@@ -151,6 +154,8 @@ export type FindChefsInput = {
  */
 export type FindChefsResult = {
   chefs: ChefHit[];
+  /** How many chefs there are without the limit. */
+  totalMatched: number;
   notes: string[];
   /** Only when nobody was found: names that look like what was typed, of chefs who left too. */
   guesses: NameGuess<ChefStatus>[];
@@ -253,7 +258,7 @@ export async function findChefs(opts: FindChefsInput): Promise<FindChefsResult> 
     status: chefs.status,
   };
   const rows = await db
-    .select({ hit, nearest: typed.nearest })
+    .select({ hit, nearest: typed.nearest, total: countAll })
     .from(chefs)
     .where(and(...where))
     .orderBy(
@@ -262,12 +267,14 @@ export async function findChefs(opts: FindChefsInput): Promise<FindChefsResult> 
       sql`case when ${chefs.ratingCount} >= ${CHEF_AVERAGE_MIN_COUNT} then 0 else 1 end`,
       sql`${chefs.averageRating} desc nulls last`,
       desc(chefs.ratingCount),
-      chefs.fullName, // deterministic tail — the same query returns the same order
+      chefs.fullName,
+      chefs.id, // the same query gives the same order
     )
     .limit(clampLimit(opts.limit, opts.maxLimit));
   const found = rows.map((row) => row.hit);
+  const totalMatched = rows[0]?.total ?? 0;
   const elsewhere = rows[0]?.nearest === ELSEWHERE;
-  if (!opts.q?.trim() || (rows.length && !elsewhere)) return { chefs: found, notes, guesses: [], elsewhere };
+  if (!opts.q?.trim() || (rows.length && !elsewhere)) return { chefs: found, totalMatched, notes, guesses: [], elsewhere };
 
   const known = await db
     .select({ name: chefs.fullName, city: chefs.city, status: chefs.status })
@@ -275,9 +282,9 @@ export async function findChefs(opts: FindChefsInput): Promise<FindChefsResult> 
     .where(isNull(chefs.deletedAt))
     .orderBy(chefs.fullName, chefs.id);
   const guesses = guessNames(opts.q, known.map((chef) => ({ value: chef, name: chef.name })));
-  if (!found.length) return { chefs: [], notes, guesses, elsewhere };
+  if (!found.length) return { chefs: [], totalMatched, notes, guesses, elsewhere };
   if (guesses.length) notes.push(`Geen van deze chefs heet zo. De naam lijkt wel op: ${guesses.map((chef) => chef.name).join(", ")}.`);
-  return { chefs: found, notes, guesses: [], elsewhere };
+  return { chefs: found, totalMatched, notes, guesses: [], elsewhere };
 }
 
 export type ClientHit = {
@@ -299,16 +306,21 @@ export type FindClientsInput = {
   /** A value of CLIENT_TYPE_OPTIONS. */
   clientType?: string;
   status?: ClientStatus;
+  /** For somebody who plans but may not open a client (`clients.read`): the name and the town, nothing else. */
+  nameOnly?: boolean;
   limit?: number;
 };
 
 const clientSearch = wordSearch([clients.companyName, clients.contactName], [clients.city]);
+const clientNameSearch = wordSearch([clients.companyName], [clients.city]);
+
+type ClientName = Pick<ClientHit, "id" | "companyName" | "city">;
 
 /** `guesses`: only when nothing was found, names that look like what was typed. */
 export async function findClients(
   opts: FindClientsInput,
-): Promise<{ clients: ClientHit[]; guesses: NameGuess<ClientStatus>[] }> {
-  const typed = clientSearch(typedWords(opts.q));
+): Promise<{ clients: (ClientHit | ClientName)[]; totalMatched: number; guesses: NameGuess<ClientStatus>[] }> {
+  const typed = (opts.nameOnly ? clientNameSearch : clientSearch)(typedWords(opts.q));
   const rows = await db
     .select({
       id: clients.id,
@@ -318,6 +330,7 @@ export async function findClients(
       segment: clients.segment,
       clientType: clients.clientType,
       status: clients.status,
+      total: countAll,
     })
     .from(clients)
     .where(
@@ -331,7 +344,12 @@ export async function findClients(
     )
     .orderBy(typed.nearest, clients.companyName, clients.id)
     .limit(clampLimit(opts.limit));
-  if (rows.length || !opts.q?.trim()) return { clients: rows, guesses: [] };
+  if (rows.length || !opts.q?.trim()) {
+    const found = rows.map(({ total: _, ...hit }) =>
+      opts.nameOnly ? { id: hit.id, companyName: hit.companyName, city: hit.city } : hit,
+    );
+    return { clients: found, totalMatched: rows[0]?.total ?? 0, guesses: [] };
+  }
 
   const known = await db
     .select({ name: clients.companyName, contactName: clients.contactName, city: clients.city, status: clients.status })
@@ -342,11 +360,13 @@ export async function findClients(
   const looksLike = (name: string) => guessNames(q, [{ value: name, name }]).length > 0;
   const guesses = guessNames(
     q,
-    known.flatMap((client) => [client.name, client.contactName].flatMap((name) => (name ? [{ value: client, name }] : []))),
+    known.flatMap((client) =>
+      [client.name, opts.nameOnly ? null : client.contactName].flatMap((name) => (name ? [{ value: client, name }] : [])),
+    ),
   ).map(({ contactName, ...client }) =>
     contactName && !looksLike(client.name) ? { ...client, name: `${contactName} van ${client.name}` } : client,
   );
-  return { clients: [], guesses };
+  return { clients: [], totalMatched: 0, guesses };
 }
 
 export type ShiftStatus = "request" | "open" | "filled" | "completed" | "cancelled";
@@ -362,6 +382,9 @@ export type ShiftHit = {
   city: string | null;
   headcount: number;
   status: string;
+  /** Only with `chefId`: that chef on this shift. */
+  placementId?: string;
+  chefStatus?: string;
 };
 
 export async function findShifts(opts: {
@@ -371,12 +394,16 @@ export async function findShifts(opts: {
   from?: string;
   /** ISO date (YYYY-MM-DD), inclusive — shifts starting on/before this Amsterdam day. */
   to?: string;
+  /** Only the shifts this chef is asked for or stands on. An offer that was refused or withdrawn is no shift of his. */
+  chefId?: string;
+  clientId?: string;
   limit?: number;
 }): Promise<{ shifts: ShiftHit[]; totalMatched: number }> {
   const q = opts.q?.trim();
   const like = q ? `%${q}%` : null;
   const conds: SQL[] = [];
   if (opts.status) conds.push(eq(shifts.status, opts.status));
+  if (opts.clientId) conds.push(eq(shifts.clientId, opts.clientId));
   // Date questions were the largest "confidently wrong" class: without a range this
   // returned the 25 furthest-future shifts and the model picked plausible rows out of
   // them. from/to filter on the AMSTERDAM calendar day of startsAt.
@@ -409,21 +436,28 @@ export async function findShifts(opts: {
       city: shifts.city,
       headcount: shifts.headcount,
       status: shifts.status,
+      placementId: placements.id,
+      placementStatus: placements.status,
+      total: countAll,
     })
     .from(shifts)
     .leftJoin(clients, eq(shifts.clientId, clients.id))
-    .where(conds.length ? and(...conds) : undefined)
+    .leftJoin(
+      placements,
+      opts.chefId
+        ? and(eq(placements.shiftId, shifts.id), eq(placements.chefId, opts.chefId), notInArray(placements.status, ["rejected", "cancelled"]))
+        : sql`false`,
+    )
+    .where(and(...conds, opts.chefId ? isNotNull(placements.id) : undefined))
     // A future range reads chronologically; the no-range default stays newest-first.
-    .orderBy(dayOk(opts.from) ? asc(shifts.startsAt) : desc(shifts.startsAt))
+    .orderBy(dayOk(opts.from) ? asc(shifts.startsAt) : desc(shifts.startsAt), shifts.id)
     .limit(clampLimit(opts.limit));
 
-  // Total matched alongside the capped rows, so truncation is visible instead of
-  // silently passing as "the answer".
-  const [{ n }] = (await db
-    .select({ n: sql<number>`count(*)::int` })
-    .from(shifts)
-    .leftJoin(clients, eq(shifts.clientId, clients.id))
-    .where(conds.length ? and(...conds) : undefined)) as { n: number }[];
-
-  return { shifts: rows as ShiftHit[], totalMatched: n };
+  return {
+    shifts: rows.map(({ total: _, placementId, placementStatus, ...shift }) => ({
+      ...shift,
+      ...(placementId && placementStatus ? { placementId, chefStatus: PLACEMENT_STATUS_NL[placementStatus] } : {}),
+    })),
+    totalMatched: rows[0]?.total ?? 0,
+  };
 }

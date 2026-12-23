@@ -420,7 +420,7 @@ export async function getUnbilledByClient(): Promise<UnbilledClient[]> {
         newestShiftDate: days.at(-1) ?? today,
       };
     })
-    .sort((a, b) => b.totalCents - a.totalCents || a.companyName.localeCompare(b.companyName));
+    .sort((a, b) => b.totalCents - a.totalCents || a.companyName.localeCompare(b.companyName) || a.clientId.localeCompare(b.clientId));
 }
 
 /* ----- making the draft ----------------------------------------------------- */

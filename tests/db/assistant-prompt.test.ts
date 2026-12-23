@@ -4,9 +4,9 @@ import { test } from "node:test";
 
 import { sql } from "drizzle-orm";
 
-import { forgetFact, rememberFact } from "@/lib/ai/read-model/owner-memory";
 import { db } from "@/lib/db/client";
 import { aiThreads, aiThreadSubjects, userPermissions, userRoles } from "@/lib/db/schema";
+import { saveFact, withdrawFact } from "@/lib/domain/facts";
 
 import { calls, newConversation, says, type Block } from "../../scripts/lib/fake-claude";
 import { useDatabase } from "../_support/db";
@@ -45,18 +45,18 @@ test("the fixed part is the same for every owner; who is asking goes along with 
 test("notes go along with the first question, and again only when they changed", async (t) => {
   const { requests } = assistantOn(t, [says("Dag."), says("Dag."), says("Dag."), says("Dag.")]);
   const { id: userId } = await signIn({ role: "owner" });
-  const note = (id: string, text: string) => rememberFact({ userId, id, text, now: `2026-12-0${id}T10:00:00.000Z` });
-  await note("1", "Hotel Noord wil twee koks");
+  const me = { userId, rights: new Set<string>() };
+  const note = async (text: string) => ((await saveFact({ text }, me)) as { id: string }).id;
+  const first = await note("Hotel Noord wil twee koks");
   const ask = async () => {
     await send({ text: "Dag" });
     return about(requests.at(-1)).split("\nOnthouden:\n")[1];
   };
   assert.equal(await ask(), "- Hotel Noord wil twee koks");
   assert.equal(await ask(), undefined);
-  await note("2", "Nooit\nvoor negen uur bellen");
+  const second = await note("Nooit\nvoor negen uur bellen");
   assert.equal(await ask(), "- Hotel Noord wil twee koks\n- Nooit voor negen uur bellen");
-  await forgetFact({ userId, id: "1" });
-  await forgetFact({ userId, id: "2" });
+  for (const id of [first, second]) await withdrawFact({ id }, me);
   assert.equal(await ask(), "- niets");
 });
 

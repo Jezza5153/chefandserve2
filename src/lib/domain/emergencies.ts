@@ -447,6 +447,6 @@ export async function listOpenEscalations(): Promise<EscalationView[]> {
     .innerJoin(shifts, eq(shifts.id, escalations.shiftId))
     .leftJoin(clients, eq(clients.id, shifts.clientId))
     .where(inArray(escalations.status, ["open", "in_progress"]))
-    .orderBy(desc(escalations.createdAt));
+    .orderBy(desc(escalations.createdAt), escalations.id);
   return rows as EscalationView[];
 }

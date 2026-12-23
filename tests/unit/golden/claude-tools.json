@@ -146,10 +146,25 @@
     },
     {
       "name": "chefs__at_risk",
-      "description": "Chefs met minstens 2 afgeronde diensten die 21 dagen of langer niet werkten en niets op de planning hebben: naam, dagen sinds de laatste dienst en aantal diensten. Wie het laatst nog werkte staat bovenaan. Voor 'welke goede chefs dreigen af te haken / wie moet ik weer eens bellen'. Niet voor één chef (chefs.trends), chefs zonder enig contact (watchdog.findings) of klanten die stil zijn (clients.stil). Read-only.",
+      "description": "Chefs met minstens 2 afgeronde diensten die 21 dagen of langer niet werkten en niets op de planning hebben: naam, dagen sinds de laatste dienst en aantal diensten. Wie het langst niet werkte staat bovenaan. Voor 'welke goede chefs dreigen af te haken / wie moet ik weer eens bellen'. Niet voor één chef (chefs.trends), chefs zonder enig contact (watchdog.findings) of klanten die stil zijn (clients.stil). Read-only.",
       "input_schema": {
         "type": "object",
-        "properties": {},
+        "properties": {
+          "sort": {
+            "type": "string",
+            "enum": [
+              "longest",
+              "recent"
+            ],
+            "description": "Wie bovenaan staat: longest = wie het langst niet werkte, recent = wie kort geleden nog werkte. Standaard longest."
+          },
+          "limit": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 25,
+            "description": "Hoeveel resultaten hoogstens. Standaard 10. 1 t/m 25."
+          }
+        },
         "additionalProperties": false
       }
     },
@@ -447,7 +462,13 @@
       "description": "Wijzigingen die chefs zelf hebben aangevraagd (naam, e-mail, vakniveau of uurtarief) en die op goedkeuring wachten: oude en nieuwe waarde, met het requestId. Voor 'welke profielwijzigingen van chefs wachten op mijn akkoord'. Niet voor verzoeken van klanten over een dienst (clients.shift_requests) of voorstellen uit een CV (chefs.pending_cv_suggestions). Read-only.",
       "input_schema": {
         "type": "object",
-        "properties": {},
+        "properties": {
+          "skip": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Hoeveel regels overslaan. Alleen om de rest van een lijst te lezen. Minstens 0."
+          }
+        },
         "additionalProperties": false
       }
     },
@@ -680,30 +701,6 @@
       "strict": true
     },
     {
-      "name": "chefs__semantic_search",
-      "description": "Zoekt chefs op de betekenis van een omschrijving, zonder dat de woorden letterlijk hoeven te kloppen: 'ervaren sushi-chef die ook events doet', 'iemand zoals chef X'. Werkt alleen als de zoekindex gevuld is; meldt hij dat het niet kan, gebruik dan chefs.find. Niet voor een naam of harde eisen (chefs.find) of voor wie er op een dag kan werken (chefs.match_requirement). Read-only.",
-      "input_schema": {
-        "type": "object",
-        "properties": {
-          "query": {
-            "type": "string",
-            "minLength": 2,
-            "description": "Omschrijving in gewone woorden. Minstens 2 tekens."
-          },
-          "limit": {
-            "type": "integer",
-            "minimum": 1,
-            "maximum": 15,
-            "description": "Hoeveel resultaten hoogstens. Standaard 8. 1 t/m 15."
-          }
-        },
-        "additionalProperties": false,
-        "required": [
-          "query"
-        ]
-      }
-    },
-    {
       "name": "chefs__send_availability_reminder",
       "description": "Stuurt chefs een herinnering om hun beschikbaarheid voor volgende week in te vullen (e-mail en een melding in de app). Zonder chefId gaat het naar ALLE actieve chefs, met een chefId alleen naar die ene chef. Niet om te zien wat een chef al heeft doorgegeven (chefs.availability) of om uren na te vragen (hours.send_reminder). Bevestiging vereist.",
       "input_schema": {
@@ -844,6 +841,11 @@
           "clientId": {
             "type": "string",
             "description": "Id van de klant (uuid), uit clients.find. Weglaten = alle klanten die nog iets missen."
+          },
+          "skip": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Hoeveel regels overslaan. Alleen om de rest van een lijst te lezen. Minstens 0."
           }
         },
         "additionalProperties": false
@@ -1093,6 +1095,11 @@
             "minimum": 7,
             "maximum": 365,
             "description": "Hoeveel dagen terug. Standaard 30. 7 t/m 365."
+          },
+          "skip": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Hoeveel regels overslaan. Alleen om de rest van een lijst te lezen. Minstens 0."
           }
         },
         "additionalProperties": false
@@ -1185,30 +1192,6 @@
       }
     },
     {
-      "name": "clients__semantic_search",
-      "description": "Zoekt klanten op de betekenis van een omschrijving, zonder dat de woorden letterlijk hoeven te kloppen: 'fine-dining hotels in Amsterdam', 'klanten zoals hotel X'. Werkt alleen als de zoekindex gevuld is; meldt hij dat het niet kan, gebruik dan clients.find. Niet voor een bedrijfsnaam, contactpersoon of stad (clients.find). Read-only.",
-      "input_schema": {
-        "type": "object",
-        "properties": {
-          "query": {
-            "type": "string",
-            "minLength": 2,
-            "description": "Omschrijving in gewone woorden. Minstens 2 tekens."
-          },
-          "limit": {
-            "type": "integer",
-            "minimum": 1,
-            "maximum": 15,
-            "description": "Hoeveel resultaten hoogstens. Standaard 8. 1 t/m 15."
-          }
-        },
-        "additionalProperties": false,
-        "required": [
-          "query"
-        ]
-      }
-    },
-    {
       "name": "clients__shift_requests",
       "description": "Verzoeken van klanten om een bevestigde dienst te wijzigen of af te zeggen (annuleren) die nog op een beslissing wachten: klant, dienst, soort, reden, wanneer gevraagd en, als die getoond zijn, de annuleringskosten die de klant zag, de eerstvolgende dienst eerst. Voor 'wil een klant een dienst afzeggen / welke klantverzoeken wachten op mij / welke kosten zag de klant'. Geeft het requestId voor clients.decide_shift_request. Niet voor een chef die afzegt (escalations.list) of een chef die zijn gegevens wil wijzigen (chefs.list_profile_changes). Read-only.",
       "input_schema": {
@@ -1247,13 +1230,19 @@
       "description": "Klanten die uurbriefjes nog niet hebben GETEKEND: het aantal per klant en hoe lang de oudste al wacht, de meeste eerst. Voor 'welke klanten tekenen hun uren niet af'. Niet voor uren die al getekend zijn en op kantoor wachten (hours.list_awaiting_approval). Read-only.",
       "input_schema": {
         "type": "object",
-        "properties": {},
+        "properties": {
+          "skip": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Hoeveel regels overslaan. Alleen om de rest van een lijst te lezen. Minstens 0."
+          }
+        },
         "additionalProperties": false
       }
     },
     {
       "name": "clients__stil",
-      "description": "Klanten die eerder boekten maar al een tijd geen dienst meer hebben gehad of gepland: laatste dienst, dagen geleden en aantal diensten. Wie het laatst nog boekte staat bovenaan; voor wie het LANGST niet boekte kies je een hogere thresholdDays. Voor 'welke klant boekt niet meer / wie moet ik weer eens bellen'. Niet om een klant op te zoeken (clients.find), voor chefs (chefs.at_risk) of voor klanten die alleen in het oude systeem staan (ops.history). Read-only.",
+      "description": "Klanten die eerder boekten maar al een tijd geen dienst meer hebben gehad of gepland: laatste dienst, dagen geleden en aantal diensten. Wie het langst niet boekte staat bovenaan. Voor 'welke klant boekt niet meer / wie moet ik weer eens bellen'. Niet om een klant op te zoeken (clients.find), voor chefs (chefs.at_risk) of voor klanten die alleen in het oude systeem staan (ops.history). Read-only.",
       "input_schema": {
         "type": "object",
         "properties": {
@@ -1262,6 +1251,14 @@
             "minimum": 7,
             "maximum": 365,
             "description": "Hoeveel dagen geen dienst. Standaard 30. 7 t/m 365."
+          },
+          "sort": {
+            "type": "string",
+            "enum": [
+              "longest",
+              "recent"
+            ],
+            "description": "Wie bovenaan staat: longest = wie het langst niet boekte, recent = wie kort geleden nog boekte. Standaard longest."
           },
           "limit": {
             "type": "integer",
@@ -1366,7 +1363,7 @@
     },
     {
       "name": "demand__forecast",
-      "description": "Waar de KOMENDE WEKEN chefs tekort komen: het aantal open plekken (nodig min bevestigd) over alle afgesproken diensten in de rest van deze week en de weken erna, per week en per rol. Alleen aantallen, geen namen. Voor 'waar kom ik chefs tekort / voor welke rollen moet ik werven'. Niet voor het rooster van één week (roster.overview) of de open diensten van de komende twee dagen (shifts.open_soon). Read-only.",
+      "description": "Waar de KOMENDE WEKEN chefs tekort komen: het aantal open plekken (nodig min bevestigd) over alle afgesproken diensten in de rest van deze week en de weken erna, per week en per rol. Alleen aantallen, geen namen. Voor 'waar kom ik chefs tekort / voor welke rollen moet ik werven'. Niet voor het rooster van één week (roster.overview) of de open diensten van de komende twee dagen (planner.cockpit). Read-only.",
       "input_schema": {
         "type": "object",
         "properties": {
@@ -1531,7 +1528,7 @@
     },
     {
       "name": "email__status",
-      "description": "Of e-mails die wij stuurden zijn aangekomen: verzonden, afgeleverd, teruggekomen (bounce) of als spam gemeld, met de foutmelding. Filter op het e-mailadres van de ontvanger. Nooit de inhoud van de mail. Voor 'is mijn mail aan hotel X aangekomen'. Niet voor mail die wij kregen (inbound.list) of het totaal over 7 dagen (integrations.health). Read-only.",
+      "description": "Of e-mails die wij stuurden zijn aangekomen: verzonden, afgeleverd, teruggekomen (bounce) of als spam gemeld, met de foutmelding. Filter op het e-mailadres van de ontvanger. Nooit de inhoud van de mail. Voor 'is mijn mail aan hotel X aangekomen'. Niet voor mail die wij kregen (inbound.list) of het totaal over 7 dagen (system.health). Read-only.",
       "input_schema": {
         "type": "object",
         "properties": {
@@ -1554,7 +1551,13 @@
       "description": "De spoedgevallen die nu open staan: een chef die laat afzegt, een dienst die binnenkort onbemand is, een dienst die vlak voor de start nog niet bevestigd is, of een noodsignaal van een chef tijdens de dienst. Voor 'heeft er iemand afgezegd / zijn er noodgevallen'. Geeft het shiftId, zodat je met shifts.suggest_chefs ziet wie kan invallen. Niet voor een klant die een dienst wil afzeggen (clients.shift_requests), het gewone werk van vandaag (planner.cockpit) of wat er later deze week mis kan gaan (risks.scan). Read-only.",
       "input_schema": {
         "type": "object",
-        "properties": {},
+        "properties": {
+          "skip": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Hoeveel regels overslaan. Alleen om de rest van een lijst te lezen. Minstens 0."
+          }
+        },
         "additionalProperties": false
       }
     },
@@ -1615,7 +1618,13 @@
       "description": "De urenregels die de klant heeft getekend ('Door klant akkoord') en die nu op goedkeuring van kantoor wachten, met het hoursId. Gebruik de Nederlandse status uit het antwoord, nooit een technische code. Voor 'welke uren wachten nog op goedkeuring'. Niet voor uren die nog bij de klant liggen (clients.signoff_backlog) of de uren van één dienst (shifts.detail). Read-only.",
       "input_schema": {
         "type": "object",
-        "properties": {},
+        "properties": {
+          "skip": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Hoeveel regels overslaan. Alleen om de rest van een lijst te lezen. Minstens 0."
+          }
+        },
         "additionalProperties": false
       }
     },
@@ -1662,7 +1671,7 @@
     },
     {
       "name": "inbound__list",
-      "description": "De e-mail die bij ons is BINNENGEKOMEN: afzender, onderwerp, soort (klacht, spoed, vraag, overig) en in welke inbox, nieuwste eerst. Je ziet alleen de inboxen waar de vrager toegang toe heeft. De tekst van de mail komt bewust niet mee. Voor 'wat is er binnengekomen / heeft er iemand geklaagd'. Niet voor nieuwe aanmeldingen van chefs en klanten (intake.list) of mail die wij zelf stuurden (email.status). Read-only.",
+      "description": "De e-mail die bij ons is BINNENGEKOMEN: afzender, onderwerp, soort (klacht, spoed, vraag, overig) en in welke inbox, nieuwste eerst. Je ziet alleen de inboxen waar de vrager toegang toe heeft. De tekst van de mail komt bewust niet mee; met messageId krijg je van één mail welke diensten erin worden gevraagd (dag, tijden, functie, aantal, plaats). Voor 'wat is er binnengekomen / heeft er iemand geklaagd'. Niet voor nieuwe aanmeldingen van chefs en klanten (intake.list) of mail die wij zelf stuurden (email.status). Read-only.",
       "input_schema": {
         "type": "object",
         "properties": {
@@ -1675,6 +1684,11 @@
             "minimum": 1,
             "maximum": 50,
             "description": "Hoeveel resultaten hoogstens. Standaard 20. 1 t/m 50."
+          },
+          "messageId": {
+            "type": "string",
+            "format": "uuid",
+            "description": "Lees de diensten uit deze ene mail. Id (uuid), uit inbound.list zonder messageId. Een id (uuid)."
           }
         },
         "additionalProperties": false
@@ -1749,15 +1763,6 @@
       }
     },
     {
-      "name": "integrations__health",
-      "description": "Of de koppelingen naar buiten werken: berichten in de wachtrij, fouten bij het versturen, en hoeveel e-mails de laatste 7 dagen aankwamen of terugkwamen (bounce). Voor 'werken de koppelingen / komen onze mails aan'. Niet voor fouten in het platform zelf (system.health) of één bepaalde mail (email.status). Read-only.",
-      "input_schema": {
-        "type": "object",
-        "properties": {},
-        "additionalProperties": false
-      }
-    },
-    {
       "name": "invoicing__open",
       "description": "Klantfacturen die verstuurd en nog niet helemaal betaald zijn, met nummer, klant, wat er nog openstaat na deelbetalingen en creditfacturen en dagen sinds verzending, plus de ouderdom over al die facturen (nog niet vervallen, 1-30, 31-60, 61-90, 90+ dagen) en welke het langst TE LAAT zijn. Facturen in overleg (de klant is het er niet mee eens) staan apart: die tellen niet mee als te laat. Ook concepten die nog weg moeten. Voor 'welke facturen staan open / hoeveel geld staat er uit / wie moet ik bellen over een factuur'. Bij 'heeft klant X al betaald' zie je hier alleen wat nog openstaat: betaalde facturen staan er niet in. Niet voor uren die nog op een factuur moeten (invoicing.unbilled) of geld dat naar chefs gaat (chefs.uitbetalingen). Read-only: versturen en afboeken gaat via de facturatiepagina.",
       "input_schema": {
@@ -1782,7 +1787,13 @@
       "description": "Wat nog NIET op een factuur staat, per klant: goedgekeurde uren met hun toeslagen, kosten die worden doorbelast (kostenposten) en correcties op uren. Met het aantal diensten, het bedrag in euro zonder btw en de oudste dienst. Een bedrag onder nul is een correctie in het voordeel van de klant. Voor 'hoeveel kan ik nog factureren'. Niet voor facturen die al gemaakt of verstuurd zijn (invoicing.open). Read-only.",
       "input_schema": {
         "type": "object",
-        "properties": {},
+        "properties": {
+          "skip": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Hoeveel regels overslaan. Alleen om de rest van een lijst te lezen. Minstens 0."
+          }
+        },
         "additionalProperties": false
       }
     },
@@ -1853,14 +1864,14 @@
     },
     {
       "name": "memory__forget",
-      "description": "Vergeet één feit dat je eerder onthield. Zoek het id op met memory.list. Niet om een taak af te vinken (reminders.complete).",
+      "description": "Haalt één ding weg dat onthouden is: een wens van de gebruiker, een feit van kantoor of een vaste regel. Zoek het id op met memory.list. Klopt iets niet meer helemaal, onthoud dan de nieuwe zin en haal de oude weg. Niet om een taak af te vinken (reminders.complete).",
       "input_schema": {
         "type": "object",
         "properties": {
           "id": {
             "type": "string",
             "minLength": 1,
-            "description": "Id van het feit, uit memory.list. Niet leeg."
+            "description": "Id van wat onthouden is, uit memory.list. Niet leeg."
           }
         },
         "additionalProperties": false,
@@ -1871,23 +1882,62 @@
     },
     {
       "name": "memory__list",
-      "description": "Wat je voor deze gebruiker onthouden hebt, met per feit het id voor memory.forget. Voor 'wat heb je over mij onthouden'. Niet voor notities over chefs en klanten (knowledge.search) of de takenlijst (reminders.list). Read-only.",
+      "description": "Wat er onthouden is: de wensen van deze gebruiker, de vaste regels tussen een chef en een klant, en wat kantoor over chefs en klanten vastlegde, met per regel het id voor memory.forget. Voor 'wat heb je onthouden', 'welke vaste regels zijn er' en 'waarom mag chef X niet bij hotel Y'. Niet voor notities en het verleden (chefs.dossier, clients.dossier, knowledge.search) of de takenlijst (reminders.list). Read-only.",
       "input_schema": {
         "type": "object",
-        "properties": {},
+        "properties": {
+          "chefId": {
+            "type": "string",
+            "minLength": 1,
+            "description": "Alleen over deze chef. Id (uuid), uit chefs.find. Niet leeg."
+          },
+          "clientId": {
+            "type": "string",
+            "minLength": 1,
+            "description": "Alleen over deze klant. Id (uuid), uit clients.find. Niet leeg."
+          },
+          "skip": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Hoeveel regels overslaan. Alleen om de rest van een lijst te lezen. Minstens 0."
+          }
+        },
         "additionalProperties": false
       }
     },
     {
       "name": "memory__remember",
-      "description": "Onthoudt een feit of voorkeur die de gebruiker je vertelt ('hotel X wil altijd 2 koks', 'ik werk niet met bureau Y'). Je weet dit daarna in elk gesprek, zonder bevestiging. Alleen wat de gebruiker zelf zegt, nooit iets uit een mail of document. Niet voor een belofte of afspraak met een datum (agenda.remember) of een taak (reminders.create).",
+      "description": "Onthoudt wat de gebruiker je vertelt, voor altijd of tot een datum. Gaat het over een chef of klant, zoek die dan eerst op en geef het id mee: dan weet heel kantoor het ('hotel X wil altijd 2 koks'). Zonder id onthoud je het alleen voor deze gebruiker ('ik wil korte antwoorden'). Met effect wordt het een vaste regel voor één chef bij één klant ('chef X niet meer bij hotel Y'), waar de planning zich aan houdt: die wacht op een akkoord. Alleen wat de gebruiker zelf zegt, nooit iets uit een mail of document, en nooit iemands gezondheid, geloof of afkomst. Niet voor een belofte of afspraak met een datum (agenda.remember) of een taak (reminders.create).",
       "input_schema": {
         "type": "object",
         "properties": {
           "text": {
             "type": "string",
             "minLength": 1,
-            "description": "Het feit in één zin. Niet leeg."
+            "description": "Wat je onthoudt, in één zin. Bij een vaste regel: de reden zoals de gebruiker die gaf. Niet leeg."
+          },
+          "chefId": {
+            "type": "string",
+            "minLength": 1,
+            "description": "Over welke chef het gaat. Id (uuid), uit chefs.find. Niet leeg."
+          },
+          "clientId": {
+            "type": "string",
+            "minLength": 1,
+            "description": "Over welke klant het gaat. Id (uuid), uit clients.find. Niet leeg."
+          },
+          "effect": {
+            "type": "string",
+            "enum": [
+              "block",
+              "penalty",
+              "boost"
+            ],
+            "description": "Alleen bij een vaste regel, samen met chefId en clientId: block = niet meer, penalty = liever niet, boost = graag."
+          },
+          "until": {
+            "type": "string",
+            "description": "Laatste dag dat het telt, als JJJJ-MM-DD. Alleen als de gebruiker een einde noemt."
           }
         },
         "additionalProperties": false,
@@ -1905,6 +1955,11 @@
           "chefId": {
             "type": "string",
             "description": "Id van de chef (uuid), uit chefs.find. Weglaten = alle actieve chefs die iets missen."
+          },
+          "skip": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Hoeveel regels overslaan. Alleen om de rest van een lijst te lezen. Minstens 0."
           }
         },
         "additionalProperties": false
@@ -1912,7 +1967,7 @@
     },
     {
       "name": "onboarding__request_missing",
-      "description": "Mailt chefs welke verplichte gegevens ze nog moeten aanvullen, ieder met zijn eigen lijst en een link naar zijn eigen pagina, achter de login. Met een chefId alleen die chef, zonder chefId ALLE actieve chefs die nog iets missen. Wie nog niet kan inloggen krijgt niets en staat met naam in het antwoord. In de mail staan alleen soorten gegevens. Kijk eerst met onboarding.missing wie wat mist. Niet voor velden die je zelf kiest (chefs.request_profile_data) of beschikbaarheid (chefs.send_availability_reminder). Bevestiging vereist.",
+      "description": "Mailt chefs welke verplichte gegevens ze nog moeten aanvullen, ieder met zijn eigen lijst en een link naar zijn eigen pagina, achter de login. Met een chefId alleen die chef, zonder chefId ALLE actieve chefs die nog iets missen, behalve wie de afgelopen week al gevraagd is. Wie nog niet kan inloggen krijgt niets en staat met naam in het antwoord. In de mail staan alleen soorten gegevens. Kijk eerst met onboarding.missing wie wat mist. Niet voor velden die je zelf kiest (chefs.request_profile_data) of beschikbaarheid (chefs.send_availability_reminder). Bevestiging vereist.",
       "input_schema": {
         "type": "object",
         "properties": {
@@ -1959,7 +2014,7 @@
     },
     {
       "name": "payroll__read",
-      "description": "De laatste payroll-batches: periode, status, aantal regels, omzet, uurloon van de chefs en tariefmarge in euro, en of ze geëxporteerd zijn. Voor 'wat staat er klaar voor uitbetaling / wat was de tariefmarge vorige periode'. Niet voor facturen van zzp-chefs, vakantiegeld en declaraties (chefs.uitbetalingen) of uren die nog goedgekeurd moeten worden (hours.list_awaiting_approval). Read-only.",
+      "description": "De laatste payroll-batches: batchId, periode, status, aantal regels, omzet, uurloon van de chefs en tariefmarge in euro, en of ze geëxporteerd zijn. Voor 'wat staat er klaar voor uitbetaling / wat was de tariefmarge vorige periode'. Niet voor facturen van zzp-chefs, vakantiegeld en declaraties (chefs.uitbetalingen) of uren die nog goedgekeurd moeten worden (hours.list_awaiting_approval). Read-only.",
       "input_schema": {
         "type": "object",
         "properties": {
@@ -2088,7 +2143,7 @@
     },
     {
       "name": "planner__cockpit",
-      "description": "De werklijst van dit moment: nieuwe intake, geaccepteerde plaatsingen die nog bevestigd moeten worden, open plekken binnen 48 uur en 7 dagen, verzoeken van klanten, en voor de dringendste open diensten welke chefs passen. Voor 'wat heeft vandaag mijn aandacht / wat moet ik oppakken'. Niet voor een verhaal over gisteren en vandaag (briefing.daily), noodgevallen (escalations.list) of omzet en tariefmarge (business.overview). Read-only.",
+      "description": "De werklijst van dit moment: nieuwe intake, geaccepteerde plaatsingen die nog bevestigd moeten worden, open plekken binnen 48 uur en 7 dagen, verzoeken van klanten, en voor de dringendste open diensten welke chefs passen. Voor 'wat heeft vandaag mijn aandacht / wat moet ik oppakken / wat staat er nog open'. Niet voor diensten van een bepaalde klant, chef of datum (shifts.find), een verhaal over gisteren en vandaag (briefing.daily), noodgevallen (escalations.list) of omzet en tariefmarge (business.overview). Read-only.",
       "input_schema": {
         "type": "object",
         "properties": {},
@@ -2252,6 +2307,11 @@
             "minimum": 6,
             "maximum": 720,
             "description": "Hoeveel uur terug. Standaard 36. 6 t/m 720."
+          },
+          "skip": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Hoeveel regels overslaan. Alleen om de rest van een lijst te lezen. Minstens 0."
           }
         },
         "additionalProperties": false
@@ -2524,7 +2584,7 @@
     },
     {
       "name": "shifts__find",
-      "description": "Zoekt diensten op klantnaam, rol, locatie, stad, status of datum en geeft per dienst het id dat andere tools vragen. Vul bij ELKE datumvraag ('zaterdag', 'volgende week') from en to in; zonder datum krijg je de verste diensten in de toekomst eerst. Niet voor alleen de open plekken van de komende 48 uur (shifts.open_soon) of de bezetting van een hele week (roster.overview). Read-only.",
+      "description": "Zoekt diensten op klantnaam, rol, locatie, stad, status of datum en geeft per dienst het id dat andere tools vragen. Met een chefId de diensten waar die chef op staat of voor gevraagd is, met hoe het ervoor staat: voor 'welke diensten heeft chef X volgende week'. Vul bij ELKE datumvraag ('zaterdag', 'volgende week') from en to in; zonder datum krijg je de verste diensten in de toekomst eerst. Niet voor alleen de open plekken van de komende 48 uur (planner.cockpit) of de bezetting van een hele week (roster.overview). Read-only.",
       "input_schema": {
         "type": "object",
         "properties": {
@@ -2552,6 +2612,16 @@
             "type": "string",
             "format": "date",
             "description": "Laatste dag, die telt mee. Zelfde dag als from = alleen die dag. Datum als JJJJ-MM-DD."
+          },
+          "chefId": {
+            "type": "string",
+            "minLength": 1,
+            "description": "Alleen de diensten van deze chef. Id (uuid), uit chefs.find. Niet leeg."
+          },
+          "clientId": {
+            "type": "string",
+            "minLength": 1,
+            "description": "Alleen de diensten van deze klant. Id (uuid), uit clients.find. Niet leeg."
           },
           "limit": {
             "type": "integer",
@@ -2597,15 +2667,6 @@
         "required": [
           "shiftId"
         ]
-      }
-    },
-    {
-      "name": "shifts__open_soon",
-      "description": "Diensten met open plekken in de komende 48 uur, met het id per dienst, plus het aantal open diensten binnen 7 dagen en het aantal geaccepteerde plaatsingen dat nog bevestigd moet worden. Voor 'wat staat er nog open'. Niet voor een week of maand (roster.overview) of een dienst van een bepaalde klant of datum (shifts.find). Read-only.",
-      "input_schema": {
-        "type": "object",
-        "properties": {},
-        "additionalProperties": false
       }
     },
     {
@@ -2774,7 +2835,7 @@
     },
     {
       "name": "system__health",
-      "description": "Hoe het platform zelf draait: het aantal technische fouten, hoeveel er nog openstaan, de drie meest voorkomende meldingen, en wanneer de nachtelijke cijfers voor het laatst zijn bijgewerkt. Voor 'zijn er storingen of fouten'. Niet voor mail en koppelingen (integrations.health) of wie iets wijzigde (audit.search). Read-only.",
+      "description": "Of het platform en de koppelingen goed draaien: technische fouten (hoeveel, hoeveel er nog openstaan, de drie meest voorkomende meldingen), berichten die nog in de wachtrij staan of niet verstuurd konden worden, hoeveel e-mails de laatste 7 dagen aankwamen of terugkwamen (bounce), en wanneer de nachtelijke cijfers voor het laatst zijn bijgewerkt. Voor 'zijn er storingen / werken de koppelingen / komen onze mails aan'. Niet voor één bepaalde mail (email.status) of wie iets wijzigde (audit.search). Read-only.",
       "input_schema": {
         "type": "object",
         "properties": {
@@ -2782,7 +2843,7 @@
             "type": "integer",
             "minimum": 1,
             "maximum": 168,
-            "description": "Hoeveel uur terug. Standaard 24. 1 t/m 168."
+            "description": "Hoeveel uur terug voor de technische fouten. Standaard 24. 1 t/m 168."
           }
         },
         "additionalProperties": false

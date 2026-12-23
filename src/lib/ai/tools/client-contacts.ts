@@ -73,6 +73,7 @@ export const clientsContacts = defineTool({
         count: all.length,
         contactpersonen: all.slice(0, limit).map((contact) => ({ clientId: contact.clientId, klant: contact.client, ...shown(contact) })),
       },
+      lists: [{ field: "contactpersonen", total: all.length }],
       summary:
         all.length === 0
           ? "Er is nog geen contactpersoon bij een klant."

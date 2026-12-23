@@ -8,6 +8,7 @@ import { desc, inArray } from "drizzle-orm";
 
 import { db } from "@/lib/db/client";
 import { chefSubmissions, clientSubmissions } from "@/lib/db/schema";
+import { countAll } from "@/lib/domain/part-of-list";
 import { requestRoleLabel } from "@/lib/domain/request-role";
 import { formatShiftDay } from "@/lib/hours-labels";
 import { formatSegment } from "@/lib/labels";
@@ -30,10 +31,11 @@ export async function intakeInboxForAi(args: { limit: number }) {
         status: chefSubmissions.status,
         notes: chefSubmissions.notes,
         at: chefSubmissions.createdAt,
+        total: countAll,
       })
       .from(chefSubmissions)
       .where(inArray(chefSubmissions.status, [...OPEN]))
-      .orderBy(desc(chefSubmissions.createdAt))
+      .orderBy(desc(chefSubmissions.createdAt), chefSubmissions.id)
       .limit(args.limit),
     db
       .select({
@@ -49,13 +51,16 @@ export async function intakeInboxForAi(args: { limit: number }) {
         status: clientSubmissions.status,
         notes: clientSubmissions.notes,
         at: clientSubmissions.createdAt,
+        total: countAll,
       })
       .from(clientSubmissions)
       .where(inArray(clientSubmissions.status, [...OPEN]))
-      .orderBy(desc(clientSubmissions.createdAt))
+      .orderBy(desc(clientSubmissions.createdAt), clientSubmissions.id)
       .limit(args.limit),
   ]);
 
+  const aantalChefs = chefSubs[0]?.total ?? 0;
+  const aantalKlanten = clientSubs[0]?.total ?? 0;
   // `kind` and `submissionId` are what intake.convert asks for.
   return {
     chefs: chefSubs.map((s) => ({
@@ -85,6 +90,8 @@ export async function intakeInboxForAi(args: { limit: number }) {
       aangevraagd: formatShiftDay(s.at),
       notitie: s.notes ?? null,
     })),
-    totaal: chefSubs.length + clientSubs.length,
+    aantalChefs,
+    aantalKlanten,
+    totaal: aantalChefs + aantalKlanten,
   };
 }

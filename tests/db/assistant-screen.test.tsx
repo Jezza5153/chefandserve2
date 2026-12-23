@@ -7,7 +7,6 @@ import { eq, sql } from "drizzle-orm";
 import { ActionCardView } from "@/components/ai/ActionCardView";
 import { ChatScreen } from "@/components/ai/AssistantChat";
 import { createChatSession, isBusy, waiting, type Screen } from "@/components/ai/chat-session";
-import { listOwnerMemory } from "@/lib/ai/read-model/owner-memory";
 import type { ActionCard } from "@/lib/ai/runtime/action-card";
 import { wordsFor } from "@/lib/ai/runtime/card-words";
 import { rememberSupplierBlock } from "@/lib/ai/supplier-block";
@@ -19,7 +18,7 @@ import { breaksOff, calls, fails, fallsSilent, says, thinks } from "../../script
 import { useDatabase } from "../_support/db";
 import { makeChef, makeClient, makeHours, makeJob, signIn } from "../_support/factories";
 import { login, mails, onFetch } from "../_support/preload";
-import { app, assistantOn, greets, open, openAiOn, settings } from "./_assistant";
+import { app, assistantOn, greets, open, openAiOn, settings, wishes } from "./_assistant";
 import { show, words } from "./_chef-portal";
 
 useDatabase();
@@ -158,7 +157,7 @@ test("the stop button ends the answer on the server, says what was done, and the
   const stopped = session.get();
   assert.equal(isBusy(stopped), false);
   assert.deepEqual(said(stopped).slice(1), ["Ik schrijf het op.", 'Onthouden: "Hotel Noord wil twee koks".', "Gestopt."]);
-  assert.equal((await listOwnerMemory(owner.id)).length, 1);
+  assert.equal((await wishes(owner.id)).length, 1);
 
   assert.equal(said(await ask("Dag")).at(-1), "Dag.");
   assert.equal(claude.requests.length, 3);
@@ -360,7 +359,7 @@ test("closing the page does not end the work, and opening it again shows how it 
     'Onthouden: "Hotel Noord wil twee koks".',
     "Dat staat genoteerd, en verder is er niets.",
   ]);
-  assert.equal((await listOwnerMemory(owner.id)).length, 1);
+  assert.equal((await wishes(owner.id)).length, 1);
 });
 
 test("a yes whose answer never came back is not sent again, and the screen shows what came of it", async (t) => {
@@ -872,6 +871,23 @@ test("a question from elsewhere on the page is sent at once, unless a card still
   assert.equal(session.get().input, "En morgen?");
   assert.equal(waiting(session.get().chat).length, 1);
   assert.match(words(await html(session)), /vervalt wat hierboven nog op je antwoord wacht/);
+});
+
+test("a line of 'Klaar voor jou' opens the chat with its card; a second one waits for the answer to the first", async (t) => {
+  const claude = assistantOn(t, [], { AI_PREPARED_ENABLED: "true" });
+  await signIn({ role: "owner" });
+  const { client, chef, shift, placement } = await makeJob();
+  const since = new Date(Date.now() - 7 * 86_400_000);
+  await makeHours({ placementId: placement.id, shiftId: shift.id, chefId: chef.id, clientId: client.id, status: "submitted", submittedAt: since });
+  const { session } = await browser(t);
+  const line = { prompt: "", send: true, prepared: `hours_unsigned:${client.id}` };
+  await session.arrive(line);
+  assert.equal(waiting(session.get().chat).length, 1);
+  assert.match(words(await html(session)), /Herinnering over uren/);
+  await session.arrive({ ...line });
+  assert.match(session.get().note!.text, /wacht in het gesprek nog een actie op je antwoord/);
+  assert.equal(waiting(session.get().chat).length, 1);
+  assert.equal(claude.requests.length, 0);
 });
 
 test("a question from a button does not push out what somebody was typing", async (t) => {

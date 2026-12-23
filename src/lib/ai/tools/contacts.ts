@@ -8,6 +8,7 @@ import { z } from "zod";
 import { limitField } from "@/lib/ai/tools/fields";
 import { defineTool } from "@/lib/ai/tools/registry";
 import { contactTimeline } from "@/lib/ai/read-model/contacts";
+import { howMany } from "@/lib/domain/part-of-list";
 import { logContactFromAi } from "@/lib/ai/actions/log-contact";
 
 const CHANNEL_NL: Record<string, string> = {
@@ -40,13 +41,14 @@ export const contactsTimeline = defineTool({
       limit: input.limit ?? 10,
     });
     if (!data) throw new Error(input.targetType === "chef" ? "deze chef bestaat niet (meer)" : "deze klant bestaat niet (meer)");
-    const last = data.entries[0];
+    const { target, rows: entries, total } = data;
+    const last = entries[0];
     return {
-      data,
-      summary:
-        data.entries.length === 0
-          ? `Nog geen contactmomenten met ${data.target.name}.`
-          : `${data.entries.length} contactmoment(en) met ${data.target.name}; laatste via ${last.channel}${last.outcome ? ` (${last.outcome})` : ""}.`,
+      data: { target, entries },
+      lists: [{ field: "entries", total }],
+      summary: !last
+        ? `Nog geen contactmomenten met ${target.name}.`
+        : `${howMany(data)} contactmoment(en) met ${target.name}; laatste via ${last.channel}${last.outcome ? ` (${last.outcome})` : ""}.`,
     };
   },
 });

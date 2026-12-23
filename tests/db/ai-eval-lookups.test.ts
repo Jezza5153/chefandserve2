@@ -10,7 +10,7 @@ import { chefDocuments, payrollBatches } from "@/lib/db/schema";
 
 import { ANSWER_CASES, WORLD, type StandIn } from "../../scripts/lib/ai-eval-cases";
 import { useDatabase } from "../_support/db";
-import { makeHours, makeJob } from "../_support/factories";
+import { makeClient, makeHours, makeJob, makeShift } from "../_support/factories";
 import { actor, ask } from "./_tools";
 
 useDatabase();
@@ -34,6 +34,7 @@ test("a made-up lookup has no field that the real one does not give", async () =
     const more = await makeJob(job);
     await makeHours({ ...ids, shiftId: more.shift.id, placementId: more.placement.id, status, submittedAt: new Date(), adminApprovedAt: new Date() });
   }
+  await makeShift({ clientId: (await makeClient()).id, status: "completed", startsAt: new Date(Date.now() - 100 * 24 * 3600_000) });
   await db.insert(chefDocuments).values({ chefId: chef.id, type: "id_document", filename: "id.pdf", r2Key: "a", expiresAt: new Date("2031-05-01"), verifiedAt: new Date() });
   await db.insert(payrollBatches).values({ periodStart: new Date("2027-02-22"), periodEnd: new Date("2027-02-28"), exportedAt: new Date(), rowCount: 1 });
 
@@ -43,7 +44,6 @@ test("a made-up lookup has no field that the real one does not give", async () =
     "shifts.margin": { shiftId: shift.id },
     "onze.dienst_detail": { shiftId: shift.id },
     "hours.detail": { hoursId: (await ask<{ rows: { hoursId: string }[] }>("hours.list_awaiting_approval", {}, ctx.owner)).data.rows[0]!.hoursId },
-    "chefs.semantic_search": { query: "sushi" },
   };
 
   const lookups: { who: keyof typeof WORLD; tool: string; standIn: StandIn; from: string }[] = [

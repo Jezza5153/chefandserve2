@@ -1,7 +1,7 @@
 /** What the model and the person get to read of a tool. */
 import type { WireMessage } from "@/lib/ai/runtime/step";
 import { fromClaudeName } from "@/lib/ai/runtime/tool-definitions";
-import type { AnyTool, ToolResult } from "@/lib/ai/types";
+import type { AnyTool, ToolResult, ToolRunResult } from "@/lib/ai/types";
 
 /**
  * The lookups that give text somebody else typed: notes, comments, reasons, mail subjects, CVs,
@@ -34,6 +34,7 @@ export const TEXT_BY_OTHERS: ReadonlySet<string> = new Set([
   "intake.list",
   "knowledge.search",
   "match.intel",
+  "memory.list",
   "mijn.documenten",
   "mijn.uren",
   "onze.dienst_detail",
@@ -75,71 +76,80 @@ export function forPerson(result: ToolResult): string {
 export function forModel(tool: AnyTool, result: ToolResult): string {
   if (result.status === "error" && result.detail) return `${result.error} ${result.detail}`;
   if (result.status !== "ok") return forPerson(result);
-  const json = jsonForBrain(result.data);
-  // Only that there is a button. What it puts back stays with us.
-  const button = result.undo?.length ? `\n\n${UNDO_BUTTON}` : "";
-  if (TEXT_BY_OTHERS.has(tool.name)) {
-    return `${BY_OTHERS}${JSON.stringify(result.summary)}${json ? `\n\n${BY_OTHERS}${json}` : ""}${button}`;
-  }
-  return `${result.summary}${json ? `\n\nData (JSON): ${json}` : ""}${button}`;
+  const { json, lists } = fitForModel(result.data);
+  const isByOthers = TEXT_BY_OTHERS.has(tool.name);
+  const answer = isByOthers ? `${BY_OTHERS}${JSON.stringify(result.summary)}` : result.summary;
+  return [
+    answer,
+    json && `${isByOthers ? BY_OTHERS : "Data (JSON): "}${json}`,
+    listsInWords(lists, result.lists),
+    // Only that there is a button. What it puts back stays with us.
+    result.undo?.length && UNDO_BUTTON,
+  ]
+    .filter(Boolean)
+    .join("\n\n");
 }
 
 /** No tool can undo, so this is what the model can tell somebody who asks for it. */
 const UNDO_BUTTON = "Terugdraaien kan alleen de gebruiker zelf, 30 dagen lang: met de knop Ongedaan maken onder deze actie.";
 
-const JSON_FOR_BRAIN_MAX = 6000;
+const MAX_FOR_MODEL = 6000;
 
-/** Serialize tool data for the brain, capped. Cutting the text would break the JSON and lose
- *  rows in silence: the model then answers "8 chefs" when there were 25. Instead drop whole
- *  trailing ELEMENTS from the biggest array and tell the model it's a subset. */
-export function jsonForBrain(data: unknown, max = JSON_FOR_BRAIN_MAX): string {
-  if (data === undefined || data === null) return "";
-  const enc = (v: unknown): string => {
-    try {
-      return JSON.stringify(v) ?? "";
-    } catch {
-      return "";
-    }
-  };
-  const full = enc(data);
-  if (!full || full === "{}" || full === "[]") return "";
-  if (full.length <= max) return full;
+type ListPart = NonNullable<ToolRunResult["lists"]>[number];
 
-  const trim = (arr: unknown[]): { kept: unknown[]; total: number } => {
-    const total = arr.length;
-    let kept = arr.slice();
-    while (kept.length > 1 && enc(kept).length > max) kept = kept.slice(0, Math.max(1, Math.floor(kept.length / 2)));
-    while (kept.length > 1 && enc([...kept].concat()).length > max) kept = kept.slice(0, kept.length - 1);
-    return { kept, total };
-  };
+/** A list in the answer: how many rows went along, of how many. */
+type Shown = { field: string; shown: number; of: number };
 
-  if (Array.isArray(data)) {
-    const { kept, total } = trim(data);
-    const out = enc(kept);
-    // trim() floors at 1 element, so a single element bigger than `max` would otherwise blow the
-    // cap entirely (a 1MB blob despite a 6000-char budget). Guard like the object branch below:
-    // only return the element-trimmed form if it actually fits; else fall through to the char-slice.
-    if (out.length <= max) return `${out}\n…(${kept.length} van ${total} getoond — vraag gerichter voor de rest)`;
+/**
+ * The data as text for the model, as much as fits. Cutting the text would break the JSON and lose rows in
+ * silence, so whole rows go from the end of whichever list is longest at that moment. Every list keeps one.
+ */
+export function fitForModel(data: unknown, max = MAX_FOR_MODEL): { json: string; lists: Shown[] } {
+  const full = JSON.stringify(data) ?? "";
+  if (["", "null", "{}", "[]"].includes(full)) return { json: "", lists: [] };
+  const named = Array.isArray(data) ? { "": data } : typeof data === "object" ? { ...data } : {};
+  const lists = Object.entries(named).flatMap(([field, rows]) => {
+    if (!Array.isArray(rows) || rows.length === 0) return [];
+    const sizes = rows.map((row) => (JSON.stringify(row) ?? "null").length + 1);
+    return [{ field, rows, sizes, size: sizes.reduce((sum, size) => sum + size, 0), shown: rows.length }];
+  });
+
+  let length = full.length;
+  while (length > max) {
+    const longest = lists.filter((list) => list.shown > 1).sort((a, b) => b.size - a.size)[0];
+    if (!longest) return { json: `${full.slice(0, max)}…(ingekort, ONVOLLEDIG: vraag gerichter)`, lists: [] };
+    const gone = longest.sizes[--longest.shown]!;
+    longest.size -= gone;
+    length -= gone;
   }
-  if (typeof data === "object") {
-    const obj = data as Record<string, unknown>;
-    let field: string | null = null;
-    let biggest = -1;
-    for (const [k, v] of Object.entries(obj)) {
-      if (Array.isArray(v)) {
-        const len = enc(v).length;
-        if (len > biggest) {
-          biggest = len;
-          field = k;
-        }
-      }
-    }
-    if (field) {
-      const { kept, total } = trim(obj[field] as unknown[]);
-      const out = enc({ ...obj, [field]: kept });
-      if (out.length <= max) return `${out}\n…(${field}: ${kept.length} van ${total} getoond — vraag gerichter voor de rest)`;
-    }
-  }
-  // Last resort: char-slice, but tell the model it's incomplete so it doesn't answer blind.
-  return `${full.slice(0, max)}…(ingekort — ONVOLLEDIG, vraag gerichter)`;
+  const kept = Object.fromEntries(lists.map(({ field, rows, shown }) => [field, rows.slice(0, shown)]));
+  return {
+    json: JSON.stringify(Array.isArray(data) ? kept[""] : lists.length > 0 ? { ...named, ...kept } : data),
+    lists: lists.map(({ field, rows, shown }) => ({ field, shown, of: rows.length })),
+  };
+}
+
+/** Which part of a list this is, in our own words, so that a part is never told as the total. */
+function listsInWords(inJson: Shown[], about: ListPart[] = []): string {
+  const cut = inJson.filter(({ field, shown, of }) => shown < of && !about.some((list) => list.field === field));
+  const lists: ListPart[] = [...about, ...cut.map(({ field, of }) => ({ field, total: of }))];
+  const withName = lists.length > 1 || about.length === 0;
+  return lists
+    .map((list) => {
+      const words = partInWords(inJson.find(({ field }) => field === list.field)?.shown ?? 0, list);
+      return words && `Lijst${withName && list.field ? ` ${list.field}` : ""}: ${words}`;
+    })
+    .filter(Boolean)
+    .join("\n");
+}
+
+function partInWords(shown: number, { total, skipped }: ListPart): string {
+  if (total === 0) return "";
+  if (total === "meer") return `${shown} regels, en er zijn er meer. Vraag gerichter voor de rest.`;
+  if (skipped === undefined && shown < total) return `${shown} van ${total}. Vraag gerichter voor de rest.`;
+  if (!skipped && shown === total) return `compleet, ${total} ${total === 1 ? "regel" : "regels"}.`;
+  const first = (skipped ?? 0) + 1;
+  const last = first - 1 + shown;
+  if (first > total) return `er zijn ${total} regels, na regel ${total} komt niets meer.`;
+  return `regel ${first} tot en met ${last} van ${total}.${last < total ? ` De rest: dezelfde vraag met skip ${last}.` : ""}`;
 }

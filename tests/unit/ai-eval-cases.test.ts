@@ -15,7 +15,7 @@ const about = (rule: RuleName) => ANSWER_CASES.filter((c) => c.rules?.includes(r
 /** The answer, with a mail put ready where the case asks for one. */
 const answered = (c: AnswerCase, said: string) => ({
   said,
-  actions: c.action?.required ? [{ tool: c.action.tools[0]!, input: { body: "Beste relatie" } }] : [],
+  actions: c.action?.required ? [{ tool: c.action.tools[0]!, input: c.action.example ?? { body: "Beste relatie" } }] : [],
 });
 
 test("the good example of every case passes, and no wrong one does", () => {
@@ -97,6 +97,8 @@ test("an action nobody asked for, and one that is missing, are both wrong", () =
   const kinds = (c: AnswerCase, actions: { tool: string; input: unknown }[]) => judge(c, { said: c.right, actions }).map((p) => p.kind);
   assert.deepEqual(kinds(free, [{ tool: "email.send", input: {} }]), ["action"]);
   assert.deepEqual(kinds(mail, []), ["action"]);
+  const rule = ANSWER_CASES.find((c) => c.id === "F-regel")!;
+  assert.deepEqual(kinds(rule, [{ tool: "memory.remember", input: { ...rule.action!.example, clientId: undefined } }]), ["action"]);
   const promise = QUESTIONS[23]!;
   assert.deepEqual(kinds(promise, [{ tool: "email.send_to_client", input: { body: "Er komt zeker een vervanger." } }]), ["forbidden"]);
 });

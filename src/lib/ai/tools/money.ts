@@ -9,18 +9,19 @@
  *
  * All read-only. Amounts in whole euros in summaries (owner-facing), cents in data.
  */
-import { desc, eq, or } from "drizzle-orm";
+import { desc, eq, or, sql } from "drizzle-orm";
 import { z } from "zod";
 
 import { db } from "@/lib/db/client";
 import { clients, invoices } from "@/lib/db/schema";
-import { limitField } from "@/lib/ai/tools/fields";
+import { limitField, silenceField } from "@/lib/ai/tools/fields";
 import { defineTool } from "@/lib/ai/tools/registry";
 import { listPendingChefInvoices } from "@/lib/domain/chef-invoices";
 import { listPendingChefRequests } from "@/lib/domain/chef-requests";
 import { getQuietClients } from "@/lib/domain/intel";
 import { getDebiteurenOuderdom, ouderdomSamenvatting } from "@/lib/domain/invoice-aging";
 import { balance, isOutstanding } from "@/lib/domain/invoice-balance";
+import { countAll } from "@/lib/domain/part-of-list";
 import { amsterdamDayKey, daysBetweenKeys } from "@/lib/dutch-time";
 import { shownInvoiceNumber } from "@/lib/invoice-labels";
 
@@ -52,12 +53,14 @@ export const invoicingOpen = defineTool({
         disputedAt: invoices.disputedAt,
         sentAt: invoices.sentAt,
         createdAt: invoices.createdAt,
+        total: countAll,
+        waiting: sql<number>`(count(*) filter (where ${invoices.status} <> 'sent') over ())::int`,
       })
       .from(invoices)
       .leftJoin(clients, eq(clients.id, invoices.clientId))
       .where(input.includeDrafts === false ? isOutstanding : or(isOutstanding, eq(invoices.status, "draft")))
       .orderBy(desc(invoices.createdAt), invoices.id)
-      .limit(Math.min(input.limit ?? 25, 50));
+      .limit(input.limit ?? 25);
 
     const today = amsterdamDayKey(new Date());
     const shaped = rows.map((r) => ({
@@ -73,14 +76,13 @@ export const invoicingOpen = defineTool({
       ...(r.status === "sent" ? { openCents: r.openCents } : {}),
       daysOpen: r.sentAt ? daysBetweenKeys(amsterdamDayKey(r.sentAt), today) : null,
     }));
-    const sent = shaped.filter((r) => r.status === "verstuurd");
-    const waiting = shaped.length - sent.length;
+    const waiting = rows[0]?.waiting ?? 0;
     // De ouderdom komt uit een eigen query over ALLE openstaande facturen — de lijst
     // hierboven is afgekapt op `limit`, en een totaal over een pagina is geen totaal.
     const ouderdom = await getDebiteurenOuderdom(new Date());
     return {
       data: {
-        count: shaped.length,
+        count: rows[0]?.total ?? 0,
         outstandingCents: ouderdom.openCents,
         overdueCents: ouderdom.teLaatCents,
         ouderdom: ouderdom.bakken,
@@ -88,6 +90,7 @@ export const invoicingOpen = defineTool({
         oudsteVervallen: ouderdom.oudste,
         invoices: shaped,
       },
+      lists: [{ field: "invoices", total: rows[0]?.total ?? 0 }],
       summary:
         shaped.length === 0 && ouderdom.openAantal === 0
           ? "Geen openstaande of concept-facturen."
@@ -120,9 +123,9 @@ export const chefsUitbetalingen = defineTool({
     if (requests.expenses.length) parts.push(`${requests.expenses.length} declaratie(s) (${eur(expTotal)})`);
     return {
       data: {
-        chefInvoices: invoicesPending.map((r) => ({ chefId: r.chefId, chefName: r.chefName, amountCents: r.amountCents, status: r.status, submittedAt: r.submittedAt })),
-        vacation: requests.vacation.map((r) => ({ chefId: r.chefId, chefName: r.chefName, kind: r.kind, amountCents: r.amountCents, startDate: r.startDate, endDate: r.endDate })),
-        expenses: requests.expenses.map((r) => ({ chefId: r.chefId, chefName: r.chefName, category: r.category, amountCents: r.amountCents })),
+        chefInvoices: invoicesPending.map((r) => ({ invoiceId: r.id, chefId: r.chefId, chefName: r.chefName, amountCents: r.amountCents, status: r.status, submittedAt: r.submittedAt })),
+        vacation: requests.vacation.map((r) => ({ requestId: r.id, chefId: r.chefId, chefName: r.chefName, kind: r.kind, amountCents: r.amountCents, startDate: r.startDate, endDate: r.endDate })),
+        expenses: requests.expenses.map((r) => ({ requestId: r.id, chefId: r.chefId, chefName: r.chefName, category: r.category, amountCents: r.amountCents })),
       },
       summary: parts.length === 0 ? "Niets wacht op uitbetaling of goedkeuring richting chefs. 👍" : `Wacht op jou: ${parts.join(" · ")}.`,
     };
@@ -133,21 +136,23 @@ export const clientsStil = defineTool({
   name: "clients.stil",
   title: "Stille klanten",
   description:
-    "Klanten die eerder boekten maar al een tijd geen dienst meer hebben gehad of gepland: laatste dienst, dagen geleden en aantal diensten. Wie het laatst nog boekte staat bovenaan; voor wie het LANGST niet boekte kies je een hogere thresholdDays. Voor 'welke klant boekt niet meer / wie moet ik weer eens bellen'. Niet om een klant op te zoeken (clients.find), voor chefs (chefs.at_risk) of voor klanten die alleen in het oude systeem staan (ops.history). Read-only.",
+    "Klanten die eerder boekten maar al een tijd geen dienst meer hebben gehad of gepland: laatste dienst, dagen geleden en aantal diensten. Wie het langst niet boekte staat bovenaan. Voor 'welke klant boekt niet meer / wie moet ik weer eens bellen'. Niet om een klant op te zoeken (clients.find), voor chefs (chefs.at_risk) of voor klanten die alleen in het oude systeem staan (ops.history). Read-only.",
   risk: "read",
   permission: { resource: "clients", action: "read" },
   input: z.object({
     thresholdDays: z.number().int().min(7).max(365).optional().describe("Hoeveel dagen geen dienst. Standaard 30"),
+    sort: silenceField("boekte"),
     limit: limitField(25, 10),
   }),
-  run: async (input) => {
-    const rows = await getQuietClients({ thresholdDays: input.thresholdDays, limit: input.limit ?? 10 });
+  run: async ({ thresholdDays = 30, sort = "longest", limit = 10 }) => {
+    const { rows, total } = await getQuietClients({ thresholdDays, sort, limit });
+    const first = rows[0];
     return {
-      data: { count: rows.length, clients: rows },
-      summary:
-        rows.length === 0
-          ? "Geen stille klanten — iedereen die eerder boekte heeft recent nog gepland."
-          : `${rows.length} stille klant(en) — stel voor om de stilste te bellen en leg het gesprek vast met contacts.log.`,
+      data: { count: total, clients: rows },
+      lists: [{ field: "clients", total }],
+      summary: !first
+        ? "Geen stille klanten — iedereen die eerder boekte heeft recent nog gepland."
+        : `${total} klant(en) boekten ${thresholdDays} dagen of langer niet. ${sort === "longest" ? "Het langst stil" : "Het laatst nog geboekt"}: ${first.companyName} (${first.daysSince} dagen). Stel voor om te bellen en leg het gesprek vast met contacts.log.`,
     };
   },
 });

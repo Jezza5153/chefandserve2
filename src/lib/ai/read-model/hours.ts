@@ -34,8 +34,7 @@ export async function listHoursAwaitingApproval() {
     .innerJoin(clients, eq(clients.id, shiftHours.clientId))
     .innerJoin(shifts, eq(shifts.id, shiftHours.shiftId))
     .where(eq(shiftHours.status, "client_signed"))
-    .orderBy(asc(shifts.startsAt))
-    .limit(200);
+    .orderBy(asc(shifts.startsAt), asc(shiftHours.id));
   // Every row here is 'client_signed' by the filter — stamp the human Dutch label so the
   // assistant reports "Door klant akkoord" and can NEVER echo the raw enum (the no-raw-status rule).
   return rows.map((r) => ({ ...r, status: humanStatus("client_signed") }));
@@ -136,6 +135,7 @@ export async function loadHoursReminderTarget(hoursId: string) {
       placementId: shiftHours.placementId,
       shiftId: shiftHours.shiftId,
       clientId: shiftHours.clientId,
+      chefId: shiftHours.chefId,
       chefFullName: chefs.fullName,
       chefEmail: chefs.email,
       chefUserId: chefs.userId,

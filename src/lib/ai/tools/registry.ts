@@ -3,7 +3,10 @@
  * permission-tagged, risk-tiered capability. The registry is the single source of
  * truth the brain sees and the executor dispatches through.
  */
-import type { AnyTool, RiskTier, ToolDef } from "@/lib/ai/types";
+import type { AnyZodObject, ZodType } from "zod";
+
+import { skipField } from "@/lib/ai/tools/fields";
+import type { AnyTool, RiskTier, ToolDef, ToolRunResult } from "@/lib/ai/types";
 import { zodToJsonSchema, type JsonSchema } from "@/lib/ai/runtime/zod-schema";
 import { formatDutchDateTime } from "@/lib/dutch-time";
 
@@ -20,12 +23,24 @@ function withDutchTimes(value: unknown): unknown {
   return Object.fromEntries(Object.entries(value).map(([key, v]) => [key, withDutchTimes(v)]));
 }
 
+/** The rows after the first `skipped`, and how many there are in all. */
+function rowsAfter(result: ToolRunResult, field: string, skipped: number): ToolRunResult {
+  const data = result.data as Record<string, unknown>;
+  const rows = data[field];
+  // Asked about one chef or client the answer is no list.
+  if (!Array.isArray(rows)) return result;
+  return { ...result, data: { ...data, [field]: rows.slice(skipped) }, lists: [{ field, total: rows.length, skipped }] };
+}
+
 /** Keeps the input type for `run` and `describeAction`, and gives every moment in the answer as Dutch time. */
 export function defineTool<I>(def: ToolDef<I>): ToolDef<I> {
+  const { pages } = def;
   return {
     ...def,
+    ...(pages && { input: (def.input as unknown as AnyZodObject).extend({ skip: skipField }) as unknown as ZodType<I> }),
     run: async (input, ctx) => {
-      const result = await def.run(input, ctx);
+      const answer = await def.run(input, ctx);
+      const result = pages ? rowsAfter(answer, pages, (input as { skip?: number }).skip ?? 0) : answer;
       return { ...result, data: withDutchTimes(result.data) };
     },
   };

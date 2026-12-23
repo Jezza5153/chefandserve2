@@ -8,7 +8,6 @@ import { test, type TestContext } from "node:test";
 import { sql } from "drizzle-orm";
 
 import { DELETE as clearChat } from "@/app/api/ai/conversation/route";
-import { listOwnerMemory } from "@/lib/ai/read-model/owner-memory";
 import { readTextByOthers, TEXT_BY_OTHERS } from "@/lib/ai/runtime/tool-result";
 import { db } from "@/lib/db/client";
 import {
@@ -26,7 +25,7 @@ import {
 import { calls, newConversation, says } from "../../scripts/lib/fake-claude";
 import { useDatabase } from "../_support/db";
 import { makeHours, makeJob, signIn } from "../_support/factories";
-import { assistantOn, decide, open, openAiOn, send } from "./_assistant";
+import { assistantOn, decide, open, openAiOn, send, wishes } from "./_assistant";
 import { actor, run, tools } from "./_tools";
 
 useDatabase();
@@ -111,7 +110,7 @@ for (const [supplier, plays] of Object.entries(suppliers)) {
     ]);
     const { id: userId } = await signIn({ role: "owner" });
     await db.insert(inboundMessages).values({ fromEmail: "iemand@test.invalid", subject: TYPED });
-    const facts = async () => (await listOwnerMemory(userId)).map((fact) => fact.text).sort();
+    const facts = async () => (await wishes(userId)).sort();
     const waiting = async () => (await open()).actions!.filter((a) => a.status === "pending").map((a) => a.card.text);
 
     await send({ text: "Onthoud dit" });

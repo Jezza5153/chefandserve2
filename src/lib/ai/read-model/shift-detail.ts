@@ -17,7 +17,7 @@ import { formatChefRole } from "@/lib/labels";
 const SHIFT_STATUS_NL: Record<string, string> = {
   request: "aanvraag", open: "open", filled: "ingevuld", completed: "afgerond", cancelled: "geannuleerd",
 };
-const PLACEMENT_STATUS_NL: Record<string, string> = {
+export const PLACEMENT_STATUS_NL: Record<string, string> = {
   proposed: "voorgesteld", accepted: "geaccepteerd", rejected: "afgewezen", confirmed: "bevestigd",
   cancelled: "geannuleerd", no_show: "no-show", completed: "afgerond", draft: "concept",
 };

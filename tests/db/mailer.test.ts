@@ -274,7 +274,7 @@ for (const [why, refuse] of [
       [to[1], "failed", sent.error, null],
     ]);
     for (const row of rows) assert.deepEqual([row.template, row.entityType, row.entityId], ["Planning", "shifts", "s1"]);
-    assert.deepEqual((await emailStatusForAi({ limit: 10 })).map((m) => [m.soort, m.status, m.probleem]), [
+    assert.deepEqual((await emailStatusForAi({ limit: 10 })).rows.map((m) => [m.soort, m.status, m.probleem]), [
       ["Planning", "mislukt", sent.error],
       ["Planning", "mislukt", sent.error],
     ]);

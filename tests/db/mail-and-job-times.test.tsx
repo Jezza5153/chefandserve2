@@ -122,10 +122,10 @@ test("days without work are days on the calendar", async (t) => {
     const shift = await makeShift({ clientId: client.id, startsAt: dutch(day, "20:00"), status: "completed" });
     await makePlacement({ shiftId: shift.id, chefId: chef.id, status: "completed" });
   }
-  assert.deepEqual((await getReactivationChefs({ thresholdDays: 21 })).map((c) => c.daysSince), [21]);
-  assert.deepEqual(await getReactivationChefs({ thresholdDays: 22 }), []);
-  assert.deepEqual((await getQuietClients({ thresholdDays: 21 })).map((c) => c.daysSince), [21]);
-  assert.deepEqual(await getQuietClients({ thresholdDays: 22 }), []);
+  assert.deepEqual((await getReactivationChefs({ thresholdDays: 21 })).rows.map((c) => c.daysSince), [21]);
+  assert.deepEqual(await getReactivationChefs({ thresholdDays: 22 }), { rows: [], total: 0 });
+  assert.deepEqual((await getQuietClients({ thresholdDays: 21 })).rows.map((c) => c.daysSince), [21]);
+  assert.deepEqual(await getQuietClients({ thresholdDays: 22 }), { rows: [], total: 0 });
   assert.equal((await getChefIntelSnapshot(chef.id))!.daysSinceLastWorked, 21);
 });
 

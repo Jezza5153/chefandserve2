@@ -6,6 +6,7 @@
  */
 import { z } from "zod";
 
+import { fromChat } from "@/lib/ai/read-model/facts-in-words";
 import { limitField, shiftIdField } from "@/lib/ai/tools/fields";
 import { defineTool } from "@/lib/ai/tools/registry";
 import {
@@ -19,7 +20,7 @@ export const plannerCockpitTool = defineTool({
   name: "planner.cockpit",
   title: "Wat heeft vandaag mijn aandacht",
   description:
-    "De werklijst van dit moment: nieuwe intake, geaccepteerde plaatsingen die nog bevestigd moeten worden, open plekken binnen 48 uur en 7 dagen, verzoeken van klanten, en voor de dringendste open diensten welke chefs passen. Voor 'wat heeft vandaag mijn aandacht / wat moet ik oppakken'. Niet voor een verhaal over gisteren en vandaag (briefing.daily), noodgevallen (escalations.list) of omzet en tariefmarge (business.overview). Read-only.",
+    "De werklijst van dit moment: nieuwe intake, geaccepteerde plaatsingen die nog bevestigd moeten worden, open plekken binnen 48 uur en 7 dagen, verzoeken van klanten, en voor de dringendste open diensten welke chefs passen. Voor 'wat heeft vandaag mijn aandacht / wat moet ik oppakken / wat staat er nog open'. Niet voor diensten van een bepaalde klant, chef of datum (shifts.find), een verhaal over gisteren en vandaag (briefing.daily), noodgevallen (escalations.list) of omzet en tariefmarge (business.overview). Read-only.",
   risk: "read",
   permission: { resource: "planning", action: "read" },
   input: z.object({}),
@@ -43,15 +44,19 @@ export const shiftsSuggestChefs = defineTool({
     shiftId: shiftIdField,
     limit: limitField(10, 5),
   }),
-  run: async (input) => {
-    const matches = await suggestChefsForShift(input.shiftId, input.limit ?? 5);
-    if (matches === null) throw new Error("deze dienst bestaat niet (meer)");
+  run: async (input, ctx) => {
+    const found = await suggestChefsForShift(input.shiftId, input.limit ?? 5, fromChat(ctx));
+    if (found === null) throw new Error("deze dienst bestaat niet (meer)");
+    const { matches, keptOut, aboutClient } = found;
+    const names = keptOut.map((chef) => chef.chefName).join(", ");
     return {
-      data: { count: matches.length, matches },
+      data: { count: matches.length, matches, ...(names && { nietMeerBijDezeKlant: keptOut }), ...(aboutClient && { afsprakenOverDezeKlant: aboutClient }) },
       summary:
-        matches.length === 0
+        (matches.length === 0
           ? "Geen passende chefs gevonden voor deze dienst."
-          : `${matches.length} passende chef(s) gevonden, nog niemand voorgesteld. Beste: ${matches[0].chefName} (score ${matches[0].score}).`,
+          : `${matches.length} passende chef(s) gevonden, nog niemand voorgesteld. Beste: ${matches[0]!.chefName} (score ${matches[0]!.score}).`) +
+        (names && ` Niet in deze lijst, want niet meer bij deze klant (afspraak van kantoor): ${names}.`) +
+        (aboutClient || matches.some((m) => m.afspraken) ? " Waar een aantal afspraken staat, legde kantoor iets vast. Lees dat met memory.list." : ""),
     };
   },
 });

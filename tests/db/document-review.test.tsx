@@ -239,7 +239,7 @@ test("the list of papers that run out leaves out an ID that a newer one replaced
   await makeDocument(ranOut);
   await makeDocument({ ...ranOut, type: "certificate" });
   await db.update(chefs).set({ idExpiresAt: day(-3) }).where(eq(chefs.id, chef.id));
-  const kinds = async () => (await expiringDocumentsForAi({ days: 30, limit: 10 })).map((d) => d.soort).sort();
+  const kinds = async () => (await expiringDocumentsForAi({ days: 30, limit: 10 })).rows.map((d) => d.soort).sort();
   assert.deepEqual(await kinds(), ["ID-bewijs", "certificaat"]);
 
   const next = await makeDocument({ chefId: chef.id });

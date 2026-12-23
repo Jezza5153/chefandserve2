@@ -9,7 +9,6 @@ import { z } from "zod";
 import { MAX_QUESTION_CHARS, type ChatView } from "@/lib/ai/chat-view";
 import { aiEnabled, aiProvider, audienceOf, hasAssistant, type Audience } from "@/lib/ai/config";
 import { aiReady } from "@/lib/ai/read-model/assistant-ready";
-import { listOwnerMemory } from "@/lib/ai/read-model/owner-memory";
 import { resolveAiActor, resolveChefActor, resolveClientActor } from "@/lib/ai/runtime/actor";
 import { NotReadyError, think, type Work } from "@/lib/ai/runtime/agent";
 import { streamed, type Say } from "@/lib/ai/runtime/chat-stream";
@@ -38,6 +37,7 @@ import { frozenFor, registryFor } from "@/lib/ai/runtime/system-prompt";
 import { timeContextBlock } from "@/lib/ai/runtime/time-context";
 import { auth } from "@/lib/auth";
 import { consentMissing } from "@/lib/consent";
+import { listFacts } from "@/lib/domain/facts";
 import { isImpersonating } from "@/lib/domain/impersonation";
 import { formatDutchDay } from "@/lib/dutch-time";
 import { env } from "@/lib/env";
@@ -168,6 +168,13 @@ function handoverLines(handover: Handover | null): string[] {
   ];
 }
 
+/** Only what this person wants for their own questions. What the office agreed comes with the tools that need it. */
+async function wishesOf({ userId, viewingAs }: Visitor): Promise<string[]> {
+  if (viewingAs) return [];
+  const wishes = await listFacts({ kind: "preference" }, { userId, rights: new Set() });
+  return wishes.reverse().map((fact) => `- ${oneLine(fact.statement)}`);
+}
+
 const REMEMBERED = "\nOnthouden:\n";
 const NOTHING = "- niets";
 /** The notes as they were last told in this chat. */
@@ -182,42 +189,37 @@ const toldBefore = (messages: WireMessage[]): string =>
 const undoneLines = (undone: string[]) => (undone.length ? [`Sinds je vorige antwoord is ongedaan gemaakt: ${undone.map(oneLine).join("; ")}.`] : []);
 
 /** Our own text in front of what the person typed. The notes go along again only when they changed. */
-async function aboutBlock(
-  { userId, surface, name }: Visitor,
-  path: string | undefined,
-  handover: Handover | null,
-  said: WireMessage[],
-): Promise<string> {
+export async function aboutBlock(who: Visitor, path: string | undefined, turn: Started): Promise<string> {
+  const { surface, name } = who;
+  const { handover } = turn;
   const lines = [
     "Door het systeem toegevoegd.",
     `Je praat met ${name ? `${oneLine(name)}, ` : ""}${ROLE[surface]}. ${timeContextBlock()}`,
   ];
   // The tools of a portal find everything from the login, and the names of others are not for there.
   if (surface === "chef" || surface === "client") return lines.join("\n");
-  const [facts, undone] = await Promise.all([listOwnerMemory(userId), undoneSince({ userId, surface })]);
-  const notes = facts.map((fact) => `- ${oneLine(fact.text)}`).join("\n") || NOTHING;
-  const changed = notes !== toldBefore(said);
+  const [wishes, undone] = await Promise.all([wishesOf(who), undoneSince(who)]);
+  const notes = wishes.join("\n") || NOTHING;
+  const changed = notes !== toldBefore(await wire(turn));
   return [...lines, ...pageLine(path), ...handoverLines(handover), ...undoneLines(undone)].join("\n") + (changed ? REMEMBERED + notes : "");
 }
 
 /* ----- answering ----------------------------------------------------------- */
 
 /** With whose rights the tools run, and which tools there are. Null: a portal login without a profile. */
-async function workFor({ userId, surface, since, viewingAs }: Visitor, newQuestion: boolean): Promise<Work | null> {
-  const inPortal = surface === "chef" || surface === "client";
+export async function toolsFor({ userId, surface }: Owner): Promise<Pick<Work, "actor" | "registry"> | null> {
   const [actor, plannerRights] = await Promise.all([
     surface === "chef" ? resolveChefActor(userId) : surface === "client" ? resolveClientActor(userId) : resolveAiActor(userId),
     surface === "planner" ? computeEffectivePermissionSet("", ["planner"]) : new Set<string>(),
   ]);
-  if (!actor) return null;
-  return {
-    brain: createBrain({ newQuestion }),
-    job: inPortal ? "portal" : "office",
-    actor,
-    registry: registryFor(surface, plannerRights),
-    since,
-    viewingAs,
-  };
+  return actor && { actor, registry: registryFor(surface, plannerRights) };
+}
+
+async function workFor(who: Visitor, newQuestion: boolean): Promise<Work | null> {
+  const { surface, since, viewingAs } = who;
+  const tools = await toolsFor(who);
+  const inPortal = surface === "chef" || surface === "client";
+  return tools && { ...tools, brain: createBrain({ newQuestion }), job: inPortal ? "portal" : "office", since, viewingAs };
 }
 
 const failureOf = (err: unknown): { status: number; error: string } => {
@@ -242,7 +244,7 @@ type Started = NonNullable<Awaited<ReturnType<typeof startTurn>>>;
 async function answer(who: Visitor, work: Work, turn: Started, { text, path }: Asked, say: Say): Promise<void> {
   try {
     await noteSubjects(turn.threadId, await subjectsIn(`${path ?? ""} ${text}`));
-    await ask(turn, { about: await aboutBlock(who, path, turn.handover, await wire(turn)), text });
+    await ask(turn, { about: await aboutBlock(who, path, turn), text });
     say({ type: "chat", chat: await chatView(who) });
     await think(turn, { ...work, ...onScreen(say) });
   } finally {

@@ -31,6 +31,7 @@ import type { Block, Frozen, StepAnswer, StopReason, WireMessage } from "@/lib/a
 import type { RiskTier } from "@/lib/ai/types";
 import { db } from "@/lib/db/client";
 import { aiActions, aiThreadMessages, aiThreads, aiThreadSubjects, chefs, clients, shifts, type UndoStep } from "@/lib/db/schema";
+import { partOf } from "@/lib/domain/part-of-list";
 import { amsterdamDayKey, formatDutchDateTime, formatDutchTime } from "@/lib/dutch-time";
 import { formatShiftRole } from "@/lib/labels";
 import type { ShortlistEnvelope } from "@/lib/shortlist-envelope";
@@ -676,6 +677,45 @@ export async function undoneSince(owner: Owner): Promise<string[]> {
     )
     .orderBy(asc(aiActions.undoneAt));
   return rows.flatMap(({ undone }) => undone.back);
+}
+
+/** For the page: more than this nobody reads, and what can be put back is rarely further down. */
+const MOST_ACTIONS = 200;
+export type OwnAction = { id: string; at: Date; text: string; undo: UndoView | null };
+
+/**
+ * What this person had done since then, in every chat that was not cleared, the last one first. Also what
+ * went wrong, and what nobody knows the end of.
+ */
+export async function ownActions(owner: Owner, since: Date): Promise<{ rows: OwnAction[]; total: number | "meer" }> {
+  const at = sql<Date>`coalesce(${aiActions.finishedAt}, ${aiActions.startedAt})`.mapWith(aiActions.startedAt);
+  const found = await db
+    .select({ id: aiActions.id, at, status, title: sql<string | null>`${aiActions.preview} ->> 'title'`, result: aiActions.result, undoState, undoneAt: aiActions.undoneAt })
+    .from(aiActions)
+    .innerJoin(aiThreads, eq(aiThreads.id, aiActions.threadId))
+    .where(
+      and(
+        eq(aiThreads.userId, owner.userId),
+        eq(aiThreads.surface, owner.surface),
+        sql`${aiActions.risk} <> 'read'`,
+        sql`${status} in ('done', 'failed', 'unknown')`,
+        // Of a call that could not begin, the model told why in the chat.
+        sql`(${aiActions.preview} is not null or ${aiActions.result} ->> 'outcome' is not null)`,
+        sql`${at} >= ${since.toISOString()}`,
+      ),
+    )
+    .orderBy(desc(at), desc(aiActions.position))
+    .limit(MOST_ACTIONS + 1);
+  const { rows, total } = partOf(found, MOST_ACTIONS);
+  return {
+    total,
+    rows: rows.map(({ id, at: when, title, result, ...row }) => ({
+      id,
+      at: when,
+      text: outcomeOf(result) || [title, UNSURE].filter(Boolean).join(": "),
+      undo: undoView({ ...row, result }),
+    })),
+  };
 }
 
 /** Is there a card that this person can still approve or cancel? */

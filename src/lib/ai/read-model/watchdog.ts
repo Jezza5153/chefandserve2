@@ -19,6 +19,7 @@ import { chefs, clients, contactLogs, placements, ratings, shifts } from "@/lib/
 import { filledPlaces } from "@/lib/domain/report-definitions";
 import { amsterdamDayKey, daysBetweenKeys } from "@/lib/dutch-time";
 
+/** The most each detector gives, unless the caller asks for another number. */
 const PER_DETECTOR_CAP = 10;
 
 export type StaleOpenShift = {
@@ -55,7 +56,7 @@ export type WatchdogFindings = {
 };
 
 /** Future shifts still 'open' >24h after posting that miss a chef, soonest first. */
-export async function findStaleOpenShifts(now: Date): Promise<StaleOpenShift[]> {
+export async function findStaleOpenShifts(now: Date, limit = PER_DETECTOR_CAP): Promise<StaleOpenShift[]> {
   const cutoff = new Date(now.getTime() - 24 * 60 * 60 * 1000);
   const s = alias(shifts, "s"); // the name report-definitions expects
   const rows = await db
@@ -72,7 +73,7 @@ export async function findStaleOpenShifts(now: Date): Promise<StaleOpenShift[]> 
     .leftJoin(clients, eq(s.clientId, clients.id))
     .where(and(eq(s.status, "open"), gt(s.startsAt, now), lt(s.createdAt, cutoff), sql`${filledPlaces} < s.headcount`))
     .orderBy(s.startsAt)
-    .limit(PER_DETECTOR_CAP);
+    .limit(limit);
 
   return rows.map((r) => ({
     shiftId: r.id,
@@ -86,7 +87,7 @@ export async function findStaleOpenShifts(now: Date): Promise<StaleOpenShift[]> 
 }
 
 /** Active chefs with no placement and no contact-log touch in `silentDays` (default 30). */
-export async function findSilentChefs(now: Date, silentDays = 30): Promise<SilentChef[]> {
+export async function findSilentChefs(now: Date, silentDays = 30, limit = PER_DETECTOR_CAP): Promise<SilentChef[]> {
   const cutoff = new Date(now.getTime() - silentDays * 24 * 60 * 60 * 1000);
   const activeChefs = await db
     .select({ id: chefs.id, name: chefs.fullName, createdAt: chefs.createdAt })
@@ -130,11 +131,11 @@ export async function findSilentChefs(now: Date, silentDays = 30): Promise<Silen
     .filter((c) => c._silent)
     .map(({ chefId, chef, lastSeenDays }) => ({ chefId, chef, lastSeenDays }))
     .sort((a, b) => (b.lastSeenDays ?? 9999) - (a.lastSeenDays ?? 9999))
-    .slice(0, PER_DETECTOR_CAP);
+    .slice(0, limit);
 }
 
 /** Ratings ≤2★ from the last `days` (default 7), newest first. */
-export async function findLowRatings(now: Date, days = 7): Promise<LowRating[]> {
+export async function findLowRatings(now: Date, days = 7, limit = PER_DETECTOR_CAP): Promise<LowRating[]> {
   const since = new Date(now.getTime() - days * 24 * 60 * 60 * 1000);
   const rows = await db
     .select({
@@ -151,7 +152,7 @@ export async function findLowRatings(now: Date, days = 7): Promise<LowRating[]> 
     .leftJoin(clients, eq(ratings.clientId, clients.id))
     .where(and(gt(ratings.createdAt, since), lt(ratings.stars, 3)))
     .orderBy(desc(ratings.createdAt))
-    .limit(PER_DETECTOR_CAP);
+    .limit(limit);
   return rows.map((r) => ({
     ratingId: r.id,
     chefId: r.chefId,
@@ -163,11 +164,11 @@ export async function findLowRatings(now: Date, days = 7): Promise<LowRating[]> 
   }));
 }
 
-export async function runWatchdog(now: Date): Promise<WatchdogFindings> {
+export async function runWatchdog(now: Date, limit = PER_DETECTOR_CAP): Promise<WatchdogFindings> {
   const [staleOpenShifts, silentChefs, lowRatings] = await Promise.all([
-    findStaleOpenShifts(now),
-    findSilentChefs(now),
-    findLowRatings(now),
+    findStaleOpenShifts(now, limit),
+    findSilentChefs(now, 30, limit),
+    findLowRatings(now, 7, limit),
   ]);
   return { staleOpenShifts, silentChefs, lowRatings };
 }

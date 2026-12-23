@@ -97,32 +97,41 @@ export async function think(turn: Turn, work: Work): Promise<void> {
   }
 }
 
+const gateNow = () => ({ auditSink: aiAuditSink, confirmSecret: aiConfirmSecret(), askFirst: true });
+
+/** What a call is, before anything runs: a card, a reason why not, or a tool that can run. */
+export async function prepareCall(
+  { actor, registry, viewingAs }: Pick<Work, "actor" | "registry" | "viewingAs">,
+  /** Text by others was read in this chat. */
+  sawUntrusted: boolean,
+  { name, input }: { name: string; input: unknown },
+): Promise<Prepared> {
+  const ctx: ToolContext = { actor, channel: "dashboard" };
+  const tool = registry.get(fromClaudeName(name));
+  const refuse = (error: string, content = error) => ({ content, outcome: `Niet klaargezet: ${error}` });
+  if (!tool) return { tool: name, risk: "read", input, refused: refuse("Dit kan de assistent niet (meer).") };
+  const parsed = tool.input.safeParse(input);
+  const risk = parsed.success ? riskOf(tool, parsed.data) : tool.risk;
+  const call = { tool: tool.name, risk, input, sawUntrusted: sawUntrusted || TEXT_BY_OTHERS.has(tool.name) };
+  if (viewingAs && risk !== "read") {
+    await aiAuditSink({ kind: "blocked", tool: tool.name, risk, actor, channel: ctx.channel, reason: "viewing_as" });
+    return { ...call, refused: { content: VIEWING_AS, outcome: `${tool.title}: niet uitgevoerd. ${VIEWING_AS}` } };
+  }
+  if (risk === "read" || (risk === "self" && !sawUntrusted)) return call;
+  const allowed = await executeTool(tool, input, ctx, gateNow());
+  if (allowed.status !== "needs_confirmation") return { ...call, refused: refuse(forPerson(allowed), forModel(tool, allowed)) };
+  const prepared = await prepareAction(tool, input, actor.requestedByUserId);
+  if (!prepared.ok) return { ...call, refused: refuse(prepared.error) };
+  return { ...call, input: prepared.input, card: prepared.card, fingerprint: fingerprintOf(prepared.card) };
+}
+
 async function steps(turn: Turn, work: Work, progress: { done: boolean }, signal: AbortSignal): Promise<void> {
   const { brain, job, actor, registry, viewingAs, onDoing, onText, onReset } = work;
   const ctx: ToolContext = { actor, channel: "dashboard" };
-  const gate = { auditSink: aiAuditSink, confirmSecret: aiConfirmSecret(), askFirst: true };
+  const gate = gateNow();
   let sawUntrusted = false;
   const ran: { tool: string; input: unknown; result: ToolResult }[] = [];
-
-  /** What a call is, before anything runs: a card, a reason why not, or a tool that can run. */
-  const prepare = async ({ name, input }: { name: string; input: unknown }): Promise<Prepared> => {
-    const tool = registry.get(fromClaudeName(name));
-    const refuse = (error: string, content = error) => ({ content, outcome: `Niet klaargezet: ${error}` });
-    if (!tool) return { tool: name, risk: "read", input, refused: refuse("Dit kan de assistent niet (meer).") };
-    const parsed = tool.input.safeParse(input);
-    const risk = parsed.success ? riskOf(tool, parsed.data) : tool.risk;
-    const call = { tool: tool.name, risk, input, sawUntrusted: sawUntrusted || TEXT_BY_OTHERS.has(tool.name) };
-    if (viewingAs && risk !== "read") {
-      await aiAuditSink({ kind: "blocked", tool: tool.name, risk, actor, channel: ctx.channel, reason: "viewing_as" });
-      return { ...call, refused: { content: VIEWING_AS, outcome: `${tool.title}: niet uitgevoerd. ${VIEWING_AS}` } };
-    }
-    if (risk === "read" || (risk === "self" && !sawUntrusted)) return call;
-    const allowed = await executeTool(tool, input, ctx, gate);
-    if (allowed.status !== "needs_confirmation") return { ...call, refused: refuse(forPerson(allowed), forModel(tool, allowed)) };
-    const prepared = await prepareAction(tool, input, actor.requestedByUserId);
-    if (!prepared.ok) return { ...call, refused: refuse(prepared.error) };
-    return { ...call, input: prepared.input, card: prepared.card, fingerprint: fingerprintOf(prepared.card) };
-  };
+  const prepare = (call: { name: string; input: unknown }) => prepareCall(work, sawUntrusted, call);
 
   const noteWho = async (text: string) => noteSubjects(turn.threadId, await subjectsIn(text));
   const run = async (call: Call): Promise<void> => {

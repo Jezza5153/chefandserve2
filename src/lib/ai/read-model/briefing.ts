@@ -211,10 +211,12 @@ export async function buildDailyBriefing(now: Date): Promise<DailyBriefing> {
   if (awaiting.length > 0) {
     vandaag.push(`• ${plural(awaiting.length, "urenregel", "urenregels")} wacht op jouw goedkeuring.`);
   }
-  if (expiring.length > 0) {
-    vandaag.push(`• ⏰ ${plural(expiring.length, "document", "documenten")} verloopt binnen 14 dagen (${names(expiring.map((e) => `${e.chef} (${e.soort})`))}).`);
+  if (expiring.total > 0) {
+    const some = expiring.rows.slice(0, 3).map((e) => `${e.chef} (${e.soort})`).join(", ");
+    const rest = expiring.total > 3 ? ` +${expiring.total - 3}` : "";
+    vandaag.push(`• ⏰ ${plural(expiring.total, "document", "documenten")} verloopt binnen 14 dagen (${some}${rest}).`);
   }
-  if (awaiting.length === 0 && expiring.length === 0 && openToday === 0) {
+  if (awaiting.length === 0 && expiring.total === 0 && openToday === 0) {
     vandaag.push("• Niets urgents — rustige dag op de planning.");
   }
   if (drafts > 0) {
@@ -253,10 +255,10 @@ export async function buildDailyBriefing(now: Date): Promise<DailyBriefing> {
   return {
     date: todayKey,
     text,
-    hasUrgent: problemRows.length > 0 || openToday > 0 || awaiting.length > 0 || expiring.length > 0 || newComments.length > 0 || highRisk,
+    hasUrgent: problemRows.length > 0 || openToday > 0 || awaiting.length > 0 || expiring.total > 0 || newComments.length > 0 || highRisk,
     data: {
       yesterday: { shifts: yShifts.length, unresolvedHours: problemRows.length, newClientComments: newComments.length },
-      today: { shifts: tShifts.length, openShifts: openToday, hoursAwaitingApproval: awaiting.length, expiringDocs: expiring.length },
+      today: { shifts: tShifts.length, openShifts: openToday, hoursAwaitingApproval: awaiting.length, expiringDocs: expiring.total },
       risks: riskScan.count,
     },
   };

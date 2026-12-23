@@ -21,7 +21,7 @@ import {
   hoursReject,
   hoursSendReminder,
 } from "@/lib/ai/tools/hours";
-import { shiftsOpenSoon, insightsLeaderboards, integrationsHealth } from "@/lib/ai/tools/ops";
+import { insightsLeaderboards } from "@/lib/ai/tools/ops";
 import { placementsPropose, placementsConfirm, placementsCancel, placementsComplete } from "@/lib/ai/tools/placements";
 import { chefsFind, clientsFind, shiftsFind } from "@/lib/ai/tools/directory";
 import { emailSend, emailSendToClient, emailSendToChef } from "@/lib/ai/tools/comms";
@@ -55,7 +55,6 @@ import { clientsLossMaking, invoicingUnbilled, clientsSignoffBacklog, reportsPla
 import { clientsOverpromise, reportsPlannedVsActual } from "@/lib/ai/tools/overpromise";
 import { plannerCockpitTool, shiftsSuggestChefs, shiftsMargin, chefsMatchRequirement } from "@/lib/ai/tools/staffing";
 import { contactsTimeline, contactsLog } from "@/lib/ai/tools/contacts";
-import { chefsSemanticSearch, clientsSemanticSearch } from "@/lib/ai/tools/semantic";
 import { knowledgeSearch } from "@/lib/ai/tools/knowledge";
 import { chefsDossier, clientsDossier } from "@/lib/ai/tools/dossier";
 import { opsHistory } from "@/lib/ai/tools/legacy-ops";
@@ -87,9 +86,7 @@ import { chefsIntelSnapshot, clientsIntelSnapshot, matchIntelLookup } from "@/li
 export const ALL_TOOLS: AnyTool[] = [
   // read — the eyes
   businessOverview,
-  shiftsOpenSoon,
   insightsLeaderboards,
-  integrationsHealth,
   hoursListAwaitingApproval,
   hoursDetail,
   chefsFind,
@@ -141,8 +138,6 @@ export const ALL_TOOLS: AnyTool[] = [
   escalationsList,
   shiftsSuggestChefs,
   chefsMatchRequirement,
-  chefsSemanticSearch,
-  clientsSemanticSearch,
   shiftsMargin,
   contactsTimeline,
   knowledgeSearch,
@@ -217,7 +212,11 @@ export const ACTING: Record<AiArea, ActingTools> = {
 
 function toolsWith(areas: readonly AiArea[]): AnyTool[] {
   const replaced = new Set(areas.flatMap((area) => ACTING[area].replaces));
-  return [...ALL_TOOLS.filter((tool) => !replaced.has(tool.name)), ...areas.flatMap((area) => ACTING[area].tools)];
+  if (replaced.size === 0 && areas.length === 0) return ALL_TOOLS;
+  return [...ALL_TOOLS.filter((tool) => !replaced.has(tool.name)), ...areas.flatMap((area) => ACTING[area].tools)].map((tool) => ({
+    ...tool,
+    description: withoutNames(tool.description, [...replaced]),
+  }));
 }
 
 export function buildRegistry(areas: readonly AiArea[] = areasOn()): ToolRegistry {
@@ -230,7 +229,19 @@ export function buildRegistry(areas: readonly AiArea[] = areasOn()): ToolRegistr
  * list, `executeTool` checks the right again.
  */
 export function buildScopedRegistry(perms: ReadonlySet<string>, areas: readonly AiArea[] = areasOn()): ToolRegistry {
-  return createRegistry(
-    toolsWith(areas).filter(({ permission }) => !permission || perms.has(`${permission.resource}.${permission.action}`)),
-  );
+  const [mine, others] = [[] as AnyTool[], [] as string[]];
+  for (const tool of toolsWith(areas)) {
+    const { permission } = tool;
+    if (!permission || perms.has(`${permission.resource}.${permission.action}`)) mine.push(tool);
+    else others.push(tool.name);
+  }
+  return createRegistry(mine.map((tool) => ({ ...tool, description: withoutNames(tool.description, others) })));
+}
+
+/** "Niet voor stille klanten (clients.stil)" points to another tool. The name goes when that tool is not there. */
+function withoutNames(description: string, names: readonly string[]): string {
+  return description.replace(/ \(([^()]*)\)/g, (whole, inside: string) => {
+    const kept = inside.split(", ").filter((part) => !names.some((name) => part.includes(name)));
+    return kept.join(", ") === inside ? whole : kept.length > 0 ? ` (${kept.join(", ")})` : "";
+  });
 }

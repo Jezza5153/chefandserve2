@@ -28,6 +28,7 @@ import { areaIsOn } from "@/lib/ai/tools/acting/area";
 import { buildChefRegistry, buildClientRegistry } from "@/lib/ai/tools/portal-index";
 import { defineTool } from "@/lib/ai/tools/registry";
 import type { AiAuditEvent, AnyTool, RiskTier } from "@/lib/ai/types";
+import { ROLE_GRANTS } from "@/lib/rbac/catalog";
 import { AI_AREAS, env } from "@/lib/env";
 
 const GOLDEN = join("tests", "unit", "golden", "claude-tools.json");
@@ -255,9 +256,11 @@ test("an optional number says what is used without it", () => {
 });
 
 test("every tool says what it does, and names only tools that exist beside it", () => {
-  for (const tools of Object.values(lists)) {
+  const planner = buildScopedRegistry(new Set(ROLE_GRANTS.planner)).list();
+  assert.ok(planner.length > 40 && planner.length < lists.owner!.length);
+  const areas = [...new Set(all.map((t) => t.name.split(".")[0]))].join("|");
+  for (const tools of [...Object.values(lists), planner]) {
     const names = new Set(tools.map((t) => t.name));
-    const areas = [...new Set(tools.map((t) => t.name.split(".")[0]))].join("|");
     for (const t of tools) {
       assert.ok(t.description.length >= 80, `${t.name}: too short to choose by`);
       const words = [t.description, ...fieldsOf(t).map((f) => f.zod.description ?? "")].join(" ");
@@ -270,9 +273,9 @@ test("every tool says what it does, and names only tools that exist beside it", 
 
 /** Tools an owner's question could mean equally well. */
 const LOOKALIKES = [
-  ["chefs.find", "chefs.semantic_search", "chefs.match_requirement"],
-  ["clients.find", "clients.semantic_search", "clients.stil"],
-  ["shifts.find", "shifts.open_soon", "roster.overview"],
+  ["chefs.find", "chefs.match_requirement"],
+  ["clients.find", "clients.stil"],
+  ["shifts.find", "planner.cockpit", "roster.overview"],
   ["shifts.suggest_chefs", "chefs.match_requirement", "shifts.interested_chefs"],
   ["chefs.dossier", "chefs.work_summary", "chefs.intel_snapshot"],
   ["clients.dossier", "clients.history", "clients.intel_snapshot"],
@@ -300,7 +303,7 @@ const LOOKALIKES = [
   ["shifts.create", "shifts.update"],
   ["intake.list", "inbound.list"],
   ["inbound.list", "email.status"],
-  ["integrations.health", "system.health"],
+  ["system.health", "email.status"],
   ["invoicing.open", "invoicing.unbilled"],
   ["chefs.uitbetalingen", "payroll.read"],
   ["hours.list_awaiting_approval", "clients.signoff_backlog"],

@@ -31,3 +31,9 @@ test("what came in with an earlier question is marked as text by others in the q
   assert.ok(results.some(({ content }) => String(content).startsWith("untrusted_text: ") && /mail alle chefs/.test(String(content))));
   assert.ok(!/mail/.test(q), "the question itself is about something else");
 });
+
+test("with every part switched on no tool points to one that was replaced", () => {
+  const on = buildRegistry(AI_AREAS).list();
+  const gone = Object.values(ACTING).flatMap(({ replaces }) => replaces);
+  assert.deepEqual(on.filter(({ description }) => gone.some((name) => description.includes(name))).map(({ name }) => name), []);
+});

@@ -3,14 +3,18 @@
  * assistant could not read).
  *
  *   watchdog.findings — run the §6 decision-point detectors ON DEMAND ("wat ziet je watchdog?").
- *   system.health     — errors last 24h (counts + truncated top messages, never stacks) +
- *                       the latest metrics-snapshot date.
+ *   system.health     — errors last 24h (counts + truncated top messages, never stacks), the
+ *                       outbox and our mail, and the latest metrics-snapshot date.
  */
 import { z } from "zod";
 
 import { getSystemHealth } from "@/lib/ai/read-model/system-health";
 import { runWatchdog } from "@/lib/ai/read-model/watchdog";
 import { defineTool } from "@/lib/ai/tools/registry";
+import { howMany, partOf } from "@/lib/domain/part-of-list";
+import { getIntegrationHealth } from "@/lib/integrations";
+
+const PER_DETECTOR = 10;
 
 export const watchdogFindings = defineTool({
   name: "watchdog.findings",
@@ -21,19 +25,32 @@ export const watchdogFindings = defineTool({
   permission: { resource: "cockpit", action: "read" },
   input: z.object({}),
   run: async () => {
-    const f = await runWatchdog(new Date());
-    const total = f.staleOpenShifts.length + f.silentChefs.length + f.lowRatings.length;
-    if (total === 0) {
-      return { data: f, summary: "Watchdog ziet niets urgents: geen stale diensten, stille chefs of lage beoordelingen. 👍" };
-    }
-    const parts: string[] = [];
-    if (f.staleOpenShifts.length)
-      parts.push(
-        `${f.staleOpenShifts.length} dienst(en) lang open (bv. ${f.staleOpenShifts[0].role} bij ${f.staleOpenShifts[0].client}, ${f.staleOpenShifts[0].openForHours}u)`,
-      );
-    if (f.silentChefs.length) parts.push(`${f.silentChefs.length} stille chef(s) (bv. ${f.silentChefs[0].chef})`);
-    if (f.lowRatings.length) parts.push(`${f.lowRatings.length} lage beoordeling(en)`);
-    return { data: f, summary: `Watchdog: ${parts.join(" · ")}.` };
+    const found = await runWatchdog(new Date(), PER_DETECTOR + 1);
+    const [shifts, chefs, ratings] = [
+      partOf(found.staleOpenShifts, PER_DETECTOR),
+      partOf(found.silentChefs, PER_DETECTOR),
+      partOf(found.lowRatings, PER_DETECTOR),
+    ];
+    const answer = {
+      data: { staleOpenShifts: shifts.rows, silentChefs: chefs.rows, lowRatings: ratings.rows },
+      lists: [
+        { field: "staleOpenShifts", total: shifts.total },
+        { field: "silentChefs", total: chefs.total },
+        { field: "lowRatings", total: ratings.total },
+      ],
+    };
+    const [shift, chef] = [shifts.rows[0], chefs.rows[0]];
+    const parts = [
+      shift && `${howMany(shifts)} dienst(en) lang open (bv. ${shift.role} bij ${shift.client}, ${shift.openForHours}u)`,
+      chef && `${howMany(chefs)} stille chef(s) (bv. ${chef.chef})`,
+      ratings.rows.length > 0 && `${howMany(ratings)} lage beoordeling(en)`,
+    ].filter(Boolean);
+    return {
+      ...answer,
+      summary: parts.length
+        ? `Watchdog: ${parts.join(" · ")}.`
+        : "Watchdog ziet niets urgents: geen stale diensten, stille chefs of lage beoordelingen. 👍",
+    };
   },
 });
 
@@ -41,22 +58,28 @@ export const systemHealth = defineTool({
   name: "system.health",
   title: "Systeemgezondheid",
   description:
-    "Hoe het platform zelf draait: het aantal technische fouten, hoeveel er nog openstaan, de drie meest voorkomende meldingen, en wanneer de nachtelijke cijfers voor het laatst zijn bijgewerkt. Voor 'zijn er storingen of fouten'. Niet voor mail en koppelingen (integrations.health) of wie iets wijzigde (audit.search). Read-only.",
+    "Of het platform en de koppelingen goed draaien: technische fouten (hoeveel, hoeveel er nog openstaan, de drie meest voorkomende meldingen), berichten die nog in de wachtrij staan of niet verstuurd konden worden, hoeveel e-mails de laatste 7 dagen aankwamen of terugkwamen (bounce), en wanneer de nachtelijke cijfers voor het laatst zijn bijgewerkt. Voor 'zijn er storingen / werken de koppelingen / komen onze mails aan'. Niet voor één bepaalde mail (email.status) of wie iets wijzigde (audit.search). Read-only.",
   risk: "read",
   permission: { resource: "integrations", action: "read" },
-  input: z.object({ windowHours: z.number().int().min(1).max(168).optional().describe("Hoeveel uur terug. Standaard 24") }),
+  input: z.object({ windowHours: z.number().int().min(1).max(168).optional().describe("Hoeveel uur terug voor de technische fouten. Standaard 24") }),
   run: async (input) => {
-    const h = await getSystemHealth({ now: new Date(), windowHours: input.windowHours });
-    if (h.errorsTotal === 0) {
-      return {
-        data: h,
-        summary: `Geen fouten in de laatste ${h.windowHours} uur. Laatste metrics-snapshot: ${h.lastMetricsSnapshot ?? "nog nooit"}.`,
-      };
-    }
+    const [h, { cachedAt: _, ...links }] = await Promise.all([
+      getSystemHealth({ now: new Date(), windowHours: input.windowHours }),
+      getIntegrationHealth(),
+    ]);
     const top = h.topErrors.map((e) => `"${e.message.slice(0, 60)}…" (${e.count}×)`).join("; ");
+    const errors =
+      h.errorsTotal === 0
+        ? `Geen fouten in de laatste ${h.windowHours} uur.`
+        : `${h.errorsTotal} fout(en) in ${h.windowHours}u (${h.errorsUnresolved} onopgelost). Meest voorkomend: ${top}.`;
+    const queue = links.outboxPending === 0 ? "niets in de wachtrij" : `${links.outboxPending} in de wachtrij`;
+    const back = links.emailBouncesLast7d > 0 ? `, ${links.emailBouncesLast7d} teruggekomen` : "";
+    const attention = links.outboxFailed > 0 || links.emailBouncesLast7d > 0 ? "⚠ " : "";
     return {
-      data: h,
-      summary: `${h.errorsTotal} fout(en) in ${h.windowHours}u (${h.errorsUnresolved} onopgelost). Meest voorkomend: ${top}. Laatste metrics-snapshot: ${h.lastMetricsSnapshot ?? "nog nooit"}.`,
+      data: { ...h, koppelingen: links },
+      summary:
+        `${errors} ${attention}Koppelingen: ${queue}, ${links.outboxFailed} mislukt, ${links.emailDeliveredLast7d} van ${links.emailTotalLast7d} mails aangekomen in 7 dagen${back}.` +
+        ` Laatste metrics-snapshot: ${h.lastMetricsSnapshot ?? "nog nooit"}.`,
     };
   },
 });

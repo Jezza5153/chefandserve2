@@ -19,6 +19,7 @@ import {
   getLegacySummary,
   type LegacyClientStatus,
 } from "@/lib/domain/legacy-ops";
+import { partOf } from "@/lib/domain/part-of-list";
 import { amsterdamDayKey, formatDutchDay } from "@/lib/dutch-time";
 
 /** "2026-07" or "2026-07-01" → "juli 2026" */
@@ -65,11 +66,13 @@ export const opsHistory = defineTool({
     const bron = `oude systeem, ${kopie}`;
 
     if (view === "per_maand") {
-      const maanden = await getLegacyMonths(input.limit ?? 12);
+      const limit = input.limit ?? 12;
+      const { rows: maanden, total } = partOf(await getLegacyMonths(limit + 1), limit);
       const vol = maanden.find((m) => m.afgerond);
       const half = maanden.filter((m) => !m.afgerond);
       return {
         data: { bron, maanden },
+        lists: [{ field: "maanden", total }],
         summary:
           `Oude systeem (${kopie}), laatste ${maanden.length} maanden. ` +
           (vol
@@ -108,6 +111,10 @@ export const opsHistory = defineTool({
           aantallen: Object.fromEntries(Object.entries(totalen).map(([status, n]) => [STATUS_NL[status as LegacyClientStatus], n])),
           nogOverzetten: teMigreren.map(shape),
         },
+        lists: [
+          { field: "klanten", total: Object.values(totalen).reduce((a, n) => a + n, 0) },
+          { field: "nogOverzetten", total: teMigreren.length },
+        ],
         summary:
           `Oude systeem (${kopie}), top ${klanten.length} klanten: ${klanten.slice(0, 3).map((r) => `${r.klant} (${r.diensten})`).join(", ")}.` +
           ` Alle klanten daar: ${totalen.in_dit_systeem} hier als klant, ${totalen.opgevolgd} verder onder een nieuwe naam, ${totalen.nog_niet_overgezet} boekte toen nog en heeft hier geen account, ${totalen.weggevallen} boekte toen al maanden niet.` +

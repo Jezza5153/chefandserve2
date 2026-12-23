@@ -68,6 +68,11 @@ export type ToolRunResult = {
   /** Short Dutch sentence describing what happened, safe to read back to the human. */
   summary: string;
   /**
+   * The lists in `data` this answer is about, and how many rows there are of each. The model then reads
+   * which part it has. "meer": there are more than these, and nobody counted them.
+   */
+  lists?: { field: string; total: number | "meer"; skipped?: number }[];
+  /**
    * What puts it back, with the old values: one step per thing, of a kind in `runtime/undo/`. It is kept
    * with the action and goes neither to the model nor to the browser, except for the label: "het
    * telefoonnummer van Jo". So never an old value in a label.
@@ -103,6 +108,11 @@ export type ToolDef<I = unknown> = {
   permission: ToolPermission | null;
   /** Runtime validation of the brain-supplied arguments. */
   input: ZodType<I>;
+  /**
+   * The name of the list in `data`, when `run` always gives all of it in a fixed order. The tool then also
+   * takes `skip`, so that the model can read the rest of a list that is too long for one answer.
+   */
+  pages?: string;
   /** Builds the confirmation sentence for whatever waits for a yes. Falls back to `title`. */
   describeAction?: (input: I, ctx: ToolContext) => string;
   /** The actual work. Assumed to perform its own DB transaction + business audit row where needed. */

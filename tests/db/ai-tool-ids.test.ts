@@ -21,6 +21,8 @@ import {
   clientShiftChangeRequests,
   clientSubmissions,
   escalations,
+  inboundMessages,
+  inboxAccess,
   inboxes,
   invoices,
   privacyRequests,
@@ -54,6 +56,8 @@ async function makeWorld(ctx: ToolContext) {
     .values({ chefId: chef.id, field: "fullName", currentValue: "A", proposedValue: "B" })
     .returning();
   const [inbox] = await db.insert(inboxes).values({ address: "planning@test.invalid", label: "Planning" }).returning();
+  const [mail] = await db.insert(inboundMessages).values({ fromEmail: "iemand@test.invalid", toEmail: "planning@test.invalid" }).returning();
+  await db.insert(inboxAccess).values({ inboxId: inbox!.id, userId: ctx.actor.requestedByUserId });
   const [application] = await db
     .insert(chefSubmissions)
     .values({ externalId: "c1", rawPayload: {}, fullName: "Nieuwe Chef", email: "nieuw@test.invalid" })
@@ -70,6 +74,7 @@ async function makeWorld(ctx: ToolContext) {
     "clients.shift_requests": clientRequest!.id,
     "chefs.list_profile_changes": chefRequest!.id,
     "inboxes.list": inbox!.id,
+    "inbound.list": mail!.id,
     "intake.list": application!.id,
     "reminders.list": /"id":"[^"]+"/,
     "memory.list": /"id":"[^"]+"/,
@@ -305,14 +310,13 @@ test("the work of today leads on to the client, the chef and the shift", async (
   const here = { shiftId: shift.id, clientId: client.id };
   const only = ({ shiftId, clientId, chefId, placementId }: Row) =>
     JSON.parse(JSON.stringify({ shiftId, clientId, chefId, placementId })) as object;
-  type Cockpit = Record<"open48h" | "toConfirm" | "awaitingChef" | "pendingChangeRequests", Row[]> & { topMatch: { shift: Row } };
+  type Cockpit = Record<"open48h" | "toConfirm" | "awaitingChef" | "pendingChangeRequests", Row[]> & { topMatches: { shift: Row }[] };
   const cockpit = await use<Cockpit>("planner.cockpit", {}, ctx);
   assert.deepEqual(cockpit.open48h.map(only), [here]);
-  assert.deepEqual(only(cockpit.topMatch.shift), here);
+  assert.deepEqual(cockpit.topMatches.map((m) => only(m.shift)), [here]);
   assert.deepEqual(cockpit.toConfirm.map(only), [{ ...here, chefId: chef.id, placementId: placement.id }]);
   assert.deepEqual(cockpit.awaitingChef.map(only), [{ ...here, chefId: asked.id, placementId: proposal.id }]);
   assert.deepEqual(cockpit.pendingChangeRequests.map(only), [here]);
-  assert.deepEqual((await use<Cockpit>("shifts.open_soon", {}, ctx)).open48h.map(only), [here]);
 });
 
 test("the figures of a chef name his clients with their id, and the other way round", async () => {

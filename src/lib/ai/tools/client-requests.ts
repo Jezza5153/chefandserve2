@@ -22,14 +22,14 @@ export const clientsShiftRequests = defineTool({
   permission: { resource: "shifts", action: "read" },
   input: z.object({ limit: limitField(50, 20) }),
   run: async (input) => {
-    const rows = await pendingShiftChangeRequestsForAi(input.limit ?? 20);
-    const cancels = rows.filter((r) => r.soort === "annulering").length;
+    const { requests, total, cancels } = await pendingShiftChangeRequestsForAi(input.limit ?? 20);
     return {
-      data: { count: rows.length, requests: rows },
+      data: { count: total, requests },
+      lists: [{ field: "requests", total }],
       summary:
-        rows.length === 0
+        total === 0
           ? "Geen openstaande klant-verzoeken."
-          : `${rows.length} openstaand verzoek/verzoeken${cancels > 0 ? ` — ⚠ ${cancels} annulering(en)` : ""}.`,
+          : `${total} openstaand verzoek/verzoeken${cancels > 0 ? ` — ⚠ ${cancels} annulering(en)` : ""}${total > requests.length ? `. Dit zijn de ${requests.length} met de eerste dienst` : ""}.`,
     };
   },
 });

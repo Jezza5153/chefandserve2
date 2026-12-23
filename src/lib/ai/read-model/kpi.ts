@@ -15,7 +15,7 @@ import {
   type TimeBucket,
 } from "@/lib/domain/reporting";
 import { getUnbilledByClient } from "@/lib/domain/invoicing";
-import { getReactivationChefs } from "@/lib/domain/intel";
+import { getReactivationChefs, type SilentOptions } from "@/lib/domain/intel";
 import { DEFINITIONS } from "@/lib/domain/report-definitions";
 import { amsterdamDayKey } from "@/lib/dutch-time";
 
@@ -30,7 +30,7 @@ export async function lossMakingClients(rangeDays = 30) {
   const rows = await getClientRevenueBreakdown(rangeDays, { limit: 200 });
   const losing = rows
     .filter((r) => r.marginCents < 0)
-    .sort((a, b) => a.marginCents - b.marginCents)
+    .sort((a, b) => a.marginCents - b.marginCents || a.id.localeCompare(b.id))
     .map((r) => ({ clientId: r.id, name: r.name, revenueEur: eur(r.revenueCents), tariefmargeEur: eur(r.marginCents), detail: r.detail }));
   return { rangeDays, count: losing.length, clients: losing, uitleg: moneyNote };
 }
@@ -82,11 +82,11 @@ export async function platformKpiTrend(bucket: TimeBucket = "month") {
   };
 }
 
-/** Good chefs gone quiet — completed track record but idle ≥ threshold, churn-risk ranked. */
-export async function atRiskChefs() {
-  const rows = await getReactivationChefs();
+/** Good chefs gone quiet: they finished shifts and have not worked for a while. */
+export async function atRiskChefs(opts: Pick<SilentOptions, "limit" | "sort">) {
+  const { rows, total } = await getReactivationChefs(opts);
   return {
-    count: rows.length,
+    count: total,
     chefs: rows.map((r) => ({ chefId: r.chefId, name: r.fullName, daysSinceLastShift: r.daysSince, completedShifts: r.completedShifts })),
   };
 }
@@ -108,7 +108,7 @@ export async function signoffBacklog() {
     .where(eq(shiftHours.status, "submitted"))
     .groupBy(shiftHours.clientId, clients.companyName);
   const backlog = rows
-    .sort((a, b) => b.pending - a.pending)
+    .sort((a, b) => b.pending - a.pending || a.clientId.localeCompare(b.clientId))
     .map((r) => ({ clientId: r.clientId, name: r.name, pending: r.pending, oldestWaitingDays: r.maxWaitDays != null ? Number(r.maxWaitDays) : null }));
   return { count: backlog.length, totalPending: backlog.reduce((a, r) => a + r.pending, 0), clients: backlog };
 }

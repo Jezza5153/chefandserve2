@@ -4,7 +4,6 @@ import "./_ops-settings";
 import assert from "node:assert/strict";
 import { test, type TestContext } from "node:test";
 
-import { RAG_SOURCES } from "@/lib/ai/rag/sources";
 import { checkAiBudget, getAiUsageSummary, recordAiUsage } from "@/lib/ai/read-model/ai-usage";
 import { buildDailyBriefing } from "@/lib/ai/read-model/briefing";
 import { chefMyDocuments } from "@/lib/ai/read-model/chef-self";
@@ -44,7 +43,7 @@ test("a document counts through its last day, and the days left are days on the 
     await db.insert(chefDocuments).values({ chefId: chef.id, type: "certificate", filename: name, r2Key: name, status: "verified", expiresAt });
   }
 
-  const soon = await expiringDocumentsForAi({ days: 30, limit: 10 });
+  const { rows: soon } = await expiringDocumentsForAi({ days: 30, limit: 10 });
   assert.deepEqual(soon.map((d) => d.verlopen), [true, false, false, false]);
   for (const [i, text] of [/^verlopen \(.*14 jun/, /\(vandaag\)$/, /\(over 1 dag\)$/, /\(over 30 dagen\)$/].entries()) {
     assert.match(soon[i]!.verloopt, text);
@@ -72,7 +71,7 @@ test("a privacy request is late after its last day, not during it", async (t) =>
   for (const dueDate of [dutch("2027-06-15", "09:00"), dutch("2027-06-14", "23:59")]) {
     await db.insert(privacyRequests).values({ type: "access", requesterName: "Aanvrager", dueDate });
   }
-  const due = (await listPrivacyRequestsForAi({ limit: 10 })).map((r) => r.due!).sort();
+  const due = (await listPrivacyRequestsForAi({ limit: 10 })).rows.map((r) => r.due!).sort();
   assert.deepEqual(due.map((d) => d.includes("verlopen")), [true, false]);
 });
 
@@ -130,9 +129,4 @@ test("the risks of the coming seven days are those of seven whole days", async (
   const about = (soort: string) => risks.find((r) => r.soort === soort)?.melding ?? "";
   assert.match(about("onderbezetting"), /^1 dienst/);
   assert.match(about("verlopend document bij ingeroosterde chef"), /^1 ingeroosterde/);
-});
-
-test("what the search knows about a shift just after midnight has the Dutch date", () => {
-  const source = RAG_SOURCES.find((s) => s.id === "shifts.notes")!;
-  assert.match(source.buildText({ role_needed: "sous_chef", starts_at: "2027-07-12T22:30:00Z", notes: "Let op" }), / op 13-7-2027, /);
 });

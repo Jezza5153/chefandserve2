@@ -2,10 +2,10 @@
  * Directory read tools — look up specific chefs and clients. No side effects → risk
  * "read", no confirmation. Safe display fields only (the read-model never exposes PII).
  */
-import { and, inArray, isNull } from "drizzle-orm";
+import { and, eq, inArray, isNull } from "drizzle-orm";
 import { z } from "zod";
 
-import { limitField } from "@/lib/ai/tools/fields";
+import { chefIdField, clientIdField, limitField } from "@/lib/ai/tools/fields";
 import { defineTool } from "@/lib/ai/tools/registry";
 import { findChefs, findClients, findShifts, type NameGuess } from "@/lib/ai/read-model/directory";
 import { db } from "@/lib/db/client";
@@ -80,7 +80,7 @@ export const chefsFind = defineTool({
   run: async (input, ctx) => {
     const { query, limit, includeInactive, ...demands } = input;
     const withoutNotes = !ctx.actor.effectivePerms.has("chefs.write");
-    const { chefs: rows, notes, guesses, elsewhere } = await findChefs({ q: query, withoutNotes, limit, includeInactive, ...demands });
+    const { chefs: rows, totalMatched, notes, guesses, elsewhere } = await findChefs({ q: query, withoutNotes, limit, includeInactive, ...demands });
     if (withoutNotes && query?.trim()) notes.push(NOT_THE_NOTES);
     const asked = Object.values(demands).some((v) => (Array.isArray(v) ? v.length > 0 : v !== undefined && v !== ""));
     if (guesses.length) {
@@ -91,9 +91,10 @@ export const chefsFind = defineTool({
     }
     const looked = includeInactive ? "" : " Ik zocht alleen bij chefs die actief of in onboarding zijn.";
     return {
-      data: { count: rows.length, chefs: rows, notes },
+      data: { count: rows.length, totalMatched, chefs: rows, notes },
+      lists: [{ field: "chefs", total: totalMatched }],
       summary: rows.length
-        ? `${rows.length} chef(s) gevonden${elsewhere ? `, op tekst in het profiel${withoutNotes ? "" : " of de notities"} en niet op naam` : ""}.`
+        ? `${totalMatched} chef(s) gevonden${elsewhere ? `, op tekst in het profiel${withoutNotes ? "" : " of de notities"} en niet op naam` : ""}${totalMatched > rows.length ? `, dit zijn de eerste ${rows.length}` : ""}.`
         : asked
           ? `Geen chefs die aan álle eisen voldoen — probeer één eis los te laten.${looked}`
           : `Geen chef gevonden. ${TRY_AGAIN}${looked}`,
@@ -109,7 +110,8 @@ export const clientsFind = defineTool({
   description:
     "Zoekt klanten op naam, contactpersoon of stad en op soort zaak, en geeft per klant het id dat andere tools vragen. Zonder zoekterm of eis: de klanten op naam. Voor 'wie is de contactpersoon bij klant X', 'welke klanten zitten in Rotterdam', 'welke fine dining hotels hebben we'. Staat er bedoel_je in het antwoord, dan is niemand gevonden: vraag wie bedoeld is en zet niets klaar. Niet voor klanten die niet meer boeken (clients.stil). Read-only.",
   risk: "read",
-  permission: { resource: "clients", action: "read" },
+  // As the page where a shift is made: who plans picks a client there. See `nameOnly`.
+  permission: { resource: "shifts", action: "read" },
   input: z.object({
     query: z.string().optional().describe("(Een deel van) de bedrijfsnaam, contactpersoon of stad. Elk woord moet kloppen"),
     segment: z.enum(segmentEnum.enumValues).optional().describe("Soort keuken of werk"),
@@ -120,14 +122,17 @@ export const clientsFind = defineTool({
       .describe("prospect = nog geen dienst gehad, active = actief, paused = boekt nu niet, archived = gearchiveerd"),
     limit: limitField(25, 10),
   }),
-  run: async ({ query, limit, ...demands }) => {
-    const { clients: rows, guesses } = await findClients({ q: query, limit, ...demands });
+  run: async ({ query, limit, ...demands }, ctx) => {
+    const nameOnly = !ctx.actor.effectivePerms.has("clients.read");
     const asked = Object.values(demands).some(Boolean);
+    if (nameOnly && asked) throw new Error("klanten zoek je hier alleen op naam of plaats, meer mag je van een klant niet bekijken");
+    const { clients: rows, totalMatched, guesses } = await findClients({ q: query, limit, nameOnly, ...demands });
     if (guesses.length) return { ...askBack("klant", guesses, asked), about: await whoIsGuessed(clients, guesses) };
     return {
-      data: { count: rows.length, clients: rows },
+      data: { count: rows.length, totalMatched, clients: rows },
+      lists: [{ field: "clients", total: totalMatched }],
       summary: rows.length
-        ? `${rows.length} klant(en) gevonden.`
+        ? `${totalMatched} klant(en) gevonden${totalMatched > rows.length ? `, dit zijn de eerste ${rows.length}` : ""}.${nameOnly ? " Van een klant mag je alleen de naam en de plaats zien." : ""}`
         : asked
           ? "Geen klanten die aan álle eisen voldoen. Misschien is de soort niet ingevuld: probeer één eis los te laten."
           : `Geen klant gevonden. ${TRY_AGAIN}`,
@@ -139,7 +144,7 @@ export const shiftsFind = defineTool({
   name: "shifts.find",
   title: "Diensten opzoeken",
   description:
-    "Zoekt diensten op klantnaam, rol, locatie, stad, status of datum en geeft per dienst het id dat andere tools vragen. Vul bij ELKE datumvraag ('zaterdag', 'volgende week') from en to in; zonder datum krijg je de verste diensten in de toekomst eerst. Niet voor alleen de open plekken van de komende 48 uur (shifts.open_soon) of de bezetting van een hele week (roster.overview). Read-only.",
+    "Zoekt diensten op klantnaam, rol, locatie, stad, status of datum en geeft per dienst het id dat andere tools vragen. Met een chefId de diensten waar die chef op staat of voor gevraagd is, met hoe het ervoor staat: voor 'welke diensten heeft chef X volgende week'. Vul bij ELKE datumvraag ('zaterdag', 'volgende week') from en to in; zonder datum krijg je de verste diensten in de toekomst eerst. Niet voor alleen de open plekken van de komende 48 uur (planner.cockpit) of de bezetting van een hele week (roster.overview). Read-only.",
   risk: "read",
   permission: { resource: "shifts", action: "read" },
   input: z.object({
@@ -150,24 +155,29 @@ export const shiftsFind = defineTool({
       .describe("request = aanvraag, open = nog plek, filled = ingevuld, completed = afgerond, cancelled = geannuleerd"),
     from: z.string().date().optional().describe("Eerste dag. Vul die bij elke datumvraag in"),
     to: z.string().date().optional().describe("Laatste dag, die telt mee. Zelfde dag als from = alleen die dag"),
+    chefId: chefIdField.optional().describe("Alleen de diensten van deze chef. Id (uuid), uit chefs.find"),
+    clientId: clientIdField.optional().describe("Alleen de diensten van deze klant. Id (uuid), uit clients.find"),
     limit: limitField(25, 10),
   }),
-  run: async (input) => {
-    const { shifts: rows, totalMatched } = await findShifts({
-      q: input.query,
-      status: input.status,
-      from: input.from,
-      to: input.to,
-      limit: input.limit,
-    });
+  run: async ({ query, ...input }) => {
+    const [chef] = input.chefId
+      ? await db.select({ name: chefs.fullName }).from(chefs).where(and(eq(chefs.id, input.chefId), isNull(chefs.deletedAt)))
+      : [];
+    if (input.chefId && !chef) throw new Error("deze chef bestaat niet (meer)");
+    const { shifts: rows, totalMatched } = await findShifts({ q: query, ...input });
+    const found = `${totalMatched} ${totalMatched === 1 ? "dienst" : "diensten"}`;
+    const whose = chef ? ` van ${chef.name}` : "";
+    const states = [...new Set(rows.flatMap((row) => row.chefStatus ?? []))];
+    const split = states.map((state) => `${rows.filter((row) => row.chefStatus === state).length} ${state}`).join(", ");
     return {
       data: { count: rows.length, totalMatched, shifts: rows },
+      lists: [{ field: "shifts", total: totalMatched }],
       summary:
         rows.length === 0
-          ? "Geen diensten gevonden."
+          ? `Geen diensten${whose} gevonden.`
           : totalMatched > rows.length
-            ? `${rows.length} van ${totalMatched} diensten getoond — verfijn met from/to of status.`
-            : `${rows.length} dienst(en) gevonden.`,
+            ? `${found}${whose} gevonden, dit zijn er ${rows.length}. Verfijn met from en to of met status.`
+            : `${found}${whose} gevonden${split ? `: ${split}` : ""}.`,
     };
   },
 });

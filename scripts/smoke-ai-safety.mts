@@ -67,8 +67,6 @@ const SAMPLE: Record<string, unknown> = {
   "clients.reachability": { clientId: "x" },
   "clients.shift_templates": { clientId: "x" },
   "shifts.suggest_chefs": { shiftId: "x" },
-  "chefs.semantic_search": { query: "test" },
-  "clients.semantic_search": { query: "test" },
   "shifts.margin": { shiftId: "x" },
   "contacts.timeline": { targetType: "chef", targetId: "x" },
   "knowledge.search": { query: "test" },

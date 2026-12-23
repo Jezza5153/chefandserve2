@@ -5,10 +5,12 @@ import { POST as decideAction } from "@/app/api/ai/actions/[id]/route";
 import { POST as officeChat } from "@/app/api/ai/chat/route";
 import { DELETE as clearChat, GET as loadChat } from "@/app/api/ai/conversation/route";
 import { POST as portalChat } from "@/app/api/ai/portal/chat/route";
+import { POST as prepareLine } from "@/app/api/ai/prepared/route";
 import { POST as stopAnswer } from "@/app/api/ai/stop/route";
 import type { ChatEvent, ChatView } from "@/lib/ai/chat-view";
 import { db } from "@/lib/db/client";
 import { aiActions } from "@/lib/db/schema";
+import { listFacts } from "@/lib/domain/facts";
 import { env } from "@/lib/env";
 
 import { fakeClaude, newConversation, says, type Step } from "../../scripts/lib/fake-claude";
@@ -34,6 +36,10 @@ export function settings(t: Test, values: Partial<typeof env>) {
     Object.assign(env, before);
   });
 }
+
+/** What this person wants remembered for their own questions, the oldest first. */
+export const wishes = async (userId: string): Promise<string[]> =>
+  (await listFacts({ kind: "preference" }, { userId, rights: new Set() })).map((fact) => fact.statement).reverse();
 
 /** One "Dag." for each question of somebody else, or in a new chat. */
 export const greets = (people = 1): Step[] => Array.from({ length: people }, () => [newConversation, says("Dag.")]).flat();
@@ -103,6 +109,8 @@ const read = async (res: Response): Promise<Reply> => {
 /** Send exactly this body to the chat of the office, or of the portals. */
 export const send = async (body: unknown) => read(await officeChat(post(body)));
 export const sendPortal = async (body: unknown) => read(await portalChat(post(body)));
+/** Click on a line of "Klaar voor jou". */
+export const prepare = async (key: string) => read(await prepareLine(post({ key })));
 /** What the chat shows when somebody opens it. */
 export const open = async () => read(await loadChat());
 /** Click on a card as it stands, with the second yes where it asks twice. With a `version`: as it stood on the screen of this person. */
@@ -137,6 +145,8 @@ function route(url: string, request: Request): Promise<Response> {
       return officeChat(request);
     case "POST /api/ai/portal/chat":
       return portalChat(request);
+    case "POST /api/ai/prepared":
+      return prepareLine(request);
     case "POST /api/ai/stop":
       return stopAnswer();
   }

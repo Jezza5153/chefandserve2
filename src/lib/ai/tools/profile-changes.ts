@@ -24,6 +24,7 @@ export const chefsListProfileChanges = defineTool({
   risk: "read",
   permission: { resource: "chefs", action: "read" },
   input: z.object({}),
+  pages: "requests",
   run: async () => {
     const rows = await listPendingProfileChanges();
     const summary =

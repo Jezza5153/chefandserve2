@@ -5,7 +5,6 @@ import { test } from "node:test";
 import { eq, sql } from "drizzle-orm";
 
 import { type UsageBag } from "@/lib/ai/read-model/ai-usage";
-import { listOwnerMemory } from "@/lib/ai/read-model/owner-memory";
 import { resolveAiActor } from "@/lib/ai/runtime/actor";
 import { think, type Work } from "@/lib/ai/runtime/agent";
 import { createBrain } from "@/lib/ai/runtime/provider";
@@ -32,7 +31,7 @@ import {
 import { useDatabase } from "../_support/db";
 import { makeChef, makeClient, makeJob, makeShift, signIn } from "../_support/factories";
 import { mails, onFetch, transaction } from "../_support/preload";
-import { assistantOn, decide, open, send, settings } from "./_assistant";
+import { assistantOn, decide, open, send, settings, wishes } from "./_assistant";
 
 useDatabase();
 
@@ -97,6 +96,16 @@ test("cards next to a lookup: Claude waits for the last decision, and hears ever
     "Geannuleerd: Mail naar Chef Twee. Er is niets uitgevoerd.",
     "Eén mail is weg.",
   ]);
+});
+
+test("a card that waits goes on after a lookup went, and Claude hears that the lookup is gone", async (t) => {
+  const chef = await makeChef({ fullName: "Chef Een" });
+  const claude = assistantOn(t, [mail(chef), calls("shifts__open_soon", {}), says("De mail is weg.")]);
+  await signIn({ role: "owner" });
+  const { actions } = await send({ text: "Mail Chef Een, en wat staat er nog open?" });
+  const done = await decide(actions![0]!.id, "approve");
+  assert.match(heard(claude.requests[2])[0]!.content!, /Dit kan de assistent niet \(meer\)\.$/);
+  assert.deepEqual([mails.length, said(done).at(-1)], [1, "De mail is weg."]);
 });
 
 test("two approvals at the same moment start Claude once", async (t) => {
@@ -228,7 +237,7 @@ test("when one tool breaks, what another one wrote down in the meantime is not a
   };
   t.after(() => void (transaction.run = run));
   const reply = await send({ text: "Zoek de chef, en onthoud wat het hotel wil" });
-  assert.equal((await listOwnerMemory(userId)).length, 1);
+  assert.equal((await wishes(userId)).length, 1);
   assert.equal(reply.status, 200);
   assert.deepEqual(said(reply).slice(1), [
     'Onthouden: "Hotel Noord wil twee koks".',
@@ -245,7 +254,7 @@ test("text by others comes in marked, and after it also an internal change asks 
     remember("Hotel Noord wil twee koks"),
   ]);
   const { id: userId } = await signIn({ role: "owner" });
-  const facts = async () => (await listOwnerMemory(userId)).map((fact) => fact.text);
+  const facts = () => wishes(userId);
 
   const asked = await send({ text: "Onthoud dit, en wat weten we over Chef Een?" });
   const [, dossier] = heard(claude.requests[1]);

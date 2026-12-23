@@ -1,6 +1,6 @@
 /**
- * Oversight read-models for the owner assistant — surface the Restricted (tool-only) data the
- * RAG corpus deliberately never indexes: the audit trail, chef-document metadata, and privacy
+ * Oversight read-models for the owner assistant — surface the Restricted data, that the
+ * search in notes never finds: the audit trail, chef-document metadata, and privacy
  * requests. ALL metadata-only + permission-gated at the tool layer:
  *   - audit.search       → action/resource/who/when ONLY (never the before/after PII payloads)
  *   - documents.list     → type/status/expiry/verified ONLY (never bytes or a download URL)
@@ -12,6 +12,7 @@ import { db } from "@/lib/db/client";
 import { auditLog, chefDocuments, chefs, emailMessages, payrollBatches, privacyRequests, users } from "@/lib/db/schema";
 import { isIdentityPaper } from "@/lib/domain/chef-papers";
 import { documentsRunningOut, documentsToCheck } from "@/lib/domain/documents-to-check";
+import { partOf } from "@/lib/domain/part-of-list";
 import {
   amsterdamDayKey,
   daysBetweenKeys,
@@ -76,10 +77,10 @@ export async function searchAudit(args: { resource?: string; resourceId?: string
     .from(auditLog)
     .leftJoin(users, eq(users.id, auditLog.userId))
     .where(conds.length ? and(...conds) : undefined)
-    .orderBy(desc(auditLog.createdAt))
-    .limit(args.limit);
+    .orderBy(desc(auditLog.createdAt), auditLog.id)
+    .limit(args.limit + 1);
 
-  return rows.map((r) => ({
+  const shown = rows.map((r) => ({
     action: r.action,
     resource: r.resource,
     resourceId: r.resourceId,
@@ -87,6 +88,7 @@ export async function searchAudit(args: { resource?: string; resourceId?: string
     by: r.actor ?? "systeem",
     viaImpersonation: r.impersonatorId != null,
   }));
+  return partOf(shown, args.limit);
 }
 
 /** Calendar days left. A document or a deadline still counts on its last day, so below 0 it is over. */
@@ -137,8 +139,8 @@ const inDays = (n: number) => `${n} ${n === 1 ? "dag" : "dagen"}`;
  *  only, sorted soonest-first. Answers "welke documenten/VOG's verlopen binnenkort?" in one shot
  *  instead of looping documents.list_for_chef per chef. The same list as the office page. */
 export async function expiringDocumentsForAi(args: { days: number; limit: number }) {
-  const rows = (await documentsRunningOut(args.days)).slice(0, args.limit);
-  return rows.map(({ chefId, chef, type, status, lastDay, daysLeft: left }) => {
+  const all = await documentsRunningOut(args.days);
+  const rows = all.slice(0, args.limit).map(({ chefId, chef, type, status, lastDay, daysLeft: left }) => {
     const on = day(lastDay);
     return {
       chefId,
@@ -149,6 +151,7 @@ export async function expiringDocumentsForAi(args: { days: number; limit: number
       verlopen: left < 0,
     };
   });
+  return { rows, total: all.length, expired: all.filter((one) => one.daysLeft < 0).length };
 }
 
 /** The papers that wait for the office, as on the office page. Kind and days only, never the file. */
@@ -184,10 +187,10 @@ export async function listPrivacyRequestsForAi(args: { status?: string; limit: n
     })
     .from(privacyRequests)
     .where(conds.length ? and(...conds) : undefined)
-    .orderBy(desc(privacyRequests.createdAt))
-    .limit(args.limit);
+    .orderBy(desc(privacyRequests.createdAt), privacyRequests.id)
+    .limit(args.limit + 1);
 
-  return rows.map((r) => ({
+  const shown = rows.map((r) => ({
     requestId: r.requestId,
     type: PRIVACY_TYPE_LABELS[r.type] ?? r.type,
     status: PRIVACY_STATUS_NL[r.status] ?? r.status,
@@ -196,6 +199,7 @@ export async function listPrivacyRequestsForAi(args: { status?: string; limit: n
     due: r.dueDate ? `${day(r.dueDate)}${daysLeft(r.dueDate) < 0 ? " (verlopen!)" : ""}` : null,
     aangevraagd: day(r.createdAt),
   }));
+  return partOf(shown, args.limit);
 }
 
 /** Email delivery status — "is mijn mail aan X aangekomen / gebounced?". No bodies (we don't store them). */
@@ -212,16 +216,17 @@ export async function emailStatusForAi(args: { toEmail?: string; limit: number }
     })
     .from(emailMessages)
     .where(args.toEmail ? ilike(emailMessages.toEmail, args.toEmail) : undefined)
-    .orderBy(desc(emailMessages.createdAt))
-    .limit(args.limit);
+    .orderBy(desc(emailMessages.createdAt), emailMessages.id)
+    .limit(args.limit + 1);
 
-  return rows.map((r) => ({
+  const shown = rows.map((r) => ({
     to: r.to,
     soort: r.template ?? r.eventKey ?? "e-mail",
     status: EMAIL_STATUS_NL[r.status] ?? r.status,
     probleem: EMAIL_PROBLEM.includes(r.status) ? (r.error ?? "ja") : null,
     laatst: dt(r.lastEventAt ?? r.at),
   }));
+  return partOf(shown, args.limit);
 }
 
 const BATCH_STATUS_NL: Record<(typeof payrollBatches.$inferSelect)["status"], string> = {
@@ -236,6 +241,7 @@ const BATCH_STATUS_NL: Record<(typeof payrollBatches.$inferSelect)["status"], st
 export async function payrollBatchesForAi(limit: number) {
   const rows = await db
     .select({
+      batchId: payrollBatches.id,
       periodStart: payrollBatches.periodStart,
       periodEnd: payrollBatches.periodEnd,
       provider: payrollBatches.provider,
@@ -248,10 +254,11 @@ export async function payrollBatchesForAi(limit: number) {
       createdAt: payrollBatches.createdAt,
     })
     .from(payrollBatches)
-    .orderBy(desc(payrollBatches.createdAt))
-    .limit(limit);
+    .orderBy(desc(payrollBatches.createdAt), payrollBatches.id)
+    .limit(limit + 1);
 
-  return rows.map((r) => ({
+  const shown = rows.map((r) => ({
+    batchId: r.batchId,
     periode: `${periodDay(r.periodStart)} – ${periodDay(r.periodEnd)}`,
     status: BATCH_STATUS_NL[r.status],
     provider: r.provider,
@@ -261,4 +268,5 @@ export async function payrollBatchesForAi(limit: number) {
     tariefmarge: eur(r.margin),
     geexporteerd: r.exportedAt ? day(r.exportedAt) : null,
   }));
+  return partOf(shown, limit);
 }

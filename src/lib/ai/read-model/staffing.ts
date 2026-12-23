@@ -9,10 +9,11 @@ import { and, desc, eq, inArray, isNull, sql } from "drizzle-orm";
 import { chefsOfPlacements, clientsOfShifts } from "@/lib/ai/read-model/ids";
 import { db } from "@/lib/db/client";
 import { chefAvailability, chefs, clients, placements, shifts } from "@/lib/db/schema";
+import { countFacts, type By } from "@/lib/domain/facts";
 import { matchVerdict } from "@/lib/domain/match-verdict";
 import {
   factsAdjust,
-  findMatchesForShift,
+  rankChefsForShift,
   fitsLevel,
   scoreChefForShift,
   type MatchResult,
@@ -56,18 +57,6 @@ const shapeOpen = (s: UrgentShift, clientIds: Map<string, string>) => ({
   city: s.city,
 });
 
-/** Shifts with free places in the next 48 hours, and how many there are this week. */
-export async function openSoon(now: Date) {
-  const c = await getPlannerCockpit(now);
-  const clientIds = await clientsOfShifts(c.open48h.map((s) => s.id));
-  return {
-    open48h: c.open48h.map((s) => shapeOpen(s, clientIds)),
-    open48hSlots: c.open48hSlots,
-    open7dCount: c.open7dCount,
-    acceptedUnconfirmed: c.acceptedUnconfirmed,
-  };
-}
-
 export async function plannerCockpit(now: Date) {
   const c = await getPlannerCockpit(now);
   const queues = [...c.toConfirm, ...c.awaitingChef];
@@ -81,11 +70,10 @@ export async function plannerCockpit(now: Date) {
     clientId: clientIds.get(p.shiftId),
     roleNeeded: formatShiftRole(p.roleNeeded),
   });
-  // W1: the cockpit now suggests for the top 3 urgent shifts; the tool surfaces them all
-  // (and keeps `topMatch` as the first entry for prompt/back-compat).
   const topMatches = c.topMatches.map((tm) => ({
     shift: shapeOpen(tm.shift, clientIds),
     suggestions: tm.matches.map(shapeMatch),
+    nietMeerBijDezeKlant: tm.keptOut,
   }));
   return {
     intake: c.intake,
@@ -94,7 +82,6 @@ export async function plannerCockpit(now: Date) {
     open7dCount: c.open7dCount,
     open48h: c.open48h.map((s) => shapeOpen(s, clientIds)),
     topMatches,
-    topMatch: topMatches[0] ?? null,
     // W1 work-queues — the assistant can now answer "wat moet ik bevestigen / wie is stil?".
     // Humanized like the rest of this read-model: no raw enum labels reach the model.
     toConfirm: c.toConfirm.map(shapeQueued),
@@ -107,13 +94,16 @@ export async function plannerCockpit(now: Date) {
   };
 }
 
-/** null when the shift doesn't exist — findMatchesForShift throws on a missing shift,
+/** null when the shift doesn't exist — rankChefsForShift throws on a missing shift,
  *  so we guard first and let the tool return a clean "dienst bestaat niet" instead. */
-export async function suggestChefsForShift(shiftId: string, limit: number) {
-  const [shift] = await db.select({ id: shifts.id }).from(shifts).where(eq(shifts.id, shiftId)).limit(1);
+export async function suggestChefsForShift(shiftId: string, limit: number, reader: By) {
+  const [shift] = await db.select({ clientId: shifts.clientId }).from(shifts).where(eq(shifts.id, shiftId)).limit(1);
   if (!shift) return null;
-  const matches = await findMatchesForShift(shiftId, { limit });
-  return matches.map(shapeMatch);
+  const { matches, keptOut } = await rankChefsForShift(shiftId, { limit });
+  // Only how many: what they say was typed by colleagues, and is read with memory.list.
+  const facts = await countFacts(matches.map((m) => m.chef.id), shift.clientId, reader);
+  const shaped = matches.map((m) => ({ ...shapeMatch(m), ...(facts.chefs.has(m.chef.id) && { afspraken: facts.chefs.get(m.chef.id) }) }));
+  return { matches: shaped, aboutClient: facts.client, keptOut: keptOut.map((chef) => ({ chefId: chef.id, chefName: chef.fullName })) };
 }
 
 /** Shift profitability: revenue (client rate) − chef cost over the shift's duration, per

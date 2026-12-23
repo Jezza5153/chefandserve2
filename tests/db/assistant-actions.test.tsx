@@ -6,7 +6,6 @@ import { eq, sql } from "drizzle-orm";
 
 import { recordAiFailure } from "@/lib/ai/circuit-breaker";
 import { rememberSupplierBlock } from "@/lib/ai/supplier-block";
-import { rememberFact } from "@/lib/ai/read-model/owner-memory";
 import { prepareAction } from "@/lib/ai/runtime/action-card";
 import { buildRegistry } from "@/lib/ai/tools";
 import { agendaRemember } from "@/lib/ai/tools/agenda";
@@ -27,6 +26,7 @@ import {
   rolePermissions,
   shiftHours,
 } from "@/lib/db/schema";
+import { saveFact } from "@/lib/domain/facts";
 import { addReminder } from "@/lib/domain/office-reminders";
 import { AI_AREAS, env } from "@/lib/env";
 
@@ -645,8 +645,8 @@ test("everything that changes something has a card in words, without ids", async
     .values({ externalId: "c1", rawPayload: {}, fullName: "Nieuwe Chef", email: "nieuw@test.invalid" })
     .returning();
   const worker = await makeUser({ name: "Kantoor Een" });
-  const own = { userId: worker.id, id: "1", now: new Date().toISOString() };
-  await rememberFact({ ...own, text: "Hotel Noord wil twee koks" });
+  const own = await saveFact({ text: "Hotel Noord wil twee koks" }, { userId: worker.id, rights: new Set() });
+  assert.ok(own.ok);
   const task = await addReminder({ userId: worker.id, body: "Hotel bellen", dueAt: null, wholeDay: false });
 
   const mail = { subject: "Vraag", body };
@@ -707,6 +707,7 @@ test("everything that changes something has a card in words, without ids", async
     ],
     "roster.autofill": [{ period: "this_month" }, ["Open diensten"]],
     "roster.copy_last_week": [{ period: rosterWeekOf(openShift.startsAt) }, ["Open diensten"]],
+    "roster.concept": [{ action: "clear", period: "this_month" }, [late.chef.fullName, client.companyName, "tot en met", "Niemand krijgt"]],
     "memory.remember": [{ text: "Hotel Zon wil twee koks" }, ["Hotel Zon wil twee koks", "tekst van anderen"]],
     "memory.forget": [{ id: own.id }, ["Hotel Noord wil twee koks"]],
     "reminders.create": [{ body: "Contract mailen", dueAt: "2027-03-01T09:00" }, ["Contract mailen", "1 mrt", "09:00"]],
@@ -736,7 +737,7 @@ test("everything that changes something has a card in words, without ids", async
     assert.equal(typeof undo.can, "boolean", `${tool.name} does not say whether it can be undone`);
     if (undo.can) goesBack.push(tool.name);
   }
-  assert.deepEqual(goesBack.sort(), ["agenda.remember", "chefs.update_contact"]);
+  assert.deepEqual(goesBack.sort(), ["agenda.remember", "chefs.update_contact", "memory.forget", "memory.remember", "reminders.complete", "reminders.create", "roster.concept"]);
 });
 
 /** The next hour can fall in the next week. */

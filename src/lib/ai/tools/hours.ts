@@ -20,6 +20,7 @@ export const hoursListAwaitingApproval = defineTool({
   risk: "read",
   permission: { resource: "hours", action: "read" },
   input: z.object({}),
+  pages: "rows",
   run: async () => {
     const rows = await listHoursAwaitingApproval();
     const summary =
