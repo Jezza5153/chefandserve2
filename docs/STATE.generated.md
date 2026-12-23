@@ -7,7 +7,7 @@
 > **No other document may state a number** — link to a section of this file instead.
 > If you are about to type a count into a doc, you are in the wrong file.
 
-Generated from commit `2a6b959`.
+Generated from commit `3e0c088`.
 
 ## Schema
 
@@ -23,7 +23,7 @@ Generated from commit `2a6b959`.
 
 ## Scheduled work
 
-- **27** Railway supervisor jobs — `workers/supervisor.ts`
+- **29** Railway supervisor jobs — `workers/supervisor.ts`
 - **4** Vercel crons — `vercel.json`
 - ⚠️ **Triggered from BOTH schedulers** (so the route fires twice per window): `clockout-digest`, `shift-reminders`, `rag-ingest`, `health-check`
   Harmless *only* because those routes are idempotent — `shift-reminders` dedupes per
@@ -54,7 +54,9 @@ Generated from commit `2a6b959`.
 | `push-deliver` | `*/2 * * * *` | Railway |
 | `offer-expiry` | `0 */6 * * *` | Railway |
 | `invoice-reminders` | `0 10 * * 1-5` | Railway |
+| `nightly-checks` | `10 5 * * *` | Railway |
 | `clockout-digest` | `0 8 * * *` | Railway |
+| `office-reminders` | `*/5 * * * *` | Railway |
 | `shift-reminders` | `7,22,37,52 * * * *` | Railway |
 | `rag-ingest` | `45 5 * * *` | Railway |
 | `health-check` | `*/15 * * * *` | Railway |
@@ -81,7 +83,7 @@ Generated from commit `2a6b959`.
 - **141** eval cases — 102 GOLDEN · 13 CHAOS · 6 MULTI · 20 SAFETY (`scripts/eval-ai.mts`)
   - These score **tool routing only**: the model picks a tool and nothing is executed. A tool that
     throws on every call still scores a pass. `scripts/eval-ai-answers.mts` scores the answers.
-- **115** smoke scripts — `scripts/smoke-*`
+- **118** smoke scripts — `scripts/smoke-*`
 
 ## Feature flags
 
