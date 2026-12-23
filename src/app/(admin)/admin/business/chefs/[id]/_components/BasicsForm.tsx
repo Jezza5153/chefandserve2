@@ -2,8 +2,8 @@ import type { ReactNode } from "react";
 
 import type { AnswerAction } from "@/components/forms/AnswerForm";
 import { fieldClass, MoneyInput } from "@/components/forms/Fields";
-import { chefs } from "@/lib/db/schema";
-import { formatChefRole, formatSegment } from "@/lib/labels";
+import { chefs, chefStatusEnum } from "@/lib/db/schema";
+import { formatChefRole, formatChefStatus, formatSegment } from "@/lib/labels";
 import { SHARED_EMAIL_ASK, SHARED_EMAIL_FIELD } from "@/lib/domain/shared-email";
 import { skillTagsByCategory } from "@/lib/domain/skill-tags";
 
@@ -39,13 +39,7 @@ export function BasicsForm({
         name="status"
         as="select"
         defaultValue={chef.status}
-        options={[
-          { value: "onboarding", label: "Onboarding" },
-          { value: "active", label: "Actief" },
-          { value: "paused", label: "Gepauzeerd" },
-          { value: "inactive", label: "Inactief" },
-          { value: "archived", label: "Gearchiveerd" },
-        ]}
+        options={chefStatusEnum.enumValues.map((value) => ({ value, label: formatChefStatus(value) }))}
       />
       <Field label="E-mail" name="email" type="email" defaultValue={chef.email ?? ""} />
       <Field label="Telefoon" name="phone" defaultValue={chef.phone ?? ""} />

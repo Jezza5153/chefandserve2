@@ -10,6 +10,13 @@ export const SHARED_EMAIL_ASK = "Is dat zo bedoeld? Zet dan het vinkje bij 'Toch
 /** The tick. Its value is the address it was set for, so it says nothing about another one. */
 export const SHARED_EMAIL_FIELD = "sharedEmail";
 
+/** The names of the others with this address, or null when there are none. */
+export async function whoSharesEmail(kind: PersonKind, ownId: string, email: string): Promise<string | null> {
+  // Who may change this page may open the page of every other one, so the name is no secret here.
+  const same = await findSame(kind, { email }, new Set([`${kind}s.read`]));
+  return same.filter((match) => match.record && match.id !== ownId).map((match) => match.name).join(" en ") || null;
+}
+
 /** Why the new address of this chef or client is not saved yet, or null. */
 export async function sharedEmailProblem(
   kind: PersonKind,
@@ -19,10 +26,6 @@ export async function sharedEmailProblem(
 ): Promise<string | null> {
   const plain = (typed: unknown) => String(typed ?? "").trim().toLowerCase();
   if (!email || plain(own.email) === email || plain(form.get(SHARED_EMAIL_FIELD)) === email) return null;
-  // Who may change this page may open the page of every other one, so the name is no secret here.
-  const same = await findSame(kind, { email }, new Set([`${kind}s.read`]));
-  const others = same.filter((match) => match.record && match.id !== own.id);
-  if (others.length === 0) return null;
-  const names = others.map((match) => match.name).join(" en ");
-  return `Er is niets opgeslagen: ${email} staat ook bij ${names}. ${SHARED_EMAIL_ASK}`;
+  const names = await whoSharesEmail(kind, own.id, email);
+  return names && `Er is niets opgeslagen: ${email} staat ook bij ${names}. ${SHARED_EMAIL_ASK}`;
 }

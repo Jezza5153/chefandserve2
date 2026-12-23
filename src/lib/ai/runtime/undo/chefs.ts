@@ -1,34 +1,22 @@
 /** Putting back what the assistant changed on a chef. */
-import { and, eq, isNull } from "drizzle-orm";
-
+import { stepsPerField, stillStands, type FieldStep } from "@/lib/ai/runtime/undo/fields";
 import { undoKind, type AnyUndoKind } from "@/lib/ai/runtime/undo/kind";
-import { db } from "@/lib/db/client";
-import { chefs, type UndoStep } from "@/lib/db/schema";
-import { isChefContactField, updateChefContact, type ChefContactField, type UpdateChefContactResult } from "@/lib/domain/chef-edit";
+import { changeChef, CHEF_FIELDS, chefValue, findChefRow, type ChefField, type ChefSet } from "@/lib/domain/chef-edit";
+import type { Changed } from "@/lib/domain/edit-record";
 
-type ContactStep = { chefId: string; field: ChefContactField; was: string | null; now: string | null };
+const NAME: Partial<Record<ChefField, string>> = { phone: "het telefoonnummer", fullName: "de naam", city: "de woonplaats" };
+const RATES = { fields: ["hourlyRateMinCents", "hourlyRateMaxCents"], words: "het uurtarief" };
 
-const FIELD: Record<ChefContactField, string> = { phone: "het telefoonnummer", fullName: "de naam", city: "de woonplaats" };
-
-/** One step for each field, so a field that somebody changed later stays and the others go back. */
-export function chefContactSteps({ chefId, name, was, now }: Extract<UpdateChefContactResult, { ok: true }>): UndoStep[] {
-  return Object.keys(now)
-    .filter(isChefContactField)
-    .map((field) => ({
-      kind: "chef_contact",
-      data: { chefId, field, was: was[field] ?? null, now: now[field] ?? null } satisfies ContactStep,
-      label: `${FIELD[field]} van ${name}`,
-    }));
-}
+export const chefSteps = (change: Changed<typeof CHEF_FIELDS>) =>
+  stepsPerField("chef_fields", "chefId", change, (field) => NAME[field] ?? `het veld "${CHEF_FIELDS[field].label}"`, [RATES]);
 
 export const chefsUndo: Record<string, AnyUndoKind> = {
-  chef_contact: undoKind<ContactStep>({
+  chef_fields: undoKind<FieldStep<"chefId", ChefSet>>({
     right: { resource: "chefs", action: "write" },
-    still: async ({ chefId, field, now }) => {
-      const [chef] = await db.select({ value: chefs[field] }).from(chefs).where(and(eq(chefs.id, chefId), isNull(chefs.deletedAt)));
-      return chef !== undefined && chef.value === now;
+    still: async ({ chefId, now }) => {
+      const chef = await findChefRow(chefId);
+      return chef !== undefined && stillStands(now, (field) => chefValue(chef, field as ChefField));
     },
-    back: async ({ chefId, field, was, now }, userId) =>
-      (await updateChefContact({ chefId, editorUserId: userId, [field]: was, onlyIf: { [field]: now } })).ok,
+    back: async ({ chefId, was, now }, userId) => (await changeChef({ chefId, set: was, onlyIf: now, editorUserId: userId })).ok,
   }),
 };

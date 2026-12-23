@@ -1,8 +1,9 @@
 import type { AnswerAction } from "@/components/forms/AnswerForm";
 import { fieldClass } from "@/components/forms/Fields";
-import type { clients } from "@/lib/db/schema";
+import { type clients, clientStatusEnum } from "@/lib/db/schema";
 import type { MailRoute } from "@/lib/domain/client-contacts";
 import { SHARED_EMAIL_ASK, SHARED_EMAIL_FIELD } from "@/lib/domain/shared-email";
+import { formatClientStatus } from "@/lib/labels";
 
 import { SharedEmailForm } from "../../../SharedEmailForm";
 
@@ -35,12 +36,7 @@ export function BasicsForm({
         name="status"
         as="select"
         defaultValue={client.status}
-        options={[
-          { value: "prospect", label: "Prospect" },
-          { value: "active", label: "Actief" },
-          { value: "paused", label: "Gepauzeerd" },
-          { value: "archived", label: "Gearchiveerd" },
-        ]}
+        options={clientStatusEnum.enumValues.map((value) => ({ value, label: formatClientStatus(value) }))}
       />
       <Field label="Contactpersoon" name="contactName" defaultValue={client.contactName ?? ""} />
       <Field label="E-mail" name="email" type="email" defaultValue={client.email ?? ""} />

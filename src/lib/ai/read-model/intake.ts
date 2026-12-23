@@ -9,6 +9,7 @@ import { desc, inArray } from "drizzle-orm";
 import { db } from "@/lib/db/client";
 import { chefSubmissions, clientSubmissions } from "@/lib/db/schema";
 import { countAll } from "@/lib/domain/part-of-list";
+import { readRequestDetails, requestTimes } from "@/lib/domain/portal-request-details";
 import { requestRoleLabel } from "@/lib/domain/request-role";
 import { formatShiftDay } from "@/lib/hours-labels";
 import { formatSegment } from "@/lib/labels";
@@ -47,6 +48,7 @@ export async function intakeInboxForAi(args: { limit: number }) {
         segment: clientSubmissions.segment,
         place: clientSubmissions.location,
         when: clientSubmissions.dateNeeded,
+        payload: clientSubmissions.rawPayload,
         headcount: clientSubmissions.headcount,
         status: clientSubmissions.status,
         notes: clientSubmissions.notes,
@@ -81,10 +83,12 @@ export async function intakeInboxForAi(args: { limit: number }) {
       contact: s.contact ?? null,
       // One we have already: the office makes a shift for it, intake.convert refuses.
       vanBestaandeKlant: s.clientId !== null,
+      clientId: s.clientId,
       rol: s.role ? requestRoleLabel(s.role) : null,
       segment: formatSegment(s.segment) || null,
       plaats: s.place ?? null,
       wanneer: s.when ?? null,
+      tijden: requestTimes(readRequestDetails(s.payload)) || null,
       aantal: s.headcount ?? null,
       status: SUB_STATUS_NL[s.status] ?? s.status,
       aangevraagd: formatShiftDay(s.at),

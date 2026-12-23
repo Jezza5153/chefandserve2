@@ -139,13 +139,6 @@ export async function getKlantBriefing(clientId: string): Promise<KlantBriefing 
   return r ?? null;
 }
 
-export async function setKlantBriefingVeld(clientId: string, veld: BriefingVeld, waarde: string | null): Promise<void> {
-  await db
-    .update(clients)
-    .set({ [veld]: waarde?.trim() || null, updatedAt: new Date() })
-    .where(eq(clients.id, clientId));
-}
-
 /**
  * When the client last changed their own arrival text, or null when the office saved the briefing
  * from a page that showed that change: `openedAt` in the log. The text is for the office: it can

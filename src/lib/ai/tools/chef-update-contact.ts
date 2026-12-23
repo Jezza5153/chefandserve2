@@ -4,8 +4,8 @@
  */
 import { z } from "zod";
 
-import { chefContactSteps } from "@/lib/ai/runtime/undo/chefs";
-import { updateChefContact } from "@/lib/domain/chef-edit";
+import { chefSteps } from "@/lib/ai/runtime/undo/chefs";
+import { changeChef, CHEF_FIELDS } from "@/lib/domain/chef-edit";
 import { chefIdField } from "@/lib/ai/tools/fields";
 import { defineTool } from "@/lib/ai/tools/registry";
 
@@ -23,20 +23,18 @@ export const chefsUpdateContact = defineTool({
     city: z.string().max(80).optional().describe("Nieuwe woonplaats"),
   }),
   run: async (input, ctx) => {
-    const res = await updateChefContact({
-      chefId: input.chefId,
-      editorUserId: ctx.actor.requestedByUserId,
-      phone: input.phone,
-      fullName: input.fullName,
-      city: input.city,
-    });
+    const { chefId, ...typed } = input;
+    // Null: nothing filled in. A chef always keeps a name.
+    const set = Object.fromEntries(Object.entries(typed).map(([field, value]) => [field, value?.trim() || (field === "fullName" ? undefined : value === undefined ? undefined : null)]));
+    const res = await changeChef({ chefId, set, editorUserId: ctx.actor.requestedByUserId, action: "chefs.contact_updated" });
     if (!res.ok) return { data: res, summary: `Niet gelukt: ${res.error}` };
+    const changed = res.changed.map((field) => CHEF_FIELDS[field].label.toLowerCase());
     return {
       // Not the old values: only the button "Ongedaan maken" needs those.
-      data: { ok: true, chefId: res.chefId, changed: res.changed },
-      undo: chefContactSteps(res),
+      data: { ok: true, chefId, changed },
+      undo: chefSteps(res),
       // With the name: above a later chat this line stands alone next to the button.
-      summary: res.changed.length ? `${res.name} bijgewerkt (${res.changed.join(", ")}).` : "Geen wijzigingen — stond al zo.",
+      summary: changed.length ? `${res.name} bijgewerkt (${changed.join(", ")}).` : "Geen wijzigingen — stond al zo.",
     };
   },
 });

@@ -6,6 +6,7 @@
 import { asc, eq } from "drizzle-orm";
 
 import { db } from "@/lib/db/client";
+import { listPendingChefRequests } from "@/lib/domain/chef-requests";
 import { chefs, profileChangeRequests } from "@/lib/db/schema";
 import {
   chefChangeFieldLabel,
@@ -38,6 +39,23 @@ export async function listPendingProfileChanges() {
     currentLabel: formatChefChangeValue(r.field, r.currentValue),
     proposedLabel: formatChefChangeValue(r.field, r.proposedValue),
   }));
+}
+
+/** Days off that chefs asked for. Holiday pay is money, and stands with the other payments. */
+export async function listPendingTimeOff() {
+  const { vacation } = await listPendingChefRequests();
+  return vacation
+    .filter((request) => request.kind === "time_off")
+    .map(({ id, chefId, chefName, startDate, endDate, note, createdAt, booked }) => ({
+      requestId: id,
+      chefId,
+      chefName,
+      from: startDate,
+      to: endDate ?? startDate,
+      note,
+      requestedAt: createdAt,
+      bookedThen: booked.map((shift) => ({ shiftId: shift.shiftId, client: shift.client, startsAt: shift.startsAt })),
+    }));
 }
 
 export type PendingProfileChange = Awaited<

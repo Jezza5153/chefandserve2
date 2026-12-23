@@ -4,6 +4,8 @@ import { and, eq, inArray, isNotNull, isNull } from "drizzle-orm";
 import { chefInSweep, missingFromChef, sweepChefOnboarding } from "@/lib/ai/read-model/onboarding";
 import {
   AFTER_READING,
+  asTheTool,
+  bellOf,
   type Draft,
   findChef,
   INVITE_LATER,
@@ -19,17 +21,21 @@ import {
   UNDO,
   when,
 } from "@/lib/ai/runtime/cards/find";
+import { type RequestDecision, readRequests } from "@/lib/ai/tools/acting/chef-requests";
+import { chefValueInWords, type ChefUpdate, readChefUpdate } from "@/lib/ai/tools/acting/chef-update";
 import { chefFields } from "@/lib/ai/tools/add-people";
 import { daysFromToday, daysProblem, timeOffIn } from "@/lib/ai/tools/availability";
 import { chefChangeFieldLabel, formatChefChangeValue } from "@/lib/chef-profile-change-labels";
 import { db } from "@/lib/db/client";
-import { chefs, profileChangeRequests } from "@/lib/db/schema";
+import { chefs, profileChangeRequests, users } from "@/lib/db/schema";
 import { lastAskedForData, splitByLastAsked } from "@/lib/domain/chasing";
 import { bookedShifts, periodInWords } from "@/lib/domain/chef-availability";
+import { CHEF_FIELDS, chefValue, isChefField } from "@/lib/domain/chef-edit";
 import { FOUND_US } from "@/lib/domain/origin-label";
 import { chefsWhoCanLogIn, FIELD_LABELS } from "@/lib/domain/profile-data-requests";
-import { formatDutchDay } from "@/lib/dutch-time";
+import { addDaysToKey, amsterdamDayKey, formatDutchDay } from "@/lib/dutch-time";
 import { formatChefRole, formatSegment } from "@/lib/labels";
+import { changedFields } from "@/lib/typed-fields";
 
 async function profileChange(requestId: string, approve: boolean, notes?: string): Promise<Draft> {
   const [request] = await db.select().from(profileChangeRequests).where(eq(profileChangeRequests.id, requestId)).limit(1);
@@ -90,6 +96,56 @@ export const chefsCards = {
     ],
     warning: AFTER_READING,
   }),
+  "chefs.update": async (i: ChefUpdate): Promise<Draft> => {
+    const { chef, set } = await asTheTool(() => readChefUpdate(i));
+    const standing = Object.fromEntries(Object.keys(set).filter(isChefField).map((field) => [field, chefValue(chef, field)]));
+    const becomes = changedFields(set, standing);
+    const fields = Object.keys(becomes).filter(isChefField);
+    if (fields.length === 0) throw new NoCard("Dit staat al zo.");
+    const stops = becomes.status && becomes.status !== "active" && becomes.status !== "onboarding";
+    const today = amsterdamDayKey(new Date());
+    const booked = stops ? await bookedShifts([chef.id], today, addDaysToKey(today, 365)) : [];
+    const [login] = "email" in becomes && chef.userId ? await db.select({ email: users.email }).from(users).where(eq(users.id, chef.userId)) : [];
+    const warnings = [
+      ("hourlyRateMinCents" in becomes || "hourlyRateMaxCents" in becomes) && "Het tarief op diensten die al staan verandert niet mee.",
+      "email" in becomes && "Mail voor deze chef gaat voortaan naar dit adres.",
+      login && `Inloggen blijft met ${login.email}.`,
+      booked.length > 0 && "De diensten hierboven blijven staan. Regel zelf wat daarmee gebeurt.",
+      NOTHING_SENT,
+    ].filter(Boolean);
+    return {
+      title: `Gegevens van ${chef.fullName} wijzigen`,
+      undo: UNDO,
+      lines: [
+        ...fields.map((field): Lines[number] => [CHEF_FIELDS[field].label, `${chefValueInWords(field, standing[field])} wordt ${chefValueInWords(field, becomes[field])}`]),
+        ["Blijft ingepland", booked.map((shift) => `${shift.client}, ${when(shift.startsAt, shift.endsAt)}`).join("; ")],
+      ],
+      warning: warnings.length > 1 ? warnings.join(" ") : `${AFTER_READING} ${NOTHING_SENT}`,
+    };
+  },
+  "chefs.decide_request": async (i: RequestDecision): Promise<Draft> => {
+    const asked = await asTheTool(() => readRequests(i));
+    const { kind } = i;
+    const approve = i.decision === "approve";
+    const WHAT = { profile_change: "Wijziging in het profiel", time_off: "Vrije dagen", cv_proposal: "Voorstel uit het cv" };
+    const items = await Promise.all(
+      asked.map(async ({ chefId, name, email, what, stands, leftOut }) => ({
+        label: `${name}: ${what}${stands && approve ? `. Staat dan ingepland, en blijft staan: ${stands}` : ""}`,
+        leftOut,
+        recipients: kind === "profile_change" ? mailTo(name, email) : kind === "time_off" ? await bellOf(chefId) : [],
+      })),
+    );
+    const silent = kind === "time_off" ? [...new Set(asked.filter((one) => !one.userId).map((one) => one.name))] : [];
+    return {
+      title: `${WHAT[kind]} ${approve ? "goedkeuren" : "afwijzen"}`,
+      undo: noUndo(kind === "time_off" ? "zet de dagen opnieuw" : approve ? "wijzig het profiel zelf" : "wijzig het zelf, als het toch moet"),
+      lines: asked.length === 1 ? [["Reden van de chef", asked[0]!.why]] : [],
+      text: kind === "cv_proposal" ? undefined : i.note,
+      warning:
+        kind === "cv_proposal" ? NOTHING_SENT : silent.length > 0 ? `Kan niet inloggen en krijgt dus geen bericht: ${listed(silent)}. Bel zelf.` : undefined,
+      list: { field: "requestIds", values: asked.map(({ id }) => id), items },
+    };
+  },
   "chefs.set_availability": async (i: { chefId: string; from: string; to: string; state: "blocked" | "free" }): Promise<Draft> => {
     const chef = await findChef(i.chefId);
     const problem = daysProblem(i.from, i.to);

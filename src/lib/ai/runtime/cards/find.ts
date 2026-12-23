@@ -1,5 +1,5 @@
 /** What the cards of every area share: looking somebody up, and who hears about it. */
-import { and, eq } from "drizzle-orm";
+import { eq } from "drizzle-orm";
 
 import { ownerAddress } from "@/lib/ai/actions/send-owner-email";
 import type { ActionCard, CardItem } from "@/lib/ai/runtime/action-card";
@@ -45,6 +45,15 @@ export const noUndo = (instead?: string): ActionCard["undo"] => ({ can: false, .
 /** A reason in plain Dutch why there is nothing to approve. */
 export class NoCard extends Error {}
 
+/** What the tool itself refuses, in words, is also why there is no card. */
+export async function asTheTool<T>(read: () => T | Promise<T>): Promise<T> {
+  try {
+    return await read();
+  } catch (err) {
+    throw new NoCard(err instanceof Error ? err.message : String(err));
+  }
+}
+
 export const FINAL = "Dit kun je niet terugdraaien.";
 export const NOTHING_SENT = "Niemand krijgt hiervan bericht.";
 export const AFTER_READING = "De assistent heeft in dit gesprek tekst van anderen gelezen. Kijk of dit is wat je wilt.";
@@ -68,7 +77,7 @@ export async function ownerCopy(to: string[]): Promise<string[]> {
 
 export async function findChef(id: string) {
   const [chef] = await db
-    .select({ name: chefs.fullName, email: chefs.email, userId: chefs.userId })
+    .select({ id: chefs.id, name: chefs.fullName, email: chefs.email, userId: chefs.userId })
     .from(chefs)
     .where(eq(chefs.id, id))
     .limit(1);
@@ -77,7 +86,7 @@ export async function findChef(id: string) {
 }
 
 export async function findClient(id: string) {
-  const [client] = await db.select({ name: clients.companyName }).from(clients).where(eq(clients.id, id)).limit(1);
+  const [client] = await db.select({ name: clients.companyName, userId: clients.userId }).from(clients).where(eq(clients.id, id)).limit(1);
   if (!client) throw new NoCard("Deze klant bestaat niet (meer).");
   return client;
 }
@@ -126,6 +135,12 @@ export function chefHears(event: ShiftNewsEvent, status: string, chef: Reached, 
     ...(ways.includes("mail") ? mailTo(chef.name, chef.email) : []),
     ...(ways.includes("bell") && chef.userId ? [`${chef.name} (melding in de app)`] : []),
   ];
+}
+
+/** A decision of the office reaches a chef as a notification, and only who can log in reads those. */
+export async function bellOf(chefId: string): Promise<string[]> {
+  const [chef] = await db.select({ name: chefs.fullName, userId: chefs.userId }).from(chefs).where(eq(chefs.id, chefId));
+  return chef?.userId ? [`${chef.name} (melding in de app)`] : [];
 }
 
 export async function clientHears(event: ShiftNewsEvent, client: string, clientUserId: string | null, shift: OneShift): Promise<string[]> {

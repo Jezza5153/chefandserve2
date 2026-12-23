@@ -185,7 +185,7 @@ test("worked time follows the break the office corrected here", async () => {
   const mine = eq(shiftHours.chefRateCents, 2800);
   const [row] = await db.select().from(shiftHours).where(mine);
   const owner = await signIn({ role: "owner" });
-  await adminEditHours({ hoursId: row.id, actorUserId: owner.id, startedAt: row.startedAt, endedAt: row.endedAt, breakMinutes: 60 });
+  await adminEditHours({ hoursId: row.id, actorUserId: owner.id, startedAt: row.startedAt, endedAt: row.endedAt, breakMinutes: 60, reason: "Pauze" });
   const report = await run({ hours: HOURS.replace("08:00;16:30;30", "08:00;17:30;30") });
   assert.match(report.rows[0].text, /^Noor Testman: eind 14 dec, 16:30 → 14 dec, 17:30$/);
   const [after] = await db.select().from(shiftHours).where(mine);

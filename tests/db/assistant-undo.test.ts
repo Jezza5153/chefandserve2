@@ -11,7 +11,7 @@ import { DELETE as clearChat } from "@/app/api/ai/conversation/route";
 import { UNDO_KINDS } from "@/lib/ai/runtime/undo";
 import { db } from "@/lib/db/client";
 import { agendaEvents, aiActions, aiThreads, auditLog, chefs, rolePermissions } from "@/lib/db/schema";
-import { updateChefContact } from "@/lib/domain/chef-edit";
+import { changeChef, type ChefSet } from "@/lib/domain/chef-edit";
 import { env } from "@/lib/env";
 import { CATALOG } from "@/lib/rbac/catalog";
 
@@ -81,7 +81,7 @@ for (const [supplier, plays] of Object.entries(suppliers)) {
     const told = "Sinds je vorige antwoord is ongedaan gemaakt: de woonplaats van Chef Een; het telefoonnummer van Chef Een.";
     assert.deepEqual(requests.map((body) => body.split(told).length - 1), [0, 0, 1, 1], "said once, with the next question");
     assert.ok(requests[1]!.includes("met de knop Ongedaan maken"), "the model can say where the button is");
-    for (const body of requests) assert.ok(!body.includes(OLD) && !body.includes("Oudewater") && !body.includes("chef_contact"), "an old value went to the model");
+    for (const body of requests) assert.ok(!body.includes(OLD) && !body.includes("Oudewater") && !body.includes("chef_fields"), "an old value went to the model");
   });
 }
 
@@ -107,7 +107,7 @@ test("two clicks at the same moment undo once, and a later one only says how it 
   const both = await Promise.all([undo(id), undo(id)]);
   assert.ok(both.some(({ status }) => status === 200));
   assert.equal((await logged("ai.tool_undone")).length, 1);
-  assert.equal((await logged("chefs.contact_updated")).length, 2, "there and back");
+  assert.deepEqual([(await logged("chefs.contact_updated")).length, (await logged("chefs.update")).length], [1, 1], "there and back");
 
   // Somebody puts the new number in again. A third click leaves that alone.
   await db.update(chefs).set({ phone: NEW }).where(eq(chefs.id, chef.id));
@@ -142,8 +142,8 @@ test("when nothing could go back the button stays, and works once it is as the a
 
 test("a change that comes in between the look and the putting back stays as well", async (t) => {
   const { chef, id } = await changed(t);
-  const { still } = UNDO_KINDS.chef_contact!;
-  t.mock.method(UNDO_KINDS.chef_contact!, "still", async (...of: Parameters<typeof still>) => {
+  const { still } = UNDO_KINDS.chef_fields!;
+  t.mock.method(UNDO_KINDS.chef_fields!, "still", async (...of: Parameters<typeof still>) => {
     const same = await still(...of);
     await db.update(chefs).set({ phone: "06 44 44 44 44" }).where(eq(chefs.id, chef.id));
     return same;
@@ -162,7 +162,7 @@ test("a chef who is gone is not brought back", async (t) => {
 test("a fault says that somebody has to look, without the words of the fault", async (t) => {
   t.mock.method(console, "error", () => {});
   const { chef, id } = await changed(t);
-  const { mock } = t.mock.method(UNDO_KINDS.chef_contact!, "back", async () => {
+  const { mock } = t.mock.method(UNDO_KINDS.chef_fields!, "back", async () => {
     throw new Error("connection 5432 refused");
   });
   const failed = await undo(id);
@@ -295,20 +295,20 @@ test("every way back asks for a right that exists", () => {
 test("a correction of a chef only goes over what was there when somebody looked", async () => {
   const chef = await makeChef({ fullName: "Chef Een", phone: OLD, city: "Oudewater" });
   const editorUserId = (await makeUser()).id;
-  const change = (more: object) => updateChefContact({ chefId: chef.id, editorUserId, ...more });
-  assert.equal((await change({ phone: NEW, onlyIf: { phone: "06 00 00 00 00" } })).ok, false);
+  const change = (set: ChefSet, onlyIf?: ChefSet) => changeChef({ chefId: chef.id, editorUserId, set, onlyIf });
+  assert.equal((await change({ phone: NEW }, { phone: "06 00 00 00 00" })).ok, false);
   assert.equal((await chefNow(chef.id)).phone, OLD);
   const done = await change({ phone: NEW, city: "Oudewater" });
-  assert.deepEqual(done, { ok: true, chefId: chef.id, name: "Chef Een", changed: ["telefoon"], was: { phone: OLD }, now: { phone: NEW } });
-  assert.deepEqual((await change({ phone: " " })).ok && (await chefNow(chef.id)).phone, null);
+  assert.deepEqual(done, { ok: true, id: chef.id, name: "Chef Een", changed: ["phone"], was: { phone: OLD }, now: { phone: NEW } });
+  assert.deepEqual((await change({ phone: null })).ok && (await chefNow(chef.id)).phone, null);
   // A chef always has a name.
-  assert.deepEqual((await change({ fullName: " " }) as { changed: string[] }).changed, []);
+  assert.equal((await change({ fullName: "" })).ok, false);
 });
 
 test("of two corrections of a chef at the same moment the second one does not go over the first", async () => {
   const chef = await makeChef({ phone: OLD });
   const editorUserId = (await makeUser()).id;
-  const both = await Promise.all([NEW, "06 33 33 33 33"].map((phone) => updateChefContact({ chefId: chef.id, editorUserId, phone })));
+  const both = await Promise.all([NEW, "06 33 33 33 33"].map((phone) => changeChef({ chefId: chef.id, editorUserId, set: { phone } })));
   assert.deepEqual(both.map(({ ok }) => ok), [true, false]);
   assert.equal((await chefNow(chef.id)).phone, NEW);
 });

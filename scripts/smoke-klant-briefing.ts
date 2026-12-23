@@ -20,10 +20,11 @@ const check = (naam: string, voorwaarde: boolean, detail = "") => {
 };
 
 async function main() {
-  const { aankomstAangepast, voorstellenUitNotities, setKlantBriefingVeld, getKlantBriefing } =
+  const { aankomstAangepast, voorstellenUitNotities, getKlantBriefing } =
     await import("@/lib/domain/klant-briefing");
   const { db } = await import("@/lib/db/client");
-  const { clients } = await import("@/lib/db/schema");
+  const { changeClient } = await import("@/lib/domain/client-edit");
+  const { clients, users } = await import("@/lib/db/schema");
   const { eq, isNull } = await import("drizzle-orm");
 
   console.log("\n— niets lekt naar de chef —");
@@ -67,14 +68,16 @@ async function main() {
 
   console.log("\n— opslaan en teruglezen —");
   const [klant] = (await db.select({ id: clients.id, arrival: clients.arrivalInstructions }).from(clients).where(isNull(clients.deletedAt)).limit(1)) as { id: string; arrival: string | null }[];
-  if (klant) {
+  const [iemand] = await db.select({ id: users.id }).from(users).where(eq(users.kind, "internal")).limit(1);
+  if (klant && iemand) {
+    const zet = (arrivalInstructions: string | null) => changeClient({ clientId: klant.id, set: { arrivalInstructions }, editorUserId: iemand.id });
     const origineel = klant.arrival;
-    await setKlantBriefingVeld(klant.id, "arrivalInstructions", "  SMOKE testingang  ");
+    await zet("SMOKE testingang");
     const na = await getKlantBriefing(klant.id);
-    check("waarde is opgeslagen en getrimd", na?.arrivalInstructions === "SMOKE testingang", String(na?.arrivalInstructions));
-    await setKlantBriefingVeld(klant.id, "arrivalInstructions", "   ");
+    check("waarde is opgeslagen", na?.arrivalInstructions === "SMOKE testingang", String(na?.arrivalInstructions));
+    await zet(null);
     const leeg = await getKlantBriefing(klant.id);
-    check("alleen spaties wordt NULL, niet een lege string", leeg?.arrivalInstructions === null, String(leeg?.arrivalInstructions));
+    check("leegmaken geeft NULL, niet een lege string", leeg?.arrivalInstructions === null, String(leeg?.arrivalInstructions));
     await db.update(clients).set({ arrivalInstructions: origineel }).where(eq(clients.id, klant.id));
     console.log("  (klant hersteld)");
     const aangepast = await aankomstAangepast(klant.id);

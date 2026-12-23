@@ -3,7 +3,6 @@ import Link from "next/link";
 import { notFound, redirect } from "next/navigation";
 
 import { db } from "@/lib/db/client";
-import { recordAuditFromRequest } from "@/lib/audit";
 import {
   chefSubmissions,
   chefs,
@@ -22,7 +21,7 @@ import {
 } from "@/lib/domain/chef-documents";
 import type { REFUSALS } from "@/lib/domain/chef-papers";
 import { bookedShifts, PERIOD_PROBLEMS, setChefDays, setPeriods } from "@/lib/domain/chef-availability";
-import { chefBasics, updateChefBasics } from "@/lib/domain/chef-edit";
+import { changeChef, chefBasics, JUDGEMENT, readChefForm, updateChefBasics } from "@/lib/domain/chef-edit";
 import { copyWhatWasTyped, readDossier } from "@/lib/domain/dossier-notes";
 import { isImpersonating } from "@/lib/domain/impersonation";
 import { originText } from "@/lib/domain/origin-label";
@@ -78,6 +77,7 @@ import { OfficeFacts } from "@/components/dashboard/OfficeFacts";
 import { AnswerForm } from "@/components/forms/AnswerForm";
 import { btnSecondaryClass } from "@/components/forms/Fields";
 import { SubmitButton } from "@/components/forms/SubmitButton";
+import { formatChefStatus } from "@/lib/labels";
 import { DetailShell } from "@/components/ui/DetailShell";
 
 import { AnswerNote } from "../../AnswerNote";
@@ -406,60 +406,29 @@ export default async function ChefDetailPage({
   /* ---------- server actions ----------------------------------- */
   async function saveChefIntel(formData: FormData) {
     "use server";
-    await requirePermission("chefs", "write");
-    const f = (k: string) => String(formData.get(k) ?? "").trim() || undefined;
-    const intel = {
-      bestUsedFor: f("bestUsedFor"),
-      notIdealFor: f("notIdealFor"),
-      motivatedBy: f("motivatedBy"),
-      needsFromMaarten: f("needsFromMaarten"),
-      riskIfIgnored: f("riskIfIgnored"),
-      nextBestAction: f("nextBestAction"),
-    };
-    await db.update(chefs).set({ intel, updatedAt: new Date() }).where(eq(chefs.id, id));
-    await recordAuditFromRequest({ action: "chefs.intel_updated", resource: "chefs", resourceId: id });
-    redirect(chefUrl(id, "saved"));
+    const session = await requirePermission("chefs", "write");
+    const { set } = readChefForm(formData, JUDGEMENT);
+    const res = await changeChef({ chefId: id, set, editorUserId: session.user.id, action: "chefs.intel_updated" });
+    redirect(chefUrl(id, res.ok ? "saved" : "just_changed"));
   }
 
   // CHEF-15: owner-controlled WhatsApp recipient toggle (chefs cannot opt out).
   async function toggleWhatsapp(formData: FormData) {
     "use server";
     const session = await requirePermission("chefs", "write");
-    const enable = String(formData.get("enable") ?? "") === "true";
-    await db.update(chefs).set({ whatsappEnabled: enable, updatedAt: new Date() }).where(eq(chefs.id, id));
-    await recordAuditFromRequest({
-      userId: session.user.id,
-      action: "chefs.whatsapp_toggled",
-      resource: "chefs",
-      resourceId: id,
-      after: { whatsappEnabled: enable },
-    });
-    redirect(chefUrl(id, enable ? "whatsapp_on" : "whatsapp_off"));
+    const whatsappEnabled = String(formData.get("enable") ?? "") === "true";
+    const res = await changeChef({ chefId: id, set: { whatsappEnabled }, editorUserId: session.user.id, action: "chefs.whatsapp_toggled" });
+    if (!res.ok) redirect(chefUrl(id, "just_changed"));
+    redirect(chefUrl(id, whatsappEnabled ? "whatsapp_on" : "whatsapp_off"));
   }
 
   // C1: owner-defined free labels (internal-only). Comma-separated → de-duped array.
   async function saveOwnerTags(formData: FormData) {
     "use server";
     const session = await requirePermission("chefs", "write");
-    const tags = [
-      ...new Set(
-        String(formData.get("ownerTags") ?? "")
-          .split(",")
-          .map((s) => s.trim())
-          .filter(Boolean)
-          .slice(0, 40)
-          .map((s) => s.slice(0, 40)),
-      ),
-    ];
-    await db.update(chefs).set({ ownerTags: tags.length ? tags : null, updatedAt: new Date() }).where(eq(chefs.id, id));
-    await recordAuditFromRequest({
-      userId: session.user.id,
-      action: "chefs.owner_tags_updated",
-      resource: "chefs",
-      resourceId: id,
-      after: { ownerTags: tags },
-    });
-    redirect(chefUrl(id, "labels_saved"));
+    const { set } = readChefForm(formData, ["ownerTags"]);
+    const res = await changeChef({ chefId: id, set, editorUserId: session.user.id, action: "chefs.owner_tags_updated" });
+    redirect(chefUrl(id, res.ok ? "labels_saved" : "just_changed"));
   }
 
   // D2: Maarten's own internal ★ for this chef (not a klant rating; never skews the public ★).
@@ -478,7 +447,6 @@ export default async function ChefDetailPage({
     const session = await requirePermission("chefs", "write");
     const res = await updateChefBasics({ chefId: id, form: formData, opened, editorUserId: session.user.id });
     if (!res.ok) return res.error;
-    await settleDataRequests(id);
     await copyWhatWasTyped({ chefId: id }, session.user.id);
     redirect(chefUrl(id, "saved"));
   }
@@ -803,18 +771,11 @@ function StatusBadge({ status }: { status: string }) {
         : status === "paused"
           ? "bg-blue-100 text-blue-700"
           : "bg-bg-gray text-ink-500";
-  const labels: Record<string, string> = {
-    onboarding: "Onboarding",
-    active: "Actief",
-    paused: "Gepauzeerd",
-    inactive: "Inactief",
-    archived: "Gearchiveerd",
-  };
   return (
     <span
       className={`rounded-full px-3 py-1 font-ui text-[10px] font-medium uppercase tracking-wider ${tone}`}
     >
-      {labels[status] ?? status}
+      {formatChefStatus(status)}
     </span>
   );
 }

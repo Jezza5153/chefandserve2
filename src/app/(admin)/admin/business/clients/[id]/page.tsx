@@ -15,7 +15,7 @@ import { clientChangeLabels, decideClientChange } from "@/lib/domain/client-chan
 import { alsoElsewhere, goesNowTo, listContacts, mailRoutes, removeContact, saveContact } from "@/lib/domain/client-contacts";
 import { buildClientTrends, getClientRecentShifts, getClientSummary } from "@/lib/domain/client-history";
 import { clientDocTypes, listClientDocuments } from "@/lib/domain/client-documents";
-import { clientBasics, updateClientBasics } from "@/lib/domain/client-edit";
+import { changeClient, CLIENT_BRIEFING, CLIENT_JUDGEMENT, clientBasics, readClientForm, updateClientBasics } from "@/lib/domain/client-edit";
 import { computeClientHealth } from "@/lib/domain/client-health";
 import { copyWhatWasTyped, readDossier } from "@/lib/domain/dossier-notes";
 import { isImpersonating } from "@/lib/domain/impersonation";
@@ -23,9 +23,7 @@ import { getClientIntelSnapshot } from "@/lib/domain/intel";
 import { getLegacyForClient } from "@/lib/domain/legacy-ops";
 import {
   aankomstAangepast,
-  setKlantBriefingVeld,
   voorstellenUitNotities,
-  type BriefingVeld,
 } from "@/lib/domain/klant-briefing";
 import { getClientDailySeries } from "@/lib/domain/metrics-history";
 import { originText } from "@/lib/domain/origin-label";
@@ -48,6 +46,7 @@ import {
 } from "@/lib/portal-answers";
 import { DossierNotes } from "@/components/dashboard/DossierNotes";
 import { OfficeFacts } from "@/components/dashboard/OfficeFacts";
+import { formatClientStatus } from "@/lib/labels";
 import { DetailShell } from "@/components/ui/DetailShell";
 import { AnswerNote } from "../../AnswerNote";
 import { GiveAccessBack } from "../../GiveAccessBack";
@@ -176,17 +175,10 @@ export default async function ClientDetailPage({
   async function updateBriefing(formData: FormData) {
     "use server";
     const session = await requirePermission("clients", "write");
-    const velden: BriefingVeld[] = ["arrivalInstructions", "parkingInfo", "dressCodeDefault", "bringAlong"];
-    for (const veld of velden) {
-      await setKlantBriefingVeld(id, veld, String(formData.get(veld) ?? ""));
-    }
-    await recordAuditFromRequest({
-      userId: session.user.id,
-      action: "clients.briefing_updated",
-      resource: "clients",
-      resourceId: id,
-      after: { ingevuld: velden.filter((v) => String(formData.get(v) ?? "").trim()).length, openedAt },
-    }).catch(() => {});
+    const { set } = readClientForm(formData, CLIENT_BRIEFING);
+    // Always a line in the log: it also says that the office saw what the client changed.
+    const res = await changeClient({ clientId: id, set, editorUserId: session.user.id, action: "clients.briefing_updated", note: { openedAt } });
+    if (!res.ok) redirect(clientUrl(id, "just_changed"));
     redirect(clientUrl(id, "briefing_saved"));
   }
 
@@ -194,23 +186,9 @@ export default async function ClientDetailPage({
   async function updateClientType(formData: FormData) {
     "use server";
     const session = await requirePermission("clients", "write");
-    const clientType = String(formData.get("clientType") ?? "").trim() || null;
-    const clientTags = formData.getAll("clientTags").map(String).filter(Boolean);
-    await db
-      .update(clients)
-      .set({
-        clientType,
-        clientTags: clientTags.length ? clientTags : null,
-        updatedAt: new Date(),
-      })
-      .where(eq(clients.id, id));
-    await recordAuditFromRequest({
-      userId: session.user.id,
-      action: "clients.update_type",
-      resource: "clients",
-      resourceId: id,
-      after: { clientType, clientTags },
-    });
+    const { set, problem } = readClientForm(formData, ["clientType", "clientTags"]);
+    const res = problem ? null : await changeClient({ clientId: id, set, editorUserId: session.user.id, action: "clients.update_type" });
+    if (!res?.ok) redirect(clientUrl(id, "just_changed"));
     redirect(clientUrl(id, "type_saved"));
   }
 
@@ -272,19 +250,10 @@ export default async function ClientDetailPage({
   // PR-INTEL: "Maarten's brein" — the six judgment fields the AI reasons over.
   async function saveClientIntel(formData: FormData) {
     "use server";
-    await requirePermission("clients", "write");
-    const f = (k: string) => String(formData.get(k) ?? "").trim() || undefined;
-    const intel = {
-      bestChefType: f("bestChefType"),
-      caresAbout: f("caresAbout"),
-      hiddenRisk: f("hiddenRisk"),
-      commercialValue: f("commercialValue"),
-      relationshipStatus: f("relationshipStatus"),
-      nextBestAction: f("nextBestAction"),
-    };
-    await db.update(clients).set({ intel, updatedAt: new Date() }).where(eq(clients.id, id));
-    await recordAuditFromRequest({ action: "clients.intel_updated", resource: "clients", resourceId: id });
-    redirect(clientUrl(id, "saved"));
+    const session = await requirePermission("clients", "write");
+    const { set } = readClientForm(formData, CLIENT_JUDGEMENT);
+    const res = await changeClient({ clientId: id, set, editorUserId: session.user.id, action: "clients.intel_updated" });
+    redirect(clientUrl(id, res.ok ? "saved" : "just_changed"));
   }
 
   const opened = clientBasics(client);
@@ -474,17 +443,11 @@ function StatusBadge({ status }: { status: string }) {
         : status === "paused"
           ? "bg-blue-100 text-blue-700"
           : "bg-bg-gray text-ink-500";
-  const labels: Record<string, string> = {
-    prospect: "Prospect",
-    active: "Actief",
-    paused: "Gepauzeerd",
-    archived: "Gearchiveerd",
-  };
   return (
     <span
       className={`rounded-full px-3 py-1 font-ui text-[10px] font-medium uppercase tracking-wider ${tone}`}
     >
-      {labels[status] ?? status}
+      {formatClientStatus(status)}
     </span>
   );
 }
