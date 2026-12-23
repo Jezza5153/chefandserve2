@@ -23,6 +23,7 @@ import { makeChef, makeClient, makeShift, makeUser, signIn } from "../_support/f
 import { mails } from "../_support/preload";
 import { fillEveryTable, nameOf, tables } from "./_every-table";
 import { makeWorkedJob } from "./_hours";
+import { whileWaitingFor } from "./_while-waiting";
 
 useDatabase();
 
@@ -312,6 +313,73 @@ test("a file that will not go keeps the request open, and a second try finishes 
   assert.deepEqual(proof.map((p) => [p.privacyRequestId, p.originalChefId]), [[request.id, chef.id]]);
   assert.equal((await erase()).ok, false, "a closed request does not run again");
 });
+
+test("what is saved about a chef at that same moment goes too, and a file that came in keeps the request open", async () => {
+  const chef = await makeChef({ fullName: PERSON.name, email: PERSON.email });
+  const { erase, status } = await askToForget({ email: PERSON.email });
+  const late = `chefs/${chef.id}/laat/paspoort.pdf`;
+  const storage = new Set<string>();
+  const args = { listObjectsFn: async (prefix: string) => [...storage].filter((k) => k.startsWith(prefix)), deleteObjectFn: async (key: string) => void storage.delete(key) };
+  const first = await whileWaitingFor(
+    "chefs",
+    async (tx) => {
+      await tx.insert(schema.dossierNotes).values({ chefId: chef.id, body: "Belde net nog" });
+      await tx.insert(schema.chefDocuments).values({ chefId: chef.id, type: "id_document", filename: "Paspoort.pdf", r2Key: late });
+      storage.add(late);
+    },
+    () => erase(args),
+  );
+  assert.ok(first.ok);
+  assert.deepEqual([first.finished, first.failedDocuments, await status()], [false, 1, "in_progress"]);
+  assert.equal(await db.$count(schema.dossierNotes), 0);
+  assert.deepEqual((await db.select().from(schema.chefDocuments)).map((d) => d.r2Key), [late], "still known where the file is");
+
+  const second = await erase(args);
+  assert.ok(second.ok && second.finished);
+  assert.deepEqual([[...storage], await db.$count(schema.chefDocuments), await status()], [[], 0, "fulfilled"]);
+});
+
+test("what is saved about a client at that same moment goes too", async () => {
+  const client = await makeClient({ ...HOTEL, contactName: PERSON.name, email: PERSON.email });
+  const { erase } = await askToForget({ email: PERSON.email });
+  await whileWaitingFor(
+    "clients",
+    (tx) => tx.insert(schema.clientContacts).values({ clientId: client.id, role: "planning", name: PERSON.name, email: PERSON.email }),
+    async () => assert.ok((await erase()).ok),
+  );
+  assert.equal(await db.$count(schema.clientContacts), 0);
+});
+
+test("what is saved for a login at that same moment goes too", async () => {
+  const user = await makeUser({ kind: "chef", email: PERSON.email, name: PERSON.name });
+  const { erase } = await askToForget({ userId: user.id });
+  await whileWaitingFor(
+    "users",
+    (tx) => tx.insert(schema.notifications).values({ userId: String(user.id), type: "x", title: "Nieuwe dienst" }),
+    async () => assert.ok((await erase()).ok),
+  );
+  assert.equal(await db.$count(schema.notifications), 0);
+});
+
+const forgetting: [string, string, string[]][] = [
+  ["a chef: the reports that name the chefs go too", PERSON.email, ["clients", "business-kpi"]],
+  ["a contact person: the reports of the assistant stay, they only name companies and chefs", HOTEL.email, ["chefs", "clients", "business-kpi"]],
+];
+for (const [who, email, left] of forgetting) {
+  test(`forgetting ${who}`, async () => {
+    await makeChef({ fullName: PERSON.name, email: PERSON.email });
+    await makeClient(HOTEL);
+    const report = (about: string) => `reports/${about}/2026-12-01-a.pdf`;
+    const storage = new Set(["chefs", "clients", "business-kpi"].map(report));
+    const { erase } = await askToForget({ email });
+    const done = await erase({
+      listObjectsFn: async (prefix) => [...storage].filter((k) => k.startsWith(prefix)),
+      deleteObjectFn: async (key) => void storage.delete(key),
+    });
+    assert.ok(done.ok && done.finished);
+    assert.deepEqual([...storage], left.map(report));
+  });
+}
 
 test("erasure that stops halfway changes nothing in the database and can be done again", async () => {
   const chef = await makeChef({ fullName: PERSON.name, email: PERSON.email, notes: "Werkt graag 's avonds" });

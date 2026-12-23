@@ -835,7 +835,8 @@ export const REGISTER: Rule[] = [
   {
     table: t.businessSettings,
     label: "Wat de assistent heeft onthouden",
-    rows: (p) => oneOf(t.businessSettings.key, p.userIds.map((id) => `owner_memory:${id}`)),
+    // `ai_memory_seen`: up to which message the nightly job read what this person typed.
+    rows: (p) => oneOf(t.businessSettings.key, p.userIds.flatMap((id) => [`owner_memory:${id}`, `ai_memory_seen:${id}`])),
     erase: "delete",
     also: [
       {

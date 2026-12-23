@@ -102,9 +102,10 @@ form for clients, the contact form, and a request from the client portal.
 
 - What they sent stands apart in the inbox, with a note that this person was erased before. No
   profile is made from it by itself.
-- Whoever is set for `privacy_request` gets a mail. From the request form for clients, the contact
-  form and the portal there is a message in the bell when that mail does not leave. Neither holds a
-  name or address, only where to look.
+- Whoever is set for `privacy_request` gets a mail, and a message in the bell when that mail does not
+  leave. When this event is switched off for everybody, the owners and super admins get that message in the
+  bell. Neither holds a name or address, only where to look. The normal mail and message about a
+  new request, which do hold the name, are not sent.
 - The sender sees the same page as everybody else.
 
 The office hears the same when it adds a chef or client by hand or makes one from a request: this person

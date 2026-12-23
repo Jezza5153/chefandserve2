@@ -1,8 +1,7 @@
 /**
- * Minimal R2 (S3-compatible) delete for workers — standalone, no Next.js deps.
- * Used by the retention worker to purge object bytes when a soft-deleted
- * chef_document passes its retention window. Degrades to null if R2 env is
- * absent so the worker can run DB-only in dev/test.
+ * Minimal R2 (S3-compatible) list and delete for workers — standalone, no Next.js deps.
+ * Used by the retention worker to purge the files of what passed its retention window.
+ * Without R2 env both throw: the worker then leaves the rows that point to a file.
  */
 import {
   DeleteObjectCommand,
@@ -42,6 +41,22 @@ export async function deleteR2Object(key: string): Promise<void> {
   const r2 = getWorkerR2();
   if (!r2) throw new Error("R2 not configured");
   await r2.client.send(new DeleteObjectCommand({ Bucket: r2.bucket, Key: key }));
+}
+
+/** Every file whose address starts like this, and when it was written. */
+export async function listR2Objects(prefix: string): Promise<{ key: string; at: Date }[]> {
+  const r2 = getWorkerR2();
+  if (!r2) throw new Error("R2 not configured");
+  const files: { key: string; at: Date }[] = [];
+  let next: string | undefined;
+  do {
+    const page = await r2.client.send(
+      new ListObjectsV2Command({ Bucket: r2.bucket, Prefix: prefix, ContinuationToken: next }),
+    );
+    for (const file of page.Contents ?? []) files.push({ key: file.Key!, at: file.LastModified! });
+    next = page.NextContinuationToken;
+  } while (next);
+  return files;
 }
 
 /**

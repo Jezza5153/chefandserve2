@@ -7,6 +7,7 @@ import { redirect } from "next/navigation";
 
 import { btnClass, fieldClass } from "@/components/forms/Fields";
 import { SubmitButton } from "@/components/forms/SubmitButton";
+import { TypedForm } from "@/components/forms/TypedForm";
 import { ConsentWithdrawal } from "@/components/privacy/ConsentWithdrawal";
 import { createPrivacyRequest } from "@/lib/domain/privacy";
 import { getI18n } from "@/lib/i18n/server";
@@ -59,7 +60,7 @@ export default async function ChefPrivacyPage({
         </p>
       ) : null}
 
-      <form action={submit} className="mt-6 space-y-4">
+      <TypedForm action={submit} className="mt-6 space-y-4">
         <label className="block">
           <span className="mb-1 block font-ui text-[10px] uppercase tracking-[0.18em] text-burgundy">
             {t.privacy.whatLabel}
@@ -87,7 +88,7 @@ export default async function ChefPrivacyPage({
         <SubmitButton busyText={locale === "en" ? "One moment…" : undefined} className={btnClass}>
           {t.privacy.submit}
         </SubmitButton>
-      </form>
+      </TypedForm>
 
       <ConsentWithdrawal portal="chef" user={session.user} locale={locale} />
     </div>

@@ -8,6 +8,12 @@ export { deleteObject } from "@/lib/r2";
 /** Where the packages for one request are kept. */
 export const exportFolder = (requestId: string) => `privacy-exports/${requestId}/`;
 
+/**
+ * Where the report PDFs of the assistant are kept. No row knows about them: `workers/retention.ts` throws
+ * away what is older than two days, and an erasure those with the names of the chefs.
+ */
+export const reportFolder = (about: "business-kpi" | "chefs" | "clients") => `reports/${about}/`;
+
 /** Every file whose address starts like this. */
 export async function listObjects(prefix: string): Promise<string[]> {
   const r2 = getR2();

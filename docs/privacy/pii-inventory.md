@@ -256,7 +256,13 @@ emptied when the chef logs out, or when the login no longer works.
 - **Files.** Papers, unsent own invoices, receipts that were not approved, export packages, and everything else in the
   folder of the chef, except what stays. The PDFs of invoices to clients stay. A file that cannot be deleted keeps its
   row (`r2_key`), the request stays open and the handler gets a message. "Opnieuw proberen" on the request finishes it;
-  until then nobody can close it by hand. There is no automatic second try yet.
+  until then nobody can close it by hand. There is no automatic second try yet. The same goes for a file that came in
+  while the erasure was running.
+- **Reports of the assistant.** The PDFs about the chefs name every chef, so an erasure of a chef deletes them all; a new
+  one is made in a minute. The other reports hold no names of persons. Every report goes after 2 days
+  ([retention-matrix.md](retention-matrix.md)).
+- **What is saved at the same moment.** The erasure first locks the chef, the client and the login. Whoever is saving
+  something about them is done first, and that goes along. Whoever comes after it waits until the person is erased.
 - **Search index.** Rows of `ai_embeddings` about the person, or that mention them, are deleted.
 - **The vectors on the row itself.** `chefs`, `clients` and `shifts` have the columns `embedding`, `embedded_text_hash`
   and `embedded_at`, made by hand and not in `schema.ts`. They are emptied for the person, for the shifts of their

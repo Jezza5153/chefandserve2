@@ -8,20 +8,21 @@
  *
  * Safe to run again. Files go first: they cannot be part of a transaction, and deleting one twice
  * does no harm. Then everything in the database goes in one transaction, so it is all or nothing.
- * A file that could not be deleted keeps its row, and the request stays open until a next run
- * gets rid of it.
+ * A file that could not be deleted, or that arrived in between, keeps its row, and the request stays
+ * open until a next run gets rid of it.
  */
-import { and, eq, getTableColumns, gt, inArray, isNotNull, notInArray, or, sql, type SQL } from "drizzle-orm";
+import { and, asc, eq, getTableColumns, gt, inArray, isNotNull, notInArray, or, sql, type SQL } from "drizzle-orm";
 import { getTableConfig, type PgColumn } from "drizzle-orm/pg-core";
 
 import { recordAuditCore, stampFromRequest } from "@/lib/audit";
 import { db } from "@/lib/db/client";
-import { chefs, clients, placements, privacyErasureTombstones, privacyRequests, shiftHours, shifts } from "@/lib/db/schema";
+import { chefs, clients, placements, privacyErasureTombstones, privacyRequests, shiftHours, shifts, users } from "@/lib/db/schema";
 import { withTx, type TxConn } from "@/lib/db/tx";
 import { assertImpersonationAllowed } from "@/lib/domain/impersonation";
+import { lockChefs } from "@/lib/domain/placement-guard";
 import { createNotification } from "@/lib/integrations";
 
-import { deleteObject, exportFolder, listObjects } from "./privacy-files";
+import { deleteObject, exportFolder, listObjects, reportFolder } from "./privacy-files";
 import {
   findRows,
   legalHolds,
@@ -42,14 +43,14 @@ import { oneOf, resolveSubject, tombstoneHash, type DataSubject } from "./privac
 const fileColumn = (rule: Rule) => getTableColumns(rule.table)[rule.file!]!;
 
 /** Files with a row in the database: those that must go and those that stay with their row. */
-async function filesOf(p: DataSubject): Promise<{ go: Set<string>; stay: Set<string> }> {
+async function filesOf(p: DataSubject, conn: typeof db | TxConn = db): Promise<{ go: Set<string>; stay: Set<string> }> {
   const go = new Set<string>();
   const stay = new Set<string>();
   for (const rule of REGISTER) {
     const where = rule.file && rule.rows(p);
     if (!where) continue;
     const kept = untouched(rule, p) ?? sql`false`;
-    const rows = await db
+    const rows = await conn
       .select({ key: sql<string>`${fileColumn(rule)}`, kept: sql<boolean>`(${kept}) is true` })
       .from(rule.table)
       .where(and(where, isNotNull(fileColumn(rule))));
@@ -58,16 +59,22 @@ async function filesOf(p: DataSubject): Promise<{ go: Set<string>; stay: Set<str
   return { go, stay };
 }
 
-/** Delete them all. Returns the addresses that are still there. */
+/** Delete them all. Returns what went, and the addresses that are still there. */
 async function deleteFiles(
   p: DataSubject,
   storage: { remove: (key: string) => Promise<void>; list: (prefix: string) => Promise<string[]> },
-): Promise<Set<string>> {
+): Promise<{ gone: Set<string>; failed: Set<string> }> {
   const { go: keys, stay } = await filesOf(p);
+  const gone = new Set<string>();
   const failed = new Set<string>();
   // Uploads that never got a row, or lost it: everything in the folders of this person.
   const requests = await db.select({ id: privacyRequests.id }).from(privacyRequests).where(requestsOf(p));
-  const folders = [...p.chefIds.map((id) => `chefs/${id}/`), ...requests.map((r) => exportFolder(r.id))];
+  const folders = [
+    ...p.chefIds.map((id) => `chefs/${id}/`),
+    ...requests.map((r) => exportFolder(r.id)),
+    // Every report about the chefs names all of them. A new one is made in a minute.
+    ...(p.chefIds.length > 0 ? [reportFolder("chefs")] : []),
+  ];
   for (const folder of folders) {
     try {
       for (const key of await storage.list(folder)) if (!stay.has(key)) keys.add(key);
@@ -78,11 +85,12 @@ async function deleteFiles(
   for (const key of keys) {
     try {
       await storage.remove(key).catch(() => storage.remove(key));
+      gone.add(key);
     } catch {
       failed.add(key);
     }
   }
-  return failed;
+  return { gone, failed };
 }
 
 /* ----- preview ------------------------------------------------------------- */
@@ -231,37 +239,33 @@ export async function eraseUserData(args: {
   const subject = await resolveSubject(req);
   const found = await findRows(subject);
   const retained = legalHolds(found);
-  const failed = await deleteFiles(subject, {
+  const { gone, failed } = await deleteFiles(subject, {
     remove: args.deleteObjectFn ?? deleteObject,
     list: args.listObjectsFn ?? (args.deleteObjectFn ? async () => [] : listObjects),
   });
 
-  const finished = failed.size === 0;
-  const outcome = retained.length > 0 || !finished ? "partially_fulfilled" : "fulfilled";
-  const audit = await stampFromRequest({
+  const stamp = await stampFromRequest({
     userId: args.actorId,
-    action: outcome === "fulfilled" ? "privacy.erasure_executed" : "privacy.erasure_partial",
+    action: "privacy.erasure_executed",
     resource: "privacy_requests",
     resourceId: args.requestId,
-    after: {
-      outcome,
-      finished,
-      failedDocuments: failed.size,
-      erased: found.filter((f) => f.rule.erase && f.erase > 0).map((f) => `${f.name}:${f.erase}`),
-      retained: retained.map((h) => `${h.entityType}:${h.count}`),
-    },
   });
 
-  let tombstoneId: string | null;
+  let done: { outcome: "fulfilled" | "partially_fulfilled"; finished: boolean; tombstoneId: string } | null;
   try {
-    tombstoneId = await withTx(async (tx) => {
+    done = await withTx(async (tx) => {
       const { rows } = await tx.execute(
         sql`select status from privacy_requests where id = ${args.requestId} for update`,
       );
       if (rows[0]?.status !== "pending" && rows[0]?.status !== "in_progress") return null;
 
+      await holdPerson(tx, subject);
+      for (const key of (await filesOf(subject, tx)).go) if (!gone.has(key)) failed.add(key);
+      const finished = failed.size === 0;
+      const outcome = retained.length > 0 || !finished ? "partially_fulfilled" : "fulfilled";
+
       await erasePersonRows(tx, subject, failed);
-      const id = await writeTombstones(tx, { subject, retained, reason, actorId: args.actorId, req });
+      const tombstoneId = await writeTombstones(tx, { subject, retained, reason, actorId: args.actorId, req });
       await tx
         .update(privacyRequests)
         .set({
@@ -271,8 +275,21 @@ export async function eraseUserData(args: {
           updatedAt: new Date(),
         })
         .where(eq(privacyRequests.id, args.requestId));
-      await recordAuditCore(audit, tx);
-      return id;
+      await recordAuditCore(
+        {
+          ...stamp,
+          action: outcome === "fulfilled" ? "privacy.erasure_executed" : "privacy.erasure_partial",
+          after: {
+            outcome,
+            finished,
+            failedDocuments: failed.size,
+            erased: found.filter((f) => f.rule.erase && f.erase > 0).map((f) => `${f.name}:${f.erase}`),
+            retained: retained.map((h) => `${h.entityType}:${h.count}`),
+          },
+        },
+        tx,
+      );
+      return { outcome, finished, tombstoneId };
     });
   } catch (err) {
     console.error("[privacy-erasure] rolled back:", err instanceof Error ? err.message : "unknown");
@@ -281,9 +298,9 @@ export async function eraseUserData(args: {
       error: "Het wissen is niet gelukt. In de administratie is niets gewijzigd; documenten kunnen al weg zijn. Probeer het opnieuw: dan gaat het verder.",
     };
   }
-  if (!tombstoneId) return { ok: false, error: "Verzoek is al afgehandeld." };
+  if (!done) return { ok: false, error: "Verzoek is al afgehandeld." };
 
-  if (!finished) {
+  if (!done.finished) {
     await createNotification({
       userId: args.actorId,
       type: "erasure_r2_failure",
@@ -294,7 +311,19 @@ export async function eraseUserData(args: {
       entityId: args.requestId,
     });
   }
-  return { ok: true, outcome, finished, retained, failedDocuments: failed.size, tombstoneId };
+  return { ok: true, ...done, retained, failedDocuments: failed.size };
+}
+
+/**
+ * A new line about somebody holds on to their row. So whoever is saving one is done first, and that line
+ * goes along. Whoever comes later waits, and can see then that a chef is gone (`deleted_at`).
+ * The chefs first, as everybody locks them.
+ */
+async function holdPerson(tx: TxConn, p: DataSubject): Promise<void> {
+  await lockChefs(tx, p.chefIds);
+  await tx.select({ id: chefs.id }).from(chefs).where(oneOf(chefs.id, p.chefIds)).orderBy(asc(chefs.id)).for("update");
+  await tx.select({ id: clients.id }).from(clients).where(oneOf(clients.id, p.clientIds)).orderBy(asc(clients.id)).for("update");
+  await tx.select({ id: users.id }).from(users).where(oneOf(users.id, p.userIds)).orderBy(asc(users.id)).for("update");
 }
 
 /** Erase everything in the database about this person. Rows with one of these files keep the file's address. */

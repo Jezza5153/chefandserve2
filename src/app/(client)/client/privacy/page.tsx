@@ -7,6 +7,7 @@ import { redirect } from "next/navigation";
 
 import { btnClass, fieldClass } from "@/components/forms/Fields";
 import { SubmitButton } from "@/components/forms/SubmitButton";
+import { TypedForm } from "@/components/forms/TypedForm";
 import { ClientDataOverview } from "@/components/privacy/ClientDataOverview";
 import { ConsentWithdrawal } from "@/components/privacy/ConsentWithdrawal";
 import { CLIENT_ONBOARDING_FORM_SLUG, getClientByUserId, hydrateFormState } from "@/lib/domain/client-onboarding";
@@ -74,7 +75,7 @@ export default async function ClientPrivacyPage({
         </p>
       ) : null}
 
-      <form action={submit} className="mt-6 space-y-4">
+      <TypedForm action={submit} className="mt-6 space-y-4">
         <label className="block">
           <span className="mb-1 block font-ui text-[10px] uppercase tracking-[0.18em] text-burgundy">
             Wat wil je?
@@ -100,7 +101,7 @@ export default async function ClientPrivacyPage({
           />
         </label>
         <SubmitButton className={btnClass}>Verzoek indienen</SubmitButton>
-      </form>
+      </TypedForm>
 
       <ConsentWithdrawal portal="client" user={session.user} />
 

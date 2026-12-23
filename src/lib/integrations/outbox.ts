@@ -76,9 +76,11 @@ export async function enqueueIntegrationEvent(
   } catch (err) {
     // Don't surface to caller — caller's business state is already saved.
     // Log + return error so callers can choose to alert if they want.
-    const msg = err instanceof Error ? err.message : "unknown enqueue error";
-    console.error("[outbox] enqueue failed:", msg, args);
-    return { ok: false, error: msg };
+    // The message of the database repeats every value, so the text of a push too: only which event it was.
+    const code = (err as { code?: string; cause?: { code?: string } } | null)?.cause?.code ?? (err as { code?: string } | null)?.code;
+    const error = `not stored${code ? ` (${code})` : ""}`;
+    console.error(`[outbox] enqueue failed: ${error}, ${args.provider} ${args.eventType} for ${args.entityType} ${args.entityId}`);
+    return { ok: false, error };
   }
 }
 

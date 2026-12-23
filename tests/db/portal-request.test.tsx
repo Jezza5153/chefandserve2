@@ -16,7 +16,7 @@ import { invalidateCache } from "@/lib/notifications";
 
 import { useDatabase } from "../_support/db";
 import { makeClient, redirectOf, signIn } from "../_support/factories";
-import { mails, transaction } from "../_support/preload";
+import { mails, mailService, transaction } from "../_support/preload";
 import { show, words } from "./_chef-portal";
 import { actionOn, form, textOf } from "./_hours";
 
@@ -340,14 +340,22 @@ test("no page says within what time the office answers", async () => {
   assert.equal((await requests(client.id)).length, 0);
 });
 
-test("a request from somebody whose data was erased is kept apart, and whoever handles privacy hears it", async () => {
+test("a request from somebody whose data was erased is kept apart: only whoever handles privacy hears it, without a name", async () => {
   await office();
   await db.insert(privacyErasureTombstones).values({ hashedEmail: tombstoneHash("weg@test.invalid") });
-  const { client } = await login({ email: "weg@test.invalid" });
+  const { client } = await login({ email: "weg@test.invalid", companyName: "Hotel Zonder Naam", contactName: "Kim Receptie" });
   await ask();
-  const [row] = await requests(client.id);
-  assert.ok(isErasedResubmission(row!.rejectedReason));
-  assert.equal(mails.filter((m) => /^AVG:/.test(m.subject)).length, 1);
-  // It is a client with a login, so the office hears of the request as always.
-  assert.equal(mails.length, 2);
+  const [first] = await requests(client.id);
+  assert.ok(isErasedResubmission(first!.rejectedReason));
+  assert.deepEqual(mails.map((m) => /^AVG:/.test(m.subject)), [true]);
+  assert.equal(await db.$count(notifications), 0);
+
+  // The mail does not leave: then it stands in the app, and not as a request like any other.
+  mailService.refuse = "limit reached";
+  await ask({ ...ROLE, startDate: "2027-04-01" });
+  mailService.refuse = undefined;
+  const told = await db.select().from(notifications);
+  assert.deepEqual(told.map((n) => n.type), ["privacy_request"]);
+  assert.equal((await requests(client.id)).length, 2);
+  assert.doesNotMatch(JSON.stringify([mails, told]), /Zonder Naam|Kim Receptie|weg@test/);
 });

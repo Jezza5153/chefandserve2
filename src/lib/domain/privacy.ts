@@ -30,6 +30,7 @@ import { recordEmailMessage } from "@/lib/integrations";
 import { recipientsFor } from "@/lib/notifications";
 import { CORRECTION_FIELD_LABELS, PRIVACY_TYPE_LABELS } from "@/lib/privacy-labels";
 
+import { ringForPrivacy } from "./erased-resubmission";
 import { isErasedMail } from "./privacy-subject";
 
 const APP_URL = process.env.NEXT_PUBLIC_APP_URL ?? "";
@@ -103,6 +104,7 @@ export async function createPrivacyRequest(args: {
 
   // Notify the privacy-routable admins.
   const to = await recipientsFor("privacy_request");
+  let mailed = false;
   if (to.length > 0) {
     const label =
       args.requesterName ??
@@ -119,6 +121,7 @@ export async function createPrivacyRequest(args: {
         adminUrl: `${APP_URL}/admin/system/privacy-requests/${row.id}`,
       }),
     });
+    mailed = send.ok;
     if (send.ok) {
       for (const addr of to) {
         await recordEmailMessage({
@@ -131,6 +134,16 @@ export async function createPrivacyRequest(args: {
         });
       }
     }
+  }
+  // The law gives a month for an answer, so somebody hears it anyway. No name in it: only where to look.
+  if (!mailed) {
+    await ringForPrivacy({
+      title: `Nieuw privacyverzoek (${PRIVACY_TYPE_LABELS[args.type]})`,
+      body: `Antwoord uiterlijk ${fmtDate(dueDate)}. Hierover ging geen mail.`,
+      actionUrl: `/admin/system/privacy-requests/${row.id}`,
+      entityType: "privacy_requests",
+      entityId: row.id,
+    });
   }
 
   return { ok: true, id: row.id };

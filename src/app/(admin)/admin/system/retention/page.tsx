@@ -8,6 +8,8 @@
 import { asc, eq } from "drizzle-orm";
 import { redirect } from "next/navigation";
 
+import { AnswerForm } from "@/components/forms/AnswerForm";
+import { SubmitButton } from "@/components/forms/SubmitButton";
 import { db } from "@/lib/db/client";
 import { recordAuditFromRequest } from "@/lib/audit";
 import { retentionPolicies } from "@/lib/db/schema";
@@ -15,6 +17,9 @@ import { requirePermission } from "@/lib/permissions";
 
 export const metadata = { title: "Retentiebeleid" };
 export const dynamic = "force-dynamic";
+
+/** The same rule as `TERM` in workers/retention.ts, which stops at a term it cannot read. */
+const TERM = /^[1-9]\d* (day|week|mon|month|year)s?( [1-9]\d* (day|week|mon|month|year)s?)*$/i;
 
 const inputCls =
   "w-full rounded border border-ink-200 bg-white px-2 py-1.5 text-sm text-ink-900 focus:border-burgundy focus:outline-none focus:ring-1 focus:ring-burgundy";
@@ -32,17 +37,18 @@ export default async function RetentionAdminPage() {
   const dryRun = process.env.RETENTION_DRY_RUN !== "false";
   const livePurgeOn = enabled && !dryRun;
 
-  async function updatePolicy(formData: FormData) {
+  async function updatePolicy(_before: string | null, formData: FormData): Promise<string | null> {
     "use server";
     const s = await requirePermission("retention", "run", "/admin/system");
     const entityType = String(formData.get("entityType") ?? "");
-    if (!entityType) return;
+    if (!entityType) return "Laad de pagina opnieuw.";
     const period = String(formData.get("retentionPeriod") ?? "").trim();
     const basis = String(formData.get("legalBasis") ?? "").trim();
     const description = String(formData.get("description") ?? "").trim() || null;
-    if (!period || !basis) {
-      redirect("/admin/system/retention?err=required");
+    if (!TERM.test(period)) {
+      return 'Er is niets opgeslagen: deze bewaartermijn kan de wekelijkse taak niet lezen. Schrijf hem in het Engels, als "7 years" of "90 days".';
     }
+    if (!basis) return "Er is niets opgeslagen: vul de grondslag in.";
 
     const [before] = await db
       .select()
@@ -123,8 +129,8 @@ export default async function RetentionAdminPage() {
         ) : (
           <div className="mt-3 space-y-2">
             {policies.map((p) => (
-              <form
-                key={p.entityType}
+              <AnswerForm
+                key={`${p.entityType} ${p.updatedAt.getTime()}`}
                 action={updatePolicy}
                 className="grid grid-cols-1 gap-2 rounded border border-ink-200 bg-white p-3 md:grid-cols-[180px_120px_1fr_auto] md:items-center"
               >
@@ -135,18 +141,15 @@ export default async function RetentionAdminPage() {
                   <input name="legalBasis" defaultValue={p.legalBasis} className={inputCls} aria-label="grondslag" />
                   <input name="description" defaultValue={p.description ?? ""} placeholder="omschrijving" className={inputCls} aria-label="omschrijving" />
                 </div>
-                <button
-                  type="submit"
-                  className="rounded-full border border-burgundy/40 bg-white px-4 py-1.5 font-ui text-[10px] font-medium uppercase tracking-[0.15em] text-burgundy hover:bg-burgundy/5"
-                >
+                <SubmitButton className="rounded-full border border-burgundy/40 bg-white px-4 py-1.5 font-ui text-[10px] font-medium uppercase tracking-[0.15em] text-burgundy hover:bg-burgundy/5">
                   Opslaan
-                </button>
-              </form>
+                </SubmitButton>
+              </AnswerForm>
             ))}
           </div>
         )}
         <p className="mt-3 text-xs text-ink-500">
-          Bewaartermijn als Postgres-interval, bv. <code>7 years</code>, <code>90 days</code>. Volledige uitleg: <code>docs/privacy/retention-matrix.md</code>.
+          Bewaartermijn in het Engels: <code>7 years</code>, <code>90 days</code>. Volledige uitleg: <code>docs/privacy/retention-matrix.md</code>.
         </p>
       </section>
     </div>

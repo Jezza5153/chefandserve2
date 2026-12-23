@@ -7,8 +7,8 @@ import { createElement } from "react";
 import { ERASED_RESUBMISSION_MARKER, findTombstoneByEmail } from "@/lib/domain/privacy-subject";
 import { sendEmail } from "@/lib/email";
 import { env } from "@/lib/env";
-import { recordEmailMessage } from "@/lib/integrations";
-import { recipientsFor, tellOffice } from "@/lib/notifications";
+import { createNotificationsFanOut, recordEmailMessage } from "@/lib/integrations";
+import { recipientsFor, tellOffice, whoWants } from "@/lib/notifications";
 
 /** What the new request gets when the data behind this address was erased before. Null for everybody else. */
 export async function keptApart(email: string | null) {
@@ -29,14 +29,27 @@ type Return = {
  */
 export async function tellPrivacyAboutReturn(args: Return): Promise<void> {
   if (await mailPrivacy(args)) return;
-  await tellOffice("privacy_request", {
-    type: "privacy_request",
+  await ringForPrivacy({
     title: "Een gewiste persoon meldt zich opnieuw",
     body: "Het staat apart in de inbox. Kijk eerst of dit mag, voordat iemand gegevens vastlegt. Hierover ging geen mail.",
     actionUrl: `/admin/business/inbox/${args.kind}/${args.submissionId}`,
     entityType: `${args.kind}_submission`,
     entityId: args.submissionId,
-  }).catch((e) => console.error("[erased-resubmission] bell failed:", e instanceof Error ? e.message : "unknown"));
+  });
+}
+
+type Bell = { title: string; body: string; actionUrl: string; entityType: string; entityId: string };
+
+/** For what may not stay unseen when no mail left. It never throws. */
+export async function ringForPrivacy(bell: Bell): Promise<void> {
+  const message = { ...bell, type: "privacy_request" };
+  try {
+    if (await tellOffice("privacy_request", message)) return;
+    // Also with this event switched off for everybody: it can be a client who needs people tomorrow, or a term of the law.
+    await createNotificationsFanOut(await whoWants("privacy_request", []), message);
+  } catch (e) {
+    console.error("[privacy] bell failed:", e instanceof Error ? e.name : "unknown");
+  }
 }
 
 /** True when the mail service took it. */

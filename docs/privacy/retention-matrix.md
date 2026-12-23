@@ -116,7 +116,7 @@
 > **No term yet**, although there is a person in them: `inbound_messages`, `profile_suggestions`,
 > `profile_data_requests`, `agenda_events`, `match_intel`, `escalations`, `chef_field_values`, `chef_client_history`,
 > `chef_client_prefs`, `chef_events`, `shift_interests`, `shift_signals`, `shift_arrival_checks`, `shift_hour_reviews`,
-> `reminder_rules`, `reminder_sends`, `client_documents`, `board_posts` with `board_post_images`, `dashboard_signal_state`,
+> `reminder_rules`, `reminder_sends`, `client_documents` (they go with a client that is deleted for good), `board_posts` with `board_post_images`, `dashboard_signal_state`,
 > `ai_conversations` (nothing is written to it any more), and what the assistant remembers (`business_settings`).
 > They stay until somebody asks for erasure; what happens then is in [pii-inventory.md](pii-inventory.md).
 
@@ -147,8 +147,8 @@ its term, but only for the kinds it has a rule for:
 | Kind | What goes | Term |
 |------|-----------|------|
 | `chef_documents` | Papers that were deleted in the app, with the file | The row in `retention_policies`. No row: nothing goes |
-| `chefs` | Only rows that were already deleted in the app, and never while hours, placements, ratings, expense claims, own invoices or payments point to them. The papers, notes and facts about the chef go along | The row in `retention_policies`. No row: nothing goes |
-| `clients` | Only rows that were already deleted in the app, and never while hours, invoices, expense claims or ratings point to them. The notes and facts about the client go along | The row in `retention_policies`. No row: nothing goes |
+| `chefs` | Only rows that were already deleted in the app, and never while hours, placements, ratings, expense claims, own invoices, payments or approved holiday allowance point to them. The papers and every other file in the folder of the chef go first; the notes and facts about the chef go along | The row in `retention_policies`. No row: nothing goes |
+| `clients` | Only rows that were already deleted in the app, and never while hours, invoices, expense claims or ratings point to them or to one of their shifts. The files in the folder of the client (`client_documents`) go first; the notes and facts about the client go along | The row in `retention_policies`. No row: nothing goes |
 | `integration_outbox` | Messages that are finished | 90 days, or the row in `retention_policies` |
 | `ai_threads`, `ai_threads_portal` | Chats that were not used, with the content of `ai_actions` | 90 and 30 days, or the row in `retention_policies` |
 | `notifications` | Every message in the bell, read or not | 1 year, or the row in `retention_policies` |
@@ -157,15 +157,28 @@ its term, but only for the kinds it has a rule for:
 | `ai_facts` | What does not count any more: refused, replaced, withdrawn, never answered, or past its last day | 1 year, or the row in `retention_policies` |
 | `office_reminders` | Ticked off | 1 year, or the row in `retention_policies` |
 | `rate_limits` | Counters nobody used since | 7 days, or the row in `retention_policies` |
+| Reports of the assistant (PDFs under `reports/` in storage) | Every report, also the one with the names of the chefs. No table knows about them | 2 days, fixed. The link to a report works for 24 hours. The worker runs once a week, so a report can be there for up to 9 days |
 
 For every other kind in the matrix nothing is deleted by itself yet, also not after 7 years. Old rows of `recovery_intents`
-and login links nobody used (`auth_verification_tokens`) stay too.
+and login links nobody used (`auth_verification_tokens`) stay too. So do the packages somebody asked for with everything we
+have about them (`privacy-exports/` in storage): only an erasure deletes those. A term for them still has to be chosen.
 
 The worker has two switches on Railway: `RETENTION_ENABLED` (standard off) and `RETENTION_DRY_RUN` (standard on). Only with
 the first on and the second off it deletes. Before that it does nothing, or only reports what it would delete.
 
+**A file goes before its row, and never the other way round.** When a file cannot be deleted, the row of the paper, chef or
+client stays, because only the row knows where the file is. The others go on. The next run tries again, and until then the job
+stands as failed on the health page of the app. The same happens when the worker cannot reach the storage, or does not have
+its keys (`R2_*` on Railway): then no paper, chef or client goes at all.
+
+**What was deleted is in `audit_log`**, with the id, the kind and the number of files. Not the name of a file or a company.
+Older rows can still hold those.
+
+**A term it cannot read deletes nothing.** The worker wants a number with `days`, `weeks`, `months` or `years`. The database
+would read "7" as seven seconds. The job then stops at that kind and says which one it is.
+
 The rows in `retention_policies` are made by `scripts/seed-retention-policies.mjs`. `/admin/system/retention` changes a row
-that is there, it does not add one. The script has no rows for the assistant, `office_reminders` and `integration_outbox`
-yet, so the standard terms count for those.
+that is there, it does not add one. The script has a row for every kind above that has no fixed term, with the standard term.
+Run it again after an update: it adds what is missing and leaves what the office changed.
 
 People who were erased are erased again when a backup is put back, see [backup-erasure-policy.md](backup-erasure-policy.md).

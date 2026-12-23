@@ -3,14 +3,16 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 
 import { db } from "@/lib/db/client";
-import { chefSubmissions, clientSubmissions, formFields, forms, formSections, notifications, privacyErasureTombstones } from "@/lib/db/schema";
+import {
+  chefSubmissions, clientSubmissions, formFields, forms, formSections, notificationRoutes, notifications, privacyErasureTombstones,
+} from "@/lib/db/schema";
 import { submitApplication } from "@/lib/domain/applications";
 import { submitClientRequest } from "@/lib/domain/client-requests";
 import { submitContactMessage } from "@/lib/domain/contact-messages";
 import { isErasedResubmission, tombstoneHash } from "@/lib/domain/privacy-subject";
 import { env } from "@/lib/env";
 import { handleJotformWebhook } from "@/lib/intake/handler";
-import { invalidateCache } from "@/lib/notifications";
+import { eventsOf, invalidateCache } from "@/lib/notifications";
 
 import { useDatabase } from "../_support/db";
 import { signIn } from "../_support/factories";
@@ -119,3 +121,32 @@ for (const [name, kind] of [
     assert.doesNotMatch(`${bell!.title} ${bell!.body}`, /Sam|Kok|@/);
   });
 }
+
+test("with the mail set to an address outside, the owner still reads it in the app, and their own settings show it", async (t) => {
+  invalidateCache();
+  t.after(() => invalidateCache());
+  const owner = await signIn({ role: "owner" });
+  await db.insert(notificationRoutes).values({ event: "privacy_request", recipients: ["privacy@bureau.test.invalid"], enabled: true });
+  const shown = (await eventsOf(owner.id)).find((e) => e.event === "privacy_request")!;
+  assert.deepEqual([shown.listed, shown.evenWhenOff], [true, true]);
+
+  await forgotten();
+  mailService.refuse = "daily quota";
+  t.after(() => void delete mailService.refuse);
+  await contact(ADDRESS);
+  assert.deepEqual((await db.select().from(notifications)).map((n) => [n.userId, n.type]), [[owner.id, "privacy_request"]]);
+});
+
+test("with that message switched off for everybody, the owner still reads in the app that somebody came back", async (t) => {
+  invalidateCache();
+  t.after(() => invalidateCache());
+  const owner = await signIn({ role: "owner" });
+  await db.insert(notificationRoutes).values({ event: "privacy_request", recipients: [], enabled: false });
+  await forgotten();
+  await contact(ADDRESS);
+  assert.equal(mails.length, 0);
+  const [row] = await db.select().from(clientSubmissions);
+  const told = await db.select().from(notifications);
+  assert.deepEqual(told.map((n) => [n.userId, n.actionUrl]), [[owner.id, `/admin/business/inbox/client/${row!.id}`]]);
+  assert.doesNotMatch(JSON.stringify(told), /Sam|Kok|weg@/);
+});

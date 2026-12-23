@@ -3,12 +3,14 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 
 import { applyCorrection, correctableFields, createPrivacyRequest, decidePrivacyRequest } from "@/lib/domain/privacy";
-import { privacyRequestTypeEnum } from "@/lib/db/schema";
+import { db } from "@/lib/db/client";
+import { notificationRoutes, notifications, privacyRequestTypeEnum } from "@/lib/db/schema";
+import { invalidateCache } from "@/lib/notifications";
 import { CORRECTION_FIELD_LABELS, PRIVACY_TYPE_LABELS } from "@/lib/privacy-labels";
 
 import { useDatabase } from "../_support/db";
 import { makeChef, signIn } from "../_support/factories";
-import { mails } from "../_support/preload";
+import { mails, mailService } from "../_support/preload";
 import { textOf } from "./_hours";
 
 useDatabase();
@@ -24,6 +26,31 @@ test("office and requester read in Dutch what the request is about", async () =>
   assert.equal(requester!.subject, "Privacyverzoek (inzage) — uitkomst");
   assert.match(textOf(requester!.html), /Uw privacyverzoek \( ?inzage ?\) heeft de volgende uitkomst: deels afgehandeld/);
   for (const mail of [office!, requester!]) assert.doesNotMatch(`${mail.subject} ${textOf(mail.html)}`, /access|partially/);
+});
+
+test("a request rings in the app when no mail left, and names nobody", async (t) => {
+  invalidateCache();
+  const { id: owner } = await signIn({ role: "owner" });
+  const ask = () => createPrivacyRequest({ type: "access", requesterName: "Sam Kok", requesterEmail: "vraag@test.invalid", originalChannel: "email" });
+  await ask();
+  assert.equal((await db.select().from(notifications)).length, 0, "the mail left, so no bell");
+
+  const bells = async () => (await db.select().from(notifications)).filter((n) => n.userId === owner);
+  mailService.refuse = "daily quota";
+  t.after(() => void delete mailService.refuse);
+  const refused = await ask();
+  assert.ok(refused.ok);
+  const [bell] = await bells();
+  assert.equal(bell!.actionUrl, `/admin/system/privacy-requests/${refused.id}`);
+  assert.match(`${bell!.title} ${bell!.body}`, /Nieuw privacyverzoek \(inzage\) Antwoord uiterlijk .* Hierover ging geen mail/);
+  assert.doesNotMatch(`${bell!.title} ${bell!.body}`, /Sam|vraag@/);
+
+  delete mailService.refuse;
+  t.after(() => invalidateCache());
+  await db.insert(notificationRoutes).values({ event: "privacy_request", recipients: [], enabled: false });
+  invalidateCache();
+  await ask();
+  assert.equal((await bells()).length, 2, "switched off for everybody: the owner still hears it");
 });
 
 test("after a correction the requester reads which detail was changed", async () => {

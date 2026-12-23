@@ -6,8 +6,9 @@
  * between is a new request. Somebody who goes back or has a second tab gets a new form: the same
  * request once more within the hour is then refused, and the client reads where the first one is.
  *
- * The office hears it by mail and in the app, see `requestDetailRows` for what it reads. Which fields
- * are asked depends on `askedFields()`.
+ * The office hears it by mail and in the app, see `requestDetailRows` for what it reads. A client whose
+ * data was erased is the exception, see `erased-resubmission.ts`. Which fields are asked depends on
+ * `askedFields()`.
  */
 import { createHash, randomUUID } from "node:crypto";
 
@@ -282,6 +283,10 @@ export async function createPortalRequest(args: {
     };
   }
   const { id } = stored;
+  if (apart) {
+    await tellPrivacyAboutReturn({ kind: "client", submissionId: id, source: "/client/request" });
+    return { ok: true, days: days.length };
+  }
 
   const roleWords = requestRoleLabel(role);
   const times = requestTimes(details);
@@ -331,7 +336,6 @@ export async function createPortalRequest(args: {
     eventKey: "client_portal_request",
     toldInApp,
   });
-  if (apart) await tellPrivacyAboutReturn({ kind: "client", submissionId: id, source: "/client/request" });
   return { ok: true, days: days.length };
 }
 
