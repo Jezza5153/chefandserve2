@@ -1,7 +1,7 @@
 /**
  * hours-reminders worker — PR-AUDIT-6.
  *
- * The escalation ladder for the hours trust chain (WORKFLOW §2.1). Three tiers,
+ * The escalation ladder for the hours trust chain (WORKFLOW §1.26). Three tiers,
  * each idempotent — an audit_log breadcrumb per (hours row, stage) is the marker
  * so a re-run never double-sends (the document-expiry.ts idiom; no schema change):
  *

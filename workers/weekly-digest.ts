@@ -65,10 +65,10 @@ async function main() {
   // final hours (in payroll or not) with their surcharges, costs to pass on and corrections. Hours
   // that are final are billed or in this same sum, so every correction of them counts, unless a
   // credit invoice took the hours back for good. A surcharge that was taken back for good before its
-  // hours came free still has its live line, and comes off. Rounded as `computeChefAmountCents` does.
+  // hours came free still has its live line, and comes off. Rounded as `computeChefAmountCents` does: divide last.
   const unbilled = await sql`
     SELECT (
-      (SELECT COALESCE(SUM(FLOOR(sh.worked_minutes / 60::float8 * sh.client_rate_cents + 0.5)::int + (
+      (SELECT COALESCE(SUM(ROUND(sh.worked_minutes::numeric * sh.client_rate_cents / 60)::int + (
           SELECT COALESCE(SUM(s.client_amount_cents), 0) FROM shift_hour_surcharges s WHERE s.shift_hours_id = sh.id
         ) - (
           SELECT COALESCE(SUM(l.amount_cents), 0) FROM invoice_lines l

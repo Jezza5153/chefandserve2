@@ -22,7 +22,7 @@ export const chefMyShiftsTool = defineTool({
   name: "mijn.diensten",
   title: "Mijn diensten",
   description:
-    "Jouw aankomende diensten: voorstellen die nog op jouw antwoord wachten, geaccepteerde/bevestigde diensten en je eerstvolgende dienst (klant, rol, wanneer, waar). Read-only — alleen jouw eigen diensten.",
+    "Jouw aankomende diensten: voorstellen die nog op jouw antwoord wachten, geaccepteerde/bevestigde diensten en je eerstvolgende dienst (klant, rol, wanneer, tot hoe laat, waar). Heb je ja gezegd, dan ook naar wie je vraagt op locatie en op welk nummer. Read-only — alleen jouw eigen diensten.",
   risk: "read",
   permission: null,
   input: z.object({}),
@@ -42,7 +42,7 @@ export const chefMyHoursTool = defineTool({
   name: "mijn.uren",
   title: "Mijn uren",
   description:
-    "Jouw uren: welke uurbriefjes je nog moet invullen, welke zijn afgekeurd (actie nodig), en je geldoverzicht (te ontvangen / in controle / afgekeurd). Read-only — alleen jouw eigen uren.",
+    "Jouw uren: welke uurbriefjes je nog moet invullen, welke zijn afgekeurd (actie nodig), en je geldoverzicht (te ontvangen / in controle / afgekeurd). Bij 'wanneer krijg ik mijn geld?' staat het antwoord in 'wanneer'; een dag weet alleen kantoor. Read-only — alleen jouw eigen uren.",
   risk: "read",
   permission: null,
   input: z.object({}),
@@ -79,7 +79,7 @@ export const chefMyProfileTool = defineTool({
   name: "mijn.profiel",
   title: "Mijn profiel & onboarding",
   description:
-    "De status van jouw profiel en onboarding: vakniveau, stad, of je onboarding af is, en wat er nog ontbreekt (IBAN/BSN/ID) zodat je ingepland en uitbetaald kunt worden. Read-only — alleen jouw eigen profiel.",
+    "De status van jouw profiel en onboarding: vakniveau, stad, of je onboarding af is, wat jij nog moet insturen om te kunnen werken en betaald te worden (missing), wat je in je profiel kunt aanvullen (toAdd) en wat bij kantoor ligt (withOffice). Dezelfde lijst als op 'Maak je profiel compleet'. Read-only — alleen jouw eigen profiel.",
   risk: "read",
   permission: null,
   input: z.object({}),
@@ -88,9 +88,7 @@ export const chefMyProfileTool = defineTool({
     if (!data) throw new Error("Geen gekoppeld chef-profiel.");
     return {
       data,
-      summary:
-        `Onboarding: ${data.onboarding}.` +
-        (data.missing.length ? ` Nog nodig: ${data.missing.join(", ")}.` : " Alle gegevens compleet."),
+      summary: data.antwoord,
     };
   },
 });

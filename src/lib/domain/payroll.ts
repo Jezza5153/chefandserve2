@@ -142,6 +142,15 @@ export const hoursOnChefInvoice = sql<boolean>`exists (
   select 1 from ${chefInvoiceItems} as invoiced where invoiced.shift_hours_id = "shift_hours"."id"
 )`;
 
+/**
+ * What was written down for these hours, with their surcharge, when they went in a batch or on an approved
+ * invoice of the chef. Null when they did not. For a query that selects from `shiftHours`.
+ */
+export const paidHoursCents = sql<number | null>`coalesce(
+  (select paid.amount_cents from ${payrollBatchLines} as paid where paid.shift_hours_id = "shift_hours"."id" and paid.status <> 'void'),
+  (select paid.amount_cents from ${chefInvoiceItems} as paid where paid.shift_hours_id = "shift_hours"."id")
+)`;
+
 /** All corrections that are in no live batch and on no invoice of the chef, the oldest first. */
 async function openCorrections(conn: Conn, chefId?: string) {
   return conn

@@ -24,7 +24,7 @@
  *     indexes and the link on the receipt. Voiding a draft releases its lines (`releasedAt`).
  *   - Header + lines + audit commit ATOMICALLY (`withTx`) — never a half invoice.
  */
-import { and, asc, desc, eq, gt, gte, inArray, isNotNull, isNull, lt, lte, ne, not, sql, type SQLWrapper } from "drizzle-orm";
+import { and, asc, desc, eq, gt, gte, inArray, isNotNull, isNull, lt, lte, ne, not, sql, type SQL, type SQLWrapper } from "drizzle-orm";
 
 import { recordAuditCore, stampFromRequest } from "@/lib/audit";
 import { db } from "@/lib/db/client";
@@ -100,17 +100,28 @@ const liveInvoiceLine = and(
   isNull(invoiceLines.releasedAt),
 );
 
+/** What the live line asks for these hours, without surcharge, or null. For a query that selects from `shiftHours`. */
+export const billedHoursCents = sql<number | null>`(
+  select billed.amount_cents from invoice_lines billed
+  where billed.shift_hours_id = "shift_hours"."id" and billed.kind = 'hours' and billed.released_at is null
+)`;
+
+/** A credit invoice that is issued took such a line back, and the line stays billed all the same. */
+const creditedForGood = (which: SQL) => sql<boolean>`exists (
+  select 1 from invoice_lines billed
+  join invoice_lines back on back.credits_line_id = billed.id and back.released_at is null
+  join invoices credit on credit.id = back.invoice_id
+  where ${which} and billed.released_at is null and (credit.status = 'credit' or credit.issued_at is not null)
+)`;
+
 /**
  * A credit invoice took these hours back for good: they stay billed, the klant owes nothing for them,
  * and what is corrected on them changes nothing for the klant. For a query that selects from `shiftHours`.
  */
-export const hoursCreditedForGood = sql<boolean>`exists (
-  select 1 from invoice_lines billed
-  join invoice_lines back on back.credits_line_id = billed.id and back.released_at is null
-  join invoices credit on credit.id = back.invoice_id
-  where billed.shift_hours_id = "shift_hours"."id" and billed.kind = 'hours' and billed.released_at is null
-    and (credit.status = 'credit' or credit.issued_at is not null)
-)`;
+export const hoursCreditedForGood = creditedForGood(sql`billed.shift_hours_id = "shift_hours"."id" and billed.kind = 'hours'`);
+
+/** The same for a correction that was on an invoice. For a query that selects from `shiftHourCorrections`. */
+export const correctionCreditedForGood = creditedForGood(sql`billed.correction_id = "shift_hour_corrections"."id"`);
 
 /** One line an invoice can get, with what it bills. */
 export type Billable = {
@@ -207,20 +218,41 @@ export async function collectBillable(clientId: string | null, period: DutchPeri
  */
 async function openSurcharges(hoursIds: string[]): Promise<Map<string, BewaardeToeslag[]>> {
   const stored = await getToeslagenVoorUren(hoursIds);
-  if (stored.size === 0) return stored;
-  const takenBack = await db
+  await takeBilled(stored, undefined, db);
+  return stored;
+}
+
+/**
+ * The surcharges of these hours that a credit invoice took back for good, per hours row. The klant does
+ * not pay those. Hours without one are not in the map.
+ */
+export async function surchargesCreditedForGood(hoursIds: string[], conn: typeof db | TxConn = db): Promise<Map<string, BewaardeToeslag[]>> {
+  return takeBilled(await getToeslagenVoorUren(hoursIds, conn), creditedForGood(sql`billed.id = "invoice_lines"."id"`), conn);
+}
+
+/** Takes the surcharges that have a live invoice line out of `stored`, and gives them back. */
+async function takeBilled(
+  stored: Map<string, BewaardeToeslag[]>,
+  which: SQL | undefined,
+  conn: typeof db | TxConn,
+): Promise<Map<string, BewaardeToeslag[]>> {
+  const taken = new Map<string, BewaardeToeslag[]>();
+  if (stored.size === 0) return taken;
+  const lines = await conn
     .select({ hoursId: invoiceLines.shiftHoursId, description: invoiceLines.description, amountCents: invoiceLines.amountCents })
     .from(invoiceLines)
-    .where(and(inArray(invoiceLines.shiftHoursId, [...stored.keys()]), eq(invoiceLines.kind, "surcharge"), isNull(invoiceLines.releasedAt)));
-  for (const line of takenBack) {
+    .where(
+      and(inArray(invoiceLines.shiftHoursId, [...stored.keys()]), eq(invoiceLines.kind, "surcharge"), isNull(invoiceLines.releasedAt), which),
+    );
+  for (const line of lines) {
     const open = stored.get(line.hoursId!)!;
     // One night can have two surcharges with the same name and amount: a line stands for one of them.
     const at = open.findIndex(
       (s) => s.clientAmountCents === line.amountCents && line.description.startsWith(`${s.label} ${percentTekst(s.clientPctBps)} `),
     );
-    if (at >= 0) open.splice(at, 1);
+    if (at >= 0) taken.set(line.hoursId!, [...(taken.get(line.hoursId!) ?? []), ...open.splice(at, 1)]);
   }
-  return stored;
+  return taken;
 }
 
 /** Corrections nobody was billed for, of hours that are on a live invoice or in `withHours`. */
@@ -233,6 +265,7 @@ async function openCorrections(clientId: string | null, withHours: Set<string>):
       clientId: shiftHours.clientId,
       chefName: chefs.fullName,
       startsAt: shifts.startsAt,
+      type: c.correctionType,
       amountCents: c.deltaClientAmountCents,
       minutes: c.newWorkedMinutes,
       minutesMore: c.deltaWorkedMinutes,
@@ -276,8 +309,9 @@ async function openCorrections(clientId: string | null, withHours: Set<string>):
           ? `tarief van ${formatEuro(Number(r.rateBefore))} naar ${formatEuro(r.rateCents)}`
           : "",
       ].filter(Boolean);
-      // Other times with as many hours in them can have another surcharge.
-      if (changes.length === 0) changes.push("andere toeslag");
+      // Other times with as many hours in them can have another surcharge. And when nothing at all changed
+      // about the hours, the rules did, or a credit invoice and a correction had taken the same off.
+      if (changes.length === 0) changes.push(r.type === "manual_adjustment" ? "eerdere creditfactuur of toeslag verrekend" : "andere toeslag");
       const on = r.invoiceNumber && !isDraftNumber(r.invoiceNumber) ? ` op factuur ${r.invoiceNumber}` : "";
       return {
         ...LINE,

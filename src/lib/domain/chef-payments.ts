@@ -22,8 +22,7 @@ import {
   shiftHours,
   shifts,
 } from "@/lib/db/schema";
-import { correctionsAreTold } from "@/lib/domain/hours-corrections";
-import { chefSurchargeCents } from "@/lib/domain/surcharges";
+import { approvedAmountsOf, correctionsAreTold } from "@/lib/domain/hours-corrections";
 import { computeChefAmountCents } from "@/lib/hours-labels";
 
 /** Where the money is, in the order of the chain. */
@@ -104,7 +103,6 @@ export async function getChefPaymentStatus(chefId: string): Promise<ChefPaymentS
       status: shiftHours.status,
       workedMinutes: shiftHours.workedMinutes,
       rateCents: shiftHours.chefRateCents,
-      surchargeCents: chefSurchargeCents,
       company: clients.companyName,
       startsAt: shifts.startsAt,
       onInvoice: passedOn.onInvoice,
@@ -137,7 +135,8 @@ export async function getChefPaymentStatus(chefId: string): Promise<ChefPaymentS
         .orderBy(asc(shiftHourCorrections.createdAt), asc(shiftHourCorrections.id))
     : [];
 
-  for (const { id, status, onInvoice, rateCents, surchargeCents, ...row } of hours) {
+  const approved = await approvedAmountsOf(hours.map(({ id }) => id));
+  for (const { id, status, onInvoice, rateCents, ...row } of hours) {
     const own = STAGE_OF[status];
     if (!own) continue;
     const stage = own === "approved" && onInvoice ? "invoiced" : own;
@@ -145,7 +144,7 @@ export async function getChefPaymentStatus(chefId: string): Promise<ChefPaymentS
       key: id,
       kind: "hours",
       ...row,
-      amountCents: rateCents ? computeChefAmountCents(row.workedMinutes, rateCents) + surchargeCents : null,
+      amountCents: rateCents ? approved.get(id)!.chefCents : null,
     };
     let after = 0;
     for (const c of corrections) {

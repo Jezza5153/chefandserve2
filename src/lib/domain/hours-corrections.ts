@@ -12,8 +12,13 @@
  * A correction is final when it is made ('approved'). Hours that lapse take their corrections with
  * them ('rejected').
  *
+ * What was written on an invoice or in a batch is never worked out again: a difference is counted from
+ * the amount that stands there. And the client gets nothing back twice: what a credit invoice took back
+ * for good is not in the difference.
+ *
  * Chef and client hear of it, and read the new figures, with HOURS_CORRECTION_NOTICE_ENABLED on. As
- * long as it is off nobody gets a message: the office reads that on the screen, and tells it.
+ * long as it is off nobody gets a message: the office reads that on the screen, and tells it. A client
+ * whose hours were credited for good hears nothing, because that client does not pay them.
  */
 import { and, asc, eq, inArray, isNull, ne, sql } from "drizzle-orm";
 
@@ -34,10 +39,12 @@ import {
 } from "@/lib/db/schema";
 import { withTx, type TxConn } from "@/lib/db/tx";
 import { recipientsForClient } from "@/lib/domain/client-recipients";
+import { billedHoursCents, correctionCreditedForGood, hoursCreditedForGood, surchargesCreditedForGood } from "@/lib/domain/invoicing";
+import { paidHoursCents } from "@/lib/domain/payroll";
 import { berekenToeslagenVoorUren, chefSurchargeCents, clientSurchargeCents } from "@/lib/domain/surcharges";
 import { sendEmail } from "@/lib/email";
 import { env } from "@/lib/env";
-import { computeChefAmountCents, formatShiftDay } from "@/lib/hours-labels";
+import { computeChefAmountCents, formatShiftDay, hoursCentsAsWritten } from "@/lib/hours-labels";
 import { createNotification, recordEmailMessage } from "@/lib/integrations";
 
 type Conn = typeof db | TxConn;
@@ -48,11 +55,33 @@ export type HoursFigures = Pick<
   "startedAt" | "endedAt" | "breakMinutes" | "workedMinutes" | "chefRateCents" | "clientRateCents"
 > & { chefSurchargeCents: number; clientSurchargeCents: number };
 
+type Worked = Omit<HoursFigures, "chefSurchargeCents" | "clientSurchargeCents">;
+
 /** With the surcharge. Whole cents, excluding VAT. */
 type HoursAmounts = { chefCents: number; clientCents: number };
 
+/** What a correction made of an amount for the client. */
+type Step = { from: number; to: number };
+
+/**
+ * What credit invoices took back for good from hours that are still billed. It is part of `clientCents`,
+ * as the invoice it was on did not change, but the client does not pay it.
+ */
+type Credited = {
+  /** The rules of the surcharges that were stored with the approval, and what those come to. */
+  rules: string[];
+  rulesCents: number;
+  /** The corrections that were credited: what they come to, and what they changed for the hours and for the surcharge. */
+  correctionsCents: number;
+  hours: Step[];
+  surcharge: Step[];
+};
+
 export type CurrentHours = HoursFigures &
   HoursAmounts & {
+    /** What the hours cost the client, without surcharge and whatever was credited. */
+    clientHoursCents: number;
+    credited: Credited;
     hoursId: string;
     shiftId: string;
     status: ShiftHours["status"];
@@ -60,11 +89,29 @@ export type CurrentHours = HoursFigures &
     lastCorrectionId: string | null;
   };
 
-function amountsOf(f: HoursFigures): HoursAmounts {
-  return {
-    chefCents: computeChefAmountCents(f.workedMinutes, f.chefRateCents) + f.chefSurchargeCents,
-    clientCents: computeChefAmountCents(f.workedMinutes, f.clientRateCents) + f.clientSurchargeCents,
-  };
+const sumOf = <T>(rows: T[], cents: (row: T) => number) => rows.reduce((sum, row) => sum + cents(row), 0);
+
+/** The part of the amount for the client that a credit invoice took back for good. */
+export const creditedCents = ({ credited }: CurrentHours): number => credited.rulesCents + credited.correctionsCents;
+
+/**
+ * What the client pays of an amount when these steps were credited for good, the oldest first. The credit
+ * invoice undid the step, so between its two amounts the client keeps paying what it was before. Outside it
+ * every cent counts. Two steps can overlap: the second one starts from what the first one left.
+ */
+function owed(cents: number, credited: Step[]): number {
+  const step = credited.at(-1);
+  if (!step) return cents;
+  const before = (amount: number) => owed(amount, credited.slice(0, -1));
+  const inStep = Math.min(Math.max(cents, Math.min(step.from, step.to)), Math.max(step.from, step.to));
+  return before(cents) + before(step.from) - before(inStep);
+}
+
+/** The hours at their rate. As long as time and rate stay the same, so does what was written down for them. */
+function hoursCentsAfter(rate: "chefRateCents" | "clientRateCents", was: HoursFigures, wasCents: number, now: Worked): number {
+  return now.workedMinutes === was.workedMinutes && now[rate] === was[rate]
+    ? wasCents
+    : computeChefAmountCents(now.workedMinutes, now[rate]);
 }
 
 const isFinal = eq(shiftHourCorrections.status, "approved");
@@ -84,23 +131,50 @@ async function approvedHoursOf(hoursIds: string[], conn: Conn): Promise<Map<stri
       clientRateCents: shiftHours.clientRateCents,
       chefSurchargeCents,
       clientSurchargeCents,
+      paidCents: paidHoursCents,
+      billedCents: billedHoursCents,
     })
     .from(shiftHours)
     .where(inArray(shiftHours.id, hoursIds));
-  return new Map(rows.map((row) => [row.hoursId, { ...row, ...amountsOf(row), lastCorrectionId: null }]));
+  const taken = await surchargesCreditedForGood(hoursIds, conn);
+  return new Map(
+    rows.map(({ paidCents, billedCents, ...row }) => {
+      const paid = paidCents === null ? null : paidCents - row.chefSurchargeCents;
+      const surcharges = taken.get(row.hoursId) ?? [];
+      const clientHoursCents = hoursCentsAsWritten(row.workedMinutes, row.clientRateCents, billedCents);
+      const hours: CurrentHours = {
+        ...row,
+        chefCents: hoursCentsAsWritten(row.workedMinutes, row.chefRateCents, paid) + row.chefSurchargeCents,
+        clientHoursCents,
+        clientCents: clientHoursCents + row.clientSurchargeCents,
+        credited: {
+          rules: surcharges.map((t) => t.code),
+          rulesCents: sumOf(surcharges, (t) => t.clientAmountCents),
+          correctionsCents: 0,
+          hours: [],
+          surcharge: [],
+        },
+        lastCorrectionId: null,
+      };
+      return [row.hoursId, hours];
+    }),
+  );
 }
 
-/** How hours stand now, corrections included, per hours row. Unknown ids are not in the map. */
+/**
+ * How hours stand now, corrections included, per hours row. Unknown ids are not in the map. The amounts
+ * are those of the approval plus the difference of every correction: what is paid and billed for them.
+ */
 export async function currentHoursOf(hoursIds: string[], conn: Conn = db): Promise<Map<string, CurrentHours>> {
   if (hoursIds.length === 0) return new Map();
   const current = await approvedHoursOf(hoursIds, conn);
 
   const corrections = await conn
-    .select()
+    .select({ correction: shiftHourCorrections, credited: correctionCreditedForGood })
     .from(shiftHourCorrections)
     .where(and(inArray(shiftHourCorrections.originalShiftHoursId, hoursIds), isFinal))
     .orderBy(asc(shiftHourCorrections.createdAt), asc(shiftHourCorrections.id));
-  for (const c of corrections) {
+  for (const { correction: c, credited } of corrections) {
     const was = current.get(c.originalShiftHoursId)!;
     const figures: HoursFigures = {
       startedAt: c.newStartedAt ?? was.startedAt,
@@ -112,7 +186,23 @@ export async function currentHoursOf(hoursIds: string[], conn: Conn = db): Promi
       chefSurchargeCents: c.newChefSurchargeCents ?? was.chefSurchargeCents,
       clientSurchargeCents: c.newClientSurchargeCents ?? was.clientSurchargeCents,
     };
-    current.set(was.hoursId, { ...was, ...figures, ...amountsOf(figures), lastCorrectionId: c.id });
+    const clientHoursCents = hoursCentsAfter("clientRateCents", was, was.clientHoursCents, figures);
+    current.set(was.hoursId, {
+      ...was,
+      ...figures,
+      clientHoursCents,
+      chefCents: was.chefCents + (c.deltaChefAmountCents ?? 0),
+      clientCents: was.clientCents + (c.deltaClientAmountCents ?? 0),
+      credited: credited
+        ? {
+            ...was.credited,
+            correctionsCents: was.credited.correctionsCents + (c.deltaClientAmountCents ?? 0),
+            hours: [...was.credited.hours, { from: was.clientHoursCents, to: clientHoursCents }],
+            surcharge: [...was.credited.surcharge, { from: was.clientSurchargeCents, to: figures.clientSurchargeCents }],
+          }
+        : was.credited,
+      lastCorrectionId: c.id,
+    });
   }
   return current;
 }
@@ -139,12 +229,55 @@ function changedFor(side: Side, was: HoursFigures & HoursAmounts, now: HoursFigu
   );
 }
 
-/** For a page of a chef or client: how the hours stand that were corrected in a way this side may read. */
+/**
+ * For a page of a chef or client: how the hours stand that were corrected in a way this side may read. The
+ * client reads what the client pays, and nothing new about hours that were credited for good.
+ */
 export async function correctedHoursOf(hoursIds: string[], side: Side): Promise<Map<string, CurrentHours>> {
   if (!correctionsAreTold() || hoursIds.length === 0) return new Map();
   const approved = await approvedHoursOf(hoursIds, db);
   const current = await currentHoursOf(hoursIds);
-  return new Map([...current].filter(([id, now]) => changedFor(side, approved.get(id)!, now)));
+  const unpaid = side === "clientCents" ? await creditedForGoodAmong(hoursIds) : new Set<string>();
+  return new Map(
+    [...current]
+      .filter(([id, now]) => !unpaid.has(id) && changedFor(side, approved.get(id)!, now))
+      .map(([id, now]) => [
+        id,
+        {
+          ...now,
+          clientCents: now.clientCents - creditedCents(now),
+          clientSurchargeCents: owed(now.clientSurchargeCents, now.credited.surcharge) - now.credited.rulesCents,
+        },
+      ]),
+  );
+}
+
+/**
+ * The amounts of hours before any correction, for a page of a chef or client: as they were paid or billed
+ * when they were. The client's amount is without the surcharges that a credit invoice took back for good.
+ */
+export async function approvedAmountsOf(
+  hoursIds: string[],
+): Promise<Map<string, HoursAmounts & Pick<CurrentHours, "clientSurchargeCents">>> {
+  if (hoursIds.length === 0) return new Map();
+  return new Map(
+    [...(await approvedHoursOf(hoursIds, db))].map(([id, was]) => [
+      id,
+      {
+        chefCents: was.chefCents,
+        clientCents: was.clientCents - was.credited.rulesCents,
+        clientSurchargeCents: was.clientSurchargeCents - was.credited.rulesCents,
+      },
+    ]),
+  );
+}
+
+async function creditedForGoodAmong(hoursIds: string[]): Promise<Set<string>> {
+  const rows = await db
+    .select({ id: shiftHours.id })
+    .from(shiftHours)
+    .where(and(inArray(shiftHours.id, hoursIds), hoursCreditedForGood));
+  return new Set(rows.map((row) => row.id));
 }
 
 /** What the office typed. */
@@ -178,11 +311,15 @@ type CorrectionType = "time_change" | "break_change" | "rate_change" | "void" | 
 
 const sameMoment = (a: Date, b: Date) => a.getTime() === b.getTime();
 
-async function surchargesToday(shiftId: string, f: Omit<HoursFigures, "chefSurchargeCents" | "clientSurchargeCents">, conn: Conn) {
-  const found = f.workedMinutes > 0 ? await berekenToeslagenVoorUren({ shiftId, ...f }, conn) : [];
+/**
+ * The surcharge for these hours with the rules of today. A surcharge that was credited for good stays what
+ * it was in the amount for the client: that is what the credit invoice took back, no more and no less.
+ */
+async function surchargesToday({ shiftId, credited }: CurrentHours, worked: Worked, conn: Conn): Promise<HoursAmounts> {
+  const found = worked.workedMinutes > 0 ? await berekenToeslagenVoorUren({ ...worked, shiftId }, conn) : [];
   return {
-    chefSurchargeCents: found.reduce((sum, s) => sum + s.chefAmountCents, 0),
-    clientSurchargeCents: found.reduce((sum, s) => sum + s.clientAmountCents, 0),
+    chefCents: sumOf(found, (s) => s.chefAmountCents),
+    clientCents: credited.rulesCents + sumOf(found.filter((s) => !credited.rules.includes(s.code)), (s) => s.clientAmountCents),
   };
 }
 
@@ -202,25 +339,46 @@ async function workOut(
     if (!(chefRateCents > 0 && clientRateCents > 0)) return { ok: false, reason: "no-rate" };
   }
   const workedMinutes = change.notWorked ? 0 : minutes;
-  const worked = { startedAt, endedAt, breakMinutes, workedMinutes, chefRateCents, clientRateCents };
-  const figures: HoursFigures = { ...worked, ...(await surchargesToday(before.shiftId, worked, conn)) };
-  const after = { ...figures, ...amountsOf(figures) };
-  const again = await surchargesToday(before.shiftId, before, conn);
+  const worked: Worked = { startedAt, endedAt, breakMinutes, workedMinutes, chefRateCents, clientRateCents };
+
+  const surcharge = await surchargesToday(before, worked, conn);
+  const chefHours = before.chefCents - before.chefSurchargeCents;
+  const chefDeltaCents =
+    hoursCentsAfter("chefRateCents", before, chefHours, worked) - chefHours + surcharge.chefCents - before.chefSurchargeCents;
+  // Counted from what the client pays now: what went off twice, with an earlier correction and with a credit
+  // invoice after it, comes back here.
+  const { credited } = before;
+  const clientPays =
+    workedMinutes === 0
+      ? 0
+      : owed(hoursCentsAfter("clientRateCents", before, before.clientHoursCents, worked), credited.hours) +
+        owed(surcharge.clientCents, credited.surcharge) -
+        credited.rulesCents;
+  const clientDeltaCents = clientPays - (before.clientCents - creditedCents(before));
+
+  const again = await surchargesToday(before, before, conn);
+  const after: CorrectionPreview["after"] = {
+    ...worked,
+    chefSurchargeCents: surcharge.chefCents,
+    clientSurchargeCents: surcharge.clientCents,
+    chefCents: before.chefCents + chefDeltaCents,
+    clientCents: before.clientCents + clientDeltaCents,
+  };
   const preview: CorrectionPreview = {
     before,
     after,
-    chefDeltaCents: after.chefCents - before.chefCents,
-    clientDeltaCents: after.clientCents - before.clientCents,
+    chefDeltaCents,
+    clientDeltaCents,
     rulesChanged:
-      again.chefSurchargeCents !== before.chefSurchargeCents || again.clientSurchargeCents !== before.clientSurchargeCents,
+      again.chefCents !== before.chefSurchargeCents ||
+      // After a credit invoice another amount for the client need not come from the rules.
+      (creditedCents(before) === 0 && again.clientCents !== before.clientSurchargeCents),
   };
 
   const type: CorrectionType | null =
-    after.workedMinutes === 0
-      ? before.workedMinutes === 0
-        ? null
-        : "void"
-      : before.workedMinutes === 0 ||
+    after.workedMinutes === 0 && before.workedMinutes !== 0
+      ? "void"
+      : (after.workedMinutes !== 0 && before.workedMinutes === 0) ||
           !sameMoment(after.startedAt, before.startedAt) ||
           !sameMoment(after.endedAt, before.endedAt)
         ? "time_change"
@@ -229,7 +387,7 @@ async function workOut(
           : after.chefRateCents !== before.chefRateCents || after.clientRateCents !== before.clientRateCents
             ? "rate_change"
             : preview.chefDeltaCents || preview.clientDeltaCents
-              ? "manual_adjustment" // only the surcharge rules are different now
+              ? "manual_adjustment" // the surcharge rules are different now, or something went off twice
               : null;
   return type ? { ok: true, type, preview } : { ok: false, reason: "nothing-changed" };
 }
@@ -319,9 +477,26 @@ export async function correctApprovedHours(
   return saved;
 }
 
+/** Can a mail or a bell get to them? A chef or client can have no address and no login. */
+export async function correctionReaches(hoursId: string): Promise<{ chef: boolean; client: boolean }> {
+  const [who] = await db
+    .select({
+      clientId: shiftHours.clientId,
+      chef: sql<boolean>`${chefs.userId} is not null or coalesce(${chefs.email}, '') <> ''`,
+      clientHasLogin: sql<boolean>`${clients.userId} is not null`,
+    })
+    .from(shiftHours)
+    .innerJoin(chefs, eq(chefs.id, shiftHours.chefId))
+    .innerJoin(clients, eq(clients.id, shiftHours.clientId))
+    .where(eq(shiftHours.id, hoursId));
+  if (!who) return { chef: false, client: false };
+  return { chef: who.chef, client: who.clientHasLogin || (await recipientsForClient(who.clientId, "hours_approved")).length > 0 };
+}
+
 /**
  * Mail and bell for the chef and the client, each only when something changed for them: what one side
- * earns or pays is never told to the other. The reason is for the office and is not in it.
+ * earns or pays is never told to the other. The reason is for the office and is not in it. A client who
+ * got the hours back for good pays nothing for them, so new amounts say nothing to that client.
  */
 async function tellOfCorrection(hoursId: string, { before, after }: CorrectionPreview): Promise<void> {
   const [who] = await db
@@ -335,6 +510,7 @@ async function tellOfCorrection(hoursId: string, { before, after }: CorrectionPr
       chefUserId: chefs.userId,
       clientName: clients.companyName,
       clientUserId: clients.userId,
+      creditedForGood: hoursCreditedForGood,
     })
     .from(shiftHours)
     .innerJoin(shifts, eq(shifts.id, shiftHours.shiftId))
@@ -351,7 +527,8 @@ async function tellOfCorrection(hoursId: string, { before, after }: CorrectionPr
     page: string;
     title: string;
     mail: Pick<Parameters<typeof HoursCorrectedEmail>[0], "reader" | "recipientName" | "otherName">;
-    cents: Side;
+    /** What this side gets or pays of an amount. */
+    amount: (figures: HoursAmounts) => number;
   }) => {
     if (side.userId) {
       await createNotification({
@@ -371,8 +548,8 @@ async function tellOfCorrection(hoursId: string, { before, after }: CorrectionPr
       react: HoursCorrectedEmail({
         ...side.mail,
         shiftDay: day,
-        was: { ...before, amountCents: before[side.cents] },
-        now: { ...after, amountCents: after[side.cents] },
+        was: { ...before, amountCents: side.amount(before) },
+        now: { ...after, amountCents: side.amount(after) },
         pageUrl: `${env.NEXT_PUBLIC_APP_URL}${side.page}`,
       }),
     });
@@ -399,11 +576,11 @@ async function tellOfCorrection(hoursId: string, { before, after }: CorrectionPr
         page: `/chef/hours/${who.placementId}`,
         title: "Je uren zijn gecorrigeerd",
         mail: { reader: "chef", recipientName: who.chefName, otherName: who.clientName },
-        cents: "chefCents",
+        amount: ({ chefCents }) => chefCents,
       }),
     );
   }
-  if (changedFor("clientCents", before, after)) {
+  if (!who.creditedForGood && changedFor("clientCents", before, after)) {
     told.push(
       recipientsForClient(who.clientId, "hours_approved").then((to) =>
         tell({
@@ -412,7 +589,7 @@ async function tellOfCorrection(hoursId: string, { before, after }: CorrectionPr
           page: `/client/shifts/${who.shiftId}/hours`,
           title: `Uren van ${who.chefName} zijn gecorrigeerd`,
           mail: { reader: "client", recipientName: who.clientName, otherName: who.chefName },
-          cents: "clientCents",
+          amount: ({ clientCents }) => clientCents - creditedCents(before),
         }),
       ),
     );

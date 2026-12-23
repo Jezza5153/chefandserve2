@@ -284,10 +284,25 @@ export function formatEuro(cents: number): string {
   }).format(cents / 100);
 }
 
-/** Helper: hours × rate → cents (for "verwachte vergoeding"). */
+/**
+ * Hours × rate, in cents. Whole numbers up to the one division at the end, so half a cent is exactly
+ * half a cent, and goes up. In SQL this is `round(minutes::numeric * rate / 60)`: minutes / 60 first is
+ * no exact number, and then half a cent can go down. As an integer minutes * rate can be too large.
+ */
 export function computeChefAmountCents(
   workedMinutes: number,
   chefRateCents: number,
 ): number {
-  return Math.round((workedMinutes / 60) * chefRateCents);
+  return Math.round((workedMinutes * chefRateCents) / 60);
+}
+
+/**
+ * Hours × rate for hours that may stand on an invoice or in a batch already: `writtenCents`, without
+ * the surcharge, or null when they do not. Half a cent went down on some of those, and what was billed
+ * or paid keeps its amount. Any other difference has nothing to do with rounding: then it is not used.
+ */
+export function hoursCentsAsWritten(workedMinutes: number, rateCents: number, writtenCents: number | null): number {
+  const cents = computeChefAmountCents(workedMinutes, rateCents);
+  const halfACent = (workedMinutes * rateCents) % 60 === 30;
+  return halfACent && writtenCents === cents - 1 ? writtenCents : cents;
 }

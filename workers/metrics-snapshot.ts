@@ -78,8 +78,8 @@ async function snapshotChefs(d: string): Promise<number> {
     LEFT JOIN (
       SELECT chef_id,
         sum(worked_minutes)::int AS mins,
-        sum(round(worked_minutes / 60.0 * chef_rate_cents))::int AS pay,
-        sum(round(worked_minutes / 60.0 * client_rate_cents))::int AS rev
+        sum(round(worked_minutes::numeric * chef_rate_cents / 60))::int AS pay,
+        sum(round(worked_minutes::numeric * client_rate_cents / 60))::int AS rev
       FROM shift_hours WHERE status IN ('admin_approved','exported') AND (admin_approved_at AT TIME ZONE 'Europe/Amsterdam')::date = ${d}::date
       GROUP BY chef_id
     ) h ON h.chef_id = ids.chef_id
@@ -154,8 +154,8 @@ async function snapshotClients(d: string): Promise<number> {
     ) fl ON fl.client_id = ids.client_id
     LEFT JOIN (
       SELECT client_id,
-        sum(round(worked_minutes / 60.0 * client_rate_cents))::int AS spend,
-        sum(round(worked_minutes / 60.0 * chef_rate_cents))::int AS pay
+        sum(round(worked_minutes::numeric * client_rate_cents / 60))::int AS spend,
+        sum(round(worked_minutes::numeric * chef_rate_cents / 60))::int AS pay
       FROM shift_hours WHERE status IN ('admin_approved','exported') AND (admin_approved_at AT TIME ZONE 'Europe/Amsterdam')::date = ${d}::date
       GROUP BY client_id
     ) m ON m.client_id = ids.client_id

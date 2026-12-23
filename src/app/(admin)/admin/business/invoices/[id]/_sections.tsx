@@ -307,7 +307,16 @@ export function FollowUpSection({ invoice, mayWrite }: { invoice: Invoice; mayWr
 }
 
 /** Which lines to take back, and whether the work may be billed again. */
-export function CreditSection({ invoiceId, lines }: { invoiceId: string; lines: (typeof invoiceLines.$inferSelect)[] }) {
+export function CreditSection({
+  invoiceId,
+  lines,
+  corrected,
+}: {
+  invoiceId: string;
+  lines: (typeof invoiceLines.$inferSelect)[];
+  /** The hours of the lines that were corrected after this invoice was made. */
+  corrected: ReadonlyMap<string, string>;
+}) {
   return (
     <section className={boxClass}>
       <details>
@@ -322,9 +331,20 @@ export function CreditSection({ invoiceId, lines }: { invoiceId: string; lines: 
             <legend className="font-ui text-[11px] font-medium text-ink-700">Regels die je terugneemt</legend>
             <ul className="mt-2 space-y-2">
               {lines.map((line) => (
-                <li key={line.id} className="flex items-start justify-between gap-4 text-sm">
-                  <Checkbox name="lineId" value={line.id} defaultChecked label={line.description} />
-                  <span className="shrink-0 tabular-nums text-ink-900">{formatEuro(line.amountCents)}</span>
+                <li key={line.id} className="text-sm">
+                  <div className="flex items-start justify-between gap-4">
+                    <Checkbox name="lineId" value={line.id} defaultChecked label={line.description} />
+                    <span className="shrink-0 tabular-nums text-ink-900">{formatEuro(line.amountCents)}</span>
+                  </div>
+                  {corrected.has(line.id) ? (
+                    <p className="mt-1 text-[11px] text-amber-800">
+                      Deze uren zijn na deze factuur gecorrigeerd. Neem je de regel ook terug, dan kan een deel er dubbel
+                      af gaan.{" "}
+                      <Link href={`/admin/business/hours/${corrected.get(line.id)}`} className="underline">
+                        Kijk eerst bij de uren
+                      </Link>
+                    </p>
+                  ) : null}
                 </li>
               ))}
             </ul>

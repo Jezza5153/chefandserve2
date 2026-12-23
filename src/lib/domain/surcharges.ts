@@ -14,9 +14,9 @@
  * day. The outcome stands on the correction (`hours-corrections.ts`), not in this table.
  *
  * Who adds it: the payroll batch, its file and its weekly mail, the invoice, the hours screens of
- * the office, the payout pages of the chef and both mails about approved hours. Not yet: the hours
- * lists of the chef and the client, and the reports. The page Toeslagen tells the office the same;
- * change both.
+ * the office, of the chef and of the client, the payout pages of the chef and both mails about
+ * approved hours. Not yet: the reports, except what still has to be invoiced, and the estimate of the
+ * holiday pay. The page Toeslagen tells the office the same; change both.
  *
  * With no enabled rules — which is how this ships — every function here is a no-op and
  * every amount in the system stays exactly what it is today.

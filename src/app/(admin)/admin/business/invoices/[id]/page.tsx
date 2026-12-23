@@ -20,7 +20,7 @@ import { hasPermission, requirePermission } from "@/lib/permissions";
 import { shownAnswer } from "@/lib/portal-answers";
 import { resolveRecipients } from "@/lib/domain/client-recipients";
 import { balanceOf } from "@/lib/domain/invoice-balance";
-import { correctionsElsewhere, creditableLines, creditsOf, mayBeCredited } from "@/lib/domain/invoice-credit";
+import { correctedSince, correctionsElsewhere, creditableLines, creditsOf, mayBeCredited } from "@/lib/domain/invoice-credit";
 import { detailsForIssue, missingToSendAgain, originalOf, viewOfInvoice, type MissingDetail } from "@/lib/domain/invoice-issue";
 import { BTW_TARIEVEN, HANDMATIGE_SOORTEN, MAX_ORDER_NUMBER, SOORT_LABEL, listInvoiceLines } from "@/lib/domain/invoice-lines";
 import { listPayments } from "@/lib/domain/invoice-payments";
@@ -254,7 +254,7 @@ export default async function InvoiceDetailPage({
 
       {withClient ? <MoneySection invoice={inv} balance={balance} payments={await listPayments(inv.id)} mayWrite={mayWrite} /> : null}
       {isOpen || (withClient && inv.disputedAt) ? <FollowUpSection invoice={inv} mayWrite={mayWrite} /> : null}
-      {creditable.length > 0 ? <CreditSection invoiceId={inv.id} lines={creditable} /> : null}
+      {creditable.length > 0 ? <CreditSection invoiceId={inv.id} lines={creditable} corrected={await correctedSince(creditable)} /> : null}
     </div>
   );
 }

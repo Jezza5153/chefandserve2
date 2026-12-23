@@ -163,10 +163,13 @@ export function ApprovedHoursForm({
   hoursId,
   correctAction,
   basedOn,
+  whoHears,
   ...figures
 }: Figures & {
   hoursId: string;
   correctAction: CorrectionAction;
+  /** Which messages go out by themselves, in a sentence for the office. */
+  whoHears: string;
   /** The last correction this screen knows. */
   basedOn: string | null;
 }) {
@@ -224,7 +227,7 @@ export function ApprovedHoursForm({
       ) : null}
       {preview ? <CorrectionPreviewTable {...preview} /> : null}
 
-      <p className="text-sm text-ink-700">Chef en klant krijgen hier geen bericht van. Vertel het zelf.</p>
+      <p className="text-sm text-ink-700">{whoHears}</p>
       <div className="flex flex-wrap gap-2">
         <button type="submit" name="step" value="preview" disabled={busy} className={preview ? SECOND_BUTTON : SAVE_BUTTON}>
           Reken uit

@@ -41,7 +41,7 @@ import { csvDownload, type CsvValue } from "@/lib/csv";
 import { getToeslagenVoorUren, type BewaardeToeslag } from "@/lib/domain/surcharges";
 import { logDownload } from "@/lib/download-log";
 import { amsterdamDayKey, dutchInputValue } from "@/lib/dutch-time";
-import { computeChefAmountCents } from "@/lib/hours-labels";
+import { hoursCentsAsWritten } from "@/lib/hours-labels";
 import { clockHours } from "@/lib/invoice-view";
 import { requirePermission } from "@/lib/permissions";
 import { percentTekst } from "@/lib/surcharges";
@@ -57,7 +57,8 @@ const moment = (d: Date | undefined) => (d ? dutchInputValue(d).replace("T", " "
 
 /** How much of the amount on a line is a surcharge. A line that was made without them stays 0. */
 function surchargeIn(lineCents: number, workedMinutes: number, rateCents: number, storedCents: number): number {
-  return lineCents === computeChefAmountCents(workedMinutes, rateCents) + storedCents ? storedCents : 0;
+  const hoursCents = lineCents - storedCents;
+  return hoursCents === hoursCentsAsWritten(workedMinutes, rateCents, hoursCents) ? storedCents : 0;
 }
 
 /** "Nachttoeslag, 113 min, chef 50%, klant 50%", for the person who checks the wage. */

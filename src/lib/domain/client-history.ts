@@ -72,8 +72,8 @@ export async function getClientSummary(clientId: string): Promise<ClientSummary>
     db
       .select({
         minutes: sql<number>`coalesce(sum(${shiftHours.workedMinutes}), 0)::int`,
-        spend: sql<number>`coalesce(sum(round(${shiftHours.workedMinutes} / 60.0 * ${shiftHours.clientRateCents})), 0)::int`,
-        loon: sql<number>`coalesce(sum(round(${shiftHours.workedMinutes} / 60.0 * ${shiftHours.chefRateCents})), 0)::int`,
+        spend: sql<number>`coalesce(sum(round(${shiftHours.workedMinutes}::numeric * ${shiftHours.clientRateCents} / 60)), 0)::int`,
+        loon: sql<number>`coalesce(sum(round(${shiftHours.workedMinutes}::numeric * ${shiftHours.chefRateCents} / 60)), 0)::int`,
       })
       .from(shiftHours)
       .where(and(eq(shiftHours.clientId, clientId), inArray(shiftHours.status, [...FINAL_HOURS_STATUSES]))),
@@ -257,8 +257,8 @@ export async function getClientHealthVerdicts(
     db
       .select({
         clientId: shiftHours.clientId,
-        spend: sql<number>`coalesce(sum(round(${shiftHours.workedMinutes} / 60.0 * ${shiftHours.clientRateCents})), 0)::int`,
-        loon: sql<number>`coalesce(sum(round(${shiftHours.workedMinutes} / 60.0 * ${shiftHours.chefRateCents})), 0)::int`,
+        spend: sql<number>`coalesce(sum(round(${shiftHours.workedMinutes}::numeric * ${shiftHours.clientRateCents} / 60)), 0)::int`,
+        loon: sql<number>`coalesce(sum(round(${shiftHours.workedMinutes}::numeric * ${shiftHours.chefRateCents} / 60)), 0)::int`,
       })
       .from(shiftHours)
       .where(and(inArray(shiftHours.clientId, clientIds), inArray(shiftHours.status, [...FINAL_HOURS_STATUSES])))

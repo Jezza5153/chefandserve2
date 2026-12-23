@@ -29,6 +29,9 @@ import {
 } from "@/lib/domain/hours-admin";
 import {
   correctApprovedHours,
+  correctionReaches,
+  correctionsAreTold,
+  creditedCents,
   currentHours,
   listCorrections,
   previewCorrection,
@@ -328,10 +331,22 @@ async function voidHours(_previous: string | null, formData: FormData): Promise<
 const SAVED: Record<string, string> = {
   edited: "Uren bijgewerkt.",
   "sign-again": "Uren bijgewerkt. De klant moet opnieuw tekenen en krijgt daar bericht van.",
-  corrected: "Correctie vastgelegd. Chef en klant krijgen hier geen bericht van. Vertel het zelf.",
   approved: "Uren goedgekeurd.",
   voided: "Uren gemarkeerd als vervallen.",
 };
+
+/** Who gets a message of a correction, as `correctApprovedHours` sends them. */
+async function whoHearsOf(hoursId: string, creditedForGood: boolean): Promise<string> {
+  if (!correctionsAreTold()) return "Chef en klant krijgen hier geen bericht van. Vertel het zelf.";
+  const reaches = await correctionReaches(hoursId);
+  const missed = [reaches.chef ? "" : "de chef", reaches.client || creditedForGood ? "" : "de klant"].filter(Boolean);
+  return [
+    creditedForGood
+      ? "Verandert er iets voor de chef, dan krijgt de chef bericht. De klant krijgt geen bericht: deze uren zijn definitief gecrediteerd, dus de klant betaalt ze niet."
+      : "Chef en klant krijgen hier bericht van, ieder alleen als er voor die kant iets verandert. Jouw reden staat er niet in.",
+    ...(missed.length > 0 ? [`Let op. Van ${missed.join(" en ")} hebben we geen e-mailadres en geen account. Vertel het zelf.`] : []),
+  ].join(" ");
+}
 
 export default async function AdminHoursDetailPage({
   params,
@@ -382,7 +397,8 @@ export default async function AdminHoursDetailPage({
             ? "De uren zijn goedgekeurd, maar daarna ging er iets mis. Misschien heeft niet iedereen een mail gekregen."
             : "Goedkeuren is niet gelukt: de toeslag of de regel in het logboek kon niet worden opgeslagen. Er is niets goedgekeurd en er is geen mail verstuurd. Probeer het nog een keer. Blijft dit gebeuren, meld het dan bij de beheerder."
           : null;
-  const okMsg = SAVED[sp.ok ?? ""];
+  const whoHears = canCorrect ? await whoHearsOf(id, ctx.creditedForGood) : "";
+  const okMsg = sp.ok === "corrected" ? `Correctie vastgelegd. ${whoHears}` : SAVED[sp.ok ?? ""];
 
   // Prefill values for the forms (Dutch wall-clock).
   const figures = {
@@ -393,6 +409,7 @@ export default async function AdminHoursDetailPage({
     clientRateCents: now.clientRateCents,
   };
   const surcharge = await surchargeText(now, canEdit);
+  const credited = await creditedNotes(now, ctx);
   const mayOpenInvoice = claim?.kind === "invoice" && (await hasPermission(session, "invoices", "read"));
 
   return (
@@ -455,6 +472,11 @@ export default async function AdminHoursDetailPage({
         {corrections.length > 0 ? (
           <p className="mt-3 text-xs text-ink-700">Dit zijn de bedragen na de laatste correctie.</p>
         ) : null}
+        {credited.map((note) => (
+          <p key={note} className="mt-3 text-xs text-ink-700">
+            {note}
+          </p>
+        ))}
       </div>
 
       {/* Corrections */}
@@ -577,6 +599,7 @@ export default async function AdminHoursDetailPage({
               hoursId={id}
               correctAction={correctHours}
               basedOn={now.lastCorrectionId}
+              whoHears={whoHears}
               {...figures}
             />
           ) : null}
@@ -619,6 +642,33 @@ async function surchargeText(now: CurrentHours, open: boolean): Promise<string |
   if (now.lastCorrectionId) return `${inside}. Bij de correctie is de toeslag opnieuw uitgerekend.`;
   const stored = (await getToeslagenVoorUren([now.hoursId])).get(now.hoursId) ?? [];
   return `${inside} (${stored.map((t) => `${t.label}, ${t.minuten} min`).join("; ")}).`;
+}
+
+/** Below zero: a correction took something off, and a credit invoice undid that. */
+const creditedText = (cents: number) =>
+  cents > 0
+    ? `Van het bedrag voor de klant is ${formatEuro(cents)} definitief gecrediteerd.`
+    : `Een correctie van ${formatEuro(cents)} voor de klant is met een creditfactuur teruggedraaid.`;
+
+/** What the client does not pay of the amount on the page, because a credit invoice took it back for good. */
+async function creditedNotes(now: CurrentHours, { creditedForGood }: PaidSoFar): Promise<string[]> {
+  if (creditedForGood) return ["Deze uren zijn definitief gecrediteerd. De klant betaalt ze niet."];
+  const credited = creditedCents(now);
+  if (credited === 0) return [];
+  const notes = [`${creditedText(credited)} De klant betaalt ${formatEuro(now.clientCents - credited)}.`];
+  // First corrected and then credited: the credit invoice took back the whole line, and the correction a part of it.
+  const notWorked = now.workedMinutes === 0;
+  const same = now.lastCorrectionId ? await previewCorrection({ ...now, notWorked }) : null;
+  if (same?.ok && same.preview.chefDeltaCents === 0 && same.preview.clientDeltaCents > 0) {
+    notes.push(
+      `De klant krijgt ${formatEuro(same.preview.clientDeltaCents)} dubbel terug: met een correctie en met een creditfactuur. ${
+        notWorked
+          ? "Zet hieronder het vinkje bij ‘Er is niet gewerkt’ en leg dat nog een keer vast"
+          : "Corrigeer de uren hieronder zonder iets te veranderen"
+      }, dan komt dat bedrag weer op de volgende factuur.`,
+    );
+  }
+  return notes;
 }
 
 /** What a correction does, for the person who is about to record it. */
@@ -667,6 +717,13 @@ function previewText(
               ? "Dat komt niet op een factuur: deze uren zijn definitief gecrediteerd en de klant betaalt ze niet. Moet de klant toch iets betalen, zet dat dan zelf als regel op een conceptfactuur."
               : "Dat komt op de eerstvolgende factuur."
           }`,
+      ...(creditedCents(before) !== 0 && !hours.creditedForGood
+        ? [
+            `${creditedText(creditedCents(before))} Dat is al verrekend en telt in dit verschil niet nog een keer mee.${
+              before.lastCorrectionId ? " Ging er met een eerdere correctie iets dubbel af, dan is dat hierin rechtgezet." : ""
+            }`,
+          ]
+        : []),
       ...(rulesChanged
         ? ["De toeslagregels zijn veranderd sinds deze uren zijn goedgekeurd. De nieuwe bedragen zijn met de regels van nu."]
         : []),

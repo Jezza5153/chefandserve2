@@ -84,6 +84,8 @@ test("the page says where a surcharge goes by itself and where it does not", asy
   assert.doesNotMatch(page, /Er staat geen toeslag aan\./);
   assert.match(page, /geldt voor uren die je daarna goedkeurt/);
   assert.match(page, /Gaat vanzelf mee .*Verdiensten.*loonrun.*de factuur aan de klant.* Gaat nog niet vanzelf mee /);
+  assert.match(page, /de uren in het portaal van chef en klant: bij goedgekeurde uren staat het bedrag met toeslag/);
+  assert.match(page, /Gaat nog niet vanzelf mee .*de rapportages en de schatting van het vakantiegeld/);
   assert.doesNotMatch(page, /komt op de factuur/);
   assert.match(page, /Als feestdag tellen Nieuwjaarsdag, .* Eerste Paasdag, Eerste Pinksterdag en Bevrijdingsdag tellen niet mee/);
 });

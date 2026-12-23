@@ -7,13 +7,14 @@
 import { and, desc, eq, gt, gte, inArray, isNull, or } from "drizzle-orm";
 
 import { db } from "@/lib/db/client";
-import { chefAvailability, chefDocuments, chefs, clients, placements, shiftHours, shifts } from "@/lib/db/schema";
+import { chefAvailability, chefDocuments, clients, placements, shiftHours, shifts } from "@/lib/db/schema";
 import { DOCUMENT_LABELS, isIdentityPaper } from "@/lib/domain/chef-papers";
 import { getChefPaymentStatus, totalOf } from "@/lib/domain/chef-payments";
 import { clientAddress, shiftAddress } from "@/lib/domain/chef-today";
 import { onsiteContacts } from "@/lib/domain/onsite-contact";
+import { missingAnswer, missingOfChef, moneyAnswer } from "@/lib/domain/portal-questions";
 import { formatEuro, humanStatus } from "@/lib/hours-labels";
-import { addDaysToKey, amsterdamDayKey, amsterdamMidnightUtc, formatDutchDateTime, formatDutchDay } from "@/lib/dutch-time";
+import { addDaysToKey, amsterdamDayKey, amsterdamMidnightUtc, formatDutchDateTime, formatDutchDay, formatDutchTime } from "@/lib/dutch-time";
 import { formatShiftRole } from "@/lib/labels";
 
 /**
@@ -45,6 +46,7 @@ export async function chefMyShifts(chefId: string) {
     client: r.client,
     role: formatShiftRole(r.s.roleNeeded),
     when: formatDutchDateTime(r.s.startsAt),
+    until: formatDutchTime(r.s.endsAt),
     where: shiftAddress(r.s, r.at),
     status: r.p.status === "proposed" ? "voorgesteld (wacht op jouw antwoord)" : r.p.status === "accepted" ? "geaccepteerd (nog te bevestigen door kantoor)" : "bevestigd",
   });
@@ -98,6 +100,7 @@ export async function chefMyHours(chefId: string) {
       inControle: eur(totalOf(buckets, "awaiting_client", "awaiting_office")),
       afgekeurd: eur(totalOf(buckets, "rejected")),
       eerderDoorgezet: toReceive.earlier ? "Bekijk bij Geld wat eerder is doorgezet voor uitbetaling." : null,
+      wanneer: (await moneyAnswer({ chefId, locale: "nl" })).lines.join(" "),
     },
   };
 }
@@ -126,36 +129,22 @@ export async function chefMyAvailability(chefId: string) {
   };
 }
 
-/** Profile + onboarding status — "what's still missing so I can be planned + paid". */
+/** Profile + onboarding status — "what's still missing so I can be planned + paid". The same list as the page. */
 export async function chefMyProfile(chefId: string) {
-  const [c] = await db
-    .select({
-      name: chefs.fullName,
-      vakniveau: chefs.vakniveau,
-      onboardingStatus: chefs.onboardingStatus,
-      city: chefs.city,
-      phone: chefs.phone,
-      hasIban: chefs.ibanEncrypted,
-      hasBsn: chefs.bsnEncrypted,
-      idType: chefs.idType,
-    })
-    .from(chefs)
-    .where(eq(chefs.id, chefId))
-    .limit(1);
-  if (!c) return null;
-  const missing: string[] = [];
-  if (!c.hasIban) missing.push("IBAN (voor uitbetaling)");
-  if (!c.hasBsn) missing.push("BSN");
-  if (!c.idType) missing.push("ID-bewijs");
-  if (!c.phone) missing.push("telefoonnummer");
-  const onboarding =
-    c.onboardingStatus === "submitted" ? "afgerond" : c.onboardingStatus === "in_progress" ? "nog niet af" : "nog niet gestart";
+  const found = await missingOfChef(chefId, "nl");
+  if (!found) return null;
+  const { chef: c, needed, profile } = found;
   return {
-    name: c.name,
+    name: c.fullName,
     vakniveau: formatShiftRole(c.vakniveau),
     city: c.city,
-    onboarding,
-    missing,
+    onboarding:
+      c.onboardingStatus === "submitted" ? "afgerond" : c.onboardingStatus === "in_progress" ? "nog niet af" : "nog niet gestart",
+    /** What the chef has to send before working and being paid. */
+    missing: needed.page?.labels ?? [],
+    toAdd: profile.pages.flatMap((page) => page.labels),
+    withOffice: [...needed.office, ...profile.waiting, ...profile.office],
+    antwoord: (await missingAnswer({ chefId, locale: "nl" })).lines.join(" "),
   };
 }
 

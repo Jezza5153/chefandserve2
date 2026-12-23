@@ -9,7 +9,8 @@
  * `billAgain`: the credited work may come on a new invoice, from the moment the credit invoice is issued.
  * Without it the work stays billed and is never offered again.
  */
-import { and, asc, eq, inArray, isNotNull, isNull, ne, sql } from "drizzle-orm";
+import { and, asc, eq, gt, inArray, isNotNull, isNull, ne, sql } from "drizzle-orm";
+import { alias } from "drizzle-orm/pg-core";
 
 import { recordAuditCore, stampFromRequest } from "@/lib/audit";
 import { db } from "@/lib/db/client";
@@ -39,6 +40,24 @@ export async function creditableLines(invoiceId: string, conn: Conn = db): Promi
     .from(invoiceLines)
     .where(and(eq(invoiceLines.invoiceId, invoiceId), notTakenBack))
     .orderBy(asc(invoiceLines.createdAt), asc(invoiceLines.id));
+}
+
+/**
+ * Lines of which the hours were corrected after the line was made, with those hours. The correction settled
+ * a part already, so whoever takes such a line back looks at the hours first.
+ */
+export async function correctedSince(lines: Pick<typeof invoiceLines.$inferSelect, "id">[]): Promise<Map<string, string>> {
+  if (lines.length === 0) return new Map();
+  const c = shiftHourCorrections;
+  const own = alias(shiftHourCorrections, "own");
+  const hoursId = sql<string>`coalesce(${invoiceLines.shiftHoursId}, ${own.originalShiftHoursId})`;
+  const rows = await db
+    .selectDistinct({ lineId: invoiceLines.id, hoursId })
+    .from(invoiceLines)
+    .leftJoin(own, eq(own.id, invoiceLines.correctionId))
+    .innerJoin(c, and(eq(c.originalShiftHoursId, hoursId), inArray(c.status, ["approved", "exported"]), gt(c.createdAt, invoiceLines.createdAt)))
+    .where(inArray(invoiceLines.id, lines.map((line) => line.id)));
+  return new Map(rows.map((row) => [row.lineId, row.hoursId]));
 }
 
 /** The credit invoices of an invoice, drafts included, the first one first. */

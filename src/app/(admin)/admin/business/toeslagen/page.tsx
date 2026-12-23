@@ -162,6 +162,7 @@ export default async function ToeslagenPage({
         <ul className="mt-1 list-disc space-y-1 pl-5">
           <li>de chef leest het bedrag in de mail over de goedgekeurde uren en op Verdiensten;</li>
           <li>de klant leest zijn eigen bedrag in de mail over de goedgekeurde uren;</li>
+          <li>de uren in het portaal van chef en klant: bij goedgekeurde uren staat het bedrag met toeslag;</li>
           <li>de loonrun: op de pagina Payroll, in het CSV-bestand en in de wekelijkse mail;</li>
           <li>
             de factuur aan de klant: een eigen regel per toeslag onder de uren. Je zet hem er niet meer zelf bij;
@@ -172,8 +173,8 @@ export default async function ToeslagenPage({
         <ul className="mt-1 list-disc space-y-1 pl-5">
           <li>de factuur van een zzp-chef: de chef zet de toeslag er zelf bij;</li>
           <li>
-            de urenlijsten van chef en klant, de rapportages en de schatting van het vakantiegeld: daar staan uren
-            maal tarief;
+            de rapportages en de schatting van het vakantiegeld: daar staan uren maal tarief. Alleen wat nog op een
+            factuur moet, staat in de rapportage met toeslag;
           </li>
           <li>
             uren die nog niet zijn goedgekeurd: alleen het kantoor leest op het uurbriefje welke toeslag er bij het

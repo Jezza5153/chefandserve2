@@ -357,12 +357,12 @@ test("the amount of a draft is what stands on that draft, not what an earlier in
   await hourLess();
   const [found, ...more] = await findings();
   assert.deepEqual(more, []);
-  assert.equal(found!.title, `${client.companyName}, 3 januari: op de conceptfactuur € 337,50, volgens de uren € 271,12.`);
+  assert.equal(found!.title, `${client.companyName}, 3 januari: op de conceptfactuur € 337,50, volgens de uren € 292,50.`);
   assert.match(found!.why, /Van deze uren staat € 42,38 op een andere factuur, dat telt hier niet mee\./);
   // What it says is what the draft becomes.
   assert.equal(await draft(), again);
   const [invoice] = await db.select().from(invoices).where(eq(invoices.id, again));
-  assert.equal(invoice!.subtotalCents, 27_112);
+  assert.equal(invoice!.subtotalCents, 29_250, "the hours only: the surcharge was given back already");
   assert.deepEqual(await titles(), []);
 });
 

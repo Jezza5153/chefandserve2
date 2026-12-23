@@ -32,7 +32,7 @@ import {
 } from "@/lib/db/schema";
 import type { TxConn } from "@/lib/db/tx";
 import { openWorkOf, type OpenWork } from "@/lib/domain/chef-invoice-check";
-import { createChefInvoice, decideChefInvoice, listChefInvoices, submitChefInvoice } from "@/lib/domain/chef-invoices";
+import { createChefInvoice, decideChefInvoice, listChefInvoices } from "@/lib/domain/chef-invoices";
 import { correctApprovedHours, currentHours } from "@/lib/domain/hours-corrections";
 import { createPayrollBatch, parsePayrollPeriod } from "@/lib/domain/payroll";
 import { addDaysToKey, amsterdamDayKey, parseDutchDateTime } from "@/lib/dutch-time";
@@ -625,11 +625,9 @@ test("the chef reads the own invoice without a note of the office, and only hour
 test("who works through payroll, or has no type yet, sends no invoice", async () => {
   for (const type of ["payroll", null] as const) {
     const chef = await zzpChef(type);
-    const [saved] = await db.insert(chefInvoices).values({ chefId: chef.id, amountCents: 100 }).returning();
-    const send = { chefId: chef.id, actorUserId: chef.userId! };
-    assert.deepEqual(await createChefInvoice({ ...send, amountCents: 100, submit: true }), { ok: false, reason: "not-zzp" });
-    assert.deepEqual(await submitChefInvoice({ ...send, id: saved!.id }), { ok: false, reason: "not-zzp" });
-    assert.deepEqual((await db.select().from(chefInvoices).where(eq(chefInvoices.chefId, chef.id))).map((i) => i.status), ["concept"]);
+    const sent = await createChefInvoice({ chefId: chef.id, actorUserId: chef.userId!, amountCents: 100 });
+    assert.deepEqual(sent, { ok: false, reason: "not-zzp" });
+    assert.deepEqual(await db.select().from(chefInvoices).where(eq(chefInvoices.chefId, chef.id)), []);
   }
   assert.deepEqual(await db.select().from(notifications), []);
 
@@ -646,7 +644,7 @@ test("who works through payroll, or has no type yet, sends no invoice", async ()
 
 test("an invoice sent from two tabs is stored once, and the office hears of it once", async () => {
   const chef = await zzpChef();
-  const typed = { chefId: chef.id, actorUserId: chef.userId!, amountCents: 22_400, reference: "2026-7", periodFrom: "2026-10-01", submit: true };
+  const typed = { chefId: chef.id, actorUserId: chef.userId!, amountCents: 22_400, reference: "2026-7", periodFrom: "2026-10-01" };
   const file = (n: number, name = "factuur.pdf") => ({ invoiceR2Key: `chefs/${chef.id}/invoices/${n}/${name}` });
   const send = (v: object = {}) => createChefInvoice({ ...typed, ...file(1), ...v });
   const [one, two] = await Promise.all([send(), send(file(2))]);

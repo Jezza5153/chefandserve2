@@ -2,10 +2,11 @@
  * CHEF-PR7 — ZZP self-billing domain. A freelance chef invoices Chef & Serve for
  * shifts worked (chef → agency). Distinct from the invoicing chat's klant-billing.
  *
- * Lifecycle: concept → submitted → approved → paid (or rejected). Atomic guarded
- * transitions (UPDATE … WHERE status='<expected>'). Ownership IS the lookup — the
- * caller passes the session-resolved chefId. Owner notified on submit; chef
- * notified on every decision. Amounts are the chef's claim; finance confirms.
+ * Lifecycle: submitted → approved → paid (or rejected). A concept is an invoice the
+ * chef did not send; no page makes those. Atomic guarded transitions (UPDATE … WHERE
+ * status='<expected>'). Ownership IS the lookup — the caller passes the session-resolved
+ * chefId. Owner notified on submit; chef notified on every decision. Amounts are the
+ * chef's claim; finance confirms.
  *
  * Approving names the work the invoice pays, see `./chef-invoice-check`. Only a chef who works as
  * zzp, or both ways, sends invoices: who is on the payroll would get the money twice.
@@ -15,7 +16,7 @@ import { and, desc, eq, gte, inArray, ne, sql, type SQLWrapper } from "drizzle-o
 import { db } from "@/lib/db/client";
 import { betaalbatches, betaalbatchRegels, chefInvoiceItems, chefInvoices, chefs } from "@/lib/db/schema";
 import { withTx, type TxConn } from "@/lib/db/tx";
-import { recordAuditCore, recordAuditFromRequest, stampFromRequest } from "@/lib/audit";
+import { recordAuditCore, stampFromRequest } from "@/lib/audit";
 import { holdOpenWork, type SeenWork } from "@/lib/domain/chef-invoice-check";
 import { checkInvoice, isReason, vatProblem } from "@/lib/domain/chef-invoice-sums";
 import { sendsInvoices } from "@/lib/domain/payroll";
@@ -38,12 +39,10 @@ export type CreateChefInvoiceInput = {
   reference?: string | null;
   note?: string | null;
   invoiceR2Key?: string | null;
-  /** true → status 'submitted' (sent to office); false → 'concept' (saved draft). */
-  submit: boolean;
 };
 
 /**
- * Save an invoice of a chef, or send it in. The same invoice sent again within a day, from a second
+ * A chef sends in an invoice. The same invoice sent again within a day, from a second
  * tab for instance, is that first invoice: it is stored once and the office hears of it once.
  */
 export async function createChefInvoice(
@@ -67,7 +66,7 @@ export async function createChefInvoice(
   };
   const stamp = await stampFromRequest({
     userId: input.actorUserId,
-    action: input.submit ? "chef_invoice.submitted" : "chef_invoice.concept_created",
+    action: "chef_invoice.submitted",
     resource: "chef_invoices",
     after: { chefId: input.chefId, amountCents: cents },
   });
@@ -79,22 +78,18 @@ export async function createChefInvoice(
       .where(eq(chefs.id, input.chefId))
       .for("no key update");
     if (!chef || !sendsInvoices(chef.employmentType)) return null;
-    const first = await sentBefore(values, input.submit, tx);
+    const first = await sentBefore(values, tx);
     if (first) return { id: first, isNew: false, chefName: chef.fullName };
 
     const [row] = await tx
       .insert(chefInvoices)
-      .values({
-        ...values,
-        status: input.submit ? "submitted" : "concept",
-        submittedAt: input.submit ? new Date() : null,
-      })
+      .values({ ...values, status: "submitted", submittedAt: new Date() })
       .returning({ id: chefInvoices.id });
     await recordAuditCore({ ...stamp, resourceId: row!.id }, tx);
     return { id: row!.id, isNew: true, chefName: chef.fullName };
   });
   if (!saved) return { ok: false, reason: "not-zzp" };
-  if (input.submit && saved.isNew) await tellOffice(saved.id, saved.chefName);
+  if (saved.isNew) await tellOffice(saved.id, saved.chefName);
   return { ok: true, id: saved.id };
 }
 
@@ -107,7 +102,6 @@ async function sentBefore(
     typeof chefInvoices.$inferInsert,
     "chefId" | "amountCents" | "periodFrom" | "periodTo" | "reference" | "note" | "invoiceR2Key"
   >,
-  sent: boolean,
   tx: TxConn,
 ): Promise<string | null> {
   const same = (column: SQLWrapper, value: string | null | undefined) => sql`${column} is not distinct from ${value ?? null}`;
@@ -117,7 +111,7 @@ async function sentBefore(
     .where(
       and(
         eq(chefInvoices.chefId, chefId),
-        inArray(chefInvoices.status, sent ? ["submitted", "approved", "paid"] : ["concept"]),
+        inArray(chefInvoices.status, ["submitted", "approved", "paid"]),
         gte(chefInvoices.createdAt, new Date(Date.now() - SAME_INVOICE_HOURS * 3_600_000)),
         eq(chefInvoices.amountCents, amountCents),
         same(chefInvoices.periodFrom, typed.periodFrom),
@@ -158,39 +152,6 @@ export function listChefInvoices(chefId: string) {
     .from(chefInvoices)
     .where(eq(chefInvoices.chefId, chefId))
     .orderBy(desc(chefInvoices.createdAt), chefInvoices.id);
-}
-
-/** Submit a previously-saved concept (atomic: only from 'concept'). */
-export async function submitChefInvoice(args: {
-  id: string;
-  chefId: string;
-  actorUserId: string;
-}): Promise<{ ok: boolean; reason?: string }> {
-  const [chef] = await db
-    .select({ fullName: chefs.fullName, employmentType: chefs.employmentType })
-    .from(chefs)
-    .where(eq(chefs.id, args.chefId));
-  if (!chef || !sendsInvoices(chef.employmentType)) return { ok: false, reason: "not-zzp" };
-  const updated = await db
-    .update(chefInvoices)
-    .set({ status: "submitted", submittedAt: new Date(), updatedAt: new Date() })
-    .where(
-      and(
-        eq(chefInvoices.id, args.id),
-        eq(chefInvoices.chefId, args.chefId), // ownership
-        eq(chefInvoices.status, "concept"),
-      ),
-    )
-    .returning({ id: chefInvoices.id });
-  if (updated.length === 0) return { ok: false, reason: "not-concept-or-not-owned" };
-  await recordAuditFromRequest({
-    userId: args.actorUserId,
-    action: "chef_invoice.submitted",
-    resource: "chef_invoices",
-    resourceId: args.id,
-  }).catch(() => {});
-  await tellOffice(args.id, chef.fullName);
-  return { ok: true };
 }
 
 /** Why an approval was not saved. */

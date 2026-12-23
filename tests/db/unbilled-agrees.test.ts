@@ -116,14 +116,14 @@ test("the weekly mail and the list have the same amount after billing, crediting
   await halfHourLess(free);
   // One of two surcharges was taken back for good before the hours came free.
   await surchargeForGoodThenFree(await billAndIssue(await work([EVENING, EVENING, 900])));
-  // Never billed. 2:10 at 33,75 comes to half a cent, and so does 1:30 at 45,01.
+  // Never billed. 2:10 at 33,75 comes to half a cent, and so does 1:30 at 45,01: both go up.
   await work([1_000], { workedMinutes: 130, clientRateCents: 3_375 });
   await work([1], { workedMinutes: 90, clientRateCents: 4_501 });
   // The chef has the money already, the client still has no invoice.
   await work([], { status: "exported" });
   await work([], { status: "client_signed" });
 
-  const cents = -4_500 + (36_000 - 2_250) + (36_000 + EVENING + 900) + (7_312 + 1_000) + (6_752 + 1) + 36_000;
+  const cents = -4_500 + (36_000 - 2_250) + (36_000 + EVENING + 900) + (7_313 + 1_000) + (6_752 + 1) + 36_000;
   assert.deepEqual([await listed(), await inMail()], [cents, cents]);
 });
 

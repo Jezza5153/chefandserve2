@@ -273,7 +273,7 @@ export async function getUnapprovedHours(now: Date = new Date()): Promise<Unappr
       status: shiftHours.status,
       rows: sql<number>`count(*)::int`,
       minutes: sql<number>`coalesce(sum(${shiftHours.workedMinutes}), 0)::int`,
-      cents: sql<number>`coalesce(sum(round(${shiftHours.workedMinutes} / 60.0 * ${shiftHours.clientRateCents})), 0)::int`,
+      cents: sql<number>`coalesce(sum(round(${shiftHours.workedMinutes}::numeric * ${shiftHours.clientRateCents} / 60)), 0)::int`,
     })
     .from(shiftHours)
     .innerJoin(shifts, eq(shifts.id, shiftHours.shiftId))

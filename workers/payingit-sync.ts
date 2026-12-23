@@ -16,8 +16,8 @@
  * SOURCE OF TRUTH: the `shift_hours` table, with the same conditions as
  * getPayrollPreview() behind /admin/business/payroll. That page asks what to do with a chef
  * who works both ways; this mail counts those hours. The amount is worked out as on that page:
- * hours × rate per shift, plus the surcharges stored when the hours were approved, plus what a
- * correction changed. Change both.
+ * hours × rate per shift, rounded as `computeChefAmountCents` does, plus the surcharges stored when
+ * the hours were approved, plus what a correction changed. Change both.
  *
  * When the real Payingit integration ships, add the actual push where the
  * "ACTUAL PUSH" comment is below.
@@ -118,7 +118,7 @@ async function main() {
   const totalCents = pending.reduce(
     (sum, h) =>
       sum +
-      Math.round((h.worked_minutes / 60) * h.chef_rate_cents) +
+      Math.round((h.worked_minutes * h.chef_rate_cents) / 60) +
       h.chef_surcharge_cents +
       (correctionOf.get(h.id)?.cents ?? 0),
     0,
