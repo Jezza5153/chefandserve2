@@ -52,6 +52,8 @@ import { toCard, type CardType } from "@/lib/domain/dashboard-cards";
 import { AutoRefresh } from "@/components/admin/AutoRefresh";
 import { CommandBar } from "@/components/dashboard/CommandBar";
 import { BenchStrip } from "@/components/dashboard/BenchStrip";
+import { MyReminders } from "@/components/dashboard/MyReminders";
+import { PreparedWork } from "@/components/dashboard/PreparedWork";
 import { ChefCard } from "@/components/ChefCard";
 import { getChefCards, type ChefCardData } from "@/lib/domain/chef-cards";
 import { countInbox } from "@/lib/domain/conversions";
@@ -853,6 +855,13 @@ export default async function BusinessDashboardPage({
                 queue on purpose: with a 200+ real roster, queue → bellen is the panic
                 path; the agenda (and its form) moved one card down. */}
             <BenchStrip rows={benchRows} cards={chefCards} mayOpenList={rights.has("chefs.read")} mayOpenChef={rights.has("chefs.write")} />
+            <PreparedWork
+              userId={session.user.id}
+              rights={rights}
+              page="/admin/business"
+              alreadyShown={rankedAll.flatMap((it) => it.signalKey ?? [])}
+            />
+            <MyReminders userId={session.user.id} page="/admin/business" />
 
             {/* FLYWHEEL: today's commitments — intakes, opvolgingen, beloftes. */}
             <section className="rounded-xl border border-ink-200 bg-white p-5">

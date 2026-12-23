@@ -7,9 +7,9 @@ import { eq, sql } from "drizzle-orm";
 import { recordAiFailure } from "@/lib/ai/circuit-breaker";
 import { rememberSupplierBlock } from "@/lib/ai/supplier-block";
 import { rememberFact } from "@/lib/ai/read-model/owner-memory";
-import { createOwnerReminder } from "@/lib/ai/read-model/owner-reminders";
 import { prepareAction } from "@/lib/ai/runtime/action-card";
 import { buildRegistry } from "@/lib/ai/tools";
+import { readShiftChange } from "@/lib/ai/tools/shift-update";
 import { db } from "@/lib/db/client";
 import {
   aiActions,
@@ -26,6 +26,7 @@ import {
   rolePermissions,
   shiftHours,
 } from "@/lib/db/schema";
+import { addReminder } from "@/lib/domain/office-reminders";
 import { env } from "@/lib/env";
 
 import { calls, says, type Block } from "../../scripts/lib/fake-claude";
@@ -33,6 +34,7 @@ import { useDatabase } from "../_support/db";
 import { makeChef, makeClient, makeHours, makeJob, makePlacement, makeShift, makeUser, signIn } from "../_support/factories";
 import { login, mails, mailService } from "../_support/preload";
 import { assistantOn, decide, open, send, settings } from "./_assistant";
+import { crowd } from "./_shift-crowd";
 import { actor, ask } from "./_tools";
 
 useDatabase();
@@ -202,6 +204,154 @@ test("what has already been decided or cannot be done gets no card", async () =>
   assert.match(await reason("clients.decide_shift_request", { requestId: clientRequest!.id, decision: "approved" }), /al beslist/);
   assert.match(await reason("chefs.approve_profile_change", { requestId: chefRequest!.id }), /al beslist/);
   assert.match(await reason("placements.confirm", { placementId: placement.id }), /als de chef de dienst heeft geaccepteerd/);
+
+  // A change is saved by a person who sees the request next to the shift.
+  const [change] = await db
+    .insert(clientShiftChangeRequests)
+    .values({ shiftId: shift.id, clientId: client.id, kind: "change", reason: "Later beginnen" })
+    .returning();
+  const onPage = await reason("clients.decide_shift_request", { requestId: change!.id, decision: "approved" });
+  assert.match(onPage, /'Dienst wijzigen'/);
+  assert.ok(onPage.includes(`/admin/business/shifts/${shift.id}/bewerken?verzoek=${change!.id}`));
+  assert.equal(await reason("clients.decide_shift_request", { requestId: change!.id, decision: "rejected" }), "a card");
+
+  const gone = await makeClient({ deletedAt: new Date() });
+  const time = { startsAt: "2027-03-01T10:00", endsAt: "2027-03-01T18:00" };
+  assert.match(await reason("shifts.create", { clientId: gone.id, roleNeeded: "sous_chef", ...time }), /bestaat niet \(meer\)/);
+  assert.match(await reason("shifts.update", { shiftId: shift.id, headcount: shift.headcount }), /Er verandert niets/);
+});
+
+test("the card of a new shift shows what comes from the client, and that an address is missing", async () => {
+  const client = await makeClient({
+    address: "Kade 1", city: "Utrecht", contactName: "Receptie", phone: "030 0000001", dressCodeDefault: "Witte buis",
+  });
+  const card = async (more: object) => {
+    const input = { clientId: client.id, roleNeeded: "sous_chef", startsAt: "2027-03-01T10:00", endsAt: "2027-03-01T18:00", ...more };
+    const prepared = await prepareAction(buildRegistry().get("shifts.create")!, input, "u");
+    assert.ok(prepared.ok);
+    return { lines: Object.fromEntries(prepared.card.lines.map((l) => [l.label, l.value])), warning: prepared.card.warning };
+  };
+  const { lines, warning } = await card({ clientReference: " PO\n12 " });
+  assert.deepEqual(
+    [lines["Locatie"], lines["Stad"], lines["Kleding"], lines["Melden bij"], lines["Ordernummer klant"]],
+    ["Kade 1", "Utrecht", "Witte buis", "Receptie, 030 0000001", "PO 12"],
+  );
+  assert.doesNotMatch(warning!, /adres/);
+  const elsewhere = await card({ city: "Haarlem", onsiteContactName: "Invaller" });
+  assert.deepEqual([elsewhere.lines["Locatie"], elsewhere.lines["Melden bij"]], [undefined, "Invaller"]);
+  assert.match(elsewhere.warning!, /nog geen adres/);
+});
+
+test("a change of only the street or only the town says on the card what stays", async () => {
+  const client = await makeClient({ address: "Kade 1", city: "Utrecht" });
+  const warningOf = async (at: { location: string | null; city: string }, change: object) => {
+    const card = await cardOf({ shiftId: (await makeShift({ clientId: client.id, ...at })).id, ...change });
+    assert.ok(typeof card === "object", String(card));
+    return card.warning!;
+  };
+  const here = { location: "Kade 1", city: "Utrecht" };
+  assert.match(await warningOf(here, { location: "Plein 3" }), /De plaats blijft Utrecht\. Kijk of dat klopt/);
+  assert.doesNotMatch(await warningOf(here, { location: "Plein 3, Utrecht" }), /De plaats blijft/);
+  assert.doesNotMatch(await warningOf(here, { location: "Plein 3", city: "Leiden" }), /blijft/);
+  assert.match(await warningOf({ location: null, city: "Utrecht" }, { city: "Leiden" }), /nog geen adres: deze dienst is in Leiden/);
+});
+
+test("the name and the number of two people never end up together", async () => {
+  const client = await makeClient({ contactName: "Receptie", phone: "030 0000001" });
+  const after = async (now: object, change: object) => {
+    const shift = await makeShift({ clientId: client.id, ...now });
+    const { plan } = await readShiftChange({ shiftId: shift.id, ...change });
+    assert.ok(plan.ok);
+    return [plan.after.onsiteContactName, plan.after.onsiteContactPhone];
+  };
+  const own = { onsiteContactName: "Invaller", onsiteContactPhone: "06 00000002" };
+  assert.deepEqual(await after(own, { onsiteContactName: "Ander" }), ["Ander", null]);
+  assert.deepEqual(await after(own, { onsiteContactPhone: "06 00000003" }), ["Invaller", "06 00000003"]);
+  assert.deepEqual(await after({}, { onsiteContactPhone: "06 00000003" }), ["Receptie", "06 00000003"]);
+});
+
+test("an order number holds one line, also when the assistant writes it", async () => {
+  const { shift } = await makeJob();
+  const { change } = await readShiftChange({ shiftId: shift.id, clientReference: " PO\n 12 " });
+  assert.equal(change.set.clientReference, "PO 12");
+  assert.equal((await readShiftChange({ shiftId: shift.id, headcount: 2 })).change.set.clientReference, undefined);
+  const long = buildRegistry().get("shifts.update")!.input.safeParse({ shiftId: shift.id, clientReference: "P".repeat(61) });
+  assert.equal(long.success, false);
+});
+
+const cardOf = async (input: object) => {
+  const prepared = await prepareAction(buildRegistry().get("shifts.update")!, input, "u");
+  return prepared.ok ? prepared.card : prepared.error;
+};
+const lineOf = (card: Awaited<ReturnType<typeof cardOf>>, label: string) => {
+  assert.ok(typeof card === "object", String(card));
+  return card.lines.find((l) => l.label === label)?.value;
+};
+
+test("the card of a change names the chefs who are asked again, and everybody who hears it", async (t) => {
+  const { chefs: people, client, clientUser, shift } = await crowd({ clientRateCents: 4500, location: "Kade 1", city: "Utrecht" });
+  settings(t, { SHIFT_NEWS_CHEF_ENABLED: "true", SHIFT_NEWS_CLIENT_ENABLED: "true" });
+  await db.update(clients).set({ userId: clientUser.id }).where(eq(clients.id, client.id));
+  await db.update(chefs).set({ email: null, userId: null }).where(eq(chefs.id, people.yes.chef.id));
+
+  const card = await cardOf({ shiftId: shift.id, city: "Leiden", askAgain: "Iemand Anders" });
+  assert.equal(lineOf(card, "Vragen we opnieuw"), "booked Chef, yes Chef");
+  assert.equal(lineOf(card, "Krijgt een nieuw voorstel"), "asked Chef");
+  assert.ok(typeof card === "object");
+  assert.deepEqual([...card.recipients].sort(), [
+    `${client.companyName} (melding in het portaal)`,
+    `${client.companyName} <${client.email}>`,
+    `asked Chef (melding in de app)`,
+    `asked Chef <${people.asked.chef.email}>`,
+    `booked Chef (melding in de app)`,
+    `booked Chef <${people.booked.chef.email}>`,
+  ]);
+  for (const part of [/niet meer vast tot er een nieuw ja is/, /Geen bericht naar yes Chef: bel zelf/, /Het adres blijft Kade 1.*Leiden/]) {
+    assert.match(card.warning!, part);
+  }
+  assert.ok(!JSON.stringify(card).includes("Iemand Anders"), "a name of the model stands nowhere");
+
+  // What the chefs did not say yes to asks and tells nobody anything.
+  const clothes = await cardOf({ shiftId: shift.id, dressCode: "Wit", clientRateCents: 5000 });
+  assert.equal(lineOf(clothes, "Vragen we opnieuw"), undefined);
+  assert.ok(typeof clothes === "object");
+  assert.deepEqual(clothes.recipients, []);
+  assert.match(clothes.warning!, /Niemand krijgt hiervan bericht.*Stem het nieuwe eerst met de klant af/);
+  assert.match(lineOf(clothes, "Tarief klant")!, /45,00 per uur wordt .*50,00 per uur/);
+});
+
+test("when a chef cannot be asked again there is no card, but who, why and where", async (t) => {
+  const { shift } = await crowd();
+  const page = `/admin/business/shifts/${shift.id}/bewerken`;
+  const off = await cardOf({ shiftId: shift.id, city: "Leiden" });
+  assert.match(String(off), /booked Chef, yes Chef hebben ja gezegd.*staan uit.*'Dienst wijzigen'/);
+  assert.ok(String(off).includes(page));
+
+  settings(t, { SHIFT_NEWS_CHEF_ENABLED: "true" });
+  const soon = await crowd({ startsAt: new Date(Date.now() + 20 * 3600_000) }, { planner: await makeUser() });
+  assert.match(String(await cardOf({ shiftId: soon.shift.id, city: "Leiden" })), /binnen 24 uur/);
+});
+
+test("a chef who says yes while the card is open is not asked again by it", async (t) => {
+  const c = await crowd();
+  settings(t, { SHIFT_NEWS_CHEF_ENABLED: "true" });
+  assistantOn(t, [
+    calls("shifts__update", { shiftId: c.shift.id, city: "Leiden" }), says("Goed."),
+    calls("shifts__update", { shiftId: c.shift.id, city: "Leiden" }), says("Goed."),
+  ]);
+  const first = await send({ text: "Zet de dienst in Leiden" });
+  assert.equal(first.actions!.length, 1, JSON.stringify(first.messages));
+  await db.update(placements).set({ status: "accepted" }).where(eq(placements.id, c.chefs.asked.placementId));
+  assert.match(outcomeOf(await decide(first.actions![0]!.id, "approve")), /niets uitgevoerd\. De gegevens zijn intussen veranderd/);
+  assert.equal(await c.statusOf(c.chefs.asked.placementId), "accepted");
+
+  const second = await send({ text: "Probeer het nog eens" });
+  assert.equal(second.actions![0]!.card.lines.find((l) => l.label === "Vragen we opnieuw")!.value, "asked Chef, booked Chef, yes Chef");
+  assert.match(outcomeOf(await decide(second.actions![0]!.id, "approve")), /Dienst aangepast/);
+  for (const chef of [c.chefs.asked, c.chefs.yes, c.chefs.booked]) assert.equal(await c.statusOf(chef.placementId), "proposed");
+  // Who got a message stood on the card.
+  const listed = second.actions![0]!.card.recipients.join(" ");
+  for (const address of mails.flatMap((m) => m.to)) assert.ok(listed.includes(address), address);
 });
 
 test("whether an application is somebody we know is for a person to say, not for the assistant", async () => {
@@ -497,7 +647,7 @@ test("everything that changes something has a card in words, without ids", async
   const worker = await makeUser({ name: "Kantoor Een" });
   const own = { userId: worker.id, id: "1", now: new Date().toISOString() };
   await rememberFact({ ...own, text: "Hotel Noord wil twee koks" });
-  await createOwnerReminder({ ...own, body: "Hotel bellen", dueAt: null });
+  const task = await addReminder({ userId: worker.id, body: "Hotel bellen", dueAt: null, wholeDay: false });
 
   const mail = { subject: "Vraag", body };
   const time = { startsAt: "2027-03-01T08:00:00Z", endsAt: "2027-03-01T16:00:00Z" };
@@ -562,7 +712,7 @@ test("everything that changes something has a card in words, without ids", async
     "memory.remember": [{ text: "Hotel Zon wil twee koks" }, ["Hotel Zon wil twee koks", "tekst van anderen"]],
     "memory.forget": [{ id: own.id }, ["Hotel Noord wil twee koks"]],
     "reminders.create": [{ body: "Contract mailen", dueAt: "2027-03-01T09:00" }, ["Contract mailen", "1 mrt", "09:00"]],
-    "reminders.complete": [{ id: own.id }, ["Hotel bellen"]],
+    "reminders.complete": [{ id: task.id }, ["Hotel bellen"]],
     "agenda.remember": [{ title: "Bellen", date: "2027-03-01", time: "10:00", linkedChefId: chef.id }, ["Bellen", "1 mrt", "10:00", chef.fullName]],
     "chefs.update_contact": [{ chefId: chef.id, phone: "0612345678" }, [chef.fullName, "0612345678"]],
     "chefs.enrich_from_cv": [{ chefId: chef.id }, [chef.fullName]],

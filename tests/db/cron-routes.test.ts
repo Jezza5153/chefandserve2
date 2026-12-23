@@ -10,6 +10,7 @@ import { GET as preplan } from "@/app/api/cron/ai-preplan/route";
 import { GET as watchdog } from "@/app/api/cron/ai-watchdog/route";
 import { GET as clockoutDigest } from "@/app/api/cron/clockout-digest/route";
 import { GET as dailyBriefing } from "@/app/api/cron/daily-briefing/route";
+import { GET as nightlyChecks } from "@/app/api/cron/nightly-checks/route";
 import { GET as offerExpiry } from "@/app/api/cron/offer-expiry/route";
 import { GET as onboardingNudge } from "@/app/api/cron/onboarding-nudge/route";
 import { GET as ragIngest } from "@/app/api/cron/rag-ingest/route";
@@ -286,4 +287,24 @@ test("an offer that lapsed, was made anew and lapsed again is news again", async
   assert.equal(await bells(), first, "the same offer, within a week");
   await db.update(placements).set({ proposedAt: inDays(-0.5) }).where(eq(placements.id, placement.id));
   assert.equal(await bells(), first * 2);
+});
+
+test("a difference in money goes to whom admin chose, but never to somebody who may not see invoices", async (t) => {
+  const settings = env as { NIGHTLY_CHECKS_ENABLED?: string };
+  settings.NIGHTLY_CHECKS_ENABLED = "true";
+  t.after(() => void delete settings.NIGHTLY_CHECKS_ENABLED);
+  const { client, chef, shift, placement } = await makeJob({ placement: { status: "completed", agreedClientRateCents: 4500 } });
+  await makeHours({ clientId: client.id, chefId: chef.id, shiftId: shift.id, placementId: placement.id, clientRateCents: 4200 });
+  const [role] = await db.insert(roles).values({ key: "super_admin", label: "Beheerder" }).returning();
+  const [admin, planner] = [await makeUser({ status: "active" }), await makeUser({ status: "active" })];
+  await db.insert(userRoles).values({ userId: admin.id, roleId: role!.id });
+
+  await db.insert(notificationRoutes).values({ event: "client_signal", recipients: [planner.email], enabled: true });
+  assert.match((await (await nightlyChecks(cronRequest())).json()).skipped, /^Niemand die facturen mag zien/);
+  assert.deepEqual(await told(), []);
+
+  await db.update(notificationRoutes).set({ recipients: [planner.email, admin.email] });
+  invalidateCache();
+  assert.equal((await (await nightlyChecks(cronRequest())).json()).told, 1);
+  assert.deepEqual(await told(), [admin.id]);
 });

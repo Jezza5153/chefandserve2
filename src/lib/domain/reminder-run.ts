@@ -5,11 +5,16 @@
  * nothing. Only `<JOB>_SEND` as well makes it send. A run skips what is too old and does at most
  * `max`; both are counted in the answer, and the rest goes along with the next run.
  */
+type Job = "INVOICE_REMINDERS" | "OFFER_EXPIRY_SWEEP" | "SHIFT_REMINDERS" | "OFFICE_REMINDERS";
 type Outcome = "sent" | "already" | "failed";
+
+/** Whether this job really sends, for a sentence that promises a message. */
+export const reallySends = (job: Job) =>
+  process.env[`${job}_ENABLED`] === "true" && process.env[`${job}_SEND`] === "true";
 
 export async function runReminders<T>(args: {
   /** Name in the settings, such as "INVOICE_REMINDERS". */
-  job: "INVOICE_REMINDERS" | "OFFER_EXPIRY_SWEEP" | "SHIFT_REMINDERS";
+  job: Job;
   req: Request;
   max: number;
   /** What is due now, most urgent first, and how much is too old to bother anybody with. */

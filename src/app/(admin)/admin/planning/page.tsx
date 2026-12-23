@@ -11,7 +11,9 @@ import { redirect } from "next/navigation";
 import { AutoRefresh } from "@/components/admin/AutoRefresh";
 import { Icon } from "@/components/admin/icons";
 import { AiQuickAsk } from "@/components/ai/AiQuickAsk";
+import { MyReminders } from "@/components/dashboard/MyReminders";
 import { OpsCard } from "@/components/dashboard/OpsCard";
+import { PreparedWork } from "@/components/dashboard/PreparedWork";
 import { LetOp, OverrideDeployabilityBlock } from "@/components/OverrideDeployabilityBlock";
 import { assistantReady } from "@/lib/ai/read-model/assistant-ready";
 import { buildDemandForecast } from "@/lib/ai/read-model/demand-forecast";
@@ -28,7 +30,7 @@ import { autofillWeek, type PassedOver } from "@/lib/domain/roster-autofill";
 import { getPlannerCockpit, getPlannerReport } from "@/lib/domain/planner-intel";
 import { addDaysToKey, amsterdamDayKey, amsterdamMidnightUtc, formatDutchDateTime, formatDutchDay } from "@/lib/dutch-time";
 import { formatChefRole } from "@/lib/labels";
-import { hasPermission, hasRole, requirePermission } from "@/lib/permissions";
+import { effectivePermissionKeys, hasRole, requirePermission } from "@/lib/permissions";
 import { answerUrl, shownAnswer } from "@/lib/portal-answers";
 import { passedOverText } from "@/lib/publish-skip-label";
 
@@ -43,6 +45,7 @@ const planningUrl = (code: keyof typeof PLANNING_ANSWERS) => answerUrl("/admin/p
 
 /** Display-cap for the critical list — the full set stays one click away in the roster. */
 const CRITICAL_LIST_CAP = 20;
+const STALE_LIST_CAP = 5;
 
 /** "away.2-overlap.1", as the action that fills a week writes it. */
 const passedOverIn = (query: unknown): PassedOver =>
@@ -70,8 +73,8 @@ export default async function PlanningPage({
   });
   const waitingMail = (category: "urgent" | "complaint") =>
     listInboundAdmin({ unhandledOnly: true, limit: 50, viewer: inboxFilter, category });
-  const [mayReadMail, c, report, staleShifts, urgentMail, complaints, demand] = await Promise.all([
-    hasPermission(session, "clients", "read"),
+  const [rights, c, report, staleShifts, urgentMail, complaints, demand] = await Promise.all([
+    effectivePermissionKeys(session),
     getPlannerCockpit(),
     getPlannerReport(),
     findStaleOpenShifts(new Date()),
@@ -201,7 +204,7 @@ export default async function PlanningPage({
         <section className="mt-6 rounded-lg border border-red-200 bg-red-50/50 p-4">
           <h2 className="font-ui text-[11px] uppercase tracking-[0.18em] text-red-800">Aandacht</h2>
           <ul className="mt-2 space-y-1.5">
-            {staleShifts.slice(0, 5).map((s) => (
+            {staleShifts.slice(0, STALE_LIST_CAP).map((s) => (
               <li key={s.shiftId} className="flex items-center justify-between gap-3">
                 <p className="min-w-0 truncate text-sm text-ink-900">
                   ⏳ {formatChefRole(s.role)} bij {s.client} staat al {s.openForHours}u open ({s.openSlots} plek
@@ -236,7 +239,7 @@ export default async function PlanningPage({
                   {m.fromName ?? m.fromEmail}
                   {m.subject ? ` — "${m.subject}"` : ""}
                 </p>
-                {mayReadMail ? (
+                {rights.has("clients.read") ? (
                   <Link
                     href="/admin/business/berichten"
                     className="shrink-0 rounded-full border border-red-300 px-3 py-1 font-ui text-[10px] font-medium uppercase tracking-[0.14em] text-red-800 hover:bg-red-100"
@@ -251,6 +254,21 @@ export default async function PlanningPage({
           </ul>
         </section>
       ) : null}
+
+      {/* Whoever has Vandaag reads it there. */}
+      {rights.has("cockpit.read") ? null : (
+        <PreparedWork
+          userId={session.user.id}
+          rights={rights}
+          page="/admin/planning"
+          alreadyShown={[
+            ...staleShifts.slice(0, STALE_LIST_CAP).map((s) => `open_shift:${s.shiftId}`),
+            ...c.open48h.slice(0, CRITICAL_LIST_CAP).map((s) => `open_shift:${s.id}`),
+          ]}
+          className="mt-6"
+        />
+      )}
+      <MyReminders userId={session.user.id} page="/admin/planning" className="mt-6" />
 
       <div className="mt-6 grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
         <OpsCard

@@ -40,16 +40,81 @@ export type Risk = {
   /** The first few it is about, to go on with. */
   diensten?: { shiftId: string; clientId: string; klant: string | null; wanneer: string }[];
   chefs?: { chefId: string; chef: string }[];
+  uren?: { hoursId: string; clientId: string; klant: string; chefId: string; chef: string; wachtOp: "klant" | "chef"; sinds: string }[];
 };
 const LISTED = 10;
+
+/**
+ * A paper that runs out within 30 days, or did, of a chef who is on a shift to come. Per paper the first
+ * shift, and the first one after its last day.
+ */
+export async function papersOfBookedChefs(now: Date) {
+  const in30d = amsterdamMidnightUtc(addDaysToKey(amsterdamDayKey(now), 31)); // through the 30th day
+  const rows = await db
+    .select({ chefId: chefs.id, chef: chefs.fullName, docType: chefDocuments.type, expiresAt: chefDocuments.expiresAt, shiftAt: shifts.startsAt })
+    .from(chefDocuments)
+    .innerJoin(chefs, eq(chefs.id, chefDocuments.chefId))
+    .innerJoin(placements, eq(placements.chefId, chefs.id))
+    .innerJoin(shifts, eq(shifts.id, placements.shiftId))
+    .where(
+      and(
+        lastDayMatters,
+        isNotNull(chefDocuments.expiresAt),
+        lt(chefDocuments.expiresAt, in30d),
+        inArray(placements.status, ["confirmed", "accepted"]),
+        gte(shifts.startsAt, now),
+      ),
+    )
+    .orderBy(asc(shifts.startsAt), asc(chefDocuments.id));
+  type Paper = Omit<(typeof rows)[number], "expiresAt"> & { expiresAt: Date; notValidAt: Date | null };
+  const papers = new Map<string, Paper>();
+  for (const r of rows) {
+    const key = `${r.chefId}|${r.docType}`;
+    const paper: Paper = papers.get(key) ?? { ...r, expiresAt: r.expiresAt!, notValidAt: null };
+    // On its last day it still counts.
+    if (amsterdamDayKey(r.shiftAt) > amsterdamDayKey(paper.expiresAt)) paper.notValidAt ??= r.shiftAt;
+    papers.set(key, paper);
+  }
+  return [...papers.values()];
+}
+
+/** Hours that hang: the client did not sign for 5 days, or the chef did not send them in for 3. Longest first. */
+export async function hoursThatHang(now: Date) {
+  const daysAgo = (days: number) => new Date(now.getTime() - days * 86_400_000);
+  const rows = await db
+    .select({
+      hoursId: shiftHours.id,
+      status: shiftHours.status,
+      clientId: clients.id,
+      client: clients.companyName,
+      chefId: chefs.id,
+      chef: chefs.fullName,
+      submittedAt: shiftHours.submittedAt,
+      createdAt: shiftHours.createdAt,
+    })
+    .from(shiftHours)
+    .innerJoin(clients, eq(clients.id, shiftHours.clientId))
+    .innerJoin(chefs, eq(chefs.id, shiftHours.chefId))
+    .where(
+      or(
+        and(eq(shiftHours.status, "submitted"), lt(shiftHours.submittedAt, daysAgo(5))),
+        and(eq(shiftHours.status, "draft"), lt(shiftHours.createdAt, daysAgo(3))),
+      ),
+    )
+    .orderBy(asc(shiftHours.id));
+  return rows
+    .map(({ status, submittedAt, createdAt, ...r }) =>
+      status === "submitted"
+        ? { ...r, waitsFor: "client" as const, since: submittedAt! }
+        : { ...r, waitsFor: "chef" as const, since: createdAt },
+    )
+    .sort((a, b) => a.since.getTime() - b.since.getTime());
+}
 
 export async function scanRisksForAi(now: Date): Promise<{ risks: Risk[]; count: number }> {
   const in2d = new Date(now.getTime() + 2 * 86_400_000);
   const today = amsterdamDayKey(now);
   const in7d = amsterdamMidnightUtc(addDaysToKey(today, 7));
-  const in30d = amsterdamMidnightUtc(addDaysToKey(today, 31)); // through the 30th day
-  const d5ago = new Date(now.getTime() - 5 * 86_400_000);
-  const d3ago = new Date(now.getTime() - 3 * 86_400_000);
 
   const s = alias(shifts, "s"); // the name report-definitions expects
 
@@ -67,31 +132,8 @@ export async function scanRisksForAi(now: Date): Promise<{ risks: Risk[]; count:
         ),
       )
       .orderBy(asc(s.startsAt)),
-    db
-      .select({ chefId: chefs.id, chef: chefs.fullName, docType: chefDocuments.type, expiresAt: chefDocuments.expiresAt, shiftAt: shifts.startsAt })
-      .from(chefDocuments)
-      .innerJoin(chefs, eq(chefs.id, chefDocuments.chefId))
-      .innerJoin(placements, eq(placements.chefId, chefs.id))
-      .innerJoin(shifts, eq(shifts.id, placements.shiftId))
-      .where(
-        and(
-          lastDayMatters,
-          isNotNull(chefDocuments.expiresAt),
-          lt(chefDocuments.expiresAt, in30d),
-          inArray(placements.status, ["confirmed", "accepted"]),
-          gte(shifts.startsAt, now),
-        ),
-      )
-      .orderBy(asc(shifts.startsAt)),
-    db
-      .select({ status: shiftHours.status })
-      .from(shiftHours)
-      .where(
-        or(
-          and(eq(shiftHours.status, "submitted"), lt(shiftHours.submittedAt, d5ago)),
-          and(eq(shiftHours.status, "draft"), lt(shiftHours.createdAt, d3ago)),
-        ),
-      ),
+    papersOfBookedChefs(now),
+    hoursThatHang(now),
   ]);
 
   const risks: Risk[] = [];
@@ -109,15 +151,9 @@ export async function scanRisksForAi(now: Date): Promise<{ risks: Risk[]; count:
   }
 
   if (expiringScheduled.length > 0) {
-    // one entry per (chef, doctype) — keep the soonest upcoming shift
-    const seen = new Set<string>();
-    const items: string[] = [];
-    for (const r of expiringScheduled) {
-      const key = `${r.chefId}|${r.docType}`;
-      if (seen.has(key)) continue;
-      seen.add(key);
-      items.push(`${r.chef} (${DOC_TYPE_NL[r.docType] ?? r.docType} verloopt ${r.expiresAt ? dayNl(r.expiresAt) : "?"}, dienst ${dayNl(r.shiftAt)})`);
-    }
+    const items = expiringScheduled.map(
+      (r) => `${r.chef} (${DOC_TYPE_NL[r.docType] ?? r.docType} verloopt ${dayNl(r.expiresAt)}, dienst ${dayNl(r.shiftAt)})`,
+    );
     risks.push({
       ernst: "hoog",
       soort: "verlopend document bij ingeroosterde chef",
@@ -126,14 +162,27 @@ export async function scanRisksForAi(now: Date): Promise<{ risks: Risk[]; count:
     });
   }
 
-  const submitted = stuckHours.filter((h) => h.status === "submitted").length;
-  const draft = stuckHours.filter((h) => h.status === "draft").length;
+  const submitted = stuckHours.filter((h) => h.waitsFor === "client").length;
+  const draft = stuckHours.length - submitted;
   if (submitted > 0 || draft > 0) {
     const parts = [
       submitted > 0 ? `${submitted} > 5 dagen niet getekend door de klant` : "",
       draft > 0 ? `${draft} > 3 dagen niet ingediend door de chef` : "",
     ].filter(Boolean);
-    risks.push({ ernst: "middel", soort: "vastgelopen uren", melding: `Urenregels blijven hangen: ${parts.join(", ")}.` });
+    risks.push({
+      ernst: "middel",
+      soort: "vastgelopen uren",
+      melding: `Urenregels blijven hangen: ${parts.join(", ")}.`,
+      uren: stuckHours.slice(0, LISTED).map((h) => ({
+        hoursId: h.hoursId,
+        clientId: h.clientId,
+        klant: h.client,
+        chefId: h.chefId,
+        chef: h.chef,
+        wachtOp: h.waitsFor === "client" ? "klant" : "chef",
+        sinds: dayNl(h.since),
+      })),
+    });
   }
 
   risks.sort((a, b) => (a.ernst === b.ernst ? 0 : a.ernst === "hoog" ? -1 : 1));

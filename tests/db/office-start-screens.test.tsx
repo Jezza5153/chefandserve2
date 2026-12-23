@@ -5,8 +5,9 @@ import { test, type TestContext } from "node:test";
 import DashboardPage from "@/app/(admin)/admin/business/page";
 import PlanningPage from "@/app/(admin)/admin/planning/page";
 import { db } from "@/lib/db/client";
-import { chefAvailability, chefDocuments, clientSubmissions, inboundMessages, inboxAccess, inboxes, payrollBatches } from "@/lib/db/schema";
+import { chefAvailability, chefDocuments, clientSubmissions, inboundMessages, inboxAccess, inboxes, payrollBatches, ratings } from "@/lib/db/schema";
 import { amsterdamDayKey, parseDutchDateTime } from "@/lib/dutch-time";
+import { env } from "@/lib/env";
 
 import { useDatabase } from "../_support/db";
 import { makeChef, makeClient, makeHours, makeJob, makePlacement, makeShift, redirectOf, signIn } from "../_support/factories";
@@ -232,4 +233,26 @@ test("filling the week from Planning says who was passed over and why", async ()
   const query = Object.fromEntries(new URL(url, "https://x.test").searchParams);
   const after = words(await show(await PlanningPage({ searchParams: Promise.resolve(query) }), "/admin/planning"));
   assert.match(after, /0 van 1 open plekken hebben nu een concept\. 1 chef overgeslagen: te weinig rust of te veel uren\./);
+});
+
+test("'Klaar voor jou' gives somebody who only sees Vandaag no link either, and says nothing twice", async (t) => {
+  at(t, "2027-07-08", "12:00");
+  const settings = env as { AI_PREPARED_ENABLED?: string };
+  settings.AI_PREPARED_ENABLED = "true";
+  t.after(() => void delete settings.AI_PREPARED_ENABLED);
+  const { client, chef } = await makeJob({ shift: { startsAt: dutch("2027-07-01", "18:00") }, placement: { status: "completed" } });
+  await db.insert(ratings).values({ clientId: client.id, chefId: chef.id, stars: 1, createdAt: dutch("2027-07-07", "10:00") });
+  const noted = await makeChef();
+  await db.insert(ratings).values({ chefId: noted.id, stars: 1, createdAt: dutch("2027-07-07", "10:00") });
+  // Tomorrow, and open for two days: that is in the signals already.
+  const near = await makeClient();
+  await makeShift({ clientId: near.id, startsAt: dutch("2027-07-09", "18:00"), createdAt: dutch("2027-07-06", "10:00") });
+
+  const block = async () => /Klaar voor jou<.*?<\/section>/.exec(await vandaag())![0];
+  await signIn({ role: "meekijker", grants: ["cockpit.read"] });
+  assert.ok(words(await block()).includes(`${client.companyName} gaf ${chef.fullName} 1 ster.`));
+  assert.ok(!(await block()).includes(noted.fullName), "a low mark of the office itself is no call to make");
+  assert.deepEqual(links(await block()), []);
+  assert.ok(!(await block()).includes(near.companyName));
+  assert.ok(words(await vandaag()).includes(near.companyName));
 });
