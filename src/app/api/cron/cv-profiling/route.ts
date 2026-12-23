@@ -5,10 +5,11 @@
  * them as pending suggestions for owner/chef review (the same path the
  * chefs.enrich_from_cv tool uses). The planner/owner reviews; nothing is applied.
  *
- * Idempotent: a CV is read once. writeCvSuggestions skips fields already decided
- * for the same CV version (sourceHash) and supersedes stale pending rows, so
- * re-fires are harmless. Dark-launched: no-op unless CV_AI_PROFILING_ENABLED=true. Bounded to
- * MAX_CHEFS per run (model rate + maxDuration). Auth: Bearer CRON_SECRET.
+ * Idempotent: a CV is read once, and one that keeps failing is left alone after a few
+ * tries. writeCvSuggestions skips fields already decided for the same CV version
+ * (sourceHash) and supersedes stale pending rows, so re-fires are harmless.
+ * Dark-launched: no-op unless CV_AI_PROFILING_ENABLED=true. Bounded to MAX_CHEFS per
+ * run (model rate + maxDuration). Auth: Bearer CRON_SECRET.
  */
 import { timingSafeEqual } from "node:crypto";
 
@@ -16,7 +17,7 @@ import { NextResponse } from "next/server";
 
 import { aiEnabled, cvProfilingEnabled } from "@/lib/ai/config";
 import { aiReady } from "@/lib/ai/read-model/assistant-ready";
-import { chefsWithNewCv, extractChefProfileFromCv } from "@/lib/ai/read-model/chef-cv-extract";
+import { chefsWithNewCv, countFailedCv, extractChefProfileFromCv } from "@/lib/ai/read-model/chef-cv-extract";
 import { writeCvSuggestions } from "@/lib/domain/profile-suggestions";
 import { env } from "@/lib/env";
 
@@ -64,7 +65,11 @@ export async function GET(req: Request): Promise<Response> {
         return NextResponse.json({ ok: false, error: state.detail, suggestionsWritten: suggested }, { status: 502 });
       }
       withCv++;
-      const { written } = await writeCvSuggestions(chefId, extract, null);
+      const { written } = await writeCvSuggestions(chefId, extract, null).catch(async (err: unknown) => {
+        // The answer was paid for and is lost, so this was a try too.
+        await countFailedCv(chefId, extract.documentId);
+        throw err;
+      });
       suggested += written;
     } catch {
       // one chef's bad CV must never wedge the sweep

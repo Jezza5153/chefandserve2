@@ -14,14 +14,16 @@
  *   - what went wrong with the CV, the storage or the model is in the answer, so a
  *     worker/tool can say it and continue.
  *
- * Every CV costs a call, so it is read once. What came of it is in the audit log, by document.
+ * Every CV costs a call, so it is read once. What came of it is in the audit log, by document. One
+ * that fails is tried again, until it failed `MAX_TRIES` times.
  */
 import { createHash } from "node:crypto";
 
-import { and, desc, eq, exists, inArray, isNotNull, isNull, ne, notExists, sql } from "drizzle-orm";
+import { and, count, desc, eq, exists, inArray, isNotNull, isNull, ne, notExists, sql } from "drizzle-orm";
 import { z } from "zod";
 
 import { REDACTION_VERSION, redact } from "@/lib/ai/rag/redact";
+import { aiProvider } from "@/lib/ai/config";
 import { aiReady } from "@/lib/ai/read-model/assistant-ready";
 import { askForJson } from "@/lib/ai/runtime/provider";
 import { recordAuditCore } from "@/lib/audit";
@@ -49,7 +51,7 @@ export type CvExtractResult = {
   fields: CvExtractedFields;
 };
 
-/** `failed`: it is not about this CV, so trying again later can work. */
+/** `failed`: it was not read, by the storage, the model or the CV itself. Later it can work, until it failed too often. */
 export type CvReading =
   | ({ ok: true } & CvExtractResult)
   | { ok: false; reason: "no_cv" | "unreadable" | "already_read" | "failed"; message: string };
@@ -95,15 +97,54 @@ const usableCv = and(eq(chefDocuments.type, "cv"), isNull(chefDocuments.deletedA
 /** The lines in the audit log of a CV that was read, with or without something in it. */
 const READ = "ai.cv_suggestions_written"; // by writeCvSuggestions()
 const UNREADABLE = "ai.cv_unreadable";
-const readingOf = (chefId: unknown, documentId: unknown) =>
+/** One try that went wrong because of this CV. */
+const FAILED = "ai.cv_failed";
+const MAX_TRIES = 3;
+const linesOf = (chefId: unknown, documentId: unknown, actions: string[]) =>
   and(
     eq(auditLog.resource, "chefs"),
     sql`${auditLog.resourceId} = ${chefId}`,
-    inArray(auditLog.action, [READ, UNREADABLE]),
+    inArray(auditLog.action, actions),
     sql`${auditLog.after}->>'documentId' = ${documentId}`,
   );
 
-/** Chefs who uploaded a CV themselves and whose last CV was never read, newest first. */
+/**
+ * Counts a try. Only for what is wrong with this one CV: never when the credit is used up, a key does
+ * not work or a service is down, because then every CV fails and all of them are tried again.
+ */
+export async function countFailedCv(chefId: string, documentId: string): Promise<void> {
+  await recordAuditCore({ userId: null, action: FAILED, resource: "chefs", resourceId: chefId, after: { documentId } });
+}
+
+/** How this CV went before: read, without text, or failed too often. Null: it can still be tried. */
+async function earlierReading(chefId: string, documentId: string): Promise<{ action: string; at: Date } | null> {
+  const lines = await db
+    .select({ action: auditLog.action, at: auditLog.createdAt })
+    .from(auditLog)
+    .where(linesOf(chefId, documentId, [READ, UNREADABLE, FAILED]))
+    .orderBy(desc(auditLog.createdAt));
+  const read = lines.find((line) => line.action !== FAILED);
+  return read ?? (lines.length >= MAX_TRIES ? lines[0]! : null);
+}
+
+/** The CV that a chef has now. */
+async function lastCv(chefId: string): Promise<{ id: string; r2Key: string } | undefined> {
+  const [doc] = await db
+    .select({ id: chefDocuments.id, r2Key: chefDocuments.r2Key })
+    .from(chefDocuments)
+    .where(and(usableCv, eq(chefDocuments.chefId, chefId)))
+    .orderBy(desc(chefDocuments.createdAt))
+    .limit(1);
+  return doc;
+}
+
+/** The last CV of this chef failed so often that it is not tried by itself any more: a person has to look. */
+export async function cvKeepsFailing(chefId: string): Promise<boolean> {
+  const doc = await lastCv(chefId);
+  return doc !== undefined && (await earlierReading(chefId, doc.id))?.action === FAILED;
+}
+
+/** Chefs who uploaded a CV themselves and whose last CV was never read and can still be tried, newest first. */
 export async function chefsWithNewCv(limit: number): Promise<string[]> {
   const last = db
     .selectDistinctOn([chefDocuments.chefId], {
@@ -129,7 +170,8 @@ export async function chefsWithNewCv(limit: number): Promise<string[]> {
             .from(chefDocuments)
             .where(and(usableCv, eq(chefDocuments.chefId, chefs.id), eq(chefDocuments.uploadedBy, chefs.userId))),
         ),
-        notExists(db.select({ id: auditLog.id }).from(auditLog).where(readingOf(last.chefId, last.id))),
+        notExists(db.select({ id: auditLog.id }).from(auditLog).where(linesOf(last.chefId, last.id, [READ, UNREADABLE]))),
+        sql`${db.select({ tries: count() }).from(auditLog).where(linesOf(last.chefId, last.id, [FAILED]))} < ${MAX_TRIES}`,
       ),
     )
     .orderBy(desc(last.createdAt))
@@ -179,28 +221,23 @@ const JSON_SCHEMA = {
 
 const no = (reason: Exclude<CvReading, { ok: true }>["reason"], message: string): CvReading => ({ ok: false, reason, message });
 const NO_TEXT = "In het CV staat geen tekst die ik kan lezen, bijvoorbeeld omdat het een foto of scan is. Vraag om een pdf met tekst.";
+const KEEPS_FAILING = "Het lezen van dit CV is drie keer mislukt. Open het zelf, of vraag om een ander bestand.";
+const NOT_NOW = "Het taalmodel kon het CV nu niet lezen. Er is niets veranderd. Probeer het later opnieuw.";
 
-/** Read the last CV of a chef. One that was read before only with `again`. */
+/** Read the last CV of a chef. One that was read before, or that failed too often, only with `again`. */
 export async function extractChefProfileFromCv(chefId: string, { again = false } = {}): Promise<CvReading> {
   const state = await aiReady();
   if (!state.ready) return no("failed", state.detail);
+  // The stand-in without a model answers nothing here, and that is not a try.
+  if (aiProvider() === "fake") return no("failed", "Zonder taalmodel is een CV niet te lezen.");
   if (!r2IsConfigured()) return no("failed", "De bestandsopslag is niet ingesteld, dus het CV is niet te openen.");
 
-  const [doc] = await db
-    .select({ id: chefDocuments.id, r2Key: chefDocuments.r2Key })
-    .from(chefDocuments)
-    .where(and(usableCv, eq(chefDocuments.chefId, chefId)))
-    .orderBy(desc(chefDocuments.createdAt))
-    .limit(1);
-  if (!doc?.r2Key) return no("no_cv", "Deze chef heeft geen CV in zijn dossier.");
+  const doc = await lastCv(chefId);
+  if (!doc) return no("no_cv", "Deze chef heeft geen CV in zijn dossier.");
 
   if (!again) {
-    const [before] = await db
-      .select({ action: auditLog.action, at: auditLog.createdAt })
-      .from(auditLog)
-      .where(readingOf(chefId, doc.id))
-      .orderBy(desc(auditLog.createdAt))
-      .limit(1);
+    const before = await earlierReading(chefId, doc.id);
+    if (before?.action === FAILED) return no("failed", KEEPS_FAILING);
     if (before?.action === UNREADABLE) return no("unreadable", NO_TEXT);
     if (before) {
       const day = formatDutchDay(before.at, { day: "numeric", month: "long", year: "numeric" });
@@ -208,8 +245,10 @@ export async function extractChefProfileFromCv(chefId: string, { again = false }
     }
   }
 
-  const bytes = await getObjectBytes(doc.r2Key).catch((err: unknown) => {
+  const bytes = await getObjectBytes(doc.r2Key).catch(async (err: unknown) => {
     console.error("[ai] CV not fetched:", err instanceof Error ? err.message : err);
+    // The name of the storage for a file that is not there. Any other error is about the storage itself.
+    if (err instanceof Error && err.name === "NoSuchKey") await countFailedCv(chefId, doc.id);
     return null;
   });
   if (!bytes) return no("failed", "Het CV is nu niet op te halen uit de bestandsopslag. Probeer het later opnieuw.");
@@ -224,26 +263,19 @@ export async function extractChefProfileFromCv(chefId: string, { again = false }
     `Toegestane vakniveaus: ${VAK.join(", ")}.\n` +
     `Toegestane segmenten: ${SEG.join(", ")}.\n\n<cv>\n${redacted}\n</cv>`;
 
-  let parsed: z.infer<typeof ResultSchema>;
+  let answer: unknown;
   try {
-    parsed = ResultSchema.parse(
-      await askForJson({ job: "cv", systemPrompt: SYSTEM_PROMPT, question: userMsg, schema: JSON_SCHEMA }),
-    );
+    answer = await askForJson({ job: "cv", systemPrompt: SYSTEM_PROMPT, question: userMsg, schema: JSON_SCHEMA });
   } catch {
-    return no("failed", "Het taalmodel kon het CV nu niet lezen. Er is niets veranderd. Probeer het later opnieuw.");
+    // The supplier did not answer: no credit, a wrong key or a bad moment. That says nothing about this CV.
+    return no("failed", NOT_NOW);
+  }
+  const parsed = ResultSchema.safeParse(answer);
+  if (!parsed.success) {
+    await countFailedCv(chefId, doc.id);
+    return no("failed", NOT_NOW);
   }
 
-  return {
-    ok: true,
-    documentId: doc.id,
-    sourceHash: hashOf(redacted),
-    confidence: parsed.confidence,
-    fields: {
-      vakniveau: parsed.vakniveau,
-      segments: parsed.segments,
-      specialties: parsed.specialties,
-      languages: parsed.languages,
-      yearsExperience: parsed.yearsExperience,
-    },
-  };
+  const { confidence, ...fields } = parsed.data;
+  return { ok: true, documentId: doc.id, sourceHash: hashOf(redacted), confidence, fields };
 }

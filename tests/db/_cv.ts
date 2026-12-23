@@ -1,4 +1,4 @@
-/** File storage with a few CVs. Any other file is not there. Import this first. */
+/** File storage with a few CVs. Any other file is not there, and dicht.pdf is refused. Import this first. */
 import { stubModule } from "../_support/preload";
 
 /** A PDF of one page with this text on it. */
@@ -31,8 +31,11 @@ const files: Record<string, string> = {
 stubModule("@/lib/r2", {
   r2IsConfigured: () => true,
   getObjectBytes: async (key: string) => {
-    const text = files[key.split("/").at(-1)!];
-    if (text === undefined) throw new Error(`no file ${key}`);
+    const file = key.split("/").at(-1)!;
+    const text = files[file];
+    if (text === undefined) {
+      throw Object.assign(new Error(`no file ${key}`), { name: file === "dicht.pdf" ? "AccessDenied" : "NoSuchKey" });
+    }
     return pdf(text);
   },
 });

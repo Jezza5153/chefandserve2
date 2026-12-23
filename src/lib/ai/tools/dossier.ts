@@ -1,18 +1,15 @@
 /**
  * dossier tools — "wat weten we eigenlijk over X?"
  *
- * The findability audit's core gap: 213 chef- and 47 klant-notities (the migrated
- * ShiftManager cards: intakes, voorkeuren, karakter, tarief-historie, favorieten en
- * blacklists mét reden) were reachable ONLY through `knowledge.search`, i.e. only when
- * embeddings exist. They did not. This pair reads the notes column straight off the row —
- * no index, no OpenAI, always available.
+ * The notes of a chef or client, straight from the row: what came over from the old system (intakes,
+ * voorkeuren, tarief-historie, favorieten en blacklists mét reden) and what was typed there since.
+ * No index and no model, so always available. `knowledge.search` looks over everybody at once.
  *
- * OWNER SURFACE ONLY. The notes blob is Maarten's internal judgment layer: it names other
- * klanten, quotes conflicts, and records rates. `permission` is chefs.read / clients.read
- * (owner + planner in the RBAC catalogue) and neither tool is exposed in the chef- or
- * klant-portal registries. PII inside the text is redacted before it leaves this module —
- * the model never needs the phone number that happens to sit in an old note (contact
- * details have their own tools: chefs.reachability / clients.reachability).
+ * OFFICE ONLY. The notes are internal: they name other klanten, quote conflicts, and record rates.
+ * `permission` is chefs.read / clients.read, and neither tool is in the lists of the chef and klant
+ * portals. PII inside the text is redacted before it leaves this module: the model never needs the
+ * phone number that happens to sit in an old note (contact details have their own tools:
+ * chefs.reachability / clients.reachability).
  */
 import { and, eq, isNull } from "drizzle-orm";
 import { z } from "zod";
@@ -20,28 +17,109 @@ import { z } from "zod";
 import { db } from "@/lib/db/client";
 import { chefs, clients } from "@/lib/db/schema";
 import { getLegacyForClient } from "@/lib/domain/legacy-ops";
+import { splitOldDossier, type OldPart } from "@/lib/domain/old-dossier";
+import { formatDutchDay } from "@/lib/dutch-time";
 import { chefIdField, clientIdField } from "@/lib/ai/tools/fields";
 import { kopieVan, maandNl } from "@/lib/ai/tools/legacy-ops";
 import { defineTool } from "@/lib/ai/tools/registry";
 import { redact } from "@/lib/ai/rag/redact";
 
-/** Notes blobs run to a few KB; the tool-result truncator would cut mid-sentence. */
-const MAX_CHARS = 4000;
+/** An answer of a tool gets 6,000 characters; the rest is for the name, the counts and the marks of JSON. */
+const ROOM = 4500;
+/** So much of one long note, or of the text that stands before the old notes. More when there is room left. */
+const MOST_OF_ONE = 1400;
+/** Shorter than this a cut note says nothing. */
+const LEAST_OF_ONE = 200;
+const CUT = " … (ingekort)";
 
-function shape(notes: string | null): { text: string; truncated: boolean; newestDate: string | null } {
-  const raw = (notes ?? "").trim();
-  if (!raw) return { text: "", truncated: false, newestDate: null };
-  const { text } = redact(raw); // redact the FULL text, then truncate — never the reverse
-  // The injected blocks list notes newest-first, so the first date in the text is the
-  // most recent one. Handing it back lets the model age its answer ("uit juni 2023")
-  // instead of being told to date a note it has no date for.
-  const newestDate =
-    text.match(/\b(\d{4}-\d{2}-\d{2})\b/)?.[1] ??
-    text.match(/\b(\d{2}\/\d{2}\/\d{4})\b/)?.[1] ??
-    null;
-  return text.length > MAX_CHARS
-    ? { text: `${text.slice(0, MAX_CHARS)}\n…(ingekort — de nieuwste notities staan bovenaan)`, truncated: true, newestDate }
-    : { text, truncated: false, newestDate };
+/** Cut between two words, unless the last one goes on and on. Never through the middle of one sign. */
+const cut = (text: string, room: number) =>
+  text.length <= room ? text : text.slice(0, room - CUT.length).replace(/\s+\S{0,40}$|[\uD800-\uDBFF]$/, "") + CUT;
+const lengthOf = (lines: string[]) => lines.join("\n").length;
+
+/** The first ones, until the room is used. */
+function firstOf(lines: string[], room: number, most: number): string[] {
+  const shown: string[] = [];
+  for (const line of lines) {
+    const next = [...shown, cut(line, most)];
+    if (lengthOf(next) > room) break;
+    shown.push(next.at(-1)!);
+  }
+  return shown;
+}
+
+/** All of them, the long ones cut at the same length. When they are too many, the first ones. */
+function shareOf(lines: string[], room: number): string[] {
+  for (let most = Math.floor(room); most > LEAST_OF_ONE; most -= 50) {
+    const shown = lines.map((line) => cut(line, most));
+    if (lengthOf(shown) <= room) return shown;
+  }
+  return firstOf(lines, room, LEAST_OF_ONE);
+}
+
+const dayOf = (key: string) => formatDutchDay(key, { day: "numeric", month: "long", year: "numeric" });
+const by = (author: string | null) => (author ? ` (${author})` : "");
+
+function lineOf({ notedOn, author, body, below }: OldPart): string {
+  if (notedOn) return `• ${dayOf(notedOn)}${by(author)}: ${body}`;
+  const under = below ? `, stond onder de notitie van ${below.notedOn ? dayOf(below.notedOn) : "een onbekende dag"}${by(below.author)}` : "";
+  return `• Datum niet bekend${by(author)}${under}: ${body}`;
+}
+
+/** What the model gets of the notes, and the sentence that says how much there is and how old. */
+function shape(name: string, notes: string | null, page: "chefpagina" | "klantpagina") {
+  // The whole text first: a phone number may stand right where a note is cut.
+  const { own, parts } = splitOldDossier(redact(notes ?? "").text);
+  const dated = parts.filter((p) => p.notedOn).sort((a, b) => b.notedOn!.localeCompare(a.notedOn!));
+  // Agreements, briefing and blacklist go before text that only stood under a note.
+  const undated = parts.filter((p) => !p.notedOn).sort((a, b) => Number(a.below !== null) - Number(b.below !== null));
+
+  const datedLines = dated.map(lineOf);
+  const undatedLines = undated.map(lineOf);
+  const spare = ROOM - lengthOf([...datedLines, ...undatedLines]) - 1;
+  const general = own ? cut(`Algemene notitie, datum niet bekend: ${own}`, Math.max(MOST_OF_ONE, spare)) : "";
+  // One less for each of the two line breaks between the three.
+  const room = ROOM - general.length - 2;
+  // Half for each, and what one does not need goes to the other: a long history may not push out the briefing.
+  const withoutDay = shareOf(undatedLines, Math.max(room / 2, room - lengthOf(datedLines)));
+  const free = room - lengthOf(withoutDay);
+  const newest = firstOf(datedLines, free, MOST_OF_ONE);
+  // When every note is in, the long ones share what is left.
+  const shown = [...(newest.length < datedLines.length ? newest : shareOf(datedLines, free)), ...withoutDay];
+
+  const lines = general ? [general, ...shown] : shown;
+  const shortened = lines.filter((line) => line.endsWith(CUT)).length;
+  const left = parts.length - shown.length;
+  const newestNoteDate = dated[0]?.notedOn ?? null;
+
+  const sentences: string[] = [];
+  if (parts.length === 1) {
+    sentences.push(`Dossier van ${name}: 1 notitie, ${newestNoteDate ? `van ${dayOf(newestNoteDate)}` : "zonder datum"}.`);
+  } else if (parts.length > 1) {
+    const age = !newestNoteDate
+      ? "allemaal zonder datum"
+      : `de nieuwste van ${dayOf(newestNoteDate)}${undated.length > 0 ? `, ${undated.length} zonder datum` : ""}`;
+    sentences.push(`Dossier van ${name}: ${parts.length} notities, ${age}.`);
+    sentences.push(left > 0 ? `Ik laat er ${shown.length} zien.` : "Ik laat ze allemaal zien.");
+  }
+  if (general) {
+    sentences.push(parts.length > 0 ? "Er staat ook een algemene notitie bij, zonder datum." : `Dossier van ${name}: een algemene notitie, zonder datum.`);
+  }
+  if (shortened > 0) sentences.push(`${shortened === 1 ? "Eén tekst is" : `${shortened} teksten zijn`} ingekort.`);
+  if (left > 0 || shortened > 0) sentences.push(`Alles staat op de ${page}.`);
+  if (lines.length > 0) sentences.push("Zeg bij wat je aanhaalt van wanneer het is, of dat de datum niet bekend is.");
+
+  return {
+    summary: sentences.join(" "),
+    data: {
+      notes: lines.join("\n"),
+      noteCount: parts.length,
+      shownCount: shown.length,
+      undatedCount: undated.length,
+      truncated: left > 0 || shortened > 0,
+      newestNoteDate,
+    },
+  };
 }
 
 export const chefsDossier = defineTool({
@@ -60,12 +138,10 @@ export const chefsDossier = defineTool({
       .where(and(eq(chefs.id, input.chefId), isNull(chefs.deletedAt)))
       .limit(1);
     if (!row) throw new Error("deze chef bestaat niet (meer)");
-    const { text, truncated, newestDate } = shape(row.notes);
+    const { summary, data } = shape(row.name, row.notes, "chefpagina");
     return {
-      data: { name: row.name, vakniveau: row.vakniveau, city: row.city, notes: text, truncated, newestNoteDate: newestDate },
-      summary: text
-        ? `Dossier van ${row.name}${truncated ? " (ingekort)" : ""} — vat samen wat relevant is voor de vraag en zeg erbij hoe oud een notitie is.`
-        : `Over ${row.name} is nog niets genoteerd. Zeg dat eerlijk in plaats van te gokken.`,
+      data: { name: row.name, vakniveau: row.vakniveau, city: row.city, ...data },
+      summary: summary || `Over ${row.name} is nog niets genoteerd. Zeg dat eerlijk in plaats van te gokken.`,
     };
   },
 });
@@ -85,7 +161,7 @@ export const clientsDossier = defineTool({
       .where(and(eq(clients.id, input.clientId), isNull(clients.deletedAt)))
       .limit(1);
     if (!row) throw new Error("deze klant bestaat niet (meer)");
-    const { text, truncated, newestDate } = shape(row.notes);
+    const { summary, data } = shape(row.name, row.notes, "klantpagina");
     // The archive line belongs in the dossier, not only on the admin page: without it
     // "vertel me over Hotel X" answers with nothing for a klant we served for four years.
     const oud = await getLegacyForClient(input.clientId);
@@ -100,13 +176,11 @@ export const clientsDossier = defineTool({
         name: row.name,
         city: row.city,
         segment: row.segment,
-        notes: text,
-        truncated,
-        newestNoteDate: newestDate,
+        ...data,
         oudeSysteem: oud,
       },
-      summary: text
-        ? `Dossier van ${row.name}${truncated ? " (ingekort)" : ""} — vat samen wat relevant is voor de vraag; noem blacklist-redenen alleen als er naar gevraagd wordt.${oudRegel ? ` ${oudRegel} Tel dat NOOIT op bij de cijfers van dit systeem.` : ""}`
+      summary: summary
+        ? `${summary} Noem blacklist-redenen alleen als er naar gevraagd wordt.${oudRegel ? ` ${oudRegel} Tel dat NOOIT op bij de cijfers van dit systeem.` : ""}`
         : oudRegel
           ? `Over ${row.name} staat hier nog geen notitie, maar het is geen onbekende: ${oudRegel} Zeg dat zo — niet "we weten niets".`
           : `Over ${row.name} is nog niets genoteerd. Zeg dat eerlijk in plaats van te gokken.`,
