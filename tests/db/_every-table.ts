@@ -36,10 +36,11 @@ type Fill = {
   set: Record<string, Row>;
 };
 
-/** These name exactly one piece of work. */
+/** These name exactly one piece of work, or one person. */
 const ONE_SOURCE: Fill["set"] = {
   payroll_batch_lines: { expenseClaimId: null, correctionId: null },
   chef_invoice_items: { expenseClaimId: null, correctionId: null },
+  dossier_notes: { clientId: null },
 };
 
 /** One row in every table, all linked to each other. Returns the rows by table name. */

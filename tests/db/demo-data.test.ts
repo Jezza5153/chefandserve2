@@ -6,14 +6,17 @@ import { eq } from "drizzle-orm";
 
 import { db } from "@/lib/db/client";
 import {
+  aiFacts,
   chefExpenseClaims,
   chefInvoiceItems,
   chefInvoices,
   chefs,
   clients,
+  dossierNotes,
   invoiceLines,
   invoicePayments,
   invoices,
+  officeReminders,
   payrollBatches,
   payrollBatchLines,
   placements,
@@ -86,6 +89,27 @@ test("demo rows go with everything on them, a draft invoice too, and real rows s
   assert.equal((await db.select().from(chefs).where(eq(chefs.id, real.chef.id))).length, 1);
 });
 
+test("notes, facts and reminders of demo people are counted and go too, and real ones stay", async () => {
+  const { demo, real } = await world();
+  const login = (await db.select().from(users))[0]!;
+  const planner = await makeUser();
+  const fact = { kind: "fact", status: "active", source: "office", decidedAt: day } as const;
+  await db.insert(dossierNotes).values([
+    { chefId: demo.chef.id, body: "demo" }, { clientId: demo.client.id, body: "demo" }, { chefId: real.chef.id, body: "echt" },
+  ]);
+  await db.insert(aiFacts).values([
+    { ...fact, statement: "demo", statementNorm: "demo", clientId: demo.client.id },
+    { ...fact, statement: "demo", statementNorm: "demo", kind: "preference", personalTo: login.id },
+    { ...fact, statement: "echt", statementNorm: "echt", clientId: real.client.id },
+  ]);
+  await db.insert(officeReminders).values([{ userId: login.id, body: "demo" }, { userId: planner.id, body: "echt" }]);
+  const res = await clearDemoData({ execute: true });
+  assert.deepEqual([res.removed, res.found.notes, res.found.facts, res.found.reminders], [true, 2, 2, 1]);
+  assert.deepEqual((await db.select().from(dossierNotes)).map((n) => n.body), ["echt"]);
+  assert.deepEqual((await db.select().from(aiFacts)).map((f) => f.statement), ["echt"]);
+  assert.deepEqual((await db.select().from(officeReminders)).map((r) => r.body), ["echt"]);
+});
+
 test("a sent invoice or a demo chef on a real shift stops everything", async () => {
   const { demo, real } = await world();
   await invoiceFor(demo.client.id, "sent");
@@ -142,5 +166,5 @@ test("money that moved stops everything, and says what it is about", async () =>
 
 test("without demo data nothing happens", async () => {
   const res = await clearDemoData({ execute: true });
-  assert.deepEqual(Object.values(res.found), Array(10).fill(0));
+  assert.deepEqual(Object.values(res.found), Array(13).fill(0));
 });

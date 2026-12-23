@@ -128,6 +128,7 @@ async function main() {
               }
             }
           }
+          // Notes and facts of the office about the chef go along too.
           await sql`DELETE FROM chefs WHERE id = ${c.id}`;
           await audit("retention.purge_executed", "chefs", c.id, { documents: docs.length });
           totalPurged++;
@@ -267,7 +268,7 @@ async function main() {
           SELECT id FROM ai_threads
           WHERE surface = ANY(${surfaces}) AND (last_used_at + ${period}::interval) < now()
         ), emptied AS (
-          UPDATE ai_actions SET input = NULL, preview = NULL, result = NULL, fingerprint = NULL
+          UPDATE ai_actions SET input = NULL, preview = NULL, result = NULL, fingerprint = NULL, undo = NULL
           WHERE thread_id IN (SELECT id FROM old)
         )
         DELETE FROM ai_threads WHERE id IN (SELECT id FROM old)
@@ -294,6 +295,89 @@ async function main() {
         DELETE FROM notifications WHERE (created_at + ${period}::interval) < now() RETURNING id
       `) as Array<{ id: string }>;
       await audit("retention.notifications_pruned", "notifications", null, { deleted: deleted.length, period });
+      totalPurged += deleted.length;
+    }
+  }
+
+  // ===== strategy 8: ai_actions.undo (the old values that could still be put back) =====
+  // Until the time that stands with it; without one nobody can use it. The row itself stays, as proof.
+  {
+    const late = (await sql`
+      SELECT count(*)::int AS n FROM ai_actions WHERE undo IS NOT NULL AND (undo_until > now()) IS NOT TRUE
+    `) as Array<{ n: number }>;
+    const n = Number(late[0]?.n ?? 0);
+    totalCandidates += n;
+    log(`retention: ai_actions — ${n} undo(s) past their time`);
+
+    if (!DRY_RUN && n > 0) {
+      const emptied = (await sql`
+        UPDATE ai_actions SET undo = NULL WHERE undo IS NOT NULL AND (undo_until > now()) IS NOT TRUE RETURNING id
+      `) as Array<{ id: string }>;
+      await audit("retention.ai_undo_emptied", "ai_actions", null, { emptied: emptied.length });
+      totalPurged += emptied.length;
+    }
+  }
+
+  // ===== strategy 9: ai_facts (what the office remembered and no longer counts) =====
+  // Refused, replaced, withdrawn, never answered, or past its last day. What counts stays.
+  // Default 1 year; override via a retention_policy.
+  {
+    const period = getPeriod(policies, "ai_facts") ?? "1 year";
+    const old = (await sql`
+      SELECT count(*)::int AS n FROM ai_facts
+      WHERE (status <> 'active' AND (updated_at + ${period}::interval) < now()) OR (valid_until + ${period}::interval) < now()
+    `) as Array<{ n: number }>;
+    const n = Number(old[0]?.n ?? 0);
+    totalCandidates += n;
+    log(`retention: ai_facts — ${n} not counting for ${period}`);
+
+    if (!DRY_RUN && n > 0) {
+      const deleted = (await sql`
+        DELETE FROM ai_facts
+        WHERE (status <> 'active' AND (updated_at + ${period}::interval) < now()) OR (valid_until + ${period}::interval) < now()
+        RETURNING id
+      `) as Array<{ id: string }>;
+      await audit("retention.ai_facts_pruned", "ai_facts", null, { deleted: deleted.length, period });
+      totalPurged += deleted.length;
+    }
+  }
+
+  // ===== strategy 10: office_reminders (ticked off) =====
+  // An open one stays, however old. Default 1 year; override via a retention_policy.
+  {
+    const period = getPeriod(policies, "office_reminders") ?? "1 year";
+    const old = (await sql`
+      SELECT count(*)::int AS n FROM office_reminders WHERE (done_at + ${period}::interval) < now()
+    `) as Array<{ n: number }>;
+    const n = Number(old[0]?.n ?? 0);
+    totalCandidates += n;
+    log(`retention: office_reminders — ${n} ticked off more than ${period} ago`);
+
+    if (!DRY_RUN && n > 0) {
+      const deleted = (await sql`
+        DELETE FROM office_reminders WHERE (done_at + ${period}::interval) < now() RETURNING id
+      `) as Array<{ id: string }>;
+      await audit("retention.office_reminders_pruned", "office_reminders", null, { deleted: deleted.length, period });
+      totalPurged += deleted.length;
+    }
+  }
+
+  // ===== strategy 11: rate_limits (counters of tries, by hashed key) =====
+  // No counter looks back longer than two hours. Default 7 days; override via a retention_policy.
+  {
+    const period = getPeriod(policies, "rate_limits") ?? "7 days";
+    const old = (await sql`
+      SELECT count(*)::int AS n FROM rate_limits WHERE (updated_at + ${period}::interval) < now()
+    `) as Array<{ n: number }>;
+    const n = Number(old[0]?.n ?? 0);
+    totalCandidates += n;
+    log(`retention: rate_limits — ${n} not used for ${period}`);
+
+    if (!DRY_RUN && n > 0) {
+      const deleted = (await sql`
+        DELETE FROM rate_limits WHERE (updated_at + ${period}::interval) < now() RETURNING scope
+      `) as Array<{ scope: string }>;
+      await audit("retention.rate_limits_pruned", "rate_limits", null, { deleted: deleted.length, period });
       totalPurged += deleted.length;
     }
   }

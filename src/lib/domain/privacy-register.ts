@@ -173,6 +173,27 @@ const threadsOf: Rows = (p) =>
     under(t.aiThreads.id, t.aiThreadMessages, t.aiThreadMessages.threadId, (p) => mentions(t.aiThreadMessages.content, p, true))(p),
   );
 const ownThreads = ofUser(t.aiThreads.userId);
+/** An undo that would put data of this person back, often only with the id of a placement, note or other row of theirs. */
+const undoOf: Rows = (p) => {
+  const ids = JSON.stringify([...p.entityIds, ...p.clientIds]);
+  return and(
+    isNotNull(t.aiActions.undo),
+    or(
+      mentions(t.aiActions.undo, p),
+      sql`exists (select 1 from jsonb_array_elements_text(${ids}::jsonb) theirs where strpos(${t.aiActions.undo}::text, theirs) > 0)`,
+    ),
+  );
+};
+/** The lists that all of the office shared, from before `ai_facts` and `office_reminders`. */
+const sharedLines = sql`jsonb_array_elements(case when jsonb_typeof(${t.businessSettings.value} -> 'items') = 'array' then ${t.businessSettings.value} -> 'items' else '[]' end)`;
+
+/** What the office remembers about this person, or for them. */
+const factsOf: Rows = (p) =>
+  or(oneOf(t.aiFacts.chefId, p.chefIds), oneOf(t.aiFacts.clientId, p.clientIds), oneOf(t.aiFacts.personalTo, p.userIds));
+/** A rule that counts between another chef and a client. Without it that chef would be sent there again. */
+const ruleOfOthers: Rows = (p) =>
+  and(eq(t.aiFacts.kind, "rule"), eq(t.aiFacts.status, "active"), sql`(${oneOf(t.aiFacts.chefId, p.chefIds)}) is not true`);
+const notesOf: Rows = (p) => or(oneOf(t.dossierNotes.chefId, p.chefIds), oneOf(t.dossierNotes.clientId, p.clientIds));
 /** Text columns of these stay with the hours and the money they explain. */
 const KEPT_TABLES = ["shift_hours", "shift_hour_corrections", "chef_invoices", "chef_invoice_items", "chef_expense_claims", "invoices", "invoice_payments", "payroll_batches", "betaalbatches", "privacy_requests"];
 
@@ -274,6 +295,40 @@ export const REGISTER: Rule[] = [
   },
   { table: t.contactLogs, label: "Contactmomenten", rows: (p) => and(eq(t.contactLogs.targetType, "chef"), oneOf(t.contactLogs.targetId, p.chefIds)), erase: "delete", show: ["channel", "outcome", "createdAt"], hidden: INTERNAL_HIDDEN },
   { table: t.agendaEvents, label: "Afspraken in de agenda", rows: ofChef(t.agendaEvents.linkedChefId), erase: "delete", show: ["type", "startsAt", "endsAt", "status"], hidden: INTERNAL_HIDDEN },
+  {
+    table: t.dossierNotes,
+    label: "Notities van kantoor",
+    rows: (p) => or(notesOf(p), mentions(t.dossierNotes.body, p)),
+    erase: "delete",
+    show: ["source", "notedOn", "createdAt"],
+    showRows: notesOf,
+    hidden: INTERNAL_HIDDEN,
+  },
+  {
+    table: t.aiFacts,
+    label: "Wat kantoor onthoudt",
+    rows: (p) => and(or(factsOf(p), mentions(t.aiFacts.statement, p)), sql`(${ruleOfOthers(p)}) is not true`),
+    erase: "delete",
+    also: [
+      {
+        rows: (p) => and(ruleOfOthers(p), mentions(t.aiFacts.statement, p) ?? sql`false`),
+        set: () => ({ statement: REMOVED, statementNorm: sql`${t.aiFacts.id}::text`, updatedAt: sql`now()` }),
+      },
+    ],
+    show: (p) =>
+      db
+        .select({
+          kind: t.aiFacts.kind,
+          // Only what this person asked to remember; the rest is a note of the office.
+          statement: sql<string | null>`case when ${and(eq(t.aiFacts.kind, "preference"), oneOf(t.aiFacts.personalTo, p.userIds))} then ${t.aiFacts.statement} end`,
+          createdAt: t.aiFacts.createdAt,
+        })
+        .from(t.aiFacts)
+        .where(factsOf(p))
+        .orderBy(asc(t.aiFacts.createdAt)),
+    showRows: factsOf,
+    hidden: INTERNAL_HIDDEN,
+  },
   { table: t.matchIntel, label: "Notities over de samenwerking met klanten", rows: ofChef(t.matchIntel.chefId), erase: "delete", hidden: INTERNAL_HIDDEN },
   { table: t.reminderSends, label: "Verstuurde herinneringen", rows: ofChef(t.reminderSends.chefId), erase: "delete", show: ["channel", "status", "sentAt"] },
   {
@@ -482,7 +537,7 @@ export const REGISTER: Rule[] = [
     table: t.placements,
     label: "Diensten",
     rows: ofChef(t.placements.chefId),
-    erase: { notes: null, declineReason: null, cancelReason: null, matchScore: null, chefReturnSignal: null, changedFrom: null },
+    erase: { notes: null, declineReason: null, cancelReason: null, matchScore: null, chefReturnSignal: null, changedFrom: null, beforeDraft: null },
     keep: { why: "Dat er een chef was ingepland, zonder naam.", basis: NAMELESS },
     show: (p) =>
       db
@@ -631,7 +686,7 @@ export const REGISTER: Rule[] = [
     keep: { why: "Gewerkte uren zijn loon-/factuuradministratie en mogen niet worden gewist.", ...FISCAL },
     show: ["startedAt", "endedAt", "breakMinutes", "workedMinutes", "chefRateCents", "chefNotes", "status", "createdAt"],
     showRows: ownHours,
-    hidden: "Bij uren zijn klant-/admin-notities, het klanttarief (marge) en de identiteit van de ondertekenaar weggelaten.",
+    hidden: "Bij uren zijn klant-/admin-notities, de reden van een akkoord zonder handtekening, het klanttarief (marge) en de identiteit van de ondertekenaar weggelaten.",
   },
   {
     table: t.shiftHourCorrections,
@@ -723,6 +778,7 @@ export const REGISTER: Rule[] = [
   { table: t.pushSubscriptions, label: "Apparaten die meldingen krijgen", rows: ofUser(t.pushSubscriptions.userId), erase: "delete", show: ["userAgent", "createdAt", "lastSeenAt"], hidden: SECURITY_HIDDEN },
   { table: t.notificationPrefs, label: "Voorkeuren voor meldingen", rows: ofUser(t.notificationPrefs.userId), erase: "delete", show: ["prefs"] },
   { table: t.userSettings, label: "Instellingen", rows: ofUser(t.userSettings.userId), erase: "delete", show: ["prefs"] },
+  { table: t.officeReminders, label: "Eigen herinneringen", rows: ofUser(t.officeReminders.userId), erase: "delete", show: ["body", "dueAt", "wholeDay", "doneAt", "remindedAt", "createdAt"] },
   { table: t.savedSearches, label: "Bewaarde zoekopdrachten", rows: ofUser(t.savedSearches.ownerUserId), erase: "delete", show: ["label", "query"] },
   { table: t.userRoles, label: "Rollen", rows: ofUser(t.userRoles.userId), erase: "delete", show: ["grantedAt"] },
   { table: t.userPermissions, label: "Rechten", rows: ofUser(t.userPermissions.userId), erase: "delete", show: ["resource", "action", "effect"] },
@@ -733,8 +789,8 @@ export const REGISTER: Rule[] = [
   {
     table: t.aiActions,
     label: "Wat de assistent deed of klaarzette",
-    rows: (p) => or(oneOf(t.aiActions.userId, p.userIds), under(t.aiActions.threadId, t.aiThreads, t.aiThreads.id, threadsOf)(p)),
-    erase: { input: null, preview: null, result: null, fingerprint: null },
+    rows: (p) => or(oneOf(t.aiActions.userId, p.userIds), under(t.aiActions.threadId, t.aiThreads, t.aiThreads.id, threadsOf)(p), undoOf(p)),
+    erase: { input: null, preview: null, result: null, fingerprint: null, undo: null },
     keep: { why: "Wie wat goedkeurde en wanneer blijft staan. De inhoud is weg.", basis: PROOF },
     show: (p) =>
       db
@@ -780,6 +836,20 @@ export const REGISTER: Rule[] = [
     label: "Wat de assistent heeft onthouden",
     rows: (p) => oneOf(t.businessSettings.key, p.userIds.map((id) => `owner_memory:${id}`)),
     erase: "delete",
+    also: [
+      {
+        rows: (p) =>
+          and(
+            inArray(t.businessSettings.key, ["owner_memory", "owner_reminders"]),
+            sql`exists (select 1 from ${sharedLines} line where ${oneOf(sql`line ->> 'userId'`, p.userIds)})`,
+          ),
+        set: (p) => ({
+          value: sql`jsonb_set(${t.businessSettings.value}, '{items}', (
+            select coalesce(jsonb_agg(line order by n), '[]') from ${sharedLines} with ordinality as lines(line, n)
+            where (${oneOf(sql`line ->> 'userId'`, p.userIds)}) is not true))`,
+        }),
+      },
+    ],
     show: ["value"],
   },
   {

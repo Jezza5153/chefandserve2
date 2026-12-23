@@ -1585,6 +1585,22 @@ export type PlacementTerms = {
   chefRateCents?: number | null;
 };
 
+/**
+ * How a refused or cancelled placement stood before a concept was made of the same row: the values
+ * the concept writes over. Moments as ISO text.
+ */
+export type PlacementBeforeDraft = {
+  status: (typeof placementStatusEnum.enumValues)[number];
+  proposedBy?: string | null;
+  matchScore?: number | null;
+  notes?: string | null;
+  respondedAt?: string | null;
+  confirmedAt?: string | null;
+  cancelledAt?: string | null;
+  completedAt?: string | null;
+  changedFrom?: PlacementTerms | null;
+};
+
 export const placements = pgTable(
   "placements",
   {
@@ -1635,6 +1651,8 @@ export const placements = pgTable(
     chefReturnSignal: boolean("chef_return_signal"),
     /** Filled while the chef is asked again after a change; empty after the answer. */
     changedFrom: jsonb("changed_from").$type<PlacementTerms>(),
+    /** Only while the row is a concept: taking the concept off puts this back. */
+    beforeDraft: jsonb("before_draft").$type<PlacementBeforeDraft>(),
 
     /* ----- what the client was told when this chef was confirmed ----- */
     agreedClientRateCents: integer("agreed_client_rate_cents"),
@@ -2258,6 +2276,8 @@ export const shiftHours = pgTable(
     chefNotes: text("chef_notes"),
     clientNotes: text("client_notes"),
     adminNotes: text("admin_notes"),
+    /** Why the office approved these hours without a signature of the client. The chef and the client do not read it. */
+    unsignedReason: text("unsigned_reason"),
 
     /* ----- state machine ----- */
     status: shiftHoursStatusEnum("status").notNull().default("draft"),
@@ -3258,10 +3278,10 @@ export type RestoreDrill = typeof restoreDrills.$inferSelect;
 export type NewRestoreDrill = typeof restoreDrills.$inferInsert;
 
 /* =============================================================================
- * Notification preferences (PR-CHEF-6) — per-user opt-out scaffolding.
+ * Notification preferences — what somebody does not want to hear about.
  *
- * V1: empty table = all events enabled. shouldSendToUser() defaults true.
- * V2: future /chef/settings + /client/settings will mutate this row.
+ * No row, or a kind that is not in it: it is sent. The office sets this on /admin/account/instellingen,
+ * a client on /client/notifications. Read it through src/lib/integrations/prefs.ts.
  *
  * jsonb shape: { [eventKey: string]: boolean } where false = suppress.
  * =========================================================================== */
@@ -4373,6 +4393,9 @@ export const aiThreadMessages = pgTable(
   (t) => ({ pk: primaryKey({ columns: [t.threadId, t.seq] }) }),
 );
 
+/** One thing to put back: how (`kind`), with which old values, and what the person reads about it. */
+export type UndoStep = { kind: string; data: unknown; label: string };
+
 /** The tool calls of the assistant. One that needs approval outlives its thread as proof, without content. */
 export const aiActions = pgTable(
   "ai_actions",
@@ -4402,6 +4425,10 @@ export const aiActions = pgTable(
     expiresAt: timestamp("expires_at", { withTimezone: true }),
     startedAt: timestamp("started_at", { withTimezone: true }),
     finishedAt: timestamp("finished_at", { withTimezone: true }),
+    /** What puts it back, with the old values. Never goes to Claude. */
+    undo: jsonb("undo").$type<UndoStep[]>(),
+    undoUntil: timestamp("undo_until", { withTimezone: true }),
+    undoneAt: timestamp("undone_at", { withTimezone: true }),
   },
   (t) => ({
     placeUnique: uniqueIndex("ai_actions_place_unique").on(t.threadId, t.assistantSeq, t.position),
@@ -4583,6 +4610,8 @@ export const agendaEvents = pgTable(
     status: agendaEventStatusEnum("status").notNull().default("open"),
     /** P2d intake/prep checklist: [{ label, done }]. */
     checklist: jsonb("checklist").$type<{ label: string; done: boolean }[]>(),
+    /** When the person it is assigned to got a message about it. */
+    remindedAt: timestamp("reminded_at", { withTimezone: true }),
     createdBy: text("created_by").references(() => users.id, { onDelete: "set null" }),
     createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
     updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
@@ -4593,6 +4622,129 @@ export const agendaEvents = pgTable(
   }),
 );
 export type AgendaEventRow = typeof agendaEvents.$inferSelect;
+
+/**
+ * Personal reminders of somebody at the office. Private: the agenda (`agenda_events`) is for everybody
+ * who plans, this list only for the person it belongs to.
+ */
+export const officeReminders = pgTable(
+  "office_reminders",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    userId: text("user_id")
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    body: text("body").notNull(),
+    /** Null: no day. With `whole_day` the start of that day in Dutch time. */
+    dueAt: timestamp("due_at", { withTimezone: true }),
+    wholeDay: boolean("whole_day").notNull().default(false),
+    doneAt: timestamp("done_at", { withTimezone: true }),
+    /** When the message about it went out. */
+    remindedAt: timestamp("reminded_at", { withTimezone: true }),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => ({
+    userIdx: index("office_reminders_user_idx").on(t.userId),
+    dueIdx: index("office_reminders_due_idx").on(t.dueAt).where(sql`${t.doneAt} is null and ${t.remindedAt} is null`),
+  }),
+);
+export type OfficeReminder = typeof officeReminders.$inferSelect;
+
+/**
+ * What the office wants remembered, each line with who said it and who agreed to it.
+ *
+ *   rule        between a chef and a client: do not send there, rather not, or gladly
+ *   fact        about a chef or a client, for everybody at the office
+ *   preference  of one person at the office
+ *
+ * Only `active` counts. A changed line becomes a new row; the old one is `replaced`, so it stays
+ * clear what counted when. Internal: no screen of a chef or client says that there is a rule.
+ */
+export const aiFacts = pgTable(
+  "ai_facts",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    kind: text("kind", { enum: ["rule", "fact", "preference"] }).notNull(),
+    status: text("status", { enum: ["proposed", "active", "dismissed", "replaced", "withdrawn"] }).notNull(),
+    statement: text("statement").notNull(),
+    /** The statement in small letters, one space between words, without a full stop: the same sentence once. */
+    statementNorm: text("statement_norm").notNull(),
+    chefId: text("chef_id").references(() => chefs.id, { onDelete: "cascade" }),
+    clientId: text("client_id").references(() => clients.id, { onDelete: "cascade" }),
+    /** Whose preference it is, or who gets the proposal. */
+    personalTo: text("personal_to").references(() => users.id, { onDelete: "cascade" }),
+    effect: text("effect", { enum: ["block", "penalty", "boost"] }),
+    source: text("source", { enum: ["office", "chat", "mining", "old_memory"] }).notNull(),
+    saidBy: text("said_by").references(() => users.id, { onDelete: "set null" }),
+    decidedBy: text("decided_by").references(() => users.id, { onDelete: "set null" }),
+    decidedAt: timestamp("decided_at", { withTimezone: true }),
+    /** From then on the office is asked if it is still so. It keeps counting meanwhile. */
+    reviewAt: timestamp("review_at", { withTimezone: true }),
+    /** The last day it counts, as a Dutch calendar day. Null: no end. */
+    validUntil: date("valid_until"),
+    replacedBy: uuid("replaced_by").references((): AnyPgColumn => aiFacts.id, { onDelete: "set null" }),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+    updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => ({
+    /** Two owners at the same moment leave one rule. */
+    oneRule: uniqueIndex("ai_facts_one_rule").on(t.chefId, t.clientId).where(sql`${t.kind} = 'rule' and ${t.status} = 'active'`),
+    /** A refused proposal keeps its place, so it is not asked again. On an expression: use ON CONFLICT without a target. */
+    oneStatement: uniqueIndex("ai_facts_one_statement")
+      .on(t.statementNorm, sql`coalesce(${t.chefId}, '')`, sql`coalesce(${t.clientId}, '')`, sql`coalesce(${t.personalTo}, '')`)
+      .where(sql`${t.status} in ('proposed', 'active', 'dismissed')`),
+    chefIdx: index("ai_facts_chef_idx").on(t.chefId),
+    clientIdx: index("ai_facts_client_idx").on(t.clientId),
+    personalIdx: index("ai_facts_personal_idx").on(t.personalTo),
+    kindCheck: check("ai_facts_kind_check", sql`${t.kind} in ('rule', 'fact', 'preference')`),
+    statusCheck: check("ai_facts_status_check", sql`${t.status} in ('proposed', 'active', 'dismissed', 'replaced', 'withdrawn')`),
+    effectCheck: check("ai_facts_effect_check", sql`${t.effect} in ('block', 'penalty', 'boost')`),
+    sourceCheck: check("ai_facts_source_check", sql`${t.source} in ('office', 'chat', 'mining', 'old_memory')`),
+    /** The lists from before this table had no limit; those lines came along whole. */
+    statementLength: check("ai_facts_statement_length", sql`char_length(${t.statement}) <= 300 or ${t.source} in ('mining', 'old_memory')`),
+    ruleComplete: check(
+      "ai_facts_rule_complete",
+      sql`${t.kind} <> 'rule' or (${t.chefId} is not null and ${t.clientId} is not null and ${t.effect} is not null)`,
+    ),
+    preferenceOfSomebody: check("ai_facts_preference_of_somebody", sql`${t.kind} <> 'preference' or ${t.personalTo} is not null`),
+    activeIsDecided: check("ai_facts_active_is_decided", sql`${t.status} <> 'active' or ${t.decidedAt} is not null`),
+  }),
+);
+export type AiFact = typeof aiFacts.$inferSelect;
+export type NewAiFact = typeof aiFacts.$inferInsert;
+
+/**
+ * Notes of the office about a chef or a client, one row per note with its own date. Those from the
+ * old system came out of one long text (`chefs.notes`, `clients.notes`). Internal.
+ */
+export const dossierNotes = pgTable(
+  "dossier_notes",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    chefId: text("chef_id").references(() => chefs.id, { onDelete: "cascade" }),
+    clientId: text("client_id").references(() => clients.id, { onDelete: "cascade" }),
+    /** The day of the note itself. Null: nobody knows. */
+    notedOn: date("noted_on"),
+    body: text("body").notNull(),
+    authorId: text("author_id").references(() => users.id, { onDelete: "set null" }),
+    /** Who wrote it, when that is not a user here. */
+    authorName: text("author_name"),
+    source: text("source", { enum: ["old_system", "office"] }).notNull().default("office"),
+    /** Which note of the source this is, with the id of the chef or client in it: a second import adds nothing. */
+    sourceKey: text("source_key"),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => ({
+    sourceUnique: uniqueIndex("dossier_notes_source_unique").on(t.source, t.sourceKey),
+    chefIdx: index("dossier_notes_chef_idx").on(t.chefId, t.notedOn),
+    clientIdx: index("dossier_notes_client_idx").on(t.clientId, t.notedOn),
+    /** Dutch word forms: "klachten" finds "klacht". A search has to use the same expression to use the index. */
+    bodyWords: index("dossier_notes_body_words").using("gin", sql`to_tsvector('dutch', ${t.body})`),
+    sourceCheck: check("dossier_notes_source_check", sql`${t.source} in ('old_system', 'office')`),
+    aboutOne: check("dossier_notes_about_one", sql`num_nonnulls(${t.chefId}, ${t.clientId}) = 1`),
+  }),
+);
+export type DossierNote = typeof dossierNotes.$inferSelect;
 
 /**
  * chef_client_history — what a chef did at a klant in the OLD system (ShiftManager).

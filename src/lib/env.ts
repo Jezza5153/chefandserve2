@@ -38,6 +38,9 @@ function forgiving<T extends z.ZodTypeAny>(schema: T) {
 }
 const onOff = () => forgiving(z.enum(["", "true", "false"]));
 
+/** The areas in which the assistant can be allowed to act, for AI_ACTS. */
+export const AI_AREAS = ["planning", "hours", "money", "chefs", "clients", "office"] as const;
+
 /** Names of APP_ENV for a site where no mail may reach people. */
 export const TEST_ENVIRONMENTS = ["staging", "development", "test"] as const;
 
@@ -98,6 +101,8 @@ const serverSchema = z.object({
   //   AI_ENABLED          — master switch.
   //   AI_AUDIENCE         — who gets the assistant, for example "owner,planner,chef,client".
   //                         Not set: only the owner.
+  //   AI_ACTS             — in which areas it may act, for example "office,planning". Not set: in none.
+  //                         A word that is no area stops the start, so nobody thinks something is on.
   //   AI_PROVIDER         — openai (when not set), anthropic, or fake (a set answer, not in production).
   //   AI_DAILY_BUDGET_USD — what one day may cost, in dollars. Not set: AI_DAILY_BUDGET, else 10.
   //   AI_CONFIRM_SECRET   — signs the approval of an action.
@@ -120,12 +125,34 @@ const serverSchema = z.object({
   OPENAI_PORTAL_MODEL: z.string().optional(),
   OPENAI_FALLBACK_MODEL: z.string().optional(),
   AI_AUDIENCE: z.string().optional(),
+  AI_ACTS: z
+    .string()
+    .superRefine((list, ctx) => {
+      const areas: readonly string[] = AI_AREAS;
+      for (const word of list.split(",").map((w) => w.trim())) {
+        if (word && !areas.includes(word)) {
+          ctx.addIssue({ code: "custom", message: `"${word}" is not an area. Choose from ${areas.join(", ")}, with commas in between` });
+        }
+      }
+    })
+    .optional(),
   AI_PROVIDER: z.string().optional(),
   AI_MODEL_OWNER: z.string().optional(),
   AI_MODEL_LIGHT: z.string().optional(),
   AI_FALLBACK_MODEL: z.string().optional(),
   AI_DAILY_BUDGET_USD: z.string().optional(),
   AI_DAILY_BUDGET: z.coerce.number().positive().optional().catch(undefined),
+  // What the assistant does by itself at night: signals for the owner, things to remember from chats,
+  // concepts for the coming week.
+  AI_WATCHDOG_ENABLED: onOff(),
+  AI_MEMORY_MINING_ENABLED: onOff(),
+  AI_PREPLAN_ENABLED: onOff(),
+  // Reads a pasted message or a mail into fields. A person checks them and does the rest.
+  AI_READER_ENABLED: onOff(),
+  // The list "Klaar voor jou": work that waits, each with the button that does it. Without a model.
+  AI_PREPARED_ENABLED: onOff(),
+  // Claude looks up the tools it seldom needs instead of getting all of them with every question.
+  AI_TOOL_SEARCH_ENABLED: onOff(),
   //   CRON_SECRET — bearer secret Vercel Cron sends as `Authorization: Bearer <secret>`.
   //   Gates /api/cron/* (e.g. the nightly RAG re-index). Missing → the cron routes
   //   refuse to run (so they can't be triggered publicly).
@@ -235,6 +262,12 @@ const serverSchema = z.object({
   SHIFT_REMINDERS_SEND: onOff(),
   INVOICE_REMINDERS_ENABLED: onOff(),
   INVOICE_REMINDERS_SEND: onOff(),
+  // For somebody at the office, about their own list and what stands on their name in the agenda.
+  OFFICE_REMINDERS_ENABLED: onOff(),
+  OFFICE_REMINDERS_SEND: onOff(),
+
+  // Looks every night whether hours, rates and invoices add up, and tells the office what does not.
+  NIGHTLY_CHECKS_ENABLED: onOff(),
 
   // Mail and a bell to the super admin when a job, the mail or the backup stops. The backup itself
   // runs on Railway: its BACKUP_* settings are only there (workers/README.md).
@@ -247,6 +280,9 @@ const serverSchema = z.object({
   // The client portal: its menu with "Uren tekenen", and what it shows of an invoice.
   CLIENT_PORTAL_NEW_ENABLED: onOff(),
   CLIENT_INVOICE_DETAILS_ENABLED: onOff(),
+  // Buttons for chefs and clients with a fixed question and an answer from their own data. Works
+  // without the assistant.
+  PORTAL_QUESTIONS_ENABLED: onOff(),
   // News about a shift or about corrected hours.
   SHIFT_NEWS_CHEF_ENABLED: onOff(),
   SHIFT_NEWS_CLIENT_ENABLED: onOff(),

@@ -100,6 +100,7 @@ const everywhereAsClient = (who: typeof PERSON, mark: string) => {
       betaalbatch_regels: { naamSnapshot: OTHER.name },
       audit_log: { resource: "clients", resourceId: clientId },
       client_change_requests: { field: "email" },
+      dossier_notes: { chefId: null, clientId },
       email_messages: { toEmail: who.email },
       inbound_messages: { fromEmail: who.email, fromName: who.name, matchedChefId: null },
       auth_verification_tokens: { identifier: who.email },
@@ -197,9 +198,12 @@ const notAbout = (others: string[]) => {
 
 /** Every row of the other chef, read without the name of the person. */
 async function others(): Promise<string[]> {
-  // A fact the assistant held about the person is gone, and a chat in which they are named; a raw
+  // A note or fact that names the person is gone, and a chat in which they are named; a raw
   // message that named them is emptied, and so is an action from such a chat.
-  const gone = ["ai_memory_proposals", "webhooks_received", "ai_threads", "ai_thread_messages", "ai_thread_subjects", "ai_actions"];
+  const gone = [
+    "ai_memory_proposals", "ai_facts", "dossier_notes", "webhooks_received",
+    "ai_threads", "ai_thread_messages", "ai_thread_subjects", "ai_actions",
+  ];
   return (await rowsOf())
     .filter((r) => !gone.includes(r.name) && (r.row.includes("ANDER") || r.row.includes(OTHER.email)))
     .map((r) =>
@@ -589,6 +593,130 @@ test("chats with the assistant go as a whole, also the ones the office had about
   assert.deepEqual(await left(), { chats: ["Hoe laat begint de dienst?", "Hoeveel uren staan open?"], threads: 2, subjects: 1, actions: kept, emptied: 4 });
   assert.ok((await eraseToo({ userId: planner!.id, requesterEmail: null })).ok);
   assert.deepEqual(await left(), { chats: ["Hoe laat begint de dienst?"], threads: 1, subjects: 1, actions: kept, emptied: 5 });
+});
+
+type Fact = typeof schema.aiFacts.$inferInsert;
+const fact = (statement: string, more: Partial<Fact> = {}): Fact => ({
+  kind: "fact", status: "active", statement, statementNorm: statement.toLowerCase(), source: "office", decidedAt: new Date(), ...more,
+});
+
+test("notes and facts of the office go, also where they only name the person; a rule about another chef keeps working", async () => {
+  const chef = await makeChef({ fullName: PERSON.name, email: PERSON.email, phone: PERSON.phone });
+  const [other, client, planner] = [await makeChef({ fullName: OTHER.name }), await makeClient(), await makeUser()];
+  await db.insert(schema.dossierNotes).values([
+    { chefId: chef.id, body: "Belde af voor vrijdag" },
+    { clientId: client.id, body: mentioning("Wil deze chef niet") },
+    { chefId: other.id, body: "Rijdt zelf", authorName: PERSON.name },
+  ]);
+  const rule = { kind: "rule", effect: "block", clientId: client.id } as const;
+  await db.insert(schema.aiFacts).values([
+    fact("Niet meer daarheen", { ...rule, chefId: chef.id }),
+    fact("Werkt niet op zondag", { chefId: chef.id }),
+    fact(mentioning("Had ruzie"), { chefId: other.id }),
+    fact(mentioning("Bel eerst"), { kind: "preference", personalTo: planner.id }),
+    fact(mentioning("Niet samen"), { ...rule, chefId: other.id }),
+    fact("Wil korte mails", { kind: "preference", personalTo: planner.id }),
+  ]);
+  await db.insert(schema.officeReminders).values({ userId: planner.id, body: mentioning("Contract nakijken") });
+  const { request, erase } = await askToForget({ email: PERSON.email });
+
+  // Before that: the person gets to see that there is something and from when, not what.
+  const { sections, redactionsApplied } = await collectUserData(await resolveSubject(request));
+  const columns = (rows: unknown) => (rows as Record<string, unknown>[]).map((row) => Object.keys(row).sort().join());
+  assert.deepEqual(columns(sections.dossierNotes), ["createdAt,notedOn,source"]);
+  assert.deepEqual((sections.aiFacts as { kind: string; statement: unknown }[]).map((f) => [f.kind, f.statement]), [["rule", null], ["fact", null]]);
+  assert.equal(sections.officeReminders, undefined);
+  assert.doesNotMatch(JSON.stringify(sections), /Belde af|zondag|ruzie/);
+  assert.ok(redactionsApplied.some((line) => /Interne notities/.test(line)));
+
+  const result = await erase();
+  assert.ok(result.ok && result.finished, JSON.stringify(result));
+  assert.deepEqual((await db.select().from(schema.dossierNotes)).map((n) => [n.body, n.authorName]), [["Rijdt zelf", "***"]]);
+  const left = await db.select().from(schema.aiFacts).orderBy(schema.aiFacts.kind);
+  assert.deepEqual(left.map((f) => [f.kind, f.status, f.effect, f.statement]), [
+    ["preference", "active", null, "Wil korte mails"],
+    ["rule", "active", "block", "Verwijderd op verzoek"],
+  ]);
+  assert.equal((await db.select().from(schema.officeReminders))[0]!.body, "Contract nakijken. *** (***, ***) belde");
+  assert.deepEqual(await where(TRACE, notAbout([])), {});
+});
+
+test("what somebody at the office asked to remember is theirs: in their export with the words, and gone with them", async () => {
+  const [planner, colleague, chef] = [await makeUser({ email: PERSON.email }), await makeUser(), await makeChef()];
+  await db.insert(schema.aiFacts).values([
+    fact("Wil korte mails", { kind: "preference", personalTo: planner.id }),
+    fact("Werkt niet op zondag", { chefId: chef.id, saidBy: planner.id }),
+    fact("Van een collega", { kind: "preference", personalTo: colleague.id }),
+  ]);
+  await db.insert(schema.officeReminders).values([{ userId: planner.id, body: "Contract nakijken" }, { userId: colleague.id, body: "Van een collega" }]);
+  const { request, erase } = await askToForget({ userId: planner.id });
+  const { sections } = await collectUserData(await resolveSubject(request));
+  assert.deepEqual((sections.aiFacts as { statement: string }[]).map((f) => f.statement), ["Wil korte mails"]);
+  assert.deepEqual((sections.officeReminders as { body: string }[]).map((r) => r.body), ["Contract nakijken"]);
+  assert.ok((await erase()).ok);
+  assert.deepEqual((await db.select().from(schema.aiFacts)).map((f) => f.statement).sort(), ["Van een collega", "Werkt niet op zondag"]);
+  assert.deepEqual((await db.select().from(schema.officeReminders)).map((r) => r.body), ["Van een collega"]);
+});
+
+test("an undo about a client goes with the contact person, also when it only holds the id of the client", async () => {
+  const [client, other, planner] = [await makeClient({ contactName: PERSON.name, email: PERSON.email }), await makeClient(), await makeUser()];
+  await db.insert(schema.aiActions).values(
+    [client, other].map(({ id }, position) => ({
+      userId: planner.id, assistantSeq: 1, position, toolUseId: "x", tool: "clients.update", risk: "self" as const, status: "done" as const,
+      undo: [{ kind: "client_contact", data: { clientId: id, phone: "0207654321" }, label: "Telefoonnummer" }], undoUntil: new Date("2099-01-01"),
+    })),
+  );
+  const { erase } = await askToForget({ email: PERSON.email });
+  assert.ok((await erase()).ok);
+  const actions = await db.select().from(schema.aiActions).orderBy(schema.aiActions.position);
+  assert.deepEqual(actions.map((a) => a.undo === null), [true, false]);
+});
+
+test("the lines of an erased colleague go from the old lists too, and those of others stay in their order", async () => {
+  const [planner, colleague] = [await makeUser({ email: PERSON.email }), await makeUser()];
+  const line = (n: number, userId: string) => ({ id: `${n}`, userId, text: `Regel ${n}`, body: `Regel ${n}` });
+  const items = [line(1, colleague.id), line(2, planner.id), line(3, colleague.id)];
+  await db.insert(schema.businessSettings).values([
+    { key: "owner_memory", value: { items } },
+    { key: "owner_reminders", value: { items } },
+    { key: `owner_memory:${planner.id}`, value: { items: [line(4, planner.id)] } },
+    { key: "money_assumptions", value: { items } },
+  ]);
+  const { erase } = await askToForget({ userId: planner.id });
+  assert.ok((await erase()).ok);
+  const left = await db.select().from(schema.businessSettings).orderBy(schema.businessSettings.key);
+  const others = { items: [items[0], items[2]] };
+  assert.deepEqual(left.map((r) => [r.key, r.value]), [["money_assumptions", { items }], ["owner_memory", others], ["owner_reminders", others]]);
+});
+
+test("nothing can put a forgotten person back: no undo of the assistant, no refusal under a concept", async () => {
+  const chef = await makeChef({ fullName: PERSON.name, email: PERSON.email, phone: PERSON.phone });
+  const [other, client, planner] = [await makeChef({ fullName: OTHER.name }), await makeClient(), await makeUser()];
+  const done = (toolUseId: string, data: unknown) => ({
+    userId: planner.id, assistantSeq: 1, position: 0, toolUseId, tool: "chefs.update", risk: "self" as const, status: "done" as const,
+    undo: [{ kind: "chef_contact", data, label: "Telefoonnummer" }], undoUntil: new Date("2099-01-01"),
+  });
+  const shift = await makeShift({ clientId: client.id });
+  const [placement] = await db
+    .insert(schema.placements)
+    .values({ shiftId: shift.id, chefId: chef.id, status: "draft", beforeDraft: { status: "rejected", notes: "Wil niet meer", respondedAt: "2026-10-01T08:00:00Z" } })
+    .returning();
+  // Chats of a colleague that are gone already: only the undo still says whom they were about.
+  await db.insert(schema.aiActions).values([
+    done("by id", { chefId: chef.id, phone: "0612000000" }),
+    done("by name", { note: mentioning("Belde") }),
+    done("by shift", { placementId: placement!.id, notes: "Wil niet meer" }),
+    done("client", { clientId: client.id, phone: "0201112233" }),
+    done("other", { chefId: other.id, phone: OTHER.phone }),
+  ]);
+  const { erase } = await askToForget({ email: PERSON.email });
+  assert.ok((await erase()).ok);
+  const actions = await db.select().from(schema.aiActions).orderBy(schema.aiActions.toolUseId);
+  assert.deepEqual(
+    actions.map((a) => [a.toolUseId, a.undo === null, a.status]),
+    [["by id", true, "done"], ["by name", true, "done"], ["by shift", true, "done"], ["client", false, "done"], ["other", false, "done"]],
+  );
+  assert.deepEqual((await db.select().from(schema.placements)).map((p) => [p.status, p.beforeDraft]), [["draft", null]]);
 });
 
 test("the export comes from the same list and holds nothing about somebody else", async () => {

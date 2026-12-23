@@ -3,6 +3,7 @@ import { and, eq, inArray, isNotNull, like, notInArray, or, type SQL } from "dri
 import type { PgTable } from "drizzle-orm/pg-core";
 
 import {
+  aiFacts,
   betaalbatchRegels,
   chefExpenseClaims,
   chefInvoiceItems,
@@ -10,9 +11,11 @@ import {
   chefs,
   clients,
   clientSubmissions,
+  dossierNotes,
   invoiceLines,
   invoicePayments,
   invoices,
+  officeReminders,
   payrollBatchLines,
   placements,
   ratings,
@@ -142,6 +145,13 @@ export async function clearDemoData({ execute }: { execute: boolean }): Promise<
       "invoices of chefs": chefInvoiceIds.length,
       requests: requestIds.length,
       logins: userIds.length,
+      // These go along with the chef, the client or the login.
+      notes: await count(dossierNotes, or(inArray(dossierNotes.chefId, chefIds), inArray(dossierNotes.clientId, clientIds))),
+      facts: await count(
+        aiFacts,
+        or(inArray(aiFacts.chefId, chefIds), inArray(aiFacts.clientId, clientIds), inArray(aiFacts.personalTo, userIds)),
+      ),
+      reminders: await count(officeReminders, inArray(officeReminders.userId, userIds)),
     };
     if (!execute || blockers.length) return { found, blockers, removed: false };
 
