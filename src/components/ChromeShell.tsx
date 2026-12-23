@@ -1,8 +1,11 @@
 "use client";
 
 import { usePathname } from "next/navigation";
+import { useEffect } from "react";
+
 import { Footer } from "@/components/Footer";
 import { Header } from "@/components/Header";
+import { rememberVisit } from "@/lib/origin";
 
 /**
  * ChromeShell — conditional marketing chrome.
@@ -36,6 +39,8 @@ export function ChromeShell({
   children: React.ReactNode;
 }) {
   const pathname = usePathname() ?? "";
+  // Once per visit: this component stays while somebody walks through the site.
+  useEffect(rememberVisit, []);
 
   if (isAppPath(pathname)) {
     return <>{children}</>;

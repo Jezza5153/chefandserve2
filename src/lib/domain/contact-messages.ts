@@ -12,15 +12,17 @@
 import { db } from "@/lib/db/client";
 import { clientSubmissions } from "@/lib/db/schema";
 import { mailOfficeAboutLead, type Lead } from "@/lib/domain/lead-mail";
+import { requestRoleLabel } from "@/lib/domain/request-role";
 import { isUrgent } from "@/lib/domain/urgent-words";
+import { isValidEmail } from "@/lib/forms/validation";
 import { recipientsForForm } from "@/lib/notifications";
+import { cleanOrigin } from "@/lib/origin";
 
 const MAX = 2000;
 function s(v: string | null | undefined): string | null {
   const t = (v ?? "").trim();
   return t ? t.slice(0, MAX) : null;
 }
-const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
 export type ContactInput = {
   name?: string;
@@ -33,6 +35,8 @@ export type ContactInput = {
 
 export async function submitContactMessage(
   input: ContactInput,
+  /** Where the visitor came from, as the browser sent it. */
+  origin?: unknown,
 ): Promise<
   | { ok: true; submissionId: string }
   | { ok: false; error: string; fieldErrors?: Record<string, string> }
@@ -43,7 +47,7 @@ export async function submitContactMessage(
 
   const fieldErrors: Record<string, string> = {};
   if (!name) fieldErrors.name = "Vul je naam in.";
-  if (!email || !EMAIL_RE.test(email)) fieldErrors.email = "Vul een geldig e-mailadres in.";
+  if (!email || !isValidEmail(email)) fieldErrors.email = "Vul een geldig e-mailadres in.";
   if (!message) fieldErrors.message = "Vul een bericht in.";
   if (Object.keys(fieldErrors).length > 0) return { ok: false, error: "validation", fieldErrors };
 
@@ -63,6 +67,7 @@ export async function submitContactMessage(
       phone,
       roleRequested: role,
       notes: message,
+      origin: cleanOrigin(origin),
       status: "new",
     })
     .returning({ id: clientSubmissions.id });
@@ -83,7 +88,7 @@ export async function submitContactMessage(
       `Bedrijf: ${company ?? "—"}`,
       `E-mail: ${email}`,
       `Telefoon: ${phone ?? "—"}`,
-      `Rol: ${role ?? "—"}`,
+      `Rol: ${requestRoleLabel(role)}`,
       `Bericht: ${message}`,
       "Bekijk in de inbox (/admin/business/inbox).",
     ],

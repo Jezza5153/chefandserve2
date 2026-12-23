@@ -17,9 +17,11 @@ import { db } from "@/lib/db/client";
 import { clientSubmissions } from "@/lib/db/schema";
 import { flattenFields, getPublishedForm } from "@/lib/domain/forms";
 import { confirmLeadToSender, mailOfficeAboutLead, type Lead } from "@/lib/domain/lead-mail";
+import { requestRoleLabel } from "@/lib/domain/request-role";
 import type { FormSubmitValue } from "@/lib/forms/types";
 import { validateForm } from "@/lib/forms/validation";
 import { recipientsForForm } from "@/lib/notifications";
+import { cleanOrigin } from "@/lib/origin";
 
 export const CLIENT_REQUEST_FORM_SLUG = "client-request";
 
@@ -40,6 +42,8 @@ function toHeadcount(v: FormSubmitValue): number | null {
 
 export async function submitClientRequest(args: {
   values: Record<string, FormSubmitValue>;
+  /** Where the visitor came from, as the browser sent it. */
+  origin?: unknown;
 }): Promise<
   | { ok: true; submissionId: string }
   | { ok: false; error: string; fieldErrors?: Record<string, string> }
@@ -82,6 +86,7 @@ export async function submitClientRequest(args: {
       headcount: toHeadcount(args.values.headcount),
       location: str(args.values.city),
       notes: str(args.values.message),
+      origin: cleanOrigin(args.origin),
       status: "new",
     })
     .returning({ id: clientSubmissions.id });
@@ -104,7 +109,7 @@ export async function submitClientRequest(args: {
       `Contact: ${fullName ?? "—"}`,
       `E-mail: ${str(args.values.email) ?? "—"}`,
       `Telefoon: ${str(args.values.phone) ?? "—"}`,
-      `Zoekt: ${str(args.values.role_sought) ?? "—"} · ${str(args.values.headcount) ?? "?"} pers.`,
+      `Zoekt: ${requestRoleLabel(str(args.values.role_sought))} · ${str(args.values.headcount) ?? "?"} pers.`,
       "Bekijk + triageer in de inbox (/admin/business/inbox).",
     ],
     eventKey: "client_submission_received",

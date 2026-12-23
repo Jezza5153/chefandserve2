@@ -21,6 +21,7 @@ import {
 import type { FormSubmitValue } from "@/lib/forms/types";
 import { validateForm } from "@/lib/forms/validation";
 import { recipientsForForm } from "@/lib/notifications";
+import { cleanOrigin } from "@/lib/origin";
 
 export const APPLY_FORM_SLUG = "chef-apply";
 
@@ -34,6 +35,8 @@ function str(v: FormSubmitValue): string | null {
 
 export async function submitApplication(args: {
   values: Record<string, FormSubmitValue>;
+  /** Where the visitor came from, as the browser sent it. */
+  origin?: unknown;
 }): Promise<
   | { ok: true; submissionId: string }
   | { ok: false; error: string; fieldErrors?: Record<string, string> }
@@ -67,6 +70,7 @@ export async function submitApplication(args: {
     employmentRaw === "payroll" || employmentRaw === "zzp" || employmentRaw === "both" ? employmentRaw : null;
 
   const email = str(args.values.email)?.toLowerCase() ?? null;
+  const origin = cleanOrigin(args.origin);
 
   // Dead re-import guard (AVG art. 17) — same as the Jotform webhook path. If
   // this email was already erased, QUARANTINE the application (status 'triaged'
@@ -89,6 +93,7 @@ export async function submitApplication(args: {
           notes: str(args.values.message),
           applyingAs,
           employmentType,
+          origin,
           status: "triaged",
           rejectedReason: ERASED_RESUBMISSION_MARKER,
         })
@@ -163,6 +168,7 @@ export async function submitApplication(args: {
       notes: str(args.values.message),
       applyingAs,
       employmentType,
+      origin,
       status: "new",
     })
     .returning({ id: chefSubmissions.id });

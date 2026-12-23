@@ -2,6 +2,9 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
+import { submitContactAction } from "@/app/contact-us/actions";
+import { submitClientRequestAction } from "@/app/horeca-personeel-aanvragen/actions";
+import { submitApplicationAction } from "@/app/sollicitatie/actions";
 import { db } from "@/lib/db/client";
 import {
   chefSubmissions,
@@ -13,6 +16,7 @@ import {
   formSections,
   notificationRoutes,
   notifications,
+  rateLimits,
   roles,
   userRoles,
 } from "@/lib/db/schema";
@@ -113,6 +117,45 @@ test("the confirmation repeats nothing a stranger typed into the form", async ()
   const [confirmation] = to("anna@test.invalid");
   assert.match(confirmation!.html, /Hallo,/);
   assert.doesNotMatch(confirmation!.html, /elders|Koop nu|Gratis geld/);
+});
+
+test("the office reads which role is asked for in words", async () => {
+  await sendRequest({ role_sought: "chef_de_partie", headcount: "2" });
+  const { html } = to("owner@test.invalid").at(-1)!;
+  assert.match(html, /Zoekt: Chef de partie · 2 pers\./);
+  assert.doesNotMatch(html, /chef_de_partie/);
+
+  await submitContactMessage({ name: "Anna Jansen", email: "anna@test.invalid", message: "Bel mij", role: "kok" });
+  assert.match(to("owner@test.invalid").at(-1)!.html, /Rol: Kok</);
+});
+
+test("each form stores where the visitor came from, and a form never fails over it", async () => {
+  await publish("client-request", [["full_name", "text"]]);
+  await publish("chef-apply", [["full_name", "text"]]);
+  const send = async (origin?: unknown) => {
+    await db.delete(clientSubmissions);
+    await db.delete(chefSubmissions);
+    await db.delete(rateLimits); // the limit per hour is not what this is about
+    const values = { full_name: "Anna Jansen", origin: "in een antwoord" };
+    const message = { name: "Anna Jansen", email: "anna@test.invalid", message: "Bel mij" };
+    const answers = [
+      await submitClientRequestAction(values, origin),
+      await submitApplicationAction(values, origin),
+      await submitContactAction(message, origin),
+    ];
+    assert.ok(answers.every((answer) => answer.ok), JSON.stringify(origin)?.slice(0, 80));
+    const rows = [...(await db.select().from(clientSubmissions)), ...(await db.select().from(chefSubmissions))];
+    assert.equal(rows.length, 3);
+    // Beside the answers: whoever empties the column has emptied it everywhere.
+    assert.doesNotMatch(JSON.stringify(rows.map((row) => row.rawPayload)), /landing|chef-inhuren|in een antwoord/);
+    return rows.map((row) => row.origin);
+  };
+
+  const known = { landing: "/chef-inhuren", referrer: "google.nl", utm_campaign: "zomer" };
+  assert.deepEqual(await send({ ...known, email: "anna@test.invalid", ip: "192.0.2.7" }), [known, known, known]);
+  for (const nothing of [undefined, null, "x", { landing: "/verzonnen", utm_campaign: "anna@test.invalid" }, { landing: "a".repeat(1_000_000) }]) {
+    assert.deepEqual(await send(nothing), [null, null, null]);
+  }
 });
 
 for (const [name, send, kind] of [

@@ -10,17 +10,18 @@
  * and ADD custom fields in the builder; they cannot delete/retype system fields.
  *
  * Idempotency: deterministic text IDs + onConflictDoNothing on the PK. Re-running
- * never duplicates and never clobbers planner edits made in the builder. To improve a
- * standard text, put the old one in `earlier`: a form that still has it gets the new one.
+ * never duplicates and never clobbers planner edits made in the builder: a question or part that
+ * the office removed stays away. To improve a standard text or list of answers, put the old one in
+ * `earlier`: a form that still has exactly that gets the new one.
  */
 
 import "../../../scripts/lib/ops-db.mjs";
 
-import { and, eq, isNull } from "drizzle-orm";
+import { and, eq, inArray, isNull } from "drizzle-orm";
 import { drizzle } from "drizzle-orm/neon-http";
 import { neon } from "@neondatabase/serverless";
 
-import { formFields, formSections, forms } from "./schema";
+import { auditLog, formFields, formSections, forms } from "./schema";
 import type { FieldOption, FieldType, FieldValidation } from "@/lib/forms/types";
 
 type SeedField = {
@@ -35,7 +36,7 @@ type SeedField = {
   options?: FieldOption[];
   validation?: FieldValidation;
   documentType?: string;
-  earlier?: { label?: string; placeholder?: string };
+  earlier?: { label?: string; placeholder?: string; options?: FieldOption[] };
 };
 
 type SeedSection = {
@@ -327,6 +328,20 @@ const CLIENT_REQUEST_FORM: FormDef = {
   },
 };
 
+/** Answers to "Wat zoekt u?": a role of `vakniveauEnum`, or a word that `requestRoleLabel` knows. */
+const ROLE_SOUGHT: FieldOption[] = [
+  { value: "chef", label: "Chef / kok" },
+  { value: "sous_chef", label: "Sous-chef" },
+  { value: "chef_de_partie", label: "Chef de partie" },
+  { value: "commis", label: "Commis" },
+  { value: "keukenhulp", label: "Keukenhulp" },
+  { value: "bediening", label: "Bediening / service" },
+  { value: "host", label: "Host(ess)" },
+  { value: "runner", label: "Runner" },
+  { value: "recruitment", label: "Werving & selectie" },
+  { value: "anders", label: "Anders / weet ik nog niet" },
+];
+
 const CLIENT_REQUEST_SECTIONS: SeedSection[] = [
   {
     id: "sec_cr_1",
@@ -342,18 +357,12 @@ const CLIENT_REQUEST_SECTIONS: SeedSection[] = [
         key: "role_sought",
         type: "select",
         label: "Wat zoekt u?",
-        earlier: { label: "Wat zoek je?" },
+        earlier: {
+          label: "Wat zoek je?",
+          options: ROLE_SOUGHT.filter((o) => o.value !== "keukenhulp" && o.value !== "host"),
+        },
         required: true,
-        options: [
-          { value: "chef", label: "Chef / kok" },
-          { value: "sous_chef", label: "Sous-chef" },
-          { value: "chef_de_partie", label: "Chef de partie" },
-          { value: "commis", label: "Commis" },
-          { value: "bediening", label: "Bediening / service" },
-          { value: "runner", label: "Runner" },
-          { value: "recruitment", label: "Werving & selectie" },
-          { value: "anders", label: "Anders / weet ik nog niet" },
-        ],
+        options: ROLE_SOUGHT,
       },
       {
         key: "segment",
@@ -580,8 +589,19 @@ async function seedFormDef(
       .where(and(eq(forms.id, def.id), eq(forms.description, def.earlier.description)));
   }
 
+  const removals = await dbClient
+    .select({ id: auditLog.resourceId })
+    .from(auditLog)
+    .where(inArray(auditLog.action, ["forms.field_deleted", "forms.section_deleted"]));
+  const removed = new Set(removals.map((r) => r.id));
+  // Removed once and there again: a seed before this rule put it back. It is in use, so keep it up to date.
+  const partsNow = await dbClient.select({ id: formSections.id }).from(formSections).where(eq(formSections.formId, def.id));
+  const questionsNow = await dbClient.select({ id: formFields.id }).from(formFields).where(eq(formFields.formId, def.id));
+  for (const { id } of [...partsNow, ...questionsNow]) removed.delete(id);
+
   let sectionOrder = 0;
   for (const section of sections) {
+    if (removed.has(section.id)) continue;
     await dbClient
       .insert(formSections)
       .values({
@@ -602,6 +622,7 @@ async function seedFormDef(
     let fieldOrder = 0;
     for (const f of section.fields) {
       const id = `fld_${def.idPrefix}_${f.key}`;
+      if (removed.has(id)) continue;
       await dbClient
         .insert(formFields)
         .values({
@@ -631,6 +652,16 @@ async function seedFormDef(
           .update(formFields)
           .set({ [text]: f[text] })
           .where(and(eq(formFields.id, id), eq(formFields[text], old)));
+      }
+      if (f.options && f.earlier?.options) {
+        const standard = await dbClient
+          .update(formFields)
+          .set({ options: f.options })
+          .where(and(eq(formFields.id, id), inArray(formFields.options, [f.options, f.earlier.options])))
+          .returning({ id: formFields.id });
+        if (standard.length === 0) {
+          console.log(`• ${def.slug}: the office changed the answers to "${f.label}", so they stay as they are.`);
+        }
       }
       // The builder cannot set a rule, so a field without one is from before the rule existed.
       if (f.validation) {

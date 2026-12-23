@@ -7,6 +7,7 @@ import { checkRateLimit, extractClientIp } from "@/lib/rate-limit";
 
 export async function submitContactAction(
   input: ContactInput & { __hp?: string },
+  origin?: unknown,
 ): Promise<
   | { ok: true; submissionId: string }
   | { ok: false; error: string; fieldErrors?: Record<string, string> }
@@ -22,5 +23,5 @@ export async function submitContactAction(
 
   const { __hp: _hp, ...rest } = input;
   void _hp;
-  return submitContactMessage(rest);
+  return submitContactMessage(rest, origin);
 }

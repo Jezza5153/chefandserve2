@@ -56,7 +56,7 @@ test("the owner sees the seven groups, with the pages that were hard to find", a
     groups(owner).map((group) => group.text.replace(" (hier ben je nu)", "")),
     ["Vandaag", "Planning", "Mensen", "Uren & geld", "Berichten", "Inzicht", "Instellingen"],
   );
-  for (const page of ["Payroll", "Zzp-facturen", "Vakantie & declaraties", "Vaste diensten", "Planbord", "Spoed", "Wachtwoord wijzigen"]) {
+  for (const page of ["Payroll", "Zzp-facturen", "Vakantie & declaraties", "Vaste diensten", "Planbord", "Spoed", "Bedrijfsgegevens", "Wachtwoord wijzigen"]) {
     assert.ok(labels(owner).includes(page), page);
   }
 });
@@ -68,10 +68,10 @@ test("a planner is not sent to pages that close the door", async () => {
     "Spoed",
     "Planning", "Rooster", "Planbord", "Diensten", "Vaste diensten",
     "Chefs",
-    "Inbox", "Groepsbericht", "Prikbord",
-    "Herinneringen", "Formulieren", "Wachtwoord wijzigen",
+    "Inbox", "Meldingen", "Groepsbericht", "Prikbord",
+    "Herinneringen", "Formulieren", "Mijn instellingen", "Inloggen met 2FA", "Wachtwoord wijzigen",
   ]);
-  assert.ok(!html.includes("/admin/notifications"), "no bell: that page is closed for a planner");
+  assert.ok(html.includes("/admin/notifications"), "a planner has a bell too");
 });
 
 test("a right that is given or taken away changes the menu", async () => {

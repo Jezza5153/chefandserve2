@@ -1,12 +1,14 @@
 /** What a visitor notices in the forms on the public pages. */
 import assert from "node:assert/strict";
 import { test } from "node:test";
+import Link from "next/link";
 import { renderToStaticMarkup } from "react-dom/server";
 
 import { ContactForm } from "@/app/contact-us/ContactForm";
 import { ClientRequestForm } from "@/app/horeca-personeel-aanvragen/ClientRequestForm";
 import { ApplyForm } from "@/app/sollicitatie/ApplyForm";
 import { Input, Select, Textarea } from "@/components/forms/Fields";
+import { IntakeButton } from "@/components/forms/IntakeCta";
 import { FormMessage, PublicField } from "@/components/forms/PublicForm";
 import { sendForm } from "@/lib/forms/send";
 import type { FieldDTO, FieldType, FormDTO } from "@/lib/forms/types";
@@ -89,6 +91,12 @@ for (const [name, element] of PAGES) {
     const afterButton = html.slice(html.indexOf('<button type="submit"'));
     assert.match(afterButton, /href="\/privacybeleid"/);
   });
+
+  test(`${name}: without JavaScript the visitor reads, before the first field, that it cannot be sent`, () => {
+    const notice = /<noscript>(.*?)<\/noscript>/s.exec(html);
+    assert.match(notice?.[1] ?? "", /werkt alleen als JavaScript aan staat.*href="tel:/s);
+    assert.ok(html.indexOf("<noscript>") < html.indexOf(controls(html)[0]!));
+  });
 }
 
 test("every kind of question can be answered", () => {
@@ -122,6 +130,14 @@ test("a mistake is tied to its field", () => {
     );
     assert.match(html, /aria-describedby="veld-help veld-error"/, type);
     assert.match(html, /<p id="veld-error"[^>]*>Vul dit veld in\.<\/p>/, type);
+  }
+});
+
+test("the button to a form keeps the page open, and with it what we know of the visit", () => {
+  for (const [to, href] of [["client", "/horeca-personeel-aanvragen"], ["chef", "/sollicitatie"]] as const) {
+    // A plain <a> loads the whole site again.
+    assert.equal(IntakeButton({ to }).type, Link);
+    assert.match(renderToStaticMarkup(<IntakeButton to={to} />), new RegExp(`<a [^>]*href="${href}"`));
   }
 });
 

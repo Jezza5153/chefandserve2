@@ -17,11 +17,14 @@ export function NotificationsPage({
   markReadAction,
   markAllReadAction,
   unreadCount,
+  mayOpen = () => true,
 }: {
   rows: Notification[];
   markReadAction: (formData: FormData) => Promise<void> | void;
   markAllReadAction: (formData: FormData) => Promise<void> | void;
   unreadCount: number;
+  /** For the office, where rights differ. A page the reader may not open is no link. */
+  mayOpen?: (href: string) => boolean;
 }) {
   const unread = rows.filter((r) => r.readAt === null);
   const read = rows.filter((r) => r.readAt !== null);
@@ -64,6 +67,7 @@ export function NotificationsPage({
                     key={n.id}
                     n={n}
                     markReadAction={markReadAction}
+                    mayOpen={mayOpen}
                   />
                 ))}
               </ul>
@@ -81,6 +85,7 @@ export function NotificationsPage({
                     key={n.id}
                     n={n}
                     markReadAction={markReadAction}
+                    mayOpen={mayOpen}
                     muted
                   />
                 ))}
@@ -96,12 +101,15 @@ export function NotificationsPage({
 function NotificationRow({
   n,
   markReadAction,
+  mayOpen,
   muted,
 }: {
   n: Notification;
   markReadAction: (formData: FormData) => Promise<void> | void;
+  mayOpen: (href: string) => boolean;
   muted?: boolean;
 }) {
+  const closed = n.actionUrl !== null && !mayOpen(n.actionUrl);
   const body = (
     <>
       <div className="min-w-0 flex-1">
@@ -115,6 +123,7 @@ function NotificationRow({
         ) : null}
         <p className="mt-1 text-xs text-ink-600">
           {timeAgo(n.createdAt)}
+          {closed ? " · Je hebt geen toegang tot de pagina hierbij." : null}
         </p>
       </div>
     </>
@@ -126,7 +135,7 @@ function NotificationRow({
 
   return (
     <li className={cls}>
-      {n.actionUrl ? (
+      {n.actionUrl && !closed ? (
         <NotificationLink id={n.id} href={n.actionUrl} markReadAction={muted ? undefined : markReadAction}>
           {body}
         </NotificationLink>

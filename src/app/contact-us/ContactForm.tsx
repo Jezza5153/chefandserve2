@@ -69,16 +69,19 @@ export function ContactForm() {
       <PublicForm
         tone="dark"
         form={FORM}
-        send={(v) =>
-          submitContactAction({
-            name: text(v.name),
-            company: text(v.company),
-            email: text(v.email),
-            phone: text(v.phone),
-            role: text(v.role),
-            message: text(v.message),
-            __hp: text(v.__hp),
-          })
+        send={(v, origin) =>
+          submitContactAction(
+            {
+              name: text(v.name),
+              company: text(v.company),
+              email: text(v.email),
+              phone: text(v.phone),
+              role: text(v.role),
+              message: text(v.message),
+              __hp: text(v.__hp),
+            },
+            origin,
+          )
         }
         submitLabel="Verstuur bericht"
         privacyNote="We gebruiken deze gegevens om het bericht te beantwoorden."

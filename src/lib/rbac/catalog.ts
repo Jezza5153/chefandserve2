@@ -74,9 +74,7 @@ export const CATALOG: CatalogPerm[] = [
   { key: "payroll.pay", resource: "payroll", action: "pay", class: "business", label: "Chefs betalen (betaalbatch, bankbestand, op betaald zetten)" },
   { key: "invoices.read", resource: "invoices", action: "read", class: "business", label: "Facturen bekijken" },
   { key: "invoices.write", resource: "invoices", action: "write", class: "business", label: "Facturen maken, versturen, annuleren en op betaald zetten" },
-  { key: "account.settings", resource: "account", action: "settings", class: "business", label: "Persoonlijke instellingen" },
   { key: "settings.write", resource: "settings", action: "write", class: "business", label: "Bedrijfsinstellingen beheren" },
-  { key: "notifications.read", resource: "notifications", action: "read", class: "business", label: "Eigen notificaties bekijken" },
   { key: "team.read", resource: "team", action: "read", class: "business", label: "Team bekijken" },
   { key: "team.manage", resource: "team", action: "manage", class: "business", label: "Team & rechten beheren" },
 
@@ -98,6 +96,8 @@ export const CATALOG: CatalogPerm[] = [
   { key: "board.write", resource: "board", action: "write", class: "business", label: "Prikbord beheren" },
   { key: "inbox.read", resource: "inbox", action: "read", class: "business", label: "Inbox bekijken" },
   { key: "inbox.triage", resource: "inbox", action: "triage", class: "business", label: "Inbox triageren (omzetten/afwijzen)" },
+  { key: "notifications.read", resource: "notifications", action: "read", class: "business", label: "Eigen notificaties bekijken" },
+  { key: "account.settings", resource: "account", action: "settings", class: "business", label: "Persoonlijke instellingen" },
 ];
 
 /* ------------------------------------------------------------------ *
@@ -138,6 +138,7 @@ const OWNER_PLANNER_PERMS = [
   "reminders.read", "reminders.write",
   "inbox.read", "inbox.triage",
   "board.read", "board.write",
+  "notifications.read", "account.settings",
 ];
 
 const OWNER_ONLY_PERMS = [
@@ -147,8 +148,7 @@ const OWNER_ONLY_PERMS = [
   "hours.read", "hours.approve",
   "payroll.read", "payroll.export", "payroll.write", "payroll.pay",
   "invoices.read", "invoices.write",
-  "account.settings", "settings.write",
-  "notifications.read",
+  "settings.write",
   "team.read", "team.manage",
 ];
 
@@ -180,9 +180,9 @@ export type GateMapping = {
 export const GATE_MAP: GateMapping[] = [
   /* ---- owner+planner class ---- */
   { id: "chefs.list", oldGate: "owner_planner", perm: "chefs.read", routes: ["/admin/business/chefs"] },
-  { id: "chefs.detail", oldGate: "owner_planner", perm: "chefs.write", routes: ["/admin/business/chefs/[id]"] },
+  { id: "chefs.detail", oldGate: "owner_planner", perm: "chefs.write", routes: ["/admin/business/chefs/[id]", "/admin/business/chefs/bericht"] },
   { id: "shifts.list", oldGate: "owner_planner", perm: "shifts.read", routes: ["/admin/business/shifts"] },
-  { id: "shifts.detail", oldGate: "owner_planner", perm: "shifts.write", routes: ["/admin/business/shifts/[id]", "/admin/business/shifts/new"] },
+  { id: "shifts.detail", oldGate: "owner_planner", perm: "shifts.write", routes: ["/admin/business/shifts/[id]", "/admin/business/shifts/new", "/admin/business/roster/planbord", "/admin/business/spoed"] },
   { id: "roster", oldGate: "owner_planner", perm: "roster.read", routes: ["/admin/business/roster"] },
   { id: "planning", oldGate: "owner_planner", perm: "planning.read", routes: ["/admin/planning"] },
   { id: "templates", oldGate: "owner_planner", perm: "templates.write", routes: ["/admin/business/templates", "/admin/business/templates/[id]", "/admin/business/templates/new"] },
@@ -190,26 +190,28 @@ export const GATE_MAP: GateMapping[] = [
   { id: "reminders", oldGate: "owner_planner", perm: "reminders.write", routes: ["/admin/business/reminders"] },
   { id: "board", oldGate: "owner_planner", perm: "board.write", routes: ["/admin/business/board"] },
   { id: "inbox", oldGate: "owner_planner", perm: "inbox.triage", routes: ["/admin/business/inbox", "/admin/business/inbox/[kind]/[id]"] },
+  { id: "account.settings", oldGate: "owner_planner", perm: "account.settings", routes: ["/admin/account/instellingen", "/admin/account/2fa"] },
+  { id: "notifications.center", oldGate: "owner_planner", perm: "notifications.read", routes: ["/admin/notifications"] },
 
   /* ---- owner-only class ---- */
-  { id: "cockpit", oldGate: "owner", perm: "cockpit.read", routes: ["/admin/business"] },
+  { id: "cockpit", oldGate: "owner", perm: "cockpit.read", routes: ["/admin/business", "/admin/business/shifts/[id]/dispute"] },
   { id: "assistant", oldGate: "owner", perm: "assistant.use", routes: ["/admin/assistant"] },
   { id: "reporting", oldGate: "owner", perm: "cockpit.read", routes: ["/admin/business/reporting"] },
   { id: "clients", oldGate: "owner", perm: "clients.write", routes: ["/admin/business/clients", "/admin/business/clients/[id]"] },
+  { id: "clients.messages", oldGate: "owner", perm: "clients.read", routes: ["/admin/business/berichten", "/admin/business/overpromise"] },
   { id: "hours.list", oldGate: "owner", perm: "hours.read", routes: ["/admin/business/hours"] },
   { id: "hours.approve", oldGate: "owner", perm: "hours.approve", routes: ["/admin/business/hours/[id]"] },
   { id: "payroll", oldGate: "owner", perm: "payroll.read", routes: ["/admin/business/payroll"] },
   { id: "payroll.export", oldGate: "owner", perm: "payroll.export", routes: ["/admin/business/payroll/[id]/export.csv"] },
   { id: "payments", oldGate: "owner", perm: "payroll.read", routes: ["/admin/business/betalingen"] },
   { id: "invoices", oldGate: "owner", perm: "invoices.read", routes: ["/admin/business/invoices", "/admin/business/invoices/[id]", "/admin/business/invoices/export.csv"] },
-  { id: "account.settings", oldGate: "owner", perm: "account.settings", routes: ["/admin/account/instellingen", "/admin/account/2fa"] },
-  { id: "business.settings", oldGate: "owner", perm: "settings.write", routes: ["/admin/business/instellingen"] },
-  { id: "notifications.center", oldGate: "owner", perm: "notifications.read", routes: ["/admin/notifications"] },
+  { id: "business.settings", oldGate: "owner", perm: "settings.write", routes: ["/admin/business/instellingen", "/admin/business/tarieven", "/admin/business/toeslagen", "/admin/business/money-assumptions", "/admin/business/bedrijfsgegevens"] },
   { id: "team.list", oldGate: "owner", perm: "team.read", routes: ["/admin/business/team"] },
   { id: "team.detail", oldGate: "owner", perm: "team.manage", routes: ["/admin/business/team/[id]", "/admin/business/team/new"] },
 
   /* ---- super_admin class (system) ---- */
   { id: "system.home", oldGate: "super_admin", perm: "system.read", routes: ["/admin/system"] },
+  { id: "system.inboxes", oldGate: "super_admin", perm: "system.write", routes: ["/admin/system/inboxen"] },
   { id: "errors", oldGate: "super_admin", perm: "errors.read", routes: ["/admin/system/errors"] },
   { id: "audit", oldGate: "super_admin", perm: "audit.read", routes: ["/admin/system/audit"] },
   { id: "health", oldGate: "super_admin", perm: "health.read", routes: ["/admin/system/health"] },
@@ -245,18 +247,28 @@ export function rolesWithPermission(perm: string): Set<string> {
 }
 
 /**
- * Longest-prefix GATE_MAP permission for a route — the most specific mapped
- * route that is a prefix of `route`. The C3 codemod + the parity audit both
- * use this so a page maps to the same perm in both places.
+ * The right a page asks for, by its address or its folder: the most specific GATE_MAP route that is
+ * the page itself or stands above it. `[id]` in a route fits any value.
  */
 export function permForRoute(route: string): string | null {
-  let best: { g: string; perm: string } | null = null;
-  for (const entry of GATE_MAP) {
-    for (const g of entry.routes) {
-      if (route === g || route.startsWith(g + "/")) {
-        if (!best || g.length > best.g.length) best = { g, perm: entry.perm };
+  const asked = route.split("/");
+  let best: { fit: string; perm: string } | null = null;
+  for (const { perm, routes } of GATE_MAP) {
+    for (const known of routes) {
+      const parts = known.split("/");
+      if (parts.length > asked.length || !parts.every((part, i) => part === asked[i] || part.startsWith("["))) continue;
+      // More parts win, then a fixed name over `[id]`, from the left.
+      const fit = parts.map((part) => (part.startsWith("[") ? "1" : "2")).join("");
+      if (!best || fit.length > best.fit.length || (fit.length === best.fit.length && fit > best.fit)) {
+        best = { fit, perm };
       }
     }
   }
   return best?.perm ?? null;
+}
+
+/** Whether somebody with these rights may open an address inside the office. An unknown page: no. */
+export function mayOpen(href: string, rights: ReadonlySet<string>): boolean {
+  const right = permForRoute(href.split(/[?#]/)[0]!);
+  return right !== null && rights.has(right);
 }

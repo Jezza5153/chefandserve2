@@ -6,7 +6,8 @@ import { revalidatePath } from "next/cache";
 
 import { NotificationsPage } from "@/components/NotificationsPage";
 import { getUnreadCount, listRecent, markAllRead, markRead } from "@/lib/integrations";
-import { requirePermission } from "@/lib/permissions";
+import { effectivePermissionKeys, requirePermission } from "@/lib/permissions";
+import { mayOpen } from "@/lib/rbac/catalog";
 
 export const metadata = { title: "Meldingen", robots: { index: false } };
 export const dynamic = "force-dynamic";
@@ -31,7 +32,8 @@ async function markAllReadAction() {
 
 export default async function AdminNotificationsPage() {
   const session = await requirePermission("notifications", "read");
-  const [rows, unreadCount] = await Promise.all([
+  const [rights, rows, unreadCount] = await Promise.all([
+    effectivePermissionKeys(session),
     listRecent(session.user.id, 50),
     getUnreadCount(session.user.id),
   ]);
@@ -41,6 +43,7 @@ export default async function AdminNotificationsPage() {
       markReadAction={markReadAction}
       markAllReadAction={markAllReadAction}
       unreadCount={unreadCount}
+      mayOpen={(href) => mayOpen(href, rights)}
     />
   );
 }

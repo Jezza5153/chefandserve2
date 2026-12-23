@@ -7,9 +7,11 @@
  */
 import { useEffect, useId, useMemo, useState, useTransition } from "react";
 
+import type { Origin } from "@/lib/db/schema";
 import { sendForm, type SubmitResult } from "@/lib/forms/send";
 import type { FieldDTO, FormDTO, FormSubmitValue } from "@/lib/forms/types";
 import { validateForm } from "@/lib/forms/validation";
+import { visitOrigin } from "@/lib/origin";
 import { site } from "@/lib/site";
 
 type Tone = "light" | "dark";
@@ -77,7 +79,8 @@ export function PublicForm({
   tone = "light",
 }: {
   form: FormDTO;
-  send: (values: Record<string, FormSubmitValue>) => Promise<SubmitResult>;
+  /** `origin` is not an answer: it goes beside the values and never into them. */
+  send: (values: Record<string, FormSubmitValue>, origin: Origin | null) => Promise<SubmitResult>;
   submitLabel: string;
   /** Comes before the link to the privacy statement. */
   privacyNote: string;
@@ -133,7 +136,7 @@ export function PublicForm({
     const found = validateForm(fields, values);
     if (Object.keys(found).length > 0) return showErrors(found);
     start(async () => {
-      const outcome = await sendForm(() => send({ ...values, __hp: hp }));
+      const outcome = await sendForm(() => send({ ...values, __hp: hp }, visitOrigin()));
       if (outcome.done) {
         setDone(true);
         setFocus({ id: `${uid}-done` });
@@ -165,6 +168,16 @@ export function PublicForm({
 
   return (
     <form noValidate onSubmit={submit} className={look.box}>
+      {/* Without scripts the button only empties the form, and that looks as if it was sent. */}
+      <noscript>
+        <div className="mb-5">
+          <FormMessage
+            call
+            tone={tone}
+            text="Dit formulier werkt alleen als JavaScript aan staat. Zet dat aan in de browser en open de pagina opnieuw."
+          />
+        </div>
+      </noscript>
       {fields.some((f) => f.required) ? (
         <p className={`mb-4 ${look.text}`}>Velden met een * zijn verplicht.</p>
       ) : null}
