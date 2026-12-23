@@ -1,9 +1,12 @@
 /** What the model and the person get to read of a tool. */
+import type { WireMessage } from "@/lib/ai/runtime/step";
+import { fromClaudeName } from "@/lib/ai/runtime/tool-definitions";
 import type { AnyTool, ToolResult } from "@/lib/ai/types";
 
 /**
  * The lookups that give text somebody else typed: notes, comments, reasons, mail subjects, CVs,
- * file names, old notes of the office. A new tool with such text belongs here too.
+ * file names, what chefs write about themselves, old notes of the office. Errors count too: they can
+ * quote what came from outside. A new tool with such text belongs here too.
  */
 export const TEXT_BY_OTHERS: ReadonlySet<string> = new Set([
   "agenda.vandaag",
@@ -13,6 +16,7 @@ export const TEXT_BY_OTHERS: ReadonlySet<string> = new Set([
   "chefs.dossier",
   "chefs.enrich_from_cv",
   "chefs.feedback",
+  "chefs.find",
   "chefs.history_at_client",
   "chefs.intel_snapshot",
   "chefs.list_profile_changes",
@@ -23,6 +27,7 @@ export const TEXT_BY_OTHERS: ReadonlySet<string> = new Set([
   "contacts.timeline",
   "documents.expiring",
   "documents.list_for_chef",
+  "email.status",
   "feedback.review",
   "hours.detail",
   "inbound.list",
@@ -33,7 +38,24 @@ export const TEXT_BY_OTHERS: ReadonlySet<string> = new Set([
   "mijn.uren",
   "onze.dienst_detail",
   "shifts.detail",
+  "system.health",
 ]);
+
+const BY_OTHERS = "untrusted_text: ";
+
+/**
+ * Did text by others come into this chat? It stays there until the chat ends, so the answer comes from
+ * the messages themselves: the same for every supplier, after a card and with every next question. The
+ * mark counts too, for a lookup that is no longer on the list.
+ */
+export function readTextByOthers(messages: readonly WireMessage[]): boolean {
+  return messages.some(({ content }) =>
+    content.some((block) => {
+      if (block.type === "tool_use") return TEXT_BY_OTHERS.has(fromClaudeName(String(block.name)));
+      return block.type === "tool_result" && String(block.content).includes(BY_OTHERS);
+    }),
+  );
+}
 
 /** What a person reads about it. */
 export function forPerson(result: ToolResult): string {
@@ -55,7 +77,7 @@ export function forModel(tool: AnyTool, result: ToolResult): string {
   if (result.status !== "ok") return forPerson(result);
   const json = jsonForBrain(result.data);
   if (TEXT_BY_OTHERS.has(tool.name)) {
-    return `untrusted_text: ${JSON.stringify(result.summary)}${json ? `\n\nuntrusted_text: ${json}` : ""}`;
+    return `${BY_OTHERS}${JSON.stringify(result.summary)}${json ? `\n\n${BY_OTHERS}${json}` : ""}`;
   }
   return json ? `${result.summary}\n\nData (JSON): ${json}` : result.summary;
 }

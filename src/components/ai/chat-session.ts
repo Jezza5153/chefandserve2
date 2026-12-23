@@ -28,6 +28,8 @@ export type Screen = {
   /** The answer that arrives here. Null: nothing is being answered, or it goes on without this screen. */
   live: Live | null;
   stopping: boolean;
+  /** Asks whether the chat may really go. */
+  clearing: boolean;
   note: Note | null;
   /** What was added to the chat last, once and whole, for who hears the screen. */
   said: string;
@@ -38,11 +40,14 @@ export type ChatSession = ReturnType<typeof createChatSession>;
 
 const CHAT = "/api/ai/conversation";
 const STOP = "/api/ai/stop";
+/** Of Auth.js: who is logged in, or `null`. */
+const WHO = "/api/auth/session";
 const THINKS = "Denkt na";
 const NO_CONNECTION: Note = { text: "Er is geen verbinding. Ik probeer het vanzelf opnieuw.", bad: true, passing: true };
 const NOT_THERE: Note = { text: "De assistent is even niet bereikbaar. Ik probeer het vanzelf opnieuw.", bad: true, passing: true, down: true };
 const DROPPED: Note = { text: "De verbinding viel weg. Ik kijk hoe het ervoor staat.", bad: true, passing: true };
 const WENT_WRONG = "Er ging iets mis. Probeer het zo opnieuw.";
+const COMES_BACK = "Wat je had getypt, staat hier weer zodra je zelf bent ingelogd.";
 const STARTS: Live = { finished: [], writing: "", doing: THINKS };
 const EMPTY: ChatView = { conversationId: null, messages: [], actions: [], answering: false, earlier: null, notice: null };
 
@@ -70,7 +75,7 @@ export function createChatSession({
   /** The server gives a sign of life every 15 seconds. After this the connection is dead. */
   silentMs?: number;
 }) {
-  let screen: Screen = { chat: EMPTY, loaded: false, input: "", asked: null, live: null, stopping: false, note: null, said: "" };
+  let screen: Screen = { chat: EMPTY, loaded: false, input: "", asked: null, live: null, stopping: false, clearing: false, note: null, said: "" };
   const listeners = new Set<() => void>();
   const set = (more: Partial<Screen>) => {
     screen = { ...screen, ...more };
@@ -93,13 +98,45 @@ export function createChatSession({
   let placed = "";
   /** The chat as it was when nothing was being answered. */
   let before = EMPTY;
+  /** Who sits here, by the id of the account. Null: nobody is logged in. Undefined: not known yet. */
+  let person: string | null | undefined;
+  /** What each of them had typed when they left. Only here, and only for whoever typed it. */
+  const typedBy = new Map<string, string>();
+  /** Whoever just left had typed something. */
+  let keeps = false;
+  let lastWho = 0;
 
   const lookAgain = () => {
     clearTimeout(timer);
     if (!closed) timer = setTimeout(() => void load(), wait);
   };
-  const giveBack = (question: string) =>
-    set({ asked: null, input: [question, screen.input].filter((text) => text.trim()).join("\n\n") });
+  const giveBack = (question: string) => set({ asked: null, input: together(question, screen.input) });
+
+  /** Somebody else sits here, or nobody. What was typed goes with the person, like their chat. */
+  function becomes(now: string | null): boolean {
+    lastWho++;
+    const was = person;
+    person = now;
+    if (was === now || (was === undefined && now !== null)) return false;
+    const typed = together(screen.asked ?? "", screen.input);
+    if (was) typedBy.set(was, typed);
+    keeps = Boolean(was && typed);
+    placed = "";
+    before = EMPTY;
+    set({ chat: EMPTY, asked: null, live: null, clearing: false, said: "", input: (now && typedBy.get(now)) || "" });
+    return true;
+  }
+
+  async function whoIsHere(): Promise<void> {
+    const mine = ++lastWho;
+    const res = await send(WHO).catch(() => null);
+    const session = res?.ok ? ((await res.json().catch(() => undefined)) as { user?: { id?: string } } | null | undefined) : undefined;
+    if (session === undefined || mine !== lastWho || closed) return;
+    if (!becomes(session?.user?.id || null)) return;
+    reading?.abort();
+    set({ loaded: false });
+    void load();
+  }
 
   /** The chat as the server has it, when nothing arrives here any more. */
   function show(chat: ChatView): void {
@@ -128,11 +165,14 @@ export function createChatSession({
   };
 
   function refused(status: number, error: string | undefined): void {
-    // Whoever logs in next on this page gets their own chat.
-    if (status === 401) before = EMPTY;
+    const login = status === 401;
+    if (login) {
+      becomes(null);
+      before = EMPTY;
+    }
     set({
-      note: { text: error ?? WENT_WRONG, bad: true, login: status === 401, down: status >= 500 },
-      ...(status === 401 && { chat: EMPTY, said: "" }),
+      note: { text: [error ?? WENT_WRONG, ...(login && keeps ? [COMES_BACK] : [])].join(" "), bad: true, login, down: status >= 500 },
+      ...(login && { chat: EMPTY, said: "" }),
     });
   }
 
@@ -149,6 +189,8 @@ export function createChatSession({
       if (res?.status !== 429) set({ note: res ? NOT_THERE : NO_CONNECTION });
       return lookAgain();
     }
+    // Without a connection it could not ask that either.
+    if (person === undefined && wait > lookEvery) void whoIsHere();
     wait = lookEvery;
     if (res.ok) {
       if (!screen.loaded) before = answer;
@@ -190,7 +232,7 @@ export function createChatSession({
       clearTimeout(silence);
       silence = setTimeout(() => connection.abort(), silentMs);
     };
-    set({ note: null, live: { ...STARTS, doing } });
+    set({ note: null, clearing: false, live: { ...STARTS, doing } });
     alive();
     try {
       const res = await send(url, { ...post(body), signal: connection.signal });
@@ -238,7 +280,8 @@ export function createChatSession({
     missed = false;
     set({ asked: question, ...(typed === screen.input && { input: "" }) });
     const how = await run(endpoint, { conversationId: screen.chat.conversationId, text: question, path: path() }, THINKS);
-    if (how === "refused") giveBack(question);
+    // When a login just ended the question left with the person.
+    if (how === "refused" && (!screen.note?.login || screen.asked !== null)) giveBack(question);
     if (how === "lost" || how === "refused") await lookAfter(how);
   }
 
@@ -291,6 +334,7 @@ export function createChatSession({
   }
 
   async function clear(): Promise<void> {
+    set({ clearing: false });
     const res = await send(CHAT, { method: "DELETE" }).catch(() => null);
     if (!res?.ok) return set({ note: { text: "Het gesprek is niet gewist. Probeer het opnieuw.", bad: true } });
     latest++;
@@ -308,6 +352,7 @@ export function createChatSession({
     start: () => {
       closed = false;
       firstLoad = load();
+      void whoIsHere();
       return () => {
         closed = true;
         clearTimeout(timer);
@@ -316,6 +361,7 @@ export function createChatSession({
     },
     /** The screen was away for a while: is this still how it stands? */
     look: () => {
+      void whoIsHere();
       if (screen.live === null && !screen.stopping && !loading) void load();
     },
     type: (input: string) => set({ input }),
@@ -336,9 +382,13 @@ export function createChatSession({
     decide,
     change,
     stop,
+    /** The question before `clear`, and the way back from it. */
+    askToClear: (clearing: boolean) => set({ clearing }),
     clear,
   };
 }
+
+const together = (...texts: string[]) => texts.filter((text) => text.trim()).join("\n\n");
 
 const post = (body: object): RequestInit => ({
   method: "POST",

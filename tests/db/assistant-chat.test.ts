@@ -6,14 +6,15 @@ import { eq } from "drizzle-orm";
 
 import { DELETE as clearChat } from "@/app/api/ai/conversation/route";
 import { db } from "@/lib/db/client";
-import { businessSettings, notifications } from "@/lib/db/schema";
+import { agendaEvents, auditLog, businessSettings, notifications } from "@/lib/db/schema";
+import { amsterdamDayKey } from "@/lib/dutch-time";
 import { getSystemHealth } from "@/lib/integrations/health-report";
 
 import { calls, fails, newConversation, says, type Block } from "../../scripts/lib/fake-claude";
 import { useDatabase } from "../_support/db";
-import { makeChef, signIn } from "../_support/factories";
-import { login, onFetch } from "../_support/preload";
-import { assistantOn, greets, open, openAiOn, send, sendPortal, settings } from "./_assistant";
+import { makeChef, makeClient, makeShift, makeUser, signIn } from "../_support/factories";
+import { cookieJar, login, mails, onFetch } from "../_support/preload";
+import { app, assistantOn, change, decide, greets, open, openAiOn, send, sendPortal, settings } from "./_assistant";
 
 useDatabase();
 
@@ -235,7 +236,7 @@ test("a busy supplier gets a few tries, and then the second model takes over", a
 test("when the day budget is used up nothing is asked any more", async (t) => {
   const claude = assistantOn(t, [], { AI_DAILY_BUDGET_USD: "1" });
   await signIn({ role: "owner" });
-  const today = new Date().toISOString().slice(0, 10);
+  const today = amsterdamDayKey(new Date());
   await db.insert(businessSettings).values({
     key: "ai_usage",
     value: { days: { [today]: { "gpt-5.4": { prompt: 1, completion: 1, turns: 1, usd: 1.01 } } } },
@@ -264,4 +265,106 @@ test("a second question has to wait until the first one is answered", async (t) 
   });
   assert.equal((await send({ text: "Dag" })).status, 200);
   assert.equal((await open()).messages!.length, 2);
+});
+
+/* ----- during "Bekijk als" ------------------------------------------------- */
+
+const NOT_NOW = "Je bekijkt het systeem als iemand anders. Stop daarmee om iets uit te voeren.";
+const callBack = calls("agenda__remember", { title: "Hotel Noord terugbellen" });
+const promises = () => db.select({ title: agendaEvents.title }).from(agendaEvents);
+
+/** The person who is logged in views the system as a colleague. Gives back how to stop that. */
+async function viewAsColleague() {
+  cookieJar.set("cs_impersonate_target", (await makeUser()).id);
+  cookieJar.set("cs_impersonate_actor", (login.session as { user: { id: string } }).user.id);
+  return () => cookieJar.clear();
+}
+
+test("somebody who views as another person can look things up; nothing is carried out and the chat says why", async (t) => {
+  await makeClient({ companyName: "Hotel Noord" });
+  const chef = await makeChef();
+  const claude = assistantOn(t, [
+    calls("clients__find", { query: "Noord" }),
+    [callBack, mailTo(chef)],
+    says("Dat kan nu niet."),
+    callBack,
+    says("Het staat erin."),
+  ]);
+  await signIn({ role: "super_admin" });
+  const stop = await viewAsColleague();
+  const reply = await send({ text: "Zoek Hotel Noord, zet terugbellen in de agenda en mail de chef" });
+
+  const told = (n: number) => claude.requests[n]!.body.messages.at(-1)!.content as (Block & { content: string; is_error?: boolean })[];
+  assert.match(told(1)[0]!.content, /Hotel Noord/);
+  assert.deepEqual(told(2).map((result) => [result.is_error, result.content.includes(NOT_NOW)]), [[true, true], [true, true]]);
+  assert.deepEqual([await promises(), mails.length, reply.actions], [[], 0, []]);
+  assert.deepEqual(reply.messages!.map((m) => m.content).filter((line) => line.includes(NOT_NOW)).sort(), [
+    `Belofte of afspraak vastleggen: niet uitgevoerd. ${NOT_NOW}`,
+    `E-mail naar een chef: niet uitgevoerd. ${NOT_NOW}`,
+  ]);
+  const blocked = await db.select({ after: auditLog.after }).from(auditLog).where(eq(auditLog.action, "ai.tool_blocked"));
+  assert.deepEqual(blocked.map((row) => (row.after as { tool: string }).tool).sort(), ["agenda.remember", "email.send_to_chef"]);
+
+  stop();
+  await send({ text: "En nu?" });
+  assert.deepEqual(await promises(), [{ title: "Hotel Noord terugbellen" }]);
+});
+
+test("while viewing as another person the screen only tells about what is looked up", async (t) => {
+  const both = [calls("clients__find", { query: "Noord" }), callBack];
+  assistantOn(t, [both, says("Dat kan nu niet."), both, says("Het staat erin.")]);
+  await signIn({ role: "super_admin" });
+  const seen = async () => {
+    const res = await app("/api/ai/chat", { method: "POST", body: JSON.stringify({ text: "Zoek Hotel Noord en zet terugbellen in de agenda" }) });
+    const lines = (await res.text()).split("\n").filter(Boolean).map((line) => JSON.parse(line) as { type: string; text?: string });
+    return lines.filter((line) => line.type === "doing").map((line) => line.text);
+  };
+  const stop = await viewAsColleague();
+  assert.deepEqual(await seen(), ["Zoekt klanten op"]);
+  stop();
+  assert.deepEqual(await seen(), ["Zoekt klanten op, en nog 1 ding"]);
+});
+
+test("a card that was ready cannot be approved or changed while viewing as somebody else, and is still there after it", async (t) => {
+  const chef = await makeChef();
+  assistantOn(t, [mailTo(chef), says("De mail is weg.")]);
+  await signIn({ role: "super_admin" });
+  const { id } = (await send({ text: "Mail de chef" })).actions![0]!;
+
+  const stop = await viewAsColleague();
+  for (const refused of [await decide(id, "approve"), await change(id, { text: "Iets anders", subject: "Rooster" })]) {
+    assert.deepEqual([refused.status, refused.error], [403, `Er is niets uitgevoerd. ${NOT_NOW}`]);
+  }
+  assert.equal(mails.length, 0);
+  assert.deepEqual((await open()).actions!.map((a) => [a.id, a.status, a.card.text]), [[id, "pending", "Dag"]]);
+
+  stop();
+  await decide(id, "approve");
+  assert.equal(mails.length, 1);
+});
+
+test("a card can be cancelled while viewing as somebody else, and what the assistant does after it is still only looking", async (t) => {
+  const chef = await makeChef();
+  assistantOn(t, [mailTo(chef), callBack, says("Dat kan nu niet.")]);
+  await signIn({ role: "super_admin" });
+  const { id } = (await send({ text: "Mail de chef" })).actions![0]!;
+  await viewAsColleague();
+  const after = await decide(id, "cancel");
+  assert.equal(after.status, 200);
+  assert.deepEqual([after.actions, mails.length, await promises()], [[], 0, []]);
+  assert.ok(after.messages!.some((m) => m.content.startsWith("Geannuleerd: ")));
+  assert.ok(after.messages!.some((m) => m.content.endsWith(NOT_NOW)));
+});
+
+test("the buttons that propose a chef at once are not in the chat while viewing as somebody else", async (t) => {
+  const shift = await makeShift({ clientId: (await makeClient()).id });
+  await makeChef({ fullName: "Chef Een", vakniveau: "sous_chef" });
+  assistantOn(t, [calls("shifts__suggest_chefs", { shiftId: shift.id }), says("Chef Een past goed.")], { AI_SHORTLIST_ACTIONS_ENABLED: "true" });
+  await signIn({ role: "super_admin" });
+  const stop = await viewAsColleague();
+  const { messages } = await send({ text: "Wie past er?" });
+  assert.deepEqual(messages!.at(-1), { role: "assistant", content: "Chef Een past goed." });
+  assert.equal((await open()).messages!.at(-1)!.shortlist, undefined);
+  stop();
+  assert.deepEqual((await open()).messages!.at(-1)!.shortlist!.items.map((chef) => chef.chefName), ["Chef Een"]);
 });

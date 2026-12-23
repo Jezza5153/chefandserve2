@@ -14,7 +14,7 @@ import { timingSafeEqual } from "node:crypto";
 
 import { NextResponse } from "next/server";
 
-import { aiEnabled } from "@/lib/ai/config";
+import { aiEnabled, cvProfilingEnabled } from "@/lib/ai/config";
 import { aiReady } from "@/lib/ai/read-model/assistant-ready";
 import { chefsWithNewCv, extractChefProfileFromCv } from "@/lib/ai/read-model/chef-cv-extract";
 import { writeCvSuggestions } from "@/lib/domain/profile-suggestions";
@@ -40,7 +40,7 @@ export async function GET(req: Request): Promise<Response> {
     return NextResponse.json({ ok: false, error: "CRON_SECRET not configured" }, { status: 503 });
   }
   if (!authorized(req)) return new NextResponse("Unauthorized", { status: 401 });
-  if (process.env.CV_AI_PROFILING_ENABLED !== "true") {
+  if (!cvProfilingEnabled()) {
     return NextResponse.json({ ok: true, skipped: "disabled" }, { status: 200 });
   }
   if (!aiEnabled()) return NextResponse.json({ ok: true, skipped: "de assistent staat uit" }, { status: 200 });

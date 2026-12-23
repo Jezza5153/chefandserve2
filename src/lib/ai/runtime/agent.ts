@@ -3,8 +3,9 @@
  * then the tools it called, until it has answered or a card waits for the person.
  *
  * Every tool goes through `executeTool`. What changes something outside goes on a card, with what the
- * database says about it. An internal change runs by itself, unless text by others was read before it:
- * then it goes on a card too.
+ * database says about it. An internal change runs by itself, unless text by others was read earlier in
+ * the same chat: then it goes on a card too. While somebody views as another person nothing runs but
+ * lookups.
  */
 import { aiConfirmSecret, type AiJob } from "@/lib/ai/config";
 import { aiReady } from "@/lib/ai/read-model/assistant-ready";
@@ -31,7 +32,7 @@ import {
 import { subjectsIn } from "@/lib/ai/runtime/subjects";
 import { SupplierError, type SupplierErrorKind } from "@/lib/ai/runtime/supplier-error";
 import { fromClaudeName } from "@/lib/ai/runtime/tool-definitions";
-import { forModel, forPerson, TEXT_BY_OTHERS } from "@/lib/ai/runtime/tool-result";
+import { forModel, forPerson, readTextByOthers, TEXT_BY_OTHERS } from "@/lib/ai/runtime/tool-result";
 import type { ToolRegistry } from "@/lib/ai/tools/registry";
 import type { AiActor, ToolContext, ToolResult } from "@/lib/ai/types";
 import { env } from "@/lib/env";
@@ -46,6 +47,9 @@ const LOOK_MS = 1_000;
 /** After these the supplier would not take the same chat with the next question either. */
 const SPOILED: readonly SupplierErrorKind[] = ["other_conversation", "bad_request", "refused"];
 
+/** Why nothing is carried out during "Bekijk als". */
+export const VIEWING_AS = "Je bekijkt het systeem als iemand anders. Stop daarmee om iets uit te voeren.";
+
 /** The settings, the budget or an outage stop the assistant halfway. The message is for the person. */
 export class NotReadyError extends Error {}
 
@@ -56,8 +60,8 @@ export type Work = {
   registry: ToolRegistry;
   /** When the request began. */
   since: number;
-  /** Text by others was read earlier in this question. */
-  sawUntrusted?: boolean;
+  /** This person views the system as somebody else. */
+  viewingAs: boolean;
   /** Something was already done in this question. */
   done?: boolean;
   /** What it does now, in Dutch. The text before it is finished. */
@@ -94,10 +98,10 @@ export async function think(turn: Turn, work: Work): Promise<void> {
 }
 
 async function steps(turn: Turn, work: Work, progress: { done: boolean }, signal: AbortSignal): Promise<void> {
-  const { brain, job, actor, registry, onDoing, onText, onReset } = work;
+  const { brain, job, actor, registry, viewingAs, onDoing, onText, onReset } = work;
   const ctx: ToolContext = { actor, channel: "dashboard" };
   const gate = { auditSink: aiAuditSink, confirmSecret: aiConfirmSecret(), askFirst: true };
-  let sawUntrusted = work.sawUntrusted ?? false;
+  let sawUntrusted = false;
   const ran: { tool: string; input: unknown; result: ToolResult }[] = [];
 
   /** What a call is, before anything runs: a card, a reason why not, or a tool that can run. */
@@ -106,6 +110,10 @@ async function steps(turn: Turn, work: Work, progress: { done: boolean }, signal
     const refuse = (error: string, content = error) => ({ content, outcome: `Niet klaargezet: ${error}` });
     if (!tool) return { tool: name, risk: "read", input, refused: refuse("Dit kan de assistent niet (meer).") };
     const call = { tool: tool.name, risk: tool.risk, input, sawUntrusted: sawUntrusted || TEXT_BY_OTHERS.has(tool.name) };
+    if (viewingAs && tool.risk !== "read") {
+      await aiAuditSink({ kind: "blocked", tool: tool.name, risk: tool.risk, actor, channel: ctx.channel, reason: "viewing_as" });
+      return { ...call, refused: { content: VIEWING_AS, outcome: `${tool.title}: niet uitgevoerd. ${VIEWING_AS}` } };
+    }
     if (tool.risk === "read" || (tool.risk === "self" && !sawUntrusted)) return call;
     const allowed = await executeTool(tool, input, ctx, gate);
     if (allowed.status !== "needs_confirmation") return { ...call, refused: refuse(forPerson(allowed), forModel(tool, allowed)) };
@@ -121,7 +129,6 @@ async function steps(turn: Turn, work: Work, progress: { done: boolean }, signal
     const content = forModel(tool, result);
     ran.push({ tool: tool.name, input: call.input, result });
     const worked = result.status === "ok";
-    if (worked && TEXT_BY_OTHERS.has(tool.name)) sawUntrusted = true;
     const wroteDown = worked && tool.risk === "self";
     if (wroteDown) progress.done = true;
     await noteWho(content);
@@ -130,6 +137,7 @@ async function steps(turn: Turn, work: Work, progress: { done: boolean }, signal
 
   for (let step = 1; step <= MAX_STEPS; step++) {
     const messages = await wire(turn);
+    sawUntrusted = readTextByOthers(messages);
     const next = async (first: boolean) => {
       const state = first ? null : await aiReady();
       if (state?.ready === false) throw new NotReadyError(state.message);
@@ -147,7 +155,8 @@ async function steps(turn: Turn, work: Work, progress: { done: boolean }, signal
     const wanted = answer.content.filter((block) => block.type === "tool_use");
     const final = wanted.length === 0;
     if (!final || answer.stopReason === "pause_turn") {
-      onDoing?.(doing(wanted.flatMap(({ name }) => registry.get(fromClaudeName(String(name))) ?? [])));
+      const tools = wanted.flatMap(({ name }) => registry.get(fromClaudeName(String(name))) ?? []);
+      onDoing?.(doing(viewingAs ? tools.filter((tool) => tool.risk === "read") : tools));
     }
     const shortlist = final && env.AI_SHORTLIST_ACTIONS_ENABLED === "true" ? buildShortlistEnvelope(ran) : null;
     const calls = await appendAnswer(turn, answer, prepare, shortlist);
@@ -155,12 +164,13 @@ async function steps(turn: Turn, work: Work, progress: { done: boolean }, signal
     if (calls.length === 0) return;
     await noteWho(JSON.stringify(calls.map((call) => call.input)));
 
-    // The model tells the person why something could not be prepared. Next to a card it does not get to that.
+    // The model tells the person why something could not be prepared. Next to a card it does not get to
+    // that, and why nothing runs during "Bekijk als" has to be there whatever the model says.
     const waits = calls.some((call) => call.waits);
     const ended = await Promise.allSettled(
       calls.map(async (call) => {
         const { refused } = call;
-        if (refused) await finishAction(call.id, "failed", waits ? refused : { content: refused.content });
+        if (refused) await finishAction(call.id, "failed", waits || viewingAs ? refused : { content: refused.content });
         else if (!call.waits) await run(call);
       }),
     );

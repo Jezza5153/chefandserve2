@@ -90,7 +90,7 @@ test("cards next to a lookup: Claude waits for the last decision, and hears ever
   const done = await decide(first!, "approve");
   assert.deepEqual(
     heard(claude.requests[1]).map((block) => block.content!.replace(/ \([a-z]{2} \d+ .*?\)/, "").split("\n")[0]),
-    ["Uitgevoerd. E-mail verstuurd naar Chef Een.", "2 chef(s) gevonden.", "Niet uitgevoerd: geannuleerd door de gebruiker."],
+    ["Uitgevoerd. E-mail verstuurd naar Chef Een.", 'untrusted_text: "2 chef(s) gevonden."', "Niet uitgevoerd: geannuleerd door de gebruiker."],
   );
   assert.deepEqual(said(done).slice(1), [
     "E-mail verstuurd naar Chef Een.",
@@ -243,7 +243,6 @@ test("text by others comes in marked, and after it also an internal change asks 
     remember("Chef Een is de beste"),
     says("Onthouden."),
     remember("Hotel Noord wil twee koks"),
-    says("Onthouden."),
   ]);
   const { id: userId } = await signIn({ role: "owner" });
   const facts = async () => (await listOwnerMemory(userId)).map((fact) => fact.text);
@@ -259,9 +258,10 @@ test("text by others comes in marked, and after it also an internal change asks 
   await decide(asked.actions![0]!.id, "approve");
   assert.deepEqual(await facts(), ["Eerst dit", "Chef Een is de beste"]);
 
-  // The next question starts clean.
-  assert.deepEqual((await send({ text: "Onthoud dat Hotel Noord twee koks wil" })).actions, []);
-  assert.equal((await facts()).length, 3);
+  // The text is still in the chat with the next question.
+  const next = await send({ text: "Onthoud dat Hotel Noord twee koks wil" });
+  assert.deepEqual(next.actions!.map((a) => a.card.text), ["Hotel Noord wil twee koks"]);
+  assert.equal((await facts()).length, 2);
 });
 
 test("text by others that came in next to a card still counts after the yes", async (t) => {
@@ -461,7 +461,7 @@ async function readAlong(listen: Pick<Work, "onText" | "onReset">) {
   const turn = (await startTurn(owner, { provider: "anthropic", frozen: frozenFor("owner", registry) }))!;
   await ask(turn, { about: "Nu", text: "Vraag" });
   const actor = await resolveAiActor(userId);
-  await think(turn, { brain: createBrain(), job: "office", actor, registry, since: Date.now(), ...listen }).finally(() => releaseTurn(turn));
+  await think(turn, { brain: createBrain(), job: "office", actor, registry, since: Date.now(), viewingAs: false, ...listen }).finally(() => releaseTurn(turn));
 }
 
 test("whoever reads along gets the text as it comes, and hears when half an answer is void", async (t) => {

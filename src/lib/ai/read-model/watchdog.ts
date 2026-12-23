@@ -1,6 +1,6 @@
 /**
- * Watchdog read-model — the §6 decision-point detectors (AI_INTEGRATION.md), the "proposes work
- * unprompted" tier. Three deterministic detectors (no LLM calls — predictable, cost-free):
+ * Watchdog read-model — what the office should hear about without asking. Three deterministic
+ * detectors (no LLM calls — predictable, cost-free):
  *
  *   1. staleOpenShifts — future shifts still 'open' >24h after posting → suggest tariff bump /
  *      widening the selection.

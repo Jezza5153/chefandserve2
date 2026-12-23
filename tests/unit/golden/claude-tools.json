@@ -533,7 +533,7 @@
     },
     {
       "name": "chefs__request_profile_data",
-      "description": "Vraagt één chef om gegevens aan te vullen die jij kiest. Met channel 'email' krijgt de chef een mail met die lijst en een link naar het intakeformulier. Met 'whatsapp' gaat er niets uit: het verzoek wordt alleen genoteerd en iemand van kantoor appt zelf. Kijk eerst met chefs.profile_completeness of onboarding.missing wat er mist en noem precies die velden. Niet om in één keer alles te vragen wat verplicht is en nog mist (onboarding.request_missing). Bevestiging vereist.",
+      "description": "Vraagt één chef om gegevens aan te vullen die jij kiest. Met channel 'email' krijgt de chef een mail met die lijst en een link naar zijn eigen pagina, achter de login: dat kan alleen als hij al kan inloggen. Met 'whatsapp' gaat er niets uit: het verzoek wordt alleen genoteerd en iemand van kantoor appt zelf. Kijk eerst met chefs.profile_completeness of onboarding.missing wat er mist en noem precies die velden. Niet om in één keer alles te vragen wat verplicht is en nog mist (onboarding.request_missing). Bevestiging vereist.",
       "input_schema": {
         "type": "object",
         "properties": {
@@ -545,10 +545,34 @@
             "type": "array",
             "items": {
               "type": "string",
-              "description": "Niet leeg."
+              "enum": [
+                "vakniveau",
+                "stad",
+                "postcode",
+                "tarief",
+                "contact",
+                "vervoer",
+                "voorkeuren",
+                "segmenten",
+                "ervaring",
+                "specialiteiten",
+                "talen",
+                "naam",
+                "geboortedatum",
+                "adres",
+                "BSN",
+                "IBAN",
+                "rekeninghouder",
+                "ID-type",
+                "ID-nummer",
+                "ID-vervaldatum",
+                "ID-kopie",
+                "rol",
+                "dienstverband"
+              ]
             },
             "minItems": 1,
-            "description": "De gegevens die de chef moet aanvullen, bv. vakniveau, stad, postcode, tarief, contact, vervoer, segmenten, ervaring. Minstens 1 in de lijst."
+            "description": "De gegevens die de chef moet aanvullen, met de namen die de twee lees-tools geven. Minstens 1 in de lijst."
           },
           "channel": {
             "type": "string",
@@ -1265,7 +1289,7 @@
     },
     {
       "name": "hours__detail",
-      "description": "Eén urenregel volledig: chef, klant, dienst, gepland en werkelijk gewerkt, pauze, omzet, uurloon van de chef en tariefmarge, status en wanneer de klant tekende. Afwijkingen staan vooraan (meer dan 30 minuten verschil met het rooster, notities van chef of klant, ontbrekend tarief), met een advies of je kunt goedkeuren. Voor 'klopt deze regel / kan ik deze uren goedkeuren'. Niet voor de lijst van wat er wacht (hours.list_awaiting_approval). Read-only.",
+      "description": "Eén urenregel volledig: chef, klant, dienst, gepland en werkelijk gewerkt, pauze, omzet, uurloon van de chef en tariefmarge, status en wanneer de klant tekende. Afwijkingen staan vooraan (begin of einde meer dan 30 minuten naast het rooster, een pauze langer dan een uur, notities van chef of klant, ontbrekend tarief), met een advies of je kunt goedkeuren. Voor 'klopt deze regel / kan ik deze uren goedkeuren'. Niet voor de lijst van wat er wacht (hours.list_awaiting_approval). Read-only.",
       "input_schema": {
         "type": "object",
         "properties": {
@@ -1614,7 +1638,7 @@
     },
     {
       "name": "onboarding__request_missing",
-      "description": "Mailt chefs welke verplichte gegevens ze nog moeten aanvullen, ieder met zijn eigen lijst en een link naar het intakeformulier. Met een chefId alleen die chef, zonder chefId ALLE actieve chefs die nog iets missen. In de mail staan alleen de namen van de velden. Kijk eerst met onboarding.missing wie wat mist. Niet voor velden die je zelf kiest (chefs.request_profile_data) of beschikbaarheid (chefs.send_availability_reminder). Bevestiging vereist.",
+      "description": "Mailt chefs welke verplichte gegevens ze nog moeten aanvullen, ieder met zijn eigen lijst en een link naar zijn eigen pagina, achter de login. Met een chefId alleen die chef, zonder chefId ALLE actieve chefs die nog iets missen. Wie nog niet kan inloggen krijgt niets en staat met naam in het antwoord. In de mail staan alleen soorten gegevens. Kijk eerst met onboarding.missing wie wat mist. Niet voor velden die je zelf kiest (chefs.request_profile_data) of beschikbaarheid (chefs.send_availability_reminder). Bevestiging vereist.",
       "input_schema": {
         "type": "object",
         "properties": {

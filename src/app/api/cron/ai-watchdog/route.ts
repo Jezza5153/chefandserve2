@@ -1,13 +1,13 @@
 /**
- * GET /api/cron/ai-watchdog — the §6 decision-point watchdog (AI proposes work unprompted).
+ * GET /api/cron/ai-watchdog — what the office should hear about without asking.
  *
  * Runs the three deterministic detectors (read-model/watchdog.ts) and turns each finding into an
  * office notification WITH a ready-to-use draft/next step:
  *   - stale open shift  → "overweeg tarief verhogen / selectie verbreden" + link to the shift
- *   - silent chef       → a check-in draft Maarten can send (or have the assistant polish)
+ *   - silent chef       → a check-in draft to send (or have the assistant polish)
  *   - low rating (≤2★)  → an apology/follow-up draft + link to the chef's page
  *
- * No auto-sends — drafts only; Maarten stays the actor (rollout step E/F boundary). Per-entity
+ * No auto-sends — drafts only; a person sends them. Per-entity
  * throttle (6 days) so the same finding doesn't re-nag daily. Called by the job in
  * workers/supervisor.ts. Dark-launched: no-op unless AI_WATCHDOG_ENABLED=true.
  * Auth: Bearer CRON_SECRET (503 without secret, 401 on mismatch).
@@ -17,6 +17,7 @@ import { timingSafeEqual } from "node:crypto";
 import { NextResponse } from "next/server";
 import { and, eq, gt, inArray } from "drizzle-orm";
 
+import { watchdogEnabled } from "@/lib/ai/config";
 import { runWatchdog } from "@/lib/ai/read-model/watchdog";
 import { db } from "@/lib/db/client";
 import { notifications } from "@/lib/db/schema";
@@ -68,7 +69,7 @@ export async function GET(req: Request): Promise<Response> {
     return NextResponse.json({ ok: false, error: "CRON_SECRET not configured" }, { status: 503 });
   }
   if (!authorized(req)) return new NextResponse("Unauthorized", { status: 401 });
-  if (process.env.AI_WATCHDOG_ENABLED !== "true") {
+  if (!watchdogEnabled()) {
     return NextResponse.json({ ok: true, skipped: "disabled" }, { status: 200 });
   }
 
@@ -102,7 +103,7 @@ export async function GET(req: Request): Promise<Response> {
       const told = await tellOffice("shift_alert", {
         type: TYPES.silentChef,
         title: `Al even geen contact met ${c.chef}`,
-        body: `Laatste activiteit: ${ago}. Concept-checkin: "Hoi ${firstName(c.chef)}, alles goed? We hebben weer mooie diensten aankomen — heb je binnenkort weer zin en tijd? Groet, Maarten." Stuur 'm via de assistent of bel even.`,
+        body: `Laatste activiteit: ${ago}. Concept-checkin: "Hoi ${firstName(c.chef)}, alles goed? We hebben weer mooie diensten aankomen — heb je binnenkort weer zin en tijd? Groet, Chef & Serve." Stuur 'm via de assistent of bel even.`,
         actionUrl: `/admin/business/chefs/${c.chefId}`,
         entityType: "chefs",
         entityId: c.chefId,

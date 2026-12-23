@@ -1,7 +1,7 @@
 /**
  * AI-feedback summary read-model — closes the READ side of the 👍/👎 loop (audit: ai_feedback
  * was write-only; a 👎 never reached anyone). Counts + the recent downvotes themselves, so
- * Maarten (or the assistant via feedback.review) can see WHAT went wrong and feed the playbook.
+ * the owner (through the assistant: feedback.review) can see WHAT went wrong.
  * Question/answer snippets were already capped at write time; we re-cap for display.
  */
 import { and, desc, eq, gt } from "drizzle-orm";

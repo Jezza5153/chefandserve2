@@ -5,10 +5,11 @@
  * this is the load-bearing "no cross-tenant leak" guarantee, so it must be testable in
  * isolation.
  *
- * Two filters compose (belt + braces):
+ * Three filters compose (belt + braces):
  *   1. tenant_scope ∈ caller's scopes   (admin = null = spans all tenants)
  *   2. visibility    ∈ caller's allowed visibilities
- * A chunk is returned only if BOTH pass. So a chefId:self chunk tagged admin_only is still
+ *   3. source_table  ∈ what a colleague may read (rights on chefs and on clients)
+ * A chunk is returned only if ALL pass. So a chefId:self chunk tagged admin_only is still
  * invisible to that chef (visibility blocks it), and an admin_only chunk for chef B is
  * invisible to chef A (scope AND visibility block it).
  */
@@ -24,13 +25,16 @@ export const VISIBILITIES = [
 ] as const;
 export type Visibility = (typeof VISIBILITIES)[number];
 
+/** What a colleague may read: the rights chefs.read and clients.read. */
+export type Reads = { chefs: boolean; clients: boolean };
+
 /**
- * Who is asking. `internal` = a Chef & Serve staffer (owner / super_admin) — the only caller
- * in V1 (the assistant is owner-only). chef/client carry their entity id + active-placement
- * ids so the future chef/klant PAs reuse this unchanged.
+ * Who is asking. `internal` = somebody of the office, with the rights this person has. Without
+ * `reads` nothing is held back: only for our own scripts that check the whole index. chef/client
+ * carry their entity id + active-placement ids; the portals do not search here yet.
  */
 export type RagActor =
-  | { kind: "internal"; superAdmin?: boolean }
+  | { kind: "internal"; superAdmin?: boolean; reads?: Reads }
   | { kind: "chef"; entityId: string; placementIds?: string[] }
   | { kind: "client"; entityId: string; placementIds?: string[] };
 
@@ -39,7 +43,31 @@ export type AccessFilter = {
   tenantScopes: string[] | null;
   /** Allowed visibility tiers. */
   visibilities: Visibility[];
+  /** Allowed source_tables. `null` = no restriction; empty = nothing at all. */
+  sourceTables: string[] | null;
 };
+
+/**
+ * Whom a chunk tells about, so which rights it takes. The same line as the search by words
+ * (read-model/knowledge-keyword.ts): a contact log and a shift carry the name of the client. A source
+ * that is not on this list is not shown to anybody whose rights count.
+ */
+const TELLS_ABOUT: Record<string, (keyof Reads)[]> = {
+  docs: [],
+  chefs: ["chefs"],
+  chef_documents: ["chefs"],
+  clients: ["clients"],
+  contact_logs: ["clients"],
+  shifts: ["clients"],
+  placements: ["chefs", "clients"],
+  placement_comments: ["chefs", "clients"],
+};
+
+function tablesFor(reads: Reads | undefined): string[] | null {
+  if (!reads) return null;
+  if (!reads.chefs && !reads.clients) return [];
+  return Object.keys(TELLS_ABOUT).filter((table) => TELLS_ABOUT[table]!.every((right) => reads[right]));
+}
 
 /** Visibilities a non-super-admin staffer may read: everything except super_admin_only. */
 const ADMIN_VISIBILITIES: Visibility[] = [
@@ -65,6 +93,7 @@ export function accessFilterFor(actor: RagActor): AccessFilter {
     return {
       tenantScopes: null, // admin spans all tenants; NEVER sources are excluded by not being indexed, not by scope
       visibilities: actor.superAdmin ? [...VISIBILITIES] : ADMIN_VISIBILITIES,
+      sourceTables: tablesFor(actor.reads),
     };
   }
   if (actor.kind === "chef") {
@@ -75,6 +104,7 @@ export function accessFilterFor(actor: RagActor): AccessFilter {
         ...(actor.placementIds ?? []).map((p) => `placement:${p}`),
       ],
       visibilities: CHEF_VISIBILITIES,
+      sourceTables: null,
     };
   }
   return {
@@ -84,6 +114,7 @@ export function accessFilterFor(actor: RagActor): AccessFilter {
       ...(actor.placementIds ?? []).map((p) => `placement:${p}`),
     ],
     visibilities: CLIENT_VISIBILITIES,
+    sourceTables: null,
   };
 }
 

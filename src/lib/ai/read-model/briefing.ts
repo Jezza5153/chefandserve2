@@ -247,7 +247,7 @@ export async function buildDailyBriefing(now: Date): Promise<DailyBriefing> {
   const sections = [gisteren.join("\n"), vandaag.join("\n")];
   if (mensen.length > 0) sections.push(mensen.join("\n"));
   if (risico.length > 0) sections.push(risico.join("\n"));
-  const text = `Goedemorgen Maarten — je dagstart voor ${formatDutchDay(now, { weekday: "long", day: "numeric", month: "long" })}.\n\n${sections.join("\n\n")}`;
+  const text = `Goedemorgen. Je dagstart voor ${formatDutchDay(now, { weekday: "long", day: "numeric", month: "long" })}.\n\n${sections.join("\n\n")}`;
 
   const highRisk = riskScan.risks.some((r) => r.ernst === "hoog");
   return {

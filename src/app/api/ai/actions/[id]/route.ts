@@ -6,13 +6,14 @@
  * outage. What is carried out is what the server stored with the card, with the rights the person
  * has at this moment. A yes counts for the card that was on the screen, and `version` says which
  * one that was. `sure` is the second yes, for a card that asks twice. One click takes the action;
- * every later click gets the outcome.
+ * every later click gets the outcome. During "Bekijk als" a card can only be cancelled.
  */
 import { NextResponse } from "next/server";
 import { z } from "zod";
 
 import { MAX_DRAFT_CHARS, MAX_SUBJECT_CHARS } from "@/lib/ai/chat-view";
 import { aiEnabled } from "@/lib/ai/config";
+import { VIEWING_AS } from "@/lib/ai/runtime/agent";
 import { redraft, runApprovedAction } from "@/lib/ai/runtime/assistant";
 import { wordsFor } from "@/lib/ai/runtime/card-words";
 import { cancelAction, claimAction, finishAction, noteSubjects, openAction, replaceCard, type ActionView } from "@/lib/ai/runtime/store";
@@ -65,6 +66,7 @@ export async function POST(req: Request, { params }: { params: Promise<{ id: str
     const { cancelled, view } = await cancelAction(who, id.data);
     return cancelled ? afterDecision(who) : tooLate(view);
   }
+  if (who.viewingAs) return chatError(403, `Er is niets uitgevoerd. ${VIEWING_AS}`);
 
   if (!aiEnabled() || !env.AI_CONFIRM_SECRET) {
     return chatError(503, "De assistent staat uit. Er is niets uitgevoerd.");

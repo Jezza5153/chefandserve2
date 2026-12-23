@@ -36,6 +36,7 @@ import { frozenFor, registryFor } from "@/lib/ai/runtime/system-prompt";
 import { timeContextBlock } from "@/lib/ai/runtime/time-context";
 import { auth } from "@/lib/auth";
 import { consentMissing } from "@/lib/consent";
+import { isImpersonating } from "@/lib/domain/impersonation";
 import { formatDutchDay } from "@/lib/dutch-time";
 import { computeEffectivePermissionSet } from "@/lib/permissions";
 import { checkRateLimit } from "@/lib/rate-limit";
@@ -53,8 +54,11 @@ export const NO_ACCESS = "Je hebt geen toegang tot de assistent.";
 const CHAT_GONE = "Dit gesprek bestaat niet meer. Stel je vraag opnieuw.";
 export const STILL_BUSY = "De assistent is nog bezig met het vorige antwoord. Probeer het zo opnieuw.";
 
-/** `since`: when this request began. The time for an answer counts from there. */
-type Visitor = Owner & { name: string | null; since: number };
+/**
+ * `since`: when this request began. The time for an answer counts from there. `viewingAs`: this person
+ * uses "Bekijk als". The chat stays their own, and nothing is carried out from it.
+ */
+type Visitor = Owner & { name: string | null; since: number; viewingAs: boolean };
 
 /** Who is asking and which chat is theirs, from the login alone. A `Response` is a refusal. */
 export async function identify(): Promise<Visitor | Response> {
@@ -64,7 +68,8 @@ export async function identify(): Promise<Visitor | Response> {
   const surface = audienceOf(user);
   if (!surface) return chatError(403, NO_ACCESS);
   if (await consentMissing(user)) return chatError(403, "Ga eerst akkoord op de pagina Privacy.");
-  return { userId: user.id, surface, name: user.name ?? null, since };
+  // Asked here and not later: while an answer is on its way the cookies may be out of reach.
+  return { userId: user.id, surface, name: user.name ?? null, since, viewingAs: await isImpersonating() };
 }
 
 /* ----- what the screen shows ----------------------------------------------- */
@@ -83,16 +88,19 @@ function withoutSeq<T extends { seq: number }>(item: T): Omit<T, "seq"> {
   return copy;
 }
 
-/** The chat as it stands on the server: what was said, and between it what was done. */
-export async function chatView(owner: Owner): Promise<ChatView> {
-  const [thread, state] = await Promise.all([threadView(owner), aiReady()]);
+/**
+ * The chat as it stands on the server: what was said, and between it what was done. The chefs that were
+ * found for a shift come with a button that proposes them at once, so not during "Bekijk als".
+ */
+export async function chatView(who: Visitor): Promise<ChatView> {
+  const [thread, state] = await Promise.all([threadView(who), aiReady()]);
   const { threadId, messages, actions, notes = [], answering = false, earlier } = thread;
   const open = actions.filter((a) => a.status === "pending" || a.status === "running");
   const spoken = new Set(messages.map((m) => m.seq));
   const silent = [...new Set(open.map((a) => a.seq))].filter((seq) => !spoken.has(seq));
   const line = (seq: number, content: string) => ({ seq, role: "assistant" as const, content });
   const all = [
-    ...messages.map(({ seq, role, text, shortlist }) => ({ seq, role, content: text, shortlist })),
+    ...messages.map(({ seq, role, text, shortlist }) => ({ seq, role, content: text, shortlist: who.viewingAs ? undefined : shortlist })),
     ...notes.map(({ seq, text }) => line(seq, text)),
     ...actions.filter((a) => !open.includes(a)).map((a) => line(a.seq, afterwards(a))),
     ...silent.map((seq) => {
@@ -171,7 +179,7 @@ async function aboutBlock(
 /* ----- answering ----------------------------------------------------------- */
 
 /** With whose rights the tools run, and which tools there are. Null: a portal login without a profile. */
-async function workFor({ userId, surface, since }: Visitor, newQuestion: boolean): Promise<Work | null> {
+async function workFor({ userId, surface, since, viewingAs }: Visitor, newQuestion: boolean): Promise<Work | null> {
   const inPortal = surface === "chef" || surface === "client";
   const [actor, plannerRights] = await Promise.all([
     surface === "chef" ? resolveChefActor(userId) : surface === "client" ? resolveClientActor(userId) : resolveAiActor(userId),
@@ -184,6 +192,7 @@ async function workFor({ userId, surface, since }: Visitor, newQuestion: boolean
     actor,
     registry: registryFor(surface, plannerRights),
     since,
+    viewingAs,
   };
 }
 
@@ -286,7 +295,7 @@ async function goOn(who: Visitor, say: Say): Promise<void> {
     const work = await workFor(who, false);
     if (!work || !(await appendResults(turn))) return;
     say({ type: "chat", chat: await chatView(who) });
-    await think(turn, { ...work, ...onScreen(say), sawUntrusted: turn.sawUntrusted, done: true });
+    await think(turn, { ...work, ...onScreen(say), done: true });
   } finally {
     await releaseTurn(turn);
   }

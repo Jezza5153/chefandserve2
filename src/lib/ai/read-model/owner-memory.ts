@@ -1,8 +1,8 @@
 /**
- * Owner memory — facts/preferences Maarten tells the assistant to remember
- * (memory.remember / list / forget), AND told to the assistant with his question (aboutBlock in
- * runtime/turn.ts), so it actually USES them. This is the "smarter over time" lever the owner can
- * fill himself (vs the curated playbook).
+ * Memory — facts/preferences somebody of the office tells the assistant to remember
+ * (memory.remember / list / forget). They go along with that person's own questions (aboutBlock in
+ * runtime/turn.ts), so it actually USES them. The fixed instructions, the same for everybody, are in
+ * runtime/system-prompt.ts.
  *
  * Stored as a jsonb bag in the existing business_settings table — NO migration, ships live.
  *
@@ -23,7 +23,7 @@ import { businessSettings } from "@/lib/db/schema";
 const LEGACY_KEY = "owner_memory";
 const keyFor = (userId: string) => `${LEGACY_KEY}:${userId}`;
 /** Cap per user — all facts together go along with a question, so unbounded growth would
- *  silently bloat tokens. Oldest facts fall off when the cap is hit (the assistant tells Maarten). */
+ *  silently bloat tokens. Oldest facts fall off when the cap is hit (the assistant says so). */
 export const MEMORY_CAP = 50;
 
 export type MemoryFact = { id: string; userId: string; text: string; createdAt: string };

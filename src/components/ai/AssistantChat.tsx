@@ -1,7 +1,7 @@
 "use client";
 
 import { usePathname } from "next/navigation";
-import { memo, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
+import { memo, useEffect, useId, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
 
 import { ActionCardView } from "@/components/ai/ActionCardView";
 import { createChatSession, isBusy, waiting, type ChatSession, type Live, type Screen } from "@/components/ai/chat-session";
@@ -91,13 +91,21 @@ export function ChatScreen({
   screen,
   session,
 }: ShownProps) {
-  const { chat, input, asked, live, note, loaded, stopping, said } = screen;
+  const { chat, input, asked, live, note, loaded, stopping, clearing, said } = screen;
   const busy = isBusy(screen);
   const isWidget = variant === "widget";
   const cards = waiting(chat);
   const log = useRef<HTMLDivElement>(null);
   /** Whoever scrolled up to read something is left alone. */
   const atEnd = useRef(true);
+  const clearBox = useRef<HTMLDivElement>(null);
+  const clearQuestion = useId();
+  const clearAskedAt = useRef(0);
+
+  // The button that was used is gone, so the keyboard and who hears the screen go on at the question.
+  useEffect(() => {
+    if (clearing) clearBox.current?.focus();
+  }, [clearing]);
 
   useEffect(() => {
     if (asked) atEnd.current = true;
@@ -114,18 +122,55 @@ export function ChatScreen({
   return (
     <div className={isWidget ? "flex h-full flex-col gap-3" : "space-y-3"}>
       {chat.messages.length > 0 && (
-        <div className="flex justify-end">
-          <button
-            type="button"
-            onClick={() => {
-              log.current?.focus();
-              void session.clear();
-            }}
-            disabled={busy}
-            className="min-h-6 font-ui text-[11px] uppercase tracking-[0.12em] text-ink-600 transition hover:text-ink-900 disabled:opacity-50"
-          >
-            Gesprek wissen
-          </button>
+        <div
+          ref={clearBox}
+          tabIndex={-1}
+          {...(clearing && { role: "group", "aria-labelledby": clearQuestion })}
+          className="flex flex-wrap items-center justify-end gap-2 rounded-md outline-none focus-visible:ring-2 focus-visible:ring-burgundy"
+        >
+          {clearing ? (
+            <>
+              <p id={clearQuestion} className="min-w-0 flex-1 basis-48 text-sm text-ink-900">
+                Het hele gesprek wissen? Dat kun je niet terugdraaien.
+                {cards.length > 0 && " Wat nog op je antwoord wacht, vervalt."}
+              </p>
+              <button
+                type="button"
+                onClick={() => {
+                  // The second half of a double click is not a yes.
+                  if (Date.now() - clearAskedAt.current < 600) return;
+                  log.current?.focus();
+                  void session.clear();
+                }}
+                disabled={busy}
+                className="min-h-11 rounded-md bg-red-800 px-4 py-2 text-sm text-white disabled:opacity-50 sm:min-h-9"
+              >
+                Ja, wis het gesprek
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  clearBox.current?.focus();
+                  session.askToClear(false);
+                }}
+                className="min-h-11 rounded-md border border-ink-300 bg-white px-4 py-2 text-sm text-ink-700 sm:min-h-9"
+              >
+                Niet wissen
+              </button>
+            </>
+          ) : (
+            <button
+              type="button"
+              onClick={() => {
+                clearAskedAt.current = Date.now();
+                session.askToClear(true);
+              }}
+              disabled={busy}
+              className="min-h-6 font-ui text-[11px] uppercase tracking-[0.12em] text-ink-600 transition hover:text-ink-900 disabled:opacity-50"
+            >
+              Gesprek wissen
+            </button>
+          )}
         </div>
       )}
       <div
@@ -174,7 +219,7 @@ export function ChatScreen({
       <div role="status" className="space-y-1 text-sm empty:absolute">
         {note && note.text !== chat.notice && (
           <p className={note.bad ? "text-red-700" : "text-ink-700"}>
-            {note.text} {note.down && !chat.notice && stillWorks(portal, cards.length > 0)}
+            {note.text} {note.down && !chat.notice && stillWorks(portal, cards.length > 0, note.text)}
             {note.login && (
               <a href="/login" target="_blank" className="underline">
                 Log opnieuw in
@@ -184,7 +229,7 @@ export function ChatScreen({
         )}
         {chat.notice && (
           <p className="text-ink-700">
-            {chat.notice} {stillWorks(portal, cards.length > 0)}
+            {chat.notice} {stillWorks(portal, cards.length > 0, chat.notice)}
           </p>
         )}
         {cards.length > 0 && !busy && input.trim() !== "" && (
@@ -233,9 +278,13 @@ export function ChatScreen({
   );
 }
 
-function stillWorks(portal: boolean, cards: boolean): string {
+/** `why`: what the server said. Only when the assistant was switched off nothing can be approved either. */
+function stillWorks(portal: boolean, cards: boolean, why: string): string {
   if (portal) return "De rest van deze site werkt gewoon. Heb je haast, bel dan kantoor.";
-  return `Rooster, uren en berichten werken gewoon${cards ? ", en wat hierboven klaarstaat kun je nog goedkeuren of annuleren" : ""}.`;
+  const works = "Rooster, uren en berichten werken gewoon";
+  if (!cards) return `${works}.`;
+  if (!why.startsWith("De assistent staat uit")) return `${works}, en wat hierboven klaarstaat kun je nog goedkeuren of annuleren.`;
+  return `${works}. Wat hierboven klaarstaat kun je nog annuleren. Goedkeuren kan pas weer als de assistent aanstaat.`;
 }
 
 /** About 38 letters fit on a line of a phone. The field grows up to six lines. */
@@ -421,7 +470,7 @@ function Shortlist({ shiftId, items }: ShortlistEnvelope) {
  * The model answers with **bold**, *italic*, `code` and bullet lines; until now the
  * widget rendered those literally ("**herinnering**" with visible asterisks — a real
  * owner screenshot). Full markdown is overkill for a chat bubble; this parses exactly
- * the subset the playbook produces, as React nodes — no innerHTML, so no injection
+ * the subset the assistant writes, as React nodes — no innerHTML, so no injection
  * surface: model output stays DATA.
  */
 function inlineMd(text: string, keyBase: string): React.ReactNode[] {

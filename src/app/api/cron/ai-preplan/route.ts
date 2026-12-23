@@ -12,6 +12,7 @@ import { timingSafeEqual } from "node:crypto";
 
 import { NextResponse } from "next/server";
 
+import { preplanEnabled } from "@/lib/ai/config";
 import { autofillWeek } from "@/lib/domain/roster-autofill";
 import { addDaysToKey, amsterdamDayKey, amsterdamMidnightUtc } from "@/lib/dutch-time";
 import { env } from "@/lib/env";
@@ -37,7 +38,7 @@ export async function GET(req: Request): Promise<Response> {
     return NextResponse.json({ ok: false, error: "CRON_SECRET not configured" }, { status: 503 });
   }
   if (!authorized(req)) return new NextResponse("Unauthorized", { status: 401 });
-  if (process.env.AI_PREPLAN_ENABLED !== "true") {
+  if (!preplanEnabled()) {
     return NextResponse.json({ ok: true, skipped: "disabled" }, { status: 200 });
   }
   const owner = await firstOwner();

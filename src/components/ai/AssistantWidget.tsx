@@ -100,6 +100,8 @@ export function AssistantWidget({
   if (onPage) return null;
   return (
     <div
+      // For DrawerShell: the chat stays within reach while a drawer is open.
+      data-beside-dialog
       className={`fixed bottom-[calc(var(--lift)+var(--bottom-nav,env(safe-area-inset-bottom)))] right-5 flex max-h-[calc(100dvh-var(--lift)-var(--bottom-nav,env(safe-area-inset-bottom))-0.75rem)] flex-col items-end gap-3 print:hidden ${layer} ${
         aboveBar ? "[--lift:6rem]" : "[--lift:1.25rem]"
       }`}

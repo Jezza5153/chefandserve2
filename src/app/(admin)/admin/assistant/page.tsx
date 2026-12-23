@@ -3,7 +3,7 @@
  * The one screen that says why the assistant does not answer and what to do about it.
  */
 import { requirePermission } from "@/lib/permissions";
-import { hasAssistant } from "@/lib/ai/config";
+import { hasAssistant, memoryMiningEnabled } from "@/lib/ai/config";
 import { aiReady } from "@/lib/ai/read-model/assistant-ready";
 import { AssistantChat } from "@/components/ai/AssistantChat";
 import { MemoryProposals } from "@/components/ai/MemoryProposals";
@@ -16,8 +16,6 @@ export const dynamic = "force-dynamic";
 export default async function AssistantPage() {
   // owner + super_admin only (assistant.use is owner-only; super_admin bypasses).
   await requirePermission("assistant", "use");
-  // #4: the "Zal ik dit onthouden?" inbox rides the same flag as the miner that fills it.
-  const memoryMining = process.env.AI_MEMORY_MINING_ENABLED === "true";
   const state = await aiReady();
   const isOff = !state.ready && state.reason === "off";
   const problem = !state.ready
@@ -46,7 +44,8 @@ export default async function AssistantPage() {
           ) : null}
         </div>
       ) : null}
-      <MemoryProposals enabled={memoryMining} />
+      {/* The "Zal ik dit onthouden?" inbox rides the same switch as the job that fills it. */}
+      <MemoryProposals enabled={memoryMiningEnabled()} />
       {isOff || !hasAssistant("owner") ? null : <AssistantChat />}
     </div>
   );

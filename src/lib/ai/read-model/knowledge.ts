@@ -1,11 +1,11 @@
 /**
- * Owner-facing knowledge search — wraps the RAG retriever for the (owner-only) assistant and
- * turns raw chunks into human citations ("Notitie over chef Lisa de Vries"), never raw
- * source_table:pk robot codes in the headline. Still carries the machine `source` so the brain
- * can cite + the answer traces back to a canonical row (contract §Retrieval rule 5).
+ * Knowledge search for the office: wraps the RAG retriever and turns raw chunks into human
+ * citations ("Notitie over chef Lisa de Vries"), never raw source_table:pk robot codes in the
+ * headline. Still carries the machine `source` so the brain can cite + the answer traces back to a
+ * canonical row (contract §Retrieval rule 5).
  *
- * V1 caller is always the owner → actor {kind:'internal'}. When chef/klant PAs ship they call
- * retrieveKnowledge directly with their own actor; this shaper stays owner-specific.
+ * `scope` is what the person who asks may read. Both roads keep to it: the search by meaning and
+ * the one by words.
  */
 import { inArray } from "drizzle-orm";
 
@@ -101,7 +101,7 @@ export async function searchKnowledgeForOwner(
   limit: number,
   scope: KeywordScope,
 ): Promise<KnowledgeSearchResult> {
-  const chunks = await retrieveKnowledge({ query, actor: { kind: "internal" }, limit });
+  const chunks = await retrieveKnowledge({ query, actor: { kind: "internal", reads: scope }, limit });
   const weak = chunks !== null && (chunks.length === 0 || (chunks[0]?.similarity ?? 0) < WEAK_MATCH);
 
   // No corpus (embeddings off / not yet ingested / OpenAI quota out) OR nothing better
@@ -113,8 +113,7 @@ export async function searchKnowledgeForOwner(
     if (kw.length > 0) {
       return { available: true, count: kw.length, via: "trefwoord", hits: kw.map((h) => ({ ...h, similarityPct: null })) };
     }
-    // Nothing on either path. Report the KEYWORD path when it actually ran, so the
-    // playbook's "probeer een synoniem"-hint fires on the branch that needs it most.
+    // Nothing on either path. Say that it was the search by words when that one ran.
     if (chunks === null) return { available: false };
     if (chunks.length === 0) return { available: true, count: 0, hits: [], via: "trefwoord" };
   }

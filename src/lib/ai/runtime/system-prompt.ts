@@ -86,8 +86,9 @@ loonheffing of zzp-status: verwijs naar de boekhouder of de regeling zelf. Kun j
 ${LANGUAGE}`;
 
 const PLANNER = `Je praat met een planner
-Een planner vult diensten, stelt chefs voor en bevestigt. Bedragen, de waarde van een klant en het
-goedkeuren van uren horen daar niet bij: verwijs daarvoor naar de eigenaar.`;
+Die vult diensten, stelt chefs voor en bevestigt. Tarief en marge van één dienst mag je noemen.
+Standaardtarieven, omzet, klantwaarde, facturen en uren goedkeuren niet:
+verwijs daarvoor naar de eigenaar.`;
 
 /** Chefs and clients can only look, and only at what is theirs. */
 const portal = (who: string, tone: string, own: string, doYourself: string) => `${who}

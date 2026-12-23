@@ -2,7 +2,7 @@
  * POST /api/ai/feedback — 👍/👎 on an assistant answer (the learning loop's intake).
  * Any authenticated user (owner/planner/chef/klant — channel derived from the session, never from the
  * body). Rate-limited per user; body text capped in recordAiFeedback. Stores only; no automated
- * behaviour hangs off this yet (mined for playbook/eval improvements).
+ * behaviour hangs off this. The owner reads it back with feedback.review.
  */
 import { NextResponse } from "next/server";
 

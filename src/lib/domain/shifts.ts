@@ -1,7 +1,6 @@
 /**
  * Shift domain operations (wave PR-8) — extracted from the /admin/business/shifts/new inline
- * action so the UI and the AI tool (shifts.create, confirm-gated) call the SAME function
- * (the "one verb, one function" rule from AI_INTEGRATION §7).
+ * action so the UI and the AI tool (shifts.create, confirm-gated) call the SAME function.
  */
 import { and, eq, inArray, isNull, sql } from "drizzle-orm";
 

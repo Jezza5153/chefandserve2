@@ -1,7 +1,7 @@
 /**
- * The settings of the assistant, read in one place: is it switched on, for whom, which
- * supplier and model answer, and what may a day cost. Pure reading of `env`; whether a question
- * can be answered right now is `aiReady()` in read-model/assistant-ready.ts.
+ * The settings of the assistant, read in one place: is it switched on, for whom, which supplier and
+ * model answer, what may a day cost and what runs by itself at night. It only reads; whether a
+ * question can be answered right now is `aiReady()` in read-model/assistant-ready.ts.
  *
  * A wrong value here stops the assistant, never the site: `assistantSetupProblem()` names it.
  */
@@ -13,10 +13,20 @@ export function aiEnabled(): boolean {
   return env.AI_ENABLED === "true";
 }
 
-/** CV-driven profile enrichment (chefs.enrich_from_cv tool + nightly sweep). Default off. */
-export function cvProfilingEnabled(): boolean {
-  return env.CV_AI_PROFILING_ENABLED === "true";
-}
+/**
+ * What runs by itself at night. Off until the setting says "true". Straight from the process, because
+ * `env` does not know all four of these names.
+ */
+const switchedOn = (name: string) => process.env[name] === "true";
+
+/** Reads new CVs and proposes what goes on the profile (also chefs.enrich_from_cv in the chat). */
+export const cvProfilingEnabled = () => switchedOn("CV_AI_PROFILING_ENABLED");
+/** Proposes what to remember from what an owner typed, and shows those proposals on /admin/assistant. */
+export const memoryMiningEnabled = () => switchedOn("AI_MEMORY_MINING_ENABLED");
+/** Tells the office about shifts that stay open, silent chefs and low ratings. */
+export const watchdogEnabled = () => switchedOn("AI_WATCHDOG_ENABLED");
+/** Fills the open places of the coming week as concepts. */
+export const preplanEnabled = () => switchedOn("AI_PREPLAN_ENABLED");
 
 export type Audience = "owner" | "planner" | "chef" | "client";
 

@@ -7,6 +7,7 @@ import { eq, sql } from "drizzle-orm";
 import { ChatScreen } from "@/components/ai/AssistantChat";
 import { createChatSession, isBusy, waiting, type Screen } from "@/components/ai/chat-session";
 import { listOwnerMemory } from "@/lib/ai/read-model/owner-memory";
+import { rememberSupplierBlock } from "@/lib/ai/supplier-block";
 import { db } from "@/lib/db/client";
 import { aiActions, aiThreads, chefs, clients, rolePermissions, shiftHours } from "@/lib/db/schema";
 import { formatDutchTime } from "@/lib/dutch-time";
@@ -15,7 +16,7 @@ import { breaksOff, calls, fails, fallsSilent, says, thinks } from "../../script
 import { useDatabase } from "../_support/db";
 import { makeChef, makeClient, makeHours, makeJob, signIn } from "../_support/factories";
 import { login, mails, onFetch } from "../_support/preload";
-import { app, assistantOn, greets, openAiOn } from "./_assistant";
+import { app, assistantOn, greets, openAiOn, settings } from "./_assistant";
 import { show, words } from "./_chef-portal";
 
 useDatabase();
@@ -23,10 +24,13 @@ useDatabase();
 type Test = Parameters<typeof assistantOn>[0];
 type Send = (url: string, init?: RequestInit) => Promise<Response>;
 
+/** The app, and Auth.js, which says who is logged in. */
+const site: Send = async (url, init) => (url === "/api/auth/session" ? Response.json(login.session) : app(url, init));
+
 /** Open the chat in a browser. `seen` holds everything that was on the screen, in order. */
 async function browser(
   t: Test,
-  { send = app, endpoint = "/api/ai/chat", silentMs }: { send?: Send; endpoint?: string; silentMs?: number } = {},
+  { send = site, endpoint = "/api/ai/chat", silentMs }: { send?: Send; endpoint?: string; silentMs?: number } = {},
 ) {
   const session = createChatSession({ endpoint, path: () => "/admin/business", send, lookEvery: 20, silentMs });
   const seen: Screen[] = [];
@@ -59,7 +63,7 @@ const html = (session: Browser["session"], portal = false) => show(<ChatScreen p
 function dropping(what: "the answer" | "the question"): Send {
   let dropped = false;
   return async (url, init) => {
-    if (dropped || init?.method !== "POST") return app(url, init);
+    if (dropped || init?.method !== "POST") return site(url, init);
     dropped = true;
     if (what === "the answer") await app(url, init);
     throw new TypeError("network error");
@@ -293,6 +297,32 @@ test("clearing the chat on another screen ends the answer here too, without a tr
   assert.match(end.note!.text, /bestaat niet meer/);
 });
 
+test("the chat is cleared only after a second yes, and the question says what goes along", async (t) => {
+  const chef = await makeChef();
+  assistantOn(t, [says("Dag."), mail(chef)]);
+  await signIn({ role: "owner" });
+  const { session, ask } = await browser(t);
+  await ask("Dag");
+  const page = async () => words(await html(session));
+  assert.match(await page(), /Gesprek wissen/);
+
+  session.askToClear(true);
+  assert.match(await page(), /Het hele gesprek wissen\? Dat kun je niet terugdraaien\. Ja, wis het gesprek Niet wissen/);
+  session.askToClear(false);
+  assert.ok(!/Ja, wis het gesprek/.test(await page()));
+  assert.equal(said((await browser(t)).session.get()).length, 2);
+
+  session.askToClear(true);
+  // Going on with the chat is a no.
+  await ask("Mail de chef");
+  assert.ok(!/Ja, wis het gesprek/.test(await page()));
+  session.askToClear(true);
+  assert.match(await page(), /Wat nog op je antwoord wacht, vervalt\./);
+  await session.clear();
+  assert.deepEqual([said(session.get()), session.get().clearing], [[], false]);
+  assert.deepEqual(said((await browser(t)).session.get()), []);
+});
+
 test("an answer can be stopped from another screen than the one that asked", async (t) => {
   assistantOn(t, [fallsSilent(says("Een heel lang verhaal"))]);
   await signIn({ role: "owner" });
@@ -401,14 +431,18 @@ for (const [when, answers] of [["before", false], ["during", true]] as const) {
   });
 }
 
-test("logged out while the connection was away: the question is back in the field", async (t) => {
+test("logged out while the connection was away: the question waits for whoever asked it", async (t) => {
   assistantOn(t);
   await signIn({ role: "owner" });
-  const { session } = await browser(t, { send: dropping("the question") });
+  const { session, until } = await browser(t, { send: dropping("the question") });
+  const owner = login.session;
   login.session = null;
   session.type("Wie werkt er morgen?");
   await session.ask();
-  assert.deepEqual([session.get().input, session.get().asked, session.get().note!.login], ["Wie werkt er morgen?", null, true]);
+  assert.deepEqual([session.get().input, session.get().asked, session.get().note!.login], ["", null, true]);
+  login.session = owner;
+  session.look();
+  await until(({ input }) => input === "Wie werkt er morgen?");
 });
 
 test("a question whose answer got lost is not asked twice", async (t) => {
@@ -441,10 +475,10 @@ test("a reload brings back the chat and the open card, and somebody else sees ne
   assert.ok(!/Chef Een|Morgen om tien uur/.test(await html(reloaded.session)));
 });
 
-test("a page that stays open after logging out keeps the question and nothing of the chat", async (t) => {
+test("after logging out nothing of the chat or the field stays on the page, and it comes back for the same person", async (t) => {
   assistantOn(t, [says("De marge is 12 procent.")]);
   await signIn({ role: "owner" });
-  const { session, ask } = await browser(t);
+  const { session, until, ask } = await browser(t);
   await ask("Wat is de marge?");
   const owner = login.session;
   login.session = null;
@@ -454,13 +488,103 @@ test("a page that stays open after logging out keeps the question and nothing of
   assert.ok(!page.includes("12 procent"));
   assert.match(page, /uitgelogd/);
   assert.match(page, /href="\/login"/);
-  assert.equal(session.get().input, "En vorige maand?");
+  assert.match(page, /Wat je had getypt, staat hier weer zodra je zelf bent ingelogd/);
+  assert.ok(!page.includes("vorige maand"));
 
   login.session = owner;
   session.look();
-  await new Promise((resolve) => setTimeout(resolve, 100));
-  assert.equal(session.get().note, null);
-  assert.equal(said(session.get()).at(-1), "De marge is 12 procent.");
+  const back = await until(({ chat }) => chat.messages.length > 0);
+  assert.deepEqual([said(back).at(-1), back.input, back.note], ["De marge is 12 procent.", "En vorige maand?", null]);
+});
+
+test("a login that ended while somebody was typing: the page says that the question comes back, and it does", async (t) => {
+  assistantOn(t);
+  await signIn({ role: "owner" });
+  const { session, until } = await browser(t);
+  const owner = login.session;
+  session.type("Wie werkt er morgen?");
+  login.session = null;
+  session.look();
+  await until(({ note }) => note?.login === true);
+  const page = await html(session);
+  assert.match(page, /Wat je had getypt, staat hier weer zodra je zelf bent ingelogd/);
+  assert.ok(!page.includes("Wie werkt er morgen"));
+  login.session = owner;
+  session.look();
+  await until(({ input, note }) => input === "Wie werkt er morgen?" && note === null);
+});
+
+test("a question that is sent while nobody is logged in stays in the field", async (t) => {
+  assistantOn(t);
+  await signIn({ role: "owner" });
+  const { session } = await browser(t);
+  login.session = null;
+  for (const question of ["Wie werkt er morgen?", "En overmorgen?"]) {
+    session.type(question);
+    await session.ask();
+  }
+  const { input, asked, note } = session.get();
+  assert.deepEqual([input, asked, note!.login], ["En overmorgen?", null, true]);
+});
+
+test("a page that opened without a connection still keeps what somebody typed from the next person", async (t) => {
+  assistantOn(t, [], { AI_AUDIENCE: "owner,planner" });
+  await signIn({ role: "owner" });
+  let tries = 0;
+  const { session, until } = await browser(t, {
+    send: async (url, init) => {
+      if (tries++ < 2) throw new TypeError("network error");
+      return site(url, init);
+    },
+  });
+  session.type("Is Chef Een nog te vertrouwen?");
+  await new Promise((resolve) => setTimeout(resolve, 50));
+  await signIn({ role: "planner", grants: [] });
+  session.look();
+  await until(({ input, loaded }) => input === "" && loaded);
+});
+
+test("who logs in on a page of somebody else finds an empty field, also when neither has a chat", async (t) => {
+  assistantOn(t, [], { AI_AUDIENCE: "owner,planner" });
+  await signIn({ role: "owner" });
+  const { session, until } = await browser(t);
+  const owner = login.session;
+  await until(() => session.get().loaded);
+  session.look();
+  await new Promise((resolve) => setTimeout(resolve, 50));
+  session.type("Is Chef Een nog te vertrouwen?");
+  session.look();
+  await new Promise((resolve) => setTimeout(resolve, 50));
+  assert.equal(session.get().input, "Is Chef Een nog te vertrouwen?");
+
+  await signIn({ role: "planner", grants: [] });
+  const planner = login.session;
+  session.look();
+  await until(({ input, loaded }) => input === "" && loaded);
+  session.type("Wie is er vrij?");
+  for (const [who, typed] of [[owner, "Is Chef Een nog te vertrouwen?"], [planner, "Wie is er vrij?"]] as const) {
+    login.session = who;
+    session.look();
+    await until(({ input }) => input === typed);
+  }
+});
+
+test("an answer that arrives for somebody else leaves the page when another person logs in", async (t) => {
+  assistantOn(t, [fallsSilent(says("De marge is 12 procent, en dat"))], { AI_AUDIENCE: "owner,planner" });
+  await signIn({ role: "owner" });
+  const { session, until } = await browser(t);
+  const owner = login.session;
+  session.type("Wat is de marge?");
+  const asked = session.ask();
+  await until((screen) => screen.live?.writing.includes("De marge") === true);
+  await signIn({ role: "planner", grants: [] });
+  session.look();
+  const end = await until(({ live, loaded }) => live === null && loaded);
+  await asked;
+  assert.deepEqual([said(end), end.input], [[], ""]);
+  assert.ok(!(await html(session)).includes("De marge"));
+  login.session = owner;
+  await app("/api/ai/stop", { method: "POST" });
 });
 
 test("when an older chat is no longer shown one line says so", async (t) => {
@@ -679,6 +803,40 @@ test("an outage is told in Dutch, with the question back in the field", async (t
   assert.ok(!/invalid|api|key|req_/i.test(end.note?.text ?? end.chat.notice!));
   assert.match(words(await html(session)), /Rooster, uren en berichten werken gewoon/);
   assert.match(words(await html(session, true)), /bel dan kantoor/);
+});
+
+test("switched off while a card waits: the screen offers only what the server still does", async (t) => {
+  const chef = await makeChef();
+  assistantOn(t, [mail(chef)]);
+  await signIn({ role: "owner" });
+  const { session, until, ask } = await browser(t);
+  await ask("Mail de chef");
+  settings(t, { AI_ENABLED: "false" });
+  session.look();
+  await until(({ chat }) => chat.notice !== null);
+  const page = async () => words(await html(session));
+  assert.match(await page(), /De assistent staat uit\. Rooster, uren en berichten werken gewoon\. Wat hierboven klaarstaat kun je nog annuleren\. Goedkeuren kan pas weer/);
+  await session.decide("approve", waiting(session.get().chat));
+  assert.match(await page(), /Er is niets uitgevoerd/);
+  assert.ok(!/nog goedkeuren/.test(await page()));
+  assert.equal(mails.length, 0);
+  await session.decide("cancel", waiting(session.get().chat));
+  assert.deepEqual(waiting(session.get().chat), []);
+});
+
+test("without credit a card that waits can still be approved, and the screen says so", async (t) => {
+  quiet(t);
+  const chef = await makeChef();
+  assistantOn(t, [mail(chef)]);
+  await signIn({ role: "owner" });
+  const { session, until, ask } = await browser(t);
+  await ask("Mail de chef");
+  await rememberSupplierBlock("no_credit");
+  session.look();
+  await until(({ chat }) => chat.notice !== null);
+  assert.match(words(await html(session)), /wat hierboven klaarstaat kun je nog goedkeuren of annuleren/);
+  await session.decide("approve", waiting(session.get().chat));
+  assert.equal(mails.length, 1);
 });
 
 test("when one question fails the screen also says what does work", async (t) => {

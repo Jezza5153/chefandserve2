@@ -41,7 +41,8 @@ export type RateLimitScope =
   | "intake_webhook_ip"
   | "ai_chat_user"
   | "ai_feedback_user"
-  | "ai_conversation_user";
+  | "ai_conversation_user"
+  | "ai_reader_user";
 
 export type RateLimitResult =
   | { ok: true; remaining: number }
@@ -180,6 +181,8 @@ export const THRESHOLDS = {
   ai_feedback_user: { max: 30, windowSeconds: 60 },
   // Conversation sync (debounced PUT per turn + GET on mount) — same runaway-client cap.
   ai_conversation_user: { max: 30, windowSeconds: 60 },
+  // Turning a pasted message or a mail into fields. Every time costs a call to the language model.
+  ai_reader_user: { max: 30, windowSeconds: 60 * 60 },
 } as const satisfies Record<RateLimitScope, { max: number; windowSeconds: number }>;
 
 /** Convenience wrapper using the standard thresholds. */

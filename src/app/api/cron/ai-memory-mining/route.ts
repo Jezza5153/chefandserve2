@@ -18,7 +18,7 @@ import { timingSafeEqual } from "node:crypto";
 import { NextResponse } from "next/server";
 import { and, asc, eq, gt, inArray, isNotNull, sql } from "drizzle-orm";
 
-import { aiEnabled, hasAssistant } from "@/lib/ai/config";
+import { aiEnabled, hasAssistant, memoryMiningEnabled } from "@/lib/ai/config";
 import { aiReady } from "@/lib/ai/read-model/assistant-ready";
 import { listOwnerMemory, normalizeFactText } from "@/lib/ai/read-model/owner-memory";
 import { askForJson } from "@/lib/ai/runtime/provider";
@@ -110,7 +110,7 @@ export async function GET(req: Request): Promise<Response> {
     return NextResponse.json({ ok: false, error: "CRON_SECRET not configured" }, { status: 503 });
   }
   if (!authorized(req)) return new NextResponse("Unauthorized", { status: 401 });
-  if (process.env.AI_MEMORY_MINING_ENABLED !== "true") {
+  if (!memoryMiningEnabled()) {
     return NextResponse.json({ ok: true, skipped: "disabled" }, { status: 200 });
   }
   if (!aiEnabled() || !hasAssistant("owner")) {

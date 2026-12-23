@@ -7,7 +7,7 @@ import { frozenFor, registryFor, systemPrompt } from "@/lib/ai/runtime/system-pr
 import { forModel, forPerson, TEXT_BY_OTHERS } from "@/lib/ai/runtime/tool-result";
 import type { AnyTool } from "@/lib/ai/types";
 import { companyRulesText } from "@/lib/company-rules";
-import { ROLE_GRANTS } from "@/lib/rbac/catalog";
+import { permForRoute, ROLE_GRANTS } from "@/lib/rbac/catalog";
 
 const SURFACES = ["owner", "planner", "chef", "client"] as const;
 const rights = new Set(ROLE_GRANTS.planner);
@@ -19,6 +19,15 @@ test("the fixed part names no person, and its text no tool, on any surface", () 
     assert.doesNotMatch(JSON.stringify(frozenFor(surface, registryFor(surface, rights))), /Maarten|Gina/, surface);
     for (const name of all) assert.ok(!text.includes(name), `${surface} names ${name}`);
   }
+});
+
+test("the standard rates are for whoever may open their page; a planner hears who to ask", () => {
+  const right = permForRoute("/admin/business/tarieven")!;
+  assert.ok(!rights.has(right));
+  assert.equal(registryFor("planner", rights).get("rates.card"), undefined);
+  assert.ok(registryFor("planner", new Set([...rights, right])).get("rates.card"));
+  const text = systemPrompt("planner").replaceAll("\n", " ");
+  assert.match(text, /Tarief en marge van één dienst mag je noemen\. Standaardtarieven[^.]*verwijs daarvoor naar de eigenaar/);
 });
 
 test("two servers build the same fixed part, to the byte, whenever and wherever they start", () => {

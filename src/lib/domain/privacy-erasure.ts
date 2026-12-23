@@ -16,7 +16,7 @@ import { getTableConfig, type PgColumn } from "drizzle-orm/pg-core";
 
 import { recordAuditCore, stampFromRequest } from "@/lib/audit";
 import { db } from "@/lib/db/client";
-import { placements, privacyErasureTombstones, privacyRequests, shiftHours, shifts } from "@/lib/db/schema";
+import { chefs, clients, placements, privacyErasureTombstones, privacyRequests, shiftHours, shifts } from "@/lib/db/schema";
 import { withTx, type TxConn } from "@/lib/db/tx";
 import { assertImpersonationAllowed } from "@/lib/domain/impersonation";
 import { createNotification } from "@/lib/integrations";
@@ -26,6 +26,7 @@ import {
   findRows,
   legalHolds,
   mentionPattern,
+  mentions,
   NO_PERSON,
   otherwiseKept,
   REGISTER,
@@ -298,6 +299,7 @@ export async function eraseUserData(args: {
 
 /** Erase everything in the database about this person. Rows with one of these files keep the file's address. */
 export async function erasePersonRows(tx: TxConn, p: DataSubject, filesLeft: Set<string>): Promise<void> {
+  await eraseRowVectors(tx, p); // first: the text still says which rows mention the person
   for (const rule of REGISTER) {
     const rows = rule.rows(p);
     const stay = untouched(rule, p);
@@ -383,6 +385,29 @@ async function eraseSearchVectors(tx: TxConn, p: DataSubject): Promise<void> {
     pattern ? sql`chunk_text ~* ${pattern}` : undefined,
   );
   if (where) await tx.execute(sql`delete from ai_embeddings where ${where}`);
+}
+
+/**
+ * What a chef, client or shift keeps to be found by meaning. Made by hand as well, so only where the
+ * columns exist. The nightly refresh makes it again from the text that is left.
+ */
+async function eraseRowVectors(tx: TxConn, p: DataSubject): Promise<void> {
+  const { rows } = await tx.execute(sql`
+    select table_name, column_name from information_schema.columns
+    where table_schema = 'public' and column_name in ('embedding', 'embedded_text_hash', 'embedded_at')`);
+  const theirs: [Rule["table"], SQL][] = [
+    [chefs, oneOf(chefs.id, p.chefIds)],
+    [clients, oneOf(clients.id, p.clientIds)],
+    [shifts, oneOf(shifts.clientId, p.clientIds)],
+  ];
+  for (const [table, own] of theirs) {
+    const made = rows.filter((r) => r.table_name === getTableConfig(table).name);
+    if (made.length === 0) continue;
+    const rule = REGISTER.find((r) => r.table === table) ?? { table };
+    const empty = made.map((r) => sql`${sql.identifier(String(r.column_name))} = null`);
+    const where = or(own, ...freeText(rule).map(([, column]) => mentions(column, p)));
+    await tx.execute(sql`update ${table} set ${sql.join(empty, sql`, `)} where ${where}`);
+  }
 }
 
 /** Proof, and the way to recognise this person when a form or a back-up brings them back. Once per request. */

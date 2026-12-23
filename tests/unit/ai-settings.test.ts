@@ -4,6 +4,8 @@ import { createRequire } from "node:module";
 import { join } from "node:path";
 import { test } from "node:test";
 
+import { cvProfilingEnabled, memoryMiningEnabled, preplanEnabled, watchdogEnabled } from "@/lib/ai/config";
+
 const load = createRequire(__filename);
 const file = join(process.cwd(), "src/lib/env.ts");
 
@@ -33,4 +35,21 @@ test("a wrong model, supplier or budget does not stop the site", () => {
 test("a Claude key in the field for OpenAI is named at the start", () => {
   assert.throws(() => start({ OPENAI_API_KEY: "sk-ant-test" }), /ANTHROPIC_API_KEY/);
   start({ ANTHROPIC_API_KEY: "sk-ant-test" });
+});
+
+test("a job at night runs only when its setting says true", () => {
+  const jobs = {
+    AI_MEMORY_MINING_ENABLED: memoryMiningEnabled,
+    AI_PREPLAN_ENABLED: preplanEnabled,
+    AI_WATCHDOG_ENABLED: watchdogEnabled,
+    CV_AI_PROFILING_ENABLED: cvProfilingEnabled,
+  };
+  for (const [name, on] of Object.entries(jobs)) {
+    assert.equal(on(), false, `${name} not set`);
+    for (const [value, expected] of [["false", false], ["", false], ["1", false], ["true", true]] as const) {
+      process.env[name] = value;
+      assert.equal(on(), expected, `${name}=${value}`);
+    }
+    delete process.env[name];
+  }
 });

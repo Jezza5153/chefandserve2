@@ -510,6 +510,37 @@ test("the search index of the assistant forgets the person too", async () => {
   }
 });
 
+test("what a chef, client or shift keeps to be found by meaning goes too, and stays for others", async () => {
+  const chef = await makeChef({ fullName: PERSON.name, email: PERSON.email, notes: "Werkt graag vroeg" });
+  await makeChef({ ...OTHER, fullName: OTHER.name, notes: "Rijdt zelf" });
+  await makeChef({ fullName: "Mila Collega", notes: mentioning("Werkt graag samen") });
+  const hotel = await makeClient({ companyName: "Hotel Een", notes: mentioning("Vaste chef") });
+  const contact = await makeClient({ companyName: "Hotel Twee", contactName: PERSON.name, email: PERSON.email });
+  await makeShift({ clientId: hotel.id, notes: "Ingang aan de achterkant" });
+  await makeShift({ clientId: hotel.id, notes: mentioning("Niet met") });
+  await makeShift({ clientId: contact.id, notes: "Zelf messen meenemen" });
+  // Made by hand on the servers, where the vector has its own type.
+  const made = ["chefs", "clients", "shifts"].map((t) => sql.identifier(t));
+  for (const t of made) await db.execute(sql`alter table ${t} add embedding bytea, add embedded_text_hash text, add embedded_at timestamptz`);
+  try {
+    for (const t of made) await db.execute(sql`update ${t} set embedding = '\\x01', embedded_text_hash = 'h', embedded_at = now()`);
+    const { erase } = await askToForget({ email: PERSON.email });
+    assert.ok((await erase()).ok);
+    const { rows } = await db.execute(sql`
+      select full_name as of, num_nonnulls(embedding, embedded_text_hash, embedded_at) as n from chefs where id <> ${chef.id}
+      union all select company_name, num_nonnulls(embedding, embedded_text_hash, embedded_at) from clients
+      union all select notes, num_nonnulls(embedding, embedded_text_hash, embedded_at) from shifts
+      union all select 'the person', num_nonnulls(embedding, embedded_text_hash, embedded_at) from chefs where id = ${chef.id}`);
+    assert.deepEqual(rows.filter((r) => Number(r.n) > 0), [
+      { of: OTHER.name, n: 3 },
+      { of: "Ingang aan de achterkant", n: 3 },
+    ]);
+    assert.equal(rows.length, 8);
+  } finally {
+    for (const t of made) await db.execute(sql`alter table ${t} drop embedding, drop embedded_text_hash, drop embedded_at`);
+  }
+});
+
 test("chats with the assistant go as a whole, also the ones the office had about somebody", async () => {
   const [boss, planner, chefUser] = await Promise.all([1, 2, 3].map(() => makeUser()));
   const chef = await makeChef({ fullName: PERSON.name, email: PERSON.email, userId: chefUser!.id });

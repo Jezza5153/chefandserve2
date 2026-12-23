@@ -1,7 +1,7 @@
 /**
  * feedback.review — the assistant reads its own report card. Surfaces the 👍/👎 feedback
- * (counts + the actual recent downvotes) so Maarten can ask "wat ging er mis deze week?"
- * and decide what to teach (memory.remember) or what to flag for a playbook tweak.
+ * (counts + the actual recent downvotes) so the owner can ask "wat ging er mis deze week?"
+ * and decide what it should remember (memory.remember) or what has to change in its instructions.
  */
 import { z } from "zod";
 

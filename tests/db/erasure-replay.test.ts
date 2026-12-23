@@ -208,6 +208,26 @@ test("a request with a second address: the name goes out of the notes again too"
   }
 });
 
+test("what the assistant kept to find somebody by meaning comes back with the backup and goes again", async () => {
+  const erase = await office();
+  await makeChef({ fullName: CHEF.name, email: CHEF.email });
+  const other = await makeChef({ fullName: "Piet Anders" });
+  // Made by hand on the servers, where the vector has its own type.
+  await db.execute(sql`alter table chefs add embedding text, add embedded_text_hash text`);
+  try {
+    await db.execute(sql`update chefs set embedding = '[1]', embedded_text_hash = 'h'`);
+    const kept = async () => (await db.execute(sql`select id from chefs where embedding is not null or embedded_text_hash is not null`)).rows;
+    const file = await backup();
+    await erase({ email: CHEF.email });
+    await putBack(file);
+    assert.equal((await kept()).length, 2);
+    await replayErasures({ execute: true });
+    assert.deepEqual(await kept(), [{ id: other.id }]);
+  } finally {
+    await db.execute(sql`alter table chefs drop embedding, drop embedded_text_hash`);
+  }
+});
+
 test("a backup from after the erasure is left alone: who signed up again, and the new contact of a client", async () => {
   const erase = await office();
   const old = await makeChef({ fullName: CHEF.name, email: CHEF.email, phone: CHEF.phone });

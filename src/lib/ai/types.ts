@@ -1,21 +1,22 @@
 /**
- * Core types for the owner AI assistant runtime.
+ * Core types of the assistant, for all four who can have it: owner, planner, chef and client.
  *
- * This module is intentionally PURE — no DB, no env, no Next, no LLM. It defines the
- * contracts every channel (dashboard, WhatsApp, voice) and every tool conform to, so
- * the whole assistant funnels through ONE gate and ONE audit trail.
+ * This module is intentionally PURE — no DB, no env, no Next, no LLM. It defines the contracts every
+ * tool conforms to, so the whole assistant funnels through ONE gate (runtime/execute.ts) and ONE
+ * audit trail.
  */
 import type { ZodType } from "zod";
 
 /**
- * How consequential an action is — decides whether the human must confirm it.
- * - read      : pure information, no side effects        → never needs confirmation.
- * - self      : changes only the owner's own state       → no confirmation (e.g. "set my reminder").
- * - outbound  : a side effect reaching a third party     → one confirmation (e.g. email/WhatsApp a chef).
- * - financial : moves money or is irreversible           → strong confirmation (approve hours, export payroll, delete).
+ * How consequential an action is. In the chat everything but `read` waits on a card for a yes.
+ * - read      : pure information, no side effects.
+ * - self      : changes only the person's own state (e.g. "set my reminder").
+ * - outbound  : a side effect reaching a third party (e.g. email a chef).
+ * - financial : moves money or is irreversible (approve hours, export payroll, delete).
  */
 export type RiskTier = "read" | "self" | "outbound" | "financial";
 
+/** For the audit trail. The chat on our own pages is "dashboard", in the office and in the portals. */
 export type AiChannel = "dashboard" | "whatsapp" | "voice";
 
 /**
@@ -23,18 +24,18 @@ export type AiChannel = "dashboard" | "whatsapp" | "voice";
  * borrows the requesting human's permission ceiling and can never exceed it.
  */
 export type AiActor = {
-  /** The human giving the instruction (Maarten). Recorded as `requestedBy` in the delegation audit. */
+  /** The human giving the instruction. Recorded as `requestedBy` in the delegation audit. */
   requestedByUserId: string;
-  /** That human's role, e.g. "owner". */
+  /** That human's role, e.g. "owner" or "chef". */
   requestedByRole: string;
-  /** The service-account identity that owns the AI's audit rows (never a human login). */
+  /** Whose audit rows these are: the same human, until the assistant gets an account of its own. */
   paServiceUserId: string;
   /** The human's effective permission keys ("resource.action"). This is the assistant's ceiling. */
   effectivePerms: ReadonlySet<string>;
   /**
    * For the chef/klant portal assistants: the entity the caller IS. Their scoped tools read
    * ONLY this entity's data (the "auth IS the lookup" rule) — the model never supplies an id.
-   * Undefined for the owner assistant (which is RBAC-permission-scoped instead).
+   * Undefined for the office, where the rights of the person count instead.
    */
   subject?: { kind: "chef" | "client"; entityId: string };
 };
@@ -65,11 +66,11 @@ export type ToolDef<I = unknown> = {
   /** What the tool does — shown to the brain so it can choose it. */
   description: string;
   risk: RiskTier;
-  /** Permission required to run it, or null for actions any authenticated owner may take. */
+  /** The right somebody needs for it. Null: only their own things, so having the tool is enough. */
   permission: ToolPermission | null;
   /** Runtime validation of the brain-supplied arguments. */
   input: ZodType<I>;
-  /** Builds the confirmation sentence for outbound/financial tools. Falls back to `title`. */
+  /** Builds the confirmation sentence for whatever waits for a yes. Falls back to `title`. */
   describeAction?: (input: I, ctx: ToolContext) => string;
   /** The actual work. Assumed to perform its own DB transaction + business audit row where needed. */
   run: (input: I, ctx: ToolContext) => Promise<ToolRunResult>;
@@ -82,9 +83,9 @@ export type AnyTool = ToolDef<any>;
 export type ConfirmationRequest = {
   tool: string;
   risk: RiskTier;
-  /** Channel-neutral description of what will happen if confirmed. */
+  /** What will happen if confirmed. */
   summary: string;
-  /** Opaque signed token the channel echoes back to proceed. */
+  /** Opaque signed token that lets exactly this action through. Never sent to the browser. */
   token: string;
 };
 
