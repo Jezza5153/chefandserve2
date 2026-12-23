@@ -5,7 +5,7 @@ import { resolveAiActor } from "@/lib/ai/runtime/actor";
 import { undoKind, type AnyUndoKind } from "@/lib/ai/runtime/undo/kind";
 import { db } from "@/lib/db/client";
 import { agendaEvents, type AgendaEventRow, type OfficeReminder, type UndoStep } from "@/lib/db/schema";
-import { setAgendaEventStatus } from "@/lib/domain/agenda-events";
+import { moveAgendaEvent, reassignAgendaEvent, setAgendaEventStatus, setChecklistItem } from "@/lib/domain/agenda-events";
 import { canUndoFact, undoFact, type By, type FactDone } from "@/lib/domain/facts";
 import { listReminders, removeReminder, reopenReminder } from "@/lib/domain/office-reminders";
 
@@ -17,6 +17,28 @@ export const agendaStep = ({ id, title, updatedAt }: AgendaEventRow): UndoStep =
   data: { id, updatedAt: updatedAt.toISOString() } satisfies AgendaStep,
   label: `het agendapunt "${title}"`,
 });
+
+/** What an item was before a change. */
+export type AgendaBack =
+  | { status: AgendaEventRow["status"] }
+  | { startsAt: string; endsAt: string | null }
+  | { index: number; done: boolean }
+  | { assignedTo: string | null };
+type AgendaChanged = AgendaStep & { back: AgendaBack };
+
+/** Puts one change of an item back, as long as nobody changed the item after it. */
+export const agendaChangeStep = ({ id, title, updatedAt }: AgendaEventRow, back: AgendaBack): UndoStep => ({
+  kind: "agenda_change",
+  data: { id, updatedAt: updatedAt.toISOString(), back } satisfies AgendaChanged,
+  label: `het agendapunt "${title}"`,
+});
+
+/** The item as it stands, when nobody touched it since. */
+async function untouched({ id, updatedAt }: AgendaStep) {
+  const { status, updatedAt: at } = agendaEvents;
+  const [item] = await db.select({ status, at }).from(agendaEvents).where(eq(agendaEvents.id, id));
+  return item?.at.toISOString() === updatedAt ? item : null;
+}
 
 type TaskStep = { id: string; dueAt: string | null };
 
@@ -36,12 +58,25 @@ const speaker = async (userId: string): Promise<By> => ({ userId, rights: (await
 export const officeUndo: Record<string, AnyUndoKind> = {
   agenda_item: undoKind<AgendaStep>({
     right: { resource: "planning", action: "write" },
-    still: async ({ id, updatedAt }) => {
-      const { status, updatedAt: at } = agendaEvents;
-      const [item] = await db.select({ status, at }).from(agendaEvents).where(eq(agendaEvents.id, id));
-      return item?.status === "open" && item.at.toISOString() === updatedAt;
+    still: async (step) => (await untouched(step))?.status === "open",
+    back: async ({ id, updatedAt }, actorUserId) =>
+      (await setAgendaEventStatus({ id, actorUserId, asOf: new Date(updatedAt), status: "cancelled" })) !== null,
+  }),
+  agenda_change: undoKind<AgendaChanged>({
+    right: { resource: "planning", action: "write" },
+    still: async (step) => (await untouched(step)) !== null,
+    back: async ({ id, updatedAt, back }, actorUserId) => {
+      const by = { id, actorUserId, asOf: new Date(updatedAt) };
+      const row =
+        "status" in back
+          ? await setAgendaEventStatus({ ...by, ...back })
+          : "startsAt" in back
+            ? await moveAgendaEvent({ ...by, startsAt: new Date(back.startsAt), endsAt: back.endsAt ? new Date(back.endsAt) : null })
+            : "index" in back
+              ? await setChecklistItem({ ...by, ...back })
+              : await reassignAgendaEvent({ ...by, ...back });
+      return row !== null;
     },
-    back: async ({ id, updatedAt }) => (await setAgendaEventStatus(id, "cancelled", new Date(updatedAt))) !== null,
   }),
   reminder_new: undoKind<TaskStep>({
     right: null,

@@ -1,10 +1,10 @@
 /**
- * /admin/business/agenda — owner Agenda (P2a subscribe + P2c grid + P2-finish/P2d).
+ * /admin/business/agenda: the agenda of the office.
  *
  * Day/week/month operations agenda: shifts + pending change-requests + manual one-off
  * events (intake calls, follow-ups, …), with a client-lens / chef-lens. Open shifts
  * deep-link into the dashboard "Vul deze dienst" drawer; manual events render inline as
- * interactive cards (intake/prep checklist + afronden/annuleren). Below: a "Nieuwe
+ * interactive cards (checklist, afronden, verzetten, annuleren) for whoever may write in the planning. Below: a "Nieuwe
  * afspraak" form and the phone-subscribable ICS feed.
  */
 
@@ -19,9 +19,9 @@ import { chefs, clients, users } from "@/lib/db/schema";
 import { deriveCalendarToken, newCalendarSecret } from "@/lib/calendar/ics";
 import { getAgendaEvents, type AgendaEvent, type AgendaTone } from "@/lib/domain/agenda";
 import { AGENDA_EVENT_KINDS, agendaEventLabel } from "@/lib/domain/agenda-events";
-import { formatDutchDay, formatDutchTime } from "@/lib/dutch-time";
+import { dutchInputValue, formatDutchDay, formatDutchTime } from "@/lib/dutch-time";
 import { amsterdamDayKey, amsterdamMidnightUtc, addDaysToKey } from "@/lib/roster-format";
-import { requirePermission } from "@/lib/permissions";
+import { effectivePermissionKeys, requirePermission } from "@/lib/permissions";
 import { shownAnswer } from "@/lib/portal-answers";
 import { assistantReady } from "@/lib/ai/read-model/assistant-ready";
 import { AiQuickAsk } from "@/components/ai/AiQuickAsk";
@@ -31,6 +31,8 @@ import {
   createAgendaEventAction,
   completeAgendaEventAction,
   cancelAgendaEventAction,
+  moveAgendaEventAction,
+  reopenAgendaEventAction,
   setChecklistItemAction,
 } from "./_actions";
 
@@ -86,7 +88,8 @@ export default async function OwnerAgendaPage({
   const days = [...byDay.keys()].sort();
 
   // Hidden fields that preserve the active view + lens across action redirects.
-  const ctx = { view, lensClient: lensClient ?? "", lensChef: lensChef ?? "" };
+  const mayWrite = (await effectivePermissionKeys(session)).has("planning.write");
+  const ctx = { view, lensClient: lensClient ?? "", lensChef: lensChef ?? "", mayWrite };
 
   // Lazy-issue the per-user calendar secret for the ICS feed.
   let [u] = await db
@@ -233,7 +236,7 @@ export default async function OwnerAgendaPage({
       </div>
 
       {/* Nieuwe afspraak (manual event) */}
-      <section className="mt-8 rounded-xl border border-ink-200 bg-white">
+      {mayWrite && <section className="mt-8 rounded-xl border border-ink-200 bg-white">
         <details>
           <summary className="cursor-pointer px-5 py-3 font-serif text-base text-ink-900">+ Nieuwe afspraak</summary>
           <AnswerForm action={createAgendaEventAction} className="space-y-3 border-t border-ink-100 px-5 py-4">
@@ -289,7 +292,7 @@ export default async function OwnerAgendaPage({
             </button>
           </AnswerForm>
         </details>
-      </section>
+      </section>}
 
       {/* Phone subscription (ICS) */}
       <section className="mt-8 rounded-lg border border-ink-200 bg-white p-5">
@@ -322,7 +325,8 @@ export default async function OwnerAgendaPage({
 }
 
 /* ---- manual-event row: inline interactive card ---- */
-function ManualRow({ e, ctx }: { e: AgendaEvent; ctx: { view: string; lensClient: string; lensChef: string } }) {
+type RowContext = { view: string; lensClient: string; lensChef: string; mayWrite: boolean };
+function ManualRow({ e, ctx }: { e: AgendaEvent; ctx: RowContext }) {
   const m = e.manual!;
   const checked = m.checklist ? m.checklist.filter((c) => c.done).length : 0;
   const total = m.checklist?.length ?? 0;
@@ -360,6 +364,7 @@ function ManualRow({ e, ctx }: { e: AgendaEvent; ctx: { view: string; lensClient
                     <input type="hidden" name="lensChef" value={ctx.lensChef} />
                     <button
                       type="submit"
+                      disabled={!ctx.mayWrite}
                       aria-pressed={it.done}
                       aria-label={it.label}
                       className={`flex h-4 w-4 shrink-0 items-center justify-center rounded border ${
@@ -376,29 +381,50 @@ function ManualRow({ e, ctx }: { e: AgendaEvent; ctx: { view: string; lensClient
             </ul>
           )}
 
-          <div className="flex flex-wrap gap-2 pt-1">
-            {m.status !== "done" && (
-              <form action={completeAgendaEventAction}>
+          {ctx.mayWrite && m.status === "open" && (
+            <details>
+              <summary className="cursor-pointer font-ui text-[11px] uppercase tracking-[0.14em] text-ink-600">Verzetten</summary>
+              <AnswerForm action={moveAgendaEventAction} className="mt-2 flex flex-wrap items-end gap-3">
                 <Ctx ctx={ctx} eventId={m.eventId} />
-                <button type="submit" className="rounded-full bg-burgundy px-3.5 py-1.5 font-ui text-[10px] font-medium uppercase tracking-[0.14em] text-white hover:bg-burgundy-900">
-                  Markeer afgerond
-                </button>
+                <Field label="Wanneer">
+                  <input name="startsAt" type="datetime-local" required defaultValue={dutchInputValue(e.startsAt)} className={inputCls} />
+                </Field>
+                <Field label="Tot (optioneel)">
+                  <input name="endsAt" type="datetime-local" defaultValue={e.endsAt && dutchInputValue(e.endsAt)} className={inputCls} />
+                </Field>
+                <button type="submit" className={quietButton}>Verzetten</button>
+              </AnswerForm>
+            </details>
+          )}
+
+          {ctx.mayWrite && (
+            <div className="flex flex-wrap gap-2 pt-1">
+              {m.status === "open" ? (
+                <form action={completeAgendaEventAction}>
+                  <Ctx ctx={ctx} eventId={m.eventId} />
+                  <button type="submit" className="rounded-full bg-burgundy px-3.5 py-1.5 font-ui text-[10px] font-medium uppercase tracking-[0.14em] text-white hover:bg-burgundy-900">
+                    Markeer afgerond
+                  </button>
+                </form>
+              ) : (
+                <form action={reopenAgendaEventAction}>
+                  <Ctx ctx={ctx} eventId={m.eventId} />
+                  <button type="submit" className={quietButton}>Weer openzetten</button>
+                </form>
+              )}
+              <form action={cancelAgendaEventAction}>
+                <Ctx ctx={ctx} eventId={m.eventId} />
+                <button type="submit" className={quietButton}>Annuleren</button>
               </form>
-            )}
-            <form action={cancelAgendaEventAction}>
-              <Ctx ctx={ctx} eventId={m.eventId} />
-              <button type="submit" className="rounded-full border border-ink-200 bg-white px-3.5 py-1.5 font-ui text-[10px] font-medium uppercase tracking-[0.14em] text-ink-600 hover:border-burgundy hover:text-burgundy">
-                Annuleren
-              </button>
-            </form>
-          </div>
+            </div>
+          )}
         </div>
       </details>
     </li>
   );
 }
 
-function Ctx({ ctx, eventId }: { ctx: { view: string; lensClient: string; lensChef: string }; eventId: string }) {
+function Ctx({ ctx, eventId }: { ctx: RowContext; eventId: string }) {
   return (
     <>
       <input type="hidden" name="eventId" value={eventId} />
@@ -409,6 +435,8 @@ function Ctx({ ctx, eventId }: { ctx: { view: string; lensClient: string; lensCh
   );
 }
 
+const quietButton =
+  "rounded-full border border-ink-200 bg-white px-3.5 py-1.5 font-ui text-[10px] font-medium uppercase tracking-[0.14em] text-ink-600 hover:border-burgundy hover:text-burgundy";
 const inputCls = "w-full rounded-md border border-ink-200 bg-white px-3 py-1.5 text-sm text-ink-900 focus:border-burgundy focus:outline-none";
 
 function Field({ label, children }: { label: string; children: React.ReactNode }) {

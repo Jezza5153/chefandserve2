@@ -11,10 +11,11 @@
  * (klant comms need the structured-message guardrails — a separate feature). The
  * chef's free `detail` is DATA, not instructions (trimmed + capped).
  */
-import { and, eq, gt } from "drizzle-orm";
+import { and, asc, eq, gt, isNotNull } from "drizzle-orm";
 
 import { db } from "@/lib/db/client";
-import { chefs, clients, placements, shiftSignals, shifts } from "@/lib/db/schema";
+import { chefs, clients, placements, shiftArrivalChecks, shiftSignals, shifts } from "@/lib/db/schema";
+import { formatDutchTime } from "@/lib/dutch-time";
 import { env } from "@/lib/env";
 import { notifyUser } from "@/lib/integrations";
 import { officeUserIds } from "@/lib/notifications";
@@ -213,6 +214,35 @@ export function listShiftSignals(placementId: string) {
     .from(shiftSignals)
     .where(eq(shiftSignals.placementId, placementId))
     .orderBy(shiftSignals.createdAt);
+}
+
+/**
+ * What every chef of a shift reported, oldest first: the words of the button with the time, and that the
+ * phone found them near the job site. Never a text somebody typed. Not in it: nothing heard yet.
+ */
+export async function reportsOfShift(shiftId: string): Promise<Map<string, string[]>> {
+  const [signals, arrivals] = await Promise.all([
+    db
+      .select({ chefId: shiftSignals.chefId, kind: shiftSignals.kind, detail: shiftSignals.detail, at: shiftSignals.createdAt })
+      .from(shiftSignals)
+      .where(eq(shiftSignals.shiftId, shiftId))
+      .orderBy(asc(shiftSignals.createdAt)),
+    db
+      .select({ chefId: shiftArrivalChecks.chefId, at: shiftArrivalChecks.nearbyConfirmedAt })
+      .from(shiftArrivalChecks)
+      .where(and(eq(shiftArrivalChecks.shiftId, shiftId), isNotNull(shiftArrivalChecks.nearbyConfirmedAt))),
+  ]);
+  const said = signals.map(({ chefId, kind, detail, at }) => {
+    const button = SHIFT_SIGNAL_UI.find((o) => o.kind === kind);
+    const option = button?.options?.find((o) => o.key === detail)?.label;
+    return { chefId, at, words: `${button?.label ?? kind}${option ? ` (${option})` : ""}` };
+  });
+  const all = [...said, ...arrivals.map(({ chefId, at }) => ({ chefId, at: at!, words: "In de buurt van de locatie" }))];
+  const reports = new Map<string, string[]>();
+  for (const { chefId, at, words } of all.sort((a, b) => a.at.getTime() - b.at.getTime())) {
+    reports.set(chefId, [...(reports.get(chefId) ?? []), `${formatDutchTime(at)} ${words}`]);
+  }
+  return reports;
 }
 
 /** Narrow a raw string to a valid kind (for server-action input). */

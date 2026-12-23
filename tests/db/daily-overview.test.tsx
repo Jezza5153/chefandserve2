@@ -104,7 +104,7 @@ test("the page says to the owner who gets it that it is them, and that a channel
   await signIn({ role: "owner" });
   const mine = (await open()).text;
   assert.match(mine, /Status nu: aan · 07:00\. Er staat geen kanaal aan dat werkt, dus er gaat niets uit\./);
-  assert.match(mine, /De briefing gaat naar één persoon: jij\./);
+  assert.match(mine, /De briefing gaat naar: jij\./);
   assert.match(mine, /opvragen bij de assistent/);
 });
 
@@ -113,7 +113,7 @@ test("the page says to somebody else who gets it, and when there is nobody", asy
   const owner = await signIn({ role: "owner", grants: [] });
   await signIn({ role: "planner", grants: ["settings.write"] });
   const theirs = (await open()).text;
-  assert.match(theirs, new RegExp(`Status nu: aan · 07:00\\. De briefing gaat naar één persoon: ${owner.email}\\.`));
+  assert.match(theirs, new RegExp(`Status nu: aan · 07:00\\. De briefing gaat naar: ${owner.name}\\.`));
   assert.doesNotMatch(theirs, /opvragen bij de assistent/, "not for who may not use it");
 
   await db.update(users).set({ status: "disabled" }).where(eq(users.id, owner.id));

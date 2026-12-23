@@ -49,7 +49,7 @@ const day = (d: Date | string) => formatDutchDay(d, { day: "numeric", month: "lo
 const periodDay = (d: Date) => day(d.toISOString().slice(0, 10));
 const eur = (cents: number | null) => `€${Math.round((cents ?? 0) / 100).toLocaleString("nl-NL")}`;
 
-const EMAIL_STATUS_NL: Record<string, string> = {
+export const EMAIL_STATUS_NL: Record<string, string> = {
   queued: "in wachtrij", sent: "verzonden", delivered: "afgeleverd", delivery_delayed: "vertraagd",
   bounced: "gebounced", complained: "spam-klacht", opened: "geopend", clicked: "geklikt", failed: "mislukt",
   suppressed: "niet naar de ontvanger gestuurd",

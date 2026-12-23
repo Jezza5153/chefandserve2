@@ -19,12 +19,14 @@ import {
   getDailyBriefingConfig,
   getFlag,
   invalidateSettingCache,
+  readersField,
   setDailyBriefing,
   setFlag,
   SETTING_KEYS,
   type DailyBriefingForm,
 } from "@/lib/business-settings";
-import { firstOwner } from "@/lib/notifications";
+import { officePeople } from "@/lib/domain/office-people";
+import { morningReaders } from "@/lib/notifications";
 import { hasPermission, requirePermission } from "@/lib/permissions";
 import { shownAnswer, type Answer } from "@/lib/portal-answers";
 import { alsoChanged, refusedBecause } from "@/lib/settings-form";
@@ -48,12 +50,12 @@ const ANSWERS = {
 const DAGSTART = new Map<string, string>([
   ["enabled", "Ochtendbriefing"],
   ["hour", "Tijdstip"],
+  ["to", "Wie hem krijgt"],
   ["app", "Melding in dashboard"],
   ["email", "E-mail"],
   ["whatsapp", "WhatsApp"],
 ]);
 const atHour = (hour: number) => `${String(hour).padStart(2, "0")}:00`;
-const shown = (value: unknown) => (typeof value === "number" ? atHour(value) : String(value));
 
 export default async function BedrijfsinstellingenPage({
   searchParams,
@@ -68,12 +70,18 @@ export default async function BedrijfsinstellingenPage({
   const availabilityRemindersOn = await getFlag(SETTING_KEYS.availabilityReminders);
   const briefing = await getDailyBriefingConfig();
   const opened = dailyBriefingForm(briefing);
-  const reader = await firstOwner();
+  const people = await officePeople();
+  const readers = (await morningReaders(briefing.to)).map(({ id, email }) => (id === session.user.id ? "jij" : people.find((p) => p.id === id)?.name ?? email));
+  /** A value as the screen says it. */
+  const shown = (field: string, value: unknown) =>
+    field === "to"
+      ? String(value).split(",").filter(Boolean).map((id) => people.find((p) => p.id === id)?.name ?? "iemand die weg is").join(", ") || "de eigenaar"
+      : typeof value === "number" ? atHour(value) : String(value);
   const mayAsk = (await hasPermission(session, "assistant", "use")) && (await hasPermission(session, "cockpit", "read"));
   // Changed by somebody else in the meantime: the address names the fields, the values are those of now.
   const others = String(sp.ook ?? "").split(",").flatMap((field) => {
     const label = DAGSTART.get(field);
-    return label ? [`${label} (nu ${shown(opened[field as keyof DailyBriefingForm])})`] : [];
+    return label ? [`${label} (nu ${shown(field, opened[field as keyof DailyBriefingForm])})`] : [];
   });
   const answer = shownAnswer(ANSWERS, { ok: sp.ok });
 
@@ -117,6 +125,7 @@ export default async function BedrijfsinstellingenPage({
     const form: DailyBriefingForm = {
       enabled: box("enabled"),
       hour,
+      to: readersField(formData.getAll("to").map(String).filter((id) => people.some((p) => p.id === id))),
       app: box("ch_app"),
       email: box("ch_email"),
       whatsapp: box("ch_whatsapp"),
@@ -124,7 +133,7 @@ export default async function BedrijfsinstellingenPage({
     const res = await setDailyBriefing(form, s.user.id, opened);
     if (!res.ok) {
       return refusedBecause(
-        res.clash.map(({ field, was, now }) => `${DAGSTART.get(field)} (was ${shown(was)}, nu ${shown(now)})`),
+        res.clash.map(({ field, was, now }) => `${DAGSTART.get(field)} (was ${shown(field, was)}, nu ${shown(field, now)})`),
       );
     }
     const changed = res.meanwhile.map(({ field }) => field).join(",");
@@ -230,10 +239,10 @@ export default async function BedrijfsinstellingenPage({
             <span>
               <span className="block text-sm font-medium text-ink-900">Ochtendbriefing (dagstart)</span>
               <span className="mt-0.5 block text-sm text-ink-500">
-                Elke ochtend een korte samenvatting: een terugblik op gisteren (gedraaide diensten,
-                uren die nog niet rond zijn, nieuwe opmerkingen van hotels) en de vooruitblik van
-                vandaag (geplande diensten, open plekken, uren die op je goedkeuring wachten,
-                verlopende documenten).
+                Elke ochtend een korte samenvatting: wat klaarstaat, je eigen afspraken en taken, een
+                terugblik op gisteren (gedraaide diensten, uren die nog niet rond zijn, nieuwe
+                opmerkingen van hotels) en vandaag (geplande diensten, open plekken, uren die op
+                goedkeuring wachten, verlopende documenten). Iedereen leest alleen wat diens rol mag zien.
               </span>
             </span>
           </label>
@@ -270,6 +279,17 @@ export default async function BedrijfsinstellingenPage({
                 WhatsApp <span className="text-[11px]">(binnenkort — na goedkeuring template)</span>
               </label>
             </fieldset>
+
+            <fieldset className="flex flex-col gap-1.5">
+              <legend className="text-sm font-medium text-ink-900">Wie hem krijgt</legend>
+              {people.map(({ id, name }) => (
+                <label key={id} className="flex items-center gap-2 text-sm text-ink-700">
+                  <input type="checkbox" name="to" value={id} defaultChecked={briefing.to.includes(id)} className="h-4 w-4 rounded border-ink-300 text-burgundy focus:ring-burgundy" />
+                  {name}
+                </label>
+              ))}
+              <span className="text-xs text-ink-500">Niemand aangevinkt: de eigenaar met het oudste account.</span>
+            </fieldset>
           </div>
 
           <p className="pl-7 font-ui text-[11px] text-ink-400">
@@ -277,9 +297,9 @@ export default async function BedrijfsinstellingenPage({
             {briefing.enabled && !briefing.channels.app && !briefing.channels.email
               ? "Er staat geen kanaal aan dat werkt, dus er gaat niets uit. "
               : null}
-            {!reader
+            {readers.length === 0
               ? "Er is geen actieve eigenaar, dus er is niemand die hem krijgt."
-              : `De briefing gaat naar één persoon: ${reader.id === session.user.id ? "jij" : reader.email}. Dat is de eigenaar met het oudste account.`}
+              : `De briefing gaat naar: ${readers.join(", ")}.`}
             {mayAsk ? ` Je kunt 'm ook altijd opvragen bij de assistent ("geef me mijn dagstart").` : null}
           </p>
 

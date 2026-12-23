@@ -4,16 +4,18 @@
  * (client-history.ts): money from FINAL hours only, fill-rate over realized shifts — no
  * fabrication. Cents are converted to whole euros for the brain; client-type humanised.
  */
-import { eq } from "drizzle-orm";
+import { and, desc, eq, gt, inArray, sql } from "drizzle-orm";
 
 import { chefsOfClient } from "@/lib/ai/read-model/ids";
 import { moneyNote } from "@/lib/ai/read-model/kpi";
+import { EMAIL_STATUS_NL } from "@/lib/ai/read-model/oversight";
 import { db } from "@/lib/db/client";
-import { clients } from "@/lib/db/schema";
+import { clients, emailMessages } from "@/lib/db/schema";
 import { getClientSummary } from "@/lib/domain/client-history";
-import { recipientsForClient } from "@/lib/domain/client-recipients";
+import { CLIENT_NOTIFICATION_PREFS, recipientsForClient, resolveRecipients, type ClientEmailEvent } from "@/lib/domain/client-recipients";
 import { hasActiveSubscription } from "@/lib/domain/push-subscriptions";
 import { DEFINITIONS } from "@/lib/domain/report-definitions";
+import { switchedOff } from "@/lib/domain/switches";
 import { formatClientType } from "@/lib/labels";
 
 export async function clientHistory(clientId: string) {
@@ -69,6 +71,50 @@ export type ClientHistory = NonNullable<Awaited<ReturnType<typeof clientHistory>
  * generic mail resolve to at least one recipient via recipientsForClient — respecting
  * opt-outs), and whether a separate billing address is on file.
  */
+/** The mails a client can get, as a person calls them. */
+const CLIENT_MAILS: [ClientEmailEvent, string][] = [
+  ...CLIENT_NOTIFICATION_PREFS.map(({ event, label }): [ClientEmailEvent, string] => [event, label]),
+  ["hours_approved", "Uren goedgekeurd"],
+  ["invoice_sent", "Factuur"],
+];
+const NOT_SENT = { switched_off: "de klant heeft deze mail zelf uitgezet", no_address: "er is geen e-mailadres" } as const;
+const BACK_DAYS = 90;
+
+/** Which mails do not go to this client and why, and what came back. Never an address. */
+async function missedMails(clientId: string) {
+  const answers = await Promise.all(CLIENT_MAILS.map(async ([event, mail]) => ({ mail, ...(await resolveRecipients(clientId, event)) })));
+  const nietVerstuurd = answers.flatMap(({ mail, because }) =>
+    because === "switched_off" || because === "no_address" ? [{ mail, waarom: NOT_SENT[because] as string }] : [],
+  );
+  for (const [key, mail] of [
+    ["SHIFT_NEWS_CLIENT_ENABLED", "Nieuwe tijd, andere chef of afgezegde dienst"],
+    ["INVOICE_REMINDERS_ENABLED", "Herinnering aan een factuur"],
+  ] as const) {
+    const off = switchedOff(key);
+    if (off) nietVerstuurd.push({ mail, waarom: `staat uit voor alle klanten: "${off}"` });
+  }
+
+  const known = [...new Set(answers.flatMap(({ to }) => to))];
+  const back =
+    known.length === 0
+      ? []
+      : await db
+          .select({ event: emailMessages.eventKey, status: emailMessages.status, at: emailMessages.createdAt })
+          .from(emailMessages)
+          .where(
+            and(
+              inArray(sql`lower(${emailMessages.toEmail})`, known),
+              inArray(emailMessages.status, ["bounced", "complained", "failed", "suppressed"]),
+              gt(emailMessages.createdAt, new Date(Date.now() - BACK_DAYS * 86_400_000)),
+            ),
+          )
+          .orderBy(desc(emailMessages.createdAt), emailMessages.id)
+          .limit(3);
+  const names = new Map<string | null, string>(CLIENT_MAILS);
+  const nietAangekomen = back.map(({ event, status, at }) => ({ mail: names.get(event) ?? "Andere mail", status: EMAIL_STATUS_NL[status], op: at }));
+  return { nietVerstuurd, nietAangekomen };
+}
+
 export async function clientReachability(clientId: string) {
   const [client] = await db
     .select({
@@ -91,5 +137,6 @@ export async function clientReachability(clientId: string) {
     email: recipients.length > 0,
     emailRecipientCount: recipients.length, // COUNT only — never the addresses (AVG)
     hasBillingEmail: Boolean(client.billingEmail),
+    ...(await missedMails(clientId)),
   };
 }

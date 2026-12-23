@@ -5,6 +5,7 @@
  *   officeUserIds(event)  the same people as accounts, for the bell
  *   whoWants(event, ids)  for a list that comes from somewhere else
  *   firstOwner()          one person, for work done in somebody's name
+ *   morningReaders(ids)   who gets the morning overview
  *
  * Admin sets the people per event on /admin/system/notifications. Nobody set: every active owner
  * (technical events: every active super admin). Only when no such account exists the addresses
@@ -141,6 +142,21 @@ async function fallbackPeople(event: NotificationEvent): Promise<{ id: string; e
 /** For work done in one person's name: the owner with the oldest account, so always the same one. */
 export async function firstOwner(): Promise<{ id: string; email: string } | null> {
   return (await activeWithRole(["owner"]))[0] ?? null;
+}
+
+/** Who gets the morning overview: the people somebody chose who still work here, or else the first owner. */
+export async function morningReaders(chosen: string[]): Promise<{ id: string; email: string }[]> {
+  const people =
+    chosen.length === 0
+      ? []
+      : await db
+          .select({ id: users.id, email: users.email })
+          .from(users)
+          .where(and(inArray(users.id, chosen), eq(users.kind, "internal"), eq(users.status, "active")))
+          .orderBy(asc(users.createdAt), asc(users.id));
+  if (people.length > 0) return people;
+  const owner = await firstOwner();
+  return owner ? [owner] : [];
 }
 
 /** Nobody hears about this. That may never pass unseen. */

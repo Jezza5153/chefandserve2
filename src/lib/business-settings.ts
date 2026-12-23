@@ -107,6 +107,8 @@ export type DailyBriefingConfig = {
   hour: number;
   /** Delivery channels. WhatsApp stays off until a Meta-approved template lands. */
   channels: { app: boolean; email: boolean; whatsapp: boolean };
+  /** The accounts that get it. Empty: the first owner. `morningReaders` finds them. */
+  to: string[];
   /** Optional WhatsApp recipient (E.164) — used once the template is approved. */
   whatsappTo?: string;
   /** Amsterdam day-key of the last send. Only the job writes it: that is what keeps it at one a day. */
@@ -120,6 +122,7 @@ export function readDailyBriefing(v: Record<string, unknown>): DailyBriefingConf
     enabled: v.enabled === true,
     hour: typeof v.hour === "number" && v.hour >= 0 && v.hour <= 23 ? v.hour : 7,
     channels: { app: ch.app !== false, email: ch.email !== false, whatsapp: ch.whatsapp === true },
+    to: Array.isArray(v.to) ? v.to.filter((id): id is string => typeof id === "string") : [],
     whatsappTo: typeof v.whatsappTo === "string" ? v.whatsappTo : undefined,
     lastSentDate: typeof v.lastSentDate === "string" ? v.lastSentDate : undefined,
   };
@@ -130,13 +133,16 @@ export async function getDailyBriefingConfig(): Promise<DailyBriefingConfig> {
   return readDailyBriefing(await getSetting(SETTING_KEYS.dailyBriefing));
 }
 
-/** What the settings page holds of it: "aan" or "uit" for every box, and the hour. */
-export type DailyBriefingForm = Record<"enabled" | "app" | "email" | "whatsapp", "aan" | "uit"> & { hour: number };
+/** What the settings page holds of it: "aan" or "uit" for every box, the hour, and the ids of who gets it. */
+export type DailyBriefingForm = Record<"enabled" | "app" | "email" | "whatsapp", "aan" | "uit"> & { hour: number; to: string };
+/** One text for the same people, in whatever order they come. */
+export const readersField = (ids: string[]) => [...new Set(ids)].sort().join(",");
 
 const onOff = (on: boolean) => (on ? "aan" : "uit");
-export const dailyBriefingForm = ({ enabled, hour, channels }: DailyBriefingConfig): DailyBriefingForm => ({
+export const dailyBriefingForm = ({ enabled, hour, channels, to }: DailyBriefingConfig): DailyBriefingForm => ({
   enabled: onOff(enabled),
   hour,
+  to: readersField(to),
   app: onOff(channels.app),
   email: onOff(channels.email),
   whatsapp: onOff(channels.whatsapp),
@@ -151,10 +157,11 @@ export async function setDailyBriefing(form: DailyBriefingForm, userId: string, 
     typed: form,
     opened,
     read: (stored) => dailyBriefingForm(readDailyBriefing(stored)),
-    write: (stored, { enabled, hour, ...boxes }) => ({
+    write: (stored, { enabled, hour, to, ...boxes }) => ({
       ...stored,
       ...(enabled === undefined ? {} : { enabled: enabled === "aan" }),
       ...(hour === undefined ? {} : { hour }),
+      ...(to === undefined ? {} : { to: String(to).split(",").filter(Boolean) }),
       channels: {
         ...(stored.channels as object | undefined),
         ...Object.fromEntries(Object.entries(boxes).map(([channel, box]) => [channel, box === "aan"])),

@@ -5,6 +5,7 @@ import { factDay, howLong, ruleInWords } from "@/lib/ai/read-model/facts-in-word
 import { resolveAiActor } from "@/lib/ai/runtime/actor";
 import {
   AFTER_READING,
+  asTheTool,
   type Draft,
   findChef,
   findClient,
@@ -16,14 +17,20 @@ import {
   ownerCopy,
   UNDO,
 } from "@/lib/ai/runtime/cards/find";
+import { areaIsOn } from "@/lib/ai/tools/acting/area";
+import { readAgendaUpdate } from "@/lib/ai/tools/acting/agenda-update";
+import { readNewItem, type NewItem } from "@/lib/ai/tools/agenda";
 import { showTime } from "@/lib/ai/tools/fields";
+import { LINK_OFF } from "@/lib/ai/tools/intake";
 import { db } from "@/lib/db/client";
 import { chefs, clients, users } from "@/lib/db/schema";
+import { agendaEventLabel, type AgendaEventKind } from "@/lib/domain/agenda-events";
 import { recipientsForClient } from "@/lib/domain/client-recipients";
-import { convertProblem, loadSubmission, REFUSED, refusalText, submissionName } from "@/lib/domain/conversions";
+import { convertProblem, differences, loadSubmission, matchesFor, REFUSED, refusalText, submissionName } from "@/lib/domain/conversions";
 import { listFacts, previewFact, RULE_TEXT, type By, type FactEffect, type FactInput } from "@/lib/domain/facts";
+import { matchText } from "@/lib/domain/new-people";
 import { listReminders } from "@/lib/domain/office-reminders";
-import { amsterdamDayKey } from "@/lib/dutch-time";
+import { formatDutchDateTime, formatDutchTime } from "@/lib/dutch-time";
 
 /** Who a loose mail address belongs to, if we know. */
 async function ownerOfAddress(address: string): Promise<string | null> {
@@ -114,10 +121,26 @@ export const officeCards = {
       names: { targetName: name },
     };
   },
-  "intake.convert": async (i: { submissionId: string; kind: "chef" | "client" }, userId: string): Promise<Draft> => {
+  "intake.convert": async (i: { submissionId: string; kind: "chef" | "client"; linkTo?: string }, userId: string): Promise<Draft> => {
     const submission = await loadSubmission(i.kind, i.submissionId);
     if (!submission) throw new NoCard(REFUSED.gone);
     const { effectivePerms } = await resolveAiActor(userId);
+    if (i.linkTo) {
+      if (!areaIsOn("clients")) throw new NoCard(LINK_OFF);
+      const found = (await matchesFor(submission, effectivePerms)).find((match) => match.id === i.linkTo && match.record && match.name !== null);
+      if (!found) throw new NoCard("Dit profiel lijkt niet op de aanmelding, of de aanmelding is al verwerkt. Er valt niets te koppelen.");
+      const other = (await differences(submission, [found.id])).get(found.id) ?? [];
+      return {
+        title: `Aanmelding koppelen aan ${found.name}`,
+        undo: noUndo(),
+        lines: [
+          ["Aanmelding van", submissionName(submission)],
+          ["Hoort bij", `${matchText(i.kind, found)}, ${i.kind === "chef" ? "die chef hebben we al" : "die klant hebben we al"}`],
+          ...other.map(({ label, form, here }): [string, string] => [`${label} in de aanmelding`, `${form} (profiel: ${here ?? "leeg"})`]),
+        ],
+        warning: `Er komt geen tweede profiel, en aan het profiel verandert niets. ${NOTHING_SENT}`,
+      };
+    }
     const problem = await convertProblem(submission, effectivePerms);
     if (problem) throw new NoCard(refusalText(i.kind, problem));
     return {
@@ -132,25 +155,35 @@ export const officeCards = {
     };
   },
   // From here on: these only wait for a yes after text by others was read.
-  "agenda.remember": async (i: {
-    title: string;
-    date?: string;
-    time?: string;
-    notes?: string;
-    linkedChefId?: string;
-    linkedClientId?: string;
-  }): Promise<Draft> => ({
-    title: "Op de agenda zetten",
-    undo: UNDO,
-    lines: [
-      ["Wat", i.title],
-      ["Wanneer", showTime(`${i.date?.trim() || amsterdamDayKey(new Date())}T${i.time?.trim() || "09:00"}`)],
-      ["Chef", i.linkedChefId && (await findChef(i.linkedChefId)).name],
-      ["Klant", i.linkedClientId && (await findClient(i.linkedClientId)).name],
-    ],
-    text: i.notes,
-    warning: AFTER_READING,
-  }),
+  "agenda.remember": async (
+    i: NewItem & { title: string; kind?: AgendaEventKind; notes?: string; checklist?: string[]; linkedChefId?: string; linkedClientId?: string },
+  ): Promise<Draft> => {
+    const { startsAt, endsAt, colleague } = await asTheTool(() => readNewItem(i));
+    return {
+      title: "Op de agenda zetten",
+      undo: UNDO,
+      lines: [
+        ["Wat", i.title],
+        ["Soort", i.kind && agendaEventLabel(i.kind)],
+        ["Wanneer", `${formatDutchDateTime(startsAt)}${endsAt ? ` tot ${formatDutchTime(endsAt)}` : ""}`],
+        ["Wie doet het", colleague?.name],
+        ["Checklist", i.checklist?.join(", ")],
+        ["Chef", i.linkedChefId && (await findChef(i.linkedChefId)).name],
+        ["Klant", i.linkedClientId && (await findClient(i.linkedClientId)).name],
+      ],
+      text: i.notes,
+      warning: AFTER_READING,
+    };
+  },
+  "agenda.update": async (i: Parameters<typeof readAgendaUpdate>[0]): Promise<Draft> => {
+    const { event, lines, becomes } = await asTheTool(() => readAgendaUpdate(i));
+    return {
+      title: "Agendapunt bijwerken",
+      undo: UNDO,
+      lines: [["Wat", event.title], ...(lines.length > 0 ? lines : [["Wordt", becomes] as [string, string]])],
+      warning: AFTER_READING,
+    };
+  },
   "reminders.create": (i: { body: string; dueAt?: string }): Draft => ({
     title: "Op je takenlijst zetten",
     undo: UNDO,

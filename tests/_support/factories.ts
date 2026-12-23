@@ -99,6 +99,22 @@ export async function makeJob(v: { shift?: New<typeof shifts>; placement?: New<t
   return { client, chef, shift, placement };
 }
 
+/** With the rights of the catalogue, or with these. Every role once in a test. */
+export async function giveRole(userId: string, key: string, grants = ROLE_GRANTS[key] ?? []): Promise<void> {
+  const [role] = await db.insert(roles).values({ key, label: key }).returning();
+  await db.insert(userRoles).values({ userId, roleId: role!.id });
+  for (const grant of grants) {
+    const { resource, action } = CATALOG.find((p) => p.key === grant)!;
+    // Another role can have the same right already.
+    const [right] = await db
+      .insert(permissions)
+      .values({ resource, action })
+      .onConflictDoUpdate({ target: [permissions.resource, permissions.action], set: { resource } })
+      .returning();
+    await db.insert(rolePermissions).values({ roleId: role!.id, permissionId: right!.id });
+  }
+}
+
 /**
  * Log in as a new user. With a role such as "owner" the user gets exactly the rights of the
  * catalogue; `grants` replaces them, for a role somebody made in the admin.
@@ -107,19 +123,7 @@ export async function signIn(
   v: { role?: string; grants?: string[]; user?: New<typeof users> } = {},
 ): Promise<typeof users.$inferSelect> {
   const user = await makeUser({ status: "active", ...v.user });
-  if (v.role) {
-    const [role] = await db.insert(roles).values({ key: v.role, label: v.role }).returning();
-    await db.insert(userRoles).values({ userId: user.id, roleId: role!.id });
-    const keys = v.grants ?? ROLE_GRANTS[v.role] ?? [];
-    for (const key of keys) {
-      const known = CATALOG.find((p) => p.key === key)!;
-      const [right] = await db
-        .insert(permissions)
-        .values({ resource: known.resource, action: known.action })
-        .returning();
-      await db.insert(rolePermissions).values({ roleId: role!.id, permissionId: right!.id });
-    }
-  }
+  if (v.role) await giveRole(user.id, v.role, v.grants);
   login.session = {
     expires: "2099-01-01T00:00:00Z",
     user: {
@@ -146,3 +150,6 @@ export async function redirectOf(run: Promise<unknown>): Promise<string> {
   }
   throw new Error("Expected a redirect");
 }
+
+/** For a text made for one person: nobody in particular, with these rights. */
+export const readerWith = (...rights: string[]) => ({ userId: "nobody", rights: new Set(rights) });

@@ -16,7 +16,7 @@ import { chefDocuments, contactLogs, invoices, privacyRequests } from "@/lib/db/
 import { addDaysToKey, amsterdamDayKey, parseDutchDateTime } from "@/lib/dutch-time";
 
 import { useDatabase } from "../_support/db";
-import { makeChef, makeClient, makeHours, makeJob, makePlacement, makeShift } from "../_support/factories";
+import { makeChef, makeClient, makeHours, makeJob, makePlacement, makeShift, readerWith } from "../_support/factories";
 import { actor, ask } from "./_tools";
 
 useDatabase();
@@ -94,7 +94,7 @@ test("days waited are days on the calendar", async (t) => {
 
   const quiet = await makeChef({ createdAt: daysAgo(90, "12:00") });
   await db.insert(contactLogs).values({ targetType: "chef", targetId: quiet.id, channel: "phone", createdAt: daysAgo(35, "23:58") });
-  const { text } = await buildDailyBriefing(new Date());
+  const { text } = await buildDailyBriefing(new Date(), readerWith("chefs.read"));
   assert.match(text, /al 35 dagen niet gesproken/);
 
   at(t, "2027-06-15", "09:00");

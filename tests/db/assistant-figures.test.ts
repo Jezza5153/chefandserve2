@@ -16,7 +16,7 @@ import { DEFINITIONS } from "@/lib/domain/report-definitions";
 import { addDaysToKey, parseDutchDateTime, shiftMonthKey } from "@/lib/dutch-time";
 
 import { useDatabase } from "../_support/db";
-import { makeChef, makeClient, makeHours, makeJob, makePlacement, makeShift } from "../_support/factories";
+import { makeChef, makeClient, makeHours, makeJob, makePlacement, makeShift, readerWith } from "../_support/factories";
 import { actor, ask } from "./_tools";
 
 useDatabase();
@@ -165,7 +165,7 @@ test("the briefing counts a day as filled when every place has a confirmed chef"
   await on("12:00", "request");
   await makeShift({ clientId: client.id, startsAt: dutch("2027-03-09", "09:00"), status: "cancelled" });
 
-  const { text, data } = await buildDailyBriefing(now);
+  const { text, data } = await buildDailyBriefing(now, readerWith("shifts.read"));
   assert.match(text, /je dagstart voor woensdag 10 maart/i);
   assert.deepEqual([data.today.shifts, data.today.openShifts, data.yesterday.shifts], [2, 1, 0]);
 });

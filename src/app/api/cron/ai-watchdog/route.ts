@@ -2,12 +2,12 @@
  * GET /api/cron/ai-watchdog — what the office should hear about without asking.
  *
  * Runs the three deterministic detectors (read-model/watchdog.ts) and turns each finding into an
- * office notification WITH a ready-to-use draft/next step:
- *   - stale open shift  → "overweeg tarief verhogen / selectie verbreden" + link to the shift
- *   - silent chef       → a check-in draft to send (or have the assistant polish)
- *   - low rating (≤2★)  → an apology/follow-up draft + link to the chef's page
+ * office notification with the next step and a link:
+ *   - stale open shift  → "overweeg tarief verhogen / selectie verbreden" + the shift
+ *   - silent chef       → call, or let the assistant prepare a message + the chef
+ *   - low rating (≤2★)  → read the feedback and call the client + the chef
  *
- * No auto-sends — drafts only; a person sends them. Per-entity
+ * Nothing goes to a chef or client, and no draft text stands in it. Per-entity
  * throttle (6 days) so the same finding doesn't re-nag daily. Called by the job in
  * workers/supervisor.ts. Dark-launched: no-op unless AI_WATCHDOG_ENABLED=true.
  * Auth: Bearer CRON_SECRET (503 without secret, 401 on mismatch).
@@ -62,8 +62,6 @@ async function recentlyNotified(type: string, entityIds: string[]): Promise<Set<
   return new Set(rows.map((r) => r.entityId).filter((x): x is string => Boolean(x)));
 }
 
-const firstName = (full: string): string => full.trim().split(/\s+/)[0] || full;
-
 export async function GET(req: Request): Promise<Response> {
   if (!env.CRON_SECRET) {
     return NextResponse.json({ ok: false, error: "CRON_SECRET not configured" }, { status: 503 });
@@ -103,7 +101,7 @@ export async function GET(req: Request): Promise<Response> {
       const told = await tellOffice("shift_alert", {
         type: TYPES.silentChef,
         title: `Al even geen contact met ${c.chef}`,
-        body: `Laatste activiteit: ${ago}. Concept-checkin: "Hoi ${firstName(c.chef)}, alles goed? We hebben weer mooie diensten aankomen — heb je binnenkort weer zin en tijd? Groet, Chef & Serve." Stuur 'm via de assistent of bel even.`,
+        body: `Laatste activiteit: ${ago}. Bel even, of vraag de assistent om een berichtje klaar te zetten.`,
         actionUrl: `/admin/business/chefs/${c.chefId}`,
         entityType: "chefs",
         entityId: c.chefId,
@@ -120,7 +118,7 @@ export async function GET(req: Request): Promise<Response> {
       const told = await tellOffice("client_signal", {
         type: TYPES.lowRating,
         title: `Lage beoordeling (${r.stars}★)${r.client ? ` van ${r.client}` : ""}`,
-        body: `${r.chef ?? "Een chef"} kreeg ${r.stars}★. Concept-reactie: "Vervelend dat het niet aan de verwachting voldeed — we pakken dit intern op en denken voor de volgende keer graag mee over een passender match." Bel de klant even na en bekijk de feedback.`,
+        body: `${r.chef ?? "Een chef"} kreeg ${r.stars}★. Bekijk de feedback en bel de klant even na.`,
         actionUrl: r.chefId ? `/admin/business/chefs/${r.chefId}` : "/admin/business",
         entityType: "ratings",
         entityId: r.ratingId,

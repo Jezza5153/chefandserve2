@@ -17,15 +17,18 @@ const ok = (cond: boolean, msg: string) => {
 const { buildDailyBriefing } = await import("@/lib/ai/read-model/briefing");
 const { getDailyBriefingConfig } = await import("@/lib/business-settings");
 
-const b = await buildDailyBriefing(new Date());
+const b = await buildDailyBriefing(new Date(), { userId: "smoke", rights: new Set(["shifts.read", "hours.read", "chefs.read"]) });
 ok(/^\d{4}-\d{2}-\d{2}$/.test(b.date), `date is an Amsterdam day-key (${b.date})`);
 ok(typeof b.text === "string" && b.text.length > 0, "text is non-empty");
-ok(b.text.startsWith("Goedemorgen Maarten"), "briefing is addressed to Maarten");
+ok(b.text.startsWith("Goedemorgen. Je dagstart voor "), "briefing greets without a name");
 ok(b.text.includes("Gisteren") && b.text.includes("Vandaag"), "text has both GISTEREN + VANDAAG sections");
 ok(typeof b.hasUrgent === "boolean", `hasUrgent is boolean (${b.hasUrgent})`);
 
 const d = b.data;
 const counts = [
+  d.own.prepared,
+  d.own.agenda,
+  d.own.tasks,
   d.yesterday.shifts,
   d.yesterday.unresolvedHours,
   d.yesterday.newClientComments,

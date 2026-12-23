@@ -104,11 +104,11 @@ test("an item that goes to somebody else rings for that person too, and not agai
   });
   at(t, "2026-12-23", "14:05");
   await run();
-  await reassignAgendaEvent(id, owner.id);
+  await reassignAgendaEvent({ id, assignedTo: owner.id, actorUserId: owner.id });
   await run();
   assert.deepEqual((await bells()).map(([to]) => to), [owner.id]);
 
-  await reassignAgendaEvent(id, other.id);
+  await reassignAgendaEvent({ id, assignedTo: other.id, actorUserId: owner.id });
   await run();
   await run();
   assert.deepEqual((await bells()).map(([to, title]) => [to, title]), [
