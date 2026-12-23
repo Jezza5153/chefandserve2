@@ -42,9 +42,12 @@ function toEvent(r: ShiftRow, filledRaw: number) {
   const company = r.companyName ?? "Onbekende klant";
   const cityTail = r.city ? " - " + r.city : "";
   let status: IcsStatus = "CONFIRMED";
+  let summary = formatShiftRole(r.roleNeeded) + " " + filled + "/" + r.headcount + " - " + company;
   let description = "Volledig bemand" + cityTail;
   if (r.status === "cancelled") {
     status = "CANCELLED";
+    // Not every calendar app hides what is cancelled.
+    summary = "Geannuleerd: " + formatShiftRole(r.roleNeeded) + " - " + company;
     description = "Geannuleerd";
   } else if (open > 0) {
     status = "TENTATIVE";
@@ -52,7 +55,7 @@ function toEvent(r: ShiftRow, filledRaw: number) {
   }
   return {
     uid: "shift-" + r.id + "@chefandserve",
-    summary: formatShiftRole(r.roleNeeded) + " " + filled + "/" + r.headcount + " - " + company,
+    summary,
     description,
     location: r.location ?? undefined,
     startsAt: new Date(r.startsAt),

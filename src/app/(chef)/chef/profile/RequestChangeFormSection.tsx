@@ -16,8 +16,9 @@ import { useState } from "react";
 
 import { AnswerForm } from "@/components/forms/AnswerForm";
 import { fieldClass, MoneyInput } from "@/components/forms/Fields";
+import { SubmitButton } from "@/components/forms/SubmitButton";
 import { formatEuro } from "@/lib/hours-labels";
-import { formatChefRole } from "@/lib/labels";
+import { roleIn } from "@/lib/i18n/in-words";
 import { fill } from "@/lib/i18n/locales";
 import { useT } from "@/lib/i18n/LocaleProvider";
 import { LONGEST } from "@/lib/profile-limits";
@@ -72,7 +73,7 @@ export function RequestChangeFormSection({ chef, requestAction }: Props) {
         />
         <Row
           label={t.profile.field.vakniveau}
-          current={formatChefRole(chef.vakniveau)}
+          current={chef.vakniveau ? roleIn(t, chef.vakniveau) : "—"}
           onOpen={() => setOpen("vakniveau")}
         />
         <Row
@@ -166,12 +167,12 @@ export function RequestChangeFormSection({ chef, requestAction }: Props) {
           </label>
 
           <div className="flex flex-wrap gap-2">
-            <button
-              type="submit"
+            <SubmitButton
+              busyText={t.common.busy}
               className="rounded-full bg-burgundy px-5 py-2 font-ui text-[11px] font-medium uppercase tracking-[0.18em] text-white hover:bg-burgundy-900"
             >
               {t.profileForm.submit}
-            </button>
+            </SubmitButton>
             <button
               type="button"
               onClick={() => setOpen(null)}

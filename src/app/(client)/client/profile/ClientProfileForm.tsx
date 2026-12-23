@@ -16,6 +16,7 @@
 
 import { AnswerForm } from "@/components/forms/AnswerForm";
 import { fieldClass } from "@/components/forms/Fields";
+import { SubmitButton } from "@/components/forms/SubmitButton";
 import { CLIENT_TAG_OPTIONS, CLIENT_TYPE_OPTIONS } from "@/lib/domain/client-taxonomy";
 import { LONGEST } from "@/lib/profile-limits";
 
@@ -208,12 +209,9 @@ export function ClientProfileForm({ client, saveAction }: Props) {
         </div>
       </fieldset>
 
-      <button
-        type="submit"
-        className="rounded-full bg-burgundy px-6 py-2.5 font-ui text-[11px] font-medium uppercase tracking-[0.18em] text-white hover:bg-burgundy-900"
-      >
+      <SubmitButton className="rounded-full bg-burgundy px-6 py-2.5 font-ui text-[11px] font-medium uppercase tracking-[0.18em] text-white hover:bg-burgundy-900">
         Wijzigingen opslaan
-      </button>
+      </SubmitButton>
     </AnswerForm>
   );
 }

@@ -13,20 +13,32 @@ import { chefMyHours } from "@/lib/ai/read-model/chef-self";
 import { deriveCalendarToken } from "@/lib/calendar/ics";
 import { db } from "@/lib/db/client";
 import { shiftHours, shiftHourSurcharges, users } from "@/lib/db/schema";
-import { chefToday, shiftAddress } from "@/lib/domain/chef-today";
+import { addressOnPage, chefToday, shiftAddress } from "@/lib/domain/chef-today";
+import { sendChefConfirmation } from "@/lib/domain/placement-confirmation";
 import { parseDutchDateTime } from "@/lib/dutch-time";
 import { env } from "@/lib/env";
 import { humanStatus } from "@/lib/hours-labels";
 
 import { useDatabase } from "../_support/db";
 import { makeChef, makeClient, makeHours, makePlacement, makeShift } from "../_support/factories";
-import { cookieJar } from "../_support/preload";
+import { cookieJar, mails } from "../_support/preload";
 import { chefLogin, show, words } from "./_chef-portal";
 
 useDatabase();
 
 const dutch = (day: string, time: string) => parseDutchDateTime(day, time)!;
 const home = async () => show(await ChefHomePage({ searchParams: Promise.resolve({}) }));
+
+const shiftPage = async (placementId: string) =>
+  show(await ChefShiftDetailPage({ params: Promise.resolve({ placementId }), searchParams: Promise.resolve({}) }));
+
+/** The calendar of this chef, the way a phone reads it. */
+async function calendar(userId: string) {
+  const secret = "a-secret-for-this-test-only-000000";
+  await db.update(users).set({ calendarTokenSecret: secret }).where(eq(users.id, userId));
+  const token = encodeURIComponent(deriveCalendarToken({ userId, secret }));
+  return (await chefFeed(new Request(`https://app.test.invalid/chef/calendar.ics?token=${token}`))).text();
+}
 
 async function night(chefId: string, more: { client?: object; shift?: object; placement?: object } = {}) {
   const client = await makeClient(more.client);
@@ -114,6 +126,21 @@ test("the address is the place of the shift, else where chefs report at the clie
     [place(null, null), client, "Achterom 2, Utrecht"],
     [place("  ", null), { ...client, shiftAddress: " " }, "Postbus 1, Utrecht"],
     [place(null, "Amsterdam"), none, "Amsterdam"],
+    [place(null, "utrecht"), client, "Achterom 2, utrecht"],
+    // The street of the client is not in another town, unless the address says so itself.
+    [place(null, "Amsterdam"), client, "Amsterdam, adres nog niet bekend"],
+    [place(null, "Amsterdam"), { ...client, shiftAddress: "Dam 1, 1000 AA Amsterdam" }, "Dam 1, 1000 AA Amsterdam"],
+    // A town is a whole word: this street is not in Ede by itself.
+    [place("Breedestraat 5", "Ede"), client, "Breedestraat 5, Ede"],
+    [place(null, "Ede"), { ...client, shiftAddress: "Breedestraat 5" }, "Ede, adres nog niet bekend"],
+    [place(null, null), { ...client, shiftAddress: "Breedestraat 5", city: "Ede" }, "Breedestraat 5, Ede"],
+    [place("Plein 3, Bergen op Zoom", "Bergen op Zoom"), client, "Plein 3, Bergen op Zoom"],
+    // Two names, one town.
+    [place(null, "Den Haag"), { ...client, city: "'s-Gravenhage" }, "Achterom 2, Den Haag"],
+    [place(null, "'s-Hertogenbosch"), { ...client, city: "Den Bosch" }, "Achterom 2, 's-Hertogenbosch"],
+    [place("Dorpsstraat 1, 's-Gravenhage", "Den Haag"), client, "Dorpsstraat 1, 's-Gravenhage"],
+    // Nobody knows in which town the street of this client is.
+    [place(null, "Amsterdam"), { ...client, city: null }, "Amsterdam, adres nog niet bekend"],
     [place(null, null), none, null],
     // Typed on several lines: a card, a route and a calendar need one.
     [place("Dorpsstraat 1\r\n1000 AA Amsterdam", null), client, "Dorpsstraat 1, 1000 AA Amsterdam"],
@@ -128,16 +155,31 @@ test("a shift without a place shows the address of the client on the card, on it
   const { placement } = await night(chef.id, { client: { shiftAddress: "Achterom 2", city: "Utrecht" } });
   nowIs(t, "2027-07-09", "12:00");
   assert.match(words(await home()), /Achterom 2, Utrecht/);
-  const page = ChefShiftDetailPage({ params: Promise.resolve({ placementId: placement.id }), searchParams: Promise.resolve({}) });
-  const html = await show(await page);
+  const html = await shiftPage(placement.id);
   assert.match(words(html), /Locatie Achterom 2, Utrecht/);
   assert.match(html, /maps\.google\.com\/\?q=Achterom%202%2C%20Utrecht/);
+  assert.match(await calendar(user.id), /LOCATION:Achterom 2\\, Utrecht/);
+});
 
-  const secret = "a-secret-for-this-test-only-000000";
-  await db.update(users).set({ calendarTokenSecret: secret }).where(eq(users.id, user.id));
-  const token = encodeURIComponent(deriveCalendarToken({ userId: user.id, secret }));
-  const feed = await (await chefFeed(new Request(`https://app.test.invalid/chef/calendar.ics?token=${token}`))).text();
-  assert.match(feed, /LOCATION:Achterom 2\\, Utrecht/);
+test("a shift in another town without an address: the chef reads that it is not known yet, never the street of the client", async (t) => {
+  const { user, chef } = await chefLogin();
+  const { placement } = await night(chef.id, { client: { shiftAddress: "Achterom 2", city: "Utrecht" }, shift: { location: null, city: "Amsterdam" } });
+  nowIs(t, "2027-07-09", "12:00");
+  await sendChefConfirmation(placement.id);
+  const places = [words(await home()), words(await shiftPage(placement.id)), words(mails[0]!.html), (await calendar(user.id)).replaceAll("\\,", ",")];
+  for (const text of places) {
+    assert.match(text, /Amsterdam, adres nog niet bekend/);
+    assert.doesNotMatch(text, /Achterom/);
+  }
+  // A route to a sentence leads nowhere.
+  for (const page of [await home(), await shiftPage(placement.id)]) assert.doesNotMatch(page, /maps\.google/);
+});
+
+test("the address on a page: in the chef's own language, with a route only when there is one", () => {
+  const read = (address: string | null) => addressOnPage(address, "address not known yet");
+  assert.deepEqual(read("Amsterdam, adres nog niet bekend"), { text: "Amsterdam, address not known yet", map: null });
+  assert.equal(read("Achterom 2, Utrecht")?.text, "Achterom 2, Utrecht");
+  assert.match(String(read("Achterom 2, Utrecht")?.map), /Achterom/);
 });
 
 /** Hours of 224 euro with a surcharge of 26.37 for the chef and 42.38 for the client. */

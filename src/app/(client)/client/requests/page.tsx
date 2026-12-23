@@ -25,6 +25,7 @@ import {
 import { CallOffice } from "@/components/CallOffice";
 import { fieldClass } from "@/components/forms/Fields";
 import { SubmitButton } from "@/components/forms/SubmitButton";
+import { TypedForm } from "@/components/forms/TypedForm";
 import { db } from "@/lib/db/client";
 import {
   clientShiftChangeRequests,
@@ -221,7 +222,7 @@ export default async function ClientRequestsPage({
                       <summary className="min-h-11 cursor-pointer py-3 font-ui text-[10px] uppercase tracking-[0.15em] text-burgundy hover:underline">
                         Aanvraag intrekken
                       </summary>
-                      <form action={cancelSubmission} className="mt-2">
+                      <TypedForm action={cancelSubmission} className="mt-2">
                         <input type="hidden" name="submissionId" value={s.id} />
                         <textarea
                           name="reason"
@@ -233,7 +234,7 @@ export default async function ClientRequestsPage({
                         <SubmitButton className="mt-2 rounded-full border border-red-300 bg-white px-4 py-1.5 font-ui text-[10px] font-medium uppercase tracking-[0.15em] text-red-700 hover:bg-red-50">
                           Bevestig intrekken
                         </SubmitButton>
-                      </form>
+                      </TypedForm>
                     </details>
                   ) : null}
                 </li>
@@ -292,8 +293,8 @@ function ShiftRequestPill({ status, kind }: { status: string; kind: string }) {
   const labels: Record<string, string> = {
     pending: "Aangevraagd",
     in_progress: "In behandeling",
-    // Agreeing to a change alters nothing yet: the office still has to do it.
-    approved: kind === "cancel" ? "Geannuleerd" : "Akkoord, wij passen het aan",
+    // The office agrees to a change by making it.
+    approved: kind === "cancel" ? "Geannuleerd" : "Doorgevoerd",
     rejected: "Niet doorgevoerd",
   };
   const tone =

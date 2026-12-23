@@ -39,6 +39,15 @@ for (const [who, feed, login] of [
   });
 }
 
+test("the calendar of the office is for the office only, also with a link that works", async () => {
+  for (const kind of ["chef", "client"] as const) {
+    const user = await signIn({ user: { kind, calendarTokenSecret: secret } });
+    const answer = await read(officeFeed, user.id);
+    assert.equal(answer.status, 403);
+    assert.doesNotMatch(await answer.text(), /VEVENT|VCALENDAR/);
+  }
+});
+
 test("a shift without a place of its own is at the address of the client", async () => {
   const user = await signIn({ user: { kind: "client", calendarTokenSecret: secret } });
   const { client, shift } = await makeJob({ shift: { location: null }, placement: { status: "confirmed" } });
@@ -47,4 +56,14 @@ test("a shift without a place of its own is at the address of the client", async
   assert.match((await place())!, /Dorpsstraat 1.*Amsterdam/);
   await db.update(shifts).set({ location: "Achterom 2" }).where(eq(shifts.id, shift.id));
   assert.match((await place())!, /^Achterom 2/);
+});
+
+test("the office reads in the title that a shift is cancelled", async () => {
+  const user = await signIn({ role: "owner", user: { calendarTokenSecret: secret } });
+  const startsAt = soon();
+  await makeJob({ shift: { status: "cancelled", startsAt, endsAt: new Date(startsAt.getTime() + 3600_000) } });
+  await db.update(clients).set({ companyName: "Hotel Zee" });
+  const text = (await (await read(officeFeed, user.id)).text()).replaceAll("\r\n ", "");
+  assert.match(text, /\r\nSUMMARY:Geannuleerd: Sous-chef - Hotel Zee\r\n/);
+  assert.match(text, /STATUS:CANCELLED/);
 });

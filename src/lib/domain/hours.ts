@@ -18,6 +18,7 @@ import { and, asc, eq, inArray, ne } from "drizzle-orm";
 
 import { db } from "@/lib/db/client";
 import { recordAuditCore, stampFromRequest } from "@/lib/audit";
+import { diffMinutes, recordChefEvent } from "@/lib/chef-events";
 import { withTx } from "@/lib/db/tx";
 import { berekenEnBewaarToeslagen } from "@/lib/domain/surcharges";
 import {
@@ -41,6 +42,7 @@ import {
 } from "@/lib/hours-labels";
 import {
   createNotification,
+  enqueueIntegrationEvent,
   notifyUser,
   recordEmailMessage,
 } from "@/lib/integrations";
@@ -160,6 +162,97 @@ export async function announceHoursToSign(hoursId: string): Promise<void> {
       userId: row.clientUserId ?? undefined,
     });
   }
+}
+
+export type HoursNotSent = "not-found" | "not-ended" | "bad-times" | "break-too-long" | "stale";
+
+/**
+ * Hand in the hours of one shift: the client gets them to sign. The chef comes from the login, so hours
+ * of somebody else do not exist here. Only hours that are with the chef can be sent: whatever way they
+ * are sent a second time, it is "stale" and nobody hears of it again.
+ */
+export async function submitHours(args: {
+  chefUserId: string;
+  placementId: string;
+  startedAt: Date;
+  endedAt: Date;
+  breakMinutes: number;
+  notes: string | null;
+}): Promise<{ ok: true } | { ok: false; reason: HoursNotSent }> {
+  const { placementId, startedAt, endedAt, breakMinutes } = args;
+  const [row] = await db
+    .select({
+      id: shiftHours.id,
+      chefId: shiftHours.chefId,
+      chefRateCents: shiftHours.chefRateCents,
+      shiftStart: shifts.startsAt,
+      shiftEnd: shifts.endsAt,
+    })
+    .from(shiftHours)
+    .innerJoin(chefs, eq(chefs.id, shiftHours.chefId))
+    .innerJoin(shifts, eq(shifts.id, shiftHours.shiftId))
+    .where(and(eq(shiftHours.placementId, placementId), eq(chefs.userId, args.chefUserId)))
+    .limit(1);
+  if (!row) return { ok: false, reason: "not-found" };
+
+  const now = new Date();
+  if (endedAt <= startedAt) return { ok: false, reason: "bad-times" };
+  if (row.shiftEnd > now || endedAt > now) return { ok: false, reason: "not-ended" };
+  const workedMinutes = Math.floor((endedAt.getTime() - startedAt.getTime()) / 60000) - breakMinutes;
+  if (workedMinutes <= 0) return { ok: false, reason: "break-too-long" };
+
+  const audit = await stampFromRequest({
+    userId: args.chefUserId,
+    action: "shift_hours.submit",
+    resource: "shift_hours",
+    resourceId: row.id,
+    after: { workedMinutes, breakMinutes, chefRateCents: row.chefRateCents, via: "chef-portal" },
+  });
+  const sent = await withTx(async (tx) => {
+    const updated = await tx
+      .update(shiftHours)
+      .set({
+        startedAt,
+        endedAt,
+        breakMinutes,
+        workedMinutes,
+        chefNotes: args.notes?.trim() || null,
+        status: "submitted",
+        submittedAt: now,
+        clientRejectedAt: null,
+        adminRejectedAt: null,
+        updatedAt: now,
+      })
+      .where(
+        and(eq(shiftHours.id, row.id), inArray(shiftHours.status, ["draft", "client_rejected", "admin_rejected"])),
+      )
+      .returning({ id: shiftHours.id });
+    if (updated.length === 0) return false;
+    await recordAuditCore(audit, tx);
+    return true;
+  });
+  if (!sent) return { ok: false, reason: "stale" };
+
+  // Hours that came back are sent again: that is an event of its own.
+  await enqueueIntegrationEvent({
+    provider: "internal",
+    eventType: "hours.submitted",
+    entityType: "shift_hours",
+    entityId: row.id,
+    payload: { placementId, workedMinutes, chefRateCents: row.chefRateCents },
+    idempotencyKey: `hours.submitted:${row.id}:${now.getTime()}`,
+  });
+  await announceHoursToSign(row.id);
+  await recordChefEvent({
+    chefId: row.chefId,
+    eventType: "hours_submitted",
+    entityType: "shift_hours",
+    entityId: row.id,
+    delayFromShiftEndMin: diffMinutes(row.shiftEnd, now),
+    workedVsScheduledMin: workedMinutes - diffMinutes(row.shiftStart, row.shiftEnd),
+    payload: { workedMinutes, breakMinutes, chefRateCents: row.chefRateCents },
+  });
+  return { ok: true };
 }
 
 /**

@@ -24,7 +24,7 @@ import { flattenFields, getPublishedForm } from "@/lib/domain/forms";
 import { tellClientsAboutLending } from "@/lib/domain/lending-news";
 import { amsterdamDayKey } from "@/lib/dutch-time";
 import { getSystemBinding } from "@/lib/forms/system-bindings";
-import { maskPiiHint, toColumnValue, toEavValue } from "@/lib/forms/serialization";
+import { toColumnValue, toEavValue } from "@/lib/forms/serialization";
 import { validateForm } from "@/lib/forms/validation";
 import type { FieldDTO, FormDTO, FormSubmitValue } from "@/lib/forms/types";
 
@@ -354,5 +354,3 @@ export async function submitOnboarding(args: {
 
   return { ok: true };
 }
-
-export { maskPiiHint };

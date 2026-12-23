@@ -33,23 +33,28 @@ import {
   getDutchDayRange,
 } from "@/lib/dutch-time";
 import { getChefForecastEarnings } from "@/lib/domain/chef-forecast";
-import { chefToday } from "@/lib/domain/chef-today";
+import { addressOnPage, chefToday } from "@/lib/domain/chef-today";
+import { missingItems } from "@/lib/domain/missing-items";
 import { getProfileCompleteness } from "@/lib/domain/profile-completeness";
 import { chefOpenShiftsEnabled, listOpenShiftsForChef } from "@/lib/domain/shift-interests";
 import { getChefSummaryForChef } from "@/lib/domain/ratings";
 import { getChefWarmStatus } from "@/lib/chef-events";
 import { getChefPaymentStatus, getChefVacationEstimate, totalOf } from "@/lib/domain/chef-payments";
 import { onsiteContacts } from "@/lib/domain/onsite-contact";
+import { chefAnswers } from "@/lib/domain/portal-questions";
+import { tierForShift } from "@/lib/cancellation-severity";
+import { env } from "@/lib/env";
+import { CallOffice } from "@/components/CallOffice";
 import { ChefHelp } from "@/components/chef/ChefHelp";
+import { QuickQuestions } from "@/components/portal/QuickQuestions";
 import type { Dict } from "@/lib/i18n/get-dict";
-import { fill, INTL_TAG } from "@/lib/i18n/locales";
+import { fill, INTL_TAG, type Locale } from "@/lib/i18n/locales";
 import { lineIn, roleIn } from "@/lib/i18n/in-words";
 import { getI18n } from "@/lib/i18n/server";
 import { requireAuth } from "@/lib/permissions";
 import { CHEF_AVERAGE_MIN_COUNT } from "@/lib/rating-tags";
 
 import { KeepOnlyCopies } from "./KeepOnlyCopies";
-import { missingItems } from "./profile/compleet/missing-items";
 
 export const metadata = { title: "Dashboard" };
 
@@ -188,6 +193,7 @@ export default async function ChefHomePage({
     .from(placements)
     .where(and(eq(placements.chefId, chef.id), eq(placements.status, "completed")));
   const doneCount = Number(doneRow?.n ?? 0);
+  const answers = env.PORTAL_QUESTIONS_ENABLED === "true" ? await chefAnswers({ chefId: chef.id, now, locale }) : null;
   const query = await searchParams;
   const flash = FLASHES.find((name) => query[name]);
 
@@ -313,7 +319,7 @@ export default async function ChefHomePage({
             {t.nav.today}
           </h2>
           <ul className="mt-3 space-y-3">
-            {todayShifts.map((row) => ({ ...row, contact: contacts.get(row.p.id) })).map(({ p, s, clientName, address, contact }) => (
+            {todayShifts.map((row) => ({ ...row, contact: contacts.get(row.p.id), address: addressOnPage(row.address, t.calendar.noAddressYet) })).map(({ p, s, clientName, address, contact }) => (
               <li
                 key={p.id}
                 className="rounded-lg border-2 border-burgundy/40 bg-burgundy/5 p-5"
@@ -326,7 +332,7 @@ export default async function ChefHomePage({
                   <p className="mt-1 text-sm text-ink-700">
                     {formatDutchTime(s.startsAt)} – {formatDutchTime(s.endsAt)} · {roleIn(t, s.roleNeeded)}
                   </p>
-                  {address ? <p className="mt-1 break-words text-sm text-ink-700">{address}</p> : null}
+                  {address.text ? <p className="mt-1 break-words text-sm text-ink-700">{address.text}</p> : null}
                 </Link>
                 {contact?.name ? (
                   <p className="mt-1 break-words text-sm text-ink-700">
@@ -345,9 +351,9 @@ export default async function ChefHomePage({
                       {t.today.callClient}
                     </a>
                   ) : null}
-                  {address ? (
+                  {address.map ? (
                     <a
-                      href={`https://maps.google.com/?q=${encodeURIComponent(address)}`}
+                      href={address.map}
                       target="_blank"
                       rel="noopener noreferrer"
                       className="inline-flex min-h-11 items-center rounded-full border border-burgundy/40 bg-white px-5 py-2 font-ui text-[11px] font-medium uppercase tracking-[0.12em] text-burgundy hover:bg-burgundy/5"
@@ -356,11 +362,14 @@ export default async function ChefHomePage({
                     </a>
                   ) : null}
                 </div>
+                {s.endsAt > now ? <CannotCome placementId={p.id} startsAt={s.startsAt} locale={locale} t={t} /> : null}
               </li>
             ))}
           </ul>
         </section>
       )}
+
+      {answers ? <QuickQuestions answers={answers} locale={locale} /> : null}
 
       {/* ACTIE NODIG */}
       <section className="mt-10">
@@ -471,8 +480,8 @@ export default async function ChefHomePage({
         <p className="mt-2 text-xs text-ink-500">{t.payments.bothAgree}</p>
       </section>
 
-      {/* Next shift countdown (if applicable) */}
-      {nextShift && todayShifts.length === 0 ? (
+      {/* Next shift countdown, once there is nothing left to work today */}
+      {nextShift && todayShifts.every(({ s }) => s.endsAt <= now) ? (
         <section className="mt-10">
           <div className="rounded-lg border border-burgundy/30 bg-burgundy/5 p-5">
             <p className="font-ui text-[11px] uppercase tracking-[0.18em] text-burgundy">
@@ -485,6 +494,7 @@ export default async function ChefHomePage({
               {countdownLabel(nextShift.s.startsAt, now, t)} ·{" "}
               {day(nextShift.s.startsAt, { weekday: "long", day: "numeric", month: "long" })}
             </p>
+            <CannotCome placementId={nextShift.p.id} startsAt={nextShift.s.startsAt} locale={locale} t={t} />
           </div>
         </section>
       ) : null}
@@ -599,6 +609,32 @@ function countdownLabel(startsAt: Date, now: Date, t: Dict): string {
   if (hours < 24) return fill(t.today.inHours, { n: hours });
   const days = daysBetweenKeys(amsterdamDayKey(now), amsterdamDayKey(startsAt));
   return days === 1 ? t.today.tomorrow : fill(t.today.inDays, { n: days });
+}
+
+/** The way out of a shift. When it starts within a day the office comes first: then a form alone is too slow. */
+function CannotCome({ placementId, startsAt, locale, t }: { placementId: string; startsAt: Date; locale: Locale; t: Dict }) {
+  const { button, soon, late, cancel } = t.today.cantCome;
+  const link = "min-h-11 items-center text-sm text-burgundy underline underline-offset-4";
+  const href = `/chef/shifts/${placementId}#afzeggen`;
+  if (tierForShift(startsAt) !== "urgent") {
+    return (
+      <Link href={href} className={`mt-2 inline-flex ${link}`}>
+        {button}
+      </Link>
+    );
+  }
+  return (
+    <details className="mt-2">
+      <summary className={`flex cursor-pointer ${link}`}>{button}</summary>
+      <p className="mt-1 text-sm text-ink-900">
+        {soon} <CallOffice locale={locale} />
+      </p>
+      <p className="mt-2 text-sm text-ink-700">{late}</p>
+      <Link href={href} className={`inline-flex ${link}`}>
+        {cancel}
+      </Link>
+    </details>
+  );
 }
 
 function MoneyStat({

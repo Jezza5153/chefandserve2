@@ -1,6 +1,6 @@
 /** A night shift in the night the clock changes: what the chef types, the client signs and the office approves. */
 import assert from "node:assert/strict";
-import { test } from "node:test";
+import { afterEach, beforeEach, mock, test } from "node:test";
 
 import { eq } from "drizzle-orm";
 
@@ -22,6 +22,9 @@ import { cookieJar } from "../_support/preload";
 import { actionOn, form, makeWorkedJob, read, show, textOf } from "./_hours";
 
 useDatabase();
+// The day after the last of these shifts: hours are sent once a shift is over.
+beforeEach(() => mock.timers.enable({ apis: ["Date"], now: parseDutchDateTime("2027-11-01", "12:00")! }));
+afterEach(() => mock.timers.reset());
 
 type Query = Record<string, string>;
 const chefPage = (placementId: string, query: Query = {}) =>

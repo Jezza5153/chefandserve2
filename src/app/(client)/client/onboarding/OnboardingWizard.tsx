@@ -286,7 +286,7 @@ export function OnboardingWizard({
               disabled={pending}
               className="min-h-11 rounded-full border border-ink-200 bg-white px-5 py-2 font-ui text-[11px] font-medium uppercase tracking-[0.18em] text-ink-700 hover:border-burgundy/40 disabled:opacity-50"
             >
-              Bewaar concept
+              {pending ? "Bezig…" : "Bewaar concept"}
             </button>
             <button
               type="button"

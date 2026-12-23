@@ -13,7 +13,7 @@ import { chefs, integrationOutbox, pushSubscriptions } from "@/lib/db/schema";
 import { subscribePush } from "@/lib/domain/push-subscriptions";
 import { notifyUser } from "@/lib/integrations/notifications";
 import { retryRow } from "@/lib/integrations/outbox";
-import { setPref } from "@/lib/integrations/prefs";
+import { setPrefs } from "@/lib/integrations/prefs";
 import { internationalNumber } from "@/lib/phone";
 
 import { useDatabase } from "../_support/db";
@@ -205,8 +205,7 @@ test("a push goes to an https address only, and not on to another one", async ()
 
 test("a chef who does not want a kind of message does not get it", async () => {
   const chef = await chefWithPhone();
-  await setPref({ userId: chef.id, eventKey: "push:shift_proposed", enabled: false });
-  await setPref({ userId: chef.id, eventKey: "whatsapp:shift_proposed", enabled: false });
+  await setPrefs(chef.id, { "push:shift_proposed": false, "whatsapp:shift_proposed": false });
   await push(chef.id);
   await whatsapp(chef.id);
   await run();

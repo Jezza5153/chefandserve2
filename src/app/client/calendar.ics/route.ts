@@ -1,10 +1,12 @@
 /**
  * /client/calendar.ics?token=… — PR-CHEF-11.
  *
- * Klant calendar feed. Shows confirmed/accepted shifts where any chef
- * is placed for this klant. Cancelled placements emitted with
- * STATUS:CANCELLED so calendar apps remove them. Without access to the portal
- * the feed is closed too.
+ * Klant calendar feed: every placement at this klant but a concept. One that is off stays in it, with
+ * STATUS:CANCELLED, so that a calendar app replaces what it has. Not every app hides it then, so the
+ * title says it too. Without access to the portal the feed is closed too.
+ *
+ * The link needs no login and a phone keeps what it once read: the name of a chef stands in it only
+ * after a yes and while that chef is on the shift.
  */
 
 import { and, eq, ne } from "drizzle-orm";
@@ -13,6 +15,7 @@ import { NextResponse } from "next/server";
 import { db } from "@/lib/db/client";
 import { chefs, clients, placements, shifts, users } from "@/lib/db/schema";
 import {
+  bookingStatus,
   buildIcs,
   icsEtag,
   parseCalendarToken,
@@ -71,22 +74,36 @@ export async function GET(req: Request) {
 
   const ics = buildIcs({
     calendarName: `Chef & Serve — ${client.name}`,
-    events: rows.map((r) => ({
-      uid: placementUid(r.placementId),
-      summary: `${formatShiftRole(r.shiftRole)}: ${r.chefName}`,
-      description: `Chef: ${r.chefName} · ${
-        getClientShiftLabel({ shiftStatus: r.shiftStatus, hasPlacement: true, placementStatus: r.status }).humanStatus
-      }`,
-      location: shiftAddress(r.place, r.clientPlace) ?? undefined,
-      startsAt: new Date(r.shiftStart),
-      endsAt: new Date(r.shiftEnd),
-      status:
-        r.shiftStatus === "cancelled" || r.status === "cancelled" || r.status === "rejected" || r.status === "no_show"
-          ? "CANCELLED"
-          : r.status === "proposed"
-            ? "TENTATIVE"
-            : "CONFIRMED",
-    })),
+    events: rows.map((r) => {
+      const status = bookingStatus(r);
+      const role = formatShiftRole(r.shiftRole);
+      const { humanStatus } = getClientShiftLabel({
+        shiftStatus: r.shiftStatus,
+        hasPlacement: true,
+        placementStatus: r.status,
+      });
+      const booking = {
+        uid: placementUid(r.placementId),
+        startsAt: new Date(r.shiftStart),
+        endsAt: new Date(r.shiftEnd),
+        status,
+      };
+      if (status === "CANCELLED") {
+        return {
+          ...booking,
+          summary: `${humanStatus}: ${role}`,
+          description:
+            r.shiftStatus === "cancelled" ? humanStatus : `${humanStatus}. Kijk in het portaal hoe het nu met deze shift staat.`,
+        };
+      }
+      const chef = status === "CONFIRMED" ? r.chefName : null;
+      return {
+        ...booking,
+        summary: `${role}: ${chef ?? humanStatus}`,
+        description: chef ? `Chef: ${chef} · ${humanStatus}` : humanStatus,
+        location: shiftAddress(r.place, r.clientPlace) ?? undefined,
+      };
+    }),
   });
 
   return new NextResponse(ics, {

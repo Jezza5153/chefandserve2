@@ -40,7 +40,7 @@ export function CancelShiftSection({
 
   if (!open) {
     return (
-      <section className="mt-10 border-t border-ink-200 pt-6">
+      <section id="afzeggen" className="mt-10 scroll-mt-24 border-t border-ink-200 pt-6">
         <button
           type="button"
           onClick={() => setOpen(true)}
@@ -60,7 +60,7 @@ export function CancelShiftSection({
         : "rounded-lg border border-ink-200 bg-white p-5";
 
   return (
-    <section className="mt-10">
+    <section id="afzeggen" className="mt-10 scroll-mt-24">
       <div className={wrapperCls}>
         <h2 className="font-serif text-xl text-ink-900">
           {tier === "urgent"

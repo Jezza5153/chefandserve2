@@ -25,13 +25,11 @@ import {
   shifts,
   type ShiftHours,
 } from "@/lib/db/schema";
-import { correctedHoursOf } from "@/lib/domain/hours-corrections";
-import { chefSurchargeCents } from "@/lib/domain/surcharges";
+import { approvedAmountsOf, correctedHoursOf } from "@/lib/domain/hours-corrections";
 import { formatDutchDay, getDutchMonthRange } from "@/lib/dutch-time";
 import {
   formatEuro,
   timelineDots,
-  computeChefAmountCents,
 } from "@/lib/hours-labels";
 import { getI18n } from "@/lib/i18n/server";
 import { INTL_TAG, type Locale } from "@/lib/i18n/locales";
@@ -79,7 +77,6 @@ export default async function ChefHoursPage() {
   const wachtend = await db
     .select({
       h: shiftHours,
-      surchargeCents: chefSurchargeCents,
       shift: shifts,
       clientName: clients.companyName,
     })
@@ -97,7 +94,6 @@ export default async function ChefHoursPage() {
   const afgerond = await db
     .select({
       h: shiftHours,
-      surchargeCents: chefSurchargeCents,
       shift: shifts,
       clientName: clients.companyName,
     })
@@ -115,11 +111,10 @@ export default async function ChefHoursPage() {
 
   const corrected = await correctedHoursOf(afgerond.map(({ h }) => h.id), "chefCents");
 
+  const approved = await approvedAmountsOf([...wachtend, ...afgerond].map(({ h }) => h.id));
+
   // A rate of 0 means that nobody filled it in yet, not that the chef works for nothing.
-  const pay = (h: ShiftHours, surchargeCents: number) =>
-    h.chefRateCents
-      ? formatEuro(computeChefAmountCents(h.workedMinutes, h.chefRateCents) + surchargeCents)
-      : t.hours.rateUnknown;
+  const pay = (h: ShiftHours) => (h.chefRateCents ? formatEuro(approved.get(h.id)!.chefCents) : t.hours.rateUnknown);
 
   return (
     <div>
@@ -182,7 +177,7 @@ export default async function ChefHoursPage() {
             {t.hours.waitingOnOthers} ({wachtend.length})
           </h2>
           <ul className="mt-4 space-y-4">
-            {wachtend.map(({ h, shift, clientName, surchargeCents }) => (
+            {wachtend.map(({ h, shift, clientName }) => (
               <li
                 key={h.id}
                 className="rounded-lg border border-ink-200 bg-white p-5"
@@ -196,7 +191,7 @@ export default async function ChefHoursPage() {
                     <p className="mt-0.5 text-xs text-ink-500">
                       {formatShiftDate(shift.startsAt, locale)} ·{" "}
                       {workedIn(t, h.workedMinutes)} ·{" "}
-                      {pay(h, surchargeCents)}
+                      {pay(h)}
                     </p>
                   </div>
                   <HumanStatusBadge status={h.status} label={t.hours.statusWords[h.status]} />
@@ -218,7 +213,7 @@ export default async function ChefHoursPage() {
             {t.hours.completedThisMonth} ({afgerond.length})
           </h2>
           <ul className="mt-4 space-y-2">
-            {afgerond.map((row) => ({ ...row, now: corrected.get(row.h.id) })).map(({ h, shift, clientName, surchargeCents, now }) => (
+            {afgerond.map((row) => ({ ...row, now: corrected.get(row.h.id) })).map(({ h, shift, clientName, now }) => (
               <li
                 key={h.id}
                 className="flex flex-wrap items-center justify-between gap-2 rounded border border-ink-200 bg-white px-4 py-3"
@@ -231,7 +226,7 @@ export default async function ChefHoursPage() {
                   <p className="text-xs text-ink-500">
                     {formatShiftDate(shift.startsAt, locale)} ·{" "}
                     {workedIn(t, (now ?? h).workedMinutes)} ·{" "}
-                    {now ? formatEuro(now.chefCents) : pay(h, surchargeCents)}
+                    {now ? formatEuro(now.chefCents) : pay(h)}
                   </p>
                   {now ? <p className="text-xs text-ink-900">{t.hours.corrected.list}</p> : null}
                   <ViewLink placementId={h.placementId} label={t.hours.buttonView} />

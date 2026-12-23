@@ -15,6 +15,8 @@ import {
 import { settleDataRequests } from "@/lib/domain/profile-data-requests";
 import { getSystemBinding } from "@/lib/forms/system-bindings";
 import type { FormSubmitValue } from "@/lib/forms/types";
+import { getI18n } from "@/lib/i18n/server";
+import { uploadProblem } from "@/lib/upload-problem";
 
 /** What was asked for and is there now, no longer waits for this chef. */
 async function settle<T>(userId: string, answer: T): Promise<T> {
@@ -29,8 +31,11 @@ export async function requestOnboardingUpload(
   args: { filename: string; mimeType: string; sizeBytes: number },
 ): Promise<{ ok: true; uploadUrl: string; documentId: string } | { ok: false; error: string }> {
   const session = await requireAuth();
+  const { dict: t } = await getI18n();
   const chef = await getChefByUserId(session.user.id);
-  if (!chef) return { ok: false, error: "Geen chef-profiel gekoppeld." };
+  if (!chef) return { ok: false, error: t.common.noChefProfile };
+  const problem = uploadProblem(args, t);
+  if (problem) return { ok: false, error: problem };
 
   const form = await getPublishedForm(ONBOARDING_FORM_SLUG);
   const field = form ? flattenFields(form).find((f) => f.id === fieldId) : null;
@@ -45,7 +50,7 @@ export async function requestOnboardingUpload(
     sizeBytes: args.sizeBytes,
     uploadedBy: session.user.id,
   });
-  if (!res.ok) return { ok: false, error: res.error };
+  if (!res.ok) return { ok: false, error: t.upload.unavailable };
   return { ok: true, uploadUrl: res.uploadUrl, documentId: res.documentId };
 }
 

@@ -22,7 +22,7 @@ import { CallOffice } from "@/components/CallOffice";
 import { OfflineCopy, OfflineNotice } from "@/components/chef/OfflineCopy";
 import { SubmitButton } from "@/components/forms/SubmitButton";
 import { arrivalTrustEnabled } from "@/lib/domain/arrival";
-import { shiftAddress } from "@/lib/domain/chef-today";
+import { addressOnPage, shiftAddress } from "@/lib/domain/chef-today";
 import { onsiteContact } from "@/lib/domain/onsite-contact";
 import { changedTerms, termsFor, whenInFull, type ChangedTerm } from "@/lib/domain/shift-changes";
 import {
@@ -293,7 +293,7 @@ export default async function ChefShiftDetailPage({
   const offlineNotice = fill(t.shiftDetail.offline, { time: formatDutchDateTime(now, undefined, INTL_TAG[locale]) });
   const when = whenInFull(shift.startsAt, shift.endsAt, INTL_TAG[locale]);
   const clientPlace = client ?? { shiftAddress: null, address: null, city: null };
-  const address = shiftAddress(shift, clientPlace);
+  const address = addressOnPage(shiftAddress(shift, clientPlace), t.calendar.noAddressYet);
   const rateCents = placement.chefRateCents ?? shift.chefRateCents;
   const changed =
     placement.status === "proposed" && placement.changedFrom
@@ -400,7 +400,7 @@ export default async function ChefShiftDetailPage({
       {/* Shift details */}
       <div className="mt-8 grid gap-3 rounded-lg border border-ink-200 bg-white p-6">
         <Row label={t.shiftDetail.rowWhen} value={when} />
-        <Row label={t.shiftDetail.rowLocation} value={address ?? "—"} />
+        <Row label={t.shiftDetail.rowLocation} value={address.text ?? "—"} />
         {live ? (
           <Row
             label={t.shiftDetail.rowCompensation}
@@ -510,7 +510,7 @@ export default async function ChefShiftDetailPage({
         <ContactCard
           name={contact?.name ?? client.companyName}
           phone={contact?.phone ?? null}
-          address={address}
+          mapUrl={address.map}
           t={t}
         />
       )}
@@ -795,12 +795,12 @@ function ReturnSignalSection({
 function ContactCard({
   name,
   phone,
-  address,
+  mapUrl,
   t,
 }: {
   name: string;
   phone: string | null;
-  address: string | null;
+  mapUrl: string | null;
   t: Dict;
 }) {
   const appHref = whatsAppLink(phone);
@@ -831,9 +831,9 @@ function ContactCard({
             ) : null}
           </>
         ) : null}
-        {address ? (
+        {mapUrl ? (
           <a
-            href={`https://maps.google.com/?q=${encodeURIComponent(address)}`}
+            href={mapUrl}
             target="_blank"
             rel="noopener noreferrer"
             className={`${PILL} border border-burgundy/40 bg-white text-burgundy hover:bg-burgundy/5`}

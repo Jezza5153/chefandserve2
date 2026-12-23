@@ -84,7 +84,6 @@ async function submitInvoice(_previous: string | null, formData: FormData): Prom
     reference: String(formData.get("reference") ?? ""),
     note: String(formData.get("note") ?? ""),
     invoiceR2Key: String(formData.get("invoiceR2Key") ?? "") || null,
-    submit: true,
   });
   if (!res.ok) return refused(res.reason, t);
   redirect("/chef/facturen?ok=submitted");

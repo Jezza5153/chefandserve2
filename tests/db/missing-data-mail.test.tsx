@@ -166,9 +166,6 @@ test("a question for a new ID stays open until the office approved one that is s
   const copies = () =>
     db.insert(chefDocuments).values((["id_copy_front", "id_copy_back"] as const).map((type) => ({ chefId: chef.id, type, filename: "p.pdf", r2Key: crypto.randomUUID() })));
   await copies();
-  assert.match((await ask("onboarding.missing", { chefId: chef.id }, ctx)).summary, /het ID-bewijs is verlopen: vraag een nieuw/);
-  assert.match(await refusal("onboarding.request_missing", { chefId: chef.id }, ctx), /ID-bewijs van deze chef is verlopen/);
-
   const { data, summary } = await ask<{ fields: string[] }>("chefs.request_profile_data", { chefId: chef.id, fields: ["ID-kopie", "talen"] }, ctx);
   assert.deepEqual(data.fields, ["ID-kopie"]);
   assert.match(summary, /aan te vullen: Kopie ID-bewijs\./);
@@ -216,8 +213,74 @@ test("an ID that waits for the office is not asked for again", async () => {
   await db.insert(chefDocuments).values({ chefId: chef.id, type: "id_document", filename: "p.pdf", r2Key: "p" });
   const { data, summary } = await ask<{ sent: number }>("onboarding.request_missing", {}, ctx);
   assert.equal(data.sent, 0);
-  assert.match(summary, /wachten op controle door kantoor/);
+  assert.match(summary, /niets te vragen: bij 1 chef\(s\) is het ID-bewijs binnen en wacht het op controle door kantoor/);
   assert.equal(mails.length, 0);
+});
+
+test("the assistant says about one chef what its list of all chefs says", async () => {
+  const ctx = await actor();
+  const RAN_OUT = { idExpiresAt: "2020-01-01" };
+  const complete = await chefWithLogin({ fullName: "Chef Compleet" });
+  const ranOut = await chefWithLogin({ fullName: "Chef Verlopen", ...RAN_OUT });
+  const waits = await chefWithLogin({ fullName: "Chef Wacht", ...RAN_OUT });
+  const more = await chefWithLogin({ fullName: "Chef Meer", ...RAN_OUT, ibanEncrypted: null });
+  for (const chef of [complete, ranOut, waits, more]) await passport(chef.id);
+  await db.insert(chefDocuments).values({ chefId: waits.id, type: "id_document", filename: "nieuw.pdf", r2Key: crypto.randomUUID() });
+
+  type Status = { chefId: string; chef: string; missing: string[]; ready: boolean };
+  const { data } = await ask<{ count: number; chefs: Status[] }>("onboarding.missing", {}, ctx);
+  assert.deepEqual(data.chefs.map((c) => c.chef).sort(), ["Chef Meer", "Chef Verlopen", "Chef Wacht"]);
+  for (const listed of data.chefs) {
+    const one = await ask<Status>("onboarding.missing", { chefId: listed.chefId }, ctx);
+    assert.deepEqual(one.data, listed);
+    assert.match(one.summary, new RegExp(`^${listed.chef} mist nog: .*ID verlopen`));
+    assert.doesNotMatch(one.summary, /compleet/);
+  }
+  assert.equal(
+    (await ask("onboarding.missing", { chefId: complete.id }, ctx)).summary,
+    "Chef Compleet is compleet — alle verplichte gegevens aanwezig.",
+  );
+});
+
+test("the assistant asks one chef for a new ID when the old one ran out, unless the office has it", async () => {
+  const ctx = await actor();
+  const ranOut = await chefWithLogin({ idExpiresAt: "2020-01-01" });
+  const waits = await chefWithLogin({ idExpiresAt: "2020-01-01" });
+  const complete = await chefWithLogin();
+  for (const chef of [ranOut, waits, complete]) await passport(chef.id);
+  await db.insert(chefDocuments).values({ chefId: waits.id, type: "id_document", filename: "nieuw.pdf", r2Key: crypto.randomUUID() });
+  const askOne = (chefId: string) => ask<{ sent: number }>("onboarding.request_missing", { chefId }, ctx);
+
+  assert.equal((await askOne(ranOut.id)).data.sent, 1);
+  assert.deepEqual((await requests(ranOut.id)).map((r) => r.requestedFields), [["ID-vervaldatum", "ID-kopie"]]);
+  assert.match((await askOne(waits.id)).summary, /niets te vragen: bij 1 chef\(s\) is het ID-bewijs binnen/);
+  assert.match((await askOne(complete.id)).summary, /al compleet/);
+  assert.deepEqual(mails.map((m) => m.to), [[ranOut.email]]);
+});
+
+test("the assistant says nothing about a chef who was removed, and asks him nothing", async () => {
+  const ctx = await actor();
+  const chef = await chefWithLogin({ ibanEncrypted: null, deletedAt: new Date() });
+  for (const tool of ["onboarding.missing", "onboarding.request_missing"]) {
+    assert.match(await refusal(tool, { chefId: chef.id }, ctx), /bestaat niet \(meer\)/);
+  }
+  assert.equal(mails.length, 0);
+});
+
+test("asking everybody says how many were left out because their new ID is with the office", async () => {
+  const ctx = await actor();
+  const RAN_OUT = { idExpiresAt: "2020-01-01" };
+  const asked = await chefWithLogin({ fullName: "Chef Verlopen", ...RAN_OUT });
+  const waiting = [await chefWithLogin(RAN_OUT), await chefWithLogin(RAN_OUT)];
+  for (const chef of [asked, ...waiting]) await passport(chef.id);
+  await db.insert(chefDocuments).values(waiting.map(({ id }) => ({ chefId: id, type: "id_document" as const, filename: "nieuw.pdf", r2Key: crypto.randomUUID() })));
+
+  const { data, summary } = await ask<{ sent: number; idWithOffice: number }>("onboarding.request_missing", {}, ctx);
+  assert.deepEqual([data.sent, data.idWithOffice], [1, 2]);
+  assert.match(summary, /^1 chef\(s\) een verzoek gestuurd.* 2 chef\(s\) niets gevraagd: .*het nieuwe is al binnen en wacht op controle door kantoor\.$/);
+  assert.deepEqual(mails.map((m) => m.to), [[asked.email]]);
+  assert.deepEqual((await requests(asked.id))[0]!.requestedFields, ["ID-vervaldatum", "ID-kopie"]);
+  assert.doesNotMatch((await ask("onboarding.request_missing", { chefId: asked.id }, ctx)).summary, /niets gevraagd/);
 });
 
 test("a chef who misses only the IBAN finds it on the page, with the office to call once the form is in", async () => {
@@ -275,11 +338,14 @@ test("saving the preferences closes a request for them", async () => {
   assert.ok((await createProfileDataRequest({ chefId: chef.id, requestedFields: ["voorkeuren"], createdBy })).ok);
   const screen = await AvailabilityPage({ searchParams: Promise.resolve({}) });
   const save = async (fields: Record<string, string>) => {
-    await actionOf(screen, { button: "Voorkeuren opslaan" })(filled(fields));
+    assert.equal(await redirectOf(actionOf(screen, { button: "Voorkeuren opslaan" })(filled(fields))), "/chef/availability?ok=prefs#voorkeuren");
     return (await requests(chef.id)).map((r) => r.status);
   };
   assert.deepEqual(await save({}), ["sent"]);
   assert.deepEqual(await save({ preferences: "hotels" }), ["completed"]);
+  const read = async (ok?: string) => words(await show(await AvailabilityPage({ searchParams: Promise.resolve({ ok }) })));
+  assert.match(await read("prefs"), /Je voorkeuren zijn opgeslagen\./);
+  assert.doesNotMatch(await read(), /zijn opgeslagen/);
 });
 
 test("sending in the onboarding closes the request too", async () => {

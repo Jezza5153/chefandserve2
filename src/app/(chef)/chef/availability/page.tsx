@@ -22,6 +22,8 @@ import { redirect } from "next/navigation";
 import { db } from "@/lib/db/client";
 import { chefAvailability, chefs, shifts } from "@/lib/db/schema";
 import { fieldClass } from "@/components/forms/Fields";
+import { SubmitButton } from "@/components/forms/SubmitButton";
+import { TypedForm } from "@/components/forms/TypedForm";
 import { recordAuditFromRequest } from "@/lib/audit";
 import { bookedShifts, confirmDays, repeatLastWeek, setChefDays } from "@/lib/domain/chef-availability";
 import { tellClientsAboutLending } from "@/lib/domain/lending-news";
@@ -180,6 +182,7 @@ async function savePreferences(fd: FormData): Promise<void> {
   await settleDataRequests(chefId);
   await tellClientsAboutLending(chefId, typeBefore);
   revalidatePath("/chef/availability");
+  redirect("/chef/availability?ok=prefs#voorkeuren");
 }
 
 const QUICK_SCOPES = ["today", "tomorrow", "weekend", "week"] as const;
@@ -187,11 +190,11 @@ const QUICK_SCOPES = ["today", "tomorrow", "weekend", "week"] as const;
 export default async function ChefAvailabilityPage({
   searchParams,
 }: {
-  searchParams: Promise<{ error?: string }>;
+  searchParams: Promise<{ error?: string; ok?: string }>;
 }) {
   const { chefId } = await requireChefSelf();
   const { locale, dict: t } = await getI18n();
-  const { error } = await searchParams;
+  const { error, ok } = await searchParams;
   const confirmError = error === "no_days" || error === "failed" ? t.availability.confirmErrors[error] : null;
   const chef = await db.query.chefs.findFirst({ where: eq(chefs.id, chefId) });
 
@@ -298,7 +301,7 @@ export default async function ChefAvailabilityPage({
             {confirmError}
           </p>
         ) : null}
-        <form action={confirmDaysAction} className="mt-3">
+        <TypedForm action={confirmDaysAction} className="mt-3">
           <div className="flex flex-wrap gap-2">
             {nextSeven.map((d) => {
               const isBlocked = blockedDates.includes(d.iso);
@@ -328,13 +331,13 @@ export default async function ChefAvailabilityPage({
               );
             })}
           </div>
-          <button
-            type="submit"
+          <SubmitButton
+            busyText={t.common.busy}
             className="mt-3 rounded bg-emerald-700 px-4 py-2 font-ui text-[11px] font-semibold uppercase tracking-[0.12em] text-white hover:bg-emerald-800"
           >
             {t.availability.confirmCta}
-          </button>
-        </form>
+          </SubmitButton>
+        </TypedForm>
       </section>
 
       <section className={card}>
@@ -343,15 +346,21 @@ export default async function ChefAvailabilityPage({
           {QUICK_SCOPES.map((scope) => (
             <form action={quickBlock} key={scope}>
               <input type="hidden" name="scope" value={scope} />
-              <button className="rounded-full border border-burgundy/40 bg-burgundy/5 px-4 py-2 font-ui text-[11px] font-medium text-burgundy hover:bg-burgundy/10">
+              <SubmitButton
+                busyText={t.common.busy}
+                className="rounded-full border border-burgundy/40 bg-burgundy/5 px-4 py-2 font-ui text-[11px] font-medium text-burgundy hover:bg-burgundy/10"
+              >
                 {t.availability.quick[scope]}
-              </button>
+              </SubmitButton>
             </form>
           ))}
           <form action={repeatLastWeekAction}>
-            <button className="rounded-full border border-ink-200 bg-bg-gray px-4 py-2 font-ui text-[11px] font-medium text-ink-700 hover:bg-ink-100">
+            <SubmitButton
+              busyText={t.common.busy}
+              className="rounded-full border border-ink-200 bg-bg-gray px-4 py-2 font-ui text-[11px] font-medium text-ink-700 hover:bg-ink-100"
+            >
               {t.availability.repeatLastWeek}
-            </button>
+            </SubmitButton>
           </form>
         </div>
         <p className="mt-2 text-xs text-ink-500">{t.availability.unblockHint}</p>
@@ -379,7 +388,7 @@ export default async function ChefAvailabilityPage({
       <section id="voorkeuren" className={card}>
         <p className={sectionLabel}>{t.availability.prefsTitle}</p>
         <p className="mt-1 text-xs text-ink-500">{t.availability.prefsSubtext}</p>
-        <form action={savePreferences} className="mt-4 space-y-5">
+        <TypedForm action={savePreferences} className="mt-4 space-y-5">
           <fieldset>
             <legend className="text-sm font-medium text-ink-900">{t.availability.likeLegend}</legend>
             <div className="mt-2 flex flex-wrap gap-2">
@@ -503,10 +512,18 @@ export default async function ChefAvailabilityPage({
             />
           </label>
 
-          <button className="rounded-full bg-burgundy px-5 py-2.5 font-ui text-[11px] font-medium uppercase tracking-[0.15em] text-white hover:bg-burgundy/90">
+          <SubmitButton
+            busyText={t.common.busy}
+            className="rounded-full bg-burgundy px-5 py-2.5 font-ui text-[11px] font-medium uppercase tracking-[0.15em] text-white hover:bg-burgundy/90"
+          >
             {t.availability.savePrefs}
-          </button>
-        </form>
+          </SubmitButton>
+          {ok === "prefs" ? (
+            <p role="status" className="text-sm text-emerald-700">
+              {t.availability.prefsSaved}
+            </p>
+          ) : null}
+        </TypedForm>
       </section>
     </div>
   );

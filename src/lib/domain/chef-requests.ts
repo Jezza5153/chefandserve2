@@ -67,6 +67,10 @@ export type VacationRequestInput = {
 export async function createVacationRequest(
   input: VacationRequestInput,
 ): Promise<{ ok: boolean; id?: string; reason?: string }> {
+  const chef = await db.query.chefs.findFirst({ where: eq(chefs.id, input.chefId) });
+  // Holiday money and days off come with a payroll contract.
+  if (chef?.employmentType === "zzp") return { ok: false, reason: "zzp" };
+
   // Validate per kind.
   if (input.kind === "payout") {
     const cents = Math.round(input.amountCents ?? 0);
@@ -100,7 +104,6 @@ export async function createVacationRequest(
     after: { chefId: input.chefId, kind: input.kind },
   }).catch(() => {});
 
-  const chef = await db.query.chefs.findFirst({ where: eq(chefs.id, input.chefId) });
   await notifyOwnerNewRequest(
     `Vakantieverzoek — ${chef?.fullName ?? "een chef"}`,
     input.kind === "payout" ? "Verzoek om vakantiegeld uit te betalen." : "Verzoek om vrije dagen.",

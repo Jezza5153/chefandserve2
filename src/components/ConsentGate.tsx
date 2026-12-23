@@ -26,6 +26,7 @@ import { usePathname } from "next/navigation";
 import { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
 
 import { SubmitButton } from "@/components/forms/SubmitButton";
+import { useT } from "@/lib/i18n/LocaleProvider";
 import { safeNextPath } from "@/lib/safe-next";
 
 type Props = {
@@ -53,7 +54,9 @@ export function ConsentGate(props: Props) {
   return <ConsentWindow {...props} viewingAs={viewingAs} />;
 }
 
-function AgreeAgain({ open }: { open: () => void }) {
+/** The one line on the privacy page after the agreement was taken back. */
+export function AgreeAgain({ open }: { open: () => void }) {
+  const t = useT();
   return (
     <div className="sticky bottom-[var(--bottom-nav,0px)] z-[45] flex justify-center border-t border-ink-200 bg-white px-4 py-2">
       <button
@@ -61,7 +64,7 @@ function AgreeAgain({ open }: { open: () => void }) {
         onClick={open}
         className="min-h-11 rounded-full border border-burgundy/40 bg-white px-5 py-2 font-ui text-[11px] font-medium uppercase tracking-[0.18em] text-burgundy hover:bg-burgundy/5"
       >
-        Weer akkoord geven
+        {t.consent.agreeAgain}
       </button>
     </div>
   );
@@ -80,6 +83,7 @@ export function ConsentWindow({
   acceptAction,
   viewingAs,
 }: Props & { viewingAs: boolean }) {
+  const { common, consent: t } = useT();
   const [dismissed, setDismissed] = useState(false);
   const panel = useRef<HTMLDivElement>(null);
   const modal = viewingAs || !enforce;
@@ -133,37 +137,34 @@ export function ConsentWindow({
         }`}
       >
         <p className="font-ui text-[11px] uppercase tracking-[0.18em] text-burgundy">
-          Voor we starten
+          {t.eyebrow}
         </p>
         <h2 id="consent-title" className="mt-2 font-serif text-xl text-ink-900">
-          Gegevensgebruik akkoord
+          {t.title}
         </h2>
         <p className="mt-3 text-sm leading-relaxed text-ink-700">
-          Om je shifts, uren en betalingen goed te regelen verwerken we je
-          gegevens — je naam, contactgegevens, beschikbaarheid, documenten
-          en gewerkte uren.
+          {t.what}
         </p>
         <p className="mt-3 text-sm leading-relaxed text-ink-700">
-          We gebruiken dit alleen voor Chef &amp; Serve planning,
-          communicatie en administratie. Wij verkopen je gegevens nooit
-          aan derden.
+          {t.why}
         </p>
         {viewingAs ? (
           <p className="mt-3 text-sm font-medium leading-relaxed text-ink-900">
-            Je bekijkt het portaal als iemand anders. Alleen die persoon kan
-            akkoord geven, na zelf in te loggen.
+            {t.viewingAs}
           </p>
         ) : enforce ? (
           <p className="mt-3 text-sm font-medium leading-relaxed text-ink-900">
-            Na je akkoord kun je verder in het portaal. Een privacyverzoek doen
-            of uitloggen kan ook zonder akkoord.
+            {t.enforced}
           </p>
         ) : null}
 
         <form action={accept} className="mt-5 flex flex-wrap gap-2">
           {viewingAs ? null : (
-            <SubmitButton className="rounded-full bg-burgundy px-6 py-3 font-ui text-[11px] font-medium uppercase tracking-[0.18em] text-white hover:bg-burgundy-900">
-              Akkoord en doorgaan
+            <SubmitButton
+              busyText={common.busy}
+              className="rounded-full bg-burgundy px-6 py-3 font-ui text-[11px] font-medium uppercase tracking-[0.18em] text-white hover:bg-burgundy-900"
+            >
+              {t.agree}
             </SubmitButton>
           )}
           <a
@@ -172,13 +173,12 @@ export function ConsentWindow({
             rel="noopener noreferrer"
             className="rounded-full border border-burgundy/40 bg-white px-6 py-3 font-ui text-[11px] font-medium uppercase tracking-[0.18em] text-burgundy hover:bg-burgundy/5"
           >
-            Lees privacyverklaring
+            {t.read}
           </a>
         </form>
 
         <p className="mt-4 text-xs leading-relaxed text-ink-500">
-          Je kunt later altijd vragen welke gegevens we van je hebben —
-          sommige administratie moeten we wettelijk bewaren.
+          {t.later}
         </p>
 
         {modal ? (
@@ -187,7 +187,7 @@ export function ConsentWindow({
             onClick={() => setDismissed(true)}
             className="mt-3 font-ui text-[10px] uppercase tracking-[0.15em] text-ink-500 hover:underline"
           >
-            {viewingAs ? "Sluiten" : "(later beslissen)"}
+            {viewingAs ? t.close : t.decideLater}
           </button>
         ) : null}
       </div>

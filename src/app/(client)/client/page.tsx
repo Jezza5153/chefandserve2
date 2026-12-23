@@ -14,6 +14,7 @@ import { and, count, desc, eq, gte, inArray, isNull, lt, sql } from "drizzle-orm
 import Link from "next/link";
 
 import { ActionCard, ActionRow } from "@/components/dashboard/ActionCard";
+import { QuickQuestions } from "@/components/portal/QuickQuestions";
 import { requestDayWords, requestRoleWords, requestStatusNextStep } from "./_components/RequestStatusBadge";
 import { clientShiftStatus } from "@/lib/client-shift-labels";
 import { db } from "@/lib/db/client";
@@ -35,6 +36,7 @@ import {
   getDutchPeriod,
 } from "@/lib/dutch-time";
 import { hoursToSign } from "@/lib/domain/client-shifts";
+import { clientAnswers } from "@/lib/domain/portal-questions";
 import { clientSurchargeCents } from "@/lib/domain/surcharges";
 import { env } from "@/lib/env";
 import { formatChefRole } from "@/lib/labels";
@@ -209,6 +211,8 @@ export default async function ClientDashboardPage() {
     .orderBy(desc(count()))
     .limit(1);
 
+  const answers = env.PORTAL_QUESTIONS_ENABLED === "true" ? await clientAnswers({ clientId: client.id, now }) : null;
+
   const hasActions =
     toSign.length +
       recentConfirms.length +
@@ -369,6 +373,8 @@ export default async function ClientDashboardPage() {
           )}
         </div>
       </section>
+
+      {answers ? <QuickQuestions answers={answers} /> : null}
 
       {/* KOMENDE 7 DAGEN */}
       <section className="mt-10">

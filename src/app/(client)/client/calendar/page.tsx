@@ -7,6 +7,7 @@ import { eq } from "drizzle-orm";
 
 import { CopyUrlBlock } from "@/components/CopyUrlBlock";
 import { btnClass, btnSecondaryClass } from "@/components/forms/Fields";
+import { SubmitButton } from "@/components/forms/SubmitButton";
 import { db } from "@/lib/db/client";
 import { users } from "@/lib/db/schema";
 import { deriveCalendarToken, newCalendarSecret } from "@/lib/calendar/ics";
@@ -101,12 +102,7 @@ export default async function ClientCalendarPage() {
           opnieuw abonneren met de nieuwe URL.
         </p>
         <form action={rotateSecret} className="mt-3">
-          <button
-            type="submit"
-            className={`${btnClass} min-h-11`}
-          >
-            Genereer nieuwe URL
-          </button>
+          <SubmitButton className={btnClass}>Genereer nieuwe URL</SubmitButton>
         </form>
       </section>
     </div>

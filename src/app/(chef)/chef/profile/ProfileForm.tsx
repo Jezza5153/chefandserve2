@@ -12,6 +12,7 @@ import { useState } from "react";
 
 import { AnswerForm } from "@/components/forms/AnswerForm";
 import { fieldClass } from "@/components/forms/Fields";
+import { SubmitButton } from "@/components/forms/SubmitButton";
 import { useT } from "@/lib/i18n/LocaleProvider";
 import { LONGEST } from "@/lib/profile-limits";
 
@@ -159,12 +160,12 @@ export function ProfileForm({ chef, saveAction }: Props) {
           </div>
         </div>
 
-        <button
-          type="submit"
+        <SubmitButton
+          busyText={t.common.busy}
           className="rounded-full bg-burgundy px-6 py-2.5 font-ui text-[11px] font-medium uppercase tracking-[0.18em] text-white hover:bg-burgundy-900"
         >
           {t.profileForm.save}
-        </button>
+        </SubmitButton>
       </AnswerForm>
     </section>
   );

@@ -173,6 +173,19 @@ test("a request needs days that can be granted", async () => {
   assert.deepEqual(rows.map((r) => [r.startDate, r.endDate]), [["2027-06-30", "2027-06-30"], ["2027-07-01", "2028-06-30"]]);
 });
 
+test("time off and holiday money are for chefs on payroll, whoever asks for a freelancer", async () => {
+  const requestedBy = (await makeUser()).id;
+  const ask = async (employmentType: "zzp" | "both" | null) => {
+    const chefId = (await makeChef({ employmentType })).id;
+    const days = await createVacationRequest({ chefId, requestedBy, kind: "time_off", startDate: "2027-07-01" });
+    const money = await createVacationRequest({ chefId, requestedBy, kind: "payout", amountCents: 5000 });
+    return [days.ok, money.ok, await db.$count(chefVacationRequests, eq(chefVacationRequests.chefId, chefId))];
+  };
+  assert.deepEqual(await ask("zzp"), [false, false, 0]);
+  assert.deepEqual(await ask("both"), [true, true, 2]);
+  assert.deepEqual(await ask(null), [true, true, 2]);
+});
+
 test("the office sees who is already booked in that period before it decides", async () => {
   await signIn({ role: "owner" });
   const chef = await makeChef();

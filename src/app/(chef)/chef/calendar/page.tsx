@@ -10,9 +10,11 @@ import { eq } from "drizzle-orm";
 
 import { CopyUrlBlock } from "@/components/CopyUrlBlock";
 import { btnClass, btnSecondaryClass } from "@/components/forms/Fields";
+import { SubmitButton } from "@/components/forms/SubmitButton";
 import { db } from "@/lib/db/client";
 import { users } from "@/lib/db/schema";
 import { deriveCalendarToken, newCalendarSecret } from "@/lib/calendar/ics";
+import { DEFAULT_LOCALE } from "@/lib/i18n/locales";
 import { getI18n } from "@/lib/i18n/server";
 import { requireAuth } from "@/lib/permissions";
 
@@ -31,7 +33,7 @@ async function rotateSecret() {
 
 export default async function ChefCalendarPage() {
   const session = await requireAuth("/chef/calendar");
-  const { dict: t } = await getI18n();
+  const { dict: t, locale } = await getI18n();
 
   // Lazy issue
   let [u] = await db
@@ -50,7 +52,8 @@ export default async function ChefCalendarPage() {
 
   const token = deriveCalendarToken({ userId: session.user.id, secret: u.secret! });
   const origin = process.env.NEXT_PUBLIC_APP_URL ?? "https://chefandserve2.vercel.app";
-  const icsUrl = `${origin}/chef/calendar.ics?token=${token}`;
+  // The phone that reads the feed does not know the choice of language, so the link does.
+  const icsUrl = `${origin}/chef/calendar.ics?token=${token}${locale === DEFAULT_LOCALE ? "" : `&lang=${locale}`}`;
 
   return (
     <div>
@@ -107,12 +110,9 @@ export default async function ChefCalendarPage() {
         <h2 className="font-serif text-base text-ink-900">{t.calendar.leakedTitle}</h2>
         <p className="mt-2 text-sm text-ink-700">{t.calendar.leakedBody}</p>
         <form action={rotateSecret} className="mt-3">
-          <button
-            type="submit"
-            className={`${btnClass} min-h-11`}
-          >
+          <SubmitButton busyText={t.common.busy} className={btnClass}>
             {t.calendar.regenerate}
-          </button>
+          </SubmitButton>
         </form>
       </section>
     </div>

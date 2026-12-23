@@ -35,7 +35,6 @@ import { formatDutchDay } from "@/lib/dutch-time";
 import { env } from "@/lib/env";
 import { parseEuroCents } from "@/lib/euro";
 import { formatEuro } from "@/lib/hours-labels";
-import { formatChefRole } from "@/lib/labels";
 import { sendEmail } from "@/lib/email";
 import {
   createNotificationsFanOut,
@@ -43,6 +42,7 @@ import {
   recordEmailMessage,
 } from "@/lib/integrations";
 import { recipientsFor } from "@/lib/notifications";
+import { roleIn } from "@/lib/i18n/in-words";
 import { getI18n } from "@/lib/i18n/server";
 import { fill, INTL_TAG } from "@/lib/i18n/locales";
 import { type Dict } from "@/lib/i18n/get-dict";
@@ -406,7 +406,7 @@ export default async function ChefProfilePage({
             {t.profile.levelLabel}
           </p>
           <p className="text-ink-900">
-            {formatChefRole(chef.vakniveau)} · {chef.yearsExperience ?? "—"} {t.profile.yearUnit}
+            {chef.vakniveau ? roleIn(t, chef.vakniveau) : "—"} · {chef.yearsExperience ?? "—"} {t.profile.yearUnit}
           </p>
           <p className="mt-3 font-ui text-[10px] uppercase tracking-[0.18em] text-ink-500">
             {t.profile.currentRate}

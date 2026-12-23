@@ -22,6 +22,14 @@ export type IcsEvent = {
   status: "CONFIRMED" | "TENTATIVE" | "CANCELLED";
 };
 
+/** A booking as a calendar knows it. Somebody who said no or is off it has no place in the agenda any more. */
+export function bookingStatus(booking: { status: string; shiftStatus: string }): IcsEvent["status"] {
+  if (booking.shiftStatus === "cancelled" || ["cancelled", "rejected", "no_show"].includes(booking.status)) {
+    return "CANCELLED";
+  }
+  return booking.status === "proposed" ? "TENTATIVE" : "CONFIRMED";
+}
+
 function pad(n: number): string {
   return String(n).padStart(2, "0");
 }

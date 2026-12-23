@@ -34,8 +34,7 @@ import {
   shiftHours,
   shifts,
 } from "@/lib/db/schema";
-import { correctedHoursOf } from "@/lib/domain/hours-corrections";
-import { clientSurchargeCents } from "@/lib/domain/surcharges";
+import { approvedAmountsOf, correctedHoursOf } from "@/lib/domain/hours-corrections";
 import { formatDutchDay, formatDutchTime } from "@/lib/dutch-time";
 import { sendEmail } from "@/lib/email";
 import {
@@ -376,7 +375,6 @@ export default async function ClientHoursPage({
         adminRejectedAt: shiftHours.adminRejectedAt,
         payingitExportedAt: shiftHours.payingitExportedAt,
       },
-      surchargeCents: clientSurchargeCents,
       chefName: chefs.fullName,
     })
     .from(shiftHours)
@@ -397,6 +395,7 @@ export default async function ClientHoursPage({
     )
     .orderBy(asc(chefs.fullName), shiftHours.id);
   const corrected = await correctedHoursOf(rows.map(({ h }) => h.id), "clientCents");
+  const approved = await approvedAmountsOf(rows.map(({ h }) => h.id));
 
   const flashOk =
     sp.ok === "signed"
@@ -456,16 +455,12 @@ export default async function ClientHoursPage({
         </div>
       ) : (
         <ul className="mt-10 space-y-6">
-          {rows.map(({ h, chefName, surchargeCents }) => {
+          {rows.map(({ h, chefName }) => {
             const isPending = h.status === "submitted";
             const now = corrected.get(h.id);
             const worked = now ?? h;
-            const surcharge = now?.clientSurchargeCents ?? surchargeCents;
-            const amount = now
-              ? formatEuro(now.clientCents)
-              : h.clientRateCents
-                ? formatEuro(computeChefAmountCents(h.workedMinutes, h.clientRateCents) + surchargeCents)
-                : "Nog niet bekend";
+            const { clientCents, clientSurchargeCents: surcharge } = now ?? approved.get(h.id)!;
+            const amount = now || h.clientRateCents ? formatEuro(clientCents) : "Nog niet bekend";
             const focusReject = sp.row === h.id && sp.error === "reason-required";
             return (
               <li

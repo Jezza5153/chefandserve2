@@ -11,6 +11,8 @@ import Link from "next/link";
 import { redirect } from "next/navigation";
 
 import { fieldClass } from "@/components/forms/Fields";
+import { SubmitButton } from "@/components/forms/SubmitButton";
+import { TypedForm } from "@/components/forms/TypedForm";
 import { db } from "@/lib/db/client";
 import { recordAuditFromRequest } from "@/lib/audit";
 import {
@@ -238,7 +240,7 @@ export default async function ClientTemplatesPage({
                   <summary className="cursor-pointer font-ui text-[10px] uppercase tracking-[0.15em] text-burgundy hover:underline">
                     Wijziging aanvragen
                   </summary>
-                  <form action={requestTemplateChange} className="mt-2">
+                  <TypedForm action={requestTemplateChange} className="mt-2">
                     <input type="hidden" name="templateId" value={t.id} />
                     <textarea
                       name="reason"
@@ -248,13 +250,10 @@ export default async function ClientTemplatesPage({
                       placeholder="Bijv. ‘graag 30 min later starten’ of ‘pauzeren in juli’"
                       className={`${fieldClass} placeholder-ink-500`}
                     />
-                    <button
-                      type="submit"
-                      className="mt-2 rounded-full bg-burgundy px-5 py-2 font-ui text-[11px] font-medium uppercase tracking-[0.18em] text-white hover:bg-burgundy-900"
-                    >
+                    <SubmitButton className="mt-2 rounded-full bg-burgundy px-5 py-2 font-ui text-[11px] font-medium uppercase tracking-[0.18em] text-white hover:bg-burgundy-900">
                       Verzoek versturen
-                    </button>
-                  </form>
+                    </SubmitButton>
+                  </TypedForm>
                 </details>
               </li>
             );

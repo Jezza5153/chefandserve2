@@ -7,9 +7,12 @@ import { fieldClass } from "@/components/forms/Fields";
 import { FileUploader } from "@/components/forms/FileUploader";
 import { validateForm } from "@/lib/forms/validation";
 import type { FieldDTO, FormDTO, FormSubmitValue } from "@/lib/forms/types";
+import { getDict } from "@/lib/i18n/get-dict";
+import { DEFAULT_LOCALE, type Locale } from "@/lib/i18n/locales";
 
 import { fileArrived, savedIdDay } from "../documenten/actions";
 import { requestOnboardingUpload, saveDraftAction, submitOnboardingAction } from "./actions";
+import { problemIn } from "./form-in-words";
 import type { OnboardingInitial } from "@/lib/domain/onboarding";
 
 const INPUT = `${fieldClass} placeholder-ink-500`;
@@ -25,12 +28,16 @@ export function OnboardingWizard({
   initial,
   submitted,
   r2Configured,
+  locale = DEFAULT_LOCALE,
 }: {
+  /** With its texts in the language of the chef already, see `formIn`. */
   form: FormDTO;
   initial: OnboardingInitial;
   submitted: boolean;
   r2Configured: boolean;
+  locale?: Locale;
 }) {
+  const t = getDict(locale).onboarding;
   const fields = useMemo(() => form.sections.flatMap((s) => s.fields), [form]);
 
   const [values, setValues] = useState<Record<string, FormSubmitValue>>(() => {
@@ -97,7 +104,7 @@ export function OnboardingWizard({
     const saved = await savedIdDay().catch(() => null);
     if (!saved || saved === values[day.key]) return "";
     setValue(day.key, saved);
-    return " De einddatum van je ID is niet aangepast: het kantoor heeft je ID al gecontroleerd. Heb je een nieuw ID? Stuur dan een kopie.";
+    return ` ${t.idDayKept}`;
   }
 
   function handleSave() {
@@ -107,13 +114,13 @@ export function OnboardingWizard({
       const res = await saveDraftAction(values).catch(notSent);
       if (res.ok) {
         setErrors({});
-        setFlash({ kind: "ok", msg: `Concept opgeslagen. Je kunt later verder.${await dayNotSaved()}` });
+        setFlash({ kind: "ok", msg: `${t.saved}${await dayNotSaved()}` });
       } else if ("fieldErrors" in res && res.fieldErrors) {
         setErrors(res.fieldErrors);
-        setFlash({ kind: "err", msg: "Sommige ingevulde velden kloppen nog niet." });
+        setFlash({ kind: "err", msg: t.saveProblems });
         scrollToFirstError(res.fieldErrors);
       } else {
-        setFlash({ kind: "err", msg: "Opslaan mislukt. Probeer het opnieuw." });
+        setFlash({ kind: "err", msg: t.saveFailed });
       }
     });
   }
@@ -123,7 +130,7 @@ export function OnboardingWizard({
     const clientErrors = validateForm(fields, values, docIds(), prefilled);
     if (Object.keys(clientErrors).length > 0) {
       setErrors(clientErrors);
-      setFlash({ kind: "err", msg: "Controleer de gemarkeerde velden." });
+      setFlash({ kind: "err", msg: t.sendProblems });
       scrollToFirstError(clientErrors);
       return;
     }
@@ -133,16 +140,16 @@ export function OnboardingWizard({
       if (res.ok) {
         setDone(true);
         setErrors({});
-        setFlash({ kind: "ok", msg: `Onboarding ingediend — bedankt! Maarten neemt het over.${await dayNotSaved()}` });
+        setFlash({ kind: "ok", msg: `${t.sent}${await dayNotSaved()}` });
         window.scrollTo({ top: 0, behavior: "smooth" });
       } else if ("fieldErrors" in res && res.fieldErrors) {
         setErrors(res.fieldErrors);
-        setFlash({ kind: "err", msg: "Controleer de gemarkeerde velden." });
+        setFlash({ kind: "err", msg: t.sendProblems });
         scrollToFirstError(res.fieldErrors);
       } else if (res.error === "viewing-as") {
-        setFlash({ kind: "err", msg: "Alleen de chef zelf kan dit versturen. Je kijkt nu mee als iemand anders." });
+        setFlash({ kind: "err", msg: t.viewingAs });
       } else {
-        setFlash({ kind: "err", msg: "Versturen mislukt. Probeer het opnieuw." });
+        setFlash({ kind: "err", msg: t.sendFailed });
       }
     });
   }
@@ -151,22 +158,22 @@ export function OnboardingWizard({
 
   return (
     <div className="pb-28">
-      <p className="font-ui text-[11px] uppercase tracking-[0.18em] text-burgundy">Onboarding</p>
+      <p className="font-ui text-[11px] uppercase tracking-[0.18em] text-burgundy">{t.title}</p>
       <h1 className="mt-2 font-serif text-3xl text-ink-900 md:text-4xl">{form.title}</h1>
       {form.description ? <p className="mt-2 max-w-2xl text-sm text-ink-600">{form.description}</p> : null}
 
       {done ? (
         <div className="mt-6 rounded-lg border border-emerald-200 bg-emerald-50 p-5">
-          <p className="font-serif text-lg text-emerald-900">✓ Je gegevens zijn ingediend</p>
+          <p className="font-serif text-lg text-emerald-900">{t.doneTitle}</p>
           <p className="mt-1 text-sm text-emerald-800">
-            Bedankt! Wil je iets aanpassen? Neem contact op met kantoor — zij werken je gegevens bij.
+            {t.doneBody}
           </p>
         </div>
       ) : (
         <div className="mt-6">
           <div className="flex items-center justify-between">
             <span className="font-ui text-[11px] uppercase tracking-[0.18em] text-ink-500">
-              Voortgang verplichte velden
+              {t.progress}
             </span>
             <span className="font-ui text-[11px] font-medium text-ink-700">{pct}%</span>
           </div>
@@ -218,7 +225,7 @@ export function OnboardingWizard({
               disabled={pending}
               className="min-h-11 rounded-full border border-ink-200 bg-white px-5 py-2 font-ui text-[11px] font-medium uppercase tracking-[0.18em] text-ink-700 hover:border-burgundy/40 disabled:opacity-50"
             >
-              Bewaar concept
+              {pending ? t.busy : t.save}
             </button>
             <button
               type="button"
@@ -226,7 +233,7 @@ export function OnboardingWizard({
               disabled={pending}
               className="min-h-11 rounded-full bg-burgundy px-6 py-2 font-ui text-[11px] font-medium uppercase tracking-[0.18em] text-white hover:bg-burgundy-900 disabled:opacity-50"
             >
-              {pending ? "Bezig…" : "Verstuur onboarding"}
+              {pending ? t.busy : t.send}
             </button>
           </div>
         </div>
@@ -244,10 +251,10 @@ export function OnboardingWizard({
       </label>
     );
     const help = field.helpText ? <p className="mt-1 text-xs text-ink-500">{field.helpText}</p> : null;
-    const errEl = err ? <p className="mt-1 text-xs text-red-700">{err}</p> : null;
+    const errEl = err ? <p className="mt-1 text-xs text-red-700">{problemIn(locale, err)}</p> : null;
     const filledHint =
       initial[field.key]?.filled && (value === null || value === "") && field.isSensitive ? (
-        <p className="mt-1 text-xs text-emerald-700">✓ Reeds ingevuld — laat leeg om te behouden.</p>
+        <p className="mt-1 text-xs text-emerald-700">{t.keepsWhatIsThere}</p>
       ) : null;
 
     if (field.type === "heading") {
@@ -287,8 +294,8 @@ export function OnboardingWizard({
           {help}
           <div className="mt-1.5 flex gap-2">
             {[
-              { v: true, l: "Ja" },
-              { v: false, l: "Nee" },
+              { v: true, l: t.yes },
+              { v: false, l: t.no },
             ].map((opt) => (
               <button
                 key={opt.l}
@@ -343,7 +350,7 @@ export function OnboardingWizard({
             onChange={(e) => setValue(field.key, e.target.value || null)}
             className={`mt-1.5 ${INPUT} disabled:opacity-50`}
           >
-            <option value="">— Kies —</option>
+            <option value="">{t.choose}</option>
             {(field.options ?? []).map((o) => (
               <option key={o.value} value={o.value}>
                 {o.label}

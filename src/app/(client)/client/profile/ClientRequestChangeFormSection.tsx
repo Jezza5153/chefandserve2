@@ -16,6 +16,7 @@ import { useState } from "react";
 
 import { AnswerForm } from "@/components/forms/AnswerForm";
 import { fieldClass } from "@/components/forms/Fields";
+import { SubmitButton } from "@/components/forms/SubmitButton";
 import { LONGEST } from "@/lib/profile-limits";
 
 type Field =
@@ -184,12 +185,9 @@ export function ClientRequestChangeFormSection({ client, requestAction }: Props)
           </label>
 
           <div className="mt-3 flex flex-wrap gap-2">
-            <button
-              type="submit"
-              className="rounded-full bg-burgundy px-5 py-2 font-ui text-[11px] font-medium uppercase tracking-[0.18em] text-white hover:bg-burgundy-900"
-            >
+            <SubmitButton className="rounded-full bg-burgundy px-5 py-2 font-ui text-[11px] font-medium uppercase tracking-[0.18em] text-white hover:bg-burgundy-900">
               Verzoek versturen
-            </button>
+            </SubmitButton>
             <button
               type="button"
               onClick={() => setOpen(null)}
