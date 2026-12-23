@@ -8,11 +8,13 @@
  * MDX with the real text before AVG_CONSENT_ENFORCED is flipped on.
  */
 
-import { and, desc, eq, inArray } from "drizzle-orm";
+import { and, desc, eq, inArray, sql } from "drizzle-orm";
 
 import { auth } from "@/lib/auth";
+import { TAKEN_BACK } from "@/lib/consent-keys";
 import { db } from "@/lib/db/client";
 import { consentLog } from "@/lib/db/schema";
+import { withTx, type TxConn } from "@/lib/db/tx";
 
 import type { Session } from "next-auth";
 
@@ -32,16 +34,15 @@ export function currentDocumentKey(kind: ConsentKind): string {
   return CURRENT_VERSIONS[kind];
 }
 
-/** Taking back is a row of its own, under the key of the text it takes back. */
-const takenBack = (key: string) => `${key}:ingetrokken`;
+const takenBack = (key: string) => `${key}${TAKEN_BACK}`;
 
 /** What this person last said about the current version for their kind, and when. Null: nothing yet. */
-export async function latestConsent(args: {
-  userId: string;
-  kind: ConsentKind;
-}): Promise<{ agreed: boolean; at: Date } | null> {
+export async function latestConsent(
+  args: { userId: string; kind: ConsentKind },
+  conn: typeof db | TxConn = db,
+): Promise<{ agreed: boolean; at: Date } | null> {
   const key = currentDocumentKey(args.kind);
-  const [row] = await db
+  const [row] = await conn
     .select({ key: consentLog.documentKey, at: consentLog.acceptedAt })
     .from(consentLog)
     .where(and(eq(consentLog.userId, args.userId), inArray(consentLog.documentKey, [key, takenBack(key)])))
@@ -69,21 +70,33 @@ type Said = { userId: string; kind: ConsentKind; ip?: string; userAgent?: string
  * Only for the person who is really logged in. Under "Bekijk als" the caller passes
  * the other person's id: then nothing is stored and the answer is `false`.
  */
-export async function recordConsent(args: Said): Promise<boolean> {
-  return say(args, currentDocumentKey(args.kind));
+export async function recordConsent({ userId, kind, ip, userAgent }: Said): Promise<boolean> {
+  if (!(await isReally(userId))) return false;
+  await db.insert(consentLog).values({ userId, documentKey: currentDocumentKey(kind), ip, userAgent });
+  return true;
 }
 
 /** Take the agreement back. For the same person only, and `false` when there is none to take back. */
-export async function withdrawConsent(args: Said): Promise<boolean> {
-  if (!(await hasCurrentConsent(args))) return false;
-  return say(args, takenBack(currentDocumentKey(args.kind)));
+export async function withdrawConsent({ userId, kind, ip, userAgent }: Said): Promise<boolean> {
+  if (!(await isReally(userId))) return false;
+  return withTx(async (tx) => {
+    // One at a time for each person: two tabs can press in the same instant, and it is taken back once.
+    await tx.execute(sql`select pg_advisory_xact_lock(hashtextextended(${`consent:${userId}`}, 0))`);
+    if (!(await latestConsent({ userId, kind }, tx))?.agreed) return false;
+    await tx.insert(consentLog).values({
+      userId,
+      documentKey: takenBack(currentDocumentKey(kind)),
+      ip,
+      userAgent,
+      // now() is when the wait for the lock began.
+      acceptedAt: sql`clock_timestamp()`,
+    });
+    return true;
+  });
 }
 
-async function say({ userId, ip, userAgent }: Said, documentKey: string): Promise<boolean> {
-  const real = await auth();
-  if (real?.user?.id !== userId) return false;
-  await db.insert(consentLog).values({ userId, documentKey, ip, userAgent });
-  return true;
+async function isReally(userId: string): Promise<boolean> {
+  return (await auth())?.user?.id === userId;
 }
 
 /**

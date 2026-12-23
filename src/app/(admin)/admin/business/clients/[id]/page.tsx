@@ -12,7 +12,7 @@ import {
   users,
 } from "@/lib/db/schema";
 import { clientChangeLabels, decideClientChange } from "@/lib/domain/client-changes";
-import { goesNowTo, listContacts, mailRoutes, removeContact, saveContact } from "@/lib/domain/client-contacts";
+import { alsoElsewhere, goesNowTo, listContacts, mailRoutes, removeContact, saveContact } from "@/lib/domain/client-contacts";
 import { buildClientTrends, getClientRecentShifts, getClientSummary } from "@/lib/domain/client-history";
 import { clientDocTypes, listClientDocuments } from "@/lib/domain/client-documents";
 import { clientBasics, updateClientBasics } from "@/lib/domain/client-edit";
@@ -235,6 +235,7 @@ export default async function ClientDetailPage({
   async function doInviteToPortal() {
     "use server";
     const session = await requirePermission("clients", "write");
+    if (await isImpersonating()) redirect(clientUrl(id, "viewing_as"));
     const invited = await inviteClientToPortal(id, session.user.id);
     if (!invited.ok) redirect(clientUrl(id, INVITE_REFUSED[invited.code ?? "gone"]));
     redirect(clientUrl(id, invited.alreadyActive ? "already_active" : "invited"));
@@ -257,6 +258,7 @@ export default async function ClientDetailPage({
   async function doInviteAndActivate() {
     "use server";
     const session = await requirePermission("clients", "write");
+    if (await isImpersonating()) redirect(clientUrl(id, "viewing_as"));
     const invited = await inviteClientToPortal(id, session.user.id);
     if (!invited.ok) redirect(clientUrl(id, INVITE_REFUSED[invited.code ?? "gone"]));
     redirect(clientUrl(id, activatedAnswer(await activatePortalUser(invited.userId, session.user.id))));
@@ -331,6 +333,10 @@ export default async function ClientDetailPage({
   }
 
   const answer = shownAnswer(ANSWERS, sp);
+  const elsewhere =
+    answer === CONTACT_ANSWERS.contact_saved
+      ? await alsoElsewhere(contacts.find((c) => c.role === sp.rol), await effectivePermissionKeys(session))
+      : null;
   const contactChanged = Object.values<Answer | null>(CONTACT_ANSWERS).includes(answer);
   const cameFrom = originText(client.origin);
 
@@ -344,8 +350,14 @@ export default async function ClientDetailPage({
       actions={<StatusBadge status={client.status} />}
     >
       <AnswerNote
-        answer={answer}
-        more={takenBy ? `Die is van ${takenBy}.` : contactChanged ? goesNowTo(routes, String(sp.rol)) : null}
+        answer={answer && elsewhere ? { ...answer, tone: "attention" } : answer}
+        more={
+          takenBy
+            ? `Die is van ${takenBy}.`
+            : contactChanged
+              ? [goesNowTo(routes, String(sp.rol)), elsewhere].filter(Boolean).join(" ")
+              : null
+        }
       />
       <p className="mt-1 text-xs text-ink-500">
         Toegevoegd{" "}

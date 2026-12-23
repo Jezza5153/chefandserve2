@@ -11,6 +11,8 @@
  * A chef never gets past a stop or a reason, and neither does a program that picks a chef: see
  * `standsInTheWay` and `programPassesOver`.
  *
+ * A concept on another shift only warns, whatever would follow from it: nobody promised that shift yet.
+ *
  * A check alone is not enough: two people can press at the same moment. So a route that
  * writes calls `lockForPlacement` first, inside its `withTx`, and checks after that.
  *
@@ -53,12 +55,16 @@ export type Finding = {
   label: string;
   /** Over a hard limit of the working time law, also when it only warns now. */
   overLimit?: true;
+  /** Only there because of a concept on another shift. */
+  concept?: true;
 };
 
 export type PlacementBlock = {
   kind: "overlap" | "full";
   /** For the office: names the other client. Never show this to a chef or a client. */
   label: string;
+  /** The other shift is a concept. */
+  concept?: true;
 };
 
 export type CheckOptions = {
@@ -70,7 +76,8 @@ export type CheckOptions = {
 export const standsInTheWay = (f: Finding): boolean => f.weight !== "warn";
 
 /** A program that picks a chef leaves this one out. Nobody looks at what it chose before it is there. */
-export const programPassesOver = (f: Finding): boolean => standsInTheWay(f) || f.overLimit === true;
+export const programPassesOver = (f: Finding): boolean =>
+  standsInTheWay(f) || f.overLimit === true || f.concept === true;
 
 /** `final`: no reason gets past it. */
 export type Verdict = { blockers: string[]; warnings: string[]; final: boolean };
@@ -104,6 +111,13 @@ export function overrideReason(override: { reason: string } | undefined): string
   return reason.length >= OVERRIDE_MIN_REASON ? reason : null;
 }
 
+/** Several chefs at once, always in the same order: another one that locks some of them waits instead of deadlocking. */
+export async function lockChefs(tx: TxConn, chefIds: string[]): Promise<void> {
+  for (const chefId of [...new Set(chefIds)].sort()) {
+    await tx.execute(sql`select pg_advisory_xact_lock(hashtextextended(${`chef:${chefId}`}, 0))`);
+  }
+}
+
 /**
  * Let one change at a time through, per chef and per shift. Held until the transaction ends.
  * Always chef first, then shift, then the placement row: another order can deadlock.
@@ -112,7 +126,7 @@ export async function lockForPlacement(
   tx: TxConn,
   on: { chefId: string; shiftId: string },
 ): Promise<void> {
-  await tx.execute(sql`select pg_advisory_xact_lock(hashtextextended(${`chef:${on.chefId}`}, 0))`);
+  await lockChefs(tx, [on.chefId]);
   await tx.select({ id: shifts.id }).from(shifts).where(eq(shifts.id, on.shiftId)).for("update");
 }
 
@@ -212,6 +226,7 @@ function blocksFor(
     .map((o) => ({
       kind: "overlap",
       label: `${NOT_A_YES[o.status] ?? "staat al op een andere dienst"}: ${o.company}, ${shortWhen(o.startsAt, o.endsAt)}`,
+      ...(o.status === "draft" && { concept: true as const }),
     }));
   const taken = confirmed.filter((c) => c.shiftId === shift.id && c.chefId !== chefId).length;
   const asked = Math.max(1, shift.headcount);
@@ -306,13 +321,22 @@ export async function checkPlacements(
       }
       const away = awayDays.find((a) => a.chefId === chefId && a.date.getTime() === day);
       if (away) found.push({ kind: "away", weight: "reason", label: awayLabel(away.source, shift.startsAt) });
-      for (const block of blocksFor(chefId, shift, others, confirmed)) found.push({ ...block, weight: "reason" });
+      for (const block of blocksFor(chefId, shift, others, confirmed)) {
+        found.push({ ...block, weight: block.concept ? "warn" : "reason" });
+      }
       if (chef && !meetsLevel(chef.level, shift.roleNeeded)) {
         found.push({ kind: "level", weight: "warn", label: levelLabel(chef.level, shift.roleNeeded) });
       }
       const mine = others.filter((o) => o.chefId === chefId && o.shiftId !== shift.id);
+      const promised = workingTimeFindings(mine.filter((o) => o.status !== "draft"), shift);
       for (const f of workingTimeFindings(mine, shift)) {
-        found.push(weighWorkingTime(f, chef?.employmentType === "zzp"));
+        const weighed = weighWorkingTime(f, chef?.employmentType === "zzp");
+        const byConcept = !promised.some((p) => p.kind === f.kind && p.overLimit === f.overLimit);
+        found.push(
+          byConcept && programPassesOver(weighed)
+            ? { kind: f.kind, weight: "warn", concept: true, label: `${f.label}. Dat komt door een concept op een andere dienst` }
+            : weighed,
+        );
       }
       const order = ["stop", "reason", "warn"];
       found.sort((a, b) => order.indexOf(a.weight) - order.indexOf(b.weight));

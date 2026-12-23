@@ -173,6 +173,7 @@ test("a question for a new ID stays open until the office approved one that is s
   assert.deepEqual(data.fields, ["ID-kopie"]);
   assert.match(summary, /aan te vullen: Kopie ID-bewijs\./);
   await copies();
+  await db.insert(chefDocuments).values({ chefId: chef.id, type: "id_document", filename: "p.pdf", r2Key: crypto.randomUUID() });
   assert.equal(await settleDataRequests(chef.id), 0, "a new copy that nobody looked at says nothing about the date");
   await db.update(chefs).set({ idExpiresAt: "2090-01-01" }).where(eq(chefs.id, chef.id));
   assert.equal(await settleDataRequests(chef.id), 1);

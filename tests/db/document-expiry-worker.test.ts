@@ -7,12 +7,12 @@ import { afterEach, test, type TestContext } from "node:test";
 import { eq } from "drizzle-orm";
 
 import { db } from "@/lib/db/client";
-import { auditLog, chefDocuments, notifications, reminderRules, roles, userRoles } from "@/lib/db/schema";
+import { auditLog, chefDocuments, chefs, notifications, reminderRules, roles, userRoles } from "@/lib/db/schema";
 import { addDaysToKey, amsterdamDayKey, formatDutchDay, parseDutchDateTime } from "@/lib/dutch-time";
 
 import { useDatabase } from "../_support/db";
 import { makeChef, makeUser } from "../_support/factories";
-import { mails, stubModule } from "../_support/preload";
+import { mails, onFetch, stubModule } from "../_support/preload";
 
 useDatabase();
 stubModule("dotenv", { config: () => ({}) });
@@ -128,7 +128,7 @@ test("a chef hears about one paper once: from the rule when that is on, now or o
   await night(t);
   await night(t);
   assert.deepEqual(await today.told(), [
-    ["Je ID-bewijs verloopt binnenkort", `Zet een nieuw exemplaar bij Mijn documenten. Je ID-bewijs verloopt op ${day(10)}.`, "/chef/documenten"],
+    ["Je ID-bewijs verloopt binnenkort", `Zet een nieuw exemplaar bij Mijn documenten. Je ID-bewijs verloopt op ${inWords(10)}.`, "/chef/documenten"],
   ]);
   assert.deepEqual(await later.told(), [], "the rule tells it in fifteen days");
   assert.deepEqual((await titles(certificate)).sort(), ["De kopie van je bankpas verloopt binnen 5 dagen", "Je certificaat verloopt binnenkort"]);
@@ -145,6 +145,23 @@ test("what a rule told, is not told again when the paper is over", async (t) => 
   await db.update(reminderSends).set({ occurrenceKey: `${chef.ids[0]}:${day(-1)}`, targetDate: day(-1) });
   await night(t);
   assert.deepEqual([await chef.states(), await titles(chef)], [["expired"], ["Je certificaat verloopt binnenkort"]]);
+});
+
+test("a rule that went to the office alone did not tell the chef, also when it says 'chef too' from now on", async (t) => {
+  bothOn();
+  const [role] = await db.insert(roles).values({ key: "owner", label: "Eigenaar" }).returning();
+  const boss = await makeUser({ status: "active" });
+  await db.insert(userRoles).values({ userId: boss.id, roleId: role!.id });
+  await rule("id_document_expiry", 10, { recipientRoles: ["owner"], notifySubjectChef: false });
+  const chef = await chefWith(day(10), ["id_document", 10]);
+  await run(t, "reminders");
+  assert.equal((await db.select().from(notifications).where(eq(notifications.userId, boss.id))).length, 1);
+  assert.deepEqual(await titles(chef), []);
+
+  await db.update(reminderRules).set({ notifySubjectChef: true });
+  await night(t);
+  await night(t);
+  assert.deepEqual(await titles(chef), ["Je ID-bewijs verloopt binnen 10 dagen"]);
 });
 
 test("without a rule that reaches this chef in time, the chef still hears it from the documents", async (t) => {
@@ -199,4 +216,25 @@ test("the mail of a rule sends the chef to the own documents, and the office to 
   assert.match(toChef![0]!.html, /\/chef\/documenten/);
   assert.doesNotMatch(toChef![0]!.html, /Regel van kantoor|\/admin/);
   assert.match(toOffice![0]!.html, /Regel van kantoor/);
+});
+
+test("a mail of a rule that reached the office but not the chef, did not tell the chef", async (t) => {
+  Object.assign(process.env, MAIL);
+  t.after(() => Object.keys(MAIL).forEach((name) => delete process.env[name]));
+  bothOn();
+  await rule("certificate_expiry", 3, { channel: "email", recipients: ["kantoor@test.invalid"] });
+  const chef = await chefWith(null, ["certificate", 3]);
+  const [{ email }] = (await db.select({ email: chefs.email }).from(chefs)) as [{ email: string }];
+  t.after(
+    onFetch((url, init) =>
+      url.startsWith("https://api.resend.com/emails") && String(init?.body).includes(email)
+        ? Promise.resolve(Response.json({ name: "validation_error", message: "refused", statusCode: 422 }, { status: 422 }))
+        : undefined,
+    ),
+  );
+  await run(t, "reminders");
+  assert.deepEqual(mails.map((mail) => mail.to).flat(), ["kantoor@test.invalid"]);
+  assert.deepEqual(await titles(chef), []);
+  await night(t);
+  assert.deepEqual(await titles(chef), ["Je certificaat verloopt binnen 3 dagen"]);
 });

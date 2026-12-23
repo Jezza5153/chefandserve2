@@ -62,7 +62,8 @@ export const shiftsMargin = defineTool({
   description:
     "Of één dienst geld oplevert: omzet min chefkosten met werkgeverslasten, per chef en in totaal, in euro. Het is een indicatie: reiskosten, no-shows en onbetaalde facturen zitten er niet in, zeg dat erbij als het krap is. Voor 'is dienst X winstgevend'. Niet voor de standaardtarieven (rates.card) of de tariefmarge van een klant (clients.history). Read-only.",
   risk: "read",
-  permission: { resource: "shifts", action: "read" },
+  // As the page of the shift, which shows the same rates.
+  permission: { resource: "shifts", action: "write" },
   input: z.object({ shiftId: shiftIdField }),
   run: async (input) => {
     const data = await shiftMargin(input.shiftId);

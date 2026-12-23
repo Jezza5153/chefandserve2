@@ -11,6 +11,7 @@
  *
  * Anybody can post here, and the office reads what is stored. So only what a real report says is
  * kept: a directive of the standard, and addresses without their query, which can hold a secret.
+ * One sender gets a limited number of reports an hour into the log.
  *
  * Response is always 204 — we never tell the browser anything went wrong;
  * silent absorption is the spec.
@@ -19,6 +20,7 @@
 import { db } from "@/lib/db/client";
 import { errorLog } from "@/lib/db/schema";
 import { env } from "@/lib/env";
+import { checkRateLimit, extractClientIp } from "@/lib/rate-limit";
 
 const MAX_BYTES = 16 * 1024;
 const MAX_ADDRESS = 300;
@@ -83,7 +85,7 @@ export async function POST(request: Request): Promise<Response> {
 
     const violatedDirective = directiveOf(body?.effectiveDirective ?? legacy?.["violated-directive"]);
     const blockedUri = blockedOf(body?.blockedURL ?? legacy?.["blocked-uri"]);
-    if (violatedDirective && blockedUri) {
+    if (violatedDirective && blockedUri && (await checkRateLimit("csp_report_ip", extractClientIp(request.headers))).ok) {
       const disposition = body?.disposition ?? legacy?.disposition;
       await db.insert(errorLog).values({
         message: `CSP report: ${violatedDirective} blocked ${blockedUri}`,

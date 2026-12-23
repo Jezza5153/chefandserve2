@@ -13,6 +13,7 @@ import { chefAvailability, chefs, clients, placements, shifts } from "@/lib/db/s
 import { checkPlacements, officeVerdict } from "@/lib/domain/placement-guard";
 import { formatChefRole, formatSegment } from "@/lib/labels";
 import { requirePermission } from "@/lib/permissions";
+import { twoConcepts } from "@/lib/publish-skip-label";
 import { addDaysToKey, amsterdamDayKey, getAmsterdamWeekRange } from "@/lib/roster-format";
 
 import { Planbord, type PlanbordChef, type PlanbordShift } from "./_components/Planbord";
@@ -100,6 +101,7 @@ export default async function PlanbordPage({
     const arr = slotsByShift.get(p.shiftId) ?? [];
     const findings = p.status === "draft" ? found.get(p.shiftId)?.get(p.chefId) : undefined;
     const { blockers, warnings } = officeVerdict(findings ?? [], null);
+    warnings.push(...twoConcepts(findings ?? []));
     arr.push({
       placementId: p.placementId,
       chefId: p.chefId,

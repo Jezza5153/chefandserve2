@@ -11,6 +11,12 @@ import { defineTool } from "@/lib/ai/tools/registry";
 import { sendOfficeMessage } from "@/lib/domain/comments";
 import { newsInWords } from "@/lib/domain/shift-news";
 
+const NOT_PLACED: Record<string, string> = {
+  empty: "het bericht is leeg",
+  "too-long": "het bericht is te lang (max. 1000 tekens)",
+  repeated: "ditzelfde bericht is minder dan twee minuten geleden al geplaatst, het is niet nog een keer verstuurd",
+};
+
 export const placementsReply = defineTool({
   name: "placements.reply",
   title: "Reageren bij een plaatsing (klant-hub)",
@@ -39,9 +45,7 @@ export const placementsReply = defineTool({
       body: input.body,
     });
     if (!res.ok) {
-      const msg =
-        res.error === "empty" ? "het bericht is leeg" : res.error === "too-long" ? "het bericht is te lang (max. 1000 tekens)" : "kon het bericht niet plaatsen";
-      throw new Error(msg);
+      throw new Error(NOT_PLACED[res.error] ?? "kon het bericht niet plaatsen");
     }
     const v = input.visibility ?? "client_visible";
     const where =

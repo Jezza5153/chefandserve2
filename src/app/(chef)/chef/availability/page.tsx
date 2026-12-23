@@ -24,6 +24,7 @@ import { chefAvailability, chefs, shifts } from "@/lib/db/schema";
 import { fieldClass } from "@/components/forms/Fields";
 import { recordAuditFromRequest } from "@/lib/audit";
 import { bookedShifts, confirmDays, repeatLastWeek, setChefDays } from "@/lib/domain/chef-availability";
+import { tellClientsAboutLending } from "@/lib/domain/lending-news";
 import { settleDataRequests } from "@/lib/domain/profile-data-requests";
 import { sanitizeSkillTags, skillTagsByCategory } from "@/lib/domain/skill-tags";
 import {
@@ -62,10 +63,10 @@ const AVOID_KEYS = ["zorg", "ontbijt", "late_night", "banqueting", "events"] as 
 const START_HOURS = ["", "6", "7", "8", "9", "10", "12"] as const;
 
 /** Resolve the chef record bound to the current session. Throws on mismatch. */
-async function requireChefSelf(): Promise<{ chefId: string; userId: string }> {
+async function requireChefSelf() {
   const session = await requireAuth("/chef/availability");
   const [chef] = await db
-    .select({ id: chefs.id })
+    .select({ id: chefs.id, employmentType: chefs.employmentType })
     .from(chefs)
     .where(eq(chefs.userId, session.user.id))
     .limit(1);
@@ -74,7 +75,7 @@ async function requireChefSelf(): Promise<{ chefId: string; userId: string }> {
     // them. Send them home.
     redirect("/chef");
   }
-  return { chefId: chef.id, userId: session.user.id };
+  return { chefId: chef.id, userId: session.user.id, employmentType: chef.employmentType };
 }
 
 /** Block these days, or free them. A day the office set, or that is approved time off, stays. */
@@ -136,7 +137,7 @@ async function confirmDaysAction(fd: FormData): Promise<void> {
 /** CHEF-PR1: save chef-authored work preferences (feeds matching later). */
 async function savePreferences(fd: FormData): Promise<void> {
   "use server";
-  const { chefId } = await requireChefSelf();
+  const { chefId, employmentType: typeBefore } = await requireChefSelf();
   const num = (k: string): number | null => {
     const v = String(fd.get(k) ?? "").trim();
     if (!v) return null;
@@ -177,6 +178,7 @@ async function savePreferences(fd: FormData): Promise<void> {
     after: { likes: likes.length, avoid: avoid.length, travelRadiusKm: num("travelRadiusKm") },
   });
   await settleDataRequests(chefId);
+  await tellClientsAboutLending(chefId, typeBefore);
   revalidatePath("/chef/availability");
 }
 

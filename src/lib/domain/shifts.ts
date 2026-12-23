@@ -2,17 +2,18 @@
  * Making a shift and changing one. The pages, the change request of a client and the assistant all
  * come through `createShift` and `updateShift`.
  */
-import { and, asc, eq, gte, inArray, isNull, ne, sql } from "drizzle-orm";
+import { and, asc, eq, gte, inArray, ne } from "drizzle-orm";
 
-import { recordAuditCore, recordAuditFromRequest, stampFromRequest } from "@/lib/audit";
+import { recordAuditCore, stampFromRequest } from "@/lib/audit";
 import { db } from "@/lib/db/client";
 import { auditLog, chefs, clients, placements, shiftHours, shifts, users, vakniveauEnum } from "@/lib/db/schema";
 import { withTx, type TxConn } from "@/lib/db/tx";
 import { clientAddress } from "@/lib/domain/chef-today";
 import { offerExpiresAt } from "@/lib/domain/offer-deadline";
 import { sendClientConfirmation } from "@/lib/domain/placement-confirmation";
-import { checkPlacement, officeVerdict, overrideReason, type Finding } from "@/lib/domain/placement-guard";
+import { checkPlacement, lockChefs, officeVerdict, overrideReason, type Finding } from "@/lib/domain/placement-guard";
 import { getNormVoor, type Vakniveau } from "@/lib/domain/rate-card";
+import { closeRequest, lockRequest, tellRequestPickedUp } from "@/lib/domain/request-to-shift";
 import { approveByChanging } from "@/lib/domain/shift-change-requests";
 import {
   changedTerms,
@@ -27,6 +28,7 @@ import {
   type ShiftField,
   type ShiftFields,
 } from "@/lib/domain/shift-changes";
+import { clientDefaults, flat, ownContact, placeOfShift, whyNoAddress, type Contact } from "@/lib/domain/shift-defaults";
 import { mergeNews, tellShiftNews, type ShiftNewsReport } from "@/lib/domain/shift-news";
 import { recomputeShiftStatus } from "@/lib/domain/shift-status";
 import { env } from "@/lib/env";
@@ -42,8 +44,11 @@ export type CreateShiftArgs = {
   roleNeeded: ShiftRole;
   segment?: string | null;
   headcount?: number;
+  /** Both empty: those of the client. An address alone keeps the city empty. See `placeOfShift`. */
   city?: string | null;
   location?: string | null;
+  /** Who the chef asks for, on this shift only. Empty: the contact of the client. */
+  onsiteContact?: Partial<Contact>;
   /** Order number of the client, for on the invoice. */
   clientReference?: string | null;
   clientRateCents?: number | null;
@@ -60,6 +65,7 @@ export type CreateShiftArgs = {
    * render them always showed nothing. A klant who needs a French-speaking fine-dining
    * chef had no way to say so.
    */
+  /** Empty: what this client usually asks. A chef reads that then anyway. */
   dressCode?: string | null;
   languageRequired?: string | null;
   minExperience?: number | null;
@@ -69,14 +75,28 @@ export type CreateShiftArgs = {
   parkingAvailable?: boolean | null;
   mealIncluded?: boolean | null;
   startFlexible?: boolean | null;
+  /** The request of the client this shift is for. It gives one shift, and is settled with it. */
+  fromSubmissionId?: string | null;
   /** SPOED: eligible for emergency claim + flagged in the roster. Default false. */
   isEmergency?: boolean;
   createdBy: string;
 };
 
 export type CreateShiftResult =
-  | { ok: true; shiftId: string; client: string }
-  | { ok: false; error: string };
+  | {
+      ok: true;
+      shiftId: string;
+      client: string;
+      /** Where it is now, with what came from the client. */
+      location: string | null;
+      city: string | null;
+      /** Why there is no address on it, to show. */
+      noAddress: string | null;
+      /** Whether the client heard that the request was picked up. Nobody else hears of a new shift. */
+      news: ShiftNewsReport;
+    }
+  /** `shiftId`: the shift that was already made of this request. */
+  | { ok: false; error: string; shiftId?: string };
 
 /** Create an OPEN shift. Validates the klant + times; audits under shifts.create. */
 export async function createShift(args: CreateShiftArgs): Promise<CreateShiftResult> {
@@ -89,12 +109,8 @@ export async function createShift(args: CreateShiftArgs): Promise<CreateShiftRes
   if (!SHIFT_ROLE_VALUES.includes(args.roleNeeded)) {
     return { ok: false, error: `Onbekende rol "${args.roleNeeded}".` };
   }
-  const [client] = await db
-    .select({ id: clients.id, companyName: clients.companyName, dressCodeDefault: clients.dressCodeDefault })
-    .from(clients)
-    .where(and(eq(clients.id, args.clientId), isNull(clients.deletedAt)))
-    .limit(1);
-  if (!client) return { ok: false, error: "Deze klant bestaat niet (meer)." };
+  const client = await clientDefaults(args.clientId);
+  if (!client || client.removed) return { ok: false, error: "Deze klant bestaat niet (meer)." };
 
   // Rate card fallback. This sits in createShift and not in the form, because the admin
   // form, the shift templates and the assistant's shifts.create all come through here —
@@ -105,57 +121,87 @@ export async function createShift(args: CreateShiftArgs): Promise<CreateShiftRes
     : null;
   const clientRateCents = args.clientRateCents ?? norm?.klantCents ?? null;
   const chefRateCents = args.chefRateCents ?? norm?.chefCents ?? null;
+  const place = placeOfShift(args, client);
+  const contact = ownContact(args.onsiteContact ?? {}, client.contact);
+  const requestId = args.fromSubmissionId || null;
+  const stamp = await stampFromRequest({ userId: args.createdBy, action: "shifts.create", resource: "shifts", after: {} });
 
-  const [shift] = await db
-    .insert(shifts)
-    .values({
-      clientId: args.clientId,
-      startsAt: args.startsAt,
-      endsAt: args.endsAt,
-      roleNeeded: args.roleNeeded,
-      segment: (args.segment ?? null) as never,
-      headcount: Math.max(1, args.headcount ?? 1),
-      city: args.city ?? null,
-      location: args.location ?? null,
-      clientReference: args.clientReference ?? null,
-      clientRateCents,
-      chefRateCents,
-      notes: args.notes ?? null,
-      chefVisibleNotes: args.chefVisibleNotes ?? null,
-      // Valt terug op de klantstandaard: bij een hotel dat altijd een witte koksbuis wil
-      // hoef je dat niet bij elke dienst opnieuw in te typen. Per dienst overschrijven kan.
-      dressCode: args.dressCode ?? client.dressCodeDefault ?? null,
-      languageRequired: args.languageRequired ?? null,
-      minExperience: args.minExperience ?? null,
-      kitchenType: args.kitchenType ?? null,
-      soloOrTeam: args.soloOrTeam ?? null,
-      serviceStyle: args.serviceStyle ?? null,
-      parkingAvailable: args.parkingAvailable ?? null,
-      mealIncluded: args.mealIncluded ?? null,
-      startFlexible: args.startFlexible ?? null,
-      isEmergency: args.isEmergency ?? false,
-      status: "open",
-      createdBy: args.createdBy,
-    })
-    .returning({ id: shifts.id });
-
-  await recordAuditFromRequest({
-    userId: args.createdBy,
-    action: "shifts.create",
-    resource: "shifts",
-    resourceId: shift.id,
-    after: {
-      clientId: args.clientId,
-      roleNeeded: args.roleNeeded,
-      headcount: args.headcount ?? 1,
-      clientRateCents,
-      chefRateCents,
-      // Worth knowing later whether a rate was a decision or a default.
-      tariefUitNorm: norm != null && (args.clientRateCents == null || args.chefRateCents == null),
-    },
+  const made = await withTx(async (tx): Promise<{ shiftId: string } | Extract<CreateShiftResult, { ok: false }>> => {
+    const no = requestId ? await lockRequest(tx, requestId, args.clientId) : null;
+    if (no) return no;
+    const [shift] = await tx
+      .insert(shifts)
+      .values({
+        clientId: args.clientId,
+        startsAt: args.startsAt,
+        endsAt: args.endsAt,
+        roleNeeded: args.roleNeeded,
+        segment: (args.segment ?? null) as never,
+        headcount: Math.max(1, args.headcount ?? 1),
+        ...place,
+        onsiteContactName: contact.name,
+        onsiteContactPhone: contact.phone,
+        // It goes into the subject of a mail.
+        clientReference: flat(args.clientReference),
+        clientRateCents,
+        chefRateCents,
+        notes: args.notes ?? null,
+        chefVisibleNotes: args.chefVisibleNotes ?? null,
+        // Valt terug op de klantstandaard: bij een hotel dat altijd een witte koksbuis wil
+        // hoef je dat niet bij elke dienst opnieuw in te typen. Per dienst overschrijven kan.
+        dressCode: args.dressCode?.trim() || client.dressCode,
+        languageRequired: args.languageRequired ?? null,
+        minExperience: args.minExperience ?? null,
+        kitchenType: args.kitchenType ?? null,
+        soloOrTeam: args.soloOrTeam ?? null,
+        serviceStyle: args.serviceStyle ?? null,
+        parkingAvailable: args.parkingAvailable ?? null,
+        mealIncluded: args.mealIncluded ?? null,
+        startFlexible: args.startFlexible ?? null,
+        isEmergency: args.isEmergency ?? false,
+        status: "open",
+        createdBy: args.createdBy,
+      })
+      .returning({ id: shifts.id });
+    const shiftId = shift!.id;
+    await recordAuditCore(
+      {
+        ...stamp,
+        resourceId: shiftId,
+        after: {
+          ...(stamp.after as object),
+          clientId: args.clientId,
+          roleNeeded: args.roleNeeded,
+          headcount: args.headcount ?? 1,
+          clientRateCents,
+          chefRateCents,
+          // Worth knowing later whether a rate was a decision or a default.
+          tariefUitNorm: norm != null && (args.clientRateCents == null || args.chefRateCents == null),
+          ...(requestId ? { fromSubmissionId: requestId } : {}),
+        },
+      },
+      tx,
+    );
+    if (requestId) await closeRequest(tx, requestId, shiftId, args.createdBy, stamp);
+    return { shiftId };
   });
+  if ("ok" in made) return made;
 
-  return { ok: true, shiftId: shift.id, client: client.companyName };
+  const news: ShiftNewsReport = { told: [], notTold: [] };
+  if (requestId) {
+    const person = { kind: "client" as const, id: args.clientId, name: client.companyName };
+    const why = await tellRequestPickedUp(requestId, args.clientId, made.shiftId);
+    if (why) news.notTold.push({ ...person, why });
+    else news.told.push(person);
+  }
+  return {
+    ok: true,
+    shiftId: made.shiftId,
+    client: client.companyName,
+    ...place,
+    noAddress: whyNoAddress(place, client),
+    news,
+  };
 }
 
 /* ----- changing one ------------------------------------------------------------------ */
@@ -170,6 +216,8 @@ export type UpdateShiftArgs = {
   seenAt: Date;
   /** A key that is not here stays as it is. `null` empties a field; what a shift needs cannot be emptied. */
   set: Partial<ShiftFields>;
+  /** Who the chef asks for. Left out: stays as it is. Empty, or the contact of the client: that one, also when it changes there. */
+  onsiteContact?: Partial<Contact>;
   /**
    * By placement, for every chef who said yes to something that changes now. Without a choice nothing
    * is saved, so nobody is moved silently, also not a chef who said yes after the page was opened.
@@ -189,8 +237,8 @@ export type UpdateShiftResult =
   | {
       ok: true;
       shiftId: string;
-      /** Empty: everything was like that already. */
       changed: ShiftChange[];
+      contactChanged: boolean;
       /** Names of the chefs who have to answer again. */
       askedAgain: string[];
       news: ShiftNewsReport;
@@ -275,31 +323,17 @@ export async function updateShift(args: UpdateShiftArgs): Promise<UpdateShiftRes
       }
       const { shift, client, onShift } = await lockWithChefs(tx, shiftId);
       if (shift.updatedAt.getTime() !== seenAt.getTime()) throw new SomebodyWasFirst();
-      if (shift.status === "completed" || shift.status === "cancelled") {
-        throw new Refused("Een afgeronde of geannuleerde dienst kun je niet meer wijzigen.");
-      }
-      const changed = shiftChanges(shift, args.set);
-      if (changed.length === 0) {
+      const now = new Date();
+      const { changed, contact, set, after, asked, ...touched } = await workOut(tx, { shift, client, onShift }, args, now);
+      if (changed.length === 0 && !contact) {
         if (request && !notes) throw new Refused(NOTHING_FOR_CLIENT);
         await request?.approve(tx);
-        return { changed, before: shift, after: shift, client, asked: [], saidYes: [] };
+        return { changed, contactChanged: false, before: shift, after, client, asked: [], saidYes: [] };
       }
-      const now = new Date();
-      const set = Object.fromEntries(changed.map((c) => [c.field, c.now])) as Partial<ShiftFields>;
-      const after = { ...shift, ...set };
-      refuseWrongValues(shift, after, changed, now);
-      await refuseWhatIsFixed(tx, shift, after, changed, onShift, now);
       if (request && !notes && changesForClient(shift, after, client).length === 0) throw new Refused(NOTHING_FOR_CLIENT);
 
-      const touched = onShift
-        .map((p) => ({ ...p, differs: whatDiffers(shift, after, p.ownRate, client) }))
-        .filter((p) => p.differs);
-      // An offer past its deadline stays closed: the office can make a new one.
-      const asked = touched.filter((p) => p.status === "proposed" && !(p.expiresAt && p.expiresAt <= now));
-      const saidYes = touched
-        .filter((p) => p.status === "accepted" || p.status === "confirmed")
-        .map((p) => ({ ...p, choice: args.chefs?.[p.id] }));
-      refuseWithoutChoice(saidYes, shift.startsAt < after.startsAt ? shift.startsAt : after.startsAt, now);
+      const saidYes = touched.saidYes.map((p) => ({ ...p, choice: args.chefs?.[p.id] }));
+      refuseWithoutChoice(saidYes, firstStart(shift, after), now);
 
       // The point on the map belongs to the old address.
       const offTheMap = "location" in set || "city" in set ? { latitude: null, longitude: null } : {};
@@ -365,10 +399,11 @@ export async function updateShift(args: UpdateShiftArgs): Promise<UpdateShiftRes
       await recordAuditCore(
         {
           ...stamp,
-          before: changesForLog(changed, "was"),
+          before: { ...changesForLog(changed, "was"), ...(contact && CONTACT_IN_LOG) },
           after: {
             ...(stamp.after as object),
             ...changesForLog(changed, "now"),
+            ...(contact && CONTACT_IN_LOG),
             updatedAt: saved!.updatedAt,
             ...(requestId ? { requestId } : {}),
           },
@@ -376,7 +411,7 @@ export async function updateShift(args: UpdateShiftArgs): Promise<UpdateShiftRes
         tx,
       );
       await request?.approve(tx);
-      return { changed, before: shift, after, client, asked, saidYes };
+      return { changed, contactChanged: contact !== null, before: shift, after, client, asked, saidYes };
     });
   } catch (e) {
     if (e instanceof Refused) return { ok: false, error: e.message, ...e.more };
@@ -387,15 +422,17 @@ export async function updateShift(args: UpdateShiftArgs): Promise<UpdateShiftRes
     ok: true,
     shiftId,
     changed: done.changed,
+    contactChanged: done.contactChanged,
     askedAgain: done.saidYes.filter((p) => p.choice === "ask_again").map((p) => p.name),
     news: await tellAboutChange(done, request),
   };
 }
 
 type ShiftRow = typeof shifts.$inferSelect;
-type OnShift = Awaited<ReturnType<typeof lockWithChefs>>["onShift"][number];
+type OnShift = Awaited<ReturnType<typeof whoStandsOn>>["onShift"][number];
 type Done = {
   changed: ShiftChange[];
+  contactChanged: boolean;
   before: ShiftRow;
   after: ShiftRow;
   client: Parameters<typeof changesForClient>[2];
@@ -403,18 +440,114 @@ type Done = {
   saidYes: (OnShift & { choice?: ChefChoice })[];
 };
 
-/** The shift with everybody on it, locked. The chefs first: see `lockForPlacement`, which takes one. */
+type Conn = typeof db | TxConn;
+type Standing = Awaited<ReturnType<typeof lockWithChefs>>;
+
+/**
+ * What this change comes to, before anything is written: what is different, and who said yes to
+ * something else, or was asked for it. Refuses what cannot be saved whatever anybody chooses.
+ */
+async function workOut(
+  conn: Conn,
+  { shift, client, onShift }: Standing,
+  args: Pick<UpdateShiftArgs, "set" | "onsiteContact">,
+  now: Date,
+) {
+  if (shift.status === "completed" || shift.status === "cancelled") {
+    throw new Refused("Een afgeronde of geannuleerde dienst kun je niet meer wijzigen.");
+  }
+  const changed = shiftChanges(shift, args.set);
+  const contact = args.onsiteContact ? await newContact(conn, shift, args.onsiteContact) : null;
+  const set = { ...(Object.fromEntries(changed.map((c) => [c.field, c.now])) as Partial<ShiftFields>), ...contact };
+  const after = { ...shift, ...set };
+  refuseWrongValues(shift, after, changed, now);
+  await refuseWhatIsFixed(conn, shift, after, changed, onShift, now);
+
+  const touched = onShift
+    .map((p) => ({ ...p, differs: whatDiffers(shift, after, p.ownRate, client) }))
+    .filter((p) => p.differs);
+  return {
+    changed,
+    contact,
+    set,
+    after,
+    // An offer past its deadline stays closed: the office can make a new one.
+    asked: touched.filter((p) => p.status === "proposed" && !(p.expiresAt && p.expiresAt <= now)),
+    saidYes: touched.filter((p) => p.status === "accepted" || p.status === "confirmed"),
+  };
+}
+
+/** The columns to write, or null when it is the same person as now. */
+async function newContact(conn: Conn, shift: ShiftRow, typed: Partial<Contact>) {
+  const ofClient = (await clientDefaults(shift.clientId, conn))!.contact;
+  const { name, phone } = ownContact(typed, ofClient);
+  const same = name === (shift.onsiteContactName || null) && phone === (shift.onsiteContactPhone || null);
+  return same ? null : { onsiteContactName: name, onsiteContactPhone: phone };
+}
+
+/** A name and a number of somebody: the log says that it changed, not who it is. */
+const CONTACT_IN_LOG = { onsiteContact: "(tekst)" };
+/** For between `changesInWords`. */
+export const CONTACT_CHANGED = "melden bij: aangepast";
+export const contactChangedIn = (row: { after: unknown }): boolean =>
+  Object.hasOwn((row.after as object | null) ?? {}, "onsiteContact");
+
+/**
+ * What a change would do, to show somebody before they say yes. Nothing is saved, and `updateShift`
+ * looks at everything again.
+ */
+export async function previewShiftChange(args: Pick<UpdateShiftArgs, "shiftId" | "set" | "onsiteContact">) {
+  const now = new Date();
+  try {
+    const [shift] = await db.select().from(shifts).where(eq(shifts.id, args.shiftId));
+    if (!shift) throw new Refused("Deze dienst bestaat niet (meer).");
+    const standing = { shift, ...(await whoStandsOn(db, shift)) };
+    const { changed, contact, after, asked, saidYes } = await workOut(db, standing, args, now);
+    return {
+      ok: true as const,
+      before: shift,
+      after,
+      changed,
+      contactChanged: contact !== null,
+      /** Asked and no answer yet: the offer goes to them anew. */
+      asked,
+      /** Said yes to something that changes now: each of them has to be asked again. */
+      saidYes,
+      /** There is a chef on it who was confirmed to the client. */
+      booked: standing.onShift.some((p) => p.status === "confirmed"),
+      /** Why they cannot be asked again, or null. */
+      notAgain: whyNotAskAgain(firstStart(shift, after), now),
+      /** There is something in it for the client, when everybody who said yes is asked again. */
+      clientHears: forTheClient(changesForClient(shift, after, standing.client), saidYes),
+    };
+  } catch (e) {
+    if (e instanceof Refused) return { ok: false as const, error: e.message };
+    throw e;
+  }
+}
+
+const firstStart = (was: ShiftRow, now: ShiftRow) => (was.startsAt < now.startsAt ? was.startsAt : now.startsAt);
+/** A chef who was confirmed and is asked again is not certain any more, also when only the rate changes. */
+const forTheClient = (changes: string[], again: { status: string }[]): boolean =>
+  changes.length > 0 || again.some((p) => p.status === "confirmed");
+
+/** The shift with everybody on it, locked. The chefs first, as `lockForPlacement` does. */
 async function lockWithChefs(tx: TxConn, shiftId: string) {
   const live = and(eq(placements.shiftId, shiftId), inArray(placements.status, LIVE));
   const known = await tx.select({ chefId: placements.chefId }).from(placements).where(live);
-  const locked = [...new Set(known.map((p) => p.chefId))].sort();
-  for (const chefId of locked) {
-    await tx.execute(sql`select pg_advisory_xact_lock(hashtextextended(${`chef:${chefId}`}, 0))`);
-  }
+  const locked = known.map((p) => p.chefId);
+  await lockChefs(tx, locked);
   const [shift] = await tx.select().from(shifts).where(eq(shifts.id, shiftId)).for("update");
   if (!shift) throw new Refused("Deze dienst bestaat niet (meer).");
 
-  const rows = await tx
+  const people = await whoStandsOn(tx, shift, true);
+  // Somebody came on the shift after the first reading, so without a lock on that chef.
+  if (people.onShift.some((p) => LIVE.includes(p.status) && !locked.includes(p.chefId))) throw new SomebodyWasFirst();
+  return { shift, ...people };
+}
+
+async function whoStandsOn(conn: Conn, shift: ShiftRow, lock = false) {
+  const query = conn
     .select({
       id: placements.id,
       chefId: placements.chefId,
@@ -425,22 +558,20 @@ async function lockWithChefs(tx: TxConn, shiftId: string) {
       noticeSentAt: placements.lendingNoticeSentAt,
     })
     .from(placements)
-    .where(and(eq(placements.shiftId, shiftId), inArray(placements.status, [...LIVE, "completed"])))
-    .orderBy(asc(placements.id))
-    .for("update");
-  // Somebody came on the shift after the first reading, so without a lock on that chef.
-  if (rows.some((p) => LIVE.includes(p.status) && !locked.includes(p.chefId))) throw new SomebodyWasFirst();
+    .where(and(eq(placements.shiftId, shift.id), inArray(placements.status, [...LIVE, "completed"])))
+    .orderBy(asc(placements.id));
+  const rows = lock ? await query.for("update") : await query;
 
-  const [client] = await tx.select(clientAddress).from(clients).where(eq(clients.id, shift.clientId));
-  const people = await tx
-    .select({ id: chefs.id, name: chefs.fullName, employmentType: chefs.employmentType })
+  const [client] = await conn.select(clientAddress).from(clients).where(eq(clients.id, shift.clientId));
+  const people = await conn
+    .select({ id: chefs.id, name: chefs.fullName, employmentType: chefs.employmentType, email: chefs.email, userId: chefs.userId })
     .from(chefs)
     .where(inArray(chefs.id, rows.map((p) => p.chefId)));
   const onShift = rows.flatMap((p) => {
     const chef = people.find((c) => c.id === p.chefId);
-    return chef ? [{ ...p, name: chef.name, employmentType: chef.employmentType }] : [];
+    return chef ? [{ ...p, name: chef.name, employmentType: chef.employmentType, email: chef.email, userId: chef.userId }] : [];
   });
-  return { shift, client: client!, onShift };
+  return { client: client!, onShift };
 }
 
 /** Does this chef say yes to something else now? "rate": only to a lower rate. */
@@ -463,7 +594,7 @@ function refuseWrongValues(was: ShiftRow, now: ShiftRow, changed: ShiftChange[],
 
 /** Hours copy the rate when a chef is marked as done: a change after that would count for none of them. */
 async function refuseWhatIsFixed(
-  tx: TxConn,
+  conn: Conn,
   was: ShiftRow,
   now: ShiftRow,
   changed: ShiftChange[],
@@ -471,7 +602,7 @@ async function refuseWhatIsFixed(
   at: Date,
 ): Promise<void> {
   if (changed.some((c) => FIXED_AT_START.includes(c.field))) {
-    const hours = await tx.$count(shiftHours, and(eq(shiftHours.shiftId, was.id), ne(shiftHours.status, "void")));
+    const hours = await conn.$count(shiftHours, and(eq(shiftHours.shiftId, was.id), ne(shiftHours.status, "void")));
     if (hours > 0 || onShift.some((p) => p.status === "completed")) {
       throw new Refused("Er staan al uren op deze dienst, dus tijd, adres, rol en tarief staan vast. Klopt er iets niet? Pas dan de uren zelf aan bij Uren.");
     }
@@ -487,7 +618,7 @@ async function refuseWhatIsFixed(
   }
 }
 
-function refuseWithoutChoice(saidYes: Done["saidYes"], firstStart: Date, now: Date): void {
+function refuseWithoutChoice(saidYes: Done["saidYes"], earliest: Date, now: Date): void {
   const open = saidYes.filter((p) => p.choice !== "ask_again" && p.choice !== "agreed").map((p) => p.name);
   if (open.length > 0) {
     throw new Refused(
@@ -496,7 +627,7 @@ function refuseWithoutChoice(saidYes: Done["saidYes"], firstStart: Date, now: Da
     );
   }
   const again = saidYes.filter((p) => p.choice === "ask_again").map((p) => p.name);
-  const why = again.length > 0 ? whyNotAskAgain(firstStart, now) : null;
+  const why = again.length > 0 ? whyNotAskAgain(earliest, now) : null;
   if (why) throw new Refused(`Opnieuw vragen kan niet: ${why}. Bel ${listed(again)}, en kies daarna "akkoord".`, { choiceFor: again });
 }
 
@@ -565,7 +696,7 @@ async function tellAboutChange(
   const askedAgain = again.length > 0;
   const changes = changesForClient(before, after, client);
   if (request) reports.push(await request.tell({ changes, askedAgain }));
-  else if (changes.length > 0) reports.push(await tellShiftNews("shift_changed_client", { shiftId, before, askedAgain }));
+  else if (forTheClient(changes, again)) reports.push(await tellShiftNews("shift_changed_client", { shiftId, before, askedAgain }));
 
   // The client has to read before the start that a chef is lent out. A chef who is asked again gets a
   // new confirmation anyway.
@@ -597,7 +728,10 @@ async function changedMeanwhile(shiftId: string, seenAt: Date): Promise<string> 
   const by = rows
     .filter((r) => new Date((r.after as { updatedAt?: string } | null)?.updatedAt ?? r.at) > seenAt)
     .map((r) => {
-      const what = r.action === "shifts.update_notes" ? "notities" : changesInWords(changesFromLog(r)).join(", ");
+      const what =
+        r.action === "shifts.update_notes"
+          ? "notities"
+          : [...changesInWords(changesFromLog(r)), ...(contactChangedIn(r) ? [CONTACT_CHANGED] : [])].join(", ");
       return `${r.who ?? "een collega"} (${what || "gegevens"})`;
     });
   const what =

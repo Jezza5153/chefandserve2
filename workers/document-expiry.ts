@@ -30,12 +30,17 @@ const LONG_DAY = new Intl.DateTimeFormat("nl-NL", { dateStyle: "long", timeZone:
 const advice = (lastDay: string) =>
   `Geldig tot en met ${LONG_DAY.format(new Date(lastDay))}. Zet een nieuw exemplaar bij Mijn documenten.`;
 
-/** Whether a rule that is on tells this chef about this paper: it still will, or it did. Then this job is silent. */
+/**
+ * Whether a rule that is on tells this chef about this paper: it still will, or it did. Then this job is
+ * silent. A rule goes off once for a paper; when only the office heard that, this job tells the chef.
+ */
 async function toldByRule(d: { id: string; chef_id: string; type: string; last_day: string }): Promise<boolean> {
   if (process.env.REMINDERS_ENABLED !== "true") return false;
   const rules = await sql`
     SELECT 1 FROM reminder_rules r
     INNER JOIN chefs c ON c.id = ${d.chef_id}
+    LEFT JOIN reminder_sends s ON s.rule_id = r.id AND s.chef_id = c.id
+      AND s.occurrence_key IN (${d.last_day}, ${`${d.id}:${d.last_day}`})
     WHERE r.enabled AND r.notify_subject_chef
       AND ((r.channel IN ('in_app', 'both') AND c.user_id IS NOT NULL) OR (r.channel IN ('email', 'both') AND c.email IS NOT NULL))
       AND CASE r.trigger_type::text
@@ -44,12 +49,8 @@ async function toldByRule(d: { id: string; chef_id: string; type: string; last_d
         ELSE false
       END
       AND (
-        ${d.last_day}::date - r.lead_days >= (now() AT TIME ZONE 'Europe/Amsterdam')::date
-        OR EXISTS (
-          SELECT 1 FROM reminder_sends s
-          WHERE s.rule_id = r.id AND s.chef_id = c.id AND s.status = 'sent'
-            AND s.occurrence_key IN (${d.last_day}, ${`${d.id}:${d.last_day}`})
-        )
+        (s.id IS NULL AND ${d.last_day}::date - r.lead_days >= (now() AT TIME ZONE 'Europe/Amsterdam')::date)
+        OR s.detail->>'chefTold' = 'true'
       )
     LIMIT 1
   `;

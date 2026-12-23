@@ -41,7 +41,7 @@ export default async function NewChefPage() {
     const rights = await effectivePermissionKeys(session);
     const added = await createChef({ userId: session.user.id, rights, via: "office", seen: seenIn(form), fields });
     if (!added.ok) return whyNot(added);
-    redirect(answerUrl(pageOf("chef", added.id), PORTAL_ANSWERS, "saved"));
+    redirect(answerUrl(pageOf("chef", added.id), PORTAL_ANSWERS, "added"));
   }
 
   return (

@@ -81,5 +81,5 @@ test("whatever is sent in, only what we know comes out, and nothing fails", () =
   }
   const kept = cleanOrigin({ landing: "/contact-us", how: "google", email: "anna@test.example", at: "2026-12-22" });
   assert.deepEqual(kept, { landing: "/contact-us", how: "google" });
-  assert.equal(originText(kept), "pagina Contact us, gevonden via: Google");
+  assert.equal(originText(kept), "pagina Contact us, noemt zelf: Google");
 });

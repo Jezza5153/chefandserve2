@@ -294,6 +294,33 @@ test("the plan board: the drag, the publish and the confirm give the same words"
   assert.deepEqual([confirmed.confirmed, confirmed.warned.map((w) => w.label)], [1, [match!.check.warnings.join("; ")]]);
 });
 
+test("the plan board: a chef with two concepts at one time is no problem yet, and it says what publishing does with them", async () => {
+  await signIn({ role: "owner" });
+  const chef = await makeChef({ vakniveau: "sous_chef", fullName: "Twee Concepten" });
+  const clientId = (await makeClient({ companyName: "Hotel Een" })).id;
+  const [first, second] = [
+    await makeShift({ clientId, startsAt: dutch(DAY, "10:00"), endsAt: dutch(DAY, "18:00") }),
+    await makeShift({ clientId, startsAt: dutch(DAY, "12:00"), endsAt: dutch(DAY, "20:00") }),
+  ];
+  const SKIPS = /van twee concepten op dezelfde tijd gaat bij publiceren alleen de eerste weg, de tweede wordt overgeslagen/;
+  const alone = await draftChefAction({ shiftId: first.id, chefId: chef.id });
+  assert.doesNotMatch(alone.warnings.join(), SKIPS);
+
+  const [match] = await matchesForShiftAction(second.id);
+  assert.deepEqual([match!.chefId, match!.check.blockers], [chef.id, []]);
+  assert.match(match!.check.warnings.join(), /staat als concept op een andere dienst: Hotel Een/);
+  const drafted = await draftChefAction({ shiftId: second.id, chefId: chef.id });
+  assert.deepEqual([drafted.ok, drafted.blockers], [true, []]);
+  assert.match(drafted.warnings.join(), SKIPS);
+
+  const cards = await board();
+  assert.equal(times(cards, SKIPS), 2);
+  assert.doesNotMatch(cards, /Zo wordt dit niet gepubliceerd/);
+  const published = await publishWeekAction(DAY);
+  assert.deepEqual([published.published, published.skipped.map((s) => s.reason)], [1, ["conflict"]]);
+  assert.equal((await db.select().from(placements).where(eq(placements.shiftId, first.id)))[0]!.status, "proposed");
+});
+
 test("the assistant names what stands in the way first, in the words of the screens and each thing once", async (t) => {
   hardLimits(t);
   const { shift } = await tired(null);

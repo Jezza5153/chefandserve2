@@ -333,6 +333,59 @@ test("a chef with too little rest is in the list with the reason, not hidden", a
   assert.match(match!.warnings[0]!, /rust/);
 });
 
+test("a concept on another shift is something to know, never in the way of a person", async () => {
+  flags.WORKING_TIME_HARDGATE_ENABLED = "true";
+  const actor = await makeUser();
+  const [same, before] = [await makeChef({ vakniveau: "sous_chef" }), await makeChef({ vakniveau: "sous_chef" })];
+  await alsoWorks(same.id, 4, 10, "draft");
+  await alsoWorks(before.id, -12, -6, "draft");
+  const shift = await makeShift({ clientId: (await makeClient()).id, startsAt: START, headcount: 3 });
+  const list = await findMatchesForShift(shift.id);
+  for (const [chef, says] of [
+    [same, /^staat als concept op een andere dienst: Hotel Elders, wo 1 jul 14:00–20:00$/],
+    [before, /rust.*Dat komt door een concept op een andere dienst$/],
+  ] as const) {
+    const found = list.find((m) => m.chef.id === chef.id)!.findings;
+    assert.deepEqual(found.map((f) => f.weight), ["warn"]);
+    assert.match(found[0]!.label, says);
+    const drafted = await draftPlacement(shift.id, chef.id, { proposedBy: actor.id });
+    assert.ok(drafted.status === "draft" && drafted.findings.some((f) => says.test(f.label)));
+    await db.delete(placements).where(eq(placements.shiftId, shift.id));
+    assert.equal((await proposePlacement(shift.id, chef.id, { proposedBy: actor.id })).status, "proposed");
+  }
+});
+
+test("what a chef promised still counts next to a concept: an offer or a yes keeps its weight", async () => {
+  flags.WORKING_TIME_HARDGATE_ENABLED = "true";
+  const chef = await makeChef({ vakniveau: "sous_chef" });
+  const shift = await makeShift({ clientId: (await makeClient()).id, startsAt: START });
+  await alsoWorks(chef.id, -12, -6);
+  await alsoWorks(chef.id, 14, 18, "draft");
+  await alsoWorks(chef.id, 4, 10, "proposed");
+  const found = (await checkPlacement(db, shift.id, [chef.id], { alsoCount: ["draft", "proposed"] })).get(chef.id)!;
+  assert.equal(found.find((f) => f.kind === "rest")!.weight, "stop");
+  assert.equal(found.find((f) => f.kind === "overlap")!.weight, "reason");
+});
+
+test("automatic planning gives nobody a second concept at the same time, or one with too little rest", async () => {
+  const [same, before, free] = [
+    await makeChef({ vakniveau: "sous_chef" }),
+    await makeChef({ vakniveau: "sous_chef" }),
+    await makeChef({ vakniveau: "chef_de_partie" }),
+  ];
+  await alsoWorks(same.id, 4, 10, "draft");
+  await alsoWorks(before.id, -12, -6, "draft");
+  const shift = await makeShift({ clientId: (await makeClient()).id, startsAt: START });
+  for (const gate of [undefined, "true"]) {
+    flags.WORKING_TIME_HARDGATE_ENABLED = gate;
+    const res = await autofillWeek({ ...PERIOD, actorUserId: (await makeUser()).id });
+    assert.deepEqual([res.filled, res.passedOver], [1, { rest: 1 }]);
+    const mine = eq(placements.shiftId, shift.id);
+    assert.deepEqual((await db.select().from(placements).where(mine)).map((p) => p.chefId), [free.id]);
+    await db.delete(placements).where(mine);
+  }
+});
+
 test("the block list of the client is named once, whichever switch is on", async () => {
   const chef = await makeChef({ vakniveau: "sous_chef" });
   const client = await makeClient({ blockedChefIds: [chef.id] });
@@ -481,7 +534,7 @@ test("interest from a page that was open for a while is checked again, in words 
   assert.equal(await db.$count(shiftInterests), 0);
 
   await db.delete(placements);
-  await press(form);
+  assert.doesNotMatch(await redirectOf(press(form)), /claim=/);
   assert.equal(await db.$count(shiftInterests), 1);
 });
 

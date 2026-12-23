@@ -409,7 +409,7 @@ export const EVENT_LABELS: Record<NotificationEvent, string> = {
   privacy_request: "Privacyverzoek ontvangen (AVG)",
   chef_request: "In de app: chef vraagt vrij, declareert of stuurt een factuur",
   shift_alert: "In de app: vraag, interesse of melding van een chef bij een dienst, verlopen voorstel, dienst blijft open of chef lang stil",
-  client_signal: "In de app: gegevens van klant of chef klaar of onvolledig, lage beoordeling, opvallende uren",
+  client_signal: "In de app: gegevens van klant of chef klaar of onvolledig, lage beoordeling, opvallende uren, onbetaalde factuur waarover je zelf moet bellen",
   inbound_message: "In de app: mail van een chef of klant, als niemand de inbox beheert",
   assistant_alert: "In de app: assistent gepauzeerd of budget bijna op",
 };

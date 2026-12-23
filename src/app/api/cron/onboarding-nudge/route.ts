@@ -18,7 +18,7 @@ import { NextResponse } from "next/server";
 import { and, eq, gt, inArray } from "drizzle-orm";
 
 import { sweepClientOnboarding } from "@/lib/ai/read-model/client-onboarding";
-import { missingFromChef, sweepChefOnboarding } from "@/lib/ai/read-model/onboarding";
+import { missingFromChef, sweepChefOnboarding, type ChefOnboardingStatus } from "@/lib/ai/read-model/onboarding";
 import { db } from "@/lib/db/client";
 import { chefs, clients, notifications } from "@/lib/db/schema";
 import { env } from "@/lib/env";
@@ -41,6 +41,30 @@ function authorized(req: Request): boolean {
   const a = Buffer.from(header);
   const b = Buffer.from(expected);
   return a.length === b.length && timingSafeEqual(a, b);
+}
+
+/** What an ID that ran out leaves open. The chef sends a copy, and the office reads the date from it. */
+const NEW_ID = ["ID-kopie", "ID-vervaldatum"];
+
+/** What to ask the chef, or null when there is nothing to do. */
+function chefMessage(c: ChefOnboardingStatus) {
+  const missing = missingFromChef(c);
+  if (missing.length === 0) return null;
+  const newId = c.idExpired && missing.includes("ID-kopie");
+  if (newId && missing.every((field) => NEW_ID.includes(field))) {
+    // The old copies still count: this message is about the date alone, with the switch of those about papers.
+    if (c.score === 100 && env.DOCUMENT_CHEF_MESSAGES_ENABLED !== "true") return null;
+    return {
+      title: "Je ID-bewijs is verlopen",
+      body: "Zet een nieuw exemplaar bij Mijn documenten, dan kunnen we je weer inplannen.",
+      actionUrl: "/chef/documenten",
+    };
+  }
+  return {
+    title: "Maak je profiel compleet",
+    body: `Je mist nog: ${missing.join(", ")}. Vul deze aan zodat we je kunnen inplannen én uitbetalen.${newId ? " Je ID-bewijs is verlopen." : ""}`,
+    actionUrl: "/chef/onboarding",
+  };
 }
 
 /** userIds that already received a notification of `type` within the throttle window. */
@@ -86,14 +110,12 @@ export async function GET(req: Request): Promise<Response> {
     const skip = await recentlyNudged(targets, CHEF_NUDGE);
     for (const c of chefSweep) {
       const userId = userByChef.get(c.chefId);
-      const missing = missingFromChef(c);
-      if (!userId || skip.has(userId) || missing.length === 0) continue;
+      const message = chefMessage(c);
+      if (!userId || skip.has(userId) || !message) continue;
       const res = await createNotification({
         userId,
         type: CHEF_NUDGE,
-        title: "Maak je profiel compleet",
-        body: `Je mist nog: ${missing.join(", ")}. Vul deze aan zodat we je kunnen inplannen én uitbetalen.`,
-        actionUrl: "/chef/onboarding",
+        ...message,
         entityType: "chefs",
         entityId: c.chefId,
       });
@@ -144,10 +166,14 @@ export async function GET(req: Request): Promise<Response> {
       ]
         .filter(Boolean)
         .join(" · ");
+      const expired = chefSweep.filter((c) => c.idExpired).map((c) => c.chef);
+      const more = expired.length > 3 ? ` en nog ${expired.length - 3}` : "";
+      const expiredIds =
+        expired.length === 0 ? "" : ` Bij ${expired.slice(0, 3).join(", ")}${more} is het ID-bewijs verlopen.`;
       ownerNotified = await tellOffice("client_signal", {
         type: OWNER_SUMMARY,
         title: "Onboarding: openstaande gegevens",
-        body: `${parts.join(" en ")} missen nog verplichte gegevens${detail ? ` (${detail})` : ""}.`,
+        body: `${parts.join(" en ")} missen nog verplichte gegevens${detail ? ` (${detail})` : ""}.${expiredIds}`,
         actionUrl: "/admin/business",
       });
     }

@@ -341,6 +341,7 @@ export default async function ChefDetailPage({
   async function doInviteToPortal() {
     "use server";
     const session = await requirePermission("chefs", "write");
+    if (await isImpersonating()) redirect(chefUrl(id, "viewing_as"));
     const invited = await inviteChefToPortal(id, session.user.id);
     if (!invited.ok) redirect(chefUrl(id, INVITE_REFUSED[invited.code ?? "gone"]));
     // Account created — but NO email yet (two-step by design). Guide to the activate step.
@@ -368,6 +369,7 @@ export default async function ChefDetailPage({
   async function doInviteAndActivate() {
     "use server";
     const session = await requirePermission("chefs", "write");
+    if (await isImpersonating()) redirect(chefUrl(id, "viewing_as"));
     const invited = await inviteChefToPortal(id, session.user.id);
     if (!invited.ok) redirect(chefUrl(id, INVITE_REFUSED[invited.code ?? "gone"]));
     redirect(chefUrl(id, activatedAnswer(await activatePortalUser(invited.userId, session.user.id))));

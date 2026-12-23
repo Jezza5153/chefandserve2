@@ -35,6 +35,8 @@ const DEFAULTS = [
   ["webhooks_received", "90 days", "Opslagbeperking (art. 5(1)(e))", "Ruwe inkomende payloads — replay/forensics-venster."],
   ["email_events", "90 days", "Opslagbeperking (art. 5(1)(e))", "Provider-webhook events."],
   ["notifications", "1 year", "Opslagbeperking (art. 5(1)(e))", "In-app meldingen."],
+  ["ai_facts", "1 year", "Opslagbeperking (art. 5(1)(e))", "Wat kantoor liet onthouden en niet meer telt: afgewezen, vervangen, ingetrokken of verlopen."],
+  ["office_reminders", "1 year", "Opslagbeperking (art. 5(1)(e))", "Eigen herinneringen van kantoor, vanaf het afvinken. Een open herinnering blijft."],
   ["rate_limits", "7 days", "Opslagbeperking (art. 5(1)(e))", "Pseudonieme rate-limit sleutels."],
 ];
 

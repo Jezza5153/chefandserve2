@@ -39,6 +39,7 @@ export type RateLimitScope =
   | "chef_apply_ip"
   | "client_request_ip"
   | "intake_webhook_ip"
+  | "csp_report_ip"
   | "ai_chat_user"
   | "ai_feedback_user"
   | "ai_conversation_user"
@@ -174,6 +175,8 @@ export const THRESHOLDS = {
   client_request_ip: { max: 5, windowSeconds: 60 * 60 },
   // Public Jotform intake webhooks (legacy, being retired): cap injection abuse.
   intake_webhook_ip: { max: 60, windowSeconds: 60 * 60 },
+  // Reports of a browser about our own pages: one page can send a handful at once.
+  csp_report_ip: { max: 60, windowSeconds: 60 * 60 },
   // Owner AI assistant — per-user chat-request ceiling. A human types a handful per minute;
   // this stops a runaway client or over-eager loop from racking up OpenAI cost.
   ai_chat_user: { max: 30, windowSeconds: 60 },

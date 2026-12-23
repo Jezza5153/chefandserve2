@@ -21,6 +21,7 @@ import { encryptPii } from "@/lib/crypto";
 import { recordConsent } from "@/lib/consent";
 import { countingTypes, ID_COPIES, paperState } from "@/lib/domain/chef-papers";
 import { flattenFields, getPublishedForm } from "@/lib/domain/forms";
+import { tellClientsAboutLending } from "@/lib/domain/lending-news";
 import { amsterdamDayKey } from "@/lib/dutch-time";
 import { getSystemBinding } from "@/lib/forms/system-bindings";
 import { maskPiiHint, toColumnValue, toEavValue } from "@/lib/forms/serialization";
@@ -241,6 +242,7 @@ async function persist(
       tx,
     );
   });
+  if ("employmentType" in chefsUpdate) await tellClientsAboutLending(chef.id, chef.employmentType);
 }
 
 /** Save valid-so-far values as a draft. Does NOT enforce required fields. */

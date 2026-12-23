@@ -184,9 +184,12 @@ async function expandRoleUserIds(roleKeys: string[]): Promise<string[]> {
   return rows.map((r) => r.id);
 }
 
+const LONG_DAY = new Intl.DateTimeFormat("nl-NL", { dateStyle: "long", timeZone: "UTC" });
+const inWords = (dayKey: string) => LONG_DAY.format(new Date(dayKey));
+
 function emailContent(rule: Rule, c: Candidate): { subject: string; body: string } {
   const name = c.chefName ?? "een chef";
-  const when = c.targetDate;
+  const when = inWords(c.targetDate);
   switch (rule.trigger_type) {
     case "chef_birthday":
       return { subject: `🎂 ${name} is binnenkort jarig`, body: `${name} is jarig op ${when}.` };
@@ -209,7 +212,7 @@ function forTheChef(rule: Rule, c: Candidate): { subject: string; body: string; 
   if (!paper) return { ...emailContent(rule, c), path: "/chef" };
   return {
     subject: `${paper} verloopt binnenkort`,
-    body: `Zet een nieuw exemplaar bij Mijn documenten. ${paper} verloopt op ${c.targetDate}.`,
+    body: `Zet een nieuw exemplaar bij Mijn documenten. ${paper} verloopt op ${inWords(c.targetDate)}.`,
     path: "/chef/documenten",
   };
 }
@@ -292,12 +295,16 @@ async function main() {
         // sendPlainEmail never throws — it returns { ok, error }. Count failures so
         // we don't record a green 'sent' when nothing was actually delivered.
         let emailFailures = 0;
+        // `document-expiry.ts` reads this: what only the office heard, that job still tells the chef.
+        let chefTold = false;
         if (wantsEmail) {
           const html = `<div><p>${body}</p><p style="color:#888;font-size:12px">Herinnering: ${rule.name} · ${Number(rule.lead_days) || 0} dag(en) vooraf</p></div>`;
           const ownHtml = `<div><p>${own.body}</p><p><a href="${APP}${own.path}">Open de app</a></p></div>`;
           for (const to of emails) {
             const res = to === chefEmail ? await sendPlainEmail(to, own.subject, ownHtml) : await sendPlainEmail(to, subject, html);
-            if (!res.ok) {
+            if (res.ok) {
+              chefTold ||= to === chefEmail;
+            } else {
               emailFailures++;
               log(`reminders: email to ${to} failed for rule '${rule.name}': ${res.error ?? "unknown"}`);
             }
@@ -313,6 +320,7 @@ async function main() {
               VALUES (${uid}, 'reminder', ${read.subject}, ${read.body}, ${read.path}, 'reminder_rules', ${rule.id})
             `;
             inAppDelivered++;
+            chefTold ||= uid === c.chefUserId;
           }
         }
 
@@ -326,7 +334,7 @@ async function main() {
         if (emailFailures > 0 && emailDelivered === 0) failed.set(rule.name, "geen enkele mail kon weg");
         await sql`UPDATE reminder_sends
           SET status = ${status}, recipient_count = ${delivered},
-              detail = ${JSON.stringify({ emailDelivered, emailFailures, inAppDelivered })}::jsonb
+              detail = ${JSON.stringify({ emailDelivered, emailFailures, inAppDelivered, chefTold })}::jsonb
           WHERE id = ${sendId}`;
         await audit(delivered > 0 ? "reminder.fired" : "reminder.delivery_failed", "reminder_rules", rule.id, {
           chefId: c.chefId,

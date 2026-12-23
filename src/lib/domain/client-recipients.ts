@@ -105,7 +105,7 @@ export type Recipients = {
  * The addresses in a field, as they are mailed. An imported field can hold two, or a name in front:
  * sent as one address the mail service refuses it. A note such as "onbekend" holds none.
  */
-function addresses(typed: string | null | undefined): string[] {
+export function addresses(typed: string | null | undefined): string[] {
   const found = (typed ?? "").toLowerCase().split(/[\s,;<>]+/).filter(isValidEmail);
   return [...new Set(found)];
 }

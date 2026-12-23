@@ -127,6 +127,7 @@ export async function publishDraftsForPeriod(args: {
           proposedBy: args.actorUserId,
           expiresAt: null,
           seenAt: null,
+          changedFrom: null,
           updatedAt: now,
         })
         .where(and(eq(placements.id, d.placementId), eq(placements.status, "draft")))

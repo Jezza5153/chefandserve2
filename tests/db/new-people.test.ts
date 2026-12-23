@@ -431,6 +431,7 @@ test("two forms without a name are not each other", async () => {
 test("where somebody came from reads as a sentence", () => {
   assert.equal(originText({ landing: "/chef-inhuren", referrer: "google.nl" }), "pagina Chef inhuren, vanaf google.nl");
   assert.equal(originText({ landing: "/", utm_source: "nieuwsbrief", utm_campaign: "zomer" }), "de voorpagina, via nieuwsbrief, campagne zomer");
-  assert.equal(originText({ how: "aanbeveling" }), "gevonden via: Aanbeveling");
+  assert.equal(originText({ how: "telefoon" }), "Telefoon");
+  assert.equal(originText({ landing: "/chef-inhuren", how: "aanbeveling" }), "pagina Chef inhuren, noemt zelf: Aanbeveling");
   for (const unknown of [null, undefined, {}]) assert.equal(originText(unknown), null);
 });

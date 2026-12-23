@@ -1,5 +1,5 @@
 /**
- * chefs.availability — one chef's submitted availability for the coming period (owner view).
+ * chefs.availability — what is known about the days of one chef in the coming period (owner view).
  * Read-only, owner-gated (chefs.read).
  */
 import { z } from "zod";
@@ -12,7 +12,7 @@ export const chefsAvailability = defineTool({
   name: "chefs.availability",
   title: "Beschikbaarheid van een chef",
   description:
-    "De beschikbaarheid die één chef zelf heeft doorgegeven: welke dagen geblokkeerd zijn (met de reden als die er is) en welke hij als vrij heeft gemarkeerd. Geen blokkade betekent 'niet bekend', niet 'zeker vrij'. Voor 'wanneer is chef X beschikbaar / is hij zaterdag vrij'. Niet voor de vraag wie er op een dag kan (chefs.match_requirement, of shifts.suggest_chefs als de dienst er al is). Read-only.",
+    "Wat er over de beschikbaarheid van één chef bekend is: welke dagen geblokkeerd zijn (door de chef zelf, door kantoor of als goedgekeurd vrij, met de reden als die er is) en welke dagen als vrij zijn gemarkeerd. Geen blokkade betekent 'niet bekend', niet 'zeker vrij'. Voor 'wanneer is chef X beschikbaar / is hij zaterdag vrij'. Niet om een dag te wijzigen (chefs.set_availability) en niet voor de vraag wie er op een dag kan (chefs.match_requirement, of shifts.suggest_chefs als de dienst er al is). Read-only.",
   risk: "read",
   permission: { resource: "chefs", action: "read" },
   input: z.object({

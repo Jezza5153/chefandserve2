@@ -155,7 +155,7 @@
     },
     {
       "name": "chefs__availability",
-      "description": "De beschikbaarheid die één chef zelf heeft doorgegeven: welke dagen geblokkeerd zijn (met de reden als die er is) en welke hij als vrij heeft gemarkeerd. Geen blokkade betekent 'niet bekend', niet 'zeker vrij'. Voor 'wanneer is chef X beschikbaar / is hij zaterdag vrij'. Niet voor de vraag wie er op een dag kan (chefs.match_requirement, of shifts.suggest_chefs als de dienst er al is). Read-only.",
+      "description": "Wat er over de beschikbaarheid van één chef bekend is: welke dagen geblokkeerd zijn (door de chef zelf, door kantoor of als goedgekeurd vrij, met de reden als die er is) en welke dagen als vrij zijn gemarkeerd. Geen blokkade betekent 'niet bekend', niet 'zeker vrij'. Voor 'wanneer is chef X beschikbaar / is hij zaterdag vrij'. Niet om een dag te wijzigen (chefs.set_availability) en niet voor de vraag wie er op een dag kan (chefs.match_requirement, of shifts.suggest_chefs als de dienst er al is). Read-only.",
       "input_schema": {
         "type": "object",
         "properties": {
@@ -325,13 +325,13 @@
     },
     {
       "name": "chefs__find",
-      "description": "Zoekt chefs op naam of op harde eisen en geeft per chef het id dat andere tools vragen. Alle eisen samen moeten kloppen, dus zet elke eis in zijn eigen veld: 'sous-chef in Utrecht die Nederlands spreekt onder €35' wordt vakniveau=sous_chef, city=Utrecht, language=NL, maxRateCents=3500. Zonder eisen krijg je de best beoordeelde chefs. Gebruik query alleen voor losse tekst (een naam, 'sushi', een hotel waar iemand werkte); die zoekt ook in de interne notities, maar de notitie zelf komt niet mee. In notes staat wat niet gefilterd kon worden: zeg dat er altijd bij. Niet voor de vraag wie er kan werken of invallen (chefs.match_requirement, of shifts.suggest_chefs als de dienst er al is) en niet voor een vage omschrijving (chefs.semantic_search). Read-only.",
+      "description": "Zoekt chefs op naam of op harde eisen en geeft per chef het id dat andere tools vragen. Alle eisen samen moeten kloppen, dus zet elke eis in zijn eigen veld: 'sous-chef in Utrecht die Nederlands spreekt onder €35' wordt vakniveau=sous_chef, city=Utrecht, language=NL, maxRateCents=3500. Zonder eisen krijg je de best beoordeelde chefs. Gebruik query alleen voor losse tekst (een naam, 'sushi', een hotel waar iemand werkte); die zoekt ook in de interne notities, maar de notitie zelf komt niet mee. In notes staat wat niet gefilterd kon worden: zeg dat er altijd bij. Staat er bedoel_je in het antwoord, dan is niemand gevonden: vraag wie bedoeld is en zet niets klaar. Niet voor de vraag wie er kan werken of invallen (chefs.match_requirement, of shifts.suggest_chefs als de dienst er al is). Read-only.",
       "input_schema": {
         "type": "object",
         "properties": {
           "query": {
             "type": "string",
-            "description": "Losse tekst: naam, gerecht, specialiteit of eerder werkadres."
+            "description": "Losse tekst: (een deel van) de naam, gerecht, specialiteit of eerder werkadres. Elk woord moet kloppen."
           },
           "city": {
             "type": "string",
@@ -388,7 +388,7 @@
           },
           "includeInactive": {
             "type": "boolean",
-            "description": "Ook gearchiveerde chefs meenemen. Standaard nee."
+            "description": "Ook chefs die gepauzeerd, inactief of gearchiveerd zijn. Standaard nee."
           },
           "limit": {
             "type": "integer",
@@ -972,13 +972,51 @@
     },
     {
       "name": "clients__find",
-      "description": "Zoekt klanten op bedrijfsnaam, contactpersoon of stad en geeft per klant het id dat andere tools vragen. Zonder zoekterm: de klanten op naam. Voor 'wie is de contactpersoon bij klant X / welke klanten zitten in Rotterdam'. Niet voor klanten die niet meer boeken (clients.stil) of een vage omschrijving (clients.semantic_search). Read-only.",
+      "description": "Zoekt klanten op naam, contactpersoon of stad en op soort zaak, en geeft per klant het id dat andere tools vragen. Zonder zoekterm of eis: de klanten op naam. Voor 'wie is de contactpersoon bij klant X', 'welke klanten zitten in Rotterdam', 'welke fine dining hotels hebben we'. Staat er bedoel_je in het antwoord, dan is niemand gevonden: vraag wie bedoeld is en zet niets klaar. Niet voor klanten die niet meer boeken (clients.stil). Read-only.",
       "input_schema": {
         "type": "object",
         "properties": {
           "query": {
             "type": "string",
-            "description": "Bedrijfsnaam, contactpersoon of stad."
+            "description": "(Een deel van) de bedrijfsnaam, contactpersoon of stad. Elk woord moet kloppen."
+          },
+          "segment": {
+            "type": "string",
+            "enum": [
+              "casual",
+              "fine_dining",
+              "hotel",
+              "banqueting",
+              "catering",
+              "event",
+              "corporate",
+              "michelin"
+            ],
+            "description": "Soort keuken of werk."
+          },
+          "clientType": {
+            "type": "string",
+            "enum": [
+              "hotel",
+              "restaurant",
+              "beachclub",
+              "event_venue",
+              "caterer",
+              "private",
+              "corporate",
+              "other"
+            ],
+            "description": "Soort bedrijf."
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "prospect",
+              "active",
+              "paused",
+              "archived"
+            ],
+            "description": "prospect = nog geen dienst gehad, active = actief, paused = boekt nu niet, archived = gearchiveerd."
           },
           "limit": {
             "type": "integer",
@@ -1798,25 +1836,42 @@
     },
     {
       "name": "knowledge__search",
-      "description": "Doorzoekt alle notities tegelijk: over chefs en klanten, dienstomschrijvingen, afspraken en contactmomenten. Elk resultaat heeft een bron. Zoekt op betekenis als dat kan en anders op het letterlijke woord; het antwoord zegt welke van de twee het was. Voor 'wat is er afgesproken over ...', 'welke allergieën of wensen kennen we'. Niet om een chef of klant te VINDEN (chefs.find, clients.find) en niet als je al weet over wie het gaat (chefs.dossier, clients.dossier). Read-only.",
+      "description": "Doorzoekt alle notities tegelijk: over chefs en klanten, contactmomenten, hoe een chef het bij een klant deed en opmerkingen bij plaatsingen. Elk resultaat zegt over wie het gaat en van welke dag het is. Voor 'wat is er afgesproken over ...', 'welke allergieën of wensen kennen we', 'bij wie was er gedoe over parkeren'. Zoekt op woorden, niet op een hele vraag. Geef ook andere woorden voor hetzelfde: allergie, noten, dieet. Vind je niets, zeg dan niet dat het er niet is maar probeer andere woorden. Niet om een chef of klant te VINDEN (chefs.find, clients.find) en niet voor alles wat er over één persoon of zaak staat (chefs.dossier, clients.dossier). Read-only.",
       "input_schema": {
         "type": "object",
         "properties": {
-          "query": {
+          "queries": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "minLength": 2,
+              "maxLength": 80,
+              "description": "2 t/m 80 tekens."
+            },
+            "minItems": 1,
+            "maxItems": 6,
+            "description": "Een tot zes zoekwoorden of korte combinaties, elk apart: het woord zelf en andere woorden voor hetzelfde. 1 t/m 6 in de lijst."
+          },
+          "chefId": {
             "type": "string",
-            "minLength": 2,
-            "description": "Een zoekwoord of korte omschrijving. Minstens 2 tekens."
+            "minLength": 1,
+            "description": "Alleen notities over deze chef. Id (uuid), uit chefs.find. Niet leeg."
+          },
+          "clientId": {
+            "type": "string",
+            "minLength": 1,
+            "description": "Alleen notities over deze klant. Id (uuid), uit clients.find. Niet leeg."
           },
           "limit": {
             "type": "integer",
             "minimum": 1,
-            "maximum": 20,
-            "description": "Hoeveel resultaten hoogstens. Standaard 12. 1 t/m 20."
+            "maximum": 10,
+            "description": "Hoeveel resultaten hoogstens. Standaard 10. 1 t/m 10."
           }
         },
         "additionalProperties": false,
         "required": [
-          "query"
+          "queries"
         ]
       }
     },
@@ -2360,7 +2415,7 @@
     },
     {
       "name": "shifts__create",
-      "description": "Maakt een nieuwe dienst aan voor een klant. De dienst komt als 'open' in de planning; stel daarna chefs voor met shifts.suggest_chefs. Niemand krijgt bericht. Voor 'maak vrijdag een dienst aan bij hotel X'. Niet om een bestaande dienst te veranderen (shifts.update). Bevestiging vereist.",
+      "description": "Maakt een nieuwe dienst aan voor een klant. De dienst komt als 'open' in de planning; stel daarna chefs voor met shifts.suggest_chefs. Adres, contactpersoon op de werkplek en kledingeis komen vanzelf van de klant: geef ze alleen als ze voor deze dienst anders zijn. Niemand krijgt bericht. Voor 'maak vrijdag een dienst aan bij hotel X'. Niet om een bestaande dienst te veranderen (shifts.update). Een aanvraag uit de inbox blijft hierna open staan: die verwerkt iemand van kantoor met 'Maak dienst' op de aanvraag. Bevestiging vereist.",
       "input_schema": {
         "type": "object",
         "properties": {
@@ -2405,11 +2460,26 @@
           },
           "city": {
             "type": "string",
-            "description": "Plaats van de dienst."
+            "description": "Plaats van de dienst. Geef die bij elk adres dat je geeft, en als de plaats anders is dan bij de klant."
           },
           "location": {
             "type": "string",
-            "description": "Adres of locatie van de dienst."
+            "description": "Adres van de dienst. Alleen als het anders is dan bij de klant."
+          },
+          "onsiteContactName": {
+            "type": "string",
+            "maxLength": 200,
+            "description": "Bij wie de chef zich meldt. Alleen als dat voor deze dienst iemand anders is. Hoogstens 200 tekens."
+          },
+          "onsiteContactPhone": {
+            "type": "string",
+            "maxLength": 40,
+            "description": "Telefoonnummer van die persoon. Hoogstens 40 tekens."
+          },
+          "clientReference": {
+            "type": "string",
+            "maxLength": 60,
+            "description": "Ordernummer van de klant, voor op de factuur. Hoogstens 60 tekens."
           },
           "notes": {
             "type": "string",
@@ -2612,7 +2682,7 @@
     },
     {
       "name": "shifts__update",
-      "description": "Past een BESTAANDE dienst aan: tijden, functie, aantal plekken, tarieven, plaats, adres of kenmerken. Geef alleen de velden die veranderen. Kan alleen zolang er nog GEEN chef bevestigd is, en niet als een chef al ja zei op andere tijden, een ander adres, een andere functie of een hoger tarief. Dan doet iemand van kantoor het op de pagina 'Dienst wijzigen'. Een chef die nog niet heeft geantwoord, krijgt een nieuw voorstel. Een verzoek van een klant blijft hierna open staan (clients.decide_shift_request). Voor 'zet die dienst een uur later / maak er 2 plekken van'. Niet voor een nieuwe dienst (shifts.create) en niet om een dienst af te zeggen: dat doet iemand op de dienstpagina. Bevestiging vereist.",
+      "description": "Past een BESTAANDE dienst aan: tijden, functie, aantal plekken, tarieven, plaats, adres, contactpersoon, ordernummer of kenmerken. Geef alleen de velden die veranderen. Een chef die al ja zei op andere tijden, een ander adres, een andere functie of een hoger tarief, wordt opnieuw gevraagd en staat tot het nieuwe ja niet vast. Op de kaart staat wie dat zijn. Kan opnieuw vragen niet, dan hoor je waarom en doet iemand van kantoor het op de pagina 'Dienst wijzigen'. Een chef die nog niet heeft geantwoord, krijgt een nieuw voorstel. Een verzoek van een klant blijft hierna open staan (clients.decide_shift_request). Voor 'zet die dienst een uur later / maak er 2 plekken van'. Niet voor een nieuwe dienst (shifts.create) en niet om een dienst af te zeggen: dat doet iemand op de dienstpagina. Bevestiging vereist.",
       "input_schema": {
         "type": "object",
         "properties": {
@@ -2673,6 +2743,21 @@
             "type": "string",
             "description": "Nieuw adres van de dienst."
           },
+          "onsiteContactName": {
+            "type": "string",
+            "maxLength": 200,
+            "description": "Bij wie de chef zich meldt, voor deze dienst. Hoogstens 200 tekens."
+          },
+          "onsiteContactPhone": {
+            "type": "string",
+            "maxLength": 40,
+            "description": "Telefoonnummer van die persoon. Hoogstens 40 tekens."
+          },
+          "clientReference": {
+            "type": "string",
+            "maxLength": 60,
+            "description": "Ordernummer van de klant, voor op de factuur. Hoogstens 60 tekens."
+          },
           "dressCode": {
             "type": "string",
             "maxLength": 200,
@@ -2723,6 +2808,10 @@
           "startFlexible": {
             "type": "boolean",
             "description": "Mag de starttijd schuiven."
+          },
+          "askAgain": {
+            "type": "string",
+            "description": "Laat leeg. Hier komen de namen van de chefs die al ja zeiden en opnieuw worden gevraagd, zoals ze op de kaart staan."
           }
         },
         "additionalProperties": false,

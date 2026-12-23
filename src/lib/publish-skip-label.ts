@@ -1,4 +1,5 @@
 /** What the office reads after a week was published, confirmed or planned by a program. */
+import type { Finding } from "@/lib/domain/placement-guard";
 import type { PassedOver } from "@/lib/domain/roster-autofill";
 
 /** " 3 overgeslagen (Naam, Naam: reden; Naam: reden)." Each reason once. Empty without rows. */
@@ -7,6 +8,13 @@ export function namedRows(rows: { chefName: string; label: string }[], what: str
   const names = new Map<string, Set<string>>();
   for (const { chefName, label } of rows) names.set(label, (names.get(label) ?? new Set<string>()).add(chefName));
   return ` ${rows.length} ${what} (${[...names].map(([label, who]) => `${[...who].join(", ")}: ${label}`).join("; ")}).`;
+}
+
+/** What publishing does with a concept while the chef has another one at that time. Next to the other warnings. */
+export function twoConcepts(findings: Finding[]): string[] {
+  return findings.some((f) => f.concept && f.kind === "overlap")
+    ? ["van twee concepten op dezelfde tijd gaat bij publiceren alleen de eerste weg, de tweede wordt overgeslagen"]
+    : [];
 }
 
 type Why = keyof PassedOver;

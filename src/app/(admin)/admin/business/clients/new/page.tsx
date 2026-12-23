@@ -40,7 +40,7 @@ export default async function NewClientPage({ searchParams }: { searchParams: Pr
     const rights = await effectivePermissionKeys(session);
     const added = await createClient({ userId: session.user.id, rights, via: "office", seen: seenIn(form), fields });
     if (!added.ok) return whyNot(added);
-    redirect(forShift ? `${NEW_SHIFT_FOR}${added.id}` : answerUrl(pageOf("client", added.id), PORTAL_ANSWERS, "saved"));
+    redirect(forShift ? `${NEW_SHIFT_FOR}${added.id}` : answerUrl(pageOf("client", added.id), PORTAL_ANSWERS, "added"));
   }
 
   return (

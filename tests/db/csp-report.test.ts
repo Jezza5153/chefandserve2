@@ -112,3 +112,11 @@ test("a body that keeps coming is not read to the end", async () => {
   assert.deepEqual(await sent("", { body, duplex: "half" } as RequestInit), []);
   assert.ok(pieces < 50, `${pieces} pieces`);
 });
+
+test("one sender can keep us busy for a while, not for ever, and is not in the way of another one", async () => {
+  const from = (ip: string) => ({ headers: { "x-forwarded-for": ip } });
+  let rows = await sent(legacy(), from("192.0.2.1"));
+  while (rows.length < 60) rows = await sent(legacy(), from("192.0.2.1"));
+  assert.equal((await sent(legacy(), from("192.0.2.1"))).length, 60);
+  assert.equal((await sent(legacy(), from("192.0.2.2"))).length, 61);
+});

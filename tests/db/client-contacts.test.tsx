@@ -320,6 +320,24 @@ test("add, change and remove a contact: the answer says where the mail goes now"
   assert.equal((await db.select().from(users)).length, 1, "a contact gets no login");
 });
 
+test("an address that another client has is saved, and the page names that client", async () => {
+  await signIn({ role: "owner" });
+  const save = async (email: string) => {
+    const client = await makeClient({ email: "main@test.invalid" });
+    const to = await press(client.id, "save", { role: "finance", seen: "", name: "Fien Test", email, mail: "on" });
+    assert.match(to, /ok=contact_saved/, email);
+    assert.equal((await listContacts(client.id)).length, 1);
+    return read(client.id, Object.fromEntries(new URL(to, "https://app.test.invalid").searchParams));
+  };
+  await makeClient({ companyName: "Hotel Zuid", email: "zuid@test.invalid" });
+  const west = await makeClient({ companyName: "Hotel West" });
+  await addContact(west.id, "planning", { email: "plan@test.invalid" });
+
+  assert.match(await save("Zuid@Test.invalid"), /opgeslagen\. .*Let op: dit e-mailadres staat ook bij Hotel Zuid \(zelfde e-mailadres\)\. Klopt dat, dan hoef je niets te doen\./);
+  assert.match(await save("plan@test.invalid"), /staat ook bij Hotel West \(een contactpersoon heeft dit e-mailadres\)/);
+  assert.doesNotMatch(await save("fien@test.invalid"), /staat ook bij/);
+});
+
 test("a mistake is named and saves nothing", async () => {
   await signIn({ role: "owner" });
   const client = await makeClient();

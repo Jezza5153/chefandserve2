@@ -454,7 +454,11 @@ test("while looking along as somebody else, the destructive buttons say why they
   cookieJar.set("cs_impersonate_target", "somebody");
   cookieJar.set("cs_impersonate_actor", me.id);
   assert.equal(codeOf(await press(shiftPage, { prop: "cancelShift" }, { shiftId: shift.id })), "viewing-as");
-  for (const page of [chefPage, clientPage]) assert.equal(codeOf(await press(page, { prop: "doDisablePortal" })), "viewing_as");
+  for (const page of [chefPage, clientPage]) {
+    for (const prop of ["doDisablePortal", "doInviteToPortal", "doInviteAndActivate"]) {
+      assert.equal(codeOf(await press(page, { prop })), "viewing_as", prop);
+    }
+  }
   const colleague = { name: "Nieuwe Collega", email: "nieuw@test.invalid" };
   assert.equal(await send(teamPage, { button: "Uitnodigen" }, { ...colleague, roleKey: "planner" }), PORTAL_ANSWERS.viewing_as.text);
   assert.equal(await send(newUserPage, { button: "Verstuur uitnodiging" }, { ...colleague, role: "owner" }), PORTAL_ANSWERS.viewing_as.text);

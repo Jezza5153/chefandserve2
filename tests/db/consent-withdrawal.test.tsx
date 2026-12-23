@@ -2,15 +2,17 @@
 import assert from "node:assert/strict";
 import { afterEach, beforeEach, test } from "node:test";
 
+import { sql } from "drizzle-orm";
 import { cookies } from "next/headers";
 
 import { db } from "@/lib/db/client";
 import { auditLog, consentLog, emailMessages, privacyRequests } from "@/lib/db/schema";
+import type { TxConn } from "@/lib/db/tx";
 import { env } from "@/lib/env";
 
 import { useDatabase } from "../_support/db";
 import { redirectOf, signIn } from "../_support/factories";
-import { cookieJar, mails, revalidated, stubModule } from "../_support/preload";
+import { cookieJar, mails, revalidated, stubModule, transaction } from "../_support/preload";
 import { show, words } from "./_chef-portal";
 
 /** The page of the pretend request, as the middleware passes it on. */
@@ -99,6 +101,33 @@ test("the office hears it as a privacy request, once", async () => {
   assert.match(request!.reason!, /akkoord op het gebruik van gegevens ingetrokken/);
   assert.equal(mails.length, 1);
   assert.equal((await db.select().from(emailMessages)).length, mails[0]!.to.length);
+});
+
+test("two tabs in the same instant take it back once, and the office hears it once", async () => {
+  await agree(await login("client"), "client");
+  const { press } = await section("client");
+  const run = transaction.run;
+  let turns = 0;
+  transaction.run = async (fn) => {
+    // The other tab is done just before this one gets its turn.
+    if (++turns > 1) return run(fn);
+    await press!();
+    return run(async (tx) => {
+      const answer = await fn(tx);
+      const { rows } = await (tx as TxConn).execute(sql`select count(*)::int as n from pg_locks where locktype = 'advisory'`);
+      assert.deepEqual(rows, [{ n: 1 }], "looking and storing are one turn");
+      return answer;
+    });
+  };
+  try {
+    await press!();
+  } finally {
+    transaction.run = run;
+  }
+  assert.ok(turns > 1);
+  assert.equal((await db.select().from(consentLog)).filter((r) => r.documentKey.endsWith(":ingetrokken")).length, 2);
+  assert.equal((await db.select().from(privacyRequests)).length, 1);
+  assert.equal(mails.length, 1);
 });
 
 test("who took it back can agree again", async () => {

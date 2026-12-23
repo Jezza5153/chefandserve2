@@ -2,7 +2,8 @@
 import assert from "node:assert/strict";
 import { afterEach, beforeEach, test } from "node:test";
 
-import { eq, sql } from "drizzle-orm";
+import { eq, sql, type SQL } from "drizzle-orm";
+import { PgDialect } from "drizzle-orm/pg-core";
 
 import { placementsConfirm, placementsPropose } from "@/lib/ai/tools/placements";
 import { db } from "@/lib/db/client";
@@ -19,7 +20,7 @@ import {
 } from "@/lib/db/schema";
 import { withTx } from "@/lib/db/tx";
 import { draftPlacement, proposePlacement } from "@/lib/domain/matching";
-import { checkPlacement, lockForPlacement } from "@/lib/domain/placement-guard";
+import { checkPlacement, lockChefs, lockForPlacement } from "@/lib/domain/placement-guard";
 import { transitionPlacement } from "@/lib/domain/placement-transition";
 import { confirmAcceptedForPeriod, publishDraftsForPeriod } from "@/lib/domain/roster-publish";
 import {
@@ -37,6 +38,7 @@ import { makeChef, makeClient, makePlacement, makeShift, makeUser, signIn } from
 import { mails, mailService, transaction } from "../_support/preload";
 
 useDatabase();
+const pg = new PgDialect();
 const flags = env as Record<string, unknown>;
 beforeEach(() => void (flags.EMERGENCY_CLAIM_ENABLED = "true"));
 afterEach(() => {
@@ -210,6 +212,20 @@ test("the check holds the chef and the shift until the change is saved", async (
     assert.notEqual(row!.shift, "0");
   });
   assert.deepEqual(await db.select({ n: locks }).from(shifts), [{ n: 0 }]);
+});
+
+test("several chefs are held one by one in a fixed order, each of them once", async () => {
+  const taken: string[] = [];
+  await withTx(async (tx) => {
+    const watched = new Proxy(tx, {
+      get: (from, name) =>
+        name === "execute" ? (query: SQL) => (taken.push(...(pg.sqlToQuery(query).params as string[])), from.execute(query)) : Reflect.get(from, name),
+    });
+    await lockChefs(watched, ["b", "a", "b", "c"]);
+    const { rows } = await tx.execute(sql`select count(*)::int as n from pg_locks where locktype = 'advisory'`);
+    assert.deepEqual(rows, [{ n: 3 }]);
+  });
+  assert.deepEqual(taken, ["chef:a", "chef:b", "chef:c"]);
 });
 
 test("the office can confirm one chef too many with a reason, and that is on record", async () => {

@@ -92,6 +92,7 @@ export async function transitionPlacement(args: {
         respondedAt: ["accepted", "rejected"].includes(args.newStatus) ? now : undefined,
         confirmedAt: args.newStatus === "confirmed" ? now : undefined,
         cancelledAt: args.newStatus === "cancelled" ? now : undefined,
+        changedFrom: null,
         updatedAt: now,
       })
       .where(and(eq(placements.id, args.placementId), eq(placements.status, before.status)))

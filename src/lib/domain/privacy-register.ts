@@ -10,6 +10,7 @@
 import { and, asc, eq, getTableColumns, inArray, isNotNull, ne, or, sql, type SQL } from "drizzle-orm";
 import { getTableConfig, type PgColumn, type PgTable } from "drizzle-orm/pg-core";
 
+import { TAKEN_BACK } from "@/lib/consent-keys";
 import { decryptPii } from "@/lib/crypto";
 import { db } from "@/lib/db/client";
 import * as t from "@/lib/db/schema";
@@ -373,7 +374,7 @@ export const REGISTER: Rule[] = [
     erase: emptied(t.clientSubmissions, { rawPayload: REMOVED_PAYLOAD }, ["triagedAt", "convertedToClientId", "convertedToShiftId", "cancelledByClientAt"]),
     own: ["companyName", "contactName", "email", "phone"],
     show: ["companyName", "contactName", "email", "phone", "roleRequested", "segment", "dateNeeded", "headcount", "location", "notes", "clientReference", "origin", "createdAt"],
-    hidden: LOG_HIDDEN,
+    hidden: "Het formulier zoals het binnenkwam is bij aanvragen niet opgenomen: daarin kunnen de naam en het nummer van een contactpersoon op locatie staan.",
   },
 
   /* The chef. */
@@ -859,8 +860,21 @@ export const REGISTER: Rule[] = [
     rows: ofUser(t.consentLog.userId),
     erase: null,
     asIs: true,
-    keep: { why: "Bewijs dat je toestemming gaf, met datum en netwerkadres.", basis: PROOF },
-    show: ["documentKey", "acceptedAt", "ip", "userAgent"],
+    keep: { why: "Bewijs dat je toestemming gaf of weer introk, met datum en netwerkadres.", basis: PROOF },
+    show: async (p) => {
+      const rows = await db
+        .select()
+        .from(t.consentLog)
+        .where(oneOf(t.consentLog.userId, p.userIds))
+        .orderBy(asc(t.consentLog.acceptedAt));
+      return rows.map(({ documentKey, acceptedAt, ip, userAgent }) => ({
+        documentKey: documentKey.replace(TAKEN_BACK, ""),
+        answer: documentKey.endsWith(TAKEN_BACK) ? "Akkoord ingetrokken" : "Akkoord gegeven",
+        at: acceptedAt,
+        ip,
+        userAgent,
+      }));
+    },
   },
   {
     table: t.users,

@@ -577,7 +577,8 @@ export function applyFavoriteBlockedOrder<T extends { chef: { id: string }; scor
  * Find the best chefs for a shift. Filters out:
  *   - Inactive / archived / soft-deleted chefs
  *   - Chefs who cannot work on the day of the shift, or are on another shift at that time.
- *     A concept there counts as well; `alsoCount` adds offers.
+ *     A concept there only warns. A program that plans asks for more with `alsoCount`: then what
+ *     it counts leaves a chef out, concepts included.
  *   - Chefs already placed on this shift (no double-rows)
  *
  * Everything else the check finds stays in the list, with a warning.
@@ -696,7 +697,7 @@ export async function findMatchesForShift(
   for (const chef of candidateChefs) {
     if (placedSet.has(chef.id)) continue;
     const findings = checked.get(chef.id) ?? [];
-    if (findings.some((f) => f.kind === "away" || f.kind === "overlap")) continue;
+    if (findings.some((f) => f.kind === "away" || (f.kind === "overlap" && (!f.concept || options.alsoCount)))) continue;
 
     const v = vakniveauScore(chef.vakniveau, shift.roleNeeded);
     const s = segmentScore(chef.segments, shift.segment);

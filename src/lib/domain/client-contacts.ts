@@ -13,13 +13,14 @@ import { withTx, type TxConn } from "@/lib/db/tx";
 import {
   CLIENT_NOTIFICATION_PREFS,
   EVENT_ROLE_MAP,
+  addresses,
   resolveRecipients,
   type ClientContactRole,
   type ClientEmailEvent,
   type Recipients,
 } from "@/lib/domain/client-recipients";
+import { findSame, matchText, type Rights } from "@/lib/domain/new-people";
 import { env } from "@/lib/env";
-import { isValidEmail } from "@/lib/forms/validation";
 import { changedFields, typedFields } from "@/lib/typed-fields";
 
 /* ----- who gets which mail ------------------------------------------------ */
@@ -108,6 +109,19 @@ export async function listContacts(clientId: string): Promise<ClientContact[]> {
   return db.select().from(clientContacts).where(eq(clientContacts.clientId, clientId)).orderBy(asc(clientContacts.role));
 }
 
+/**
+ * Which other clients have the address of this contact, or null. Hotels of one group can share an address
+ * and a typing mistake looks the same, so it is said and never refused.
+ */
+export async function alsoElsewhere(contact: ClientContact | undefined, rights: Rights): Promise<string | null> {
+  if (!contact) return null;
+  const same = await findSame("client", { email: contact.email }, rights);
+  const others = same.filter((match) => match.record && match.id !== contact.clientId);
+  if (others.length === 0) return null;
+  const names = others.map((match) => matchText("client", match)).join(" en ");
+  return `Let op: dit e-mailadres staat ook bij ${names}. Klopt dat, dan hoef je niets te doen.`;
+}
+
 export type ContactInList = {
   clientId: string;
   client: string;
@@ -124,10 +138,6 @@ export type ContactInList = {
   takesInvoicesFrom: string | null;
   changedAt: Date;
 };
-
-/** The addresses in a field, as `resolveRecipients` reads them: an imported field can hold two. */
-const addressesIn = (typed: string | null) =>
-  (typed ?? "").toLowerCase().split(/[\s,;<>]+/).filter(isValidEmail);
 
 /**
  * The contacts of every client, or of one, with what `resolveRecipients` sends them. In one query:
@@ -148,11 +158,11 @@ export async function allContacts(clientId?: string): Promise<ContactInList[]> {
     .where(and(isNull(clients.deletedAt), clientId ? eq(clients.id, clientId) : undefined))
     .orderBy(asc(clients.companyName), asc(clients.id), asc(clientContacts.role));
   return rows.map(({ contact, client, email, billingEmail, prefs }) => {
-    const mine = addressesIn(contact.email);
+    const mine = addresses(contact.email);
     const reached = contact.receivesNotifications && mine.length > 0;
     const off = (event: ShownEvent) =>
       CLIENT_NOTIFICATION_PREFS.some((pref) => pref.event === event) && (prefs as Record<string, boolean> | null)?.[event] === false;
-    const usual = [billingEmail, email].map(addressesIn).find((found) => found.length > 0) ?? [];
+    const usual = [billingEmail, email].map(addresses).find((found) => found.length > 0) ?? [];
     const takesInvoices = reached && EVENT_ROLE_MAP.invoice_sent.includes(contact.role);
     // One address too many counts as well: somebody reads the invoices who is not on the client page.
     const differs = usual.length > 0 && [...usual, ...mine].some((address) => !usual.includes(address) || !mine.includes(address));

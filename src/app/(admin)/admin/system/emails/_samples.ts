@@ -18,6 +18,7 @@ export type TemplateKey =
   | "shift-confirmed-client"
   | "shift-confirmed-client-proposal"
   | "portal-invite"
+  | "document-refused"
   | "invoice";
 
 const APP = process.env.NEXT_PUBLIC_APP_URL ?? "https://app.chefandserve.nl";
@@ -72,6 +73,12 @@ export const sampleProps = {
     recipientName: "Sander Bakker",
     recipientKind: "chef" as const,
     loginUrl: `${APP}/login`,
+  },
+  "document-refused": {
+    chefName: "Sander Bakker",
+    kind: "Certificaat",
+    reason: "Niet goed leesbaar. De onderste regel staat er niet op.",
+    pageUrl: `${APP}/chef/documenten`,
   },
   invoice: {
     view: invoiceView(

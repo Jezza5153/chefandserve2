@@ -64,6 +64,6 @@ test("the page of a chef says where the chef came from, and nothing when that is
   await signIn({ role: "owner" });
   const read = async (id: string) =>
     words(await show(await ChefPage({ params: Promise.resolve({ id }), searchParams: Promise.resolve({}) }), "/admin"));
-  assert.match(await read((await makeChef({ origin: { how: "telefoon" } })).id), /Kwam binnen via: gevonden via: Telefoon/);
+  assert.match(await read((await makeChef({ origin: { how: "telefoon" } })).id), /Kwam binnen via: Telefoon/);
   assert.doesNotMatch(await read((await makeChef()).id), /Kwam binnen via/);
 });

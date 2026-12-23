@@ -9,9 +9,9 @@ import { and, eq, inArray, isNull } from "drizzle-orm";
 import { db } from "@/lib/db/client";
 import { chefDocuments, chefs } from "@/lib/db/schema";
 import type { TxConn } from "@/lib/db/tx";
-import { countingTypes, idWithOffice, type DocumentType, type Paper } from "@/lib/domain/chef-papers";
+import { countingTypes, idWithOffice, paperState, type DocumentType, type Paper } from "@/lib/domain/chef-papers";
 import { getOnboardingReadiness } from "@/lib/domain/profile-completeness";
-import { amsterdamDayKey } from "@/lib/dutch-time";
+import { addDaysToKey, amsterdamDayKey } from "@/lib/dutch-time";
 import { env } from "@/lib/env";
 
 /** Exported so the deployability gate (P3a) reuses the EXACT readiness inputs. */
@@ -63,9 +63,14 @@ export type ChefPapers = {
   counting: ReadonlySet<DocumentType>;
   /** A copy of an ID is there, but the office has to look at it before it counts. */
   idWithOffice: boolean;
+  /** The chef sent the next ID, which the office did not look at yet, also when older copies still count. */
+  newId: boolean;
 };
 
-const NO_PAPERS: ChefPapers = { counting: new Set(), idWithOffice: false };
+/** So long before the last day of an ID the chef reads that a new one is needed (`idExpiringSoon`). A copy from before that is of the old one. */
+const NEXT_ID_DAYS = 60;
+
+const NO_PAPERS: ChefPapers = { counting: new Set(), idWithOffice: false, newId: false };
 
 /** The papers of each chef, as they count today. Every chef that was asked for is in the answer. */
 export async function chefPapers(
@@ -80,17 +85,28 @@ export async function chefPapers(
       type: chefDocuments.type,
       status: chefDocuments.status,
       expiresAt: chefDocuments.expiresAt,
+      createdAt: chefDocuments.createdAt,
+      idLastDay: chefs.idExpiresAt,
     })
     .from(chefDocuments)
+    .innerJoin(chefs, eq(chefs.id, chefDocuments.chefId))
     .where(and(inArray(chefDocuments.chefId, [...out.keys()]), isNull(chefDocuments.deletedAt)))
     .orderBy(chefDocuments.createdAt, chefDocuments.id);
-  const byChef = new Map<string, Paper[]>();
+  const byChef = new Map<string, (Paper & { createdAt: Date; idLastDay: string | null })[]>();
   for (const { chefId, ...paper } of docs) byChef.set(chefId, [...(byChef.get(chefId) ?? []), paper]);
 
   const today = amsterdamDayKey(new Date());
   for (const [chefId, papers] of byChef) {
     const counting = countingTypes(papers, today, { onlyChecked: env.DOCUMENT_REVIEW_REQUIRED === "true" });
-    out.set(chefId, { counting, idWithOffice: idWithOffice(papers, counting, today) });
+    const next = papers.filter(
+      ({ idLastDay, createdAt, ...p }) =>
+        idLastDay && amsterdamDayKey(createdAt) >= addDaysToKey(idLastDay, -NEXT_ID_DAYS) && paperState(p, today) === "open",
+    );
+    out.set(chefId, {
+      counting,
+      idWithOffice: idWithOffice(papers, counting, today),
+      newId: idWithOffice(next, NO_PAPERS.counting, today),
+    });
   }
   return out;
 }
@@ -112,11 +128,19 @@ function statusOf(c: ChefRow, papers: ChefPapers): ChefOnboardingStatus {
   return { chefId: c.id, chef: c.fullName, missing: missingCritical, ...r, idWithOffice: papers.idWithOffice };
 }
 
+/** An ID that ran out has to come again, so its date and copy are missing. A new one that was sent waits for the office. */
+function withExpiredId(status: ChefOnboardingStatus, newId: boolean): ChefOnboardingStatus {
+  if (!status.idExpired) return status;
+  const idWithOffice = status.idWithOffice || newId;
+  const again = idWithOffice ? ["ID-kopie"] : ["ID-vervaldatum", "ID-kopie"];
+  return { ...status, idWithOffice, ready: false, missing: [...new Set([...status.missing, ...again])] };
+}
+
 /** What to ask the chef for: not what already waits for the office. */
 export const missingFromChef = (status: Pick<ChefOnboardingStatus, "missing" | "idWithOffice">): string[] =>
   status.missing.filter((field) => !(field === "ID-kopie" && status.idWithOffice));
 
-/** All ACTIVE chefs that are not yet onboarding-complete, least-complete first. Labels only. */
+/** All ACTIVE chefs who miss something or whose ID ran out, least-complete first. Labels only. */
 export async function sweepChefOnboarding(): Promise<ChefOnboardingStatus[]> {
   const rows = (await db
     .select(CHEF_COLS)
@@ -126,7 +150,7 @@ export async function sweepChefOnboarding(): Promise<ChefOnboardingStatus[]> {
 
   const papers = await chefPapers(rows.map((r) => r.id));
   return rows
-    .map((c) => statusOf(c, papers.get(c.id)!))
+    .map((c) => withExpiredId(statusOf(c, papers.get(c.id)!), papers.get(c.id)!.newId))
     .filter((x) => !x.ready)
     .sort((a, b) => a.score - b.score);
 }

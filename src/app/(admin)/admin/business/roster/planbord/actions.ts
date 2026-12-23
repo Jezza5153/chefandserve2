@@ -27,6 +27,7 @@ import {
   type PublishResult,
 } from "@/lib/domain/roster-publish";
 import { hasPermission, requirePermission } from "@/lib/permissions";
+import { twoConcepts } from "@/lib/publish-skip-label";
 import { getAmsterdamWeekRange } from "@/lib/roster-format";
 
 const PLANBORD_PATH = "/admin/business/roster/planbord";
@@ -43,8 +44,9 @@ export async function draftChefAction(input: {
     ...(input.matchScore != null ? { matchScore: input.matchScore } : {}),
   });
   revalidatePath(PLANBORD_PATH);
-  const { blockers, warnings } = officeVerdict("findings" in res ? res.findings : [], null);
-  return { ok: res.status === "draft", status: res.status, blockers, warnings };
+  const findings = "findings" in res ? res.findings : [];
+  const { blockers, warnings } = officeVerdict(findings, null);
+  return { ok: res.status === "draft", status: res.status, blockers, warnings: [...warnings, ...twoConcepts(findings)] };
 }
 
 /** Pull a concept back off the board. Atomic — can never touch a published row. */

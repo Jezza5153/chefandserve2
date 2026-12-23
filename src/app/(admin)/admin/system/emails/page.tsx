@@ -58,6 +58,13 @@ const TEMPLATES: Array<{
       "Verstuurd wanneer chef of klant toegang krijgt tot het portal.",
   },
   {
+    key: "document-refused",
+    label: "Document niet goedgekeurd → chef",
+    subject: "Een document is niet goedgekeurd — Chef & Serve",
+    description:
+      "Verstuurd naar de chef als kantoor een document afkeurt, met het soort document en de reden. Alleen als berichten over documenten aan staan.",
+  },
+  {
     key: "invoice",
     label: "Factuur → klant",
     subject: "Factuur 2026-0012, ordernummer PO-4711 — te voldoen vóór 15 juli 2026",

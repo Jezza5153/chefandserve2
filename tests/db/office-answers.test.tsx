@@ -233,7 +233,8 @@ test("the page with the mails says when each goes out, and that there are more",
   assert.match(text, /Shift bevestigd, voor de klant \(voorstel\)[^→]*→ [^.]*Nog niet verstuurd/);
   // Every mail on the page can be opened.
   const mailsOnPage = [...html.matchAll(/<iframe src="\/api\/admin\/emails\/([^"]+)"/g)].map((m) => m[1]!);
-  assert.equal(new Set(mailsOnPage).size, 6, "six different ones");
+  assert.equal(new Set(mailsOnPage).size, mailsOnPage.length, "each of them once");
+  assert.ok(mailsOnPage.includes("document-refused"));
   for (const template of mailsOnPage) {
     const response = await previewMail(new NextRequest(`${APP}/api/admin/emails/${template}`), { params: Promise.resolve({ template }) });
     assert.equal(response.status, 200, template);

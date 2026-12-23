@@ -2,11 +2,12 @@
 import assert from "node:assert/strict";
 import { afterEach, test } from "node:test";
 
-import { and, asc, eq } from "drizzle-orm";
+import { and, asc, eq, sql } from "drizzle-orm";
 
 import ClientRequestPage from "@/app/(client)/client/request/page";
 import { db } from "@/lib/db/client";
 import { clientSubmissions, notifications, privacyErasureTombstones } from "@/lib/db/schema";
+import type { TxConn } from "@/lib/db/tx";
 import { requestDetailRows } from "@/lib/domain/portal-request-details";
 import { isErasedResubmission, tombstoneHash } from "@/lib/domain/privacy-subject";
 import { cancelClientSubmission } from "@/lib/domain/shift-change-requests";
@@ -15,7 +16,7 @@ import { invalidateCache } from "@/lib/notifications";
 
 import { useDatabase } from "../_support/db";
 import { makeClient, redirectOf, signIn } from "../_support/factories";
-import { mails } from "../_support/preload";
+import { mails, transaction } from "../_support/preload";
 import { show, words } from "./_chef-portal";
 import { actionOn, form, textOf } from "./_hours";
 
@@ -96,6 +97,30 @@ test("the same request from a second tab, or filled in again after going back, i
   assert.equal((await requests(client.id)).length, 3);
   await login({ companyName: client.companyName });
   assert.equal(await ask(), "/client/request?ok=1");
+});
+
+test("the same request from two tabs in the same instant is sent once", async () => {
+  const owner = await office();
+  const { client } = await login();
+  const [first, second] = [await openForm(), await openForm()];
+  // The first tab is done just before the second one gets its turn to look and to store.
+  const run = transaction.run;
+  transaction.run = async (fn) => {
+    transaction.run = run;
+    assert.equal(await redirectOf(first.press(ROLE)), "/client/request?ok=1");
+    return run(async (tx) => {
+      const answer = await fn(tx);
+      const { rows } = await (tx as TxConn).execute(sql`select count(*)::int as n from pg_locks where locktype = 'advisory'`);
+      assert.deepEqual(rows, [{ n: 1 }], "looking and storing are one turn");
+      return answer;
+    });
+  };
+  try {
+    assert.match((await second.press(ROLE)) as string, /al verstuurd.*Mijn aanvragen/);
+  } finally {
+    transaction.run = run;
+  }
+  assert.deepEqual([(await requests(client.id)).length, mails.length, (await bells(owner.id)).length], [1, 1, 1]);
 });
 
 test("a form that was changed in between is a request of its own", async () => {

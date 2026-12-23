@@ -61,7 +61,7 @@ test("a chef is added with what was typed, and nobody is told or invited", async
   });
   const [chef, ...more] = await db.select().from(chefs);
   assert.equal(more.length, 0);
-  assert.equal(to, `/admin/business/chefs/${chef!.id}?ok=saved`);
+  assert.equal(to, `/admin/business/chefs/${chef!.id}?ok=added`);
   const { fullName, email, phone, city, vakniveau, segments, hourlyRateMinCents, hourlyRateMaxCents, origin, status, userId, createdBy } = chef!;
   assert.deepEqual(
     { fullName, email, phone, city, vakniveau, segments, hourlyRateMinCents, hourlyRateMaxCents, origin, status, userId, createdBy },
@@ -112,7 +112,7 @@ test("the way back is one known place, whatever stands in the address", async ()
     ["Brasserie Beuk", "/admin/system/users"],
   ] as const) {
     const { to } = await add(await NewClientPage(search({ terug })), { companyName });
-    assert.match(to!, /^\/admin\/business\/clients\/[0-9a-f-]+\?ok=saved$/);
+    assert.match(to!, /^\/admin\/business\/clients\/[0-9a-f-]+\?ok=added$/);
   }
 });
 
@@ -164,7 +164,7 @@ test("another way to write the name is a question too, and a client that was rem
   for (const companyName of ["hotel linde bv", "LINDE", "Linde, Hotel."]) {
     assert.deepEqual((await add(page, { companyName })).answer?.same?.map((m) => m.name), ["Hotel Linde B.V."], companyName);
   }
-  assert.match((await add(page, { companyName: "Zaal Wilg", email: "wilg@test.invalid" })).to!, /ok=saved/);
+  assert.match((await add(page, { companyName: "Zaal Wilg", email: "wilg@test.invalid" })).to!, /ok=added/);
 });
 
 test("somebody with a request in the inbox is added once: the inbox then asks whether it is the same one", async () => {
@@ -173,7 +173,7 @@ test("somebody with a request in the inbox is added once: the inbox then asks wh
     .insert(clientSubmissions)
     .values({ externalId: "k-1", rawPayload: {}, companyName: "Hotel Linde", email: "info@test.invalid" })
     .returning();
-  assert.match((await add(await NewClientPage(search()), { companyName: "Hotel Linde", email: "info@test.invalid" })).to!, /ok=saved/);
+  assert.match((await add(await NewClientPage(search()), { companyName: "Hotel Linde", email: "info@test.invalid" })).to!, /ok=added/);
   const rights = new Set(["clients.read", "clients.write"]);
   const converted = await convertClientSubmission(request!.id, { userId: user.id, rights, via: "office" });
   assert.ok(!converted.ok && converted.reason === "same");

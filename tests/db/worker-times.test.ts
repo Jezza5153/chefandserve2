@@ -12,6 +12,7 @@ import {
   chefDocuments,
   chefSubmissions,
   clientMetricsDaily,
+  clients,
   notifications,
   reminderRules,
   roles,
@@ -19,7 +20,8 @@ import {
   shiftTemplates,
   userRoles,
 } from "@/lib/db/schema";
-import { addDaysToKey, amsterdamDayKey, formatDutchTime, parseDutchDateTime, weekdayOfKey } from "@/lib/dutch-time";
+import { createShift } from "@/lib/domain/shifts";
+import { addDaysToKey, amsterdamDayKey, formatDutchDay, formatDutchTime, parseDutchDateTime, weekdayOfKey } from "@/lib/dutch-time";
 
 import { useDatabase } from "../_support/db";
 import { makeChef, makeClient, makeShift, makeUser } from "../_support/factories";
@@ -112,7 +114,7 @@ test("a reminder about a certificate names its Dutch day", async (t) => {
   await run(t, "reminders");
   assert.equal((await certificate.told()).length, 1);
   const [told] = await db.select().from(notifications);
-  assert.ok(told!.body!.endsWith(`verloopt op ${day(5)}.`), told!.body!);
+  assert.ok(told!.body!.endsWith(`verloopt op ${formatDutchDay(day(5), { dateStyle: "long" })}.`), told!.body!);
 });
 
 test("a repeating shift for today is made today, on the Dutch day", async (t) => {
@@ -162,6 +164,88 @@ test("a repeating shift in the night the clock changes ends at the time the form
   // The clock goes forward.
   assert.equal(await lasts(23, "17:00", "03:00"), 9);
   assert.equal(await lasts(23, "23:00", "07:00"), 7);
+});
+
+test("a repeating shift gets what the same shift by hand gets", async (t) => {
+  await db.insert(businessSettings).values({
+    key: "rate_card",
+    value: { sous_chef: { klantCents: 4550, chefCents: 3010 }, commis: { klantCents: 3500, chefCents: 0 } },
+  });
+  const planner = await makeUser();
+  const at17 = { startsAt: at(1, "17:00"), endsAt: at(1, "23:00") };
+  const what = ({ location, city, dressCode, clientRateCents, chefRateCents, onsiteContactName }: typeof shifts.$inferSelect) => ({
+    location, city, dressCode, clientRateCents, chefRateCents, onsiteContactName,
+  });
+  const both = async (
+    client: Parameters<typeof makeClient>[0],
+    rates: Partial<typeof shiftTemplates.$inferInsert> = {},
+    roleNeeded: "sous_chef" | "commis" = "sous_chef",
+  ) => {
+    const { id: clientId } = await makeClient({ contactName: "Receptie", ...client });
+    const template = { dayOfWeek: weekdayOfKey(day(1)), startsAtTime: "17:00", endsAtTime: "23:00", generateHorizonDays: 1 };
+    await db.insert(shiftTemplates).values({ clientId, roleNeeded, ...template, ...rates });
+    await run(t, "generate-recurring-shifts");
+    const hand = await createShift({ clientId, roleNeeded, ...at17, ...rates, createdBy: planner.id });
+    assert.ok(hand.ok);
+    const made = await db.select().from(shifts).where(eq(shifts.clientId, clientId));
+    assert.equal(made.length, 2);
+    const repeating = made.find((s) => s.sourceTemplateId)!;
+    assert.deepEqual(what(repeating), what(made.find((s) => !s.sourceTemplateId)!));
+    return repeating;
+  };
+  const usual = await both({ address: "Kade 1\nIngang B", city: "Utrecht", dressCodeDefault: "Witte buis" });
+  assert.deepEqual(
+    [usual.location, usual.city, usual.dressCode, usual.clientRateCents, usual.chefRateCents],
+    ["Kade 1, Ingang B", "Utrecht", "Witte buis", 4550, 3010],
+  );
+  const own = await both({ address: "Kade 1", shiftAddress: "Achterom 2" }, { clientRateCents: 5000 });
+  assert.deepEqual([own.location, own.clientRateCents, own.chefRateCents], ["Achterom 2", 5000, 3010]);
+  // A role with half a price on the card has no standard price.
+  assert.equal((await both({}, {}, "commis")).clientRateCents, null);
+});
+
+test("a repeating shift is made once, however often the job runs, and what the office changed stays", async (t) => {
+  const client = await makeClient({ address: "Kade 1", city: "Utrecht" });
+  const [template] = await db
+    .insert(shiftTemplates)
+    .values({
+      clientId: client.id,
+      roleNeeded: "sous_chef",
+      dayOfWeek: weekdayOfKey(day(1)),
+      startsAtTime: "17:00",
+      endsAtTime: "01:00",
+      generateHorizonDays: 200,
+    })
+    .returning();
+  await run(t, "generate-recurring-shifts");
+  const made = await db.select().from(shifts);
+  assert.equal(new Set(made.map((s) => s.sourceTemplateDate)).size, made.length);
+  assert.ok(made.length >= 28);
+  await db.update(shifts).set({ location: "Plein 3" }).where(eq(shifts.id, made[0]!.id));
+  await db.update(clients).set({ address: "Nieuwe Kade 8" });
+  // As if the job ran again the next day.
+  await db.update(shiftTemplates).set({ lastGeneratedAt: null }).where(eq(shiftTemplates.id, template!.id));
+  await run(t, "generate-recurring-shifts");
+  const now = await db.select().from(shifts);
+  assert.equal(now.length, made.length);
+  assert.equal(now.find((s) => s.id === made[0]!.id)!.location, "Plein 3");
+  assert.equal(now.filter((s) => s.location === "Kade 1").length, made.length - 1);
+});
+
+test("a removed client gets no new shifts, and the others do", async (t) => {
+  const [gone, here] = [await makeClient({ deletedAt: new Date() }), await makeClient()];
+  for (const client of [gone, here]) {
+    await db.insert(shiftTemplates).values({
+      clientId: client.id,
+      roleNeeded: "sous_chef",
+      dayOfWeek: weekdayOfKey(day(1)),
+      startsAtTime: "17:00",
+      endsAtTime: "23:00",
+      generateHorizonDays: 1,
+    });
+  }
+  await run(t, "generate-recurring-shifts");
+  assert.deepEqual((await db.select().from(shifts)).map((s) => s.clientId), [here.id]);
 });
 
 test("the weekly mail is about seven whole days, and compares them with the seven before", async (t) => {

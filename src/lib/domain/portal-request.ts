@@ -11,12 +11,12 @@
  */
 import { createHash, randomUUID } from "node:crypto";
 
-import { and, desc, eq, gt, inArray, like, notInArray, notLike } from "drizzle-orm";
+import { and, desc, eq, gt, inArray, like, notInArray, notLike, sql } from "drizzle-orm";
 
 import { recordAuditCore, stampFromRequest } from "@/lib/audit";
 import { db } from "@/lib/db/client";
 import { clients, clientSubmissions } from "@/lib/db/schema";
-import { withTx } from "@/lib/db/tx";
+import { withTx, type TxConn } from "@/lib/db/tx";
 import { shiftAddress } from "@/lib/domain/chef-today";
 import { keptApart, tellPrivacyAboutReturn } from "@/lib/domain/erased-resubmission";
 import { MAX_ORDER_NUMBER } from "@/lib/domain/invoice-lines";
@@ -249,36 +249,39 @@ export async function createPortalRequest(args: {
     resource: "client_submissions",
     after: { clientId: client.id, roleNeeded: role, segment, headcount, startDate, endDate, recurring, occurrences: days.length },
   });
-  /** The ids of the new requests. Empty: they were here before. */
-  const store = (externalIds: string[]) =>
-    withTx(async (tx) => {
-      const made = await tx
-        .insert(clientSubmissions)
-        .values(requests.map((request, i) => ({ ...request, externalId: externalIds[i]! })))
-        .onConflictDoNothing({ target: [clientSubmissions.source, clientSubmissions.externalId] })
-        .returning({ id: clientSubmissions.id });
-      if (made[0]) await recordAuditCore({ ...audit, resourceId: made[0].id }, tx);
-      return made.map((row) => row.id);
-    });
 
   // Within the ids of this client, so nobody can take an id of somebody else.
   const typedId = String(form.get("formId") ?? "");
   const thisForm = `portal-${client.id}-${/^[0-9a-f-]{36}$/.test(typedId) ? typedId : randomUUID()}`;
   const same = createHash("sha256").update(JSON.stringify(requests)).digest("hex").slice(0, 16);
-  if (await sentInAnotherForm(client.id, thisForm, same)) {
+  const stored = await withTx(async (tx): Promise<{ id: string } | "was here" | "sent twice"> => {
+    // One at a time for each client: two tabs can send in the same instant.
+    await tx.execute(sql`select pg_advisory_xact_lock(hashtextextended(${`portal-request:${client.id}`}, 0))`);
+    if (await sentInAnotherForm(tx, client.id, thisForm, same)) return "sent twice";
+    for (let turn = 1; ; turn++) {
+      const externalIds = requests.map((_, i) => `${thisForm}-${turn}-${same}-${i}`);
+      const [made] = await tx
+        .insert(clientSubmissions)
+        .values(requests.map((request, i) => ({ ...request, externalId: externalIds[i]! })))
+        .onConflictDoNothing({ target: [clientSubmissions.source, clientSubmissions.externalId] })
+        .returning({ id: clientSubmissions.id });
+      if (made) {
+        await recordAuditCore({ ...audit, resourceId: made.id }, tx);
+        return made;
+      }
+      // Withdrawn in the meantime, and sent again: then the client does want it.
+      if (!(await areClosed(tx, externalIds))) return "was here";
+    }
+  });
+  if (stored === "was here") return { ok: true, days: days.length };
+  if (stored === "sent twice") {
     return {
       ok: false,
       error:
         "Precies deze aanvraag heb je het afgelopen uur al verstuurd. Hij staat bij Mijn aanvragen. Heb je nog iemand nodig? Verander dan het aantal personen, of zet in de opmerking wat er anders is.",
     };
   }
-  let id: string | undefined;
-  for (let turn = 1; !id; turn++) {
-    const externalIds = requests.map((_, i) => `${thisForm}-${turn}-${same}-${i}`);
-    [id] = await store(externalIds);
-    // Withdrawn in the meantime, and sent again: then the client does want it.
-    if (!id && !(await areClosed(externalIds))) return { ok: true, days: days.length };
-  }
+  const { id } = stored;
 
   const roleWords = requestRoleLabel(role);
   const times = requestTimes(details);
@@ -333,8 +336,8 @@ export async function createPortalRequest(args: {
 }
 
 /** The same request, from another form of this client, that the office still has. */
-async function sentInAnotherForm(clientId: string, thisForm: string, same: string): Promise<boolean> {
-  const rows = await db
+async function sentInAnotherForm(tx: TxConn, clientId: string, thisForm: string, same: string): Promise<boolean> {
+  const rows = await tx
     .select({ id: clientSubmissions.id })
     .from(clientSubmissions)
     .where(
@@ -351,8 +354,8 @@ async function sentInAnotherForm(clientId: string, thisForm: string, same: strin
   return rows.length > 0;
 }
 
-async function areClosed(externalIds: string[]): Promise<boolean> {
-  const rows = await db
+async function areClosed(tx: TxConn, externalIds: string[]): Promise<boolean> {
+  const rows = await tx
     .select({ status: clientSubmissions.status })
     .from(clientSubmissions)
     .where(and(eq(clientSubmissions.source, "client_portal"), inArray(clientSubmissions.externalId, externalIds)));

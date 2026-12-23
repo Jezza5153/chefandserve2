@@ -12,7 +12,7 @@ export const FOUND_US: Record<string, string> = {
   anders: "Anders",
 };
 
-/** "pagina Chef inhuren, vanaf google.nl", or null when we do not know. */
+/** "pagina Chef inhuren, vanaf google.nl, noemt zelf: Google", or null when we do not know. */
 export function originText(origin: Origin | null | undefined): string | null {
   if (!origin) return null;
   const page = origin.landing?.split(/[?#]/)[0]!.replace(/^\/+|\/+$/g, "").replace(/-/g, " ");
@@ -22,9 +22,11 @@ export function originText(origin: Origin | null | undefined): string | null {
     origin.referrer && `vanaf ${origin.referrer}`,
     advert && `via ${advert}`,
     origin.utm_campaign && `campagne ${origin.utm_campaign}`,
-    origin.how && `gevonden via: ${FOUND_US[origin.how] ?? origin.how}`,
-  ];
-  return parts.filter(Boolean).join(", ") || null;
+  ].filter(Boolean);
+  const how = origin.how && (FOUND_US[origin.how] ?? origin.how);
+  // The screens say "Kwam binnen via" in front of it, so an answer on its own needs no words around it.
+  if (how) parts.push(parts.length > 0 ? `noemt zelf: ${how}` : how);
+  return parts.join(", ") || null;
 }
 
 /** `source` of an application or request. */
