@@ -21,7 +21,7 @@ import {
   shiftHourSurcharges,
   surchargeRules,
 } from "@/lib/db/schema";
-import { approveHoursBulk, type BulkApproval } from "@/lib/domain/hours";
+import { approveHoursBulk, approveHoursRow, type BulkApproval } from "@/lib/domain/hours";
 import { voidHours } from "@/lib/domain/hours-admin";
 import { addDaysToKey, amsterdamDayKey, dutchInputValue } from "@/lib/dutch-time";
 
@@ -75,8 +75,26 @@ for (const missing of [{ chefRateCents: 0 }, { clientRateCents: 0 }]) {
 test("approving by hand, without the client's signature, refuses a missing rate too", async () => {
   await signIn({ role: "owner" });
   const job = await makeWorkedJob({ status: "submitted", clientRateCents: 0 });
-  assert.match((await pressOnDetail(job.hours.id, "finalizeHours")).text, /Er ontbreekt een tarief/);
+  const finalize = async (hoursId: string, reason: string) => actionOn(await detail(hoursId), "finalizeHours")(null, form({ hoursId, reason }));
+  assert.match(String(await finalize(job.hours.id, "Manager belde")), /Er ontbreekt een tarief/);
   assert.equal(await statusOf(job.hours.id), "submitted");
+
+  // And it needs a reason, which stays with the hours.
+  const good = await makeWorkedJob({ status: "submitted" });
+  assert.match(String(await finalize(good.hours.id, " ja ")), /minstens 5 tekens/);
+  assert.equal(await statusOf(good.hours.id), "submitted");
+  assert.match(await redirectOf(finalize(good.hours.id, "Manager belde")), /ok=approved/);
+  assert.equal((await rowOf(good.hours.id)).unsignedReason, "Manager belde");
+  assert.match(read(await detail(good.hours.id)), /Goedgekeurd zonder handtekening van de klant\. Reden: Manager belde/);
+  const [log] = await db.select().from(auditLog).where(eq(auditLog.action, "shift_hours.admin_approved"));
+  assert.equal((log!.after as { unsignedReason: string }).unsignedReason, "Manager belde");
+});
+
+test("a client who signed in the meantime needs no reason, so none is kept", async () => {
+  const owner = await signIn({ role: "owner" });
+  const job = await signed();
+  assert.deepEqual(await approveHoursRow({ hoursId: job.hours.id, approverUserId: owner.id, unsignedReason: "Manager belde" }), { ok: true });
+  assert.equal((await rowOf(job.hours.id)).unsignedReason, null);
 });
 
 test("a rate that is cleared at the last moment still stops the approval", async (t) => {
@@ -199,7 +217,7 @@ test("hours sent back from the detail page: both sides hear the reason and the d
 async function edit(job: Awaited<ReturnType<typeof signed>>, more: Record<string, string>) {
   const { hours } = job;
   return pressOnDetail(hours.id, "editHours", {
-    startedAt: dutchInputValue(hours.startedAt), endedAt: dutchInputValue(hours.endedAt), breakMinutes: String(hours.breakMinutes), ...more,
+    startedAt: dutchInputValue(hours.startedAt), endedAt: dutchInputValue(hours.endedAt), breakMinutes: String(hours.breakMinutes), reason: "Afgesproken", ...more,
   });
 }
 const rowOf = async (id: string) => (await db.select().from(shiftHours).where(eq(shiftHours.id, id)))[0]!;
@@ -224,13 +242,13 @@ test("the signature stays when the client agreed, and the log says who and when"
   const page = await detail(job.hours.id);
   const half = await actionOn(page, "editHours")(
     null,
-    form({ hoursId: job.hours.id, startedAt: "2026-10-12T10:00", endedAt: "2026-10-12T17:30", signed: "agreed", agreedBy: "", agreedOn: "" }),
+    form({ hoursId: job.hours.id, startedAt: "2026-10-12T10:00", endedAt: "2026-10-12T17:30", reason: "Afgesproken", signed: "agreed", agreedBy: "", agreedOn: "" }),
   );
   assert.match(String(half), /Wie is akkoord: vul dit veld in\. Op welke dag: vul dit veld in\./);
   for (const agreedOn of [addDaysToKey(amsterdamDayKey(new Date()), 1), "2026-02-30"]) {
     const answer = await actionOn(page, "editHours")(
       null,
-      form({ hoursId: job.hours.id, startedAt: "2026-10-12T10:00", endedAt: "2026-10-12T17:30", signed: "agreed", agreedBy: "Bedrijfsleider", agreedOn }),
+      form({ hoursId: job.hours.id, startedAt: "2026-10-12T10:00", endedAt: "2026-10-12T17:30", reason: "Afgesproken", signed: "agreed", agreedBy: "Bedrijfsleider", agreedOn }),
     );
     assert.match(String(answer), /Op welke dag: kies vandaag of een dag die geweest is\./, agreedOn);
   }
@@ -509,7 +527,7 @@ test("a rate is typed with a comma, and a mistake is named and saves nothing", a
       null,
       form({
         hoursId: job.hours.id, startedAt: "2026-10-12T10:00", endedAt: "2026-10-12T18:00",
-        breakMinutes: "30", chefRateEur: "28,00", clientRateEur: "45,00", ...fields,
+        breakMinutes: "30", chefRateEur: "28,00", clientRateEur: "45,00", reason: "Tarief", ...fields,
       }),
     );
   const now = async () => {
@@ -518,6 +536,8 @@ test("a rate is typed with a comma, and a mistake is named and saves nothing", a
   };
 
   const before = await now();
+  assert.match(String(await save({ reason: "", chefRateEur: "29,00" })), /Reden: vul dit veld in/);
+  assert.match(String(await save({ reason: "ja", chefRateEur: "29,00" })), /reden van minimaal 3 tekens/);
   const answer = String(await save({ breakMinutes: "half uur", chefRateEur: "28.5.0", clientRateEur: "0" }));
   for (const field of ["Pauze (minuten): ", "Cheftarief per uur: ", "Klanttarief per uur: "]) assert.ok(answer.includes(field), answer);
   assert.deepEqual(await now(), before);

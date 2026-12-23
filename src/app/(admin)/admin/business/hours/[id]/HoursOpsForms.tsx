@@ -87,6 +87,10 @@ export function HoursCorrectForm({
       </p>
       <FigureFields {...figures} />
       <label className="block">
+        <span className={FIELD_LABEL}>Reden (voor het kantoor)</span>
+        <input name="reason" required minLength={3} maxLength={1000} className={fieldClass} />
+      </label>
+      <label className="block">
         <span className={FIELD_LABEL}>Interne notitie (optioneel)</span>
         <textarea
           name="adminNotes"
@@ -109,6 +113,35 @@ export function HoursCorrectForm({
           Annuleer
         </button>
       </div>
+    </AnswerForm>
+  );
+}
+
+/** The client did not sign, so somebody of the office says why it is right after all. */
+export function HoursFinalizeForm({ hoursId, finalizeAction }: { hoursId: string; finalizeAction: AnswerAction }) {
+  return (
+    <AnswerForm action={finalizeAction} className="max-w-xl space-y-3">
+      <input type="hidden" name="hoursId" value={hoursId} />
+      <label className="block">
+        <span className={FIELD_LABEL}>Waarom zonder handtekening van de klant?</span>
+        <input
+          name="reason"
+          required
+          minLength={5}
+          maxLength={1000}
+          placeholder="Bijv. ‘Bedrijfsleider gaf telefonisch akkoord.’"
+          className={`${fieldClass} placeholder-ink-500`}
+        />
+      </label>
+      <button
+        type="submit"
+        className="rounded-full bg-emerald-600 px-6 py-3 font-ui text-[11px] font-medium uppercase tracking-[0.18em] text-white hover:bg-emerald-700"
+      >
+        ✓ Goedkeuren zonder handtekening
+      </button>
+      <p className="text-xs text-ink-500">
+        Payroll, meldingen en mails gaan net als bij een normale goedkeuring. De reden blijft bij de uren staan.
+      </p>
     </AnswerForm>
   );
 }

@@ -219,7 +219,7 @@ export const correctionsAreTold = (): boolean => env.HOURS_CORRECTION_NOTICE_ENA
 type Side = keyof HoursAmounts;
 
 /** Something in the times or in the amount of this side is different now. */
-function changedFor(side: Side, was: HoursFigures & HoursAmounts, now: HoursFigures & HoursAmounts): boolean {
+export function changedFor(side: Side, was: HoursFigures & HoursAmounts, now: HoursFigures & HoursAmounts): boolean {
   return (
     was[side] !== now[side] ||
     was.workedMinutes !== now.workedMinutes ||
@@ -320,6 +320,15 @@ async function surchargesToday({ shiftId, credited }: CurrentHours, worked: Work
   return {
     chefCents: sumOf(found, (s) => s.chefAmountCents),
     clientCents: credited.rulesCents + sumOf(found.filter((s) => !credited.rules.includes(s.code)), (s) => s.clientAmountCents),
+  };
+}
+
+/** What hours that are not approved yet come to, with the surcharge that the approval adds. */
+export async function amountsWhenApproved(hours: CurrentHours, worked: Worked = hours): Promise<HoursAmounts> {
+  const surcharge = await surchargesToday(hours, worked, db);
+  return {
+    chefCents: computeChefAmountCents(worked.workedMinutes, worked.chefRateCents) + surcharge.chefCents,
+    clientCents: computeChefAmountCents(worked.workedMinutes, worked.clientRateCents) + surcharge.clientCents,
   };
 }
 

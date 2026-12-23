@@ -92,8 +92,8 @@ test("client details with mistakes are not saved, and every mistake is named", a
   const saved = async () => (await db.select().from(clients).where(eq(clients.id, client.id)))[0]!;
 
   const answer = await save({ companyName: " ", email: "geen adres", billingEmail: "ook@niet", paymentTermsDays: "twee weken" });
-  for (const field of ["Bedrijfsnaam", "E-mail", "Factuur-e-mail", "Betalingstermijn"]) assert.ok(answer.includes(`${field}: `), field);
-  assert.match(await save({ paymentTermsDays: "121" }), /^Betalingstermijn: vul een heel getal in van 0 tot en met 120\.$/);
+  for (const field of ["Bedrijfsnaam", "E-mail", "Factuur-e-mail", "Betalingstermijn (dagen)"]) assert.ok(answer.includes(`${field}: `), field);
+  assert.match(await save({ paymentTermsDays: "121" }), /^Betalingstermijn \(dagen\): vul een heel getal in van 0 tot en met 120\.$/);
   assert.deepEqual(await saved(), client);
 
   assert.equal(codeOf(await save({ email: "Info@Test.invalid", paymentTermsDays: "0" })), "saved");

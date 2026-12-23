@@ -11,10 +11,9 @@
  *     are corrected in `hours-corrections.ts`.
  *   - voidHours: a no-show / cancelled-after-completion row → 'void'.
  *
- * Finalize/override-approve reuses `approveHoursRow` (hours.ts) with a widened
- * `fromStatuses` set, so the admin can approve a row that never went through
- * chef-submit + client-sign (e.g. the chef won't act and the admin enters the
- * hours on their behalf). All side-effects (payroll outbox + notify + email)
+ * Approving without a signature reuses `approveHoursRow` (hours.ts) with a reason, so the
+ * admin can approve a row that never went through chef-submit + client-sign (e.g. the chef
+ * won't act and the admin enters the hours on their behalf). All side-effects (payroll outbox + notify + email)
  * stay identical to the normal approve path.
  *
  * Every write here is atomic (withTx) + audited. Auth is the CALLER's job
@@ -192,9 +191,13 @@ export async function adminEditHours(args: {
   chefRateCents?: number;
   clientRateCents?: number;
   adminNotes?: string | null;
+  /** For the office itself, in the audit log: chef and client do not read it. */
+  reason: string;
   /** Only looked at when the client has to say something about the change. Left out: sign again. */
   signed?: SignedChoice;
-}): Promise<{ ok: true; signAgain: boolean } | { ok: false; reason: "end-before-start" | "stale-or-locked" }> {
+}): Promise<{ ok: true; signAgain: boolean } | { ok: false; reason: "end-before-start" | "reason-too-short" | "stale-or-locked" }> {
+  const reason = args.reason.trim().slice(0, 1000);
+  if (reason.length < 3) return { ok: false, reason: "reason-too-short" };
   if (args.endedAt.getTime() <= args.startedAt.getTime()) {
     return { ok: false, reason: "end-before-start" };
   }
@@ -260,6 +263,7 @@ export async function adminEditHours(args: {
         after: {
           ...(auditBase.after as object),
           ...change,
+          reason,
           ...(signAgain ? { status: "submitted" } : {}),
           ...(agreed ? { clientAgreed: { who: agreed.who, when: agreed.when } } : {}),
         },

@@ -157,6 +157,8 @@ export type ApprovalRefusal =
   | "deviates"
   | "chef_note"
   | "client_note"
+  /** The client did not sign, and nobody wrote why it is right. */
+  | "no_reason"
   | "stale"
   | "failed";
 
@@ -171,6 +173,8 @@ export function approvalRefusedText(reason: ApprovalRefusal): string {
       return "De chef heeft er een opmerking bij gezet. Open het uurbriefje en lees die eerst.";
     case "client_note":
       return "De klant heeft er een opmerking bij gezet. Open het uurbriefje en lees die eerst.";
+    case "no_reason":
+      return "Schrijf in minstens 5 tekens waarom deze uren goed zijn zonder handtekening van de klant.";
     case "stale":
       return "De status is intussen veranderd. Kijk eerst hoe de uren er nu voor staan.";
     case "failed":

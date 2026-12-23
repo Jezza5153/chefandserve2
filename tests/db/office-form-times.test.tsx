@@ -88,7 +88,7 @@ async function workedHours(startedAt: Date, endedAt: Date) {
   });
   const page = () => HoursPage({ params: Promise.resolve({ id: hours.id }), searchParams: search });
   const correct = async (fields: Record<string, string>) =>
-    send(await page(), { prop: "editAction" }, { hoursId: hours.id, breakMinutes: "0", ...fields });
+    send(await page(), { prop: "editAction" }, { hoursId: hours.id, breakMinutes: "0", reason: "De klant belde", ...fields });
   const saved = async () => (await db.select().from(shiftHours).where(eq(shiftHours.id, hours.id)))[0]!;
   const answer = (code: string) => `/admin/business/hours/${hours.id}?ok=${code}`;
   return { page, correct, saved, answer };

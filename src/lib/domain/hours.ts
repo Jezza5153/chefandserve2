@@ -14,7 +14,7 @@
  * Auth is the CALLER's responsibility — these helpers do not check roles.
  */
 
-import { and, asc, eq, inArray, ne } from "drizzle-orm";
+import { and, asc, eq, inArray, ne, sql } from "drizzle-orm";
 
 import { db } from "@/lib/db/client";
 import { recordAuditCore, stampFromRequest } from "@/lib/audit";
@@ -80,7 +80,7 @@ export function deviations(row: HoursOnShift): string[] {
  */
 export function hoursRemark(
   row: HoursToReview,
-): Exclude<ApprovalRefusal, "stale" | "failed"> | null {
+): "no_rate" | "deviates" | "chef_note" | "client_note" | null {
   if (!row.chefRateCents || !row.clientRateCents) return "no_rate";
   if (deviations(row).length > 0) return "deviates";
   if (row.chefNotes?.trim()) return "chef_note";
@@ -255,6 +255,9 @@ export async function submitHours(args: {
   return { ok: true };
 }
 
+/** Not signed by the client, and not final either. */
+export const UNSIGNED: readonly HoursStatus[] = ["draft", "submitted", "client_rejected", "admin_rejected"];
+
 /**
  * Approve a single shift_hours row. Atomic. Idempotent on outbox.
  * Every approve button uses this, so every approval has the same checks and mails.
@@ -264,16 +267,14 @@ export async function approveHoursRow(args: {
   hoursId: string;
   approverUserId: string;
   /**
-   * Source statuses the row may be in to approve. Default: only `client_signed`
-   * (the normal flow). Admin finalize/override widens this so a row that never
-   * went through chef-submit + client-sign can still be approved (admin enters
-   * the hours on the chef's behalf). All side-effects stay identical.
+   * Why the hours are approved although the client did not sign. Without it only signed hours can be
+   * approved. The rest goes the same. It is kept with the hours, unless the client did sign.
    */
-  fromStatuses?: readonly HoursStatus[];
-}): Promise<{ ok: true } | { ok: false; reason: "no_rate" | "stale" }> {
-  const allowedFrom: HoursStatus[] = args.fromStatuses
-    ? [...args.fromStatuses]
-    : ["client_signed"];
+  unsignedReason?: string;
+}): Promise<{ ok: true } | { ok: false; reason: "no_rate" | "no_reason" | "stale" }> {
+  const unsignedReason = args.unsignedReason?.trim();
+  if (unsignedReason !== undefined && unsignedReason.length < 5) return { ok: false, reason: "no_reason" };
+  const allowedFrom: HoursStatus[] = ["client_signed", ...(unsignedReason ? UNSIGNED : [])];
 
   // K3 money guard: approving a row with a missing/zero chef OR client rate would book
   // €0 to payroll + invoicing — refuse it (the rate must be fixed first). The office can
@@ -304,6 +305,7 @@ export async function approveHoursRow(args: {
         status: "admin_approved",
         adminApprovedAt: new Date(),
         adminApprovedBy: args.approverUserId,
+        ...(unsignedReason && { unsignedReason: sql`case when ${shiftHours.status} = 'client_signed' then null else ${unsignedReason}::text end` }),
         updatedAt: new Date(),
       })
       .where(
@@ -325,9 +327,11 @@ export async function approveHoursRow(args: {
         workedMinutes: shiftHours.workedMinutes,
         chefRateCents: shiftHours.chefRateCents,
         clientRateCents: shiftHours.clientRateCents,
+        unsignedReason: shiftHours.unsignedReason,
       });
     if (!row) return null; // stale — no audit, commit a no-op tx
-    await recordAuditCore({ ...auditBase, resourceId: row.id }, tx);
+    const why = row.unsignedReason && { unsignedReason: row.unsignedReason };
+    await recordAuditCore({ ...auditBase, resourceId: row.id, ...(why && { after: { ...(auditBase.after as object), ...why } }) }, tx);
     return { row, surcharges: await berekenEnBewaarToeslagen(tx, row) };
   });
 
