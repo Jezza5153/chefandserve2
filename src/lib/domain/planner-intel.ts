@@ -3,8 +3,12 @@
  * No new urgency math — direct queries for the planner's day-to-day queues (intake,
  * accepted-not-confirmed, open slots in the next 48h / 7d) + matching.findMatchesForShift
  * for the single most-urgent open shift. Deterministic; counts + the live roster only.
+ *
+ * A filled place: report-definitions.ts. "Days" are whole Dutch days; the report ends
+ * yesterday, as the other report figures do.
  */
-import { and, asc, eq, gt, inArray, lte, sql } from "drizzle-orm";
+import { and, asc, eq, gt, inArray, lt, lte, ne, sql } from "drizzle-orm";
+import { alias } from "drizzle-orm/pg-core";
 
 import { db } from "@/lib/db/client";
 import {
@@ -17,6 +21,9 @@ import {
   shifts,
 } from "@/lib/db/schema";
 import { findMatchesForShift, type MatchResult } from "@/lib/domain/matching";
+import { daysAgoISO } from "@/lib/domain/metrics-history";
+import { agreedShift, filledPlaces } from "@/lib/domain/report-definitions";
+import { amsterdamMidnightUtc } from "@/lib/dutch-time";
 
 export type UrgentShift = {
   id: string;
@@ -69,10 +76,19 @@ export type PlannerCockpit = {
 
 export async function getPlannerCockpit(now: Date = new Date()): Promise<PlannerCockpit> {
   const in48h = new Date(now.getTime() + 48 * 3600 * 1000);
-  const in7d = new Date(now.getTime() + 7 * 24 * 3600 * 1000);
-  // ⚠ NO correlated subquery in the projection: drizzle+neon-http renders those uncorrelated
-  // (always 0 — verified empirically, W3 review). Confirmed counts come from a grouped query
-  // + Map instead; WHERE-clause correlation (the open7d filter below) works correctly.
+  const s = alias(shifts, "s"); // the name report-definitions expects
+  // A request of a klant is work for the planner too, so it is in these lists.
+  const underfilled = and(
+    gt(s.startsAt, now),
+    sql`${s.status} not in ('cancelled','completed')`,
+    sql`${filledPlaces} < ${s.headcount}`,
+  );
+  const onLiveShift = (status: "accepted" | "proposed") =>
+    db
+      .select({ n: sql<number>`count(*)::int` })
+      .from(placements)
+      .innerJoin(shifts, eq(shifts.id, placements.shiftId))
+      .where(and(eq(placements.status, status), ne(shifts.status, "cancelled")));
 
   // Shared shape for the two placement work-queues (confirm + chase).
   const queueSelect = {
@@ -85,18 +101,18 @@ export async function getPlannerCockpit(now: Date = new Date()): Promise<Planner
     proposedAt: placements.proposedAt,
   };
 
-  const [[chefIntake], [clientIntake], [accepted], [proposed], toConfirmRows, awaitingRows, changeReqRows, rows, [open7d]] = await Promise.all([
+  const [[chefIntake], [clientIntake], [accepted], [proposed], toConfirmRows, awaitingRows, changeReqRows, open48h, [open7d]] = await Promise.all([
     db.select({ n: sql<number>`count(*)::int` }).from(chefSubmissions).where(eq(chefSubmissions.status, "new")),
     db.select({ n: sql<number>`count(*)::int` }).from(clientSubmissions).where(eq(clientSubmissions.status, "new")),
-    db.select({ n: sql<number>`count(*)::int` }).from(placements).where(eq(placements.status, "accepted")),
-    db.select({ n: sql<number>`count(*)::int` }).from(placements).where(eq(placements.status, "proposed")),
+    onLiveShift("accepted"),
+    onLiveShift("proposed"),
     db
       .select(queueSelect)
       .from(placements)
       .innerJoin(shifts, eq(shifts.id, placements.shiftId))
       .innerJoin(chefs, eq(chefs.id, placements.chefId))
       .leftJoin(clients, eq(clients.id, shifts.clientId))
-      .where(and(eq(placements.status, "accepted"), gt(shifts.startsAt, now)))
+      .where(and(eq(placements.status, "accepted"), ne(shifts.status, "cancelled"), gt(shifts.startsAt, now)))
       .orderBy(asc(shifts.startsAt))
       .limit(8),
     db
@@ -105,7 +121,7 @@ export async function getPlannerCockpit(now: Date = new Date()): Promise<Planner
       .innerJoin(shifts, eq(shifts.id, placements.shiftId))
       .innerJoin(chefs, eq(chefs.id, placements.chefId))
       .leftJoin(clients, eq(clients.id, shifts.clientId))
-      .where(and(eq(placements.status, "proposed"), gt(shifts.startsAt, now)))
+      .where(and(eq(placements.status, "proposed"), ne(shifts.status, "cancelled"), gt(shifts.startsAt, now)))
       .orderBy(asc(placements.proposedAt))
       .limit(8),
     db
@@ -132,67 +148,24 @@ export async function getPlannerCockpit(now: Date = new Date()): Promise<Planner
       .limit(5),
     db
       .select({
-        id: shifts.id,
+        id: s.id,
         clientName: clients.companyName,
-        startsAt: shifts.startsAt,
-        roleNeeded: shifts.roleNeeded,
-        headcount: shifts.headcount,
-        city: shifts.city,
+        startsAt: s.startsAt,
+        roleNeeded: s.roleNeeded,
+        headcount: s.headcount,
+        confirmed: sql<number>`${filledPlaces}`,
+        open: sql<number>`${s.headcount} - ${filledPlaces}`,
+        city: s.city,
       })
-      .from(shifts)
-      .leftJoin(clients, eq(clients.id, shifts.clientId))
-      .where(
-        and(
-          gt(shifts.startsAt, now),
-          lte(shifts.startsAt, in48h),
-          sql`${shifts.status} not in ('cancelled','completed')`,
-        ),
-      )
-      .orderBy(asc(shifts.startsAt)),
+      .from(s)
+      .leftJoin(clients, eq(clients.id, s.clientId))
+      .where(and(underfilled, lte(s.startsAt, in48h)))
+      .orderBy(asc(s.startsAt)),
     db
       .select({ n: sql<number>`count(*)::int` })
-      .from(shifts)
-      .where(
-        and(
-          gt(shifts.startsAt, now),
-          lte(shifts.startsAt, in7d),
-          sql`${shifts.status} not in ('cancelled','completed')`,
-          sql`${shifts.headcount} > (select count(*) from placements p where p.shift_id = ${shifts.id} and p.status in ('confirmed','completed'))`,
-        ),
-      ),
+      .from(s)
+      .where(and(underfilled, lt(s.startsAt, amsterdamMidnightUtc(daysAgoISO(-7, now))))),
   ]);
-
-  // Confirmed counts via grouped query + Map (the projection-subquery returns 0 — see above).
-  const confirmedByShift = new Map<string, number>();
-  if (rows.length > 0) {
-    const counts = await db
-      .select({ shiftId: placements.shiftId, n: sql<number>`count(*)::int` })
-      .from(placements)
-      .where(
-        and(
-          inArray(placements.shiftId, rows.map((r) => r.id)),
-          inArray(placements.status, ["confirmed", "completed"]),
-        ),
-      )
-      .groupBy(placements.shiftId);
-    for (const c of counts) confirmedByShift.set(c.shiftId, Number(c.n));
-  }
-
-  const open48h: UrgentShift[] = rows
-    .map((r) => {
-      const confirmed = confirmedByShift.get(r.id) ?? 0;
-      return {
-        id: r.id,
-        clientName: r.clientName,
-        startsAt: r.startsAt,
-        roleNeeded: r.roleNeeded,
-        headcount: r.headcount,
-        confirmed,
-        open: Math.max(0, r.headcount - confirmed),
-        city: r.city,
-      };
-    })
-    .filter((s) => s.open > 0);
 
   const open48hSlots = open48h.reduce((a, s) => a + s.open, 0);
 
@@ -266,30 +239,29 @@ export type PlannerReport = {
   medianResponseMin: number | null; // median chef response (proposal events) last 30d
 };
 
-export async function getPlannerReport(): Promise<PlannerReport> {
+export async function getPlannerReport(now: Date = new Date()): Promise<PlannerReport> {
+  /** The moment the Dutch day of so many days ago starts. */
+  const day = (ago: number) => sql`${amsterdamMidnightUtc(daysAgoISO(ago, now)).toISOString()}::timestamptz`;
   const [intakeRes, fillRes, medRes] = await Promise.all([
     db.execute(sql`
       SELECT
-        count(*) FILTER (WHERE created_at >= now() - interval '7 days')::int AS this,
-        count(*) FILTER (WHERE created_at >= now() - interval '14 days' AND created_at < now() - interval '7 days')::int AS prev
+        count(*) FILTER (WHERE created_at >= ${day(7)})::int AS this,
+        count(*) FILTER (WHERE created_at < ${day(7)})::int AS prev
       FROM (
         SELECT created_at FROM chef_submissions
         UNION ALL SELECT created_at FROM client_submissions
-      ) s
-      WHERE created_at >= now() - interval '14 days'
+      ) t
+      WHERE created_at >= ${day(14)} AND created_at < ${day(0)}
     `),
     db.execute(sql`
-      SELECT coalesce(sum(headcount), 0)::int AS slots, coalesce(sum(filled), 0)::int AS filled FROM (
-        SELECT s.headcount,
-          least((SELECT count(*) FROM placements p WHERE p.shift_id = s.id AND p.status IN ('confirmed','completed')), s.headcount)::int AS filled
-        FROM shifts s
-        WHERE s.starts_at >= now() - interval '30 days' AND s.starts_at <= now()
-      ) t
+      SELECT coalesce(sum(s.headcount), 0)::int AS slots, coalesce(sum(${filledPlaces}), 0)::int AS filled
+      FROM shifts s
+      WHERE ${agreedShift} AND s.starts_at >= ${day(30)} AND s.starts_at < ${day(0)}
     `),
     db.execute(sql`
       SELECT percentile_cont(0.5) WITHIN GROUP (ORDER BY response_seconds) AS med
       FROM chef_events
-      WHERE occurred_at >= now() - interval '30 days'
+      WHERE occurred_at >= ${day(30)} AND occurred_at < ${day(0)}
         AND event_type IN ('proposal_accepted','proposal_rejected')
         AND response_seconds IS NOT NULL
     `),

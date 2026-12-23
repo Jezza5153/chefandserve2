@@ -11,12 +11,12 @@ import { afterEach, beforeEach, test, type TestContext } from "node:test";
 import { eq, like, sql } from "drizzle-orm";
 
 import { db } from "@/lib/db/client";
-import { businessSettings, errorLog, integrationOutbox, retentionPolicies } from "@/lib/db/schema";
+import { businessSettings, errorLog, integrationOutbox, notifications, retentionPolicies } from "@/lib/db/schema";
 
 import { registerJobs, runJob, type Job } from "../../workers/_run";
 
 import { useDatabase } from "../_support/db";
-import { makeChef } from "../_support/factories";
+import { makeChef, makeUser } from "../_support/factories";
 import { mails, onFetch, stubModule } from "../_support/preload";
 
 useDatabase();
@@ -62,7 +62,7 @@ for (const [what, reply, reason] of [
   ["a route that says it failed", () => Response.json({ ok: false, error: "geen tegoed" }), /geen tegoed/],
   ["a login page", () => new Response("<html>"), /HTTP 200/],
   ["no answer", () => Promise.reject(new Error("connect ETIMEDOUT")), /ETIMEDOUT/],
-  ["a missing key", () => Response.json({ ok: true, skipped: "no OPENAI_API_KEY" }), /OPENAI_API_KEY ontbreekt/],
+  ["a job without an owner", () => Response.json({ ok: true, skipped: "owner not found" }), /geen actieve eigenaar/],
 ] as const) {
   test(`${what} is a failure, and the last success stays known`, async () => {
     await runJob(job());
@@ -160,7 +160,9 @@ async function start(t: TestContext, file: string): Promise<number> {
       return new Promise(() => {}); // the real one does not come back
     }) as never);
   });
-  createRequire(join(process.cwd(), "workers/_"))(`./${file}`);
+  const load = createRequire(join(process.cwd(), "workers/_"));
+  delete load.cache[load.resolve(`./${file}`)];
+  load(`./${file}`);
   return done;
 }
 
@@ -213,6 +215,16 @@ test("outbox rows without a receiver end with a reason; phone messages keep wait
   }
 });
 
+/** The clean-up is on, and really deletes. */
+function cleanUp(t: TestContext, dryRun = "false") {
+  process.env.RETENTION_ENABLED = "true";
+  process.env.RETENTION_DRY_RUN = dryRun;
+  t.after(() => {
+    delete process.env.RETENTION_ENABLED;
+    delete process.env.RETENTION_DRY_RUN;
+  });
+}
+
 test("finished messages go after ninety days, waiting ones and recent ones stay", async (t) => {
   const old = new Date(Date.now() - 91 * 24 * 3600_000);
   await db.insert(integrationOutbox).values(
@@ -234,15 +246,36 @@ test("finished messages go after ninety days, waiting ones and recent ones stay"
     .insert(retentionPolicies)
     .values({ entityType: "integration_outbox", retentionPeriod: "90 days", legalBasis: "x" })
     .onConflictDoNothing();
-  process.env.RETENTION_ENABLED = "true";
-  process.env.RETENTION_DRY_RUN = "false";
-  t.after(() => {
-    delete process.env.RETENTION_ENABLED;
-    delete process.env.RETENTION_DRY_RUN;
-  });
+  cleanUp(t);
   assert.equal(await start(t, "retention"), 0);
   assert.deepEqual(
     (await db.select().from(integrationOutbox)).map((r) => r.idempotencyKey).sort(),
     ["failed new", "pending new", "pending old", "sent new", "skipped new"],
   );
+});
+
+test("a notification goes after a year, or after the period in the policy; a dry run only counts", async (t) => {
+  const { id: userId } = await makeUser();
+  const daysAgo = (n: number) => new Date(Date.now() - n * 24 * 3600_000);
+  await db.insert(notifications).values([
+    { userId, type: "x", title: "Vandaag" },
+    { userId, type: "x", title: "Vorig seizoen", createdAt: daysAgo(300) },
+    { userId, type: "x", title: "Oud", createdAt: daysAgo(367) },
+    { userId, type: "x", title: "Oud en gelezen", createdAt: daysAgo(367), readAt: daysAgo(366) },
+  ]);
+  const left = async () => (await db.select().from(notifications).where(eq(notifications.userId, userId))).map((n) => n.title).sort();
+  await db.delete(retentionPolicies);
+
+  cleanUp(t, "true");
+  assert.equal(await start(t, "retention"), 0);
+  assert.equal((await left()).length, 4);
+  cleanUp(t);
+  await start(t, "retention");
+  assert.deepEqual(await left(), ["Vandaag", "Vorig seizoen"]);
+  await db
+    .insert(retentionPolicies)
+    .values({ entityType: "notifications", retentionPeriod: "200 days", legalBasis: "x" })
+    .onConflictDoUpdate({ target: retentionPolicies.entityType, set: { retentionPeriod: "200 days" } });
+  await start(t, "retention");
+  assert.deepEqual(await left(), ["Vandaag"]);
 });

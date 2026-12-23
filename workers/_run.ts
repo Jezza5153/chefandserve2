@@ -34,8 +34,6 @@ const ROUTE_TIMEOUT_MS = 330_000;
 
 /** What a route calls it when it is switched on but cannot work. */
 const NOT_SET_UP: Record<string, string> = {
-  "no OPENAI_API_KEY": "OPENAI_API_KEY ontbreekt op Vercel",
-  "no model key": "OPENAI_API_KEY ontbreekt op Vercel",
   "owner not found": "er is geen actieve eigenaar",
 };
 

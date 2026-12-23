@@ -9,11 +9,9 @@
  *     user to know something. Pairs naturally with sendEmail() but is its
  *     own channel.
  *   - markRead() requires ownership (the auth lookup, not form data).
- *   - getUnreadCount() is cached briefly in the layout so the bell badge
- *     doesn't burn a query per page nav.
  */
 
-import { and, desc, eq, isNull, lt } from "drizzle-orm";
+import { and, count, desc, eq, isNull } from "drizzle-orm";
 
 import { db } from "@/lib/db/client";
 import { notifications } from "@/lib/db/schema";
@@ -151,17 +149,16 @@ export async function createNotificationsFanOut(
 
 /**
  * Bell-badge query — counts unread for the session user. Cheap thanks to
- * the (userId, readAt, createdAt) index. Caller should cache for ~5s in
- * the layout to avoid hammering on every page render.
+ * the (userId, readAt, createdAt) index.
  */
 export async function getUnreadCount(userId: string): Promise<number> {
-  const rows = await db
-    .select({ id: notifications.id })
+  const [row] = await db
+    .select({ n: count() })
     .from(notifications)
     .where(
       and(eq(notifications.userId, userId), isNull(notifications.readAt)),
     );
-  return rows.length;
+  return row!.n;
 }
 
 /** Recent N notifications for the inbox drawer. */
@@ -209,14 +206,4 @@ export async function markAllRead(userId: string): Promise<number> {
     )
     .returning({ id: notifications.id });
   return updated.length;
-}
-
-/** Retention — called from workers/retention.ts. */
-export async function pruneOld(olderThanDays: number = 90): Promise<number> {
-  const cutoff = new Date(Date.now() - olderThanDays * 24 * 60 * 60 * 1000);
-  const result = await db
-    .delete(notifications)
-    .where(lt(notifications.createdAt, cutoff))
-    .returning({ id: notifications.id });
-  return result.length;
 }

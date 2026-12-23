@@ -60,6 +60,15 @@ test("a shift just after midnight counts on that day, also in both nights the cl
   }
 });
 
+test("a night shift counts on the day it starts, for the chef and for the client", async (t) => {
+  const { client, chef } = await job("2026-11-13", "20:00");
+  await runSnapshot(t, "--date=2026-11-13");
+  await runSnapshot(t, "--date=2026-11-14");
+  const chefRows = await db.select().from(chefMetricsDaily).where(eq(chefMetricsDaily.chefId, chef.id));
+  assert.deepEqual(chefRows.map((r) => [r.snapshotDate, r.completedShifts]), [["2026-11-13", 1]]);
+  assert.equal((await clientDays(client.id))["2026-11-13"]!.filledSlots, 1);
+});
+
 test("a cancelled shift and a request are no places to fill", async (t) => {
   const client = await makeClient();
   const startsAt = dutch("2026-11-10", "17:00");

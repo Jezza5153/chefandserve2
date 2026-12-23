@@ -8,7 +8,7 @@
 import { listPendingChefInvoices } from "@/lib/domain/chef-invoices";
 import { formatEuro } from "@/lib/hours-labels";
 import { hasPermission, requirePermission } from "@/lib/permissions";
-import { getDownloadUrl, r2IsConfigured } from "@/lib/r2";
+import { r2IsConfigured } from "@/lib/r2";
 
 import { decideAction } from "./actions";
 
@@ -62,18 +62,7 @@ export default async function AdminChefInvoicesPage({
   const { error } = await searchParams;
   const rows = await listPendingChefInvoices();
 
-  const pdf = new Map<string, string>();
-  if (r2IsConfigured()) {
-    await Promise.all(
-      rows.filter((r) => r.invoiceR2Key).map(async (r) => {
-        try {
-          pdf.set(r.id, await getDownloadUrl(r.invoiceR2Key!));
-        } catch {
-          /* skip a broken key */
-        }
-      }),
-    );
-  }
+  const canOpen = r2IsConfigured();
 
   return (
     <div className="mx-auto max-w-4xl">
@@ -110,10 +99,10 @@ export default async function AdminChefInvoicesPage({
                 <p className="text-xs text-ink-500">
                   {r.periodFrom ? `${r.periodFrom}${r.periodTo ? ` – ${r.periodTo}` : ""}` : "geen periode"}
                   {r.reference ? ` · ${r.reference}` : ""}
-                  {pdf.has(r.id) ? (
+                  {r.invoiceR2Key && canOpen ? (
                     <>
                       {" · "}
-                      <a href={pdf.get(r.id)} target="_blank" rel="noopener noreferrer" className="text-burgundy hover:underline">
+                      <a href={`/api/office-file/chef-invoice/${r.id}`} target="_blank" rel="noopener noreferrer" className="text-burgundy hover:underline">
                         📎 PDF
                       </a>
                     </>

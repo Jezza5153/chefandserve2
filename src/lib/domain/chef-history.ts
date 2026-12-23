@@ -19,6 +19,7 @@ import { and, desc, eq, gt, inArray, sql } from "drizzle-orm";
 
 import { db } from "@/lib/db/client";
 import { clients, placements, ratings, shiftHours, shifts } from "@/lib/db/schema";
+import { countNoShows } from "@/lib/domain/platform-rollups";
 
 /** shift_hours statuses that count as actually-worked, paid-grade hours. */
 const FINAL_HOURS_STATUSES = ["admin_approved", "exported"] as const;
@@ -30,7 +31,7 @@ export type WorkSummary = {
   proposedCount: number;
   acceptedCount: number;
   declinedCount: number; // rejected by chef
-  cancelledCount: number;
+  cancelledCount: number; // without the no-shows
   noShowCount: number;
   averageRating: number | null; // from real ratings; null if none
   ratingCount: number;
@@ -50,6 +51,7 @@ export async function getChefWorkSummary(chefId: string): Promise<WorkSummary> {
     topSegments,
     topClientTypes,
     [rating],
+    noShowCount,
   ] = await Promise.all([
     db
       .select({ minutes: sql<number>`coalesce(sum(${shiftHours.workedMinutes}), 0)::int` })
@@ -103,6 +105,7 @@ export async function getChefWorkSummary(chefId: string): Promise<WorkSummary> {
       })
       .from(ratings)
       .where(eq(ratings.chefId, chefId)),
+    countNoShows(new Date(0), new Date(), chefId),
   ]);
 
   const byStatus = new Map(statusRows.map((r) => [r.status, r.n]));
@@ -113,8 +116,8 @@ export async function getChefWorkSummary(chefId: string): Promise<WorkSummary> {
     proposedCount: byStatus.get("proposed") ?? 0,
     acceptedCount: byStatus.get("accepted") ?? 0,
     declinedCount: byStatus.get("rejected") ?? 0,
-    cancelledCount: byStatus.get("cancelled") ?? 0,
-    noShowCount: byStatus.get("no_show") ?? 0,
+    cancelledCount: (byStatus.get("cancelled") ?? 0) + (byStatus.get("no_show") ?? 0) - noShowCount,
+    noShowCount,
     averageRating: rating?.avg != null ? Number(rating.avg) : null,
     ratingCount: rating?.n ?? 0,
     lastWorkedAt: last?.at ?? null,

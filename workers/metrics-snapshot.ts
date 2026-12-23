@@ -9,8 +9,7 @@
  * refreshes its row, never duplicates. Each metric is keyed by its OWN natural
  * date, the calendar day in the Netherlands:
  *   - hours + money    → shift_hours.admin_approved_at  (FINAL statuses only)
- *   - completed shifts → shifts.ends_at
- *   - places + filled  → shifts.starts_at
+ *   - completed shifts, places + filled → shifts.starts_at, as on invoices and payroll
  *   - ratings          → ratings.created_at
  *   - reliability      → chef_events.occurred_at
  * A day can still change after it ended: a late shift is completed the next night, and hours
@@ -71,7 +70,7 @@ async function snapshotChefs(d: string): Promise<number> {
       coalesce(e.rss,0), coalesce(e.rsc,0)
     FROM (
       SELECT chef_id FROM shift_hours WHERE status IN ('admin_approved','exported') AND (admin_approved_at AT TIME ZONE 'Europe/Amsterdam')::date = ${d}::date
-      UNION SELECT p.chef_id FROM placements p JOIN shifts s ON s.id = p.shift_id WHERE p.status = 'completed' AND (s.ends_at AT TIME ZONE 'Europe/Amsterdam')::date = ${d}::date
+      UNION SELECT p.chef_id FROM placements p JOIN shifts s ON s.id = p.shift_id WHERE p.status = 'completed' AND (s.starts_at AT TIME ZONE 'Europe/Amsterdam')::date = ${d}::date
       UNION SELECT chef_id FROM ratings WHERE (created_at AT TIME ZONE 'Europe/Amsterdam')::date = ${d}::date AND chef_id IS NOT NULL
       UNION SELECT chef_id FROM chef_events WHERE (occurred_at AT TIME ZONE 'Europe/Amsterdam')::date = ${d}::date
       UNION SELECT chef_id FROM chef_metrics_daily WHERE snapshot_date = ${d}::date
@@ -86,7 +85,7 @@ async function snapshotChefs(d: string): Promise<number> {
     ) h ON h.chef_id = ids.chef_id
     LEFT JOIN (
       SELECT p.chef_id, count(*)::int AS n FROM placements p JOIN shifts s ON s.id = p.shift_id
-      WHERE p.status = 'completed' AND (s.ends_at AT TIME ZONE 'Europe/Amsterdam')::date = ${d}::date GROUP BY p.chef_id
+      WHERE p.status = 'completed' AND (s.starts_at AT TIME ZONE 'Europe/Amsterdam')::date = ${d}::date GROUP BY p.chef_id
     ) cs ON cs.chef_id = ids.chef_id
     LEFT JOIN (
       SELECT chef_id, sum(stars)::int AS rsum, count(*)::int AS rcount

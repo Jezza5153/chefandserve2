@@ -38,6 +38,9 @@ function forgiving<T extends z.ZodTypeAny>(schema: T) {
 }
 const onOff = () => forgiving(z.enum(["", "true", "false"]));
 
+/** Names of APP_ENV for a site where no mail may reach people. */
+export const TEST_ENVIRONMENTS = ["staging", "development", "test"] as const;
+
 const serverSchema = z.object({
   // Auth.js v5
   AUTH_SECRET: z
@@ -66,9 +69,17 @@ const serverSchema = z.object({
   RESEND_FROM_EMAIL: z.string().email(),
   // Where mail goes, see src/lib/mailer.ts. Only in production does it reach people. APP_ENV wins
   // over VERCEL_ENV and is needed where Vercel does not say it (Railway, a second project).
-  APP_ENV: forgiving(z.enum(["", "production", "staging", "development", "test"])),
+  APP_ENV: forgiving(
+    z.string().trim().toLowerCase().pipe(
+      z.enum(["", "production", ...TEST_ENVIRONMENTS], {
+        errorMap: () => ({
+          message: "is not a name we know, so all mail is held back. Use production, staging, development or test.",
+        }),
+      }),
+    ),
+  ),
   // Outside production every mail goes here. Empty: no mail leaves.
-  MAIL_REDIRECT_TO: forgiving(z.literal("").or(z.string().email())),
+  MAIL_REDIRECT_TO: forgiving(z.string().trim().pipe(z.literal("").or(z.string().email()))),
 
   // Seed users (Phase 0). Placeholders for Maarten/Gina until real emails set.
   JEZZA_EMAIL: z.string().email(),

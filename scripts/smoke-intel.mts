@@ -18,7 +18,6 @@ const { db } = await import("@/lib/db/client");
 const {
   getChefPatterns,
   getClientPatterns,
-  getPlatformIntelKpis,
   getChefDeclineSignals,
   getChefIntelSnapshot,
   getClientIntelSnapshot,
@@ -262,12 +261,6 @@ try {
   const quiet = await getQuietClients({ limit: 1000 });
   assert("quiet: past-only klant present", quiet.some((r) => r.clientId === quietClientId), JSON.stringify(quiet.slice(0, 2)));
   assert("quiet: future-active klant excluded", !quiet.some((r) => r.clientId === clientId));
-
-  // Platform intel KPIs — global (counts real dev data); just verify SQL runs + shape.
-  const kpis = await getPlatformIntelKpis();
-  assert("platform kpis: activeChefs30d ≥ 0", typeof kpis.activeChefs30d === "number" && kpis.activeChefs30d >= 0, JSON.stringify(kpis));
-  assert("platform kpis: activeKlanten30d ≥ 0", typeof kpis.activeKlanten30d === "number" && kpis.activeKlanten30d >= 0);
-  assert("platform kpis: avgSigningHours is number|null", kpis.avgSigningHours === null || typeof kpis.avgSigningHours === "number", JSON.stringify(kpis));
 } finally {
   if (clientId) {
     await db.delete(shiftHours).where(eq(shiftHours.clientId, clientId));

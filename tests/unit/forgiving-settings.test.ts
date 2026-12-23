@@ -4,6 +4,8 @@ import { createRequire } from "node:module";
 import { join } from "node:path";
 import { test, type TestContext } from "node:test";
 
+import { mailIsLive } from "@/lib/mailer";
+
 const load = createRequire(__filename);
 const file = join(process.cwd(), "src/lib/env.ts");
 
@@ -52,6 +54,13 @@ test("right and empty values give no message", (t) => {
   });
   assert.equal(log, "");
   assert.deepEqual([env.APP_ENV, env.HEALTH_ALERTS_ENABLED, env.INVOICE_REMINDERS_SEND], ["staging", "true", "false"]);
+});
+
+test("a capital or a line end from a dashboard is no reason for a message: the mailer reads it too", (t) => {
+  const { env, log } = start(t, { APP_ENV: "Production\n", MAIL_REDIRECT_TO: " tester@office.example " });
+  assert.equal(log, "");
+  assert.deepEqual([env.APP_ENV, env.MAIL_REDIRECT_TO], ["production", "tester@office.example"]);
+  assert.equal(mailIsLive({ APP_ENV: "Production\n" }), true);
 });
 
 test("a setting the site cannot do without still stops the start", (t) => {
