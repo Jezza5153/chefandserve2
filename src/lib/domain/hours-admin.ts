@@ -250,15 +250,15 @@ export async function adminEditHours(args: {
   return { ok: true };
 }
 
-/** Where hours are already billed or paid. `cancellable`: that invoice or batch can still be cancelled. */
+/** Where hours are already billed or paid. `cancellable`: that draft invoice or batch can still be cancelled. */
 export type HoursClaim =
-  | { kind: "invoice"; number: string; cancellable: boolean }
+  | { kind: "invoice"; invoiceId: string; number: string; cancellable: boolean }
   | { kind: "payroll"; cancellable: boolean };
 
 // These two only build a query, so `voidHours` can use them inside its own statement.
 const liveInvoiceOf = (hoursId: string | typeof shiftHours.id) =>
   db
-    .select({ number: invoices.number, status: invoices.status })
+    .select({ id: invoices.id, number: invoices.number, status: invoices.status, issuedAt: invoices.issuedAt })
     .from(invoiceLines)
     .innerJoin(invoices, eq(invoices.id, invoiceLines.invoiceId))
     .where(and(eq(invoiceLines.shiftHoursId, hoursId), ne(invoices.status, "void")));
@@ -279,8 +279,8 @@ const livePayrollBatchOf = (hoursId: string | typeof shiftHours.id) =>
 export async function findHoursClaim(hoursId: string): Promise<HoursClaim | null> {
   const [invoice] = await liveInvoiceOf(hoursId).limit(1);
   if (invoice) {
-    const cancellable = invoice.status === "draft" || invoice.status === "sent";
-    return { kind: "invoice", number: invoice.number, cancellable };
+    const cancellable = invoice.status === "draft" && !invoice.issuedAt;
+    return { kind: "invoice", invoiceId: invoice.id, number: invoice.number, cancellable };
   }
   const [batch] = await livePayrollBatchOf(hoursId).limit(1);
   return batch ? { kind: "payroll", cancellable: batch.status === "draft" } : null;

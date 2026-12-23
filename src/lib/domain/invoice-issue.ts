@@ -1,0 +1,355 @@
+/**
+ * Issuing an invoice, and sending it after that. Two separate steps.
+ *
+ * Issuing makes the invoice final: it gets its number, its dates, our details and those of the
+ * client, all in one transaction. From then on nothing on it changes, whatever happens to the
+ * company details, the client or the hours. A number is only used by an invoice that is issued, so
+ * the series has no holes.
+ *
+ * Sending mails what was issued. When the mail does not leave, the invoice stays as it is, and the
+ * next try sends the same one.
+ */
+import { and, eq, inArray, isNull, lt, or, sql } from "drizzle-orm";
+
+import { InvoiceKlantEmail } from "@/emails/InvoiceKlantEmail";
+import { recordAuditCore, stampFromRequest } from "@/lib/audit";
+import { getCompanyDetails, missingCompanyDetails, sellerFrom, type CompanyDetails } from "@/lib/company-details";
+import { db } from "@/lib/db/client";
+import { clients, invoices } from "@/lib/db/schema";
+import { withTx, type TxConn } from "@/lib/db/tx";
+import { recipientsForClient } from "@/lib/domain/client-recipients";
+import { listInvoiceLines, recomputeInvoiceTotals, type FactuurRegel } from "@/lib/domain/invoice-lines";
+import { addDaysToKey, amsterdamDayKey, formatDutchDay } from "@/lib/dutch-time";
+import { sendEmail } from "@/lib/email";
+import { recordEmailMessage } from "@/lib/integrations/email";
+import { createNotification } from "@/lib/integrations/notifications";
+import { isDraftNumber, vatLabel } from "@/lib/invoice-labels";
+import { invoiceTotals } from "@/lib/invoice-totals";
+
+type Conn = typeof db | TxConn;
+export type Invoice = typeof invoices.$inferSelect;
+
+/** Something an invoice needs and does not have, and where a person fills it in. */
+export type MissingDetail = { what: string; where: "company" | "client" | "invoice" };
+
+/** Payment days when the client has none of its own. */
+const DEFAULT_TERM_DAYS = 14;
+
+const missingOfCompany = (company: CompanyDetails): MissingDetail[] =>
+  missingCompanyDetails(company).map((what) => ({ what, where: "company" }));
+
+/**
+ * What an invoice that went out before our details were kept on it needs to go once more. Nothing
+ * for one that has them.
+ */
+export async function missingToSendAgain(invoice: Pick<Invoice, "seller">): Promise<MissingDetail[]> {
+  return invoice.seller ? [] : missingOfCompany(await getCompanyDetails());
+}
+
+/** The client as it stands on an invoice that is issued now. */
+export type BillTo = Pick<Invoice, "billToName" | "billToEmail" | "billToAddress" | "billToKvk" | "billToBtw">;
+
+const filled = (text: string | null | undefined) => text?.trim() || null;
+
+/**
+ * The invoice address of the client, or else its own address with the city. Nothing when the city is
+ * not known: an address without one is not complete, and this one is final.
+ */
+function addressOf(client: Pick<typeof clients.$inferSelect, "billingAddress" | "address" | "city">): string | null {
+  const [billing, address, city] = [filled(client.billingAddress), filled(client.address), filled(client.city)];
+  if (billing || !address || !city) return billing;
+  // Some have the city in the address too. Look behind the house number: before it, it is a street
+  // that is named after a city.
+  const behindNumber = address.slice(address.search(/\s\d/));
+  return behindNumber.toLowerCase().includes(city.toLowerCase()) ? address : `${address}, ${city}`;
+}
+
+/**
+ * What the law asks of an invoice and what a client needs to pay it, as far as it is not there yet.
+ * Pure.
+ */
+export function missingInvoiceDetails(of: {
+  company: CompanyDetails;
+  billTo: BillTo;
+  lines: Pick<FactuurRegel, "description" | "amountCents" | "vatRateBps" | "vatNote">[];
+  isCredit: boolean;
+}): MissingDetail[] {
+  const { company, billTo, lines, isCredit } = of;
+  const missing = missingOfCompany(company);
+  const need = (there: unknown, where: MissingDetail["where"], what: string) => {
+    if (!there) missing.push({ what, where });
+  };
+  need(filled(billTo.billToName), "client", "Naam");
+  need(billTo.billToAddress, "client", "Adres en stad");
+  need(billTo.billToBtw || !lines.some((l) => l.vatNote === "reverse_charged"), "client", "Btw-nummer, omdat er btw wordt verlegd");
+  need(lines.length > 0, "invoice", "Een regel: er staat nog niets op deze factuur");
+  need(lines.every((l) => filled(l.description)), "invoice", "Een omschrijving bij elke regel");
+  need(
+    lines.every((l) => l.vatRateBps !== 0 || l.vatNote),
+    "invoice",
+    "De reden van 0% btw. Verwijder die regel en voeg hem opnieuw toe met verlegd of vrijgesteld",
+  );
+  need(isCredit || invoiceTotals(lines).totalCents >= 0, "invoice", "Een totaal dat niet onder nul ligt: de korting is nu hoger dan de rest");
+  return missing;
+}
+
+/** What goes on this draft when somebody issues it now, and what is still missing for that. */
+export async function detailsForIssue(invoice: Pick<Invoice, "id" | "clientId" | "creditsInvoiceId">, conn: Conn = db) {
+  const [client] = await conn
+    .select({
+      companyName: clients.companyName,
+      billingEmail: clients.billingEmail,
+      email: clients.email,
+      billingAddress: clients.billingAddress,
+      address: clients.address,
+      city: clients.city,
+      kvk: clients.kvk,
+      btw: clients.btw,
+      paymentTermsDays: clients.paymentTermsDays,
+    })
+    .from(clients)
+    .where(eq(clients.id, invoice.clientId));
+  const company = await getCompanyDetails(conn);
+  const lines = await listInvoiceLines(invoice.id, conn);
+  const billTo: BillTo = {
+    billToName: client!.companyName.trim(),
+    billToEmail: filled(client!.billingEmail) ?? filled(client!.email),
+    billToAddress: addressOf(client!),
+    billToKvk: filled(client!.kvk),
+    billToBtw: filled(client!.btw),
+  };
+  return {
+    billTo,
+    company,
+    termDays: client!.paymentTermsDays ?? DEFAULT_TERM_DAYS,
+    missing: missingInvoiceDetails({ company, billTo, lines, isCredit: Boolean(invoice.creditsInvoiceId) }),
+  };
+}
+
+/**
+ * The next number of a year: "2026-0007". Issuing goes one at a time from here until the
+ * transaction ends, so nobody else can read the same highest number.
+ */
+async function nextNumber(year: string, tx: TxConn): Promise<string> {
+  await tx.execute(sql`select pg_advisory_xact_lock(hashtextextended(${`invoice-number:${year}`}, 0))`);
+  const [row] = await tx
+    .select({ highest: sql<number>`coalesce(max(split_part(${invoices.number}, '-', 2)::int), 0)` })
+    .from(invoices)
+    .where(sql`${invoices.number} ~ ${`^${year}-[0-9]{1,8}$`}`);
+  return `${year}-${String(Number(row!.highest) + 1).padStart(4, "0")}`;
+}
+
+export type IssueResult =
+  | { ok: true; invoice: Invoice }
+  | { ok: false; error: "not_found" }
+  | { ok: false; error: "void" }
+  | { ok: false; error: "missing"; missing: MissingDetail[] };
+
+/** Makes a draft final. An invoice that is final already comes back as it is. */
+export async function issueInvoice(args: { invoiceId: string; actorUserId: string }): Promise<IssueResult> {
+  const { invoiceId, actorUserId } = args;
+  const stamp = await stampFromRequest({
+    userId: actorUserId,
+    action: "invoices.issued",
+    resource: "invoices",
+    resourceId: invoiceId,
+    after: {},
+  });
+  return withTx<IssueResult>(async (tx) => {
+    const [invoice] = await tx.select().from(invoices).where(eq(invoices.id, invoiceId)).for("update");
+    if (!invoice) return { ok: false, error: "not_found" };
+    if (invoice.status === "void") return { ok: false, error: "void" };
+    if (invoice.status !== "draft" || invoice.issuedAt) return invoice.seller ? { ok: true, invoice } : addSeller(invoice, tx);
+
+    const { billTo, company, termDays, missing } = await detailsForIssue(invoice, tx);
+    if (missing.length > 0) return { ok: false, error: "missing", missing };
+
+    const now = new Date();
+    const issueDay = amsterdamDayKey(now);
+    const dueDay = addDaysToKey(issueDay, termDays);
+    await recomputeInvoiceTotals(invoiceId, tx);
+    const [issued] = await tx
+      .update(invoices)
+      .set({
+        ...billTo,
+        // A draft from before numbers were given at issue has one already.
+        number: isDraftNumber(invoice.number) ? await nextNumber(issueDay.slice(0, 4), tx) : invoice.number,
+        seller: sellerFrom(company),
+        issueDate: new Date(issueDay),
+        dueDate: new Date(dueDay),
+        issuedAt: now,
+        updatedAt: now,
+      })
+      .where(eq(invoices.id, invoiceId))
+      .returning();
+    const { number, totalCents } = issued!;
+    await recordAuditCore({ ...stamp, after: { ...(stamp.after as object), number, totalCents, issueDay, dueDay } }, tx);
+    return { ok: true, invoice: issued! };
+  });
+}
+
+/** An invoice that went out before our details were kept on it gets them once. Its amounts and dates stay. */
+async function addSeller(invoice: Invoice, tx: TxConn): Promise<IssueResult> {
+  const company = await getCompanyDetails(tx);
+  const missing = missingOfCompany(company);
+  if (missing.length > 0) return { ok: false, error: "missing", missing };
+  const [filledIn] = await tx
+    .update(invoices)
+    .set({ seller: sellerFrom(company), updatedAt: new Date() })
+    .where(eq(invoices.id, invoice.id))
+    .returning();
+  return { ok: true, invoice: filledIn! };
+}
+
+/** What can be mailed: an issued draft, or once more what the client already has. */
+const SENDABLE: Invoice["status"][] = ["draft", "sent", "credit"];
+
+/** A click that never came back, because the server stopped halfway, holds up the next one this long. */
+const claimIsFree = or(isNull(invoices.sendClaimedAt), lt(invoices.sendClaimedAt, sql`now() - interval '2 minutes'`));
+
+export type SendInvoiceResult =
+  | { ok: true; recipientCount: number; number: string }
+  /** `busy`: another click is sending it now. `already_sent`: sent since the screen was opened. */
+  | { ok: false; error: "not_found" | "not_sendable" | "no_recipient" | "busy" | "already_sent" }
+  | { ok: false; error: "missing"; missing: MissingDetail[] }
+  /** The invoice is issued, with this number, but the client does not have it. */
+  | { ok: false; error: "email_failed"; number: string };
+
+/**
+ * Issues the invoice when that did not happen yet, and mails it to the client.
+ *
+ * One press is one mail. `seenSentAt` is when the invoice was last sent according to the screen the
+ * button was on: a second click that waited for the first one no longer matches, and sends nothing.
+ */
+export async function sendInvoice(args: {
+  invoiceId: string;
+  actorUserId: string;
+  seenSentAt: Date | null;
+  /** Absolute base URL (e.g. https://app.chefandserve.nl) for the portal CTA. */
+  portalBaseUrl?: string;
+}): Promise<SendInvoiceResult> {
+  const { invoiceId, actorUserId, seenSentAt, portalBaseUrl } = args;
+  const [found] = await db.select().from(invoices).where(eq(invoices.id, invoiceId));
+  if (!found) return { ok: false, error: "not_found" };
+  if (!SENDABLE.includes(found.status)) return { ok: false, error: "not_sendable" };
+
+  // Before issuing: an invoice nobody can receive should not get a number.
+  const recipients = await recipientsForClient(found.clientId, "invoice_sent");
+  if (recipients.length === 0) return { ok: false, error: "no_recipient" };
+
+  const issued = await issueInvoice({ invoiceId, actorUserId });
+  if (!issued.ok) return issued.error === "void" ? { ok: false, error: "not_sendable" } : issued;
+
+  const [invoice] = await db
+    .update(invoices)
+    .set({ sendClaimedAt: sql`now()` })
+    .where(
+      and(
+        eq(invoices.id, invoiceId),
+        inArray(invoices.status, SENDABLE),
+        claimIsFree,
+        sql`date_trunc('milliseconds', ${invoices.sentAt}) is not distinct from ${seenSentAt?.toISOString() ?? null}::timestamptz`,
+      ),
+    )
+    .returning();
+  if (!invoice) {
+    const [now] = await db.select().from(invoices).where(eq(invoices.id, invoiceId));
+    if (!now || !SENDABLE.includes(now.status)) return { ok: false, error: "not_sendable" };
+    return { ok: false, error: now.sentAt?.getTime() === seenSentAt?.getTime() ? "busy" : "already_sent" };
+  }
+
+  const about = { template: "InvoiceKlantEmail", eventKey: "invoice_sent", entityType: "invoices", entityId: invoice.id };
+  const mail = await sendEmail({ to: recipients, ...(await invoiceMail(invoice, portalBaseUrl)), about });
+  if (!mail.ok) {
+    await db.update(invoices).set({ sendClaimedAt: null }).where(eq(invoices.id, invoice.id));
+    return { ok: false, error: "email_failed", number: invoice.number };
+  }
+
+  await markSent(invoice.id, actorUserId, { action: "invoices.sent", after: { recipientCount: recipients.length } });
+  // Post-commit, best-effort: track each recipient + notify the klant portal user.
+  for (const toEmail of recipients) await recordEmailMessage({ ...about, providerMessageId: mail.id, toEmail });
+  const [client] = await db.select({ userId: clients.userId }).from(clients).where(eq(clients.id, invoice.clientId));
+  if (client?.userId) {
+    await createNotification({
+      userId: client.userId,
+      type: "invoice_sent",
+      title: `Nieuwe factuur ${invoice.number}`,
+      body: `Te voldoen vóór ${dayText(invoice.dueDate)}.`,
+      actionUrl: `/client/invoices/${invoice.id}`,
+      entityType: "invoices",
+      entityId: invoice.id,
+    });
+  }
+  return { ok: true, recipientCount: recipients.length, number: invoice.number };
+}
+
+const dayText = (d: Date) => formatDutchDay(d, { day: "numeric", month: "long", year: "numeric" });
+
+/** Everything in the mail comes from the issued invoice itself. */
+async function invoiceMail(invoice: Invoice, portalBaseUrl?: string) {
+  const lines = await listInvoiceLines(invoice.id);
+  const dueDateLabel = dayText(invoice.dueDate);
+  return {
+    subject: `Factuur ${invoice.number} — te voldoen vóór ${dueDateLabel}`,
+    react: InvoiceKlantEmail({
+      recipientName: invoice.billToName,
+      billToName: invoice.billToName,
+      invoiceNumber: invoice.number,
+      periodLabel: `${dayText(invoice.periodStart)} – ${dayText(invoice.periodEnd)}`,
+      issueDateLabel: dayText(invoice.issueDate),
+      dueDateLabel,
+      lines: lines.map(({ description, amountCents }) => ({ description, amountCents })),
+      subtotalCents: invoice.subtotalCents,
+      vatCents: invoice.vatCents,
+      vatRateLabel: invoiceTotals(lines).perRate.map(vatLabel).join(" en "),
+      totalCents: invoice.totalCents,
+      ...(portalBaseUrl ? { invoiceUrl: `${portalBaseUrl.replace(/\/$/, "")}/client/invoices/${invoice.id}` } : {}),
+    }),
+  };
+}
+
+/** The client has it now. A draft becomes a sent invoice; what was sent before only gets a new moment. */
+async function markSent(
+  invoiceId: string,
+  actorUserId: string,
+  log: { action: string; after?: Record<string, unknown> },
+): Promise<void> {
+  const stamp = await stampFromRequest({
+    userId: actorUserId,
+    action: log.action,
+    resource: "invoices",
+    resourceId: invoiceId,
+    after: log.after ?? {},
+  });
+  await withTx(async (tx) => {
+    const [invoice] = await tx.select().from(invoices).where(eq(invoices.id, invoiceId)).for("update");
+    const now = new Date();
+    await tx
+      .update(invoices)
+      .set({
+        status: invoice!.status === "draft" ? (invoice!.creditsInvoiceId ? "credit" : "sent") : invoice!.status,
+        sentAt: now,
+        sendClaimedAt: null,
+        updatedAt: now,
+      })
+      .where(eq(invoices.id, invoiceId));
+    await recordAuditCore({ ...stamp, after: { ...(stamp.after as object), number: invoice!.number } }, tx);
+  });
+}
+
+/**
+ * The way out when our mail does not get through: somebody sent the invoice from their own mailbox.
+ * Only for an invoice that is issued and did not leave. No mail and no bell.
+ */
+export async function markInvoiceSentByHand(args: { invoiceId: string; actorUserId: string }): Promise<{ ok: boolean }> {
+  const { invoiceId, actorUserId } = args;
+  // Takes the claim, so it cannot cross a mail that is on its way.
+  const claimed = await db
+    .update(invoices)
+    .set({ sendClaimedAt: sql`now()` })
+    .where(and(eq(invoices.id, invoiceId), eq(invoices.status, "draft"), sql`${invoices.issuedAt} is not null`, claimIsFree))
+    .returning({ id: invoices.id });
+  if (claimed.length === 0) return { ok: false };
+  await markSent(invoiceId, actorUserId, { action: "invoices.sent_by_hand" });
+  return { ok: true };
+}

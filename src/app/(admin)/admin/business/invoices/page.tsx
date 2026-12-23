@@ -14,12 +14,15 @@ import { clients, invoices } from "@/lib/db/schema";
 import { getDebiteurenOuderdom, ouderdomSamenvatting } from "@/lib/domain/invoice-aging";
 import { amsterdamDayKey, formatDutchDay, getDutchMonthRange, shiftMonthKey } from "@/lib/dutch-time";
 import { formatEuro } from "@/lib/hours-labels";
-import { invoiceStatusView, invoiceToneClasses } from "@/lib/invoice-labels";
+import { invoiceStatusView, invoiceToneClasses, isDraftNumber, shownInvoiceNumber } from "@/lib/invoice-labels";
 import { hasPermission, requirePermission } from "@/lib/permissions";
+import { shownAnswer } from "@/lib/portal-answers";
 
 import { getUnbilledHoursByClient } from "@/lib/domain/invoicing";
 
+import { AnswerNote } from "../AnswerNote";
 import { generateInvoiceAction } from "./actions";
+import { INVOICE_ANSWERS } from "./answers";
 
 export const metadata = { title: "Facturen", robots: { index: false } };
 export const dynamic = "force-dynamic";
@@ -31,7 +34,7 @@ function fmtDate(d: Date | string): string {
 export default async function InvoicesPage({
   searchParams,
 }: {
-  searchParams: Promise<{ ok?: string; error?: string; status?: string }>;
+  searchParams: Promise<{ ok?: string; err?: string; status?: string }>;
 }) {
   const session = await requirePermission("invoices", "read");
   const mayWrite = await hasPermission(session, "invoices", "write");
@@ -47,13 +50,13 @@ export default async function InvoicesPage({
   const clientRows = await db
     .select({ id: clients.id, companyName: clients.companyName })
     .from(clients)
-    .orderBy(clients.companyName);
+    .orderBy(clients.companyName, clients.id);
 
   const rows = await db
     .select()
     .from(invoices)
     .where(statusFilter ? eq(invoices.status, statusFilter) : undefined)
-    .orderBy(desc(invoices.issueDate), desc(invoices.createdAt))
+    .orderBy(desc(invoices.issueDate), desc(invoices.createdAt), invoices.id)
     .limit(100);
 
   // Proactive worklist: approved hours not on a live invoice, per klant.
@@ -64,15 +67,6 @@ export default async function InvoicesPage({
   // op "paid" las het openstaande bedrag anders € 0 terwijl het geld gewoon uitstond.
   const ouderdom = await getDebiteurenOuderdom(new Date());
   const openCents = ouderdom.openCents;
-
-  const flashErr =
-    sp.error === "empty"
-      ? "Geen goedgekeurde uren in die periode die nog niet op een factuur staan."
-      : sp.error === "missing-fields"
-        ? "Kies een klant en vul beide datums in."
-        : sp.error
-          ? `Kon de factuur niet aanmaken (${sp.error}).`
-          : null;
 
   return (
     <div className="mx-auto max-w-5xl">
@@ -86,11 +80,7 @@ export default async function InvoicesPage({
         bestaande.
       </p>
 
-      {flashErr ? (
-        <p className="mt-4 rounded border border-burgundy/30 bg-burgundy/5 px-4 py-2 text-sm text-burgundy">
-          {flashErr}
-        </p>
-      ) : null}
+      <AnswerNote answer={shownAnswer(INVOICE_ANSWERS, sp)} />
 
       {/* Generate */}
       {mayWrite ? (
@@ -312,7 +302,9 @@ export default async function InvoicesPage({
         ) : (
           <ul className="mt-3 space-y-2">
             {rows.map((inv) => {
-              const view = invoiceStatusView(inv.status, "admin");
+              const view = invoiceStatusView(inv.status, "admin", Boolean(inv.issuedAt));
+              // A draft gets its due date when it is issued.
+              const hasDates = !isDraftNumber(inv.number) && (inv.status !== "draft" || inv.issuedAt);
               return (
                 <li key={inv.id}>
                   <Link
@@ -321,11 +313,11 @@ export default async function InvoicesPage({
                   >
                     <div className="min-w-0">
                       <p className="font-serif text-base text-ink-900">
-                        {inv.number} · {inv.billToName}
+                        {shownInvoiceNumber(inv.number)} · {inv.billToName}
                       </p>
                       <p className="mt-1 text-xs text-ink-500">
-                        {fmtDate(inv.periodStart)} – {fmtDate(inv.periodEnd)} ·{" "}
-                        Vervalt {fmtDate(inv.dueDate)}
+                        {fmtDate(inv.periodStart)} – {fmtDate(inv.periodEnd)}
+                        {hasDates ? ` · Vervalt ${fmtDate(inv.dueDate)}` : ""}
                       </p>
                     </div>
                     <div className="flex shrink-0 flex-col items-end gap-1">

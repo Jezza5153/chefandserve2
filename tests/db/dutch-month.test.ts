@@ -6,8 +6,9 @@ import { eq } from "drizzle-orm";
 
 import { db } from "@/lib/db/client";
 import { invoiceLines, invoices, payrollBatches } from "@/lib/db/schema";
+import { sendInvoice } from "@/lib/domain/invoice-issue";
 import { claimAanmaning, getAanmaningKandidaten } from "@/lib/domain/invoice-reminders";
-import { generateInvoiceForPeriod, getUnbilledHoursByClient, sendInvoice } from "@/lib/domain/invoicing";
+import { generateInvoiceForPeriod, getUnbilledHoursByClient } from "@/lib/domain/invoicing";
 import { createPayrollBatch, getPayrollPreview, parsePayrollPeriod } from "@/lib/domain/payroll";
 import { getPlatformTimeSeries } from "@/lib/domain/reporting";
 import { addDaysToKey, getDutchMonthRange, parseDutchDateTime } from "@/lib/dutch-time";
@@ -15,6 +16,7 @@ import { addDaysToKey, getDutchMonthRange, parseDutchDateTime } from "@/lib/dutc
 import { useDatabase } from "../_support/db";
 import { makeChef, makeClient, makeHours, makePlacement, makeShift, makeUser } from "../_support/factories";
 import { mails } from "../_support/preload";
+import { fillCompany } from "./_company";
 import { runSnapshot } from "./_snapshot";
 
 useDatabase();
@@ -25,7 +27,7 @@ const standAt = (t: TestContext, day: string, time: string) =>
 
 /** A client and a chef, and a way to add approved hours for a shift that starts then. */
 async function worker() {
-  const client = await makeClient();
+  const client = await makeClient({ address: "Kade 2", city: "Teststad" });
   const chef = await makeChef({ employmentType: "payroll" });
   const actor = await makeUser();
   const work = async (startsAt: Date) => {
@@ -99,25 +101,29 @@ test("the button on the list of unbilled hours bills all of them, also just afte
 
 test("just after midnight on 1 January an invoice gets the new year in its date and its number", async (t) => {
   const { actor, bill, work } = await worker();
+  await fillCompany();
   await work(dutch("2026-12-05", "10:00"));
   await work(dutch("2026-12-20", "10:00"));
 
   standAt(t, "2026-12-31", "23:30");
-  const old = await bill("2026-12-01", "2026-12-10");
+  const drafts = [await bill("2026-12-01", "2026-12-10"), await bill("2026-12-11", "2026-12-31")];
+  const [old, fresh] = drafts.map((made) => (made.ok && made.status === "created" ? made.invoiceId : ""));
+  const send = async (invoiceId: string) => {
+    assert.ok((await sendInvoice({ invoiceId, actorUserId: actor.id, seenSentAt: null })).ok);
+    return (await db.select().from(invoices).where(eq(invoices.id, invoiceId)))[0]!;
+  };
+  const before = await send(old!);
   t.mock.timers.setTime(dutch("2027-01-01", "00:30").getTime());
-  const fresh = await bill("2026-12-11", "2026-12-31");
-  assert.ok(old.ok && old.status === "created" && fresh.ok && fresh.status === "created");
-  assert.deepEqual([old.number, fresh.number], ["2026-0001", "2027-0001"]);
+  const invoice = await send(fresh!);
+  assert.deepEqual([before.number, invoice.number], ["2026-0001", "2027-0001"]);
 
-  const [invoice] = await db.select().from(invoices).where(eq(invoices.id, fresh.invoiceId));
   const day = (d: Date) => d.toISOString();
-  assert.equal(day(invoice!.issueDate), "2027-01-01T00:00:00.000Z");
-  assert.equal(day(invoice!.dueDate), "2027-01-15T00:00:00.000Z");
-  assert.equal(day(invoice!.periodEnd), "2026-12-31T00:00:00.000Z");
-
-  await sendInvoice({ invoiceId: fresh.invoiceId, actorUserId: actor.id });
-  assert.match(mails[0]!.html, /11 december 2026 – 31 december 2026/);
-  assert.match(mails[0]!.html, /15 januari 2027/);
+  assert.equal(day(before.issueDate), "2026-12-31T00:00:00.000Z");
+  assert.equal(day(invoice.issueDate), "2027-01-01T00:00:00.000Z");
+  assert.equal(day(invoice.dueDate), "2027-01-15T00:00:00.000Z");
+  assert.equal(day(invoice.periodEnd), "2026-12-31T00:00:00.000Z");
+  assert.match(mails[1]!.html, /11 december 2026 – 31 december 2026/);
+  assert.match(mails[1]!.html, /15 januari 2027/);
 });
 
 test("a payroll batch keeps the first and last day somebody chose", async () => {

@@ -1,34 +1,26 @@
 /**
- * Free invoice lines — anything billable that is not a worked hour.
+ * The lines of a draft invoice, and what they add up to.
  *
- * Before this, a line could only be born from an approved `shift_hours` row. So a no-show
- * fee, a late-cancellation charge, travel costs, materials, a fixed call-out fee or a
- * goodwill discount had nowhere to live and left the system entirely, settled by hand
- * outside it. That is why revenue and margin were structurally incomplete rather than
- * merely small: the numbers were right about hours and silent about everything else.
+ * Hours and passed-on costs come onto an invoice when it is made (`invoicing.ts`). Here a person
+ * adds what is not a worked hour: a no-show fee, travel costs, materials, a discount.
  *
  * TWO RULES HOLD THIS TOGETHER.
  *
- * 1. Draft only. An invoice that has been sent is a document the klant is holding; its
- *    lines and totals are frozen. Every mutation here re-checks the status in the same
- *    statement that changes the row, so a concurrent "send" cannot slip past a read.
+ * 1. Draft only. Every change locks the invoice first, so a line cannot land on an invoice that
+ *    somebody issues at that moment. An issued invoice is a document: it stays as it is.
  *
- * 2. Totals are derived, never accumulated. `recomputeInvoiceTotals` sums the lines from
- *    scratch. Adjusting a running total per mutation drifts the moment one call fails
- *    halfway; recomputing is idempotent and self-healing, which matters because neon-http
- *    has no interactive transactions.
+ * 2. Totals are derived, never accumulated. `recomputeInvoiceTotals` adds up all lines again, in
+ *    the transaction of the change, and is the only one that writes them.
  *
- * BTW is per line. Catering mixes 21% on service with 9% on food, which one rate on the
- * invoice header cannot express. VAT is rounded per line and then summed — rounding the
- * total instead would put the invoice a cent away from the sum of its own rows, and a
- * klant's bookkeeper will find that cent.
+ * BTW is per line: catering mixes 21% on service with 9% on food.
  */
-import { and, eq, sql } from "drizzle-orm";
+import { and, eq, isNull, sql } from "drizzle-orm";
 
+import { recordAuditCore, stampFromRequest } from "@/lib/audit";
 import { db } from "@/lib/db/client";
-import { withTx } from "@/lib/db/tx";
-import { invoiceLines, invoices } from "@/lib/db/schema";
-import { recordAuditFromRequest } from "@/lib/audit";
+import { chefExpenseClaims, invoiceLines, invoices } from "@/lib/db/schema";
+import { withTx, type TxConn } from "@/lib/db/tx";
+import { totalsForRow, type VatNote } from "@/lib/invoice-totals";
 
 export type InvoiceLineKind = "hours" | "surcharge" | "expense" | "fee" | "discount" | "other";
 
@@ -44,62 +36,54 @@ export const SOORT_LABEL: Record<InvoiceLineKind, string> = {
   other: "overig",
 };
 
-/** The VAT rates that occur in this business. */
-export const BTW_TARIEVEN = [
-  { bps: 2100, label: "21% (standaard)" },
-  { bps: 900, label: "9% (voedsel)" },
-  { bps: 0, label: "0% (verlegd / vrijgesteld)" },
+/** The VAT rates that occur in this business. An invoice has to say why there is no VAT, so 0% is two choices. */
+export const BTW_TARIEVEN: { key: string; bps: number; note: VatNote | null; label: string }[] = [
+  { key: "2100", bps: 2100, note: null, label: "21% (standaard)" },
+  { key: "900", bps: 900, note: null, label: "9% (voedsel)" },
+  { key: "reverse_charged", bps: 0, note: "reverse_charged", label: "0%, btw verlegd" },
+  { key: "exempt", bps: 0, note: "exempt", label: "0%, vrijgesteld" },
 ];
 
 export type LijnResultaat = { ok: true; lineId: string } | { ok: false; error: string };
 export type MutatieResultaat = { ok: true } | { ok: false; error: string };
+export type InvoiceRowTotals = ReturnType<typeof totalsForRow>;
 
 const NIET_CONCEPT =
-  "Deze factuur is al verstuurd — regels wijzigen kan niet meer. Maak een creditfactuur of een nieuwe factuur.";
+  "Er is niets veranderd: deze factuur is geen concept meer. Klopt er iets niet, maak dan een creditfactuur.";
 
-/**
- * Recompute subtotal, BTW and total from the lines.
- *
- * Callable on its own: if a mutation ever lands and the recompute does not, running this
- * again repairs the invoice. Refuses to touch anything that is no longer a draft.
- */
-export async function recomputeInvoiceTotals(invoiceId: string): Promise<MutatieResultaat> {
-  const [factuur] = await db
-    .select({ status: invoices.status })
+/** Somebody may still change this invoice. */
+export const isOpenDraft = and(eq(invoices.status, "draft"), isNull(invoices.issuedAt));
+
+/** Keeps the invoice for this transaction, or says why it cannot change any more. */
+async function lockDraft(invoiceId: string, tx: TxConn): Promise<string | null> {
+  const [invoice] = await tx
+    .select({ status: invoices.status, issuedAt: invoices.issuedAt })
     .from(invoices)
     .where(eq(invoices.id, invoiceId))
-    .limit(1);
-  if (!factuur) return { ok: false, error: "Deze factuur bestaat niet." };
-  if (factuur.status !== "draft") return { ok: false, error: NIET_CONCEPT };
+    .for("update");
+  if (!invoice) return "Deze factuur bestaat niet.";
+  return invoice.status === "draft" && !invoice.issuedAt ? null : NIET_CONCEPT;
+}
 
-  const regels = (await db
-    .select({ amountCents: invoiceLines.amountCents, vatRateBps: invoiceLines.vatRateBps })
+/**
+ * Adds up all lines and writes subtotal, BTW and total on the invoice. Running it again changes
+ * nothing, and it leaves an invoice that is no longer a draft alone.
+ */
+export async function recomputeInvoiceTotals(
+  invoiceId: string,
+  tx: TxConn,
+): Promise<{ ok: true; totals: InvoiceRowTotals } | { ok: false; error: string }> {
+  const lines = await tx
+    .select({ amountCents: invoiceLines.amountCents, vatRateBps: invoiceLines.vatRateBps, vatNote: invoiceLines.vatNote })
     .from(invoiceLines)
-    .where(eq(invoiceLines.invoiceId, invoiceId))) as { amountCents: number; vatRateBps: number }[];
-
-  const subtotalCents = regels.reduce((s, r) => s + r.amountCents, 0);
-  // Per line, then summed — see the note at the top about the missing cent.
-  const vatCents = regels.reduce((s, r) => s + Math.round((r.amountCents * r.vatRateBps) / 10_000), 0);
-
-  // The header rate becomes whichever rate carries the most value, purely for display on
-  // the PDF; the real per-line rates are what the totals are built from.
-  const perTarief = new Map<number, number>();
-  for (const r of regels) perTarief.set(r.vatRateBps, (perTarief.get(r.vatRateBps) ?? 0) + Math.abs(r.amountCents));
-  const dominant = [...perTarief.entries()].sort((a, b) => b[1] - a[1])[0]?.[0] ?? 2100;
-
-  const bijgewerkt = await db
+    .where(eq(invoiceLines.invoiceId, invoiceId));
+  const totals = totalsForRow(lines);
+  const written = await tx
     .update(invoices)
-    .set({
-      subtotalCents,
-      vatCents,
-      totalCents: subtotalCents + vatCents,
-      vatRateBps: dominant,
-      updatedAt: new Date(),
-    })
-    .where(and(eq(invoices.id, invoiceId), eq(invoices.status, "draft")))
+    .set({ ...totals, updatedAt: new Date() })
+    .where(and(eq(invoices.id, invoiceId), isOpenDraft))
     .returning({ id: invoices.id });
-  if (bijgewerkt.length === 0) return { ok: false, error: NIET_CONCEPT };
-  return { ok: true };
+  return written.length > 0 ? { ok: true, totals } : { ok: false, error: NIET_CONCEPT };
 }
 
 export async function addInvoiceLine(args: {
@@ -108,122 +92,93 @@ export async function addInvoiceLine(args: {
   description: string;
   amountCents: number;
   vatRateBps?: number;
+  /** Needed with a rate of 0: why there is no VAT. */
+  vatNote?: VatNote | null;
   userId: string;
 }): Promise<LijnResultaat> {
-  const omschrijving = args.description.trim();
-  if (!omschrijving) return { ok: false, error: "Geef de regel een omschrijving." };
-  if (!Number.isInteger(args.amountCents) || args.amountCents === 0) {
+  const { invoiceId, kind, amountCents, vatRateBps = 2100, vatNote = null, userId } = args;
+  if (!HANDMATIGE_SOORTEN.includes(kind)) return { ok: false, error: "Kies een soort uit de lijst." };
+  const description = args.description.trim();
+  if (!description) return { ok: false, error: "Geef de regel een omschrijving." };
+  if (!Number.isInteger(amountCents) || amountCents === 0) {
     return { ok: false, error: "Vul een bedrag in dat niet nul is." };
   }
   // A discount is the only kind that may be negative — anything else going below zero is a
   // typo, and a negative fee quietly reduces an invoice nobody meant to reduce.
-  if (args.amountCents < 0 && args.kind !== "discount") {
+  if (amountCents < 0 && kind !== "discount") {
     return { ok: false, error: "Een negatief bedrag hoort bij een korting. Kies 'korting' als soort." };
   }
-  if (args.amountCents > 0 && args.kind === "discount") {
+  if (amountCents > 0 && kind === "discount") {
     return { ok: false, error: "Een korting is een negatief bedrag." };
   }
-  const btw = args.vatRateBps ?? 2100;
-  if (!BTW_TARIEVEN.some((t) => t.bps === btw)) return { ok: false, error: "Onbekend BTW-tarief." };
-
-  const uit = await withTx(async (tx) => {
-    const [factuur] = await tx
-      .select({ status: invoices.status })
-      .from(invoices)
-      .where(eq(invoices.id, args.invoiceId))
-      .limit(1);
-    if (!factuur) return { ok: false as const, error: "Deze factuur bestaat niet." };
-    if (factuur.status !== "draft") return { ok: false as const, error: NIET_CONCEPT };
-
-    const [regel] = await tx
-      .insert(invoiceLines)
-      .values({
-        invoiceId: args.invoiceId,
-        kind: args.kind,
-        description: omschrijving,
-        amountCents: args.amountCents,
-        vatRateBps: btw,
-        createdBy: args.userId,
-      })
-      .returning({ id: invoiceLines.id });
-
-    const alle = (await tx
-      .select({ amountCents: invoiceLines.amountCents, vatRateBps: invoiceLines.vatRateBps })
-      .from(invoiceLines)
-      .where(eq(invoiceLines.invoiceId, args.invoiceId))) as { amountCents: number; vatRateBps: number }[];
-    const subtotalCents = alle.reduce((s, r) => s + r.amountCents, 0);
-    const vatCents = alle.reduce((s, r) => s + Math.round((r.amountCents * r.vatRateBps) / 10_000), 0);
-    await tx
-      .update(invoices)
-      .set({ subtotalCents, vatCents, totalCents: subtotalCents + vatCents, updatedAt: new Date() })
-      .where(and(eq(invoices.id, args.invoiceId), eq(invoices.status, "draft")));
-
-    return { ok: true as const, lineId: regel.id };
-  });
-
-  if (uit.ok) {
-    await recordAuditFromRequest({
-      userId: args.userId,
-      action: "invoices.line_added",
-      resource: "invoice_lines",
-      resourceId: uit.lineId,
-      after: { invoiceId: args.invoiceId, kind: args.kind, amountCents: args.amountCents, vatRateBps: btw },
-    }).catch(() => {});
+  if (!BTW_TARIEVEN.some((t) => t.bps === vatRateBps && t.note === vatNote)) {
+    return {
+      ok: false,
+      error: vatRateBps === 0 ? "Kies waarom er geen btw is: verlegd of vrijgesteld." : "Onbekend btw-tarief.",
+    };
   }
-  return uit;
+
+  const line = { invoiceId, kind, amountCents, vatRateBps, vatNote };
+  const stamp = await stampFromRequest({ userId, action: "invoices.line_added", resource: "invoice_lines", after: line });
+  return withTx(async (tx) => {
+    const refused = await lockDraft(invoiceId, tx);
+    if (refused) return { ok: false as const, error: refused };
+    const [added] = await tx
+      .insert(invoiceLines)
+      .values({ ...line, description, createdBy: userId })
+      .returning({ id: invoiceLines.id });
+    await recomputeInvoiceTotals(invoiceId, tx);
+    await recordAuditCore({ ...stamp, resourceId: added!.id }, tx);
+    return { ok: true as const, lineId: added!.id };
+  });
 }
 
+/** Lines that follow from other records are taken off there, not here. */
+const mayRemove = (line: Pick<typeof invoiceLines.$inferSelect, "kind" | "correctionId" | "creditsLineId">) =>
+  HANDMATIGE_SOORTEN.includes(line.kind) && !line.correctionId && !line.creditsLineId;
+
+/**
+ * Takes a line off a draft. A cost that was passed on is free again after it and comes back on the
+ * next invoice: `freedCost` says so.
+ */
 export async function deleteInvoiceLine(args: {
   lineId: string;
   userId: string;
-}): Promise<MutatieResultaat> {
-  const uit = await withTx(async (tx) => {
-    const [regel] = await tx
-      .select({
-        invoiceId: invoiceLines.invoiceId,
-        kind: invoiceLines.kind,
-        amountCents: invoiceLines.amountCents,
-        status: invoices.status,
-      })
-      .from(invoiceLines)
-      .innerJoin(invoices, eq(invoices.id, invoiceLines.invoiceId))
-      .where(eq(invoiceLines.id, args.lineId))
-      .limit(1);
-    if (!regel) return { ok: false as const, error: "Deze regel bestaat niet (meer)." };
-    if (regel.status !== "draft") return { ok: false as const, error: NIET_CONCEPT };
-    // Hours lines are the invoice's reason for existing and are regenerated from approved
-    // hours; deleting one here would silently un-bill work that was actually done.
-    if (regel.kind === "hours") {
-      return { ok: false as const, error: "Een urenregel verwijder je niet hier — corrigeer de urenregistratie." };
+}): Promise<{ ok: true; freedCost: boolean } | { ok: false; error: string }> {
+  const { lineId, userId } = args;
+  const stamp = await stampFromRequest({
+    userId,
+    action: "invoices.line_removed",
+    resource: "invoice_lines",
+    resourceId: lineId,
+  });
+  return withTx(async (tx) => {
+    const [line] = await tx.select().from(invoiceLines).where(eq(invoiceLines.id, lineId));
+    if (!line) return { ok: false as const, error: "Deze regel bestaat niet (meer)." };
+    const refused = await lockDraft(line.invoiceId, tx);
+    if (refused) return { ok: false as const, error: refused };
+    if (!mayRemove(line)) {
+      return {
+        ok: false as const,
+        error:
+          line.kind === "hours"
+            ? "Een urenregel verwijder je niet hier. Corrigeer de urenregistratie."
+            : "Deze regel hoort bij de uren en kun je hier niet verwijderen.",
+      };
     }
 
-    await tx.delete(invoiceLines).where(eq(invoiceLines.id, args.lineId));
-
-    const alle = (await tx
-      .select({ amountCents: invoiceLines.amountCents, vatRateBps: invoiceLines.vatRateBps })
-      .from(invoiceLines)
-      .where(eq(invoiceLines.invoiceId, regel.invoiceId))) as { amountCents: number; vatRateBps: number }[];
-    const subtotalCents = alle.reduce((s, r) => s + r.amountCents, 0);
-    const vatCents = alle.reduce((s, r) => s + Math.round((r.amountCents * r.vatRateBps) / 10_000), 0);
-    await tx
-      .update(invoices)
-      .set({ subtotalCents, vatCents, totalCents: subtotalCents + vatCents, updatedAt: new Date() })
-      .where(and(eq(invoices.id, regel.invoiceId), eq(invoices.status, "draft")));
-
-    return { ok: true as const, invoiceId: regel.invoiceId, kind: regel.kind, amountCents: regel.amountCents };
+    const [cost] = await tx
+      .select({ id: chefExpenseClaims.id })
+      .from(chefExpenseClaims)
+      .where(eq(chefExpenseClaims.invoiceLineId, lineId));
+    // The database takes the line off the claim itself.
+    const gone = await tx.delete(invoiceLines).where(eq(invoiceLines.id, lineId)).returning({ id: invoiceLines.id });
+    if (gone.length === 0) return { ok: false as const, error: "Deze regel bestaat niet (meer)." };
+    await recomputeInvoiceTotals(line.invoiceId, tx);
+    const { invoiceId, kind, amountCents, vatRateBps, vatNote } = line;
+    await recordAuditCore({ ...stamp, before: { invoiceId, kind, amountCents, vatRateBps, vatNote } }, tx);
+    return { ok: true as const, freedCost: Boolean(cost) };
   });
-
-  if (uit.ok) {
-    await recordAuditFromRequest({
-      userId: args.userId,
-      action: "invoices.line_removed",
-      resource: "invoice_lines",
-      resourceId: args.lineId,
-      before: { invoiceId: uit.invoiceId, kind: uit.kind, amountCents: uit.amountCents },
-    }).catch(() => {});
-    return { ok: true };
-  }
-  return uit;
 }
 
 export type FactuurRegel = {
@@ -233,26 +188,34 @@ export type FactuurRegel = {
   description: string;
   amountCents: number;
   vatRateBps: number;
+  vatNote: VatNote | null;
   handmatig: boolean;
+  /** On a draft: a person may take this line off. */
+  removable: boolean;
 };
 
-/** All lines of one invoice, generated ones first, in a shape a surface can render. */
-export async function listInvoiceLines(invoiceId: string): Promise<FactuurRegel[]> {
-  const rows = (await db
+/** All lines of one invoice in the order everybody sees them: the hours by day, then the rest. */
+export async function listInvoiceLines(invoiceId: string, conn: typeof db | TxConn = db): Promise<FactuurRegel[]> {
+  const rows = await conn
     .select({
       id: invoiceLines.id,
       kind: invoiceLines.kind,
       description: invoiceLines.description,
       amountCents: invoiceLines.amountCents,
       vatRateBps: invoiceLines.vatRateBps,
+      vatNote: invoiceLines.vatNote,
       createdBy: invoiceLines.createdBy,
+      correctionId: invoiceLines.correctionId,
+      creditsLineId: invoiceLines.creditsLineId,
     })
     .from(invoiceLines)
     .where(eq(invoiceLines.invoiceId, invoiceId))
-    .orderBy(sql`case when ${invoiceLines.kind} = 'hours' then 0 else 1 end`, invoiceLines.createdAt)) as {
-    id: string; kind: InvoiceLineKind; description: string; amountCents: number; vatRateBps: number; createdBy: string | null;
-  }[];
-
+    .orderBy(
+      sql`case when ${invoiceLines.kind} = 'hours' then 0 else 1 end`,
+      invoiceLines.shiftDate,
+      invoiceLines.createdAt,
+      invoiceLines.id,
+    );
   return rows.map((r) => ({
     id: r.id,
     kind: r.kind,
@@ -260,6 +223,8 @@ export async function listInvoiceLines(invoiceId: string): Promise<FactuurRegel[
     description: r.description,
     amountCents: r.amountCents,
     vatRateBps: r.vatRateBps,
+    vatNote: r.vatNote,
     handmatig: r.createdBy != null,
+    removable: mayRemove(r),
   }));
 }

@@ -7,8 +7,7 @@
  * real one, because the whole point of the feature is that a sent invoice is frozen.
  *
  * Mixed VAT is the assert that matters most: € 100 at 21% plus € 100 at 9% must total
- * € 230,00, not € 234,00. Rounding the invoice total at one rate instead of summing the
- * lines is exactly the cent a klant's bookkeeper finds.
+ * € 230,00, not € 242,00: every rate is added up and rounded on its own.
  */
 import "./lib/test-db.mjs";
 
@@ -25,6 +24,7 @@ async function main() {
   const { db } = await import("@/lib/db/client");
   const { invoices, invoiceLines, clients, users } = await import("@/lib/db/schema");
   const { eq, isNull } = await import("drizzle-orm");
+  const { withTx } = await import("@/lib/db/tx");
   const { addInvoiceLine, deleteInvoiceLine, listInvoiceLines, recomputeInvoiceTotals } =
     await import("@/lib/domain/invoice-lines");
 
@@ -54,7 +54,7 @@ async function main() {
 
     const [na] = await db.select({ sub: invoices.subtotalCents, btw: invoices.vatCents, tot: invoices.totalCents }).from(invoices).where(eq(invoices.id, factuur.id));
     check("subtotaal telt op", na.sub === 20000, String(na.sub));
-    check("BTW is per regel gerekend: 2100 + 900 = 3000", na.btw === 3000, `${na.btw} (fout zou 4200 zijn bij één tarief)`);
+    check("BTW is per tarief gerekend: 2100 + 900 = 3000", na.btw === 3000, `${na.btw} (fout zou 4200 zijn bij één tarief)`);
     check("totaal = 23000, niet 24200", na.tot === 23000, String(na.tot));
 
     console.log("\n— wat NIET mag —");
@@ -68,6 +68,8 @@ async function main() {
     check("lege omschrijving wordt geweigerd", !leeg.ok);
     const raarBtw = await addInvoiceLine({ invoiceId: factuur.id, kind: "fee", description: "Fout", amountCents: 100, vatRateBps: 1337, userId: gebruiker.id });
     check("onbekend BTW-tarief wordt geweigerd", !raarBtw.ok);
+    const geenReden = await addInvoiceLine({ invoiceId: factuur.id, kind: "fee", description: "Fout", amountCents: 100, vatRateBps: 0, userId: gebruiker.id });
+    check("0% zonder reden wordt geweigerd", !geenReden.ok);
 
     console.log("\n— korting —");
     const k = await addInvoiceLine({ invoiceId: factuur.id, kind: "discount", description: "Coulance", amountCents: -5000, vatRateBps: 2100, userId: gebruiker.id });
@@ -84,10 +86,10 @@ async function main() {
     console.log("\n— een verstuurde factuur is bevroren —");
     await db.update(invoices).set({ status: "sent", sentAt: new Date() }).where(eq(invoices.id, factuur.id));
     const naSturen = await addInvoiceLine({ invoiceId: factuur.id, kind: "fee", description: "Te laat", amountCents: 100, vatRateBps: 2100, userId: gebruiker.id });
-    check("toevoegen kan niet meer", !naSturen.ok && /verstuurd/i.test(naSturen.ok ? "" : naSturen.error));
+    check("toevoegen kan niet meer", !naSturen.ok && /geen concept meer/i.test(naSturen.ok ? "" : naSturen.error));
     const weg = await deleteInvoiceLine({ lineId: regels[0].id, userId: gebruiker.id });
     check("verwijderen kan niet meer", !weg.ok);
-    const herbereken = await recomputeInvoiceTotals(factuur.id);
+    const herbereken = await withTx((tx) => recomputeInvoiceTotals(factuur.id, tx));
     check("hertellen raakt een verstuurde factuur niet aan", !herbereken.ok);
 
     console.log("\n— urenregel is beschermd —");

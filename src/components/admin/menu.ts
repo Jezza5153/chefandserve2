@@ -85,6 +85,7 @@ const MENU: MenuGroup[] = [
     label: "Instellingen",
     items: [
       { label: "Bedrijfsinstellingen", href: "/admin/business/instellingen", right: "settings.write", icon: "settings", words: "bedrijf automatisch briefing" },
+      { label: "Bedrijfsgegevens", href: "/admin/business/bedrijfsgegevens", right: "settings.write", icon: "building", words: "iban kvk btw rekeningnummer adres factuur" },
       { label: "Tarieven", href: "/admin/business/tarieven", right: "settings.write", icon: "banknote", words: "tarief prijzen prijs uurtarief functie" },
       { label: "Toeslagen", href: "/admin/business/toeslagen", right: "settings.write", icon: "plus-circle", words: "avond nacht weekend zondag feestdag" },
       { label: "Geld-aannames", href: "/admin/business/money-assumptions", right: "settings.write", icon: "info", words: "belasting btw loonheffing vakantiegeld percentages" },

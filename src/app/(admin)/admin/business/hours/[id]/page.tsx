@@ -41,7 +41,8 @@ import {
   timelineDots,
   type HoursStatus,
 } from "@/lib/hours-labels";
-import { requirePermission } from "@/lib/permissions";
+import { hasPermission, requirePermission } from "@/lib/permissions";
+import { typedFields } from "@/lib/typed-fields";
 
 export const metadata = { title: "Uren keuren", robots: { index: false } };
 export const dynamic = "force-dynamic";
@@ -114,7 +115,7 @@ async function reject(formData: FormData) {
 
 // Correct the actual numbers on a row (admin). Recomputes worked-minutes in
 // the domain layer; keeps the current status. Blocked for exported/void.
-async function editHours(_previous: string | null, formData: FormData): Promise<string | null> {
+async function editHours(_previous: string | null, formData: FormData): Promise<string> {
   "use server";
   const session = await requirePermission("hours", "approve");
   const id = String(formData.get("hoursId") ?? "");
@@ -125,16 +126,13 @@ async function editHours(_previous: string | null, formData: FormData): Promise<
   if (!started.at) return started.error;
   const ended = readTypedTime("Einde", String(formData.get("endedAt") ?? ""), row.h.endedAt);
   if (!ended.at) return ended.error;
-  const breakMinutes = parseInt(String(formData.get("breakMinutes") ?? "0"), 10);
 
-  const chefRateRaw = String(formData.get("chefRateEur") ?? "").trim();
-  const clientRateRaw = String(formData.get("clientRateEur") ?? "").trim();
-  const chefRateCents = chefRateRaw
-    ? Math.round(Number(chefRateRaw) * 100)
-    : undefined;
-  const clientRateCents = clientRateRaw
-    ? Math.round(Number(clientRateRaw) * 100)
-    : undefined;
+  const typed = typedFields(formData);
+  const breakMinutes = typed.whole("breakMinutes", "Pauze (minuten)", 0, 24 * 60) ?? 0;
+  const chefRateCents = typed.rate("chefRateEur", "Cheftarief per uur") ?? undefined;
+  const clientRateCents = typed.rate("clientRateEur", "Klanttarief per uur") ?? undefined;
+  const problem = typed.problem();
+  if (problem) return problem;
 
   const adminNotesRaw = String(formData.get("adminNotes") ?? "").trim();
   const adminNotes = adminNotesRaw.length > 0 ? adminNotesRaw : null;
@@ -144,7 +142,7 @@ async function editHours(_previous: string | null, formData: FormData): Promise<
     actorUserId: session.user.id,
     startedAt: started.at,
     endedAt: ended.at,
-    breakMinutes: Number.isNaN(breakMinutes) ? 0 : breakMinutes,
+    breakMinutes,
     chefRateCents,
     clientRateCents,
     adminNotes,
@@ -172,30 +170,21 @@ async function finalizeHours(formData: FormData) {
 }
 
 // Void a row (no-show / cancelled after completion). Blocked for exported, billed or paid.
-async function voidHours(formData: FormData) {
+async function voidHours(_previous: string | null, formData: FormData): Promise<string> {
   "use server";
   const session = await requirePermission("hours", "approve");
   const id = String(formData.get("hoursId") ?? "");
-  if (!id) return;
-  const reason = String(formData.get("reason") ?? "").trim();
 
   const result = await voidHoursRow({
     hoursId: id,
     actorUserId: session.user.id,
-    reason,
+    reason: String(formData.get("reason") ?? ""),
   });
+  if (result.ok) redirect("/admin/business/hours?ok=voided");
 
-  if (!result.ok) {
-    if (result.reason === "reason-too-short") {
-      redirect(`/admin/business/hours/${id}?error=reason-too-short`);
-    }
-    if (result.reason === "on-invoice" || result.reason === "in-payroll") {
-      redirect(`/admin/business/hours/${id}?error=not-voided`);
-    }
-    redirect(`/admin/business/hours/${id}?error=stale`);
-  }
-
-  redirect("/admin/business/hours?ok=voided");
+  if (result.reason === "reason-too-short") return "Geef een reden van minimaal 3 tekens waarom de uren vervallen.";
+  const claim = await findHoursClaim(id);
+  return claim ? `De uren zijn niet vervallen. ${claimText(claim)}` : approvalRefusedText("stale");
 }
 
 /* -------- page --------------------------------------------------------- */
@@ -207,7 +196,7 @@ export default async function AdminHoursDetailPage({
   params: Promise<{ id: string }>;
   searchParams: Promise<{ error?: string; ok?: string }>;
 }) {
-  await requirePermission("hours", "approve");
+  const session = await requirePermission("hours", "approve");
   const { id } = await params;
   const sp = await searchParams;
   const ctx = await loadFull(id);
@@ -248,13 +237,9 @@ export default async function AdminHoursDetailPage({
   const errorMsg =
     sp.error === "reason-required"
       ? "Geef een reden (minimaal 5 tekens) waarom je terugzet."
-      : sp.error === "reason-too-short"
-        ? "Geef een reden (minimaal 3 tekens) waarom de uren vervallen."
-        : sp.error === "not-voided"
-          ? "De uren zijn niet vervallen. Hieronder staat waarom."
-          : sp.error === "no_rate" || sp.error === "stale"
-            ? approvalRefusedText(sp.error)
-            : null;
+      : sp.error === "no_rate" || sp.error === "stale"
+        ? approvalRefusedText(sp.error)
+        : null;
   const okMsg =
     sp.ok === "edited"
       ? "Uren bijgewerkt."
@@ -264,11 +249,10 @@ export default async function AdminHoursDetailPage({
           ? "Uren gemarkeerd als vervallen."
           : null;
 
-  // Prefill values for the correction form (Dutch wall-clock + euros).
+  // Prefill values for the correction form (Dutch wall-clock).
   const startedAtLocal = dutchInputValue(ctx.h.startedAt);
   const endedAtLocal = dutchInputValue(ctx.h.endedAt);
-  const chefRateEur = (ctx.h.chefRateCents / 100).toFixed(2);
-  const clientRateEur = (ctx.h.clientRateCents / 100).toFixed(2);
+  const mayOpenInvoice = claim?.kind === "invoice" && (await hasPermission(session, "invoices", "read"));
 
   return (
     <div className="mx-auto max-w-3xl">
@@ -392,15 +376,22 @@ export default async function AdminHoursDetailPage({
               startedAtLocal={startedAtLocal}
               endedAtLocal={endedAtLocal}
               breakMinutes={ctx.h.breakMinutes}
-              chefRateEur={chefRateEur}
-              clientRateEur={clientRateEur}
+              chefRateCents={ctx.h.chefRateCents}
+              clientRateCents={ctx.h.clientRateCents}
               adminNotes={ctx.h.adminNotes ?? ""}
             />
           ) : null}
 
           {/* Void (any status except exported/void). */}
           {claim ? (
-            <p className="text-sm text-ink-700">{claimText(claim)}</p>
+            <p className="text-sm text-ink-700">
+              {claimText(claim)}{" "}
+              {mayOpenInvoice && claim.kind === "invoice" ? (
+                <Link href={`/admin/business/invoices/${claim.invoiceId}`} className="text-burgundy underline">
+                  Open de factuur
+                </Link>
+              ) : null}
+            </p>
           ) : canVoid ? (
             <HoursVoidForm hoursId={id} voidAction={voidHours} />
           ) : null}
@@ -422,8 +413,8 @@ function claimText(claim: HoursClaim): string {
       : "Deze uren zitten in een payroll-batch die al is geëxporteerd. Je kunt ze niet meer laten vervallen.";
   }
   return claim.cancellable
-    ? `Deze uren staan op factuur ${claim.number}. Laat eerst die factuur vervallen, daarna kun je de uren laten vervallen.`
-    : `Deze uren staan op factuur ${claim.number} en die is al afgehandeld. Je kunt ze niet meer laten vervallen.`;
+    ? "Deze uren staan op een conceptfactuur. Annuleer eerst dat concept, daarna kun je de uren laten vervallen."
+    : `Deze uren staan op factuur ${claim.number} en die staat vast. Klopt er iets niet: corrigeer de uren of maak een creditfactuur.`;
 }
 
 function Row({ label, value, bold }: { label: string; value: string; bold?: boolean }) {

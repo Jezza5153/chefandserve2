@@ -5,160 +5,134 @@
  * Every action gates on requirePermission("invoices", "write") (looking at the pages
  * is invoices.read) + assertImpersonationAllowed() (a "Bekijk als" session may not
  * issue or settle invoices), and resolves the actor from the session.
- * All money/idempotency/atomicity logic lives in @/lib/domain/invoicing.
+ * The rules live in @/lib/domain: invoicing (drafts), invoice-issue (sending), invoice-lines.
  */
 import { redirect } from "next/navigation";
 import { revalidatePath } from "next/cache";
 
 import { env } from "@/lib/env";
+import { euroError, parseEuroCents } from "@/lib/euro";
 import { assertImpersonationAllowed } from "@/lib/domain/impersonation";
-import {
-  generateInvoiceForPeriod,
-  markInvoicePaid,
-  sendInvoice,
-  voidInvoice,
-} from "@/lib/domain/invoicing";
+import { markInvoiceSentByHand, sendInvoice, type SendInvoiceResult } from "@/lib/domain/invoice-issue";
+import { addInvoiceLine, BTW_TARIEVEN, deleteInvoiceLine, HANDMATIGE_SOORTEN } from "@/lib/domain/invoice-lines";
+import { generateInvoiceForPeriod, markInvoicePaid, voidInvoice } from "@/lib/domain/invoicing";
 import { requirePermission } from "@/lib/permissions";
-import { addInvoiceLine, deleteInvoiceLine, type InvoiceLineKind } from "@/lib/domain/invoice-lines";
+import { answerUrl } from "@/lib/portal-answers";
+import { typedFields } from "@/lib/typed-fields";
+
+import { INVOICE_ANSWERS, type InvoiceAnswer } from "./answers";
 
 const LIST = "/admin/business/invoices";
+
+/** The person who may do this, on the invoice of the form. */
+async function onInvoice(formData: FormData) {
+  const session = await requirePermission("invoices", "write");
+  await assertImpersonationAllowed();
+  const invoiceId = String(formData.get("invoiceId") ?? "");
+  if (!invoiceId) redirect(LIST);
+  return { invoiceId, actorUserId: session.user.id };
+}
+
+/** Back to the invoice, with what the button did. */
+function backTo(invoiceId: string, answer: InvoiceAnswer): never {
+  revalidatePath(`${LIST}/${invoiceId}`);
+  redirect(answerUrl(`${LIST}/${invoiceId}`, INVOICE_ANSWERS, answer));
+}
 
 /** Generate (or find the existing) invoice for a klant over a period. */
 export async function generateInvoiceAction(formData: FormData): Promise<void> {
   const session = await requirePermission("invoices", "write");
   await assertImpersonationAllowed();
+  const back = (answer: InvoiceAnswer) => redirect(answerUrl(LIST, INVOICE_ANSWERS, answer));
   const clientId = String(formData.get("clientId") ?? "");
-  const periodStart = String(formData.get("periodStart") ?? "");
-  const periodEnd = String(formData.get("periodEnd") ?? "");
-  if (!clientId || !periodStart || !periodEnd) {
-    redirect(`${LIST}?error=missing-fields`);
-  }
+  const [periodStart, periodEnd] = ["periodStart", "periodEnd"].map((name) => new Date(String(formData.get(name) || NaN))) as [Date, Date];
+  if (!clientId || !(periodStart <= periodEnd)) back("missing-fields");
 
-  const res = await generateInvoiceForPeriod({
-    clientId,
-    periodStart: new Date(periodStart),
-    periodEnd: new Date(periodEnd),
-    actorUserId: session.user.id,
-  });
+  const res = await generateInvoiceForPeriod({ clientId, periodStart, periodEnd, actorUserId: session.user.id });
 
   revalidatePath(LIST);
-  if (!res.ok) redirect(`${LIST}?error=${encodeURIComponent(res.error)}`);
-  if (res.status === "empty") redirect(`${LIST}?error=empty`);
+  if (!res.ok) return back("not-made");
+  if (res.status === "empty") return back("empty");
   // created | exists → straight to the invoice.
-  redirect(`${LIST}/${res.invoiceId}?ok=${res.status === "created" ? "created" : "exists"}`);
+  backTo(res.invoiceId, res.status);
 }
 
-/** Email the invoice to the klant + flip draft→sent. */
-export async function sendInvoiceAction(formData: FormData): Promise<void> {
-  const session = await requirePermission("invoices", "write");
-  await assertImpersonationAllowed();
-  const invoiceId = String(formData.get("invoiceId") ?? "");
-  if (!invoiceId) redirect(LIST);
+const NOT_SENT = {
+  not_found: "not-sendable",
+  not_sendable: "not-sendable",
+  no_recipient: "no-recipient",
+  busy: "busy",
+  already_sent: "already-sent",
+  missing: "missing",
+  email_failed: "mail-failed",
+} as const satisfies Record<Extract<SendInvoiceResult, { ok: false }>["error"], InvoiceAnswer>;
 
+/** Issue the invoice when that did not happen yet, and email it to the klant. */
+export async function sendInvoiceAction(formData: FormData): Promise<void> {
+  const on = await onInvoice(formData);
+  const seen = String(formData.get("sentAt") ?? "");
   const res = await sendInvoice({
-    invoiceId,
-    actorUserId: session.user.id,
+    ...on,
+    seenSentAt: seen ? new Date(seen) : null,
     portalBaseUrl: env.NEXT_PUBLIC_APP_URL,
   });
+  backTo(on.invoiceId, res.ok ? "sent" : NOT_SENT[res.error]);
+}
 
-  revalidatePath(`${LIST}/${invoiceId}`);
-  redirect(
-    res.ok
-      ? `${LIST}/${invoiceId}?ok=sent`
-      : `${LIST}/${invoiceId}?error=${encodeURIComponent(res.error)}`,
-  );
+/** The mail did not get through, and somebody sent the invoice from their own mailbox. */
+export async function sentByHandAction(formData: FormData): Promise<void> {
+  const on = await onInvoice(formData);
+  const res = await markInvoiceSentByHand(on);
+  backTo(on.invoiceId, res.ok ? "sent-by-hand" : "not-by-hand");
 }
 
 /** Mark a sent invoice as paid. */
 export async function markPaidAction(formData: FormData): Promise<void> {
-  const session = await requirePermission("invoices", "write");
-  await assertImpersonationAllowed();
-  const invoiceId = String(formData.get("invoiceId") ?? "");
-  if (!invoiceId) redirect(LIST);
-
-  const res = await markInvoicePaid({ invoiceId, actorUserId: session.user.id });
-
-  revalidatePath(`${LIST}/${invoiceId}`);
-  redirect(
-    res.ok
-      ? `${LIST}/${invoiceId}?ok=paid`
-      : `${LIST}/${invoiceId}?error=${encodeURIComponent(res.error)}`,
-  );
+  const on = await onInvoice(formData);
+  const res = await markInvoicePaid(on);
+  backTo(on.invoiceId, res.ok ? "paid" : "not-paid");
 }
 
-/** Void a draft/sent invoice (frees its hours to re-bill). */
+/** Void a draft (frees its hours to re-bill). */
 export async function voidInvoiceAction(formData: FormData): Promise<void> {
-  const session = await requirePermission("invoices", "write");
-  await assertImpersonationAllowed();
-  const invoiceId = String(formData.get("invoiceId") ?? "");
+  const on = await onInvoice(formData);
   const reason = String(formData.get("reason") ?? "").trim();
-  if (!invoiceId) redirect(LIST);
-
-  const res = await voidInvoice({
-    invoiceId,
-    actorUserId: session.user.id,
-    ...(reason ? { reason } : {}),
-  });
-
-  revalidatePath(`${LIST}/${invoiceId}`);
-  redirect(
-    res.ok
-      ? `${LIST}/${invoiceId}?ok=voided`
-      : `${LIST}/${invoiceId}?error=${encodeURIComponent(res.error)}`,
-  );
+  const res = await voidInvoice({ ...on, ...(reason ? { reason } : {}) });
+  backTo(on.invoiceId, res.ok ? "voided" : "not-voided");
 }
 
 /**
  * Add a free line to a DRAFT invoice — a no-show fee, travel costs, materials, a fixed
- * fee or a discount. Everything that is not a worked hour used to leave the system here,
- * which is why revenue and margin were structurally incomplete rather than merely small.
+ * fee or a discount: everything that is not a worked hour.
  */
-export async function addLineAction(formData: FormData): Promise<void> {
-  const session = await requirePermission("invoices", "write");
-  await assertImpersonationAllowed();
-  const invoiceId = String(formData.get("invoiceId") ?? "");
-  if (!invoiceId) redirect(LIST);
-
-  const kind = String(formData.get("kind") ?? "fee") as InvoiceLineKind;
-  const description = String(formData.get("description") ?? "");
-  const amountEur = Number(String(formData.get("amountEur") ?? "").replace(",", "."));
-  const vatRateBps = Number(formData.get("vatRateBps") ?? 2100);
-
-  if (!Number.isFinite(amountEur)) {
-    redirect(`${LIST}/${invoiceId}?error=${encodeURIComponent("Vul een geldig bedrag in.")}`);
-  }
+export async function addLineAction(_previous: string | null, formData: FormData): Promise<string> {
+  const { invoiceId, actorUserId } = await onInvoice(formData);
+  const typed = typedFields(formData);
+  const kind = typed.choice("kind", "Soort", HANDMATIGE_SOORTEN, true);
+  const description = typed.required("description", "Omschrijving");
+  const { cents, error } = parseEuroCents(typed.text("amountEur"), { negative: true });
+  if (cents === null) typed.refuse("Bedrag", error ? euroError(error) : "vul dit veld in.");
+  const vat = BTW_TARIEVEN.find((rate) => rate.key === typed.text("vat"));
+  if (!vat) typed.refuse("Btw", "maak een keuze uit de lijst.");
+  const problem = typed.problem();
+  if (problem) return problem;
 
   const res = await addInvoiceLine({
     invoiceId,
-    kind,
+    kind: kind!,
     description,
-    amountCents: Math.round(amountEur * 100),
-    vatRateBps,
-    userId: session.user.id,
+    amountCents: cents!,
+    vatRateBps: vat!.bps,
+    vatNote: vat!.note,
+    userId: actorUserId,
   });
-
-  revalidatePath(`${LIST}/${invoiceId}`);
-  redirect(
-    res.ok
-      ? `${LIST}/${invoiceId}?ok=line-added`
-      : `${LIST}/${invoiceId}?error=${encodeURIComponent(res.error)}`,
-  );
+  return res.ok ? backTo(invoiceId, "line-added") : res.error;
 }
 
-/** Remove a hand-added line from a DRAFT invoice. Hours lines are refused by the domain. */
-export async function removeLineAction(formData: FormData): Promise<void> {
-  const session = await requirePermission("invoices", "write");
-  await assertImpersonationAllowed();
-  const invoiceId = String(formData.get("invoiceId") ?? "");
-  const lineId = String(formData.get("lineId") ?? "");
-  if (!invoiceId || !lineId) redirect(LIST);
-
-  const res = await deleteInvoiceLine({ lineId, userId: session.user.id });
-
-  revalidatePath(`${LIST}/${invoiceId}`);
-  redirect(
-    res.ok
-      ? `${LIST}/${invoiceId}?ok=line-removed`
-      : `${LIST}/${invoiceId}?error=${encodeURIComponent(res.error)}`,
-  );
+/** Take a line off a DRAFT invoice. Lines that follow from the hours are refused by the domain. */
+export async function removeLineAction(_previous: string | null, formData: FormData): Promise<string> {
+  const { invoiceId, actorUserId } = await onInvoice(formData);
+  const res = await deleteInvoiceLine({ lineId: String(formData.get("lineId") ?? ""), userId: actorUserId });
+  if (!res.ok) return res.error;
+  return backTo(invoiceId, res.freedCost ? "cost-removed" : "line-removed");
 }

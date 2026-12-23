@@ -2,10 +2,8 @@
 
 import { useState } from "react";
 
-import { AnswerForm, type AnswerAction } from "@/components/admin/AnswerForm";
-import { fieldClass } from "@/components/forms/Fields";
-
-type Action = (formData: FormData) => Promise<void> | void;
+import { AnswerForm, type AnswerAction } from "@/components/forms/AnswerForm";
+import { fieldClass, MoneyInput } from "@/components/forms/Fields";
 
 /**
  * Hours-ops admin controls (correct / void) for one shift_hours row.
@@ -21,8 +19,8 @@ export function HoursCorrectForm({
   startedAtLocal,
   endedAtLocal,
   breakMinutes,
-  chefRateEur,
-  clientRateEur,
+  chefRateCents,
+  clientRateCents,
   adminNotes,
 }: {
   hoursId: string;
@@ -30,8 +28,8 @@ export function HoursCorrectForm({
   startedAtLocal: string;
   endedAtLocal: string;
   breakMinutes: number;
-  chefRateEur: string;
-  clientRateEur: string;
+  chefRateCents: number;
+  clientRateCents: number;
   adminNotes: string;
 }) {
   const [open, setOpen] = useState(false);
@@ -82,10 +80,8 @@ export function HoursCorrectForm({
             Pauze (minuten)
           </span>
           <input
-            type="number"
             name="breakMinutes"
-            min={0}
-            step={1}
+            inputMode="numeric"
             defaultValue={breakMinutes}
             className={fieldClass}
           />
@@ -93,29 +89,15 @@ export function HoursCorrectForm({
         <div />
         <label className="block">
           <span className="mb-1 block font-ui text-[10px] uppercase tracking-[0.18em] text-ink-500">
-            Cheftarief (€/uur, optioneel)
+            Cheftarief per uur in euro
           </span>
-          <input
-            type="number"
-            name="chefRateEur"
-            min={0}
-            step="0.01"
-            defaultValue={chefRateEur}
-            className={fieldClass}
-          />
+          <MoneyInput name="chefRateEur" cents={chefRateCents || null} placeholder="42,50" />
         </label>
         <label className="block">
           <span className="mb-1 block font-ui text-[10px] uppercase tracking-[0.18em] text-ink-500">
-            Klanttarief (€/uur, optioneel)
+            Klanttarief per uur in euro
           </span>
-          <input
-            type="number"
-            name="clientRateEur"
-            min={0}
-            step="0.01"
-            defaultValue={clientRateEur}
-            className={fieldClass}
-          />
+          <MoneyInput name="clientRateEur" cents={clientRateCents || null} placeholder="42,50" />
         </label>
       </div>
       <label className="block">
@@ -132,7 +114,7 @@ export function HoursCorrectForm({
       </label>
       <p className="text-xs text-ink-500">
         Het totaal aantal gewerkte minuten wordt automatisch herberekend. De
-        status blijft ongewijzigd.
+        status blijft ongewijzigd. Een tarief dat je leeg laat, verandert niet.
       </p>
       <div className="flex gap-2">
         <button
@@ -158,7 +140,7 @@ export function HoursVoidForm({
   voidAction,
 }: {
   hoursId: string;
-  voidAction: Action;
+  voidAction: AnswerAction;
 }) {
   const [open, setOpen] = useState(false);
   if (!open) {
@@ -173,7 +155,7 @@ export function HoursVoidForm({
     );
   }
   return (
-    <form action={voidAction} className="max-w-md space-y-3">
+    <AnswerForm action={voidAction} className="max-w-md space-y-3">
       <input type="hidden" name="hoursId" value={hoursId} />
       <label className="block">
         <span className="mb-1 block font-ui text-[10px] uppercase tracking-[0.18em] text-red-700">
@@ -207,6 +189,6 @@ export function HoursVoidForm({
           Annuleer
         </button>
       </div>
-    </form>
+    </AnswerForm>
   );
 }

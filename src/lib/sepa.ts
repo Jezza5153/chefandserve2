@@ -47,15 +47,25 @@ export function normaliseerIban(iban: string): string {
   return iban.replace(/\s+/g, "").toUpperCase();
 }
 
+/** How long an IBAN is, for the countries a SEPA payment can go to. */
+const IBAN_LENGTH: Record<string, number> = {
+  AD: 24, AL: 28, AT: 20, BE: 16, BG: 22, CH: 21, CY: 28, CZ: 24, DE: 22, DK: 18, EE: 20,
+  ES: 24, FI: 18, FR: 27, GB: 22, GI: 23, GR: 27, HR: 21, HU: 28, IE: 22, IS: 26, IT: 27,
+  LI: 21, LT: 20, LU: 20, LV: 21, MC: 27, MD: 24, ME: 22, MK: 19, MT: 31, NL: 18, NO: 15,
+  PL: 28, PT: 25, RO: 24, RS: 22, SE: 24, SI: 19, SK: 24, SM: 27, VA: 22,
+};
+
 /**
- * IBAN check digits (ISO 7064 mod-97-10).
+ * The length for its country, and the check digits (ISO 7064 mod-97-10).
  *
  * Worth doing properly rather than only checking the length: a transposed pair of digits
  * gives a valid-looking IBAN that either bounces or, far worse, reaches someone else.
+ * One in 97 wrong numbers passes the check digits, which is why the length counts too.
  */
 export function isGeldigIban(ruw: string): boolean {
   const iban = normaliseerIban(ruw);
   if (!/^[A-Z]{2}\d{2}[A-Z0-9]{10,30}$/.test(iban)) return false;
+  if (iban.length !== (IBAN_LENGTH[iban.slice(0, 2)] ?? iban.length)) return false;
   const herschikt = iban.slice(4) + iban.slice(0, 4);
   const cijfers = herschikt.replace(/[A-Z]/g, (c) => String(c.charCodeAt(0) - 55));
   // Modulo in chunks: the number is far larger than Number.MAX_SAFE_INTEGER.

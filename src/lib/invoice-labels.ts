@@ -8,6 +8,8 @@
  * Klant never sees draft/void: those invoices are filtered out before render,
  * so the klant labels for them are defensive fallbacks only.
  */
+import type { VatNote } from "@/lib/invoice-totals";
+
 /** Mirror of invoiceStatusEnum — a pure type, safe to import from client code. */
 export type InvoiceStatus = "draft" | "sent" | "paid" | "void" | "credit";
 
@@ -20,9 +22,25 @@ export type InvoiceStatusView = {
   next: string;
 };
 
+/** An invoice gets its number when it is issued. Until then this holds its place in the database. */
+const DRAFT_NUMBER = "concept-";
+export const newDraftNumber = () => `${DRAFT_NUMBER}${crypto.randomUUID().slice(0, 8)}`;
+export const isDraftNumber = (number: string) => number.startsWith(DRAFT_NUMBER);
+/** The number as people see it. */
+export const shownInvoiceNumber = (number: string) => (isDraftNumber(number) ? "Concept" : number);
+
+/** "21%", or "0% (btw verlegd)": a rate of zero always comes with its reason. */
+export function vatLabel(group: { vatRateBps: number; vatNote: VatNote | null }): string {
+  const rate = `${String(group.vatRateBps / 100).replace(".", ",")}%`;
+  if (group.vatNote === "reverse_charged") return `${rate} (btw verlegd)`;
+  return group.vatNote === "exempt" ? `${rate} (vrijgesteld van btw)` : rate;
+}
+
+/** `issued`: the invoice is final. It can still be a draft then, when the mail did not leave. */
 export function invoiceStatusView(
   status: InvoiceStatus,
   audience: "admin" | "klant",
+  issued = false,
 ): InvoiceStatusView {
   if (audience === "klant") {
     switch (status) {
@@ -49,11 +67,17 @@ export function invoiceStatusView(
   // admin
   switch (status) {
     case "draft":
-      return {
-        label: "Concept",
-        tone: "neutral",
-        next: "Controleer de regels en verstuur de factuur naar de klant.",
-      };
+      return issued
+        ? {
+            label: "Niet verstuurd",
+            tone: "warning",
+            next: "De factuur staat vast, maar is nog niet bij de klant. Verstuur hem opnieuw, of verstuur hem zelf.",
+          }
+        : {
+            label: "Concept",
+            tone: "neutral",
+            next: "Controleer de regels en verstuur de factuur naar de klant.",
+          };
     case "sent":
       return {
         label: "Verstuurd",

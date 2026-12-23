@@ -320,11 +320,12 @@ test("someone who may only look cannot approve, one by one or in bulk", async ()
 
 /* ---------- voiding ---------- */
 
-async function billed(hoursId: string, clientId: string, status: "draft" | "sent" | "paid" | "void") {
+async function billed(hoursId: string, clientId: string, status: "draft" | "issued" | "sent" | "paid" | "void") {
   const day = new Date("2026-10-31T00:00:00Z");
+  const now = status === "issued" ? { status: "draft" as const, issuedAt: day } : { status };
   const [invoice] = await db
     .insert(invoices)
-    .values({ number: "2026-0042", clientId, status, billToName: "Hotel", periodStart: day, periodEnd: day, issueDate: day, dueDate: day })
+    .values({ number: "2026-0042", clientId, ...now, billToName: "Hotel", periodStart: day, periodEnd: day, issueDate: day, dueDate: day })
     .returning();
   await db
     .insert(invoiceLines)
@@ -347,29 +348,31 @@ async function refusesToVoid(job: Awaited<ReturnType<typeof makeWorkedJob>>, blo
   assert.match(read(page), why);
   assert.throws(() => actionOn(page, "voidHours"));
 
-  const to = await redirectOf(oldScreen(form({ hoursId: job.hours.id, reason: "No-show" })));
-  assert.equal(to, `/admin/business/hours/${job.hours.id}?error=not-voided`);
-  assert.match(read(await detail(job.hours.id, { error: "not-voided" })), /De uren zijn niet vervallen/);
+  const answer = String(await oldScreen(null, form({ hoursId: job.hours.id, reason: "No-show" })));
+  assert.match(answer, /^De uren zijn niet vervallen\. /);
+  assert.match(answer, why);
   assert.equal(await statusOf(job.hours.id), "admin_approved");
 }
 
-for (const status of ["draft", "sent"] as const) {
-  test(`hours on a ${status} invoice stay, with the way out`, async () => {
+test("hours on a draft invoice stay until the draft is cancelled", async () => {
+  await signIn({ role: "owner" });
+  const job = await makeWorkedJob();
+  await refusesToVoid(job, () => billed(job.hours.id, job.client.id, "draft"), /op een conceptfactuur\. Annuleer eerst dat concept/);
+  const [invoice] = await db.select().from(invoices);
+  assert.ok(show(await detail(job.hours.id)).includes(`href="/admin/business/invoices/${invoice!.id}"`));
+});
+
+for (const status of ["issued", "sent", "paid"] as const) {
+  test(`hours on an invoice that is ${status} stay, with the way out`, async () => {
     await signIn({ role: "owner" });
     const job = await makeWorkedJob();
     await refusesToVoid(
       job,
       () => billed(job.hours.id, job.client.id, status),
-      /op factuur 2026-0042\. Laat eerst die factuur vervallen/,
+      /op factuur 2026-0042 en die staat vast\. .*corrigeer de uren of maak een creditfactuur/,
     );
   });
 }
-
-test("hours on a paid invoice stay", async () => {
-  await signIn({ role: "owner" });
-  const job = await makeWorkedJob();
-  await refusesToVoid(job, () => billed(job.hours.id, job.client.id, "paid"), /op factuur 2026-0042 en die is al afgehandeld/);
-});
 
 test("hours in a payroll batch stay, with the way out while the batch can be cancelled", async () => {
   await signIn({ role: "owner" });
@@ -389,9 +392,43 @@ test("approved hours that are nowhere, or only on something cancelled, can be vo
   await billed(other.hours.id, other.client.id, "sent");
 
   for (const job of [free, cancelled]) {
-    assert.match((await pressOnDetail(job.hours.id, "voidHours", { reason: "No-show" })).text, /Uren vervallen/);
+    const press = async (reason: string) => actionOn(await detail(job.hours.id), "voidHours")(null, form({ hoursId: job.hours.id, reason }));
+    assert.equal(await press("ja"), "Geef een reden van minimaal 3 tekens waarom de uren vervallen.");
+    assert.equal(await statusOf(job.hours.id), "admin_approved");
+    assert.equal(await redirectOf(press("No-show")), "/admin/business/hours?ok=voided");
     assert.equal(await statusOf(job.hours.id), "void");
   }
+  assert.match(read(await queue({ ok: "voided" })), /Uren vervallen/);
   const again = await voidHours({ hoursId: free.hours.id, actorUserId: owner.id, reason: "Nog een keer" });
   assert.deepEqual(again, { ok: false, reason: "stale-or-exported" });
+});
+
+/* ---------- correcting ---------- */
+
+test("a rate is typed with a comma, and a mistake is named and saves nothing", async () => {
+  await signIn({ role: "owner" });
+  const job = await makeWorkedJob({ status: "submitted", chefRateCents: 2800, clientRateCents: 4500 });
+  const save = async (fields: Record<string, string>) =>
+    actionOn(await detail(job.hours.id), "editHours")(
+      null,
+      form({
+        hoursId: job.hours.id, startedAt: "2026-10-12T10:00", endedAt: "2026-10-12T18:00",
+        breakMinutes: "30", chefRateEur: "28,00", clientRateEur: "45,00", ...fields,
+      }),
+    );
+  const now = async () => {
+    const [row] = await db.select().from(shiftHours).where(eq(shiftHours.id, job.hours.id));
+    return [row!.chefRateCents, row!.clientRateCents, row!.workedMinutes];
+  };
+
+  const before = await now();
+  const answer = String(await save({ breakMinutes: "half uur", chefRateEur: "28.5.0", clientRateEur: "0" }));
+  for (const field of ["Pauze (minuten): ", "Cheftarief per uur: ", "Klanttarief per uur: "]) assert.ok(answer.includes(field), answer);
+  assert.deepEqual(await now(), before);
+
+  assert.match(await redirectOf(save({ chefRateEur: "28,75", clientRateEur: "42.50" })), /\?ok=edited$/);
+  assert.deepEqual(await now(), [2875, 4250, 450]);
+  // Left empty: the rate stays.
+  assert.match(await redirectOf(save({ chefRateEur: "", clientRateEur: "1.042,50", breakMinutes: "" })), /\?ok=edited$/);
+  assert.deepEqual(await now(), [2875, 104_250, 480]);
 });

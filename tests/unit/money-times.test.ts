@@ -4,7 +4,7 @@ import { test } from "node:test";
 
 import { dagenTeLaat } from "@/lib/domain/invoice-aging";
 import { parseDutchDateTime } from "@/lib/dutch-time";
-import { bouwSepaBestand } from "@/lib/sepa";
+import { bouwSepaBestand, isGeldigIban } from "@/lib/sepa";
 import { berekenToeslagen, type ToeslagRegel } from "@/lib/surcharges";
 
 const dutch = (day: string, time: string) => parseDutchDateTime(day, time)!;
@@ -95,4 +95,10 @@ test("the bank file says when it was made in Dutch time", () => {
   assert.ok(file.ok);
   assert.match(file.xml, /<CreDtTm>2027-01-01T00:30:15<\/CreDtTm>/);
   assert.match(file.xml, /<ReqdExctnDt>2027-01-01<\/ReqdExctnDt>/);
+});
+
+test("an account number has the length of its country, not only the right check digits", () => {
+  for (const iban of ["NL91 ABNA 0417 1643 00", "de89370400440532013000", "BE68539007547034"]) assert.equal(isGeldigIban(iban), true, iban);
+  // One digit short and one digit long, both with check digits that are right.
+  for (const iban of ["NL26TEST012345678", "NL29TEST01234567890", "NL92ABNA0417164300"]) assert.equal(isGeldigIban(iban), false, iban);
 });

@@ -1,5 +1,6 @@
 /**
- * Invoicing (facturatie) domain — PR-INVOICE-A2.
+ * Invoicing (facturatie) domain — PR-INVOICE-A2: making a draft, and what is still to bill.
+ * Issuing and sending: `invoice-issue.ts`. The lines and totals of a draft: `invoice-lines.ts`.
  *
  * The klant-billing side of the hours chain. Payroll (`/admin/business/payroll`)
  * turns admin_approved hours into a chef-PAYOUT batch; this turns the SAME hours
@@ -11,17 +12,14 @@
  * live invoice line.
  *
  * Design rules (mirrors payroll + the financial hard-rules in CLAUDE.md):
- *   - An invoice is a SELF-CONTAINED record: the billing details (name, address,
- *     KVK, BTW) are SNAPSHOT from the client at generation time, never re-derived.
- *     Editing the client later never rewrites an issued invoice.
+ *   - A draft has no number and no dates of its own yet: it gets them, and the details of
+ *     the client and of ourselves, when it is issued. After that nothing on it changes.
  *   - Generation is IDEMPOTENT per (client, period): the unique index guarantees
  *     one invoice per period; a second call returns the existing one.
  *   - Hours are on at most ONE live invoice line: a partial unique index enforces it, so
  *     a re-run with a shifted period, or two at the same moment, can't double-charge.
  *     Voiding an invoice releases its lines (`releasedAt`) and frees the hours and receipts.
  *   - Header + lines + audit commit ATOMICALLY (`withTx`) — never a half invoice.
- *   - Invoice numbers are sequential per calendar year ("2026-0001"); the unique
- *     `number` column + a retry loop make concurrent allocation safe.
  */
 import { and, eq, gte, inArray, isNull, lt, ne, sql } from "drizzle-orm";
 
@@ -35,16 +33,13 @@ import {
   shiftHours,
   type ShiftHours,
   shifts, chefExpenseClaims } from "@/lib/db/schema";
-import { withTx, type TxConn } from "@/lib/db/tx";
+import { withTx } from "@/lib/db/tx";
 import { CATEGORIE_LABEL, getDoorTeBelastenDeclaraties } from "@/lib/domain/expense-claims";
-import { recipientsForClient } from "@/lib/domain/client-recipients";
+import { isOpenDraft, recomputeInvoiceTotals } from "@/lib/domain/invoice-lines";
 import { amsterdamCalendarDayUTC, amsterdamDayKey, formatDutchDay, getDutchPeriod } from "@/lib/dutch-time";
 import { computeChefAmountCents } from "@/lib/hours-labels";
+import { newDraftNumber } from "@/lib/invoice-labels";
 import { formatChefRole } from "@/lib/labels";
-import { sendEmail } from "@/lib/email";
-import { recordEmailMessage } from "@/lib/integrations/email";
-import { createNotification } from "@/lib/integrations/notifications";
-import { InvoiceKlantEmail } from "@/emails/InvoiceKlantEmail";
 
 /** NL standard BTW rate, in basis points (21%). */
 export const VAT_RATE_BPS = 2100;
@@ -65,19 +60,14 @@ export type GenerateInvoiceResult =
   | { ok: false; error: string };
 
 /**
- * The period, issue and due dates of an invoice are calendar days without a time, held as
- * midnight UTC. A shift is a moment: `amsterdamCalendarDayUTC` gives the day it starts on.
+ * The dates of an invoice are calendar days without a time, held as midnight UTC. A shift is a
+ * moment: `amsterdamCalendarDayUTC` gives the day it starts on.
  */
 function toDateOnly(d: Date): Date {
   return new Date(Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate()));
 }
 
 const keyOfDate = (d: Date) => d.toISOString().slice(0, 10);
-
-/** Add whole days to a UTC-midnight date. */
-function addDays(d: Date, days: number): Date {
-  return new Date(Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate() + days));
-}
 
 function fmtDateNl(d: Date): string {
   return formatDutchDay(d, { day: "numeric", month: "long", year: "numeric" });
@@ -96,7 +86,7 @@ const liveInvoiceLine = and(
 /** Hours were voided, or a receipt was billed, between reading them and writing the lines. */
 class ChangedMeanwhile extends Error {}
 
-/** Postgres unique-violation: the invoice `number`, or hours that are already on a live line. */
+/** Postgres unique-violation: hours that are already on a live line. */
 function isUniqueViolation(err: unknown): boolean {
   const code = (err as { code?: string } | null)?.code;
   if (code === "23505") return true;
@@ -104,32 +94,11 @@ function isUniqueViolation(err: unknown): boolean {
   return /duplicate key|unique constraint/i.test(msg);
 }
 
-/**
- * Next sequential invoice number for a calendar year, e.g. "2026-0007".
- * Reads the current max within the year (zero-padded suffixes sort numerically
- * up to 9999/yr — far beyond any real volume). Computed inside the tx so a retry
- * sees a freshly-committed competitor.
- */
-async function computeNextNumber(year: number, conn: TxConn): Promise<string> {
-  const prefix = `${year}-`;
-  const [row] = await conn
-    .select({ maxNum: sql<string | null>`max(${invoices.number})` })
-    .from(invoices)
-    .where(sql`${invoices.number} like ${prefix + "%"}`);
-  let next = 1;
-  if (row?.maxNum) {
-    const parsed = Number.parseInt(row.maxNum.slice(prefix.length), 10);
-    if (Number.isFinite(parsed)) next = parsed + 1;
-  }
-  return `${prefix}${String(next).padStart(4, "0")}`;
-}
-
 type GenerateInvoiceArgs = {
   clientId: string;
   periodStart: Date; // calendar day, inclusive (work on/after this day)
   periodEnd: Date; // calendar day, inclusive (work on/before this day)
   actorUserId: string;
-  issueDate?: Date; // calendar day, default today
 };
 
 /**
@@ -150,7 +119,7 @@ export async function generateInvoiceForPeriod(
     try {
       return await tryGenerateInvoice(args);
     } catch (err) {
-      // Somebody just took the number or some of this work: look again what is left.
+      // Somebody just took some of this work: look again what is left.
       const lookAgain = err instanceof ChangedMeanwhile || isUniqueViolation(err);
       if (!lookAgain || attempt === 5) throw err;
     }
@@ -174,11 +143,10 @@ async function findLiveInvoice(clientId: string, periodStart: Date, periodEnd: D
   return row;
 }
 
-/** One attempt. Throws when somebody else got to the number or the work first. */
+/** One attempt. Throws when somebody else got to the work first. */
 async function tryGenerateInvoice(args: GenerateInvoiceArgs): Promise<GenerateInvoiceResult> {
   const periodStart = toDateOnly(args.periodStart);
   const periodEnd = toDateOnly(args.periodEnd);
-  const issue = args.issueDate ? toDateOnly(args.issueDate) : amsterdamCalendarDayUTC(new Date());
   const startsIn = getDutchPeriod(keyOfDate(periodStart), keyOfDate(periodEnd));
 
   // 1. Idempotency — one LIVE invoice per (client, period).
@@ -223,7 +191,7 @@ async function tryGenerateInvoice(args: GenerateInvoiceArgs): Promise<GenerateIn
 
   if (candidates.length === 0 && declaraties.length === 0) return { ok: true, status: "empty" };
 
-  // 4. Lines + money. Lines are ex-BTW; BTW is added once on the invoice.
+  // 4. Lines, ex BTW.
   const lineValues = candidates.map((c) => {
     const shiftStart = new Date(c.shiftStart);
     const role = c.roleNeeded ? formatChefRole(c.roleNeeded) : "Chef";
@@ -246,17 +214,8 @@ async function tryGenerateInvoice(args: GenerateInvoiceArgs): Promise<GenerateIn
     vatRateBps: VAT_RATE_BPS,
   }));
 
-  const subtotalCents =
-    lineValues.reduce((sum, l) => sum + l.amountCents, 0) +
-    declaratieRegels.reduce((sum, l) => sum + l.amountCents, 0);
-  const vatCents = Math.round((subtotalCents * VAT_RATE_BPS) / 10_000);
-  const totalCents = subtotalCents + vatCents;
-
-  // 5. Billing snapshot + terms.
-  const billToEmail = client.billingEmail ?? client.email ?? null;
-  const billToAddress = client.billingAddress ?? client.address ?? null;
-  const dueDate = addDays(issue, client.paymentTermsDays ?? 14);
-
+  // 5. The dates only hold their place: the real ones come when the invoice is issued.
+  const today = amsterdamCalendarDayUTC(new Date());
   const auditBase = await stampFromRequest({
     userId: args.actorUserId,
     action: "invoices.generated",
@@ -267,34 +226,22 @@ async function tryGenerateInvoice(args: GenerateInvoiceArgs): Promise<GenerateIn
       periodEnd: startsIn.endKey,
       lineCount: lineValues.length + declaratieRegels.length,
       declaraties: declaratieRegels.length,
-      subtotalCents,
-      totalCents,
     },
   });
 
   // 6. Atomic insert (header + lines + audit).
-  type TxOut = { kind: "created"; id: string; number: string } | { kind: "raced" };
-  const result = await withTx<TxOut>(async (tx) => {
-    const number = await computeNextNumber(issue.getUTCFullYear(), tx);
+  const result = await withTx(async (tx) => {
     const inserted = await tx
       .insert(invoices)
       .values({
-        number,
+        number: newDraftNumber(),
         clientId: args.clientId,
         status: "draft",
         billToName: client.companyName,
-        billToEmail,
-        billToAddress,
-        billToKvk: client.kvk ?? null,
-        billToBtw: client.btw ?? null,
         periodStart,
         periodEnd,
-        issueDate: issue,
-        dueDate,
-        subtotalCents,
-        vatRateBps: VAT_RATE_BPS,
-        vatCents,
-        totalCents,
+        issueDate: today,
+        dueDate: today,
         createdBy: args.actorUserId,
       })
       // Lost the (client, period) race → 0 rows, NOT a throw. The WHERE
@@ -305,7 +252,7 @@ async function tryGenerateInvoice(args: GenerateInvoiceArgs): Promise<GenerateIn
       })
       .returning({ id: invoices.id, number: invoices.number });
 
-    if (inserted.length === 0) return { kind: "raced" };
+    if (inserted.length === 0) return null; // somebody made this one at the same moment
 
     if (lineValues.length > 0) {
       await tx
@@ -342,11 +289,17 @@ async function tryGenerateInvoice(args: GenerateInvoiceArgs): Promise<GenerateIn
         .returning({ id: chefExpenseClaims.id });
       if (vastgelegd.length === 0) throw new ChangedMeanwhile();
     }
-    await recordAuditCore({ ...auditBase, resourceId: inserted[0].id }, tx);
-    return { kind: "created", id: inserted[0].id, number: inserted[0].number };
+    const counted = await recomputeInvoiceTotals(inserted[0].id, tx);
+    if (!counted.ok) throw new Error(counted.error);
+    const { subtotalCents, vatCents, totalCents } = counted.totals;
+    await recordAuditCore(
+      { ...auditBase, resourceId: inserted[0].id, after: { ...(auditBase.after as object), subtotalCents, totalCents } },
+      tx,
+    );
+    return { ...inserted[0], subtotalCents, vatCents, totalCents };
   });
 
-  if (result.kind === "raced") {
+  if (!result) {
     const winner = await findLiveInvoice(args.clientId, periodStart, periodEnd);
     return winner
       ? { ok: true, status: "exists", invoiceId: winner.id, number: winner.number }
@@ -359,9 +312,9 @@ async function tryGenerateInvoice(args: GenerateInvoiceArgs): Promise<GenerateIn
     invoiceId: result.id,
     number: result.number,
     lineCount: lineValues.length + declaratieRegels.length,
-    subtotalCents,
-    vatCents,
-    totalCents,
+    subtotalCents: result.subtotalCents,
+    vatCents: result.vatCents,
+    totalCents: result.totalCents,
   };
 }
 
@@ -419,108 +372,6 @@ export async function getUnbilledHoursByClient(): Promise<UnbilledClient[]> {
   return [...map.values()].sort((a, b) => b.totalCents - a.totalCents);
 }
 
-/**
- * Email an invoice to the klant + flip status draft→sent.
- *
- * Email FIRST, then flip: a financial document is only "sent" once Resend has
- * accepted it (so a failed send leaves the invoice in draft to retry). The send
- * is OUTSIDE the tx (no external call inside a mutation); the status flip + audit
- * are atomic. Re-sending an already-sent invoice re-delivers + bumps sentAt.
- */
-export async function sendInvoice(args: {
-  invoiceId: string;
-  actorUserId: string;
-  /** Absolute base URL (e.g. https://app.chefandserve.nl) for the portal CTA. */
-  portalBaseUrl?: string;
-}): Promise<{ ok: true; recipientCount: number } | { ok: false; error: string }> {
-  const [inv] = await db.select().from(invoices).where(eq(invoices.id, args.invoiceId)).limit(1);
-  if (!inv) return { ok: false, error: "not_found" };
-  if (inv.status === "paid" || inv.status === "void") return { ok: false, error: "not_sendable" };
-
-  const lines = await db
-    .select({ description: invoiceLines.description, amountCents: invoiceLines.amountCents })
-    .from(invoiceLines)
-    .where(eq(invoiceLines.invoiceId, inv.id))
-    .orderBy(invoiceLines.shiftDate);
-
-  const recipients = await recipientsForClient(inv.clientId, "invoice_sent");
-  if (recipients.length === 0) return { ok: false, error: "no_recipient" };
-
-  const periodLabel = `${fmtDateNl(new Date(inv.periodStart))} – ${fmtDateNl(new Date(inv.periodEnd))}`;
-  const dueLabel = fmtDateNl(new Date(inv.dueDate));
-  const vatRateLabel = `${Math.round(inv.vatRateBps / 100)}%`;
-  const invoiceUrl = args.portalBaseUrl
-    ? `${args.portalBaseUrl.replace(/\/$/, "")}/client/invoices/${inv.id}`
-    : undefined;
-
-  const send = await sendEmail({
-    to: recipients,
-    subject: `Factuur ${inv.number} — te voldoen vóór ${dueLabel}`,
-    react: InvoiceKlantEmail({
-      recipientName: inv.billToName,
-      billToName: inv.billToName,
-      invoiceNumber: inv.number,
-      periodLabel,
-      issueDateLabel: fmtDateNl(new Date(inv.issueDate)),
-      dueDateLabel: dueLabel,
-      lines: lines.map((l) => ({ description: l.description, amountCents: l.amountCents })),
-      subtotalCents: inv.subtotalCents,
-      vatCents: inv.vatCents,
-      vatRateLabel,
-      totalCents: inv.totalCents,
-      ...(invoiceUrl ? { invoiceUrl } : {}),
-    }),
-  });
-  if (!send.ok) return { ok: false, error: `email_failed: ${send.error}` };
-
-  const auditBase = await stampFromRequest({
-    userId: args.actorUserId,
-    action: "invoices.sent",
-    resource: "invoices",
-    resourceId: inv.id,
-    after: { number: inv.number, recipientCount: recipients.length },
-  });
-  await withTx(async (tx) => {
-    const u = await tx
-      .update(invoices)
-      .set({ status: "sent", sentAt: new Date(), updatedAt: new Date() })
-      .where(and(eq(invoices.id, inv.id), inArray(invoices.status, ["draft", "sent"])))
-      .returning({ id: invoices.id });
-    if (u.length === 0) return; // concurrently voided/paid — email already out, leave it
-    await recordAuditCore(auditBase, tx);
-  });
-
-  // Post-commit, best-effort: track each recipient + notify the klant portal user.
-  for (const to of recipients) {
-    await recordEmailMessage({
-      providerMessageId: send.id,
-      toEmail: to,
-      template: "InvoiceKlantEmail",
-      eventKey: "invoice_sent",
-      entityType: "invoices",
-      entityId: inv.id,
-    });
-  }
-  const [client] = await db
-    .select({ userId: clients.userId })
-    .from(clients)
-    .where(eq(clients.id, inv.clientId))
-    .limit(1);
-  if (client?.userId) {
-    await createNotification({
-      userId: client.userId,
-      type: "invoice_sent",
-      title: `Nieuwe factuur ${inv.number}`,
-      body: `Te voldoen vóór ${dueLabel}.`,
-      actionUrl: `/client/invoices/${inv.id}`,
-      entityType: "invoices",
-      entityId: inv.id,
-    });
-  }
-
-  return { ok: true, recipientCount: recipients.length };
-}
-
 /** Mark a sent invoice paid. Atomic: only a 'sent' invoice can become 'paid'. */
 export async function markInvoicePaid(args: {
   invoiceId: string;
@@ -546,8 +397,8 @@ export async function markInvoicePaid(args: {
 }
 
 /**
- * Void a draft/sent invoice (e.g. wrong period). A PAID invoice can't be voided —
- * issue a credit note instead. Atomic + audited; frees its hours and receipts to re-invoice.
+ * Void a draft (e.g. wrong period). An issued invoice can't be voided, whether it left or not:
+ * that takes a credit invoice. Atomic + audited; frees its hours and receipts to re-invoice.
  */
 export async function voidInvoice(args: {
   invoiceId: string;
@@ -569,11 +420,11 @@ export async function voidInvoice(args: {
         notes: args.reason ?? null,
         updatedAt: new Date(),
       })
-      .where(and(eq(invoices.id, args.invoiceId), inArray(invoices.status, ["draft", "sent"])))
+      .where(and(eq(invoices.id, args.invoiceId), isOpenDraft))
       .returning({ id: invoices.id });
     if (u.length === 0) return false;
-    // Let go of the hours and receipts so they can be billed again. The lines stay: they are
-    // what the klant may already have received.
+    // Let go of the hours and receipts so they can be billed again. The lines stay, so the
+    // cancelled draft still shows what was on it.
     const released = await tx
       .update(invoiceLines)
       .set({ releasedAt: new Date() })

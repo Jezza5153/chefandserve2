@@ -10,6 +10,7 @@ import BetalingenPage from "@/app/(admin)/admin/business/betalingen/page";
 import { decideAction } from "@/app/(admin)/admin/business/chef-invoices/actions";
 import ChefInvoicesPage from "@/app/(admin)/admin/business/chef-invoices/page";
 import * as invoicing from "@/app/(admin)/admin/business/invoices/actions";
+import { INVOICE_ANSWERS } from "@/app/(admin)/admin/business/invoices/answers";
 import InvoicePage from "@/app/(admin)/admin/business/invoices/[id]/page";
 import InvoicesPage from "@/app/(admin)/admin/business/invoices/page";
 import * as payroll from "@/app/(admin)/admin/business/payroll/actions";
@@ -29,6 +30,7 @@ import {
 import { useDatabase } from "../_support/db";
 import { makeChef, redirectOf, signIn } from "../_support/factories";
 import { cookieJar, mails } from "../_support/preload";
+import { fillCompany } from "./_company";
 import { form, makeWorkedJob, show } from "./_hours";
 
 useDatabase();
@@ -51,7 +53,8 @@ const september = {
 /** One of everything a person can press a button on. */
 async function office() {
   const job = await makeWorkedJob();
-  await db.update(clients).set({ billingEmail: "billing@test.invalid" }).where(eq(clients.id, job.client.id));
+  await fillCompany();
+  await db.update(clients).set({ billingEmail: "billing@test.invalid", billingAddress: "Kade 2, Teststad" }).where(eq(clients.id, job.client.id));
   const [invoice] = await db
     .insert(invoices)
     .values({ clientId: job.client.id, number: "2026-9001", status: "sent", ...september })
@@ -59,6 +62,10 @@ async function office() {
   const [draft] = await db
     .insert(invoices)
     .values({ clientId: job.client.id, number: "2026-9002", ...september, periodEnd: new Date("2026-09-15") })
+    .returning();
+  const [issued] = await db
+    .insert(invoices)
+    .values({ clientId: job.client.id, number: "2026-9003", ...september, periodEnd: new Date("2026-09-20"), issuedAt: new Date() })
     .returning();
   const [line] = await db
     .insert(invoiceLines)
@@ -84,6 +91,7 @@ async function office() {
     clientId: job.client.id,
     invoiceId: invoice!.id,
     draftId: draft!.id,
+    issuedId: issued!.id,
     lineId: line!.id,
     batchId: batch!.id,
     submittedId: submitted!.id,
@@ -97,10 +105,11 @@ const everyAction = (o: Office): Record<string, () => Promise<unknown>> => ({
   "make an invoice": () => invoicing.generateInvoiceAction(form({ clientId: o.clientId, ...october })),
   "send an invoice": () => invoicing.sendInvoiceAction(form({ invoiceId: o.draftId })),
   "mark an invoice paid": () => invoicing.markPaidAction(form({ invoiceId: o.invoiceId })),
-  "cancel an invoice": () => invoicing.voidInvoiceAction(form({ invoiceId: o.invoiceId, reason: "Test" })),
+  "say an invoice was sent by hand": () => invoicing.sentByHandAction(form({ invoiceId: o.issuedId })),
+  "cancel an invoice": () => invoicing.voidInvoiceAction(form({ invoiceId: o.draftId, reason: "Test" })),
   "add an invoice line": () =>
-    invoicing.addLineAction(form({ invoiceId: o.draftId, kind: "fee", description: "Extra", amountEur: "5" })),
-  "remove an invoice line": () => invoicing.removeLineAction(form({ invoiceId: o.draftId, lineId: o.lineId })),
+    invoicing.addLineAction(null, form({ invoiceId: o.draftId, kind: "fee", description: "Extra", amountEur: "5", vat: "2100" })),
+  "remove an invoice line": () => invoicing.removeLineAction(null, form({ invoiceId: o.draftId, lineId: o.lineId })),
   "make a payroll batch": () => payroll.createBatchAction(form(october)),
   "close a payroll batch": () => payroll.markExportedAction(form({ batchId: o.batchId })),
   "cancel a payroll batch": () => payroll.cancelBatchAction(form({ batchId: o.batchId })),
@@ -139,6 +148,11 @@ for (const who of [VIEWER, { role: "planner" }]) {
 
 const BUTTONS = [
   "Maak factuur",
+  "Verstuur naar klant",
+  "Opnieuw versturen",
+  "Ik heb hem zelf verstuurd",
+  "Regel toevoegen",
+  "verwijderen",
   "Nieuwe factuur",
   "Markeer betaald",
   "Goedkeuren",
@@ -155,6 +169,7 @@ const allPages = async (o: Office) => {
   const pages = [
     await InvoicesPage(props({})),
     await InvoicePage({ params: Promise.resolve({ id: o.draftId }), ...props({}) }),
+    await InvoicePage({ params: Promise.resolve({ id: o.issuedId }), ...props({}) }),
     await InvoicePage({ params: Promise.resolve({ id: o.invoiceId }), ...props({}) }),
     await PayrollPage(props({ van: october.periodStart, tot: october.periodEnd })),
     await ChefInvoicesPage(props({})),
@@ -186,16 +201,43 @@ test("the owner opens every page and has the buttons", async () => {
   }
 });
 
-test("the owner makes, sends, settles and cancels an invoice", async () => {
+test("the owner makes, sends and settles an invoice, and cancels a draft", async () => {
   const o = await office();
   await signIn({ role: "owner" });
   const made = await redirectOf(everyAction(o)["make an invoice"]!());
-  const invoiceId = made.match(/invoices\/([0-9a-f-]{36})/)?.[1];
+  const invoiceId = made.match(/invoices\/([0-9a-f-]{36})\?ok=created$/)?.[1];
   assert.ok(invoiceId, made);
-  assert.match(await redirectOf(invoicing.sendInvoiceAction(form({ invoiceId }))), /ok=sent/);
+  assert.match(await redirectOf(invoicing.sendInvoiceAction(form({ invoiceId }))), /ok=sent$/);
   assert.equal(mails.length, 1);
-  assert.match(await redirectOf(everyAction(o)["mark an invoice paid"]!()), /ok=paid/);
-  assert.match(await redirectOf(invoicing.voidInvoiceAction(form({ invoiceId }))), /ok=voided/);
+  // The client has it: cancelling is for a draft.
+  assert.match(await redirectOf(invoicing.voidInvoiceAction(form({ invoiceId }))), /err=not-voided$/);
+  assert.match(await redirectOf(invoicing.markPaidAction(form({ invoiceId }))), /ok=paid$/);
+  assert.match(await redirectOf(invoicing.markPaidAction(form({ invoiceId }))), /err=not-paid$/);
+  assert.match(await redirectOf(everyAction(o)["cancel an invoice"]!()), /ok=voided$/);
+});
+
+test("every answer of the invoice buttons reads as a sentence, and an unknown one shows nothing", async () => {
+  const o = await office();
+  await signIn({ role: "owner" });
+  const pageWith = async (query: { ok?: string; err?: string }) =>
+    show(await InvoicePage({ params: Promise.resolve({ id: o.draftId }), ...props(query) }));
+  const quiet = await pageWith({});
+  for (const [code, answer] of Object.entries(INVOICE_ANSWERS)) {
+    const html = await pageWith(answer.tone === "refused" ? { err: code } : { ok: code });
+    assert.ok(html.includes(answer.text.replaceAll("'", "&#x27;")), code);
+  }
+  for (const err of ["race_no_winner", "constructor", "<b>x</b>"]) assert.equal(await pageWith({ err }), quiet);
+
+  const add = (fields: Record<string, string>) =>
+    invoicing.addLineAction(null, form({ invoiceId: o.draftId, kind: "fee", description: "Extra", amountEur: "12,50", vat: "2100", ...fields }));
+  assert.match(await redirectOf(add({})), /ok=line-added$/);
+  assert.match(await redirectOf(everyAction(o)["remove an invoice line"]!()), /ok=line-removed$/);
+  const lines = await db.select().from(invoiceLines);
+  assert.deepEqual(lines.map((line) => [line.description, line.amountCents]), [["Extra", 1250]]);
+  const wrong = await add({ kind: "hours", description: "", amountEur: "12.5.0", vat: "0" });
+  for (const field of ["Soort: ", "Omschrijving: ", "Bedrag: ", "Btw: "]) assert.ok(wrong.includes(field), wrong);
+  assert.match(await add({ amountEur: "-5" }), /Een negatief bedrag hoort bij een korting/);
+  assert.deepEqual(await db.select().from(invoiceLines), lines);
 });
 
 test("approving a chef invoice and paying it are separate rights", async () => {

@@ -21,6 +21,7 @@ import { listPendingChefRequests } from "@/lib/domain/chef-requests";
 import { getQuietClients } from "@/lib/domain/intel";
 import { getDebiteurenOuderdom, ouderdomSamenvatting } from "@/lib/domain/invoice-aging";
 import { amsterdamDayKey, daysBetweenKeys } from "@/lib/dutch-time";
+import { shownInvoiceNumber } from "@/lib/invoice-labels";
 
 const eur = (c: number) => `€${Math.round(c / 100).toLocaleString("nl-NL")}`;
 
@@ -44,6 +45,7 @@ export const invoicingOpen = defineTool({
         number: invoices.number,
         client: clients.companyName,
         status: invoices.status,
+        issuedAt: invoices.issuedAt,
         totalCents: invoices.totalCents,
         sentAt: invoices.sentAt,
         createdAt: invoices.createdAt,
@@ -51,21 +53,22 @@ export const invoicingOpen = defineTool({
       .from(invoices)
       .leftJoin(clients, eq(clients.id, invoices.clientId))
       .where(inArray(invoices.status, statuses as ("sent" | "draft")[]))
-      .orderBy(desc(invoices.createdAt))
+      .orderBy(desc(invoices.createdAt), invoices.id)
       .limit(Math.min(input.limit ?? 25, 50));
 
     const today = amsterdamDayKey(new Date());
     const shaped = rows.map((r) => ({
       invoiceId: r.id,
       clientId: r.clientId,
-      number: r.number,
+      number: shownInvoiceNumber(r.number),
       client: r.client,
-      status: r.status === "sent" ? "verstuurd" : "concept",
+      // Issued, but the mail did not get through: it has its number and is not with the client yet.
+      status: r.status === "sent" ? "verstuurd" : r.issuedAt ? "staat vast, nog niet verstuurd" : "concept",
       totalCents: r.totalCents,
       daysOpen: r.sentAt ? daysBetweenKeys(amsterdamDayKey(r.sentAt), today) : null,
     }));
     const sent = shaped.filter((r) => r.status === "verstuurd");
-    const drafts = shaped.length - sent.length;
+    const waiting = shaped.length - sent.length;
     // De ouderdom komt uit een eigen query over ALLE verstuurde facturen — de lijst
     // hierboven is afgekapt op `limit`, en een totaal over een pagina is geen totaal.
     const ouderdom = await getDebiteurenOuderdom(new Date());
@@ -81,7 +84,7 @@ export const invoicingOpen = defineTool({
       summary:
         shaped.length === 0 && ouderdom.openAantal === 0
           ? "Geen openstaande of concept-facturen."
-          : `${ouderdomSamenvatting(ouderdom)}${drafts > 0 ? ` Daarnaast ${drafts} concept(en) nog te versturen.` : ""}` +
+          : `${ouderdomSamenvatting(ouderdom)}${waiting > 0 ? ` Daarnaast ${waiting} nog te versturen.` : ""}` +
             (ouderdom.teLaatAantal > 0
               ? " Noem bij een vraag over openstaand geld altijd de oudste eerst — die kost het meest."
               : ""),

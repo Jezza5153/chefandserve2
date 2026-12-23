@@ -96,6 +96,8 @@ test("a page is found by its name and by the words staff use", () => {
     tarief: "Tarieven",
     zondag: "Toeslagen",
     collega: "Team",
+    iban: "Bedrijfsgegevens",
+    kvk: "Bedrijfsgegevens",
     wachtw: "Wachtwoord wijzigen",
     "ZZP fact": "Zzp-facturen",
     KOPIËREN: "Vaste diensten",
