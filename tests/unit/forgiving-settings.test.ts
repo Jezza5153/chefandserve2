@@ -23,6 +23,13 @@ function start(t: TestContext, settings: Record<string, string>) {
   }
 }
 
+/** Parts of the site that wait until somebody switches them on. */
+const switches = [
+  "CLIENT_TERMS_ENABLED", "WAADI_NOTICE_ENABLED", "CLIENT_CANCEL_FEE_ENABLED", "CLIENT_PORTAL_NEW_ENABLED",
+  "CLIENT_INVOICE_DETAILS_ENABLED", "SHIFT_NEWS_CHEF_ENABLED", "SHIFT_NEWS_CLIENT_ENABLED", "HOURS_CORRECTION_NOTICE_ENABLED",
+  "WORKING_TIME_HARDGATE_ENABLED", "DOCUMENT_REVIEW_REQUIRED", "DOCUMENT_CHEF_MESSAGES_ENABLED",
+];
+
 const wrong: Record<string, string> = {
   APP_ENV: "prod",
   MAIL_REDIRECT_TO: "tester",
@@ -32,6 +39,8 @@ const wrong: Record<string, string> = {
   INVOICE_REMINDERS_ENABLED: "aan",
   INVOICE_REMINDERS_SEND: "yes",
   OFFER_EXPIRY_SWEEP_SEND: "TRUE",
+  JOTFORM_WEBHOOK_SECRET: "x".repeat(23),
+  ...Object.fromEntries(switches.map((name) => [name, "aan"])),
 };
 
 for (const [name, value] of Object.entries(wrong)) {
@@ -54,6 +63,25 @@ test("right and empty values give no message", (t) => {
   });
   assert.equal(log, "");
   assert.deepEqual([env.APP_ENV, env.HEALTH_ALERTS_ENABLED, env.INVOICE_REMINDERS_SEND], ["staging", "true", "false"]);
+});
+
+test("a switch is off until it says true", (t) => {
+  const off = start(t, {}).env as Record<string, unknown>;
+  const on = start(t, Object.fromEntries(switches.map((name) => [name, "true"])));
+  assert.equal(on.log, "");
+  for (const name of switches) assert.deepEqual([off[name], (on.env as Record<string, unknown>)[name]], [undefined, "true"], name);
+});
+
+test("the key for the old forms: long enough or nothing, and never in the log", (t) => {
+  const key = "k".repeat(24);
+  const right = start(t, { JOTFORM_WEBHOOK_SECRET: ` ${key}\n` });
+  assert.deepEqual([right.env.JOTFORM_WEBHOOK_SECRET, right.log], [key, ""]);
+  for (const empty of ["", "  "]) assert.ok(!start(t, { JOTFORM_WEBHOOK_SECRET: empty }).env.JOTFORM_WEBHOOK_SECRET);
+  // Spaces around it do not make it long enough.
+  const short = start(t, { JOTFORM_WEBHOOK_SECRET: `${"s".repeat(20)}      ` });
+  assert.equal(short.env.JOTFORM_WEBHOOK_SECRET, undefined);
+  assert.match(short.log, /JOTFORM_WEBHOOK_SECRET: must be at least 24 characters/);
+  assert.doesNotMatch(short.log, /ssss/);
 });
 
 test("a capital or a line end from a dashboard is no reason for a message: the mailer reads it too", (t) => {

@@ -15,8 +15,9 @@
  * others have a standard period that such a row overrides. Everything else is
  * policy-documented only.
  *
- * Legal hold = any `shift_hours` (and, for chefs, `placements`/`ratings` that
- * the DB also RESTRICTs) referencing the subject. Held rows are skipped.
+ * Legal hold = hours, a claim, an own invoice or a payment of the chef; hours, a claim or an
+ * invoice of the client. The database also refuses the delete for those, and for `placements` and
+ * `ratings`. Held rows are skipped, and that must happen here: files go before the row does.
  *
  * Run: `npx tsx workers/retention.ts`  (default → "disabled", exits 0)
  */
@@ -98,8 +99,7 @@ async function main() {
     if (!period) {
       log("retention: no policy for chefs → skipping");
     } else {
-      // RESTRICT FKs (shift_hours, placements, ratings) + the fiscal hold all
-      // require the chef to be free of those before a hard delete is possible.
+      // Every table with a RESTRICT link to chefs. A new one goes on this list too.
       const chefsExpired = (await sql`
         SELECT id, full_name FROM chefs c
         WHERE deleted_at IS NOT NULL
@@ -107,6 +107,9 @@ async function main() {
           AND NOT EXISTS (SELECT 1 FROM shift_hours sh WHERE sh.chef_id = c.id)
           AND NOT EXISTS (SELECT 1 FROM placements p WHERE p.chef_id = c.id)
           AND NOT EXISTS (SELECT 1 FROM ratings rt WHERE rt.chef_id = c.id)
+          AND NOT EXISTS (SELECT 1 FROM chef_expense_claims ec WHERE ec.chef_id = c.id)
+          AND NOT EXISTS (SELECT 1 FROM chef_invoices ci WHERE ci.chef_id = c.id)
+          AND NOT EXISTS (SELECT 1 FROM betaalbatch_regels br WHERE br.chef_id = c.id)
       `) as Array<{ id: string; full_name: string }>;
       totalCandidates += chefsExpired.length;
       log(`retention: chefs — ${chefsExpired.length} purgeable (period ${period})`);
@@ -144,6 +147,9 @@ async function main() {
         WHERE deleted_at IS NOT NULL
           AND (deleted_at + ${period}::interval) < now()
           AND NOT EXISTS (SELECT 1 FROM shift_hours sh WHERE sh.client_id = cl.id)
+          AND NOT EXISTS (SELECT 1 FROM invoices i WHERE i.client_id = cl.id)
+          AND NOT EXISTS (SELECT 1 FROM chef_expense_claims ec WHERE ec.client_id = cl.id)
+          AND NOT EXISTS (SELECT 1 FROM ratings rt WHERE rt.client_id = cl.id)
       `) as Array<{ id: string; company_name: string }>;
       totalCandidates += clientsExpired.length;
       log(`retention: clients — ${clientsExpired.length} purgeable (period ${period})`);

@@ -22,6 +22,7 @@ import { useDatabase } from "../_support/db";
 import { makeChef, makeClient, makeShift, makeUser, signIn } from "../_support/factories";
 import { mails } from "../_support/preload";
 import { fillEveryTable, nameOf, tables } from "./_every-table";
+import { makeWorkedJob } from "./_hours";
 
 useDatabase();
 
@@ -30,6 +31,7 @@ const { chefs, privacyRequests } = schema;
 const PERSON = { name: "Sanne van Testdam", email: "sanne@person.test.invalid", phone: "0612345678" };
 const OTHER = { name: "Piet Anders", email: "piet@other.test.invalid", phone: "0687654321" };
 const HOTEL = { companyName: "Hotel Zonder Naam", contactName: "Kim Receptie", email: "kim@hotel.test.invalid", phone: "0201112233" };
+const SELLER = { legalName: "Bureau Voorbeeld", street: "Kade 1", postcode: "1000 AA", city: "Amsterdam", kvk: "1", btw: "2", iban: "3", accountName: "Bureau" };
 const TRACE = /testdam|sanne@person|6[\s-]*1234[\s-]*5678/i;
 /** The same three, the way people write them down. */
 const mentioning = (text: string) => `${text}. Sanne  van testdam (Sanne@person.test.invalid, +31 6-1234 5678) belde`;
@@ -60,7 +62,8 @@ const everywhereAsChef = (who: typeof PERSON, mark: string) => {
       client_contacts: { name: HOTEL.contactName, email: HOTEL.email, phone: HOTEL.phone },
       client_submissions: { ...HOTEL },
       chef_submissions: { fullName: who.name, email: who.email, phone: who.phone, convertedToChefId: chefId },
-      invoices: { billToName: HOTEL.companyName, billToEmail: HOTEL.email },
+      shifts: { onsiteContactName: HOTEL.contactName, onsiteContactPhone: HOTEL.phone },
+      invoices: { billToName: HOTEL.companyName, billToEmail: HOTEL.email, seller: SELLER },
       invoice_lines: { chefName: who.name },
       betaalbatch_regels: { naamSnapshot: who.name },
       audit_log: { resource: "chefs", resourceId: chefId },
@@ -91,7 +94,8 @@ const everywhereAsClient = (who: typeof PERSON, mark: string) => {
       client_submissions: { companyName: HOTEL.companyName, contactName: who.name, email: who.email, phone: who.phone },
       chefs: { userId: null, fullName: OTHER.name, firstName: null, infix: null, surname: null, bankAccountHolderName: OTHER.name, email: OTHER.email, phone: OTHER.phone },
       chef_submissions: { fullName: OTHER.name, email: OTHER.email, phone: OTHER.phone, convertedToChefId: null },
-      invoices: { billToName: HOTEL.companyName, billToEmail: who.email },
+      shifts: { onsiteContactName: who.name, onsiteContactPhone: who.phone },
+      invoices: { billToName: HOTEL.companyName, billToEmail: who.email, seller: SELLER },
       invoice_lines: { chefName: OTHER.name },
       betaalbatch_regels: { naamSnapshot: OTHER.name },
       audit_log: { resource: "clients", resourceId: clientId },
@@ -178,6 +182,7 @@ const LEFTOVERS = {
   audit_log: ["action", "ip", "user_agent"],
   email_events: ["provider_event_type"],
   email_messages: ["entity_id", "entity_type", "event_key", "template"],
+  placements: ["terms_version"],
   webhooks_received: ["source"],
 };
 const notAbout = (others: string[]) => {
@@ -216,7 +221,7 @@ test("a chef is forgotten in every table; what is about somebody else only loses
   assert.ok(result.ok && result.finished, JSON.stringify(result));
 
   assert.deepEqual(Object.keys(await where(TRACE)).sort(), KEPT);
-  assert.deepEqual(await where(/EIGEN/, notAbout(["client_contacts", "client_submissions", "invoices", "data_processing_agreements"])), {
+  assert.deepEqual(await where(/EIGEN/, notAbout(["client_contacts", "client_submissions", "invoices", "invoice_payments", "data_processing_agreements"])), {
     ...LEFTOVERS,
     chefs: ["payingit_employee_id"],
   });
@@ -235,7 +240,7 @@ test("a contact person is forgotten in every table; the company stays a client",
   assert.ok(result.ok && result.finished, JSON.stringify(result));
 
   // The payments and papers of the chef are not about this person, so there the name goes.
-  const kept = [...KEPT, "data_processing_agreements", "invoices"].filter((t) => t !== "betaalbatch_regels" && !/^chef_/.test(t)).sort();
+  const kept = [...KEPT, "data_processing_agreements", "invoices", "invoice_payments"].filter((t) => t !== "betaalbatch_regels" && !/^chef_/.test(t)).sort();
   assert.deepEqual(Object.keys(await where(TRACE)).sort(), kept);
 
   const company = (await db.query.clients.findFirst())!;
@@ -394,6 +399,98 @@ test("the form behind a profile goes too, with the older address on it", async (
   assert.deepEqual((await db.select().from(schema.clientSubmissions)).map((f) => f.contactName).sort(), [OTHER.name, null]);
 });
 
+test("the contact on the work floor of a shift is forgotten and found, whoever the client is", async () => {
+  const [own, away] = [await makeClient({ contactName: PERSON.name, email: PERSON.email }), await makeClient()];
+  const floor = (clientId: string, onsiteContactName: string, onsiteContactPhone: string | null) =>
+    makeShift({ clientId, onsiteContactName, onsiteContactPhone, clientReference: `PO ${onsiteContactName}` });
+  const mine = [
+    await floor(own.id, "Sanne  van testdam", "06 11 11 11 11"),
+    await floor(away.id, PERSON.name, "020 111 22 34"),
+    await floor(away.id, "Sanne", "+31 6 1234 5678"),
+  ];
+  const theirs = [await floor(own.id, OTHER.name, OTHER.phone), await floor(away.id, "Kim Receptie", null)];
+  const { request, erase } = await askToForget({ email: PERSON.email });
+  await db.update(privacyRequests).set({ requesterPhone: PERSON.phone }).where(eq(privacyRequests.id, request.id));
+  const subject = await resolveSubject({ ...request, requesterPhone: PERSON.phone });
+
+  const { sections } = await collectUserData(subject);
+  const shown = JSON.stringify(sections.shifts);
+  for (const row of mine) assert.ok(shown.includes(row.onsiteContactPhone!), row.onsiteContactPhone!);
+  assert.ok(shown.includes(`PO ${OTHER.name}`), "the order number of the own company");
+  assert.ok(!shown.includes(`"${OTHER.name}"`) && !shown.includes(OTHER.phone) && !shown.includes("Kim Receptie"));
+
+  assert.ok((await erase()).ok);
+  const left = await db.select().from(schema.shifts);
+  const contact = (id: string) => left.filter((s) => s.id === id).map((s) => [s.onsiteContactName, s.onsiteContactPhone])[0];
+  for (const row of mine) assert.deepEqual(contact(row.id), [null, null]);
+  assert.deepEqual(theirs.map((row) => contact(row.id)), [[OTHER.name, OTHER.phone], ["Kim Receptie", null]]);
+});
+
+test("a colleague at the general number of the company is somebody else in the export", async () => {
+  const own = await makeClient({ contactName: PERSON.name, email: PERSON.email, phone: "+31 20 111 22 33" });
+  await makeShift({ clientId: own.id, onsiteContactName: OTHER.name, onsiteContactPhone: "020 111 22 33" });
+  await makeShift({ clientId: own.id, onsiteContactName: PERSON.name, onsiteContactPhone: "020 111 22 33" });
+  const { request } = await askToForget({ email: PERSON.email });
+  const { sections } = await collectUserData(await resolveSubject(request));
+  const contacts = (sections.shifts as { onsiteContactName: string | null; onsiteContactPhone: string | null }[]).map((s) => [s.onsiteContactName, s.onsiteContactPhone]);
+  assert.deepEqual(contacts, [[null, "020 111 22 33"], [PERSON.name, "020 111 22 33"]]);
+});
+
+test("where a client came from and their order numbers are in their export; our notes on the invoice are not", async () => {
+  const mine = await everywhereAsClient(PERSON, "EIGEN");
+  const { request, erase } = await askToForget({ userId: mine.users!.id });
+  const all = JSON.stringify((await collectUserData(await resolveSubject(request))).sections);
+  for (const part of ["clients.origin", "client_submissions.origin", "client_submissions.client_reference", "invoices.client_reference"]) {
+    assert.ok(all.includes(`EIGEN:${part}`), `${part} is missing`);
+  }
+  for (const internal of ["invoices.dispute_reason", "invoice_payments.note", "chef_invoices.", "placements."]) {
+    assert.ok(!all.includes(`EIGEN:${internal}`), `${internal} is in the export`);
+  }
+  assert.ok((await erase()).ok);
+  assert.equal((await db.query.clients.findFirst())!.origin, null);
+});
+
+test("what a zzp chef was paid for stays with the invoice, and a credit line is found with the line it takes back", async () => {
+  const user = await makeUser({ kind: "chef", name: PERSON.name, email: PERSON.email });
+  const job = await makeWorkedJob();
+  await db.update(chefs).set({ fullName: PERSON.name, email: PERSON.email, userId: user.id }).where(eq(chefs.id, job.chef.id));
+  const [correction] = await db
+    .insert(schema.shiftHourCorrections)
+    .values({ originalShiftHoursId: job.hours.id, correctionType: "time_change", reason: "Later klaar", newWorkedMinutes: 495, newClientRateCents: 4567 })
+    .returning();
+  const claim = { chefId: job.chef.id, category: "ov" as const, amountCents: 900, status: "rejected" as const };
+  const [paid, byHand] = await db.insert(schema.chefExpenseClaims).values([claim, { ...claim, settledOutsideAt: new Date("2026-11-02T12:00:00Z") }, claim]).returning();
+  const bill = { chefId: job.chef.id, amountCents: 1, status: "rejected" as const };
+  const [withWork] = await db.insert(schema.chefInvoices).values([bill, bill]).returning();
+  await db.insert(schema.chefInvoiceItems).values({ chefInvoiceId: withWork!.id, expenseClaimId: paid!.id, amountCents: 900 });
+  const day = new Date("2026-11-01");
+  const [invoice] = await db
+    .insert(schema.invoices)
+    .values({ number: "2026-0001", clientId: job.client.id, billToName: "Hotel", periodStart: day, periodEnd: day, issueDate: day, dueDate: day, seller: { ...SELLER, accountName: PERSON.name } })
+    .returning();
+  const line = { invoiceId: invoice!.id, chefName: PERSON.name, amountCents: 1, description: `Correctie ${PERSON.name}`, kind: "other" as const };
+  const [billed] = await db.insert(schema.invoiceLines).values({ ...line, correctionId: correction!.id, workedMinutes: 15 }).returning();
+  await db.insert(schema.invoiceLines).values({ ...line, correctionId: correction!.id, creditsLineId: billed!.id, workedMinutes: -15 });
+  const [batch] = await db.insert(schema.payrollBatches).values({ periodStart: day, periodEnd: day }).returning();
+  await db.insert(schema.payrollBatchLines).values({ batchId: batch!.id, correctionId: correction!.id, amountCents: 700, clientAmountCents: 1125 });
+
+  const { request, erase } = await askToForget({ userId: user.id });
+  const data = await collectUserData(await resolveSubject(request));
+  const show = (key: string) => data.sections[key] as Record<string, unknown>[];
+  assert.deepEqual(show("invoiceLines").map((l) => l.workedMinutes).sort(), [-15, 15]);
+  assert.deepEqual(show("payrollBatchLines").map((l) => l.amountCents), [700]);
+  assert.deepEqual(show("shiftHourCorrections").map((c) => c.newWorkedMinutes), [495]);
+  assert.deepEqual(show("chefInvoiceItems").map((i) => i.amountCents), [900]);
+  assert.ok(!JSON.stringify(data.sections).includes("4567"), "what the client pays is not theirs to see");
+
+  assert.ok((await erase()).ok);
+  assert.deepEqual((await db.select().from(schema.chefExpenseClaims)).map((c) => c.id).sort(), [paid!.id, byHand!.id].sort());
+  assert.deepEqual((await db.select().from(schema.chefInvoices)).map((c) => c.id), [withWork!.id]);
+  assert.deepEqual((await db.select().from(schema.invoiceLines)).map((l) => l.chefName), [PERSON.name, PERSON.name]);
+  // Our own details on an invoice do not change, also when the name of our account is the same.
+  assert.equal((await db.query.invoices.findFirst())!.seller!.accountName, PERSON.name);
+});
+
 test("the search index of the assistant forgets the person too", async () => {
   const chef = await makeChef({ fullName: PERSON.name, email: PERSON.email });
   const hotel = await makeClient();
@@ -478,6 +575,7 @@ test("the export comes from the same list and holds nothing about somebody else"
     "ai_thread_messages.display", "ai_actions.preview",
     "inbound_messages.body_preview", "chef_field_values.field_key", "consent_log.ip", "chef_invoices.decision_note",
     "chef_submissions.notes", "betaalbatch_regels.omschrijving",
+    "chefs.origin", "chef_submissions.origin", "placements.changed_from",
   ]) assert.ok(all.includes(`EIGEN:${part}`), `${part} is missing`);
   assert.ok(all.includes("123456782"), "the own BSN is readable");
   assert.equal(data.documents.length, 3, "the paper, the own invoice and the receipt");
@@ -487,6 +585,7 @@ test("the export comes from the same list and holds nothing about somebody else"
     "match_intel", "ratings", "escalations", "audit_log", "error_log", "webhooks_received", "integration_outbox", "users.",
     "agenda_events.notes", "contact_logs.note", "auth_", "clients.",
     "ai_thread_messages.content", "ai_actions.input", "ai_actions.result", "ai_actions.fingerprint",
+    "chef_invoices.approval_reason", "invoices.", "invoice_payments.", "placements.terms_version",
   ]) assert.ok(!all.includes(`EIGEN:${internal}`), `${internal} is in the export`);
   assert.doesNotMatch(all, /ANDER|Piet Anders|piet@other|Kim Receptie|kim@hotel/);
 });

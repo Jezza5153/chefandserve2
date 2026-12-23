@@ -36,12 +36,18 @@ type Fill = {
   set: Record<string, Row>;
 };
 
+/** These name exactly one piece of work. */
+const ONE_SOURCE: Fill["set"] = {
+  payroll_batch_lines: { expenseClaimId: null, correctionId: null },
+  chef_invoice_items: { expenseClaimId: null, correctionId: null },
+};
+
 /** One row in every table, all linked to each other. Returns the rows by table name. */
 export async function fillEveryTable({ text, set }: Fill): Promise<Record<string, Row>> {
   const rows: Record<string, Row> = {};
   for (const table of inOrder()) {
     const name = nameOf(table);
-    const own = set[name] ?? {};
+    const own = { ...ONE_SOURCE[name], ...set[name] };
     const to = new Map(links(table).map((l) => [l.column, l.to]));
     const { indexes, primaryKeys } = getTableConfig(table);
     const unique = new Set([

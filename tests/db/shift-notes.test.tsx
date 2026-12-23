@@ -6,7 +6,7 @@ import { renderToStaticMarkup } from "react-dom/server";
 
 import NewShiftPage from "@/app/(admin)/admin/business/shifts/new/page";
 import { NotesForm } from "@/app/(admin)/admin/business/shifts/[id]/_components/NotesForm";
-import type { AnswerAction } from "@/components/admin/AnswerForm";
+import type { AnswerAction } from "@/components/forms/AnswerForm";
 import { shiftsCreate } from "@/lib/ai/tools/shift-create";
 import { db } from "@/lib/db/client";
 import { shifts } from "@/lib/db/schema";

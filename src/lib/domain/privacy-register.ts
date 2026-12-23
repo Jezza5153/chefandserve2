@@ -131,7 +131,7 @@ const PROFILE_COLUMNS = [
   "hourlyRateMinCents", "hourlyRateMaxCents", "employmentType", "applyingAs",
   "transportMode", "ownTransport", "travelRadiusKm", "preferences", "avoidPreferences",
   "minStartHour", "availableForEmergency", "availabilityNotes", "whatsappEnabled",
-  "averageRating", "ratingCount", "status", "joinedAt", "onboardingStatus", "onboardingCompletedAt",
+  "averageRating", "ratingCount", "status", "joinedAt", "onboardingStatus", "onboardingCompletedAt", "origin",
 ] as const satisfies readonly (keyof typeof t.chefs.$inferSelect)[];
 
 /* ----- the list ------------------------------------------------------------ */
@@ -143,7 +143,23 @@ const contactRequests = (p: DataSubject) =>
   );
 const hoursOf: Rows = (p) => or(oneOf(t.shiftHours.chefId, p.chefIds), oneOf(t.shiftHours.clientId, p.clientIds));
 const ownHours = ofChef(t.shiftHours.chefId);
+const correctionsOf = under(t.shiftHourCorrections.originalShiftHoursId, t.shiftHours, t.shiftHours.id, hoursOf);
+const ownCorrections = under(t.shiftHourCorrections.originalShiftHoursId, t.shiftHours, t.shiftHours.id, ownHours);
 const claimsOf = ofChef(t.chefExpenseClaims.chefId);
+/** Lines on a client's invoice for the work of this chef, and the credit lines that take them back. */
+const billedWork: Rows = (p) =>
+  or(
+    under(t.invoiceLines.shiftHoursId, t.shiftHours, t.shiftHours.id, ownHours)(p),
+    under(t.invoiceLines.correctionId, t.shiftHourCorrections, t.shiftHourCorrections.id, ownCorrections)(p),
+  );
+const ownInvoiceLines: Rows = (p) => or(billedWork(p), under(t.invoiceLines.creditsLineId, t.invoiceLines, t.invoiceLines.id, billedWork)(p));
+/** Shifts that name this person as the contact on the work floor. At their own company also when others have the same name. */
+const namedOnShift: Rows = (p) =>
+  or(
+    mentions(t.shifts.onsiteContactName, p),
+    and(oneOf(t.shifts.clientId, p.clientIds), oneOf(sql`lower(${t.shifts.onsiteContactName})`, p.sharedNames.map((n) => n.toLowerCase()))),
+  );
+const contactOnShift: Rows = (p) => or(namedOnShift(p), mentions(t.shifts.onsiteContactPhone, p));
 export const requestsOf: Rows = (p) => or(oneOf(t.privacyRequests.userId, p.userIds), mailIs(t.privacyRequests.requesterEmail, p));
 const mailsTo: Rows = (p) => or(oneOf(t.emailMessages.userId, p.userIds), mailIs(t.emailMessages.toEmail, p));
 /** Chats with the assistant: their own, and every other chat about them. One goes as a whole, because nothing in it may change. */
@@ -158,7 +174,7 @@ const threadsOf: Rows = (p) =>
   );
 const ownThreads = ofUser(t.aiThreads.userId);
 /** Text columns of these stay with the hours and the money they explain. */
-const KEPT_TABLES = ["shift_hours", "shift_hour_corrections", "chef_invoices", "chef_expense_claims", "invoices", "payroll_batches", "betaalbatches", "privacy_requests"];
+const KEPT_TABLES = ["shift_hours", "shift_hour_corrections", "chef_invoices", "chef_invoice_items", "chef_expense_claims", "invoices", "invoice_payments", "payroll_batches", "betaalbatches", "privacy_requests"];
 
 export const REGISTER: Rule[] = [
   /* What other people and machines wrote down about this person. */
@@ -292,7 +308,7 @@ export const REGISTER: Rule[] = [
     erase: emptied(t.chefSubmissions, { rawPayload: REMOVED_PAYLOAD }, ["triagedAt", "convertedToChefId"]),
     own: ["fullName", "email", "phone"],
     section: "submissions",
-    show: ["fullName", "email", "phone", "rolesRequested", "yearsExperience", "locationPreference", "notes", "street", "houseNumber", "postcode", "transportMode", "preferences", "employmentType", "applyingAs", "createdAt"],
+    show: ["fullName", "email", "phone", "rolesRequested", "yearsExperience", "locationPreference", "notes", "street", "houseNumber", "postcode", "transportMode", "preferences", "employmentType", "applyingAs", "origin", "createdAt"],
     hidden: LOG_HIDDEN,
   },
   {
@@ -301,12 +317,12 @@ export const REGISTER: Rule[] = [
     rows: (p) => or(mailIs(t.clientSubmissions.email, p), oneOf(t.clientSubmissions.id, p.entityIds)),
     erase: emptied(t.clientSubmissions, { rawPayload: REMOVED_PAYLOAD }, ["triagedAt", "convertedToClientId", "convertedToShiftId", "cancelledByClientAt"]),
     own: ["companyName", "contactName", "email", "phone"],
-    show: ["companyName", "contactName", "email", "phone", "roleRequested", "segment", "dateNeeded", "headcount", "location", "notes", "createdAt"],
+    show: ["companyName", "contactName", "email", "phone", "roleRequested", "segment", "dateNeeded", "headcount", "location", "notes", "clientReference", "origin", "createdAt"],
     hidden: LOG_HIDDEN,
   },
 
   /* The chef. */
-  { table: t.chefAvailability, label: "Beschikbaarheid", section: "availability", rows: ofChef(t.chefAvailability.chefId), erase: "delete", show: ["date", "available", "notes"] },
+  { table: t.chefAvailability, label: "Beschikbaarheid", section: "availability", rows: ofChef(t.chefAvailability.chefId), erase: "delete", show: ["date", "available", "notes", "source"] },
   {
     table: t.chefFieldValues,
     label: "Antwoorden op eigen vragen in het inschrijfformulier",
@@ -371,14 +387,16 @@ export const REGISTER: Rule[] = [
           claimsOf(p),
           or(
             eq(t.chefExpenseClaims.status, "approved"),
-            sql`${t.chefExpenseClaims.invoiceLineId} is not null`,
+            isNotNull(t.chefExpenseClaims.settledOutsideAt),
+            isNotNull(t.chefExpenseClaims.invoiceLineId),
             sql`exists (select 1 from ${t.payrollBatchLines} where ${t.payrollBatchLines.expenseClaimId} = ${t.chefExpenseClaims.id})`,
+            sql`exists (select 1 from ${t.chefInvoiceItems} where ${t.chefInvoiceItems.expenseClaimId} = ${t.chefExpenseClaims.id})`,
           ),
         ),
     },
     file: "receiptR2Key",
     untilFileIsGone: { description: null, decisionNote: null },
-    show: ["category", "amountCents", "description", "status", "decisionNote", "createdAt"],
+    show: ["category", "amountCents", "description", "status", "decisionNote", "settledOutsideAt", "createdAt"],
   },
   {
     table: t.chefInvoices,
@@ -394,12 +412,22 @@ export const REGISTER: Rule[] = [
           or(
             inArray(t.chefInvoices.status, ["submitted", "approved", "paid"]),
             sql`exists (select 1 from ${t.betaalbatchRegels} where ${t.betaalbatchRegels.chefInvoiceId} = ${t.chefInvoices.id})`,
+            sql`exists (select 1 from ${t.chefInvoiceItems} where ${t.chefInvoiceItems.chefInvoiceId} = ${t.chefInvoices.id})`,
           ),
         ),
     },
     file: "invoiceR2Key",
-    untilFileIsGone: { reference: null, note: null, decisionNote: null },
-    show: ["reference", "amountCents", "periodFrom", "periodTo", "note", "status", "decisionNote", "submittedAt", "paidAt", "createdAt"],
+    untilFileIsGone: { reference: null, note: null, decisionNote: null, approvalReason: null },
+    show: ["reference", "amountCents", "vatCents", "periodFrom", "periodTo", "note", "status", "decisionNote", "submittedAt", "paidAt", "createdAt"],
+    hidden: INTERNAL_HIDDEN,
+  },
+  {
+    table: t.chefInvoiceItems,
+    label: "Werk op je eigen facturen",
+    rows: under(t.chefInvoiceItems.chefInvoiceId, t.chefInvoices, t.chefInvoices.id, ofChef(t.chefInvoices.chefId)),
+    erase: null,
+    keep: { why: "Voor welk werk een factuur is betaald, hoort bij onze administratie.", ...FISCAL },
+    show: ["amountCents", "createdAt"],
   },
   {
     table: t.ratings,
@@ -454,7 +482,7 @@ export const REGISTER: Rule[] = [
     table: t.placements,
     label: "Diensten",
     rows: ofChef(t.placements.chefId),
-    erase: { notes: null, declineReason: null, cancelReason: null, matchScore: null, chefReturnSignal: null },
+    erase: { notes: null, declineReason: null, cancelReason: null, matchScore: null, chefReturnSignal: null, changedFrom: null },
     keep: { why: "Dat er een chef was ingepland, zonder naam.", basis: NAMELESS },
     show: (p) =>
       db
@@ -466,6 +494,7 @@ export const REGISTER: Rule[] = [
           city: t.shifts.city,
           declineReason: t.placements.declineReason,
           cancelReason: t.placements.cancelReason,
+          changedFrom: t.placements.changedFrom,
         })
         .from(t.placements)
         .innerJoin(t.shifts, eq(t.placements.shiftId, t.shifts.id))
@@ -532,8 +561,36 @@ export const REGISTER: Rule[] = [
     show: ["field", "currentValue", "proposedValue", "reason", "status", "decisionNotes", "createdAt"],
     showRows: ofClient(t.clientChangeRequests.clientId),
   },
-  { table: t.clientShiftChangeRequests, label: "Wijzigingsverzoeken voor diensten", section: "shiftChangeRequests", rows: ofClient(t.clientShiftChangeRequests.clientId), erase: null, company: true, show: ["kind", "reason", "proposedChange", "status", "decisionNotes", "createdAt"] },
-  { table: t.shifts, label: "Aangevraagde diensten", rows: ofClient(t.shifts.clientId), erase: null, company: true, show: ["startsAt", "endsAt", "roleNeeded", "city", "headcount", "status"], hidden: INTERNAL_HIDDEN },
+  { table: t.clientShiftChangeRequests, label: "Wijzigingsverzoeken voor diensten", section: "shiftChangeRequests", rows: ofClient(t.clientShiftChangeRequests.clientId), erase: null, company: true, show: ["kind", "reason", "proposedChange", "shownCostPercent", "shownCostCents", "status", "decisionNotes", "createdAt"] },
+  {
+    table: t.shifts,
+    label: "Aangevraagde diensten",
+    rows: ofClient(t.shifts.clientId),
+    erase: null,
+    also: [{ rows: contactOnShift, set: () => ({ onsiteContactName: null, onsiteContactPhone: null }) }],
+    company: true,
+    show: (p) => {
+      const me = contactOnShift(p);
+      // The contact of another shift is somebody else, and so is another name with the general number.
+      const when = (is: SQL | undefined, column: PgColumn) => sql<string | null>`case when ${is ?? sql`false`} then ${column} end`;
+      return db
+        .select({
+          startsAt: t.shifts.startsAt,
+          endsAt: t.shifts.endsAt,
+          roleNeeded: t.shifts.roleNeeded,
+          city: t.shifts.city,
+          headcount: t.shifts.headcount,
+          status: t.shifts.status,
+          clientReference: t.shifts.clientReference,
+          onsiteContactName: when(namedOnShift(p), t.shifts.onsiteContactName),
+          onsiteContactPhone: when(me, t.shifts.onsiteContactPhone),
+        })
+        .from(t.shifts)
+        .where(or(oneOf(t.shifts.clientId, p.clientIds), me))
+        .orderBy(asc(t.shifts.createdAt));
+    },
+    hidden: INTERNAL_HIDDEN,
+  },
   { table: t.shiftTemplates, label: "Vaste diensten", section: "templates", rows: ofClient(t.shiftTemplates.clientId), erase: null, company: true, show: ["roleNeeded", "dayOfWeek", "startsAtTime", "endsAtTime", "headcount", "active"], hidden: INTERNAL_HIDDEN },
   { table: t.shiftTemplateExceptions, label: "Uitzonderingen op vaste diensten", rows: () => undefined, erase: null, company: true, hidden: INTERNAL_HIDDEN },
   { table: t.clientDocuments, label: "Documenten van het bedrijf", rows: ofClient(t.clientDocuments.clientId), erase: null, company: true, show: ["type", "filename", "createdAt"] },
@@ -550,7 +607,7 @@ export const REGISTER: Rule[] = [
     label: "Klantprofiel",
     section: "clientProfile",
     rows: ofClient(t.clients.id),
-    erase: { contactName: null, email: null, phone: null, billingEmail: null, notes: null, updatedAt: sql`now()` },
+    erase: { contactName: null, email: null, phone: null, billingEmail: null, notes: null, origin: null, updatedAt: sql`now()` },
     also: [
       {
         rows: (p) => or(...p.chefIds.map((id) => sql`${id} = any(${t.clients.favoriteChefIds}) or ${id} = any(${t.clients.blockedChefIds})`)),
@@ -560,7 +617,7 @@ export const REGISTER: Rule[] = [
     ],
     company: true,
     own: ["companyName", "contactName", "email", "phone", "billingEmail", "handelsnaam", "holdingName", "website"],
-    show: ["companyName", "contactName", "email", "phone", "kvk", "btw", "billingEmail", "paymentTermsDays", "segment", "shiftAddress", "billingAddress", "status", "joinedAt"],
+    show: ["companyName", "contactName", "email", "phone", "kvk", "btw", "billingEmail", "paymentTermsDays", "segment", "shiftAddress", "billingAddress", "status", "joinedAt", "origin"],
     hidden: INTERNAL_HIDDEN,
   },
 
@@ -579,11 +636,16 @@ export const REGISTER: Rule[] = [
   {
     table: t.shiftHourCorrections,
     label: "Correcties op uren",
-    rows: under(t.shiftHourCorrections.originalShiftHoursId, t.shiftHours, t.shiftHours.id, hoursOf),
+    rows: correctionsOf,
     erase: null,
     keep: { why: "Correcties op loonregels zijn onderdeel van de financiële administratie.", ...FISCAL },
-    show: ["correctionType", "reason", "deltaWorkedMinutes", "deltaChefAmountCents", "status", "createdAt"],
-    showRows: under(t.shiftHourCorrections.originalShiftHoursId, t.shiftHours, t.shiftHours.id, ownHours),
+    show: [
+      "correctionType", "reason", "deltaWorkedMinutes", "deltaChefAmountCents",
+      "newStartedAt", "newEndedAt", "newBreakMinutes", "newWorkedMinutes", "newChefRateCents", "newChefSurchargeCents",
+      "status", "createdAt",
+    ],
+    showRows: ownCorrections,
+    hidden: "Bij correcties op uren is het klanttarief (marge) weggelaten.",
   },
   {
     table: t.shiftHourSurcharges,
@@ -601,6 +663,7 @@ export const REGISTER: Rule[] = [
       or(
         under(t.payrollBatchLines.shiftHoursId, t.shiftHours, t.shiftHours.id, hoursOf)(p),
         under(t.payrollBatchLines.expenseClaimId, t.chefExpenseClaims, t.chefExpenseClaims.id, claimsOf)(p),
+        under(t.payrollBatchLines.correctionId, t.shiftHourCorrections, t.shiftHourCorrections.id, correctionsOf)(p),
       ),
     erase: null,
     keep: { why: "Uitbetaalde/gefactureerde loonregels horen bij de financiële administratie.", ...FISCAL },
@@ -609,6 +672,7 @@ export const REGISTER: Rule[] = [
       or(
         under(t.payrollBatchLines.shiftHoursId, t.shiftHours, t.shiftHours.id, ownHours)(p),
         under(t.payrollBatchLines.expenseClaimId, t.chefExpenseClaims, t.chefExpenseClaims.id, claimsOf)(p),
+        under(t.payrollBatchLines.correctionId, t.shiftHourCorrections, t.shiftHourCorrections.id, ownCorrections)(p),
       ),
   },
   {
@@ -623,16 +687,12 @@ export const REGISTER: Rule[] = [
   {
     table: t.invoiceLines,
     label: "Regels op facturen aan klanten",
-    rows: (p) =>
-      or(
-        under(t.invoiceLines.shiftHoursId, t.shiftHours, t.shiftHours.id, ownHours)(p),
-        under(t.invoiceLines.invoiceId, t.invoices, t.invoices.id, ofClient(t.invoices.clientId))(p),
-      ),
+    rows: (p) => or(ownInvoiceLines(p), under(t.invoiceLines.invoiceId, t.invoices, t.invoices.id, ofClient(t.invoices.clientId))(p)),
     erase: null,
     keep: { why: "Een verstuurde factuur mag niet meer veranderen; er staan een naam en uren op.", ...FISCAL },
     own: ["chefName"],
     show: ["chefName", "shiftDate", "workedMinutes"],
-    showRows: under(t.invoiceLines.shiftHoursId, t.shiftHours, t.shiftHours.id, ownHours),
+    showRows: ownInvoiceLines,
   },
   {
     table: t.invoices,
@@ -640,8 +700,18 @@ export const REGISTER: Rule[] = [
     rows: ofClient(t.invoices.clientId),
     erase: null,
     keep: { why: "Een verstuurde factuur mag niet meer veranderen.", ...FISCAL },
-    own: ["billToName", "billToEmail"],
-    show: ["number", "status", "billToName", "billToEmail", "issueDate", "dueDate", "totalCents"],
+    own: ["billToName", "billToEmail", "seller"],
+    show: ["number", "status", "billToName", "billToEmail", "clientReference", "issueDate", "dueDate", "totalCents"],
+    hidden: INTERNAL_HIDDEN,
+  },
+  {
+    table: t.invoicePayments,
+    label: "Betalingen van het bedrijf",
+    rows: under(t.invoicePayments.invoiceId, t.invoices, t.invoices.id, ofClient(t.invoices.clientId)),
+    erase: null,
+    keep: { why: "Wat er op een factuur is betaald en wanneer.", ...FISCAL },
+    show: ["amountCents", "receivedOn", "createdAt"],
+    hidden: INTERNAL_HIDDEN,
   },
 
   /* The login. */

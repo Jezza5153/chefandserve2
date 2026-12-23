@@ -34,6 +34,7 @@ import {
   index,
   check,
   pgEnum,
+  type AnyPgColumn,
 } from "drizzle-orm/pg-core";
 
 /* =============================================================================
@@ -462,6 +463,8 @@ export const auditLog = pgTable("audit_log", {
 }, (t) => ({
   // E1: per-entity audit trail ("alles met deze chef/dienst/klant") queries by (resource, resourceId).
   resourceIdx: index("audit_log_resource_idx").on(t.resource, t.resourceId),
+  actionIdx: index("audit_log_action_idx").on(t.action, t.resourceId),
+  createdIdx: index("audit_log_created_idx").on(t.createdAt),
 }));
 
 /** Application error log — our minimal Sentry replacement. */
@@ -481,7 +484,9 @@ export const errorLog = pgTable("error_log", {
   createdAt: timestamp("created_at", { withTimezone: true })
     .notNull()
     .defaultNow(),
-});
+}, (t) => ({
+  createdIdx: index("error_log_created_idx").on(t.createdAt),
+}));
 
 /** Raw webhook deliveries. Phase 0 just creates the table; Phase 1 fills it. */
 export const webhooksReceived = pgTable("webhooks_received", {
@@ -501,7 +506,9 @@ export const webhooksReceived = pgTable("webhooks_received", {
   createdAt: timestamp("created_at", { withTimezone: true })
     .notNull()
     .defaultNow(),
-});
+}, (t) => ({
+  createdIdx: index("webhooks_received_created_idx").on(t.createdAt),
+}));
 
 /* =============================================================================
  * Recovery codes (PR-S2A) — one row per code, lifecycle tracked.
@@ -632,6 +639,22 @@ export const rateLimits = pgTable(
  * and FK to the chef/client row created on "convert".
  * =========================================================================== */
 
+/**
+ * Where a person or company came from, as they arrived the first time. Only these keys, checked on the
+ * server; no address of a visitor and nothing about the device.
+ */
+export type Origin = {
+  /** First page of the visit. */
+  landing?: string;
+  /** Host name of the site they came from. */
+  referrer?: string;
+  utm_source?: string;
+  utm_medium?: string;
+  utm_campaign?: string;
+  /** Their own answer, or what the office picked. */
+  how?: string;
+};
+
 /** Chef intake — sourced from Jotform 252442173847359. */
 export const chefSubmissions = pgTable(
   "chef_submissions",
@@ -674,6 +697,8 @@ export const chefSubmissions = pgTable(
     /** Set when status='converted'. Phase 2's chefs.id (text uuid). */
     convertedToChefId: text("converted_to_chef_id"),
     rejectedReason: text("rejected_reason"),
+    /** Empty is "unknown". */
+    origin: jsonb("origin").$type<Origin>(),
 
     createdAt: timestamp("created_at", { withTimezone: true })
       .notNull()
@@ -750,6 +775,11 @@ export const clientSubmissions = pgTable(
       withTimezone: true,
     }),
     cancelledByClientReason: text("cancelled_by_client_reason"),
+
+    /** Order number of the client, for on the invoice. */
+    clientReference: text("client_reference"),
+    /** Empty is "unknown". */
+    origin: jsonb("origin").$type<Origin>(),
 
     createdAt: timestamp("created_at", { withTimezone: true })
       .notNull()
@@ -938,6 +968,9 @@ export const chefs = pgTable("chefs", {
    *  owner-managed on the admin chef profile; filterable in the chef directory. */
   ownerTags: text("owner_tags").array(),
 
+  /** Copied from the application, so it stays when that is cleaned up. Empty is "unknown". */
+  origin: jsonb("origin").$type<Origin>(),
+
   /* ----- audit ----- */
   createdBy: text("created_by").references(() => users.id, {
     onDelete: "set null",
@@ -951,7 +984,9 @@ export const chefs = pgTable("chefs", {
 
   /** Soft-delete — preserves training data for AI. */
   deletedAt: timestamp("deleted_at", { withTimezone: true }),
-});
+}, (t) => ({
+  userIdx: index("chefs_user_idx").on(t.userId),
+}));
 
 /**
  * The "Maarten brein" judgment layer for a klant — PR-INTEL. INTERNAL-ONLY.
@@ -1115,6 +1150,9 @@ export const clients = pgTable("clients", {
   /** What the chef should bring, e.g. "eigen messen, zwarte schoenen". */
   bringAlong: text("bring_along"),
 
+  /** Copied from the request, so it stays when that is cleaned up. Empty is "unknown". */
+  origin: jsonb("origin").$type<Origin>(),
+
   createdBy: text("created_by").references(() => users.id, {
     onDelete: "set null",
   }),
@@ -1126,7 +1164,9 @@ export const clients = pgTable("clients", {
     .defaultNow(),
 
   deletedAt: timestamp("deleted_at", { withTimezone: true }),
-});
+}, (t) => ({
+  userIdx: index("clients_user_idx").on(t.userId),
+}));
 
 /**
  * Chef availability calendar. One row per (chef, date).
@@ -1145,6 +1185,8 @@ export const chefAvailability = pgTable(
     /** true = explicitly available, false = blocked. */
     available: boolean("available").notNull().default(true),
     notes: text("notes"),
+    /** Who set the day: the chef, the office, or approved time off. */
+    source: text("source", { enum: ["chef", "office", "time_off"] }).notNull().default("chef"),
     createdAt: timestamp("created_at", { withTimezone: true })
       .notNull()
       .defaultNow(),
@@ -1154,6 +1196,7 @@ export const chefAvailability = pgTable(
       t.chefId,
       t.date,
     ),
+    sourceCheck: check("chef_availability_source_check", sql`${t.source} in ('chef', 'office', 'time_off')`),
   }),
 );
 
@@ -1229,6 +1272,11 @@ export const shifts = pgTable("shifts", {
   chefVisibleNotes: text("chef_visible_notes"),
   /** Client-facing info — optional, shown in the klant portal (wired later). */
   clientVisibleNotes: text("client_visible_notes"),
+  /** Order number of the client for this shift, for on the invoice. */
+  clientReference: text("client_reference"),
+  /** Who the chef asks for on the work floor. Empty: the contact of the client. */
+  onsiteContactName: text("onsite_contact_name"),
+  onsiteContactPhone: text("onsite_contact_phone"),
 
   /* ----- PR-KLANT-4: recurring-template provenance -------------------
    * Set when a shift was auto-generated from a shift_template. The
@@ -1258,6 +1306,9 @@ export const shifts = pgTable("shifts", {
   templateDateUnique: uniqueIndex("shifts_template_date_unique")
     .on(t.sourceTemplateId, t.sourceTemplateDate)
     .where(sql`${t.sourceTemplateId} IS NOT NULL`),
+  startsIdx: index("shifts_starts_idx").on(t.startsAt),
+  clientStartsIdx: index("shifts_client_starts_idx").on(t.clientId, t.startsAt),
+  statusStartsIdx: index("shifts_status_starts_idx").on(t.status, t.startsAt),
 }));
 
 /**
@@ -1318,7 +1369,9 @@ export const chefDocuments = pgTable("chef_documents", {
     .defaultNow(),
   /** Soft-delete — preserve audit trail. R2 object purge happens via cleanup worker. */
   deletedAt: timestamp("deleted_at", { withTimezone: true }),
-});
+}, (t) => ({
+  chefTypeIdx: index("chef_documents_chef_type_idx").on(t.chefId, t.type),
+}));
 
 /* =============================================================================
  * PR-FB-1: Form-builder (native onboarding) — forms / sections / fields / EAV
@@ -1522,6 +1575,16 @@ export const reminderSends = pgTable(
 export type ReminderSend = typeof reminderSends.$inferSelect;
 export type NewReminderSend = typeof reminderSends.$inferInsert;
 
+/** What the chef had said yes to before the shift changed; times as ISO text. */
+export type PlacementTerms = {
+  startsAt?: string;
+  endsAt?: string;
+  location?: string | null;
+  city?: string | null;
+  roleNeeded?: string;
+  chefRateCents?: number | null;
+};
+
 export const placements = pgTable(
   "placements",
   {
@@ -1570,6 +1633,14 @@ export const placements = pgTable(
     cancelReason: text("cancel_reason"),
     /** PR-INTEL-P4: chef's post-shift 1-tap — would they work here again? (null = not asked). */
     chefReturnSignal: boolean("chef_return_signal"),
+    /** Filled while the chef is asked again after a change; empty after the answer. */
+    changedFrom: jsonb("changed_from").$type<PlacementTerms>(),
+
+    /* ----- what the client was told when this chef was confirmed ----- */
+    agreedClientRateCents: integer("agreed_client_rate_cents"),
+    termsVersion: text("terms_version"),
+    clientConfirmationSentAt: timestamp("client_confirmation_sent_at", { withTimezone: true }),
+    lendingNoticeSentAt: timestamp("lending_notice_sent_at", { withTimezone: true }),
 
     createdAt: timestamp("created_at", { withTimezone: true })
       .notNull()
@@ -1586,6 +1657,7 @@ export const placements = pgTable(
     ),
     /** Hot filter — dashboard/queue/agenda COUNT by status (proposed/accepted/confirmed). */
     statusIdx: index("placements_status_idx").on(t.status),
+    shiftStatusIdx: index("placements_shift_status_idx").on(t.shiftId, t.status),
   }),
 );
 
@@ -1955,7 +2027,9 @@ export const integrationRuns = pgTable("integration_runs", {
   createdAt: timestamp("created_at", { withTimezone: true })
     .notNull()
     .defaultNow(),
-});
+}, (t) => ({
+  createdIdx: index("integration_runs_created_idx").on(t.createdAt),
+}));
 
 /**
  * Maps Chef & Serve entities to external system IDs.
@@ -2019,6 +2093,7 @@ export const emailMessages = pgTable(
       "email_messages_provider_message_id_unique",
     ).on(t.providerMessageId),
     statusIdx: index("email_messages_status_idx").on(t.status, t.createdAt),
+    entityIdx: index("email_messages_entity_idx").on(t.entityType, t.entityId, t.createdAt),
   }),
 );
 
@@ -2035,7 +2110,9 @@ export const emailEvents = pgTable("email_events", {
   receivedAt: timestamp("received_at", { withTimezone: true })
     .notNull()
     .defaultNow(),
-});
+}, (t) => ({
+  messageIdx: index("email_events_message_idx").on(t.messageId),
+}));
 
 /**
  * In-app notifications — the bell-and-list inbox. Future Web Push source.
@@ -2067,6 +2144,7 @@ export const notifications = pgTable(
       t.readAt,
       t.createdAt,
     ),
+    typeEntityIdx: index("notifications_type_entity_idx").on(t.type, t.entityId, t.createdAt),
   }),
 );
 
@@ -2095,6 +2173,7 @@ export const contactLogs = pgTable("contact_logs", {
 }, (t) => ({
   /** Per-entity lookup — the shift timeline pulls contacts by (entityType, entityId). */
   entityIdx: index("contact_logs_entity_idx").on(t.entityType, t.entityId),
+  targetIdx: index("contact_logs_target_idx").on(t.targetType, t.targetId, t.createdAt),
 }));
 
 /* ----- Type exports ------------------------------------------------------ */
@@ -2216,6 +2295,7 @@ export const shiftHours = pgTable(
     shiftIdIdx: index("shift_hours_shift_id_idx").on(t.shiftId),
     /** Klant-timeout query: status='submitted' AND submittedAt < cutoff. */
     submittedIdx: index("shift_hours_submitted_idx").on(t.status, t.submittedAt),
+    approvedIdx: index("shift_hours_admin_approved_idx").on(t.adminApprovedAt),
     /** Sanity: end > start, no negative break. */
     endAfterStart: check(
       "shift_hours_end_after_start",
@@ -2320,7 +2400,7 @@ export const chefExpenseClaims = pgTable(
     id: uuid("id").primaryKey().defaultRandom(),
     chefId: text("chef_id")
       .notNull()
-      .references(() => chefs.id, { onDelete: "cascade" }),
+      .references(() => chefs.id, { onDelete: "restrict" }), // seven years of books
     requestedBy: text("requested_by").references(() => users.id, { onDelete: "set null" }),
     /** Optional link to the shift the cost relates to. */
     shiftId: text("shift_id").references(() => shifts.id, { onDelete: "set null" }),
@@ -2340,7 +2420,10 @@ export const chefExpenseClaims = pgTable(
     /** Which klant carries it. Derived from the shift when there is one. */
     clientId: text("client_id").references(() => clients.id, { onDelete: "set null" }),
     /** Set once the cost is on a klant invoice — the guard against billing it twice. */
-    invoiceLineId: uuid("invoice_line_id"),
+    invoiceLineId: uuid("invoice_line_id").references(() => invoiceLines.id, { onDelete: "set null" }),
+    /** Paid by hand, outside a batch and outside an invoice of the chef. */
+    settledOutsideAt: timestamp("settled_outside_at", { withTimezone: true }),
+    settledOutsideBy: text("settled_outside_by").references(() => users.id, { onDelete: "set null" }),
     status: chefRequestStatusEnum("status").notNull().default("pending"),
     decidedAt: timestamp("decided_at", { withTimezone: true }),
     decidedBy: text("decided_by").references(() => users.id, { onDelete: "set null" }),
@@ -2459,10 +2542,16 @@ export const chefInvoices = pgTable(
     id: uuid("id").primaryKey().defaultRandom(),
     chefId: text("chef_id")
       .notNull()
-      .references(() => chefs.id, { onDelete: "cascade" }),
+      .references(() => chefs.id, { onDelete: "restrict" }), // seven years of books
     status: chefInvoiceStatusEnum("status").notNull().default("concept"),
     /** Total the chef is invoicing (cents). Chef's claim — finance confirms. */
     amountCents: integer("amount_cents").notNull(),
+    /** The VAT part of that total. Empty: nobody looked. */
+    vatCents: integer("vat_cents"),
+    /** What the office expected when it approved. */
+    expectedCents: integer("expected_cents"),
+    /** Internal: why more than expected is right. The chef reads `decisionNote`. */
+    approvalReason: text("approval_reason"),
     /** Period the invoice covers. */
     periodFrom: date("period_from"),
     periodTo: date("period_to"),
@@ -2485,6 +2574,42 @@ export const chefInvoices = pgTable(
 );
 
 export type ChefInvoice = typeof chefInvoices.$inferSelect;
+
+/** Which work an invoice of a zzp chef pays for: one row per hours row, claim or correction. */
+export const chefInvoiceItems = pgTable(
+  "chef_invoice_items",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    chefInvoiceId: uuid("chef_invoice_id")
+      .notNull()
+      .references(() => chefInvoices.id, { onDelete: "restrict" }),
+    shiftHoursId: uuid("shift_hours_id").references(() => shiftHours.id, { onDelete: "restrict" }),
+    expenseClaimId: uuid("expense_claim_id").references(() => chefExpenseClaims.id, { onDelete: "restrict" }),
+    correctionId: uuid("correction_id").references(() => shiftHourCorrections.id, { onDelete: "restrict" }),
+    amountCents: integer("amount_cents").notNull(),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => ({
+    oneSource: check(
+      "chef_invoice_items_one_source",
+      sql`num_nonnulls(${t.shiftHoursId}, ${t.expenseClaimId}, ${t.correctionId}) = 1`,
+    ),
+    /** Work stands on at most one invoice. */
+    hoursUnique: uniqueIndex("chef_invoice_items_hours_unique")
+      .on(t.shiftHoursId)
+      .where(sql`${t.shiftHoursId} is not null`),
+    claimUnique: uniqueIndex("chef_invoice_items_claim_unique")
+      .on(t.expenseClaimId)
+      .where(sql`${t.expenseClaimId} is not null`),
+    correctionUnique: uniqueIndex("chef_invoice_items_correction_unique")
+      .on(t.correctionId)
+      .where(sql`${t.correctionId} is not null`),
+    invoiceIdx: index("chef_invoice_items_invoice_idx").on(t.chefInvoiceId),
+  }),
+);
+
+export type ChefInvoiceItem = typeof chefInvoiceItems.$inferSelect;
+export type NewChefInvoiceItem = typeof chefInvoiceItems.$inferInsert;
 
 /* =============================================================================
  * Profile change requests (PR-CHEF-4) — chef requests edits to sensitive fields.
@@ -2844,6 +2969,9 @@ export const clientShiftChangeRequests = pgTable(
     reason: text("reason").notNull(),
     /** e.g. { "startsAt": "...", "headcount": 2, "topic": "datetime" } */
     proposedChange: jsonb("proposed_change"),
+    /** The costs of cancelling as the client read them before sending. Empty: nothing was shown. */
+    shownCostPercent: integer("shown_cost_percent"),
+    shownCostCents: integer("shown_cost_cents"),
     status: clientShiftChangeStatusEnum("status").notNull().default("pending"),
     decidedAt: timestamp("decided_at", { withTimezone: true }),
     decidedBy: text("decided_by").references(() => users.id, {
@@ -3068,6 +3196,7 @@ export const ratings = pgTable(
   (t) => ({
     starsCheck: check("ratings_stars_check", sql`${t.stars} BETWEEN 1 AND 5`),
     chefIdx: index("ratings_chef_idx").on(t.chefId, t.createdAt),
+    clientIdx: index("ratings_client_idx").on(t.clientId, t.createdAt),
   }),
 );
 
@@ -3357,7 +3486,9 @@ export const privacyRequests = pgTable("privacy_requests", {
   updatedAt: timestamp("updated_at", { withTimezone: true })
     .notNull()
     .defaultNow(),
-});
+}, (t) => ({
+  statusDueIdx: index("privacy_requests_status_due_idx").on(t.status, t.dueDate),
+}));
 
 /**
  * PR-AVG-1: correspondence log for a privacy request — proof of communication
@@ -3533,10 +3664,11 @@ export const payrollBatchLines = pgTable("payroll_batch_lines", {
    * NOT NULL was dropped here on purpose: a payroll line is no longer always an hours
    * line. An approved expense claim is money owed to the chef too, and it has no
    * shift_hours row — leaving this NOT NULL is what kept declarations out of payroll
-   * entirely. Exactly one of shiftHoursId / expenseClaimId is set.
+   * entirely. Exactly one of shiftHoursId / expenseClaimId / correctionId is set.
    */
   shiftHoursId: uuid("shift_hours_id").references(() => shiftHours.id, { onDelete: "restrict" }),
   expenseClaimId: uuid("expense_claim_id").references(() => chefExpenseClaims.id, { onDelete: "restrict" }),
+  correctionId: uuid("correction_id").references(() => shiftHourCorrections.id, { onDelete: "restrict" }),
   amountCents: integer("amount_cents").notNull(),
   clientAmountCents: integer("client_amount_cents").notNull(),
   /** 'pending' | 'exported' | 'rejected' | 'void' (its batch was cancelled) */
@@ -3550,6 +3682,17 @@ export const payrollBatchLines = pgTable("payroll_batch_lines", {
   liveHoursUnique: uniqueIndex("payroll_batch_lines_live_hours_unique")
     .on(t.shiftHoursId)
     .where(sql`${t.status} <> 'void'`),
+  liveClaimUnique: uniqueIndex("payroll_batch_lines_live_claim_unique")
+    .on(t.expenseClaimId)
+    .where(sql`${t.status} <> 'void'`),
+  liveCorrectionUnique: uniqueIndex("payroll_batch_lines_live_correction_unique")
+    .on(t.correctionId)
+    .where(sql`${t.status} <> 'void'`),
+  batchIdx: index("payroll_batch_lines_batch_idx").on(t.batchId),
+  oneSource: check(
+    "payroll_batch_lines_one_source",
+    sql`num_nonnulls(${t.shiftHoursId}, ${t.expenseClaimId}, ${t.correctionId}) = 1`,
+  ),
 }));
 
 export const shiftHourCorrections = pgTable("shift_hour_corrections", {
@@ -3563,11 +3706,18 @@ export const shiftHourCorrections = pgTable("shift_hour_corrections", {
   deltaWorkedMinutes: integer("delta_worked_minutes"),
   deltaChefAmountCents: integer("delta_chef_amount_cents"),
   deltaClientAmountCents: integer("delta_client_amount_cents"),
+  /* ----- the hours as they are after this correction ----- */
+  newStartedAt: timestamp("new_started_at", { withTimezone: true }),
+  newEndedAt: timestamp("new_ended_at", { withTimezone: true }),
+  newBreakMinutes: integer("new_break_minutes"),
+  newWorkedMinutes: integer("new_worked_minutes"),
+  newChefRateCents: integer("new_chef_rate_cents"),
+  newClientRateCents: integer("new_client_rate_cents"),
+  newChefSurchargeCents: integer("new_chef_surcharge_cents"),
+  newClientSurchargeCents: integer("new_client_surcharge_cents"),
   /** 'pending' | 'approved' | 'exported' | 'rejected' */
   status: text("status").notNull().default("pending"),
-  createdBy: text("created_by")
-    .notNull()
-    .references(() => users.id, { onDelete: "set null" }),
+  createdBy: text("created_by").references(() => users.id, { onDelete: "set null" }),
   approvedBy: text("approved_by").references(() => users.id, {
     onDelete: "set null",
   }),
@@ -3575,7 +3725,9 @@ export const shiftHourCorrections = pgTable("shift_hour_corrections", {
   createdAt: timestamp("created_at", { withTimezone: true })
     .notNull()
     .defaultNow(),
-});
+}, (t) => ({
+  hoursIdx: index("shift_hour_corrections_hours_idx").on(t.originalShiftHoursId),
+}));
 
 /* =============================================================================
  * Invoicing (facturatie) — PR-INVOICE-A. The klant-billing side of the hours
@@ -3592,6 +3744,19 @@ export const invoiceStatusEnum = pgEnum("invoice_status", [
   "void", // cancelled before payment
   "credit", // credit note (negative) for a cross-period correction
 ]);
+
+/** Our own details as they stand on this invoice. */
+export type InvoiceSeller = {
+  legalName: string;
+  street: string;
+  postcode: string;
+  city: string;
+  kvk: string;
+  btw: string;
+  iban: string;
+  bic?: string;
+  accountName: string;
+};
 
 export const invoices = pgTable(
   "invoices",
@@ -3610,6 +3775,10 @@ export const invoices = pgTable(
     billToAddress: text("bill_to_address"),
     billToKvk: text("bill_to_kvk"),
     billToBtw: text("bill_to_btw"),
+    /** Our side of the snapshot. Empty on invoices from before it was kept. */
+    seller: jsonb("seller").$type<InvoiceSeller>(),
+    /** Order number of the client. */
+    clientReference: text("client_reference"),
 
     /* ----- period + dates ----- */
     periodStart: timestamp("period_start", { withTimezone: false, mode: "date" }).notNull(),
@@ -3624,8 +3793,21 @@ export const invoices = pgTable(
     totalCents: integer("total_cents").notNull().default(0), // incl BTW
 
     /* ----- lifecycle ----- */
+    /** From this moment the invoice is final. Empty on a draft, and on invoices from before it was kept. */
+    issuedAt: timestamp("issued_at", { withTimezone: true }),
+    /** Taken by the click that sends the mail, so a second click sends nothing. */
+    sendClaimedAt: timestamp("send_claimed_at", { withTimezone: true }),
     sentAt: timestamp("sent_at", { withTimezone: true }),
     paidAt: timestamp("paid_at", { withTimezone: true }),
+    /** A credit note names the invoice it takes back. */
+    creditsInvoiceId: uuid("credits_invoice_id").references((): AnyPgColumn => invoices.id, { onDelete: "restrict" }),
+    /** True: the credited work may be billed again. */
+    creditFreesWork: boolean("credit_frees_work").notNull().default(false),
+    disputedAt: timestamp("disputed_at", { withTimezone: true }),
+    disputedBy: text("disputed_by").references(() => users.id, { onDelete: "set null" }),
+    disputeReason: text("dispute_reason"),
+    /** No reminder up to and including this day. */
+    remindersPausedUntil: date("reminders_paused_until"),
     /**
      * Chasing state. Two columns instead of a reminders table because that is all the
      * question needs: when did we last chase, and how often. `lastReminderAt` is what makes
@@ -3651,6 +3833,14 @@ export const invoices = pgTable(
       .on(t.clientId, t.periodStart, t.periodEnd)
       .where(sql`${t.status} <> 'void'`),
     statusIdx: index("invoices_status_idx").on(t.status),
+    /** One open draft per client and period. */
+    openDraftUnique: uniqueIndex("invoices_open_draft_unique")
+      .on(t.clientId, t.periodStart, t.periodEnd)
+      .where(sql`${t.status} = 'draft' and ${t.issuedAt} is null and ${t.creditsInvoiceId} is null`),
+    clientIdx: index("invoices_client_idx").on(t.clientId),
+    creditsIdx: index("invoices_credits_idx")
+      .on(t.creditsInvoiceId)
+      .where(sql`${t.creditsInvoiceId} is not null`),
   }),
 );
 
@@ -3695,6 +3885,12 @@ export const invoiceLines = pgTable("invoice_lines", {
    * every existing row keeps the exact behaviour it had.
    */
   vatRateBps: integer("vat_rate_bps").notNull().default(2100),
+  /** Why a line has no VAT: moved to the client, or exempt. */
+  vatNote: text("vat_note", { enum: ["reverse_charged", "exempt"] }),
+  /** The correction of hours this line bills. */
+  correctionId: uuid("correction_id").references(() => shiftHourCorrections.id, { onDelete: "restrict" }),
+  /** On a credit note: the line it takes back. */
+  creditsLineId: uuid("credits_line_id").references((): AnyPgColumn => invoiceLines.id, { onDelete: "restrict" }),
   /** Free lines are typed by a human; hours lines are generated. Null for generated ones. */
   createdBy: text("created_by").references(() => users.id, { onDelete: "set null" }),
   /**
@@ -3709,7 +3905,38 @@ export const invoiceLines = pgTable("invoice_lines", {
   liveHoursUnique: uniqueIndex("invoice_lines_live_hours_unique")
     .on(t.shiftHoursId)
     .where(sql`${t.kind} = 'hours' and ${t.releasedAt} is null`),
+  /** A correction is billed once, and a line is credited once. */
+  liveCorrectionUnique: uniqueIndex("invoice_lines_live_correction_unique")
+    .on(t.correctionId)
+    .where(sql`${t.releasedAt} is null and ${t.creditsLineId} is null`),
+  liveCreditUnique: uniqueIndex("invoice_lines_live_credit_unique")
+    .on(t.creditsLineId)
+    .where(sql`${t.releasedAt} is null and ${t.creditsLineId} is not null`),
+  invoiceIdx: index("invoice_lines_invoice_idx").on(t.invoiceId),
+  vatNoteCheck: check("invoice_lines_vat_note_check", sql`${t.vatNote} in ('reverse_charged', 'exempt')`),
 }));
+
+/** Money that came in for an invoice, or went back (below zero). A mistake is reversed, never deleted. */
+export const invoicePayments = pgTable(
+  "invoice_payments",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    invoiceId: uuid("invoice_id")
+      .notNull()
+      .references(() => invoices.id, { onDelete: "restrict" }),
+    amountCents: integer("amount_cents").notNull(),
+    receivedOn: date("received_on").notNull(),
+    note: text("note"),
+    createdBy: text("created_by").references(() => users.id, { onDelete: "set null" }),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+    reversedAt: timestamp("reversed_at", { withTimezone: true }),
+    reversedBy: text("reversed_by").references(() => users.id, { onDelete: "set null" }),
+  },
+  (t) => ({
+    notZero: check("invoice_payments_not_zero", sql`${t.amountCents} <> 0`),
+    invoiceIdx: index("invoice_payments_invoice_idx").on(t.invoiceId),
+  }),
+);
 
 export type PayrollBatch = typeof payrollBatches.$inferSelect;
 export type NewPayrollBatch = typeof payrollBatches.$inferInsert;
@@ -3721,6 +3948,8 @@ export type Invoice = typeof invoices.$inferSelect;
 export type NewInvoice = typeof invoices.$inferInsert;
 export type InvoiceLine = typeof invoiceLines.$inferSelect;
 export type NewInvoiceLine = typeof invoiceLines.$inferInsert;
+export type InvoicePayment = typeof invoicePayments.$inferSelect;
+export type NewInvoicePayment = typeof invoicePayments.$inferInsert;
 
 /* =============================================================================
  * Klant workflow foundations (PR-KLANT-0) — the keystone before klant features.

@@ -11,7 +11,7 @@ import { test } from "node:test";
 import { and, eq, sql } from "drizzle-orm";
 
 import { db } from "@/lib/db/client";
-import { auditLog, businessSettings, externalRefs, notificationPrefs, placements, shiftHours, shifts } from "@/lib/db/schema";
+import { auditLog, businessSettings, chefInvoiceItems, chefInvoices, externalRefs, notificationPrefs, placements, shiftHours, shifts } from "@/lib/db/schema";
 import { approveHoursBulk } from "@/lib/domain/hours";
 import { adminEditHours } from "@/lib/domain/hours-admin";
 import { importCommand } from "@/lib/domain/old-system-command";
@@ -419,6 +419,19 @@ test("undoing leaves what somebody went on with, and names what it cannot put ba
   // The newest run first, then the one before it: that also takes out what the newest one changed.
   assert.deepEqual((await undoImport({ run: first!, execute: true })).kept, []);
   assert.deepEqual((await db.select({ id: shifts.id }).from(shifts)).map((s) => s.id), [signed.id]);
+});
+
+test("undoing leaves hours a chef already sent an invoice for", async () => {
+  const { noor } = await people();
+  const { run: name } = await run({ shifts: SHIFTS, chefs: CHEFS, hours: HOURS });
+  const [worked] = await db.select().from(shiftHours).where(eq(shiftHours.chefId, noor.id));
+  const [bill] = await db.insert(chefInvoices).values({ chefId: noor.id, amountCents: 100, status: "submitted" }).returning();
+  await db.insert(chefInvoiceItems).values({ chefInvoiceId: bill!.id, shiftHoursId: worked!.id, amountCents: 100 });
+  const report = await undoImport({ run: name!, execute: true });
+  assert.equal(report.kept.length, 3);
+  for (const line of report.kept) assert.match(line, /^(uren|chef op dienst|dienst) .*: er hangt hier al iets aan$/);
+  assert.deepEqual((await db.select({ id: shiftHours.id }).from(shiftHours)).map((h) => h.id), [worked!.id]);
+  assert.equal((await db.select().from(chefInvoiceItems)).length, 1);
 });
 
 test("undoing names the shift that grew with the hours of the run", async () => {

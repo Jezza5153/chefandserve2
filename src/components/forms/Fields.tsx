@@ -2,8 +2,8 @@
  * Shared form layer — UX foundation (Phase 4). One source of truth for the input +
  * button styling that was copy-pasted as inline `const INPUT`/`const BTN` across ~35
  * pages. The class strings (`fieldClass`/`btnClass`/`btnSecondaryClass`) fit a plain
- * element; the wrapper components (FormField/Input/Select/Textarea/Checkbox)
- * are the richer option for new forms.
+ * element; the wrapper components (FormField/Input/MoneyInput/Select/Textarea/
+ * Checkbox) are the richer option for new forms.
  *
  * No "use client": these are prop-spreading shared components — they render in whatever
  * context imports them (a server-action form OR a client component with onChange).
@@ -15,12 +15,14 @@ import type {
   TextareaHTMLAttributes,
 } from "react";
 
+import { euroInputValue } from "@/lib/euro";
+
 /**
  * The canonical text-field class (border + burgundy focus ring). An iPhone zooms in on a field
  * with letters under 16 px and stays zoomed in. It is up to 956 px wide on its side, hence `lg`.
  */
 export const fieldClass =
-  "w-full rounded border border-ink-200 bg-white px-3 py-2 text-base text-ink-900 lg:text-sm focus:border-burgundy focus:outline-none focus:ring-1 focus:ring-burgundy";
+  "min-h-11 w-full rounded border border-ink-200 bg-white px-3 py-2 text-base text-ink-900 lg:text-sm focus:border-burgundy focus:outline-none focus:ring-1 focus:ring-burgundy";
 /** Primary action button (burgundy pill). */
 export const btnClass =
   "rounded-full bg-burgundy px-5 py-2 font-ui text-[11px] font-medium uppercase tracking-[0.18em] text-white hover:bg-burgundy-900 disabled:opacity-50";
@@ -59,6 +61,19 @@ export function FormField({
 
 export function Input({ className = "", ...props }: InputHTMLAttributes<HTMLInputElement>) {
   return <input {...props} className={`${fieldClass} ${className}`} />;
+}
+
+/**
+ * A field for an amount in euros, read with `parseEuroCents`. Not a number field: that refuses a comma.
+ * `cents` is what stands in it at first. After a wrong amount pass the typed text as `defaultValue`.
+ * A telephone shows digits without a minus: use `inputMode="text"` where an amount can be below zero.
+ */
+export function MoneyInput({
+  cents,
+  ...props
+}: Omit<InputHTMLAttributes<HTMLInputElement>, "type"> & { cents?: number | null }) {
+  const start = cents === undefined ? {} : { defaultValue: euroInputValue(cents) };
+  return <Input inputMode="decimal" autoComplete="off" {...start} {...props} type="text" />;
 }
 
 export function Select({ className = "", children, ...props }: SelectHTMLAttributes<HTMLSelectElement>) {

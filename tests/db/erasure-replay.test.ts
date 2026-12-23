@@ -89,7 +89,8 @@ async function peopleEverywhere() {
       inbound_messages: { fromEmail: CHEF.email, fromName: CHEF.name },
       auth_verification_tokens: { identifier: CHEF.email },
       client_change_requests: { field: "email" },
-      invoices: { billToName: "Hotel Proef", billToEmail: CONTACT.email },
+      shifts: { onsiteContactName: CONTACT.name, onsiteContactPhone: CONTACT.phone },
+      invoices: { billToName: "Hotel Proef", billToEmail: CONTACT.email, seller: null },
       privacy_requests: { type: "access", status: "fulfilled", requesterName: null, requesterEmail: null, requesterPhone: null },
     },
   });

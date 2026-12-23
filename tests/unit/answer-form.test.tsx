@@ -13,7 +13,7 @@ stubModule("react", { ...React, useActionState: () => state, startTransition: (r
 
 type Submit = (e: { preventDefault: () => void; currentTarget: unknown }) => void;
 async function form(answer: string | null, busy = false, send: (form: FormData) => void = () => {}) {
-  const { AnswerForm } = await import("@/components/admin/AnswerForm");
+  const { AnswerForm } = await import("@/components/forms/AnswerForm");
   state = [answer, send, busy];
   return AnswerForm({ action: async () => null, children: <input name="startsAt" /> }) as React.ReactElement<{ onSubmit: Submit }>;
 }

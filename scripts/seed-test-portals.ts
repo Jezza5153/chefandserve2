@@ -15,12 +15,12 @@
  */
 import "./lib/test-db.mjs";
 import { config } from "dotenv";
-import { eq, like } from "drizzle-orm";
+import { eq, inArray, like } from "drizzle-orm";
 
 config({ path: ".env.local" });
 
 import { db } from "@/lib/db/client";
-import { chefs, clients, users } from "@/lib/db/schema";
+import { chefExpenseClaims, chefInvoices, chefs, clients, users } from "@/lib/db/schema";
 import {
   activatePortalUser,
   inviteChefToPortal,
@@ -43,7 +43,10 @@ async function findActingUser(): Promise<string> {
 }
 
 async function clearPriorTestSeed(chefEmail: string, clientEmail: string) {
-  // Delete chef/client rows tagged with marker
+  // Delete chef/client rows tagged with marker. Claims and own invoices do not go along by themselves.
+  const mine = db.select({ id: chefs.id }).from(chefs).where(like(chefs.notes, `%${MARKER}%`));
+  await db.delete(chefInvoices).where(inArray(chefInvoices.chefId, mine));
+  await db.delete(chefExpenseClaims).where(inArray(chefExpenseClaims.chefId, mine));
   await db.delete(chefs).where(like(chefs.notes, `%${MARKER}%`));
   await db.delete(clients).where(like(clients.notes, `%${MARKER}%`));
   // Delete the user rows for these emails too
@@ -149,6 +152,8 @@ async function main() {
   console.log("To clean up later:");
   console.log(`  tsx scripts/seed-test-portals.ts <same> <args>   # idempotent re-run`);
   console.log(`  -- or via psql --`);
+  console.log(`  DELETE FROM chef_invoices WHERE chef_id IN (SELECT id FROM chefs WHERE notes LIKE '%${MARKER}%');`);
+  console.log(`  DELETE FROM chef_expense_claims WHERE chef_id IN (SELECT id FROM chefs WHERE notes LIKE '%${MARKER}%');`);
   console.log(`  DELETE FROM chefs WHERE notes LIKE '%${MARKER}%';`);
   console.log(`  DELETE FROM clients WHERE notes LIKE '%${MARKER}%';`);
   console.log(`  DELETE FROM users WHERE email IN ('${chefEmail}','${clientEmail}');`);
@@ -158,5 +163,8 @@ main()
   .then(() => process.exit(0))
   .catch((e) => {
     console.error("\n✗ Seed failed:", e);
+    if ((e as { code?: string }).code === "23503") {
+      console.error("\nThe earlier test chef or client has hours, payments or invoices. Remove those by hand first.");
+    }
     process.exit(1);
   });

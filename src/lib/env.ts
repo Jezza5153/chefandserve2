@@ -240,6 +240,31 @@ const serverSchema = z.object({
   // runs on Railway: its BACKUP_* settings are only there (workers/README.md).
   HEALTH_ALERTS_ENABLED: onOff(),
 
+  // Terms, work on loan and costs, as the client reads them.
+  CLIENT_TERMS_ENABLED: onOff(),
+  WAADI_NOTICE_ENABLED: onOff(),
+  CLIENT_CANCEL_FEE_ENABLED: onOff(),
+  // The client portal: its menu with "Uren tekenen", and what it shows of an invoice.
+  CLIENT_PORTAL_NEW_ENABLED: onOff(),
+  CLIENT_INVOICE_DETAILS_ENABLED: onOff(),
+  // News about a shift or about corrected hours.
+  SHIFT_NEWS_CHEF_ENABLED: onOff(),
+  SHIFT_NEWS_CLIENT_ENABLED: onOff(),
+  HOURS_CORRECTION_NOTICE_ENABLED: onOff(),
+  // Working hours and rest that the law does not allow stop a plan. Off: the planner gets a warning.
+  WORKING_TIME_HARDGATE_ENABLED: onOff(),
+  // Only a copy of an ID that the office checked counts.
+  DOCUMENT_REVIEW_REQUIRED: onOff(),
+  // Tells a chef that a document is refused or runs out. Also read by the worker document-expiry.
+  DOCUMENT_CHEF_MESSAGES_ENABLED: onOff(),
+
+  // The key a delivery of the old Jotform forms must carry. Empty: those routes are closed.
+  JOTFORM_WEBHOOK_SECRET: forgiving(
+    z.string().trim().pipe(
+      z.literal("").or(z.string().min(24, "must be at least 24 characters, so the old forms stay closed")),
+    ),
+  ),
+
   // CHEF-PR5 — when on, matching SOFT-scores the chef's own travel-radius + avoid
   // preferences (captured in PR-1). Default off → live planner ranking unchanged.
   MATCHING_PREFS_ENABLED: z.enum(["true", "false"]).optional(),
