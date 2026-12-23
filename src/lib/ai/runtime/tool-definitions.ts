@@ -13,7 +13,12 @@ export type ClaudeToolDefinition = {
   description: string;
   input_schema: JsonSchema;
   strict?: true;
+  /** Claude does not see it until a search finds it. */
+  defer_loading?: true;
 };
+
+/** Claude's own tool that finds a hidden one, by the words of its name, description and fields. */
+export const TOOL_SEARCH = { type: "tool_search_tool_bm25_20251119", name: "tool_search_tool_bm25" } as const;
 
 /**
  * The tools for which Claude guarantees an input that fits the schema: money first, then
@@ -46,7 +51,33 @@ export const STRICT_TOOLS: ReadonlySet<string> = new Set([
 export const isStrict = (tool: AnyTool): boolean => tool.strict === true || STRICT_TOOLS.has(tool.name);
 
 /** The most that fits: a longer list costs more with every question, and makes a wrong choice likelier. */
-export const LIST_LIMITS = { tools: 124, characters: 100_000 } as const;
+export const LIST_LIMITS = { tools: 124, characters: 110_000, withoutActing: 96_000 } as const;
+
+/**
+ * The lookups that are there from the start when Claude searches for the rest: what most questions
+ * begin with. A tool that changes or sends something is never hidden. Claude would say "dat kan ik
+ * niet" about it, and that is the worst mistake.
+ */
+export const ALWAYS_THERE: ReadonlySet<string> = new Set([
+  "business.overview",
+  "chefs.dossier",
+  "chefs.find",
+  "chefs.match_requirement",
+  "chefs.work_summary",
+  "clients.dossier",
+  "clients.find",
+  "clients.history",
+  "hours.detail",
+  "hours.list_awaiting_approval",
+  "intake.list",
+  "knowledge.search",
+  "planner.cockpit",
+  "shifts.detail",
+  "shifts.find",
+  "shifts.suggest_chefs",
+]);
+
+export const isHidden = (tool: AnyTool): boolean => tool.risk === "read" && !ALWAYS_THERE.has(tool.name);
 
 /** Claude allows no dot in a name: "hours.approve" goes out as "hours__approve". */
 export function toClaudeName(name: string): string {
@@ -59,16 +90,17 @@ export function toClaudeName(name: string): string {
 
 export const fromClaudeName = (name: string): string => name.replace("__", ".");
 
-/** The tools somebody may use (`registry.list()`), as Claude wants to receive them. */
-export function claudeToolDefinitions(tools: readonly AnyTool[]): ClaudeToolDefinition[] {
+/** The tools somebody may use (`registry.list()`), as Claude wants to receive them. With `search` some are hidden. */
+export function claudeToolDefinitions(tools: readonly AnyTool[], search = false): ClaudeToolDefinition[] {
   return tools
     .map((t): ClaudeToolDefinition => {
       const strict = isStrict(t);
       return {
         name: toClaudeName(t.name),
         description: t.description,
-        input_schema: zodToJsonSchema(t.input, { strict }),
+        input_schema: zodToJsonSchema(t.input),
         ...(strict ? { strict: true } : {}),
+        ...(search && isHidden(t) ? { defer_loading: true } : {}),
       };
     })
     .sort((a, b) => (a.name < b.name ? -1 : 1));

@@ -6,9 +6,9 @@
  *
  * Which tool fits which question stands in the description of that tool, not here.
  */
-import type { Audience } from "@/lib/ai/config";
+import { searchesTools, type Audience } from "@/lib/ai/config";
 import type { Frozen } from "@/lib/ai/runtime/step";
-import { claudeToolDefinitions } from "@/lib/ai/runtime/tool-definitions";
+import { claudeToolDefinitions, isHidden, TOOL_SEARCH } from "@/lib/ai/runtime/tool-definitions";
 import { buildRegistry, buildScopedRegistry } from "@/lib/ai/tools/index";
 import { buildChefRegistry, buildClientRegistry } from "@/lib/ai/tools/portal-index";
 import type { ToolRegistry } from "@/lib/ai/tools/registry";
@@ -154,10 +154,18 @@ export function registryFor(surface: Audience, plannerRights: ReadonlySet<string
   }
 }
 
-export function frozenFor(surface: Audience, registry: ToolRegistry): Frozen {
+/** What Claude can still look up, in the words of the tools themselves. */
+const moreTools = (titles: string[]) => `Meer opzoekers
+Je ziet niet al je opzoekers. Zoek met een paar Nederlandse woorden naar de rest, ook voordat je zegt dat
+iets niet kan. Er is er nog een voor: ${titles.sort().join("; ")}.`;
+
+export function frozenFor(surface: Audience, registry: ToolRegistry, search = searchesTools(surface)): Frozen {
+  const tools = registry.list();
+  const hidden = search ? tools.filter(isHidden) : [];
+  const all = claudeToolDefinitions(tools, search);
   return {
-    system: [{ type: "text", text: systemPrompt(surface) }],
-    tools: claudeToolDefinitions(registry.list()),
+    system: [systemPrompt(surface), ...(hidden.length > 0 ? [moreTools(hidden.map(({ title }) => title))] : [])].map((text) => ({ type: "text", text })),
+    tools: hidden.length > 0 ? [TOOL_SEARCH, ...all] : all,
     betas: [],
   };
 }

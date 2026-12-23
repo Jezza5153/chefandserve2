@@ -92,7 +92,7 @@ export function createOpenAiBrain(options: Options & { modelFor: (job: AiJob) =>
             temperature: 0.2,
             max_completion_tokens: 2000,
             messages: toOpenAiMessages(frozen, messages),
-            ...(frozen.tools.length > 0 && { tools: frozen.tools.map(toOpenAiTool), tool_choice: last ? "none" : "auto" }),
+            ...(frozen.tools.length > 0 && { tools: frozen.tools.flatMap(toOpenAiTool), tool_choice: last ? "none" : "auto" }),
           },
           signal,
         );
@@ -142,10 +142,9 @@ function toOpenAiMessages({ system }: Frozen, messages: WireMessage[]): OpenAiMe
   ];
 }
 
-const toOpenAiTool = ({ name, description, input_schema }: Frozen["tools"][number]) => ({
-  type: "function",
-  function: { name, description, parameters: input_schema },
-});
+/** The search is a tool of Claude itself. */
+const toOpenAiTool = (tool: Frozen["tools"][number]) =>
+  "input_schema" in tool ? [{ type: "function", function: { name: tool.name, description: tool.description, parameters: tool.input_schema } }] : [];
 
 type OpenAiResponse = {
   choices?: {

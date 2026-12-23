@@ -6,7 +6,7 @@
  */
 import type { AiJob } from "@/lib/ai/config";
 import type { Meters } from "@/lib/ai/prices";
-import type { ClaudeToolDefinition } from "@/lib/ai/runtime/tool-definitions";
+import type { ClaudeToolDefinition, TOOL_SEARCH } from "@/lib/ai/runtime/tool-definitions";
 
 /** A content block as it goes over the wire. Only `type` is sure; the rest is kept, not read. */
 export type Block = { type: string } & Record<string, unknown>;
@@ -16,7 +16,8 @@ export type WireMessage = { role: "user" | "assistant"; content: Block[] };
 /** The part of a conversation that never changes: the same bytes in every request of a thread. */
 export type Frozen = {
   system: Block[];
-  tools: ClaudeToolDefinition[];
+  /** The search only for Claude, and only when some of the others are hidden. */
+  tools: (ClaudeToolDefinition | typeof TOOL_SEARCH)[];
   betas: string[];
 };
 

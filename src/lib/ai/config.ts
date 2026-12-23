@@ -53,6 +53,13 @@ export function aiProvider(): AiProvider | null {
 
 export type AiJob = "office" | "portal" | "cv" | "fallback";
 
+/**
+ * Does Claude look up the tools it seldom needs (AI_TOOL_SEARCH_ENABLED), instead of getting all of
+ * them with every question? Only for the office: a portal has a handful.
+ */
+export const searchesTools = (audience: Audience): boolean =>
+  env.AI_TOOL_SEARCH_ENABLED === "true" && aiProvider() === "anthropic" && (audience === "owner" || audience === "planner");
+
 /** The model for a kind of work. Null: there is no second model to fall back on. */
 export function modelFor(job: AiJob): string | null {
   switch (aiProvider()) {

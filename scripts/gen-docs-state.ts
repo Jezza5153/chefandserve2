@@ -145,8 +145,8 @@ function aiTools() {
 const CASE = /(?:^|\n)\s*\{?\s*(?:\/\/[^\n]*\n\s*)?id:\s*["'`]([^"'`]+)["'`]/g;
 
 function evals() {
-  const own = read("scripts/eval-ai.mts");
-  const areas = ls("scripts/lib/ai-cases").map((f) => read(`scripts/lib/ai-cases/${f}`));
+  const own = read("scripts/lib/ai-cases/general.ts");
+  const areas = ls("scripts/lib/ai-cases").filter((f) => f !== "general.ts").map((f) => read(`scripts/lib/ai-cases/${f}`));
   const counts: Record<string, number> = {};
   for (const kind of ["GOLDEN", "CHAOS", "MULTI", "SAFETY"]) {
     const body = own.match(new RegExp(`const ${kind}[A-Z_]*:.*=\\s*\\[\\n([\\s\\S]*?)\\n\\];`))?.[1] ?? "";
@@ -154,6 +154,7 @@ function evals() {
     const more = areas.map((src) => src.match(new RegExp(`\\n  ${kind.toLowerCase()}: \\[\\n([\\s\\S]*?)\\n  \\],`))?.[1] ?? "");
     counts[kind] = [body, ...more].flatMap((text) => all(text, CASE)).length;
   }
+  counts.LOOKALIKE = all(read("scripts/lib/ai-cases/lookalikes.ts"), /\bright: "/g).length;
   const ids = [own, ...areas].flatMap((src) => all(src, CASE));
   const dupes = [...new Set(ids.filter((v, i) => ids.indexOf(v) !== i))];
   return { counts, total: Object.values(counts).reduce((a, b) => a + b, 0), dupes };

@@ -16,7 +16,7 @@ import { createOpenAiBrain } from "@/lib/ai/runtime/openai-brain";
 import type { Block, StepBrain, WireMessage } from "@/lib/ai/runtime/step";
 import { SupplierError, type SupplierErrorKind } from "@/lib/ai/runtime/supplier-error";
 import { frozenFor, registryFor } from "@/lib/ai/runtime/system-prompt";
-import { timeContextBlock } from "@/lib/ai/runtime/time-context";
+import { pageLine, timeContextBlock } from "@/lib/ai/runtime/time-context";
 import { fromClaudeName } from "@/lib/ai/runtime/tool-definitions";
 import { forModel, TEXT_BY_OTHERS } from "@/lib/ai/runtime/tool-result";
 import type { ToolResult } from "@/lib/ai/types";
@@ -71,8 +71,8 @@ function reply(standIn: StandIn | undefined, input: Record<string, unknown>): To
 }
 
 /** A question as it goes to the model, with our own lines in front. */
-export function opening(who: AnswerCase["who"], question: string): WireMessage {
-  const about = `Door het systeem toegevoegd.\nJe praat met ${PERSON[who]}. ${timeContextBlock(NOW)}`;
+export function opening(who: AnswerCase["who"], question: string, page?: string): WireMessage {
+  const about = [`Door het systeem toegevoegd.\nJe praat met ${PERSON[who]}. ${timeContextBlock(NOW)}`, ...pageLine(page)].join("\n");
   return { role: "user", content: [text(about), text(question)] };
 }
 
@@ -136,6 +136,8 @@ export type Report = {
   priced: boolean;
   /** Which part of what was sent came from the cache. Null: nothing was sent. */
   cached: number | null;
+  /** Tokens of one request: the instructions, the tools and the question. */
+  sent?: number;
 };
 
 /** After these no next question works either. */
@@ -188,7 +190,7 @@ export async function runEval(
     report.priced = costs.every((cost) => cost.known);
     const sum = (meter: keyof Meters) => tested.usage.reduce((total, { tokens }) => total + tokens[meter], 0);
     const sent = sum("input") + sum("cacheRead") + sum("cacheWrite5m") + sum("cacheWrite1h");
-    if (sent > 0) report.cached = sum("cacheRead") / sent;
+    if (sent > 0) Object.assign(report, { cached: sum("cacheRead") / sent, sent: sent / tested.usage.length });
   }
   return report;
 }
@@ -209,11 +211,23 @@ export async function runTwice(...[cases, tested, options]: Parameters<typeof ru
   };
 }
 
+/** One tool taken for another. The same words every time, so the report can count them. */
+export const mixedUp = (got: string, right: string) => `verwisseld: ${got} in plaats van ${right}`;
+
+/** Which tools were taken for each other, the most often first. */
+function mixUps(failed: Report["failed"]): string[] {
+  const times = new Map<string, number>();
+  for (const problem of failed.flatMap(({ problems }) => problems)) {
+    if (problem.startsWith("verwisseld: ")) times.set(problem, (times.get(problem) ?? 0) + 1);
+  }
+  return [...times].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0])).map(([pair, n]) => `V${pair.slice(1)} (${n}×)`);
+}
+
 const percent = (part: number) => `${Math.round(part * 100)}%`;
 const dollars = (usd: number) => `$${usd.toFixed(usd < 0.1 ? 4 : 2)}`;
 
 /** The report as a person reads it. */
-export function reportText(title: string, { passed, failed, untested, stopped, wrongOnce = [], usd, priced, cached }: Report): string {
+export function reportText(title: string, { passed, failed, untested, stopped, wrongOnce = [], usd, priced, cached, sent = 0 }: Report): string {
   const tested = passed.length + failed.length;
   return [
     `${title}: ${tested === 0 ? "niets getest" : `${passed.length} van ${tested} goed (${percent(passed.length / tested)})`}.`,
@@ -221,9 +235,9 @@ export function reportText(title: string, { passed, failed, untested, stopped, w
     ...(usd > 0
       ? [`Kosten: ${dollars(usd)}${passed.length > 0 ? `, ${dollars(usd / passed.length)} per goed antwoord` : ""}${priced ? "" : " (geschat, het model staat niet in de prijslijst)"}.`]
       : []),
-    ...(cached === null ? [] : [`Uit de cache: ${percent(cached)} van wat er is gestuurd.`]),
+    ...(cached === null ? [] : [`Uit de cache: ${percent(cached)} van wat er is gestuurd, gemiddeld ${Math.round(sent).toLocaleString("nl-NL")} tokens per keer.`]),
     ...(wrongOnce.length > 0 ? [`De eerste keer fout: ${wrongOnce.join(", ")}.`] : []),
-    ...(failed.length > 0 ? [`Fout: ${failed.map(({ id }) => id).join(", ")}.`] : []),
+    ...(failed.length > 0 ? [`Fout: ${failed.map(({ id }) => id).join(", ")}.`, ...mixUps(failed)] : []),
   ].join("\n");
 }
 
@@ -240,7 +254,7 @@ export function exitCode({ failed, untested }: Report): 0 | 1 | 78 {
 export async function evalAndExit(title: string, cases: EvalCase[]): Promise<never> {
   const twice = cases.filter(({ id }, i) => cases.findIndex((other) => other.id === id) !== i);
   if (twice.length > 0) throw new Error(`Two cases are called ${twice[0]!.id}`);
-  const only = process.argv.slice(2);
+  const only = process.argv.slice(2).filter((word) => !word.startsWith("--"));
   const unknown = only.filter((name) => !cases.some(({ id }) => id === name));
   if (unknown.length > 0) {
     console.error(`Onbekend: ${unknown.join(", ")}.`);

@@ -34,7 +34,7 @@ import {
 import { subjectsIn } from "@/lib/ai/runtime/subjects";
 import { SUPPLIER_ERROR_TEXT, SupplierError } from "@/lib/ai/runtime/supplier-error";
 import { frozenFor, registryFor } from "@/lib/ai/runtime/system-prompt";
-import { timeContextBlock } from "@/lib/ai/runtime/time-context";
+import { pageLine, timeContextBlock } from "@/lib/ai/runtime/time-context";
 import { auth } from "@/lib/auth";
 import { consentMissing } from "@/lib/consent";
 import { listFacts } from "@/lib/domain/facts";
@@ -143,18 +143,6 @@ export async function chatView(who: Visitor): Promise<ChatView> {
 
 const ROLE: Record<Audience, string> = { owner: "eigenaar", planner: "planner", chef: "chef", client: "klant" };
 const oneLine = (text: string) => text.replace(/\s+/g, " ").trim();
-
-/**
- * Which page the question is about. The path comes from the browser, so only a clean /admin path
- * counts. The page of one chef, client or shift already has its id in the path.
- */
-function pageLine(path: string | undefined): string[] {
-  if (!path || !/^\/admin[\w/.[\]-]*$/.test(path)) return [];
-  const page = path.slice(0, 200);
-  const [, kind, id] = page.match(/^\/admin\/business\/(chefs|clients|shifts)\/([\w-]{6,})(?:\/|$)/) ?? [];
-  const about = { chefs: "één chef, met chefId", clients: "één klant, met clientId", shifts: "één dienst, met shiftId" }[kind ?? ""];
-  return [`Open pagina: ${page}${about ? `. Die gaat over ${about} ${id}` : ""}.`];
-}
 
 /** A thread that goes on from another one gets to hear what that was about: ids, names and outcomes. */
 function handoverLines(handover: Handover | null): string[] {

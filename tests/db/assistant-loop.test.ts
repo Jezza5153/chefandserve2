@@ -12,6 +12,7 @@ import { ask, claimAction, releaseTurn, startTurn } from "@/lib/ai/runtime/store
 import { frozenFor, registryFor } from "@/lib/ai/runtime/system-prompt";
 import { db } from "@/lib/db/client";
 import { aiActions, aiThreads, aiThreadSubjects, businessSettings, notifications, rolePermissions } from "@/lib/db/schema";
+import { env } from "@/lib/env";
 
 import {
   breaksOff,
@@ -468,6 +469,45 @@ test("the day budget also stops a question that is halfway", async (t) => {
   assert.match(reply.error!, /budget van de assistent is voor vandaag op/);
   assert.equal(claude.requests.length, 1);
   assert.deepEqual(said(await open()), ["Zoek Hotel Noord", "Niet gelukt."]);
+});
+
+/* ----- tools that Claude looks up ----------------------------------------------- */
+
+const searches = (query: string, ...found: string[]): Block[] => [
+  { type: "server_tool_use", id: `srvtoolu_${query}`, name: "tool_search_tool_bm25", input: { query } },
+  {
+    type: "tool_search_tool_result",
+    tool_use_id: `srvtoolu_${query}`,
+    content: { type: "tool_search_tool_search_result", tool_references: found.map((tool_name) => ({ type: "tool_reference", tool_name })) },
+  },
+];
+
+test("a hidden lookup is found and used, and the chat goes on with it", async (t) => {
+  const claude = assistantOn(
+    t,
+    [
+      [thinks(), ...searches("prikbord", "board__recent"), calls("board__recent")],
+      says("Er hangt nog niets."),
+      calls("board__recent", { limit: 5 }),
+      says("Nog steeds niets."),
+      newConversation,
+      says("Dag."),
+    ],
+    { AI_TOOL_SEARCH_ENABLED: "true" },
+  );
+  await signIn({ role: "owner" });
+  assert.deepEqual(said(await send({ text: "Wat hangt er op het prikbord?" })).slice(1), ["Er hangt nog niets."]);
+  assert.match(heard(claude.requests[1])[0]!.content!, /Nog geen berichten op het prikbord/);
+  const { conversationId } = await open();
+  // Found once, there for the rest of the chat.
+  assert.equal(said(await send({ text: "En nu?", conversationId })).at(-1), "Nog steeds niets.");
+
+  const hidden = (i: number) => (claude.requests[i]!.body.tools ?? []).filter((tool) => tool.defer_loading).length;
+  assert.ok(hidden(0) > 20 && hidden(3) === hidden(0));
+  // With the switch off again the next question starts a new chat, with every tool there.
+  settings(t, { ...env, AI_TOOL_SEARCH_ENABLED: "false" });
+  assert.equal(said(await send({ text: "Dag", conversationId })).at(-1), "Dag.");
+  assert.equal(hidden(4), 0);
 });
 
 /* ----- for a chat that shows the text while it is written ---------------------- */

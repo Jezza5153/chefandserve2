@@ -47,7 +47,7 @@ test("the report gives the share of good answers, the cost of each and what came
   assert.ok(Math.abs(report.usd - usd) < 1e-9, `${report.usd} is not ${usd}`);
   assert.equal(
     reportText("Goede antwoorden", report),
-    "Goede antwoorden: 2 van 2 goed (100%).\nKosten: $0.43, $0.21 per goed antwoord.\nUit de cache: 65% van wat er is gestuurd.",
+    "Goede antwoorden: 2 van 2 goed (100%).\nKosten: $0.43, $0.21 per goed antwoord.\nUit de cache: 65% van wat er is gestuurd, gemiddeld 50.000 tokens per keer.",
   );
   assert.equal(exitCode(report), 0);
 });
