@@ -13,10 +13,21 @@
  * because that eval never executes a tool. Always go through `arrayText()` below, and keep
  * scripts/smoke-chefs-find.ts green — it RUNS the query.
  */
-import { and, asc, desc, eq, ilike, inArray, isNull, or, sql, type SQL } from "drizzle-orm";
+import { and, asc, desc, eq, ilike, inArray, isNull, or, sql, type SQL, type SQLWrapper } from "drizzle-orm";
 
 import { db } from "@/lib/db/client";
-import { chefAvailability, chefs, clients, shifts, vakniveauEnum } from "@/lib/db/schema";
+import {
+  chefAvailability,
+  chefs,
+  clients,
+  shifts,
+  vakniveauEnum,
+  type chefStatusEnum,
+  type clientStatusEnum,
+  type segmentEnum,
+} from "@/lib/db/schema";
+import { guessNames } from "@/lib/domain/name-guess";
+import { plainColumn, plainWords, textArray } from "@/lib/domain/plain-text";
 import { formatShiftRole } from "@/lib/labels";
 import { CHEF_AVERAGE_MIN_COUNT } from "@/lib/rating-tags";
 
@@ -31,6 +42,51 @@ const clampLimit = (n: number | undefined, max = 25): number => Math.min(Math.ma
 
 /** A text[] column flattened for substring search. See the array warning above. */
 const arrayText = (col: unknown): SQL => sql`array_to_string(coalesce(${col}, '{}'), ' ')`;
+
+/* ----- looking for what somebody typed ---------------------------------------- */
+
+/**
+ * One typed word. It may stand anywhere, and it may be two words here: "annemarie" is Anne-Marie,
+ * "vandenberg" is Van den Berg. Then it starts where a word starts, because Anne van Dijk is not
+ * called Eva. One or two letters are always the start of a word: the J of J. Jansen.
+ */
+function wordPattern(word: string): string {
+  if (word === "vd") return "\\mv(an)?[-./ ]*d";
+  const inParts = `\\m${[...word].join("[-'’. ]?")}`;
+  return word.length < 3 ? inParts : `${word}|${inParts}`;
+}
+
+/** The furthest a hit can be: no word of it is in the name. */
+const ELSEWHERE = 3;
+
+/**
+ * Every word has to stand somewhere, in any order and without accents. `names` are the columns with a
+ * name: who is called that comes before who has the word in another field.
+ */
+function wordSearch(names: SQLWrapper[], others: SQLWrapper[]) {
+  const called = plainColumn(sql`concat_ws(' ', ${sql.join(names, sql`, `)})`);
+  const all = plainColumn(sql`concat_ws(' ', ${sql.join([...names, ...others], sql`, `)})`);
+  return (words: string[] | null): { found: SQL | undefined; nearest: SQL<number> } => {
+    // With its type: a bare 0 in ORDER BY is the number of a column.
+    if (!words?.length) return { found: words ? sql`false` : undefined, nearest: sql<number>`0::int` };
+    const parts = textArray(words.map(wordPattern));
+    const whole = textArray(words.map((word) => `\\m${word}\\M`));
+    return {
+      found: sql`${all} ~ all(${parts})`,
+      nearest: sql<number>`case when ${called} ~ all(${whole}) then 0 when ${called} ~ all(${parts}) then 1
+        when ${called} ~ any(${parts}) then 2 else ${ELSEWHERE}::int end`,
+    };
+  };
+}
+
+/** Null: nothing was typed, so everybody. "v.d." and "v/d" are "vd", short for "van der" and "van den". */
+const typedWords = (q: string | undefined): string[] | null =>
+  q?.trim() ? plainWords(q.replace(/\bv[./ ]*d\b/gi, "vd")) : null;
+
+/** Somebody who may be meant. Without an id: only a yes of the person who asked makes this the right one. */
+export type NameGuess<Status> = { name: string; city: string | null; status: Status };
+type ChefStatus = (typeof chefStatusEnum.enumValues)[number];
+type ClientStatus = (typeof clientStatusEnum.enumValues)[number];
 
 /** The roles somebody means with a word: "sous chef", "Sous-chef" and "sous_chef" are the same. */
 const rolesLike = (word: string) => {
@@ -61,7 +117,7 @@ export type ChefHit = {
 };
 
 export type FindChefsInput = {
-  /** Free text over name, city, specialties, recent venues, and the tag arrays. */
+  /** Free text over name, city, specialties, recent venues, notes and the tag arrays. */
   q?: string;
   city?: string;
   vakniveau?: string;
@@ -91,33 +147,39 @@ export type FindChefsInput = {
  * say "ik kon niet filteren op X" instead of returning a confidently wrong set. A silently
  * dropped constraint is worse than no answer — it looks like an answer.
  */
-export type FindChefsResult = { chefs: ChefHit[]; notes: string[] };
+export type FindChefsResult = {
+  chefs: ChefHit[];
+  notes: string[];
+  /** Only when nobody was found: names that look like what was typed, of chefs who left too. */
+  guesses: NameGuess<ChefStatus>[];
+  /** Nobody is called what was typed: these chefs have it in their profile or in the notes. */
+  elsewhere: boolean;
+};
+
+/**
+ * MATCH-only on the notes blob (oude-systeem kennis: venues, tarieven, talen, vervoer). The notes text
+ * itself is deliberately NOT in the returned row — this tool serves all portals' routing; the content
+ * stays owner-surface-only.
+ */
+const chefSearch = wordSearch(
+  [chefs.fullName],
+  [
+    chefs.city,
+    chefs.specialties,
+    chefs.recentVenues,
+    chefs.notes,
+    arrayText(chefs.segments),
+    arrayText(chefs.skillTags),
+    arrayText(chefs.languages),
+    arrayText(chefs.ownerTags),
+  ],
+);
 
 export async function findChefs(opts: FindChefsInput): Promise<FindChefsResult> {
   const where: SQL[] = [isNull(chefs.deletedAt)];
   const notes: string[] = [];
 
   if (!opts.includeInactive) where.push(sql`${chefs.status} in ('active', 'onboarding')`);
-
-  const q = opts.q?.trim();
-  if (q) {
-    const like = `%${q}%`;
-    const m = or(
-      ilike(chefs.fullName, like),
-      ilike(chefs.city, like),
-      ilike(chefs.specialties, like),
-      ilike(chefs.recentVenues, like),
-      // MATCH-only on the notes blob (oude-systeem kennis: venues, tarieven, talen,
-      // vervoer). The notes text itself is deliberately NOT in the returned row —
-      // this tool serves all portals' routing; the content stays owner-surface-only.
-      ilike(chefs.notes, like),
-      sql`${arrayText(chefs.segments)} ilike ${like}`,
-      sql`${arrayText(chefs.skillTags)} ilike ${like}`,
-      sql`${arrayText(chefs.languages)} ilike ${like}`,
-      sql`${arrayText(chefs.ownerTags)} ilike ${like}`,
-    );
-    if (m) where.push(m);
-  }
 
   if (opts.city?.trim()) where.push(ilike(chefs.city, `%${opts.city.trim()}%`));
   if (opts.vakniveau?.trim()) where.push(sql`${chefs.vakniveau} = ${opts.vakniveau.trim()}`);
@@ -172,26 +234,30 @@ export async function findChefs(opts: FindChefsInput): Promise<FindChefsResult> 
     }
   }
 
+  const typed = chefSearch(typedWords(opts.q));
+  if (typed.found) where.push(typed.found);
+  const hit = {
+    id: chefs.id,
+    fullName: chefs.fullName,
+    vakniveau: chefs.vakniveau,
+    segments: chefs.segments,
+    skillTags: chefs.skillTags,
+    languages: chefs.languages,
+    specialties: chefs.specialties,
+    recentVenues: chefs.recentVenues,
+    city: chefs.city,
+    yearsExperience: chefs.yearsExperience,
+    hourlyRateMinCents: chefs.hourlyRateMinCents,
+    averageRating: chefs.averageRating,
+    ratingCount: chefs.ratingCount,
+    status: chefs.status,
+  };
   const rows = await db
-    .select({
-      id: chefs.id,
-      fullName: chefs.fullName,
-      vakniveau: chefs.vakniveau,
-      segments: chefs.segments,
-      skillTags: chefs.skillTags,
-      languages: chefs.languages,
-      specialties: chefs.specialties,
-      recentVenues: chefs.recentVenues,
-      city: chefs.city,
-      yearsExperience: chefs.yearsExperience,
-      hourlyRateMinCents: chefs.hourlyRateMinCents,
-      averageRating: chefs.averageRating,
-      ratingCount: chefs.ratingCount,
-      status: chefs.status,
-    })
+    .select({ hit, nearest: typed.nearest })
     .from(chefs)
     .where(and(...where))
     .orderBy(
+      typed.nearest,
       // Volume before average: a single 5.0 must not outrank a 4.8 earned over 40 shifts.
       sql`case when ${chefs.ratingCount} >= ${CHEF_AVERAGE_MIN_COUNT} then 0 else 1 end`,
       sql`${chefs.averageRating} desc nulls last`,
@@ -199,8 +265,19 @@ export async function findChefs(opts: FindChefsInput): Promise<FindChefsResult> 
       chefs.fullName, // deterministic tail — the same query returns the same order
     )
     .limit(clampLimit(opts.limit, opts.maxLimit));
+  const found = rows.map((row) => row.hit);
+  const elsewhere = rows[0]?.nearest === ELSEWHERE;
+  if (!opts.q?.trim() || (rows.length && !elsewhere)) return { chefs: found, notes, guesses: [], elsewhere };
 
-  return { chefs: rows as ChefHit[], notes };
+  const known = await db
+    .select({ name: chefs.fullName, city: chefs.city, status: chefs.status })
+    .from(chefs)
+    .where(isNull(chefs.deletedAt))
+    .orderBy(chefs.fullName, chefs.id);
+  const guesses = guessNames(opts.q, known.map((chef) => ({ value: chef, name: chef.name })));
+  if (!found.length) return { chefs: [], notes, guesses, elsewhere };
+  if (guesses.length) notes.push(`Geen van deze chefs heet zo. De naam lijkt wel op: ${guesses.map((chef) => chef.name).join(", ")}.`);
+  return { chefs: found, notes, guesses: [], elsewhere };
 }
 
 export type ClientHit = {
@@ -215,20 +292,23 @@ export type ClientHit = {
   // clients.health / clients.reachability for deeper detail.
 };
 
-export async function findClients(opts: { q?: string; limit?: number }): Promise<ClientHit[]> {
-  const q = opts.q?.trim();
-  const like = q ? `%${q}%` : null;
-  const where: SQL | undefined = like
-    ? and(
-        isNull(clients.deletedAt),
-        or(
-          ilike(clients.companyName, like),
-          ilike(clients.contactName, like),
-          ilike(clients.city, like),
-        ),
-      )
-    : isNull(clients.deletedAt);
+export type FindClientsInput = {
+  /** Free text over company name, contact person and city. */
+  q?: string;
+  segment?: (typeof segmentEnum.enumValues)[number];
+  /** A value of CLIENT_TYPE_OPTIONS. */
+  clientType?: string;
+  status?: ClientStatus;
+  limit?: number;
+};
 
+const clientSearch = wordSearch([clients.companyName, clients.contactName], [clients.city]);
+
+/** `guesses`: only when nothing was found, names that look like what was typed. */
+export async function findClients(
+  opts: FindClientsInput,
+): Promise<{ clients: ClientHit[]; guesses: NameGuess<ClientStatus>[] }> {
+  const typed = clientSearch(typedWords(opts.q));
   const rows = await db
     .select({
       id: clients.id,
@@ -240,11 +320,33 @@ export async function findClients(opts: { q?: string; limit?: number }): Promise
       status: clients.status,
     })
     .from(clients)
-    .where(where)
-    .orderBy(clients.companyName)
+    .where(
+      and(
+        isNull(clients.deletedAt),
+        opts.segment && eq(clients.segment, opts.segment),
+        opts.clientType ? eq(clients.clientType, opts.clientType) : undefined,
+        opts.status && eq(clients.status, opts.status),
+        typed.found,
+      ),
+    )
+    .orderBy(typed.nearest, clients.companyName, clients.id)
     .limit(clampLimit(opts.limit));
+  if (rows.length || !opts.q?.trim()) return { clients: rows, guesses: [] };
 
-  return rows as ClientHit[];
+  const known = await db
+    .select({ name: clients.companyName, contactName: clients.contactName, city: clients.city, status: clients.status })
+    .from(clients)
+    .where(isNull(clients.deletedAt))
+    .orderBy(clients.companyName, clients.id);
+  const q = opts.q;
+  const looksLike = (name: string) => guessNames(q, [{ value: name, name }]).length > 0;
+  const guesses = guessNames(
+    q,
+    known.flatMap((client) => [client.name, client.contactName].flatMap((name) => (name ? [{ value: client, name }] : []))),
+  ).map(({ contactName, ...client }) =>
+    contactName && !looksLike(client.name) ? { ...client, name: `${contactName} van ${client.name}` } : client,
+  );
+  return { clients: [], guesses };
 }
 
 export type ShiftStatus = "request" | "open" | "filled" | "completed" | "cancelled";

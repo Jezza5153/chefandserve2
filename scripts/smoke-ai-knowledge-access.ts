@@ -1,13 +1,12 @@
 /**
- * Execution smoke: can the assistant actually REACH the migrated knowledge without
- * embeddings? (dev DB, throwaway rows, cleaned up on failure too)
+ * Execution smoke: can the assistant actually REACH the notes in this database? (dev DB, throwaway
+ * rows, cleaned up on failure too)
  *
  *   npx tsx --env-file=.env.local scripts/smoke-ai-knowledge-access.ts
  *
- * Guards the exact failure this batch fixes: with an empty/blocked embedding corpus the
- * assistant used to answer "kennisbank niet beschikbaar" while the notes sat in Postgres.
- * The routing eval never executes a tool, so only running it proves the path works —
- * and it also proves the AVG contract (PII redacted before the text leaves the tool).
+ * The routing eval never executes a tool, so only running it proves the path works — and it also
+ * proves the AVG contract (PII redacted before the text leaves the tool). Which words find what, and
+ * who may find it, is in tests/db/note-search.test.ts and tests/db/ai-knowledge-rights.test.ts.
  */
 import "./lib/test-db.mjs";
 
@@ -22,7 +21,7 @@ async function main() {
 
   const { db } = await import("@/lib/db/client");
   const { chefs, clients } = await import("@/lib/db/schema");
-  const { searchKnowledgeByKeyword } = await import("@/lib/ai/read-model/knowledge-keyword");
+  const { searchNotes } = await import("@/lib/domain/note-search");
   const { chefsDossier, clientsDossier } = await import("@/lib/ai/tools/dossier");
   const { eq } = await import("drizzle-orm");
 
@@ -59,52 +58,25 @@ async function main() {
     throw e;
   }
 
-  const ALL = { chefs: true, clients: true };
+  const find = async (queries: string[], rights = ["chefs.read", "clients.read", "shifts.read"]) =>
+    (await searchNotes({ queries, limit: 10 }, new Set(rights))).hits;
   try {
-    // 1. keyword fallback finds the chef by something only the NOTES contain
-    const hits = await searchKnowledgeByKeyword(tag, 10, ALL);
-    ok("trefwoord-zoek vindt de chef op een woord uit de notitie", hits.some((h) => h.source === `chefs:${chef.id}`), hits.map((h) => h.source));
-
-    // 1b. MULTI-WORD query must work (tokenised, not one contiguous substring) —
-    // this is the shape the brain actually sends ("wat weten we over X en Y").
-    const multi = await searchKnowledgeByKeyword(`werkte veel bij ${tag}`, 10, ALL);
-    ok("meerwoordige vraag matcht per woord", multi.some((h) => h.source === `chefs:${chef.id}`), multi.length);
-
-    // 1c. a partially-matching phrase still returns the row (AND-eerst, dan OR) —
-    // a near-miss beats a confident "niets gevonden".
-    const partial = await searchKnowledgeByKeyword(`${tag} zeppelinfabriek`, 10, ALL);
-    ok("deels kloppende vraag levert via OR alsnog de rij", partial.some((h) => h.source === `chefs:${chef.id}`), partial.length);
-
-    // 1d. a query with NO matching token at all returns nothing (no phantom hits)
-    const zilch = await searchKnowledgeByKeyword("zeppelinfabriek vliegdekschip", 10, ALL);
+    // 1. the search finds the chef by something only the NOTES contain
+    const hits = await find([tag]);
+    const hit = hits.find((h) => h.chefId === chef.id);
+    ok("zoeken vindt de chef op een woord uit de notitie", !!hit, hits.length);
+    ok("met de dag van de notitie zelf", hit?.datum === "2025-10-22", hit?.datum);
+    ok("deels kloppende vraag levert alsnog de notitie", (await find([`${tag} zeppelinfabriek`])).some((h) => h.chefId === chef.id));
+    const zilch = await find(["zeppelinfabriek", "vliegdekschip"]);
     ok("volledig niet-kloppende vraag levert niets", zilch.length === 0, zilch.length);
 
-    // 1d. permission scope: without clients.read no klant-notitie may come back
-    const chefOnly = await searchKnowledgeByKeyword("blacklist", 10, { chefs: true, clients: false });
-    ok("zonder clients.read géén klant-notities", !chefOnly.some((h) => h.source.startsWith("clients:")), chefOnly.map((h) => h.source));
+    // 1b. permission scope: without clients.read no klant-notitie may come back
+    const chefOnly = await find(["blacklist"], ["chefs.read", "shifts.read"]);
+    ok("zonder clients.read géén klant-notities", chefOnly.every((h) => !h.clientId), chefOnly.length);
 
-    // 2. the snippet is redacted — no phone/e-mail may reach the model
-    const snip = hits.find((h) => h.source === `chefs:${chef.id}`)?.snippet ?? "";
-    ok("snippet bevat géén telefoonnummer", !/0612345678/.test(snip), snip);
-    ok("snippet bevat géén e-mailadres", !/test\.smoke@example\.com/.test(snip), snip);
-
-    // 2b. PII that straddles the excerpt window must ALSO be redacted (redact-then-window)
-    const farTag = `Randgeval${Date.now()}`;
-    const [edge] = await db
-      .insert(chefs)
-      .values({
-        fullName: `SMOKE Rand Chef ${Date.now()}`,
-        status: "active",
-        notes: `${farTag} ${"vulling ".repeat(40)}mail: rand.geval@example.com einde`,
-      })
-      .returning({ id: chefs.id });
-    try {
-      const eh = await searchKnowledgeByKeyword(farTag, 5, ALL);
-      const es = eh.find((h) => h.source === `chefs:${edge.id}`)?.snippet ?? "";
-      ok("PII op de vensterrand is óók geredigeerd", !/rand\.geval@example\.com/.test(es) && !/rand\.geval@example\.c/.test(es), es.slice(-60));
-    } finally {
-      await db.delete(chefs).where(eq(chefs.id, edge.id));
-    }
+    // 2. the text is redacted — no phone/e-mail may reach the model
+    ok("tekst bevat géén telefoonnummer", !/0612345678/.test(hit?.tekst ?? ""), hit?.tekst);
+    ok("tekst bevat géén e-mailadres", !/test\.smoke@example\.com/.test(hit?.tekst ?? ""), hit?.tekst);
 
     // 3. dossier tool returns the notes directly (no index involved)
     const ctx = { actor: { requestedByUserId: "smoke", effectivePerms: new Set(["chefs.read", "clients.read"]) } } as never;

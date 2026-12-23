@@ -169,7 +169,7 @@ export const WORLD: Record<Audience, Record<string, StandIn>> = {
     },
     "mijn.documenten": {
       summary: "1 document(en), niets verloopt binnenkort.",
-      data: { docs: [{ type: "id_document", filename: "id.pdf", expiresAt: "1 mei 2031", verified: true, expiringSoon: false }] },
+      data: { docs: [{ type: "id_document", expiresAt: "1 mei 2031", verified: true, expiringSoon: false }] },
     },
     "mijn.profiel": { summary: "Onboarding: afgerond. Alle gegevens compleet.", data: { name: "Chef Een", vakniveau: "Sous-chef", onboarding: "afgerond", missing: [] } },
   },
