@@ -7,6 +7,7 @@ import {
   type Draft,
   findChef,
   INVITE_LATER,
+  type Lines,
   listed,
   mailTo,
   mayAdd,
@@ -23,9 +24,11 @@ import { daysFromToday, daysProblem, timeOffIn } from "@/lib/ai/tools/availabili
 import { chefChangeFieldLabel, formatChefChangeValue } from "@/lib/chef-profile-change-labels";
 import { db } from "@/lib/db/client";
 import { chefs, profileChangeRequests } from "@/lib/db/schema";
+import { lastAskedForData, splitByLastAsked } from "@/lib/domain/chasing";
 import { bookedShifts, periodInWords } from "@/lib/domain/chef-availability";
 import { FOUND_US } from "@/lib/domain/origin-label";
 import { chefsWhoCanLogIn, FIELD_LABELS } from "@/lib/domain/profile-data-requests";
+import { formatDutchDay } from "@/lib/dutch-time";
 import { formatChefRole, formatSegment } from "@/lib/labels";
 
 async function profileChange(requestId: string, approve: boolean, notes?: string): Promise<Draft> {
@@ -46,6 +49,12 @@ async function profileChange(requestId: string, approve: boolean, notes?: string
     recipients: mailTo(chef.name, chef.email),
     text: notes,
   };
+}
+
+/** When this chef was last asked to complete their data, so nobody gets the same mail twice in a week by accident. */
+async function lastAsked(chefId: string): Promise<Lines> {
+  const last = (await lastAskedForData([chefId])).get(chefId);
+  return last ? [["Laatst gevraagd", formatDutchDay(last, { weekday: "long", day: "numeric", month: "long" })]] : [];
 }
 
 export const chefsCards = {
@@ -114,7 +123,7 @@ export const chefsCards = {
     return {
       title: `Gegevens opvragen bij ${chef.name}`,
       undo: noUndo(),
-      lines: [["Gevraagd", i.fields.map((field) => FIELD_LABELS[field] ?? field).join(", ")]],
+      lines: [["Gevraagd", i.fields.map((field) => FIELD_LABELS[field] ?? field).join(", ")], ...(await lastAsked(i.chefId))],
       recipients: byMail ? mailTo(chef.name, chef.email) : [],
       warning: byMail ? undefined : `Er gaat vanzelf niets naar ${chef.name}: het WhatsApp-bericht stuur je zelf.`,
     };
@@ -140,8 +149,11 @@ export const chefsCards = {
     if (i.chefId && !one) throw new NoCard("Deze chef bestaat niet (meer).");
     const targets = one ? (one.ready ? [] : [one]) : await sweepChefOnboarding();
     if (targets.length === 0) throw new NoCard("Er ontbreken geen gegevens.");
-    const asked = targets.map((t) => ({ ...t, fields: missingFromChef(t) })).filter((t) => t.fields.length > 0);
-    if (asked.length === 0) throw new NoCard("Er is niets te vragen: de kopieën van het ID-bewijs zijn binnen en wachten op controle door kantoor.");
+    const missing = targets.map((t) => ({ ...t, fields: missingFromChef(t) })).filter((t) => t.fields.length > 0);
+    if (missing.length === 0) throw new NoCard("Er is niets te vragen: de kopieën van het ID-bewijs zijn binnen en wachten op controle door kantoor.");
+    const { due: asked, justAsked } = one ? { due: missing, justAsked: [] } : await splitByLastAsked(missing);
+    const again = `De afgelopen week al gevraagd, nu niet opnieuw: ${listed(justAsked.map((t) => t.chef))}.`;
+    if (asked.length === 0) throw new NoCard(again);
 
     const canLogIn = await chefsWhoCanLogIn(asked.map((t) => t.chefId));
     const [reached, skipped] = [asked.filter((t) => canLogIn.has(t.chefId)), asked.filter((t) => !canLogIn.has(t.chefId))];
@@ -159,9 +171,9 @@ export const chefsCards = {
     return {
       title: "Ontbrekende gegevens opvragen",
       undo: noUndo(),
-      lines: reached.map((t) => [t.chef, t.fields.map((field) => FIELD_LABELS[field] ?? field).join(", ")]),
+      lines: [...reached.map((t): Lines[number] => [t.chef, t.fields.map((field) => FIELD_LABELS[field] ?? field).join(", ")]), ...(one ? await lastAsked(one.chefId) : [])],
       recipients: reached.flatMap((t) => mailTo(t.chef, addresses.get(t.chefId) ?? null)),
-      warning: skipped.length > 0 ? notYet : undefined,
+      warning: [skipped.length > 0 && notYet, justAsked.length > 0 && again].filter(Boolean).join(" ") || undefined,
     };
   },
 };

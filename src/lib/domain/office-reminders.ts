@@ -71,6 +71,16 @@ export async function finishReminder(which: Which): Promise<boolean> {
   return rows.length > 0;
 }
 
+/** Off the list as if it was never there. False when it was done or moved to another day since then. */
+export async function removeReminder({ dueAt, ...which }: Which & { dueAt: Date | null }): Promise<boolean> {
+  const sameDay = dueAt ? eq(officeReminders.dueAt, dueAt) : isNull(officeReminders.dueAt);
+  const rows = await db
+    .delete(officeReminders)
+    .where(and(mine(which), isNull(officeReminders.doneAt), sameDay))
+    .returning({ id: officeReminders.id });
+  return rows.length > 0;
+}
+
 /** Back on the list. */
 export async function reopenReminder(which: Which): Promise<boolean> {
   const rows = await db

@@ -5,7 +5,7 @@
  *
  * WHY app-side and not a Railway worker: the briefing reuses the shared read-model (shifts /
  * shift_hours / placement_comments / documents) behind the `@/` alias, which the standalone
- * `workers/` deploy can't import (same reason rag-ingest lives here). The worker supervisor calls
+ * `workers/` deploy can't import. The worker supervisor calls
  * THIS endpoint every hour. It sends from the owner's chosen hour on (Europe/Amsterdam).
  *
  * One a day: a run first takes the day (`lastSentDate`), and only the run that has it sends, the way

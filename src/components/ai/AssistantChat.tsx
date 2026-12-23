@@ -21,12 +21,12 @@ type Props = {
   open?: boolean;
 };
 
-/** `send`: the person typed it and pressed the button, so it goes at once. */
-export type AskedElsewhere = { prompt: string; send: boolean };
+/** `send`: the person typed it and pressed the button, so it goes at once. `prepared`: a line of "Klaar voor jou". */
+export type AskedElsewhere = { prompt: string; send: boolean; prepared?: string };
 /** What `cs-ai:ask` carries, the event with which a button elsewhere hands over a question. */
 export function askedElsewhere(event: Event): AskedElsewhere {
-  const { prompt, send } = (event as CustomEvent<Partial<AskedElsewhere> | undefined>).detail ?? {};
-  return { prompt: typeof prompt === "string" ? prompt : "", send: send === true };
+  const { prompt, send, prepared } = (event as CustomEvent<Partial<AskedElsewhere> | undefined>).detail ?? {};
+  return { prompt: typeof prompt === "string" ? prompt : "", send: send === true, ...(typeof prepared === "string" && { prepared }) };
 }
 
 /**

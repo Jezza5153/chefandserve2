@@ -7,7 +7,7 @@
  * dark-launch. Per-user throttle (6 days) so re-runs or a manual hit never spam the same person.
  *
  * WHY app-side (not a pure Railway worker): it reuses the shared read-models behind the `@/` alias,
- * which the standalone workers/ deploy can't import (same reason as daily-briefing / rag-ingest).
+ * which the standalone workers/ deploy can't import (same reason as daily-briefing).
  * The scheduler is workers/supervisor.ts, which calls this endpoint weekly.
  *
  * Dark-launched: no-op unless ONBOARDING_NUDGE_ENABLED=true. Auth: Bearer CRON_SECRET (→ 401/503).

@@ -81,7 +81,7 @@ export async function chefsWhoCanLogIn(chefIds: string[]): Promise<Set<string>> 
 }
 
 /** What this chef can still be asked for: what is not there, and an ID that ran out. Null without that chef. */
-async function stillNeeded(chefId: string): Promise<Set<string> | null> {
+export async function stillNeeded(chefId: string): Promise<Set<string> | null> {
   const [chef] = await db.select().from(chefs).where(eq(chefs.id, chefId)).limit(1);
   const onboarding = await chefOnboardingStatus(chefId);
   if (!chef || !onboarding) return null;

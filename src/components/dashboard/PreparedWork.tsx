@@ -4,8 +4,10 @@
  */
 import Link from "next/link";
 
+import { PrepareCard } from "@/components/ai/PrepareCard";
 import { AnswerForm } from "@/components/forms/AnswerForm";
 import { SubmitButton } from "@/components/forms/SubmitButton";
+import { assistantReady } from "@/lib/ai/read-model/assistant-ready";
 import { preparedWork } from "@/lib/domain/prepared-work";
 import { env } from "@/lib/env";
 import { mayOpen } from "@/lib/rbac/catalog";
@@ -31,6 +33,8 @@ export async function PreparedWork({
   if (env.AI_PREPARED_ENABLED !== "true") return null;
   const items = await preparedWork({ userId, rights, now: new Date(), alreadyShown });
   if (items.length === 0) return null;
+  // The card stands in the chat, so without the chat there is only the page to do it on.
+  const inChat = items.some((item) => item.does) && (await assistantReady());
 
   const button = (item: (typeof items)[number], step: "later" | "dismiss", label: string) => (
     <AnswerForm action={putAway}>
@@ -53,6 +57,14 @@ export async function PreparedWork({
             <p className="text-sm text-ink-900">{item.title}</p>
             <p className="mt-0.5 text-xs text-ink-600">{item.why}</p>
             <div className="mt-1.5 flex flex-wrap gap-2">
+              {inChat && item.does ? (
+                <PrepareCard
+                  line={item.key}
+                  label={item.does}
+                  about={item.title}
+                  className={`${PILL} min-h-11 border-burgundy bg-burgundy text-white hover:bg-burgundy-900`}
+                />
+              ) : null}
               {mayOpen(item.href, rights) ? (
                 <Link
                   href={item.href}

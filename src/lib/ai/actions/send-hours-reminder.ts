@@ -14,6 +14,7 @@ import { recipientsForClient } from "@/lib/domain/client-recipients";
 import { HoursReminderChefEmail } from "@/emails/HoursReminderChefEmail";
 import { HoursReminderKlantEmail } from "@/emails/HoursReminderKlantEmail";
 import { loadHoursReminderTarget } from "@/lib/ai/read-model/hours";
+import { lastHoursReminder } from "@/lib/domain/chasing";
 
 const CHEF_PENDING: string[] = ["draft", "client_rejected", "admin_rejected"];
 const KLANT_PENDING: string[] = ["submitted"];
@@ -28,6 +29,9 @@ export async function sendHoursReminder(hoursId: string): Promise<SendReminderRe
   const row = await loadHoursReminderTarget(hoursId);
   if (!row) return { ok: false, reason: "Urenregel niet gevonden." };
   const shiftDate = new Date(row.shiftStartsAt).toISOString();
+  // Looked up here as well: somebody else can have sent one since the card was made.
+  const { refused } = await lastHoursReminder({ ...row, hoursId }, CHEF_PENDING.includes(row.status) ? "chef" : "client");
+  if (refused) return { ok: false, reason: refused };
 
   if (CHEF_PENDING.includes(row.status)) {
     if (!row.chefEmail) return { ok: false, reason: "Deze chef heeft geen e-mailadres." };

@@ -18,6 +18,7 @@ import { CATALOG, ROLE_GRANTS } from "@/lib/rbac/catalog";
 import { useDatabase } from "../_support/db";
 import { makeChef, makeClient, makeHours, makeJob, makeShift, makeUser, signIn } from "../_support/factories";
 import { cookieJar, login } from "../_support/preload";
+import { assistantOn, settings } from "./_assistant";
 import { actionOf, show, words } from "./_chef-portal";
 
 useDatabase();
@@ -163,6 +164,27 @@ test("put away for good it stays away, and comes back when a third sheet is adde
   await unsigned(client.id, 4);
   assert.match((await mine())[0]!.title, /heeft 3 urenbriefjes nog niet getekend/);
   assert.deepEqual((await db.select().from(auditLog)).map((a) => [a.action, a.resourceId]), [["dashboard.signal.dismiss", line!.key]]);
+});
+
+test("a button for a reminder stands there with the assistant on, and for whoever may send one", async (t) => {
+  today(t);
+  const client = await makeClient({ companyName: "Hotel Noord" });
+  await unsigned(client.id, 6);
+  await openShift(client.id, 2);
+  assert.deepEqual((await work(ALL)).map((i) => i.does), [undefined, "Herinnering klaarzetten"]);
+  const mayRead = new Set([...ALL].filter((right) => right !== "reminders.write"));
+  assert.deepEqual((await work(mayRead)).map((i) => i.does), [undefined, undefined]);
+  assert.ok(!JSON.stringify(await work(ALL)).includes("hours.send_reminder"), "the browser does not hear which tool it is");
+
+  const user = await signIn({ role: "owner" });
+  const page = async () => show(await PreparedWork({ userId: user.id, rights: ALL, page: "/admin/business", alreadyShown: [] }));
+  const list = { AI_PREPARED_ENABLED: "true" } as const;
+  settings(t, list);
+  const without = await page();
+  assert.match(without, /Hotel Noord heeft/);
+  assert.doesNotMatch(without, /klaarzetten/);
+  assistantOn(t, [], list);
+  assert.equal((await page()).match(/klaarzetten<\/button>/g)?.length, 1);
 });
 
 test("Later puts it away for four hours", async (t) => {

@@ -19,6 +19,7 @@ export const clientOnboardingMissing = defineTool({
   risk: "read",
   permission: { resource: "clients", action: "read" },
   input: z.object({ clientId: z.string().optional().describe("Id van de klant (uuid), uit clients.find. Weglaten = alle klanten die nog iets missen") }),
+  pages: "clients",
   run: async (input) => {
     if (input.clientId) {
       const st = await clientOnboardingStatus(input.clientId);

@@ -79,7 +79,7 @@ export async function papersOfBookedChefs(now: Date) {
 }
 
 /** Hours that hang: the client did not sign for 5 days, or the chef did not send them in for 3. Longest first. */
-export async function hoursThatHang(now: Date) {
+export async function hoursThatHang(now: Date, { chefAfterDays = 3 } = {}) {
   const daysAgo = (days: number) => new Date(now.getTime() - days * 86_400_000);
   const rows = await db
     .select({
@@ -98,7 +98,7 @@ export async function hoursThatHang(now: Date) {
     .where(
       or(
         and(eq(shiftHours.status, "submitted"), lt(shiftHours.submittedAt, daysAgo(5))),
-        and(eq(shiftHours.status, "draft"), lt(shiftHours.createdAt, daysAgo(3))),
+        and(eq(shiftHours.status, "draft"), lt(shiftHours.createdAt, daysAgo(chefAfterDays))),
       ),
     )
     .orderBy(asc(shiftHours.id));

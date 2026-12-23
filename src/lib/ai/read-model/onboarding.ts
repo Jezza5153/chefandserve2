@@ -152,7 +152,7 @@ export async function sweepChefOnboarding(): Promise<ChefOnboardingStatus[]> {
     .select(CHEF_COLS)
     .from(chefs)
     .where(and(isNull(chefs.deletedAt), eq(chefs.status, "active")))) as ChefRow[];
-  return (await counted(rows)).filter((x) => !x.ready).sort((a, b) => a.score - b.score);
+  return (await counted(rows)).filter((x) => !x.ready).sort((a, b) => a.score - b.score || a.chefId.localeCompare(b.chefId));
 }
 
 /** What `sweepChefOnboarding` says about this one chef, also when nothing is missing. Null without that chef, or when it was removed. */

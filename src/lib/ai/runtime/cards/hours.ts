@@ -1,7 +1,9 @@
 /** The cards about worked hours. */
 import { loadHoursReminderTarget, hoursDetailForAi } from "@/lib/ai/read-model/hours";
 import { clientMail, type Draft, FINAL, findShift, type Lines, mailTo, NoCard, noUndo } from "@/lib/ai/runtime/cards/find";
+import { lastHoursReminder } from "@/lib/domain/chasing";
 import type { ClientEmailEvent } from "@/lib/domain/client-recipients";
+import { formatDutchDay } from "@/lib/dutch-time";
 
 async function findHours(id: string) {
   const [detail, target] = await Promise.all([hoursDetailForAi(id), loadHoursReminderTarget(id)]);
@@ -15,6 +17,7 @@ async function findHours(id: string) {
   return {
     detail,
     status: target.status,
+    who: { hoursId: id, chefId: target.chefId, clientId: target.clientId },
     lines,
     amounts,
     chefMail: mailTo(target.chefFullName, target.chefEmail),
@@ -45,13 +48,18 @@ export const hoursCards = {
     };
   },
   "hours.send_reminder": async (i: { hoursId: string }): Promise<Draft> => {
-    const { detail, status, lines, chefMail, clientMail: toClient } = await findHours(i.hoursId);
-    const recipients = ["draft", "client_rejected", "admin_rejected"].includes(status)
+    const { detail, status, who, lines, chefMail, clientMail: toClient } = await findHours(i.hoursId);
+    const toChef = ["draft", "client_rejected", "admin_rejected"].includes(status);
+    const recipients = toChef
       ? chefMail
       : status === "submitted"
         ? await toClient("hours_ready_to_sign")
         : [];
-    if (recipients.length === 0) throw new NoCard(`Er is niemand om te herinneren: deze uren staan op "${detail.status}".`);
-    return { title: "Herinnering over uren", undo: noUndo(), lines, recipients };
+    if (!toChef && status !== "submitted") throw new NoCard(`Er is niemand om te herinneren: deze uren staan op "${detail.status}".`);
+    if (recipients.length === 0) throw new NoCard(`Van ${toChef ? detail.chef : detail.klant} is geen e-mailadres bekend.`);
+    const { last, refused } = await lastHoursReminder(who, toChef ? "chef" : "client");
+    if (refused) throw new NoCard(refused);
+    const before = last ? formatDutchDay(last, { weekday: "long", day: "numeric", month: "long" }) : "Nog niet eerder herinnerd";
+    return { title: "Herinnering over uren", undo: noUndo(), lines: [...lines, ["Laatste herinnering", before]], recipients };
   },
 };

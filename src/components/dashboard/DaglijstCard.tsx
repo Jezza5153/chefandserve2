@@ -21,13 +21,14 @@ export function DaglijstCard({
   quietClients,
 }: {
   opportunities: ProvenOpportunity[];
-  reactivationChefs: ReactivationChef[];
-  quietClients: QuietClient[];
+  /** The first of them, and how many there are in all. */
+  reactivationChefs: { rows: ReactivationChef[]; total: number };
+  quietClients: { rows: QuietClient[]; total: number };
 }) {
   if (
     opportunities.length === 0 &&
-    reactivationChefs.length === 0 &&
-    quietClients.length === 0
+    reactivationChefs.total === 0 &&
+    quietClients.total === 0
   )
     return null;
   return (
@@ -65,9 +66,9 @@ export function DaglijstCard({
 
       <div className="mt-4 grid gap-6 md:grid-cols-2">
         <Column
-          title={`Chefs om te bellen (${reactivationChefs.length})`}
+          title={`Chefs om te bellen (${shownOf(reactivationChefs)})`}
           empty="Iedereen recent ingezet."
-          rows={reactivationChefs.map((c) => ({
+          rows={reactivationChefs.rows.map((c) => ({
             id: c.chefId,
             href: `/admin/business/chefs/${c.chefId}`,
             name: c.fullName,
@@ -75,9 +76,9 @@ export function DaglijstCard({
           }))}
         />
         <Column
-          title={`Klanten om te benaderen (${quietClients.length})`}
+          title={`Klanten om te benaderen (${shownOf(quietClients)})`}
           empty="Alle klanten recent geboekt."
-          rows={quietClients.map((c) => ({
+          rows={quietClients.rows.map((c) => ({
             id: c.clientId,
             href: `/admin/business/clients/${c.clientId}`,
             name: c.companyName,
@@ -88,6 +89,8 @@ export function DaglijstCard({
     </section>
   );
 }
+
+const shownOf = ({ rows, total }: { rows: unknown[]; total: number }) => (total > rows.length ? `${rows.length} van ${total}` : total);
 
 function Column({
   title,

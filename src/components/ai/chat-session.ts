@@ -42,6 +42,7 @@ export type ChatSession = ReturnType<typeof createChatSession>;
 
 const CHAT = "/api/ai/conversation";
 const STOP = "/api/ai/stop";
+const PREPARED = "/api/ai/prepared";
 /** Of Auth.js: who is logged in, or `null`. */
 const WHO = "/api/auth/session";
 const THINKS = "Denkt na";
@@ -51,6 +52,7 @@ const DROPPED: Note = { text: "De verbinding viel weg. Ik kijk hoe het ervoor st
 const WENT_WRONG = "Er ging iets mis. Probeer het zo opnieuw.";
 const COMES_BACK = "Wat je had getypt, staat hier weer zodra je zelf bent ingelogd.";
 const STOOD_STILL: Note = { text: "Er is niets verstuurd: deze pagina stond een tijd stil. Klik opnieuw als het nog mag.", bad: false };
+const BUSY: Note = { text: "De assistent is nog bezig. Probeer het zo opnieuw.", bad: false };
 const NOT_SENT: Note = { text: "Er is niets verstuurd. De kaart wacht nog.", bad: false };
 const STARTS: Live = { finished: [], writing: "", doing: THINKS };
 const EMPTY: ChatView = {
@@ -315,6 +317,13 @@ export function createChatSession({
     if (how === "lost" || how === "refused") await lookAfter(how);
   }
 
+  /** Put the card of this line of "Klaar voor jou" in the chat. The server knows what it is. */
+  async function prepare(key: string): Promise<void> {
+    if (isBusy(screen)) return set({ note: BUSY });
+    const how = await run(PREPARED, { key }, "Zet het klaar");
+    if (how === "refused" || how === "lost") await lookAfter(how);
+  }
+
   /**
    * The same answer for each of these cards, one after the other. Stops at the first one that did not
    * arrive. `sure`: the person said yes at the second step. `leaveOut`: the lines without a tick. What
@@ -361,7 +370,7 @@ export function createChatSession({
 
   /** Put another text on a card. Gives back what went wrong; null: the card has the new text. */
   async function change({ id, version }: Card, draft: { text: string; subject?: string }): Promise<string | null> {
-    if (isBusy(screen)) return "De assistent is nog bezig. Probeer het zo opnieuw.";
+    if (isBusy(screen)) return BUSY.text;
     const mine = ++latest;
     const res = await send(`/api/ai/actions/${id}`, post({ decision: "change", version, ...draft })).catch(() => null);
     const answer = (await res?.json().catch(() => null)) as (ChatView & { error?: string }) | null;
@@ -427,12 +436,13 @@ export function createChatSession({
     },
     type: (input: string) => set({ input }),
     /** A question from a button or field elsewhere on the page. Sent at once only when nothing gets lost by it. */
-    arrive: async (question: { prompt: string; send: boolean }) => {
-      if (question === lastArrived || !question.prompt.trim()) return;
+    arrive: async (question: { prompt: string; send: boolean; prepared?: string }) => {
+      if (question === lastArrived || !(question.prepared || question.prompt.trim())) return;
       lastArrived = question;
       await null; // React starts everything twice while developing
       await firstLoad;
-      const { prompt, send: now } = question;
+      const { prompt, send: now, prepared } = question;
+      if (prepared) return prepare(prepared);
       if (now && !isBusy(screen) && screen.chat.notice === null && waiting(screen.chat).length === 0) return ask(prompt);
       // Another button can take its place. What somebody typed stays.
       const typed = screen.input === placed ? "" : screen.input.trim();
