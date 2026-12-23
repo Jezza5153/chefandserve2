@@ -8,9 +8,10 @@ import { aggregateUsage, checkAiBudget, getAiUsageSummary, recordAiUsage, type U
 import { db } from "@/lib/db/client";
 import { businessSettings, notifications } from "@/lib/db/schema";
 
+import { calls, fails, replies, says } from "../../scripts/lib/fake-claude";
 import { useDatabase } from "../_support/db";
 import { signIn } from "../_support/factories";
-import { assistantOn, send, settings } from "./_assistant";
+import { assistantOn, openAiOn, send, settings } from "./_assistant";
 
 useDatabase();
 
@@ -41,9 +42,22 @@ test("a day from before, without an amount, adds up with what is counted now", a
   near((await checkAiBudget(now)).spent, 0.75);
 });
 
-test("every call counts, one question is one question", async (t) => {
-  t.mock.method(console, "error", () => {});
-  assistantOn(t, [{ tools: [["clients.find", {}]] }, "Er zijn geen klanten."]);
+test("every call counts at its own price, one question is one question", async (t) => {
+  assistantOn(t, [
+    replies(calls("clients__find"), { input: 1_000, output: 100, cacheWrite1h: 10_000 }),
+    replies(says("Er zijn geen klanten."), { input: 200, output: 50, cacheRead: 11_000 }),
+  ]);
+  await signIn({ role: "owner" });
+  await send({ text: "Welke klanten zijn er?" });
+  const [day] = Object.values(await tally());
+  const { calls: made, turns, prompt, cacheRead, usd } = day!["claude-opus-5-6"]!;
+  assert.deepEqual([made, turns, prompt, cacheRead], [2, 1, 22_200, 11_000]);
+  // Per million: $4 in, $20 out, $8 written for an hour, $0.20 read from the cache.
+  near(usd!, (1_200 * 4 + 150 * 20 + 10_000 * 8 + 11_000 * 0.2) / 1_000_000);
+});
+
+test("the calls to OpenAI count in the same way", async (t) => {
+  openAiOn(t, [{ tools: [["clients.find", {}]] }, "Er zijn geen klanten."]);
   await signIn({ role: "owner" });
   await send({ text: "Welke klanten zijn er?" });
   const [day] = Object.values(await tally());
@@ -52,7 +66,7 @@ test("every call counts, one question is one question", async (t) => {
 
 test("a question that fails halfway is still counted", async (t) => {
   t.mock.method(console, "error", () => {});
-  assistantOn(t, [{ tools: [["clients.find", {}]] }, { status: 400, error: { message: "no" } }]);
+  assistantOn(t, [replies(calls("clients__find"), { input: 100, output: 10 }), fails.badKey]);
   await signIn({ role: "owner" });
   assert.equal((await send({ text: "Welke klanten zijn er?" })).status, 502);
   assert.equal(aggregateUsage({ days: await tally() }, "2000-01-01").prompt, 100);
@@ -72,7 +86,7 @@ test("an answer from an unknown model counts at the highest price, and the offic
   const call = { model: "something-new", promptTokens: 1_000_000, completionTokens: 0, now };
   await recordAiUsage(call);
   await recordAiUsage(call);
-  near((await checkAiBudget(now)).spent, 8);
+  near((await checkAiBudget(now)).spent, 10);
   const told = await db
     .select()
     .from(notifications)

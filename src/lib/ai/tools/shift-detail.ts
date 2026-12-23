@@ -3,28 +3,12 @@
  * (locate) + shifts.suggest_chefs (fill) + hours.detail (one row): this is the "stand van zaken"
  * for a single dienst.
  */
-import { eq } from "drizzle-orm";
 import { z } from "zod";
 
-import { db } from "@/lib/db/client";
-import { placements, shiftHours, shifts } from "@/lib/db/schema";
 import { shiftIdField } from "@/lib/ai/tools/fields";
 import { defineTool } from "@/lib/ai/tools/registry";
 import { shiftDetailForAi } from "@/lib/ai/read-model/shift-detail";
 import { listInterestedChefs } from "@/lib/domain/shift-interests";
-
-/** The ids a follow-up asks for (hours.*, chefs.*, clients.*), next to the labels. */
-async function shiftIds(shiftId: string) {
-  const [[shift], rows] = await Promise.all([
-    db.select({ clientId: shifts.clientId }).from(shifts).where(eq(shifts.id, shiftId)).limit(1),
-    db
-      .select({ placementId: placements.id, chefId: placements.chefId, hoursId: shiftHours.id })
-      .from(placements)
-      .leftJoin(shiftHours, eq(shiftHours.placementId, placements.id))
-      .where(eq(placements.shiftId, shiftId)),
-  ]);
-  return { clientId: shift?.clientId ?? null, team: new Map(rows.map((r) => [r.placementId, r])) };
-}
 
 export const shiftsDetail = defineTool({
   name: "shifts.detail",
@@ -35,11 +19,10 @@ export const shiftsDetail = defineTool({
   permission: { resource: "shifts", action: "read" },
   input: z.object({ shiftId: shiftIdField }),
   run: async (input) => {
-    const [d, ids] = await Promise.all([shiftDetailForAi(input.shiftId), shiftIds(input.shiftId)]);
+    const d = await shiftDetailForAi(input.shiftId);
     if (!d) throw new Error("deze dienst bestaat niet (meer)");
     const summary = `${d.klant}, ${d.wanneer} (${d.rol}) — ${d.status}, bezetting ${d.bezetting}${d.open > 0 ? ` · ⚠ ${d.open} open` : ""}.`;
-    const team = d.team.map((t) => ({ ...t, ...ids.team.get(t.placementId) }));
-    return { data: { shiftId: input.shiftId, clientId: ids.clientId, ...d, team }, summary };
+    return { data: d, summary };
   },
 });
 

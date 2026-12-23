@@ -13,6 +13,7 @@ import { buildClientsReportData } from "@/lib/ai/read-model/report-clients";
 import { KpiReportDoc } from "@/lib/ai/reports/kpi-report";
 import { ChefsReportDoc } from "@/lib/ai/reports/chefs-report";
 import { ClientsReportDoc } from "@/lib/ai/reports/clients-report";
+import { amsterdamDayKey } from "@/lib/dutch-time";
 import { getDownloadUrl, putObject, r2IsConfigured } from "@/lib/r2";
 
 export type ReportResult = { ok: true; url: string } | { ok: false; error: string };
@@ -21,7 +22,7 @@ const R2_MISSING = "Bestandsopslag (R2) is niet geconfigureerd, dus ik kan het r
 
 /** Upload a rendered PDF buffer to R2 and presign a 24h download link. */
 async function uploadPdf(buffer: Buffer, prefix: string, now: Date): Promise<ReportResult> {
-  const key = `reports/${prefix}/${now.toISOString().slice(0, 10)}-${randomUUID().slice(0, 8)}.pdf`;
+  const key = `reports/${prefix}/${amsterdamDayKey(now)}-${randomUUID().slice(0, 8)}.pdf`;
   await putObject(key, buffer, "application/pdf");
   return { ok: true, url: await getDownloadUrl(key, 60 * 60 * 24) };
 }

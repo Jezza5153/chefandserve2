@@ -44,6 +44,12 @@ const MODELS: Record<string, Model> = {
     price: claude(0.1, 0.5, 0.01),
     long: { above: 100_000, price: claude(0.5, 2.5, 0.05) },
   },
+  // Claude hands a declined question to one of these by itself.
+  "claude-opus-5-5": { provider: "anthropic", price: claude(4, 20, 0.2) },
+  "claude-opus-5": { provider: "anthropic", price: claude(5, 25, 0.5) },
+  "claude-opus-4-8": { provider: "anthropic", price: claude(5, 25, 0.5) },
+  "claude-sonnet-5-5": { provider: "anthropic", price: claude(2, 10, 0.1) },
+  "claude-sonnet-5": { provider: "anthropic", price: claude(2, 10, 0.2) },
   "gpt-5.4": openai(2.5, 15, 0.25),
   "gpt-5.4-mini": openai(0.75, 4.5, 0.075),
   "gpt-4o": openai(2.5, 10, 1.25),

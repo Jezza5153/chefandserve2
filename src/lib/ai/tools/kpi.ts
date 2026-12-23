@@ -10,6 +10,7 @@ import { defineTool } from "@/lib/ai/tools/registry";
 import {
   atRiskChefs,
   lossMakingClients,
+  NO_FIGURES_YET,
   platformKpiTrend,
   signoffBacklog,
   unbilledByClient,
@@ -20,7 +21,7 @@ export const clientsLossMaking = defineTool({
   name: "clients.loss_making",
   title: "Verlieslatende klanten",
   description:
-    "De klanten met een NEGATIEVE marge over een periode: omzet, marge in euro en een korte toelichting, het grootste verlies eerst. Voor 'welke klanten kosten me geld'. Niet voor één klant (clients.history) of één dienst (shifts.margin). Read-only.",
+    "De klanten met een NEGATIEVE tariefmarge over een periode, dus waar de chefs meer kosten dan de klant betaalt: omzet, tariefmarge in euro en een korte toelichting, het grootste verlies eerst. Voor 'welke klanten kosten me geld'. Niet voor één klant (clients.history) of één dienst (shifts.margin). Read-only.",
   risk: "read",
   permission: { resource: "clients", action: "read" },
   input: z.object({ rangeDays: z.number().int().min(7).max(365).optional().describe("Hoeveel dagen terug. Standaard 30") }),
@@ -28,10 +29,10 @@ export const clientsLossMaking = defineTool({
     const data = await lossMakingClients(input.rangeDays ?? 30);
     const summary =
       data.count === 0
-        ? `Geen verlieslatende klanten in de afgelopen ${data.rangeDays} dagen.`
-        : `${data.count} verlieslatende klant(en) (${data.rangeDays}d): ${data.clients
+        ? `Geen klanten met een negatieve tariefmarge in de afgelopen ${data.rangeDays} dagen.`
+        : `${data.count} klant(en) met een negatieve tariefmarge (${data.rangeDays}d): ${data.clients
             .slice(0, 5)
-            .map((c) => `${c.name} (${formatEuro(c.marginEur * 100)})`)
+            .map((c) => `${c.name} (${formatEuro(c.tariefmargeEur * 100)})`)
             .join(", ")}.`;
     return { data, summary };
   },
@@ -83,19 +84,19 @@ export const reportsPlatformKpi = defineTool({
   name: "reports.platform_kpi",
   title: "Platform-KPI trend",
   description:
-    "Het verloop van omzet, marge en bezetting over de laatste weken of maanden, met uitschieters van 30% of meer. Cijfers in het gesprek, geen bestand. Voor 'hoe ontwikkelt mijn marge zich / deze maand vergeleken met vorige'. Niet voor de stand van nu (business.overview), een PDF (reports.business_kpi) of jaren uit het oude systeem (ops.history). Read-only.",
+    "Het verloop van omzet, tariefmarge en bezetting over 12 maanden of 13 weken, met een uitschieter van 30% of meer tussen de laatste twee volle maanden of weken. De maand of week die nog loopt staat er apart in: vergelijk die nooit met een volle. Cijfers in het gesprek, geen bestand. Voor 'hoe ontwikkelt mijn omzet zich / wat was de omzet in november'. Niet voor de stand van nu (business.overview), een PDF (reports.business_kpi) of jaren uit het oude systeem (ops.history). Read-only.",
   risk: "read",
   permission: { resource: "cockpit", action: "read" },
   input: z.object({ bucket: z.enum(["week", "month"]).optional().describe("Per week of per maand (month). Standaard month") }),
   run: async (input) => {
     const data = await platformKpiTrend(input.bucket ?? "month");
-    const last = data.points[data.points.length - 1];
-    const swing = data.marginSwing
-      ? ` Marge ${data.marginSwing.direction === "up" ? "+" : "−"}${data.marginSwing.pct}% t.o.v. de vorige ${data.bucket === "week" ? "week" : "maand"}.`
-      : "";
-    const summary = last
-      ? `Laatste ${data.bucket === "week" ? "week" : "maand"} (${last.label}): omzet ${formatEuro(last.revenueEur * 100)}, marge ${formatEuro(last.marginEur * 100)}.${swing}`
-      : "Nog geen trenddata beschikbaar.";
+    const [full, running] = data.points.slice(-2);
+    const money = (p: typeof full) => `omzet ${formatEuro(p.revenueEur * 100)}, tariefmarge ${formatEuro(p.tariefmargeEur * 100)}`;
+    const m = data.marginSwing;
+    const swing = m ? ` Tariefmarge ${m.direction === "up" ? "+" : "−"}${m.pct}% t.o.v. ${m.prevLabel}.` : "";
+    const summary =
+      `Laatste volle ${data.bucket === "week" ? "week" : "maand"} (${full.label}): ${money(full)}.${swing}` +
+      ` ${running.label} ${running.opmerking === NO_FIGURES_YET ? NO_FIGURES_YET : `loopt nog, tot en met gisteren: ${money(running)}`}.`;
     return { data, summary };
   },
 });

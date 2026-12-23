@@ -20,6 +20,7 @@
  *   - chefs.profile (specialties/languages/segments/city) → chef_own_and_admin
  *     (descriptive bio the chef themselves may eventually search; carries no tribal notes).
  */
+import { formatDutchDay } from "@/lib/dutch-time";
 import { formatChefRole, formatSegment } from "@/lib/labels";
 import type { Visibility } from "@/lib/ai/rag/access";
 
@@ -42,7 +43,7 @@ const arr = (v: unknown): string[] => (Array.isArray(v) ? (v as unknown[]).map(s
 const dateNl = (v: unknown): string => {
   if (!v) return "";
   const d = new Date(v as string);
-  return Number.isNaN(d.getTime()) ? "" : d.toLocaleDateString("nl-NL");
+  return Number.isNaN(d.getTime()) ? "" : formatDutchDay(d, {});
 };
 
 export const RAG_SOURCES: RagSourceDef[] = [

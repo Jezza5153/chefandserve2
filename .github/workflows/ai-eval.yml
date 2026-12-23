@@ -1,19 +1,20 @@
-# AI eval gate (wave PR-5) — runs the routing/safety eval on every PR that touches the AI.
+# Does the assistant still reach for the right tool? Asks a real model on every pull request that
+# touches the assistant. One step per case and no tool runs, so everything except the key is a dummy
+# in the right shape: src/lib/env.ts checks shapes, and nothing connects to the database.
 #
-# The eval is PLANNING-ONLY (one brain.plan call per case, no tool execution, no DB queries),
-# so everything except OPENAI_API_KEY is a format-valid dummy: env.ts validates shapes at
-# import, but nothing dials the database. Recipe rehearsed locally with `env -i` before
-# shipping. Retries once — individual cases can flake (the model may answer in words where a
-# tool was expected); a real regression fails twice.
-#
-# Cost: ~63 plan calls per run ≈ cents. Secret: OPENAI_API_KEY (repo secret).
+# Which model: Claude when the secret ANTHROPIC_API_KEY exists, else OpenAI with OPENAI_API_KEY.
+# No key, no credit or an outage: the run warns that nothing was tested, and stays green.
+# Only a wrong choice is asked once more, because a model sometimes answers in words; twice wrong is red.
+# scripts/eval-ai-answers.mts (what the answers say) is not in here: run it by hand.
 name: ai-eval
 
 on:
   pull_request:
     paths:
       - "src/lib/ai/**"
+      - "src/lib/company-rules.ts"
       - "scripts/eval-ai*.mts"
+      - "scripts/lib/ai-eval*.ts"
       - ".github/workflows/ai-eval.yml"
 
 concurrency:
@@ -23,14 +24,17 @@ concurrency:
 jobs:
   eval:
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 30
     env:
-      # Real secret — the only thing the eval actually uses besides the code.
+      # The only real values. A secret that does not exist arrives here as an empty text.
+      ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
       OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
-      # Pin the PRODUCTION brain — without this the eval silently tests the wrong model.
+      AI_PROVIDER: ${{ secrets.ANTHROPIC_API_KEY != '' && 'anthropic' || 'openai' }}
+      # The model production uses on OpenAI. For Claude that is the standard of src/lib/ai/config.ts.
       OPENAI_MODEL: gpt-5.4
-      # Pace the ~65 plan calls (org TPM limit; first CI run hit it at full speed).
+      # OpenAI allows so many tokens a minute. At full speed the run hits that limit.
       EVAL_DELAY_MS: "2000"
+      EVAL_ASK_TWICE: "1"
       # Format-valid dummies for env.ts import-time validation (never dialed).
       AUTH_SECRET: ci-dummy-secret-0123456789abcdef0123456789abcdef
       AUTH_URL: https://ci.example.com
@@ -50,5 +54,14 @@ jobs:
           node-version: 22
           cache: npm
       - run: npm ci
-      - name: Run AI eval (retry once on flake)
-        run: npx tsx scripts/eval-ai.mts || (echo "::warning::eval failed — retrying once" && npx tsx scripts/eval-ai.mts)
+      - name: Ask the model
+        run: |
+          [ -n "$ANTHROPIC_API_KEY" ] || unset ANTHROPIC_API_KEY
+          [ -n "$OPENAI_API_KEY" ] || unset OPENAI_API_KEY
+          code=0
+          npx tsx scripts/eval-ai.mts || code=$?
+          if [ "$code" = 78 ]; then
+            echo "::warning::The assistant was not (completely) tested. The summary of this run says why."
+            code=0
+          fi
+          exit "$code"

@@ -8,9 +8,13 @@
  */
 import { and, count, eq, gte, inArray, isNotNull, isNull, lt } from "drizzle-orm";
 
+import { ownerAddress } from "@/lib/ai/actions/send-owner-email";
 import { loadHoursReminderTarget, hoursDetailForAi } from "@/lib/ai/read-model/hours";
 import { chefOnboardingStatus, sweepChefOnboarding } from "@/lib/ai/read-model/onboarding";
+import { listOwnerMemory } from "@/lib/ai/read-model/owner-memory";
+import { listOwnerReminders } from "@/lib/ai/read-model/owner-reminders";
 import { hashInput } from "@/lib/ai/runtime/confirm-token";
+import { mustReadTime, showTime } from "@/lib/ai/tools/fields";
 import type { AnyTool } from "@/lib/ai/types";
 import { chefChangeFieldLabel, formatChefChangeValue } from "@/lib/chef-profile-change-labels";
 import { db } from "@/lib/db/client";
@@ -29,10 +33,10 @@ import {
 import { recipientsForClient, type ClientEmailEvent } from "@/lib/domain/client-recipients";
 import { FIELD_LABELS } from "@/lib/domain/profile-data-requests";
 import { handoverApplies, replacementHandoverEnabled } from "@/lib/domain/replacement-handover";
-import { env } from "@/lib/env";
+import { addDaysToKey, amsterdamDayKey, formatDutchDay, formatDutchTime, getAmsterdamWeekRange } from "@/lib/dutch-time";
 import { formatEuro } from "@/lib/hours-labels";
 import { formatShiftRole } from "@/lib/labels";
-import { addDaysToKey, amsterdamDayKey, getAmsterdamMonthGrid, getAmsterdamWeekRange } from "@/lib/roster-format";
+import { getAmsterdamMonthGrid } from "@/lib/roster-format";
 
 export type ActionCard = {
   title: string;
@@ -60,16 +64,16 @@ const FINAL = "Dit kun je niet terugdraaien.";
 const NOTHING_SENT = "Niemand krijgt hiervan bericht.";
 
 function when(start: Date, end: Date): string {
-  const zone = { timeZone: "Europe/Amsterdam" } as const;
-  const time = { ...zone, hour: "2-digit", minute: "2-digit" } as const;
-  const day = start.toLocaleDateString("nl-NL", { ...zone, weekday: "long", day: "numeric", month: "long", year: "numeric" });
-  return `${day}, ${start.toLocaleTimeString("nl-NL", time)} tot ${end.toLocaleTimeString("nl-NL", time)}`;
+  const day = formatDutchDay(start, { weekday: "long", day: "numeric", month: "long", year: "numeric" });
+  return `${day}, ${formatDutchTime(start)} tot ${formatDutchTime(end)}`;
 }
 
 const mailTo = (name: string, address: string | null) => (address ? [`${name} <${address}>`] : []);
 /** The mails of the assistant itself go in copy to the owner. */
-const ownerCopy = (to: string[]) =>
-  to.some((address) => address.toLowerCase() === env.MAARTEN_EMAIL.toLowerCase()) ? [] : [`Kopie: ${env.MAARTEN_EMAIL}`];
+async function ownerCopy(to: string[]): Promise<string[]> {
+  const owner = await ownerAddress();
+  return to.some((address) => address.toLowerCase() === owner.toLowerCase()) ? [] : [`Kopie: ${owner}`];
+}
 
 async function findChef(id: string) {
   const [chef] = await db
@@ -162,12 +166,21 @@ const SHIFT_FIELDS: [field: keyof typeof shifts.$inferSelect, label: string, sho
   ["chefVisibleNotes", "De chef leest", String],
 ];
 
+/** Read the way the tool itself reads it, so the card shows the time that is saved. */
+function typedTime(text: string): Date {
+  try {
+    return mustReadTime(text);
+  } catch (err) {
+    throw new NoCard((err as Error).message);
+  }
+}
+
 function validTimes(start: Date, end: Date): string {
   if (!(end.getTime() > start.getTime())) throw new NoCard("De begintijd en eindtijd kloppen niet.");
   return when(start, end);
 }
 
-const day = (d: Date) => d.toLocaleDateString("nl-NL", { timeZone: "Europe/Amsterdam", weekday: "long", day: "numeric", month: "long" });
+const day = (d: Date) => formatDutchDay(d, { weekday: "long", day: "numeric", month: "long" });
 
 /** The same period the roster tools use, with its dates: "deze week" means another week on Monday. */
 function rosterPeriod(period: "this_week" | "next_week" | "this_month" = "this_week") {
@@ -256,7 +269,12 @@ const CONTACT_OUTCOME = {
   note_only: "alleen een notitie",
 };
 
-/** One entry per tool that needs approval. A tool without an entry cannot be approved. */
+const AFTER_READING = "De assistent heeft net tekst van anderen gelezen. Kijk of dit is wat je wilt.";
+
+/**
+ * One entry per tool that changes something. A tool without an entry cannot be approved.
+ * `userId` is who asks.
+ */
 const CARDS = {
   "email.send": async (i: Mail & { to: string }): Promise<Draft> => {
     const known = await ownerOfAddress(i.to);
@@ -266,7 +284,7 @@ const CARDS = {
         ["Van dit adres", known ?? "onbekend in dit systeem"],
         ["Onderwerp", i.subject],
       ],
-      recipients: [i.to, ...ownerCopy([i.to])],
+      recipients: [i.to, ...(await ownerCopy([i.to]))],
       text: i.body,
       warning: known ? undefined : "Dit adres staat niet in het systeem. Controleer of het klopt.",
     };
@@ -278,7 +296,7 @@ const CARDS = {
     return {
       title: `Mail naar ${client.name}`,
       lines: [["Onderwerp", i.subject]],
-      recipients: [...addresses.map((address) => `${client.name} <${address}>`), ...ownerCopy(addresses)],
+      recipients: [...addresses.map((address) => `${client.name} <${address}>`), ...(await ownerCopy(addresses))],
       text: i.body,
       names: { clientName: client.name },
     };
@@ -289,7 +307,7 @@ const CARDS = {
     return {
       title: `Mail naar ${chef.name}`,
       lines: [["Onderwerp", i.subject]],
-      recipients: [...mailTo(chef.name, chef.email), ...ownerCopy([chef.email])],
+      recipients: [...mailTo(chef.name, chef.email), ...(await ownerCopy([chef.email]))],
       text: i.body,
       names: { chefName: chef.name },
     };
@@ -495,7 +513,7 @@ const CARDS = {
       title: `Nieuwe dienst bij ${client.name}`,
       lines: [
         ["Klant", client.name],
-        ["Wanneer", validTimes(new Date(i.startsAt), new Date(i.endsAt))],
+        ["Wanneer", validTimes(typedTime(i.startsAt), typedTime(i.endsAt))],
         ...SHIFT_FIELDS.filter(([field]) => i[field] != null).map(
           ([field, label, show]): [string, string] => [label, show(i[field])],
         ),
@@ -511,8 +529,8 @@ const CARDS = {
         `${shift[field] == null ? "niet ingevuld" : show(shift[field])} wordt ${show(i[field])}`,
       ],
     );
-    const start = i.startsAt ? new Date(i.startsAt) : shift.startsAt;
-    const end = i.endsAt ? new Date(i.endsAt) : shift.endsAt;
+    const start = i.startsAt ? typedTime(i.startsAt) : shift.startsAt;
+    const end = i.endsAt ? typedTime(i.endsAt) : shift.endsAt;
     if (+start !== +shift.startsAt || +end !== +shift.endsAt) changes.unshift(["Tijd wordt", validTimes(start, end)]);
     if (changes.length === 0) throw new NoCard("Er verandert niets aan deze dienst.");
     return { title: "Dienst wijzigen", lines: [...lines, ...changes] };
@@ -552,26 +570,74 @@ const CARDS = {
     const period = rosterPeriod(i.period);
     return rosterConcept(period, `Chefs van een week eerder overnemen in ${period.label}`);
   },
-} as unknown as Record<string, (input: never) => Promise<Draft>>;
+  // From here on: internal ones, which only wait for a yes after text by others was read.
+  "memory.remember": (i: { text: string }): Draft => ({ title: "Onthouden", text: i.text, warning: AFTER_READING }),
+  "memory.forget": async (i: { id: string }, userId: string): Promise<Draft> => {
+    const fact = (await listOwnerMemory(userId)).find(({ id }) => id === i.id);
+    if (!fact) throw new NoCard("Dat stond niet (meer) bij wat ik voor je onthoud.");
+    return { title: "Niet meer onthouden", text: fact.text, warning: AFTER_READING };
+  },
+  "reminders.create": (i: { body: string; dueAt?: string }): Draft => ({
+    title: "Op je takenlijst zetten",
+    lines: [["Wanneer", i.dueAt && showTime(i.dueAt)]],
+    text: i.body,
+    warning: AFTER_READING,
+  }),
+  "reminders.complete": async (i: { id: string }, userId: string): Promise<Draft> => {
+    const task = (await listOwnerReminders(userId)).find(({ id }) => id === i.id);
+    if (!task) throw new NoCard("Die taak staat niet (meer) op je lijst.");
+    return { title: "Afvinken op je takenlijst", text: task.body, warning: AFTER_READING };
+  },
+  "agenda.remember": async (i: {
+    title: string;
+    date?: string;
+    time?: string;
+    notes?: string;
+    linkedChefId?: string;
+    linkedClientId?: string;
+  }): Promise<Draft> => ({
+    title: "Op de agenda zetten",
+    lines: [
+      ["Wat", i.title],
+      ["Wanneer", showTime(`${i.date?.trim() || amsterdamDayKey(new Date())}T${i.time?.trim() || "09:00"}`)],
+      ["Chef", i.linkedChefId && (await findChef(i.linkedChefId)).name],
+      ["Klant", i.linkedClientId && (await findClient(i.linkedClientId)).name],
+    ],
+    text: i.notes,
+    warning: AFTER_READING,
+  }),
+  "chefs.update_contact": async (i: { chefId: string; phone?: string; fullName?: string; city?: string }): Promise<Draft> => ({
+    title: `Gegevens van ${(await findChef(i.chefId)).name} wijzigen`,
+    lines: [
+      ["Telefoon wordt", i.phone],
+      ["Naam wordt", i.fullName],
+      ["Woonplaats wordt", i.city],
+    ],
+    warning: AFTER_READING,
+  }),
+  "chefs.enrich_from_cv": async (i: { chefId: string }): Promise<Draft> => ({
+    title: `Voorstellen maken uit het cv van ${(await findChef(i.chefId)).name}`,
+    lines: [["Daarna", "Kantoor kijkt ze na op de chefpagina. Er verandert niets vanzelf."]],
+    warning: AFTER_READING,
+  }),
+} as unknown as Record<string, (input: never, userId: string) => Draft | Promise<Draft>>;
 
 export type PreparedAction =
   | { ok: true; tool: string; input: unknown; card: ActionCard }
   | { ok: false; error: string };
 
-/** Do two cards say the same? The order in which the database gave its rows does not count. */
-export function sameCard(a: ActionCard, b: ActionCard): boolean {
-  const facts = (card: ActionCard) =>
-    hashInput({ ...card, recipients: [...card.recipients].sort(), lines: card.lines.map((l) => `${l.label}: ${l.value}`).sort() });
-  return facts(a) === facts(b);
+/** The same for two cards that say the same. The order in which the database gave its rows does not count. */
+export function fingerprintOf(card: ActionCard): string {
+  return hashInput({ ...card, recipients: [...card.recipients].sort(), lines: card.lines.map((l) => `${l.label}: ${l.value}`).sort() });
 }
 
 /** The card for one action, and the input as it will be carried out after approval. */
-export async function prepareAction(tool: AnyTool, rawInput: unknown): Promise<PreparedAction> {
+export async function prepareAction(tool: AnyTool, rawInput: unknown, userId: string): Promise<PreparedAction> {
   const build = CARDS[tool.name];
   if (!build) return { ok: false, error: `"${tool.title}" kan niet via de assistent. Doe dit zelf op de pagina.` };
   try {
     const input = tool.input.parse(rawInput);
-    const { names, lines = [], recipients = [], ...card } = await build(input as never);
+    const { names, lines = [], recipients = [], ...card } = await build(input as never, userId);
     return {
       ok: true,
       tool: tool.name,

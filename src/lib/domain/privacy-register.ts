@@ -7,12 +7,13 @@
  * Erasure runs from top to bottom. After that the name, addresses and numbers of the person are
  * taken out of all text that is left, in every table here (`privacy-erasure.ts`).
  */
-import { and, asc, eq, getTableColumns, inArray, ne, or, sql, type SQL } from "drizzle-orm";
+import { and, asc, eq, getTableColumns, inArray, isNotNull, ne, or, sql, type SQL } from "drizzle-orm";
 import { getTableConfig, type PgColumn, type PgTable } from "drizzle-orm/pg-core";
 
 import { decryptPii } from "@/lib/crypto";
 import { db } from "@/lib/db/client";
 import * as t from "@/lib/db/schema";
+import { amsterdamDayKey } from "@/lib/dutch-time";
 
 import { ERASED_CHEF, ERASED_USER, literally, mailIs, namePattern, oneOf, type DataSubject } from "./privacy-subject";
 
@@ -90,8 +91,8 @@ export function mentionPattern(p: DataSubject, json = false): { words: string | 
 }
 
 /** This column mentions the person. */
-export function mentions(column: PgColumn, p: DataSubject): SQL | undefined {
-  const { words, numbers } = mentionPattern(p, column.getSQLType() === "jsonb");
+export function mentions(column: PgColumn, p: DataSubject, json = column.getSQLType() === "jsonb"): SQL | undefined {
+  const { words, numbers } = mentionPattern(p, json);
   const pattern = [words, numbers].filter(Boolean).join("|");
   return pattern ? sql`${column}::text ~* ${pattern}` : undefined;
 }
@@ -145,6 +146,17 @@ const ownHours = ofChef(t.shiftHours.chefId);
 const claimsOf = ofChef(t.chefExpenseClaims.chefId);
 export const requestsOf: Rows = (p) => or(oneOf(t.privacyRequests.userId, p.userIds), mailIs(t.privacyRequests.requesterEmail, p));
 const mailsTo: Rows = (p) => or(oneOf(t.emailMessages.userId, p.userIds), mailIs(t.emailMessages.toEmail, p));
+/** Chats with the assistant: their own, and every other chat about them. One goes as a whole, because nothing in it may change. */
+const threadsOf: Rows = (p) =>
+  or(
+    oneOf(t.aiThreads.userId, p.userIds),
+    sql`${t.aiThreads.id} in (select ${t.aiThreadSubjects.threadId} from ${t.aiThreadSubjects} where ${or(
+      and(eq(t.aiThreadSubjects.kind, "chef"), oneOf(t.aiThreadSubjects.subjectId, p.chefIds)),
+      and(eq(t.aiThreadSubjects.kind, "client"), oneOf(t.aiThreadSubjects.subjectId, p.clientIds)),
+    )})`,
+    under(t.aiThreads.id, t.aiThreadMessages, t.aiThreadMessages.threadId, (p) => mentions(t.aiThreadMessages.content, p, true))(p),
+  );
+const ownThreads = ofUser(t.aiThreads.userId);
 /** Text columns of these stay with the hours and the money they explain. */
 const KEPT_TABLES = ["shift_hours", "shift_hour_corrections", "chef_invoices", "chef_expense_claims", "invoices", "payroll_batches", "betaalbatches", "privacy_requests"];
 
@@ -648,6 +660,42 @@ export const REGISTER: Rule[] = [
   { table: t.boardReactions, label: "Reacties op het prikbord", rows: ofUser(t.boardReactions.userId), erase: "delete", show: ["emoji", "createdAt"] },
   { table: t.boardPosts, label: "Berichten op het prikbord", rows: ofUser(t.boardPosts.authorId), erase: null, company: true, show: ["body", "createdAt"] },
   { table: t.aiConversations, label: "Gesprekken met de assistent", rows: ofUser(t.aiConversations.userId), erase: "delete", show: ["surface", "messages", "createdAt"] },
+  {
+    table: t.aiActions,
+    label: "Wat de assistent deed of klaarzette",
+    rows: (p) => or(oneOf(t.aiActions.userId, p.userIds), under(t.aiActions.threadId, t.aiThreads, t.aiThreads.id, threadsOf)(p)),
+    erase: { input: null, preview: null, result: null, fingerprint: null },
+    keep: { why: "Wie wat goedkeurde en wanneer blijft staan. De inhoud is weg.", basis: PROOF },
+    show: (p) =>
+      db
+        .select({
+          preview: t.aiActions.preview,
+          status: t.aiActions.status,
+          // The sentence on the screen. The rest of the result is for Claude.
+          outcome: sql`${t.aiActions.result} ->> 'outcome'`,
+          startedAt: t.aiActions.startedAt,
+          finishedAt: t.aiActions.finishedAt,
+        })
+        .from(t.aiActions)
+        .where(and(oneOf(t.aiActions.userId, p.userIds), isNotNull(t.aiActions.preview))),
+  },
+  // Takes its messages and subjects along. The text in those is what finds the thread, so it goes first.
+  { table: t.aiThreads, label: "Gesprekken met de assistent", rows: threadsOf, erase: "delete", show: ["surface", "createdAt", "lastUsedAt"], showRows: ownThreads },
+  {
+    table: t.aiThreadMessages,
+    label: "Berichten in gesprekken met de assistent",
+    rows: under(t.aiThreadMessages.threadId, t.aiThreads, t.aiThreads.id, threadsOf),
+    erase: "delete",
+    show: ["role", "display", "createdAt"],
+    showRows: (p) => and(under(t.aiThreadMessages.threadId, t.aiThreads, t.aiThreads.id, ownThreads)(p), isNotNull(t.aiThreadMessages.display)),
+  },
+  {
+    table: t.aiThreadSubjects,
+    label: "Over wie een gesprek met de assistent gaat",
+    rows: under(t.aiThreadSubjects.threadId, t.aiThreads, t.aiThreads.id, threadsOf),
+    erase: "delete",
+    hidden: "Gesprekken van kantoor met de assistent zijn niet opgenomen. Wil je die ook inzien, vraag er dan apart naar.",
+  },
   { table: t.aiFeedback, label: "Reacties op de assistent", rows: ofUser(t.aiFeedback.userId), erase: "delete", show: ["verdict", "question", "answer", "createdAt"] },
   {
     table: t.aiMemoryProposals,
@@ -758,6 +806,7 @@ export const NO_PERSON: { table: PgTable; why: string }[] = [
   { table: t.legacyClientTotals, why: "cijfers van een bedrijf" },
   { table: t.legacyOpsMonths, why: "cijfers per maand" },
   { table: t.boardPostImages, why: "foto's van het bedrijf op het prikbord" },
+  { table: t.aiPromptSnapshots, why: "de vaste opdracht aan de assistent, voor iedereen gelijk" },
 ];
 
 /** The array without these values. */
@@ -826,7 +875,8 @@ export type LegalHold = {
 
 /** The seven years start at the end of the financial year. */
 export function legalHolds(found: Found[]): LegalHold[] {
-  const last = Math.max(...found.map((f) => f.latest?.getUTCFullYear() ?? 0));
+  const year = (d: Date | null) => (d ? Number(amsterdamDayKey(d).slice(0, 4)) : 0);
+  const last = Math.max(...found.map((f) => year(f.latest)));
   return found
     .filter((f) => f.rule.keep?.fiscal && f.keep > 0)
     .map((f) => ({
@@ -835,7 +885,7 @@ export function legalHolds(found: Found[]): LegalHold[] {
       count: f.keep,
       reason: f.rule.keep!.why,
       legalBasis: f.rule.keep!.basis,
-      retainUntil: last > 0 ? new Date(Date.UTC((f.latest?.getUTCFullYear() ?? last) + 7, 11, 31)) : null,
+      retainUntil: last > 0 ? new Date(Date.UTC((year(f.latest) || last) + 7, 11, 31)) : null,
     }));
 }
 

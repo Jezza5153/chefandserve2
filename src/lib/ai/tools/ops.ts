@@ -4,8 +4,9 @@
  */
 import { z } from "zod";
 
+import { openSoon } from "@/lib/ai/read-model/staffing";
 import { defineTool } from "@/lib/ai/tools/registry";
-import { getPlannerCockpit } from "@/lib/domain/planner-intel";
+import { DEFINITIONS } from "@/lib/domain/report-definitions";
 import { getLeaderboards } from "@/lib/domain/leaderboards";
 import { getIntegrationHealth } from "@/lib/integrations";
 
@@ -18,20 +19,12 @@ export const shiftsOpenSoon = defineTool({
   permission: { resource: "shifts", action: "read" },
   input: z.object({}),
   run: async () => {
-    const c = await getPlannerCockpit();
+    const c = await openSoon(new Date());
     const summary =
       c.open48hSlots === 0
         ? `Geen open plekken binnen 48 uur. ${c.open7dCount} open binnen 7 dagen.`
         : `${c.open48hSlots} open plek(ken) binnen 48u over ${c.open48h.length} dienst(en); ${c.open7dCount} open binnen 7 dagen; ${c.acceptedUnconfirmed} geaccepteerd maar niet bevestigd.`;
-    return {
-      data: {
-        open48h: c.open48h,
-        open48hSlots: c.open48hSlots,
-        open7dCount: c.open7dCount,
-        acceptedUnconfirmed: c.acceptedUnconfirmed,
-      },
-      summary,
-    };
+    return { data: c, summary };
   },
 });
 
@@ -49,7 +42,7 @@ export const insightsLeaderboards = defineTool({
     const summary = top
       ? `Top-chef (${lb.windowDays}d): ${top.name} — ${top.display}. Plus ranglijsten voor drukst, betrouwbaarst en hoogst gewaardeerd.`
       : `Nog geen ranglijst-data over de afgelopen ${lb.windowDays} dagen.`;
-    return { data: lb, summary };
+    return { data: { ...lb, uitleg: `De grootste klanten zijn die met de meeste omzet. ${DEFINITIONS.revenue}` }, summary };
   },
 });
 

@@ -16,12 +16,15 @@ import { db } from "@/lib/db/client";
 import { chefs } from "@/lib/db/schema";
 import { getPlatformRollups, type FillBreakdown, type MoneyWindow } from "@/lib/domain/platform-rollups";
 import { getPlannerCockpit } from "@/lib/domain/planner-intel";
+import { DEFINITIONS } from "@/lib/domain/report-definitions";
 
 const euro = (cents: number): string =>
   "€" + (cents / 100).toLocaleString("nl-NL", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
 
 export type BusinessSnapshot = {
   headline: string;
+  /** What the figures mean, to pass on with them. */
+  uitleg: string;
   chefs: { active: number; total: number };
   money: { week: MoneyWindow; month: MoneyWindow; ytd: MoneyWindow };
   fill: { overallFilled: number; overallSlots: number; byRole: FillBreakdown[] };
@@ -35,9 +38,9 @@ export type BusinessSnapshot = {
   };
 };
 
-export async function getBusinessSnapshot(): Promise<BusinessSnapshot> {
+export async function getBusinessSnapshot(now: Date = new Date()): Promise<BusinessSnapshot> {
   const [r, c, activeRow, totalRow] = await Promise.all([
-    getPlatformRollups(),
+    getPlatformRollups(now),
     getPlannerCockpit(),
     db
       .select({ n: sql<number>`count(*)::int` })
@@ -50,13 +53,14 @@ export async function getBusinessSnapshot(): Promise<BusinessSnapshot> {
 
   const headline =
     `${roster.active} actieve chefs op de rol (van ${roster.total} totaal). ` +
-    `Deze maand: omzet ${euro(r.month.revenueCents)}, marge ${euro(r.month.marginCents)}. ` +
-    `Bezetting ${r.overallFill.filled}/${r.overallFill.slots}. ` +
+    `Laatste 30 dagen, tot en met gisteren: omzet ${euro(r.month.revenueCents)}, tariefmarge ${euro(r.month.marginCents)}, ` +
+    `bezetting ${r.overallFill.filled}/${r.overallFill.slots}. ` +
     `${c.open48hSlots} open binnen 48u, ${c.acceptedUnconfirmed} geaccepteerd maar niet bevestigd, ` +
     `${c.intake.total} in intake.`;
 
   return {
     headline,
+    uitleg: `${DEFINITIONS.revenue} ${DEFINITIONS.rateMargin} ${DEFINITIONS.filled}`,
     chefs: roster,
     money: { week: r.week, month: r.month, ytd: r.ytd },
     fill: { overallFilled: r.overallFill.filled, overallSlots: r.overallFill.slots, byRole: r.fillByRole },

@@ -5,19 +5,18 @@
  * them as pending suggestions for owner/chef review (the same path the
  * chefs.enrich_from_cv tool uses). The planner/owner reviews; nothing is applied.
  *
- * Idempotent: writeCvSuggestions skips fields already decided for the same CV
- * version (sourceHash) and supersedes stale pending rows, so re-fires are
- * harmless. Dark-launched: no-op unless CV_AI_PROFILING_ENABLED=true. Bounded to
- * MAX_CHEFS per run (OpenAI rate + maxDuration). Auth: Bearer CRON_SECRET.
+ * Idempotent: a CV is read once. writeCvSuggestions skips fields already decided
+ * for the same CV version (sourceHash) and supersedes stale pending rows, so
+ * re-fires are harmless. Dark-launched: no-op unless CV_AI_PROFILING_ENABLED=true. Bounded to
+ * MAX_CHEFS per run (model rate + maxDuration). Auth: Bearer CRON_SECRET.
  */
 import { timingSafeEqual } from "node:crypto";
 
 import { NextResponse } from "next/server";
-import { and, eq, isNotNull, isNull, ne, sql } from "drizzle-orm";
 
-import { extractChefProfileFromCv } from "@/lib/ai/read-model/chef-cv-extract";
-import { db } from "@/lib/db/client";
-import { chefDocuments, chefs } from "@/lib/db/schema";
+import { aiEnabled } from "@/lib/ai/config";
+import { aiReady } from "@/lib/ai/read-model/assistant-ready";
+import { chefsWithNewCv, extractChefProfileFromCv } from "@/lib/ai/read-model/chef-cv-extract";
 import { writeCvSuggestions } from "@/lib/domain/profile-suggestions";
 import { env } from "@/lib/env";
 
@@ -44,27 +43,11 @@ export async function GET(req: Request): Promise<Response> {
   if (process.env.CV_AI_PROFILING_ENABLED !== "true") {
     return NextResponse.json({ ok: true, skipped: "disabled" }, { status: 200 });
   }
-  if (!env.OPENAI_API_KEY) {
-    return NextResponse.json({ ok: true, skipped: "no model key" }, { status: 200 });
-  }
+  if (!aiEnabled()) return NextResponse.json({ ok: true, skipped: "de assistent staat uit" }, { status: 200 });
+  const start = await aiReady();
+  if (!start.ready) return NextResponse.json({ ok: false, error: start.detail }, { status: 503 });
 
-  // Chefs with an own-uploaded, non-rejected CV (same selection as ingestCvs).
-  const rows = await db
-    .selectDistinct({ chefId: chefDocuments.chefId })
-    .from(chefDocuments)
-    .innerJoin(chefs, eq(chefs.id, chefDocuments.chefId))
-    .where(
-      and(
-        eq(chefDocuments.type, "cv"),
-        isNull(chefDocuments.deletedAt),
-        ne(chefDocuments.status, "rejected"),
-        isNull(chefs.deletedAt),
-        isNotNull(chefs.userId),
-        sql`${chefDocuments.uploadedBy} = ${chefs.userId}`,
-      ),
-    )
-    .limit(MAX_CHEFS);
-  const chefIds = rows.map((r) => r.chefId).filter(Boolean);
+  const chefIds = await chefsWithNewCv(MAX_CHEFS);
 
   let withCv = 0;
   let suggested = 0;
@@ -72,7 +55,14 @@ export async function GET(req: Request): Promise<Response> {
   for (const chefId of chefIds) {
     try {
       const extract = await extractChefProfileFromCv(chefId);
-      if (!extract) continue;
+      if (!extract.ok) {
+        if (extract.reason !== "failed") continue;
+        failed++;
+        // The model stopped halfway: then the rest gets nothing either.
+        const state = await aiReady();
+        if (state.ready) continue;
+        return NextResponse.json({ ok: false, error: state.detail, suggestionsWritten: suggested }, { status: 502 });
+      }
       withCv++;
       const { written } = await writeCvSuggestions(chefId, extract, null);
       suggested += written;

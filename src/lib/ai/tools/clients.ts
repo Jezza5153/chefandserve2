@@ -15,7 +15,7 @@ export const clientsHistory = defineTool({
   name: "clients.history",
   title: "Klant-overzicht (360)",
   description:
-    "Eén klant in cijfers: diensten (totaal, afgerond, open, komend), bezetting, gewerkte uren, besteed bedrag en marge in euro, vaste en losse chefs met de top, gegeven beoordelingen, en hoe snel ze uren aftekenen. Voor 'hoeveel besteedt klant X / welke chefs werken er / wat is hun marge'. Niet voor het korte oordeel (clients.health) of wat er over de klant genoteerd is (clients.dossier). Read-only.",
+    "Eén klant in cijfers: diensten (totaal, afgerond, open, komend), bezetting, gewerkte uren, omzet (wat de klant betaalt) en tariefmarge in euro, vaste en losse chefs met de top, gegeven beoordelingen, en hoe snel ze uren aftekenen. Voor 'hoeveel besteedt klant X / welke chefs werken er / wat verdienen we aan ze'. Niet voor het korte oordeel (clients.health) of wat er over de klant genoteerd is (clients.dossier). Read-only.",
   risk: "read",
   permission: { resource: "clients", action: "read" },
   input: z.object({ clientId: clientIdField }),
@@ -35,7 +35,7 @@ export const clientsHealth = defineTool({
   name: "clients.health",
   title: "Is dit een goede klant? (verdict)",
   description:
-    "Een kort oordeel over één klant: sterk, goed of vraagt aandacht, met de sterke punten (volume, marge, vaste chefs, snel tekenen) en de aandachtspunten (negatieve marge, openstaande handtekeningen, geen nieuwe diensten, geen feedback). Voor 'is dit een goede klant'. Niet voor de cijfers zelf (clients.history) of een lijst van klanten die geld kosten (clients.loss_making). Read-only.",
+    "Een kort oordeel over één klant: sterk, goed of vraagt aandacht, met de sterke punten (volume, tariefmarge, vaste chefs, snel tekenen) en de aandachtspunten (negatieve tariefmarge, openstaande handtekeningen, geen nieuwe diensten, geen feedback). Voor 'is dit een goede klant'. Niet voor de cijfers zelf (clients.history) of een lijst van klanten die geld kosten (clients.loss_making). Read-only.",
   risk: "read",
   permission: { resource: "clients", action: "read" },
   input: z.object({ clientId: clientIdField }),
@@ -44,7 +44,7 @@ export const clientsHealth = defineTool({
     if (!data) throw new Error("deze klant bestaat niet (meer)");
     const v = data.verdict;
     return {
-      data: { verdict: v, signals: { completedShifts: data.summary.completedShifts, marginCents: data.summary.marginCents, pendingSignoff: data.summary.pendingSignoff } },
+      data: { verdict: v, signals: { completedShifts: data.summary.completedShifts, tariefmargeEur: Math.round(data.summary.marginCents / 100), pendingSignoff: data.summary.pendingSignoff } },
       summary:
         `${v.headline}. ${v.summary}` +
         (v.watchpoints.length ? ` Aandacht: ${v.watchpoints.join("; ")}.` : "") +

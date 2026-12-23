@@ -76,7 +76,7 @@ export const chefsTrends = defineTool({
   name: "chefs.trends",
   title: "Trend & churn-risico van een chef",
   description:
-    "Hoe één chef zich de laatste weken ontwikkelt: kans op afhaken (geen, laag, let op, verhoogd) met de redenen, dagen sinds hij voor het laatst werkte, acceptatiegraad en beoordeling over 28 dagen, en het verschil per week in uren, marge en diensten. Voor 'dreigt chef X af te haken / hoe ontwikkelt hij zich'. Niet voor de lijst van alle stilgevallen chefs (chefs.at_risk) of het totaal van zijn werk (chefs.work_summary). Read-only.",
+    "Hoe één chef zich de laatste weken ontwikkelt: kans op afhaken (geen, laag, let op, verhoogd) met de redenen, dagen sinds hij voor het laatst werkte, acceptatiegraad en beoordeling over 28 dagen, en het verschil van de laatste 7 dagen met de 7 dagen ervoor in uren, tariefmarge en diensten. Voor 'dreigt chef X af te haken / hoe ontwikkelt hij zich'. Niet voor de lijst van alle stilgevallen chefs (chefs.at_risk) of het totaal van zijn werk (chefs.work_summary). Read-only.",
   risk: "read",
   permission: { resource: "chefs", action: "read" },
   input: z.object({ chefId: chefIdField }),
@@ -123,7 +123,10 @@ export const chefsEnrichFromCv = defineTool({
   // no money, no chef-visible change. Nothing is applied until the owner accepts.
   risk: "self",
   permission: { resource: "chefs", action: "write" },
-  input: z.object({ chefId: chefIdField }),
+  input: z.object({
+    chefId: chefIdField,
+    again: z.boolean().optional().describe("Alleen true als de gebruiker een CV dat al gelezen is nog eens wil laten lezen"),
+  }),
   run: async (input, ctx) => {
     if (!cvProfilingEnabled()) {
       return {
@@ -131,12 +134,10 @@ export const chefsEnrichFromCv = defineTool({
         summary: "CV-profielverrijking staat nog uit (CV_AI_PROFILING_ENABLED).",
       };
     }
-    const extract = await extractChefProfileFromCv(input.chefId);
-    if (!extract) {
-      return {
-        data: { cvFound: false },
-        summary: "Geen leesbaar CV gevonden voor deze chef (of het model staat uit).",
-      };
+    const extract = await extractChefProfileFromCv(input.chefId, { again: input.again });
+    if (!extract.ok) {
+      if (extract.reason === "failed") throw new Error(extract.message);
+      return { data: { gelezen: false }, summary: extract.message };
     }
     const { written, diffs } = await writeCvSuggestions(
       input.chefId,
@@ -220,7 +221,9 @@ export const chefsRequestProfileData = defineTool({
     channel: z.enum(["email", "whatsapp"]).optional().describe("email = de chef krijgt een mail, whatsapp = alleen genoteerd. Standaard email"),
   }),
   describeAction: (input) =>
-    `Chef ${input.chefId} per ${input.channel ?? "e-mail"} vragen om aan te vullen: ${input.fields.join(", ")}.`,
+    input.channel === "whatsapp"
+      ? `Noteren dat chef ${input.chefId} dit moet aanvullen: ${input.fields.join(", ")}. Er gaat niets naar de chef.`
+      : `Chef ${input.chefId} per e-mail vragen om aan te vullen: ${input.fields.join(", ")}.`,
   run: async (input, ctx) => {
     const res = await createProfileDataRequest({
       chefId: input.chefId,
@@ -231,7 +234,10 @@ export const chefsRequestProfileData = defineTool({
     if (!res.ok) throw new Error(res.error ?? "kon het verzoek niet versturen");
     return {
       data: { id: res.id, fields: input.fields },
-      summary: `Verzoek verstuurd — de chef is gevraagd om ${input.fields.length} ontbrekend(e) veld(en) aan te vullen.`,
+      summary:
+        input.channel === "whatsapp"
+          ? "Het verzoek is genoteerd. Er is niets verstuurd: app de chef zelf."
+          : `Verzoek verstuurd — de chef is gevraagd om ${input.fields.length} ontbrekend(e) veld(en) aan te vullen.`,
     };
   },
 });

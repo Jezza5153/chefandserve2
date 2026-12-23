@@ -11,18 +11,23 @@
  *   - the CV is framed as DATA, not instructions (prompt-injection guard);
  *   - output is constrained to a fixed schema + the REAL DB enums; anything
  *     outside the enums is dropped; free-text fields are re-redacted defensively;
- *   - degrades to null (never throws) so a worker/tool can continue.
+ *   - what went wrong with the CV, the storage or the model is in the answer, so a
+ *     worker/tool can say it and continue.
+ *
+ * Every CV costs a call, so it is read once. What came of it is in the audit log, by document.
  */
 import { createHash } from "node:crypto";
 
-import { and, desc, eq, isNull, ne } from "drizzle-orm";
+import { and, desc, eq, exists, inArray, isNotNull, isNull, ne, notExists, sql } from "drizzle-orm";
 import { z } from "zod";
 
 import { REDACTION_VERSION, redact } from "@/lib/ai/rag/redact";
 import { aiReady } from "@/lib/ai/read-model/assistant-ready";
 import { askForJson } from "@/lib/ai/runtime/provider";
+import { recordAuditCore } from "@/lib/audit";
 import { db } from "@/lib/db/client";
-import { chefDocuments, segmentEnum, vakniveauEnum } from "@/lib/db/schema";
+import { auditLog, chefDocuments, chefs, segmentEnum, vakniveauEnum } from "@/lib/db/schema";
+import { formatDutchDay } from "@/lib/dutch-time";
 import { getObjectBytes, r2IsConfigured } from "@/lib/r2";
 
 const VAK = vakniveauEnum.enumValues as readonly string[];
@@ -38,10 +43,16 @@ export type CvExtractedFields = {
 };
 
 export type CvExtractResult = {
+  documentId: string;
   sourceHash: string;
   confidence: number;
   fields: CvExtractedFields;
 };
+
+/** `failed`: it is not about this CV, so trying again later can work. */
+export type CvReading =
+  | ({ ok: true } & CvExtractResult)
+  | { ok: false; reason: "no_cv" | "unreadable" | "already_read" | "failed"; message: string };
 
 /** Validates the model's JSON against the REAL enums; drops anything invalid. */
 const ResultSchema = z.object({
@@ -78,28 +89,58 @@ function hashOf(text: string): string {
   return createHash("sha256").update(`v${REDACTION_VERSION}|${text}`).digest("hex");
 }
 
-/** Fetch the chef's latest non-rejected CV bytes from R2, or null. */
-async function loadCvText(chefId: string): Promise<string | null> {
-  if (!r2IsConfigured()) return null;
-  const [doc] = await db
-    .select({ r2Key: chefDocuments.r2Key })
+/** The CV that counts for a chef: the last one that was not deleted or rejected. */
+const usableCv = and(eq(chefDocuments.type, "cv"), isNull(chefDocuments.deletedAt), ne(chefDocuments.status, "rejected"));
+
+/** The lines in the audit log of a CV that was read, with or without something in it. */
+const READ = "ai.cv_suggestions_written"; // by writeCvSuggestions()
+const UNREADABLE = "ai.cv_unreadable";
+const readingOf = (chefId: unknown, documentId: unknown) =>
+  and(
+    eq(auditLog.resource, "chefs"),
+    sql`${auditLog.resourceId} = ${chefId}`,
+    inArray(auditLog.action, [READ, UNREADABLE]),
+    sql`${auditLog.after}->>'documentId' = ${documentId}`,
+  );
+
+/** Chefs who uploaded a CV themselves and whose last CV was never read, newest first. */
+export async function chefsWithNewCv(limit: number): Promise<string[]> {
+  const last = db
+    .selectDistinctOn([chefDocuments.chefId], {
+      id: chefDocuments.id,
+      chefId: chefDocuments.chefId,
+      createdAt: chefDocuments.createdAt,
+    })
     .from(chefDocuments)
+    .where(usableCv)
+    .orderBy(chefDocuments.chefId, desc(chefDocuments.createdAt))
+    .as("last_cv");
+  const rows = await db
+    .select({ chefId: last.chefId })
+    .from(last)
+    .innerJoin(chefs, eq(chefs.id, last.chefId))
     .where(
       and(
-        eq(chefDocuments.chefId, chefId),
-        eq(chefDocuments.type, "cv"),
-        isNull(chefDocuments.deletedAt),
-        ne(chefDocuments.status, "rejected"),
+        isNull(chefs.deletedAt),
+        isNotNull(chefs.userId),
+        exists(
+          db
+            .select({ id: chefDocuments.id })
+            .from(chefDocuments)
+            .where(and(usableCv, eq(chefDocuments.chefId, chefs.id), eq(chefDocuments.uploadedBy, chefs.userId))),
+        ),
+        notExists(db.select({ id: auditLog.id }).from(auditLog).where(readingOf(last.chefId, last.id))),
       ),
     )
-    .orderBy(desc(chefDocuments.createdAt))
-    .limit(1);
-  if (!doc?.r2Key) return null;
+    .orderBy(desc(last.createdAt))
+    .limit(limit);
+  return rows.map((r) => r.chefId);
+}
 
+/** The text of a PDF. Null: there is none in it, such as a photo or a scan. */
+async function textOf(bytes: Uint8Array): Promise<string | null> {
+  const { extractText, getDocumentProxy } = await import("unpdf");
   try {
-    const bytes = await getObjectBytes(doc.r2Key);
-    if (!bytes) return null;
-    const { extractText, getDocumentProxy } = await import("unpdf");
     const pdf = await getDocumentProxy(new Uint8Array(bytes));
     const { text } = await extractText(pdf, { mergePages: true });
     const raw = (Array.isArray(text) ? text.join("\n") : (text ?? "")).trim();
@@ -136,17 +177,48 @@ const JSON_SCHEMA = {
   },
 } as const;
 
-export async function extractChefProfileFromCv(
-  chefId: string,
-): Promise<CvExtractResult | null> {
-  if (!(await aiReady()).ready) return null;
+const no = (reason: Exclude<CvReading, { ok: true }>["reason"], message: string): CvReading => ({ ok: false, reason, message });
+const NO_TEXT = "In het CV staat geen tekst die ik kan lezen, bijvoorbeeld omdat het een foto of scan is. Vraag om een pdf met tekst.";
 
-  const rawText = await loadCvText(chefId);
-  if (!rawText) return null;
+/** Read the last CV of a chef. One that was read before only with `again`. */
+export async function extractChefProfileFromCv(chefId: string, { again = false } = {}): Promise<CvReading> {
+  const state = await aiReady();
+  if (!state.ready) return no("failed", state.detail);
+  if (!r2IsConfigured()) return no("failed", "De bestandsopslag is niet ingesteld, dus het CV is niet te openen.");
 
-  const redacted = redact(rawText).text.slice(0, MAX_CV_CHARS);
-  if (!redacted.trim()) return null;
-  const sourceHash = hashOf(redacted);
+  const [doc] = await db
+    .select({ id: chefDocuments.id, r2Key: chefDocuments.r2Key })
+    .from(chefDocuments)
+    .where(and(usableCv, eq(chefDocuments.chefId, chefId)))
+    .orderBy(desc(chefDocuments.createdAt))
+    .limit(1);
+  if (!doc?.r2Key) return no("no_cv", "Deze chef heeft geen CV in zijn dossier.");
+
+  if (!again) {
+    const [before] = await db
+      .select({ action: auditLog.action, at: auditLog.createdAt })
+      .from(auditLog)
+      .where(readingOf(chefId, doc.id))
+      .orderBy(desc(auditLog.createdAt))
+      .limit(1);
+    if (before?.action === UNREADABLE) return no("unreadable", NO_TEXT);
+    if (before) {
+      const day = formatDutchDay(before.at, { day: "numeric", month: "long", year: "numeric" });
+      return no("already_read", `Dit CV is al gelezen, op ${day}. Wat eruit kwam staat op de chefpagina.`);
+    }
+  }
+
+  const bytes = await getObjectBytes(doc.r2Key).catch((err: unknown) => {
+    console.error("[ai] CV not fetched:", err instanceof Error ? err.message : err);
+    return null;
+  });
+  if (!bytes) return no("failed", "Het CV is nu niet op te halen uit de bestandsopslag. Probeer het later opnieuw.");
+
+  const redacted = redact((await textOf(bytes)) ?? "").text.slice(0, MAX_CV_CHARS);
+  if (!redacted.trim()) {
+    await recordAuditCore({ userId: null, action: UNREADABLE, resource: "chefs", resourceId: chefId, after: { documentId: doc.id } });
+    return no("unreadable", NO_TEXT);
+  }
 
   const userMsg =
     `Toegestane vakniveaus: ${VAK.join(", ")}.\n` +
@@ -158,11 +230,13 @@ export async function extractChefProfileFromCv(
       await askForJson({ job: "cv", systemPrompt: SYSTEM_PROMPT, question: userMsg, schema: JSON_SCHEMA }),
     );
   } catch {
-    return null;
+    return no("failed", "Het taalmodel kon het CV nu niet lezen. Er is niets veranderd. Probeer het later opnieuw.");
   }
 
   return {
-    sourceHash,
+    ok: true,
+    documentId: doc.id,
+    sourceHash: hashOf(redacted),
     confidence: parsed.confidence,
     fields: {
       vakniveau: parsed.vakniveau,

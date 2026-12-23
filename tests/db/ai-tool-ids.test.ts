@@ -5,53 +5,39 @@ import { test } from "node:test";
 import { eq } from "drizzle-orm";
 import type { ZodTypeAny } from "zod";
 
-import { executeTool } from "@/lib/ai/runtime/execute";
-import { buildRegistry } from "@/lib/ai/tools";
-import { buildChefRegistry, buildClientRegistry } from "@/lib/ai/tools/portal-index";
-import type { AiActor, AnyTool, ToolContext } from "@/lib/ai/types";
+import type { ToolContext } from "@/lib/ai/types";
 import { db } from "@/lib/db/client";
 import {
+  agendaEvents,
+  chefDocuments,
+  chefExpenseClaims,
+  chefInvoices,
   chefs,
   chefSubmissions,
+  chefVacationRequests,
   clients,
+  clientMetricsDaily,
   clientShiftChangeRequests,
   clientSubmissions,
   escalations,
   inboxes,
   invoices,
+  privacyRequests,
   profileChangeRequests,
+  ratings,
   shiftHours,
 } from "@/lib/db/schema";
-import { CATALOG } from "@/lib/rbac/catalog";
+import { amsterdamDayKey } from "@/lib/dutch-time";
 
 import { useDatabase } from "../_support/db";
-import { makeHours, makeJob, makePlacement, makeShift, signIn } from "../_support/factories";
+import { makeChef, makeClient, makeHours, makeJob, makePlacement, makeShift } from "../_support/factories";
 import { mails } from "../_support/preload";
+import { actor, ask, refusal, tools } from "./_tools";
 
 useDatabase();
 
-const lists = [buildRegistry(), buildChefRegistry(), buildClientRegistry()];
-const tools = new Map<string, AnyTool>(lists.flatMap((r) => r.list()).map((t) => [t.name, t]));
-
-async function actor(subject?: AiActor["subject"]): Promise<ToolContext> {
-  const user = await signIn({ role: "owner" });
-  const effectivePerms = new Set(CATALOG.map((p) => p.key));
-  return {
-    channel: "dashboard",
-    actor: { requestedByUserId: user.id, requestedByRole: "owner", paServiceUserId: user.id, effectivePerms, ...(subject ? { subject } : {}) },
-  };
-}
-
-/** Use a tool the way the assistant does, and say yes when it asks. */
-async function use<T = Record<string, unknown>>(name: string, input: object, ctx: ToolContext): Promise<T> {
-  const opts = { auditSink: async () => {}, confirmSecret: "test-secret" };
-  let result = await executeTool(tools.get(name)!, input, ctx, opts);
-  if (result.status === "needs_confirmation") {
-    result = await executeTool(tools.get(name)!, input, { ...ctx, confirmation: result.confirmation.token }, opts);
-  }
-  assert.equal(result.status, "ok", `${name}: ${JSON.stringify(result)}`);
-  return JSON.parse(JSON.stringify((result as { data: unknown }).data)) as T;
-}
+/** The data of an answer, as the model reads it. */
+const use = async <T = Record<string, unknown>>(name: string, input: object, ctx: ToolContext) => (await ask<T>(name, input, ctx)).data;
 
 /** One of everything that has an id. */
 async function makeWorld(ctx: ToolContext) {
@@ -89,16 +75,6 @@ async function makeWorld(ctx: ToolContext) {
   } as Record<string, string | RegExp | Record<string, string>>;
 }
 
-/** These fields do not name their lookup yet. Take one off the list when its tool does. */
-const LOOKUP_OF_BARE_FIELD: Record<string, string> = {
-  "placements.propose.shiftId": "shifts.find",
-  "placements.propose.chefId": "chefs.find",
-  "placements.confirm.placementId": "shifts.detail",
-  "placements.cancel.placementId": "shifts.detail",
-  "placements.complete.placementId": "shifts.detail",
-  "shifts.create.clientId": "clients.find",
-};
-
 test("every id a tool asks for is given by the lookup it names", async () => {
   const ctx = await actor();
   const world = await makeWorld(ctx);
@@ -115,7 +91,7 @@ test("every id a tool asks for is given by the lookup it names", async () => {
     for (const [field, zod] of Object.entries((tool.input as unknown as { shape: Record<string, ZodTypeAny> }).shape)) {
       if (!/Id$|^id$/.test(field)) continue;
       const path = `${tool.name}.${field}`;
-      const named = [...(zod.description ?? LOOKUP_OF_BARE_FIELD[path] ?? "").matchAll(/\b[a-z_]+\.[a-z_]+\b/g)].map(([n]) => n);
+      const named = [...(zod.description ?? "").matchAll(/\b[a-z_]+\.[a-z_]+\b/g)].map(([n]) => n);
       assert.ok(named.length > 0, `${path} does not say where the id comes from`);
       for (const lookup of named) {
         const wanted = world[lookup];
@@ -140,14 +116,16 @@ test("a new application can be found and turned into a profile", async () => {
     .insert(clientSubmissions)
     .values({ externalId: "k1", rawPayload: {}, companyName: "Nieuw Hotel", email: "hotel@test.invalid" });
 
-  type Open = { submissionId: string; kind: "chef" | "client"; naam: string };
-  const { omzetten } = await use<{ omzetten: Open[] }>("intake.list", {}, ctx);
-  assert.deepEqual(omzetten.map(({ kind, naam }) => [kind, naam]), [["chef", "Nieuwe Chef"], ["client", "Nieuw Hotel"]]);
-  for (const { submissionId, kind } of omzetten) await use("intake.convert", { submissionId, kind }, ctx);
+  type Open = { submissionId: string; kind: "chef" | "client"; naam?: string; bedrijf?: string };
+  type Intake = { chefs: Open[]; klanten: Open[] };
+  const { chefs: people, klanten } = await use<Intake>("intake.list", {}, ctx);
+  assert.deepEqual([...people, ...klanten].map((o) => [o.kind, o.naam ?? o.bedrijf]), [["chef", "Nieuwe Chef"], ["client", "Nieuw Hotel"]]);
+  for (const { submissionId, kind } of [...people, ...klanten]) await use("intake.convert", { submissionId, kind }, ctx);
 
   assert.deepEqual((await db.select().from(chefs)).map((c) => c.fullName), ["Nieuwe Chef"]);
   assert.deepEqual((await db.select().from(clients)).map((c) => c.companyName), ["Nieuw Hotel"]);
-  assert.deepEqual((await use<{ omzetten: Open[] }>("intake.list", {}, ctx)).omzetten, []);
+  const left = await use<Intake>("intake.list", {}, ctx);
+  assert.deepEqual([left.chefs, left.klanten], [[], []]);
 });
 
 test("two applications with the same name can be told apart", async () => {
@@ -160,9 +138,9 @@ test("two applications with the same name can be told apart", async () => {
   await db.insert(chefSubmissions).values({ ...values, externalId: "c2", createdAt: new Date("2026-12-14T10:00:00Z") });
 
   type Open = { submissionId: string; aangevraagd: string };
-  const { omzetten } = await use<{ omzetten: Open[] }>("intake.list", {}, ctx);
-  assert.deepEqual(omzetten.map((o) => o.aangevraagd), ["maandag 14 december", "dinsdag 1 december"]);
-  assert.equal(omzetten[1]!.submissionId, old!.id);
+  const { chefs: people } = await use<{ chefs: Open[] }>("intake.list", {}, ctx);
+  assert.deepEqual(people.map((o) => o.aangevraagd), ["maandag 14 december", "dinsdag 1 december"]);
+  assert.equal(people[1]!.submissionId, old!.id);
 });
 
 test("a client opens its own shift from its own list, and never sees another's", async () => {
@@ -186,11 +164,7 @@ test("a client opens its own shift from its own list, and never sees another's",
   const detail = await use<{ team: { chef: string }[] }>("onze.dienst_detail", { shiftId: diensten[0]!.shiftId }, ctx);
   assert.equal(detail.team[0]!.chef, mine.chef.fullName);
 
-  const refused = await executeTool(tools.get("onze.dienst_detail")!, { shiftId: other.shift.id }, ctx, {
-    auditSink: async () => {},
-    confirmSecret: "test-secret",
-  });
-  assert.equal(refused.status, "error");
+  await refusal("onze.dienst_detail", { shiftId: other.shift.id }, ctx);
 });
 
 test("from a shift the assistant can remind the one who still has to sign", async () => {
@@ -223,8 +197,8 @@ test("an open emergency leads to the chefs who can take over", async () => {
   await db.insert(escalations).values({ shiftId: shift.id, kind: "unassigned_soon", reason: "Nog niemand" });
   const ctx = await actor();
 
-  const { escalations: open } = await use<{ escalations: { shiftId: string }[] }>("escalations.list", {}, ctx);
-  assert.equal(open[0]!.shiftId, shift.id);
+  const { escalations: open } = await use<{ escalations: { shiftId: string; clientId: string }[] }>("escalations.list", {}, ctx);
+  assert.deepEqual([open[0]!.shiftId, open[0]!.clientId], [shift.id, client.id]);
   await use("shifts.suggest_chefs", { shiftId: open[0]!.shiftId }, ctx);
 });
 
@@ -251,6 +225,141 @@ test("an open invoice and a shift that ran over carry the ids behind them", asyn
 
   const open = await use<{ invoices: { invoiceId: string; clientId: string }[] }>("invoicing.open", {}, ctx);
   assert.deepEqual(open.invoices.map((i) => [i.invoiceId, i.clientId]), [[invoice!.id, client.id]]);
-  const ran = await use<{ items: { shiftId: string; placementId: string }[] }>("reports.planned_vs_actual", {}, ctx);
-  assert.deepEqual(ran.items.map((i) => [i.shiftId, i.placementId]), [[shift.id, placement.id]]);
+  type Ran = { shiftId: string; placementId: string; chefId: string; clientId: string };
+  const ran = await use<{ items: Ran[] }>("reports.planned_vs_actual", {}, ctx);
+  assert.deepEqual(ran.items.map((i) => [i.shiftId, i.placementId, i.chefId, i.clientId]), [[shift.id, placement.id, chef.id, client.id]]);
+});
+
+test("a shift that stays open and a low rating carry the id of the client", async () => {
+  const { client, chef, placement } = await makeJob({ placement: { status: "completed" } });
+  await db.insert(ratings).values({ placementId: placement.id, chefId: chef.id, clientId: client.id, stars: 1 });
+  const day = 86_400_000;
+  const open = await makeShift({ clientId: client.id, startsAt: new Date(Date.now() + 3 * day), createdAt: new Date(Date.now() - 3 * day) });
+  type Found = { staleOpenShifts: { shiftId: string; clientId: string }[]; lowRatings: { chefId: string; clientId: string }[] };
+  const found = await use<Found>("watchdog.findings", {}, await actor());
+  assert.deepEqual(found.staleOpenShifts.map((s) => [s.shiftId, s.clientId]), [[open.id, client.id]]);
+  assert.deepEqual(found.lowRatings.map((r) => [r.chefId, r.clientId]), [[chef.id, client.id]]);
+});
+
+test("a list that names a chef, client, shift or request gives its id too", async () => {
+  const day = 86_400_000;
+  const ago = (days: number) => new Date(Date.now() - days * day);
+  // Two shifts of months ago: one not billed yet, and one the client still has to sign for.
+  const { client, chef, shift, placement } = await makeJob({ shift: { startsAt: ago(60), status: "completed" }, placement: { status: "completed" } });
+  const ids = { clientId: client.id, chefId: chef.id };
+  const row = { ...ids, shiftId: shift.id, placementId: placement.id };
+  const hours = await makeHours({ ...row, adminApprovedAt: ago(20) });
+  await db
+    .insert(clientMetricsDaily)
+    .values({ clientId: client.id, snapshotDate: amsterdamDayKey(ago(20)), spendCents: 100, chefPayCents: 150, marginCents: -50 });
+  const last = await makeShift({ clientId: client.id, startsAt: ago(50), status: "completed" });
+  const lastPlacement = await makePlacement({ shiftId: last.id, chefId: chef.id, status: "completed" });
+  await makeHours({ ...ids, shiftId: last.id, placementId: lastPlacement.id, status: "submitted", submittedAt: ago(9) });
+  // Tomorrow: a shift with a free place, a request for it, and a chef whose certificate runs out.
+  const next = await makeShift({ clientId: client.id, startsAt: ago(-1), headcount: 2 });
+  const other = await makeChef();
+  await makePlacement({ shiftId: next.id, chefId: other.id, status: "confirmed" });
+  await db.insert(chefDocuments).values({ chefId: other.id, type: "certificate", filename: "haccp.pdf", r2Key: "chefs/haccp.pdf", expiresAt: ago(-10) });
+  await db.insert(clientShiftChangeRequests).values({ shiftId: next.id, clientId: client.id, kind: "change", reason: "Later" });
+  const [privacy] = await db.insert(privacyRequests).values({ type: "access", requesterEmail: "vraag@test.invalid", dueDate: ago(-30) }).returning();
+  await db.insert(agendaEvents).values({ type: "follow_up", title: "Bellen", startsAt: new Date(), linkedChefId: chef.id, linkedClientId: client.id });
+  const ctx = await actor();
+
+  const lists: [tool: string, input: object, wanted: Record<string, string>][] = [
+    ["shifts.find", {}, { shiftId: next.id, clientId: client.id }],
+    ["clients.shift_requests", {}, { shiftId: next.id, clientId: client.id }],
+    ["agenda.vandaag", {}, ids],
+    ["documents.expiring", {}, { chefId: other.id }],
+    ["privacy.list_requests", {}, { requestId: privacy!.id }],
+    ["clients.loss_making", {}, { clientId: client.id }],
+    ["clients.signoff_backlog", {}, { clientId: client.id }],
+    ["invoicing.unbilled", {}, { clientId: client.id }],
+    ["chefs.at_risk", {}, { chefId: chef.id }],
+    ["shifts.margin", { shiftId: next.id }, { clientId: client.id }],
+    ["hours.detail", { hoursId: hours.id }, { ...ids, shiftId: shift.id }],
+    ["risks.scan", {}, { shiftId: next.id, clientId: client.id, chefId: other.id }],
+  ];
+  for (const [tool, input, wanted] of lists) {
+    const answer = JSON.stringify(await use(tool, input, ctx));
+    for (const [field, id] of Object.entries(wanted)) assert.ok(answer.includes(id), `${tool} gives no ${field}: ${answer}`);
+  }
+});
+
+test("the work of today leads on to the client, the chef and the shift", async () => {
+  const hour = 3_600_000;
+  const { client, chef, shift, placement } = await makeJob({
+    shift: { startsAt: new Date(Date.now() + 20 * hour), headcount: 3 },
+    placement: { status: "accepted" },
+  });
+  const asked = await makeChef();
+  const proposal = await makePlacement({ shiftId: shift.id, chefId: asked.id, status: "proposed" });
+  await db.insert(clientShiftChangeRequests).values({ shiftId: shift.id, clientId: client.id, kind: "change", reason: "Later" });
+  const ctx = await actor();
+
+  type Row = { shiftId: string; clientId: string; chefId?: string; placementId?: string };
+  const here = { shiftId: shift.id, clientId: client.id };
+  const only = ({ shiftId, clientId, chefId, placementId }: Row) =>
+    JSON.parse(JSON.stringify({ shiftId, clientId, chefId, placementId })) as object;
+  type Cockpit = Record<"open48h" | "toConfirm" | "awaitingChef" | "pendingChangeRequests", Row[]> & { topMatch: { shift: Row } };
+  const cockpit = await use<Cockpit>("planner.cockpit", {}, ctx);
+  assert.deepEqual(cockpit.open48h.map(only), [here]);
+  assert.deepEqual(only(cockpit.topMatch.shift), here);
+  assert.deepEqual(cockpit.toConfirm.map(only), [{ ...here, chefId: chef.id, placementId: placement.id }]);
+  assert.deepEqual(cockpit.awaitingChef.map(only), [{ ...here, chefId: asked.id, placementId: proposal.id }]);
+  assert.deepEqual(cockpit.pendingChangeRequests.map(only), [here]);
+  assert.deepEqual((await use<Cockpit>("shifts.open_soon", {}, ctx)).open48h.map(only), [here]);
+});
+
+test("the figures of a chef name his clients with their id, and the other way round", async () => {
+  const { client, chef, shift, placement } = await makeJob({ shift: { status: "completed" }, placement: { status: "completed" } });
+  const ids = { shiftId: shift.id, chefId: chef.id, clientId: client.id };
+  await makeHours({ ...ids, placementId: placement.id });
+  await db.insert(ratings).values({ ...ids, placementId: placement.id, stars: 5 });
+  const again = await makeShift({ clientId: client.id, status: "completed" });
+  await makePlacement({ shiftId: again.id, chefId: chef.id, status: "completed" });
+  const ctx = await actor();
+
+  type Named = { clientId?: string; chefId?: string }[];
+  const work = await use<{ topClients: Named }>("chefs.work_summary", { chefId: chef.id }, ctx);
+  const said = await use<{ recent: Named }>("chefs.feedback", { chefId: chef.id }, ctx);
+  const earned = await use<{ earningsPerClient: Named }>("chefs.intel_snapshot", { chefId: chef.id }, ctx);
+  for (const list of [work.topClients, said.recent, earned.earningsPerClient]) assert.deepEqual(list.map((c) => c.clientId), [client.id]);
+  const here = await use<{ topChefs: Named }>("clients.history", { clientId: client.id }, ctx);
+  const regulars = await use<{ repeatChefs: Named }>("clients.intel_snapshot", { clientId: client.id }, ctx);
+  for (const list of [here.topChefs, regulars.repeatChefs]) assert.deepEqual(list.map((c) => c.chefId), [chef.id]);
+
+  // Two clients with one name are one line in the figures, so there is no id to give.
+  const namesake = await makeClient({ companyName: client.companyName });
+  const there = await makeShift({ clientId: namesake.id, status: "completed" });
+  await makePlacement({ shiftId: there.id, chefId: chef.id, status: "completed" });
+  const both = await use<{ topClients: Named }>("chefs.work_summary", { chefId: chef.id }, ctx);
+  assert.deepEqual(both.topClients.map((c) => c.clientId), [null]);
+});
+
+test("money that waits for a chef leads to that chef", async () => {
+  const chef = await makeChef();
+  await db.insert(chefInvoices).values({ chefId: chef.id, amountCents: 100, status: "submitted" });
+  await db.insert(chefVacationRequests).values({ chefId: chef.id, kind: "payout", status: "pending" });
+  await db.insert(chefExpenseClaims).values({ chefId: chef.id, category: "parkeren", amountCents: 100, status: "pending" });
+  type Waits = Record<"chefInvoices" | "vacation" | "expenses", { chefId: string }[]>;
+  const waits = await use<Waits>("chefs.uitbetalingen", {}, await actor());
+  for (const list of [waits.chefInvoices, waits.vacation, waits.expenses]) assert.deepEqual(list.map((r) => r.chefId), [chef.id]);
+});
+
+test("the shifts that stay open are the ones that still miss a chef", async () => {
+  const day = 86_400_000;
+  const client = await makeClient();
+  const posted = (headcount: number, inDays: number) =>
+    makeShift({ clientId: client.id, headcount, startsAt: new Date(Date.now() + inDays * day), createdAt: new Date(Date.now() - 3 * day) });
+  const place = async (shiftId: string, ...statuses: ("confirmed" | "completed" | "accepted")[]) => {
+    for (const status of statuses) await makePlacement({ shiftId, chefId: (await makeChef()).id, status });
+  };
+  // More full ones than the list is long, all of them sooner.
+  for (let i = 0; i < 10; i++) await place((await posted(1, 1)).id, "confirmed");
+  await place((await posted(2, 2)).id, "confirmed", "completed");
+  const half = await posted(3, 3);
+  await place(half.id, "completed", "accepted");
+  type Found = { staleOpenShifts: { shiftId: string; openSlots: number }[] };
+  const found = await use<Found>("watchdog.findings", {}, await actor());
+  assert.deepEqual(found.staleOpenShifts.map((s) => [s.shiftId, s.openSlots]), [[half.id, 2]]);
 });

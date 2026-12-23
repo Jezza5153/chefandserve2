@@ -1,6 +1,6 @@
 /**
  * Memory tools — Maarten teaches the assistant facts/preferences it then uses automatically
- * (they're injected into the system prompt every turn via ownerMemoryPromptBlock). risk
+ * (they go along with his questions, see aboutBlock in runtime/turn.ts). risk
  * "self" for remember/forget (his own knowledge, no confirm); "read" for list. permission
  * null (owner-only channel, not an RBAC resource).
  */

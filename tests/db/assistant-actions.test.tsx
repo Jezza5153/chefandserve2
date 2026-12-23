@@ -2,16 +2,17 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
-import { eq } from "drizzle-orm";
+import { eq, sql } from "drizzle-orm";
 
-import { runAgent } from "@/lib/ai/runtime/agent";
 import { recordAiFailure } from "@/lib/ai/circuit-breaker";
 import { rememberSupplierBlock } from "@/lib/ai/supplier-block";
+import { rememberFact } from "@/lib/ai/read-model/owner-memory";
+import { createOwnerReminder } from "@/lib/ai/read-model/owner-reminders";
 import { prepareAction } from "@/lib/ai/runtime/action-card";
 import { buildRegistry } from "@/lib/ai/tools";
 import { db } from "@/lib/db/client";
 import {
-  aiConversations,
+  aiActions,
   auditLog,
   businessSettings,
   chefs,
@@ -26,6 +27,7 @@ import {
 } from "@/lib/db/schema";
 import { env } from "@/lib/env";
 
+import { calls, says, type Block } from "../../scripts/lib/fake-claude";
 import { useDatabase } from "../_support/db";
 import { makeChef, makeClient, makeHours, makeJob, makePlacement, makeShift, makeUser, signIn } from "../_support/factories";
 import { login, mails, mailService } from "../_support/preload";
@@ -36,24 +38,27 @@ useDatabase();
 const UUID = /[0-9a-f]{8}-[0-9a-f]{4}-/;
 const body = "Beste relatie,\n\nMorgen komt er een andere chef.\n\nGroet";
 
-/** The owner asks for a mail to a client; the assistant puts it ready. */
-async function mailReady(t: Parameters<typeof assistantOn>[0], more: Partial<typeof env> = {}) {
+/** The owner asks for a mail to a client; the assistant puts it ready. `next` is what it says after that. */
+async function mailReady(t: Parameters<typeof assistantOn>[0], next: string[] = ["Goed."], more: Partial<typeof env> = {}) {
   const client = await makeClient({ companyName: "Hotel Noord", email: "planning@noord.test.invalid" });
-  const calls = assistantOn(
-    t,
-    [{ tools: [["email.send_to_client", { clientId: client.id, clientName: "Hotel Zuid", subject: "Morgen", body }]] }, "Goed."],
-    more,
-  );
-  await signIn({ role: "owner" });
+  const input = { clientId: client.id, clientName: "Hotel Zuid", subject: "Morgen", body };
+  const claude = assistantOn(t, [calls("email__send_to_client", input), ...next.map(says)], more);
+  const owner = await signIn({ role: "owner" });
   const reply = await send({ text: "Mail Hotel Zuid over morgen" });
-  return { client, calls, reply, action: reply.actions![0]! };
+  return { client, owner, claude, reply, action: reply.actions![0]! };
 }
+/** The outcome, after which the assistant went on with "Goed." */
+const outcomeOf = (reply: Awaited<ReturnType<typeof decide>>) => {
+  const [outcome, next] = reply.messages!.slice(-2).map((m) => m.content);
+  assert.equal(next, "Goed.");
+  return outcome!;
+};
 
 test("the card shows who really gets the mail, and the whole text", async (t) => {
-  const { reply, action } = await mailReady(t);
+  const { owner, reply, action } = await mailReady(t);
   assert.equal(reply.actions!.length, 1);
   assert.equal(action.card.title, "Mail naar Hotel Noord");
-  assert.deepEqual(action.card.recipients, ["Hotel Noord <planning@noord.test.invalid>", "Kopie: owner@test.invalid"]);
+  assert.deepEqual(action.card.recipients, ["Hotel Noord <planning@noord.test.invalid>", `Kopie: ${owner.email}`]);
   assert.equal(action.card.text, body);
   // The name the model made up is nowhere, also not in what is carried out.
   assert.ok(!JSON.stringify(reply.actions).includes("Zuid"));
@@ -63,7 +68,7 @@ test("the card shows who really gets the mail, and the whole text", async (t) =>
   const done = await decide(action.id, "approve");
   assert.equal(mails.length, 1);
   assert.deepEqual(mails[0]!.to, ["planning@noord.test.invalid"]);
-  assert.ok(!JSON.stringify(done.messages!.at(-1)).includes("Zuid"));
+  assert.ok(!JSON.stringify(done.messages!.slice(1)).includes("Zuid"));
   assert.deepEqual(done.actions, []);
 });
 
@@ -78,9 +83,8 @@ test("two clicks at the same moment send one mail, and a later click only shows 
 });
 
 test("approving works without a key, without budget and during an outage", async (t) => {
-  const { action, calls } = await mailReady(t);
-  const asked = calls.length;
-  settings(t, { OPENAI_API_KEY: undefined, AI_DAILY_BUDGET_USD: "1" });
+  const { action, claude } = await mailReady(t, []);
+  settings(t, { ANTHROPIC_API_KEY: undefined, AI_DAILY_BUDGET_USD: "1" });
   const today = new Date().toISOString().slice(0, 10);
   await db
     .insert(businessSettings)
@@ -92,11 +96,11 @@ test("approving works without a key, without budget and during an outage", async
   const done = await decide(action.id, "approve");
   assert.equal(done.status, 200);
   assert.equal(mails.length, 1);
-  assert.equal(calls.length, asked);
+  assert.equal(claude.requests.length, 1);
 });
 
 test("cancelling works while the credit is used up, and nothing can be approved afterwards", async (t) => {
-  const { action } = await mailReady(t);
+  const { action } = await mailReady(t, []);
   await rememberSupplierBlock("no_credit");
   assert.deepEqual((await open()).actions!.map((a) => a.id), [action.id]);
   const cancelled = await decide(action.id, "cancel");
@@ -110,7 +114,7 @@ test("asking something else cancels what was waiting", async (t) => {
   const { action } = await mailReady(t);
   const next = await send({ text: "Laat maar. Wie werkt er morgen?" });
   assert.deepEqual(next.actions, []);
-  assert.ok(next.messages!.some((m) => m.content === "Niet uitgevoerd: Mail naar Hotel Noord."));
+  assert.ok(next.messages!.some((m) => m.content === "Geannuleerd: Mail naar Hotel Noord. Er is niets uitgevoerd."));
   await decide(action.id, "approve");
   assert.equal(mails.length, 0);
 });
@@ -118,12 +122,12 @@ test("asking something else cancels what was waiting", async (t) => {
 test("only the person who asked can decide, with the rights of this moment", async (t) => {
   const { action } = await mailReady(t);
   await db.delete(rolePermissions);
-  assert.match((await decide(action.id, "approve")).messages!.at(-1)!.content, /^Je hebt geen rechten voor/);
+  assert.match(outcomeOf(await decide(action.id, "approve")), /^Je hebt geen rechten voor/);
   assert.equal(mails.length, 0);
 });
 
 test("an action belongs to the chat it was prepared in, also when somebody changes jobs", async (t) => {
-  const { action } = await mailReady(t, { AI_AUDIENCE: "owner,planner" });
+  const { action } = await mailReady(t, [], { AI_AUDIENCE: "owner,planner" });
   const { user } = login.session as { user: { roles: string[] } };
   user.roles = ["planner"];
   for (const decision of ["approve", "cancel"]) {
@@ -136,7 +140,7 @@ test("an action belongs to the chat it was prepared in, also when somebody chang
 });
 
 test("somebody else cannot approve or cancel it", async (t) => {
-  const { action } = await mailReady(t);
+  const { action } = await mailReady(t, []);
   await signIn({ role: "planner", grants: [] });
   assert.equal((await decide(action.id, "approve")).status, 404);
   assert.equal((await decide(action.id, "cancel")).status, 404);
@@ -144,7 +148,7 @@ test("somebody else cannot approve or cancel it", async (t) => {
 });
 
 test("a decision is approve or cancel, on an action that exists", async (t) => {
-  const { action } = await mailReady(t);
+  const { action } = await mailReady(t, []);
   assert.equal((await decide(action.id, "ja")).status, 400);
   assert.equal((await decide("1", "approve")).status, 404);
   assert.equal((await decide(crypto.randomUUID(), "approve")).status, 404);
@@ -155,7 +159,7 @@ test("when the client's address changed after the card was made, nothing is sent
   const { action, client } = await mailReady(t);
   await db.update(clients).set({ email: "nieuw@noord.test.invalid" }).where(eq(clients.id, client.id));
   const reply = await decide(action.id, "approve");
-  assert.match(reply.messages!.at(-1)!.content, /niets uitgevoerd\. De gegevens zijn intussen veranderd/);
+  assert.match(outcomeOf(reply), /niets uitgevoerd\. De gegevens zijn intussen veranderd/);
   assert.equal(mails.length, 0);
 });
 
@@ -167,7 +171,7 @@ test("the same people in another order are the same card", async (t) => {
     .insert(clientShiftChangeRequests)
     .values({ shiftId: shift.id, clientId: client.id, kind: "cancel", reason: "Verbouwing" })
     .returning();
-  assistantOn(t, [{ tools: [["clients.decide_shift_request", { requestId: request!.id, decision: "approved" }]] }]);
+  assistantOn(t, [calls("clients__decide_shift_request", { requestId: request!.id, decision: "approved" }), says("Goed.")]);
   await signIn({ role: "owner" });
   const { actions } = await send({ text: "Keur de annulering goed" });
   assert.equal(actions![0]!.card.recipients.length, 3);
@@ -190,7 +194,7 @@ test("what has already been decided or cannot be done gets no card", async () =>
     .returning();
   const registry = buildRegistry();
   const reason = async (tool: string, input: object) => {
-    const prepared = await prepareAction(registry.get(tool)!, input);
+    const prepared = await prepareAction(registry.get(tool)!, input, "u");
     return prepared.ok ? "a card" : prepared.error;
   };
   assert.match(await reason("clients.decide_shift_request", { requestId: clientRequest!.id, decision: "approved" }), /al beslist/);
@@ -202,7 +206,7 @@ test("cancelling a placement says how the chef hears it, or that nobody does", a
   const { chef, placement } = await makeJob();
   const cancel = buildRegistry().get("placements.cancel")!;
   const card = async () => {
-    const prepared = await prepareAction(cancel, { placementId: placement.id });
+    const prepared = await prepareAction(cancel, { placementId: placement.id }, "u");
     assert.ok(prepared.ok);
     return prepared.card;
   };
@@ -222,7 +226,7 @@ test("a roster card holds for the dates on it, not for the week in which somebod
   const client = await makeClient();
   await makeShift({ clientId: client.id, startsAt: new Date("2026-12-20T22:45:00Z") });
   await makeShift({ clientId: client.id, startsAt: new Date("2026-12-22T08:00:00Z") });
-  assistantOn(t, [{ tools: [["roster.autofill", { period: "this_week" }]] }]);
+  assistantOn(t, [calls("roster__autofill", { period: "this_week" }), says("Goed.")]);
   await signIn({ role: "owner" });
   const { actions } = await send({ text: "Vul deze week" });
   const period = actions![0]!.card.lines.find((l) => l.label === "Periode")!.value;
@@ -230,11 +234,12 @@ test("a roster card holds for the dates on it, not for the week in which somebod
 
   t.mock.timers.setTime(new Date("2026-12-20T23:30:00Z").getTime());
   const late = await decide(actions![0]!.id, "approve");
-  assert.match(late.messages!.at(-1)!.content, /niets uitgevoerd\. De gegevens zijn intussen veranderd/);
+  assert.match(outcomeOf(late), /niets uitgevoerd\. De gegevens zijn intussen veranderd/);
 });
 
 test("a mail to an address we do not know warns, and still goes out after a yes", async (t) => {
-  assistantOn(t, [{ tools: [["email.send", { to: "ina@test.invalid", subject: "Morgen", body }]] }]);
+  const mail = calls("email__send", { to: "ina@test.invalid", subject: "Morgen", body });
+  assistantOn(t, [mail, mail, says("Goed.")]);
   await signIn({ role: "owner" });
   const unknown = await send({ text: "Mail Ina" });
   assert.match(unknown.actions![0]!.card.warning!, /niet in het systeem/);
@@ -248,19 +253,15 @@ test("a mail to an address we do not know warns, and still goes out after a yes"
 });
 
 test("a card is valid for two hours; an action that never reported back is not run again", async (t) => {
-  const { action } = await mailReady(t);
-  const now = Date.now();
-  t.mock.timers.enable({ apis: ["Date"], now: now + 2 * 3600_000 + 1000 });
+  const { action } = await mailReady(t, []);
+  const [row] = await db.select().from(aiActions);
+  assert.equal(Math.round((row!.expiresAt!.getTime() - Date.now()) / 60_000), 120);
+  await db.update(aiActions).set({ expiresAt: sql`now() - interval '1 second'` });
   assert.deepEqual((await open()).actions, []);
   const late = await decide(action.id, "approve");
   assert.match(late.outcome!, /stond te lang klaar/);
 
-  t.mock.timers.setTime(now + 7 * 60_000);
-  const [row] = await db.select().from(aiConversations).where(eq(aiConversations.id, action.id));
-  await db
-    .update(aiConversations)
-    .set({ messages: { ...(row!.messages as object), status: "running", startedAt: now } })
-    .where(eq(aiConversations.id, action.id));
+  await db.update(aiActions).set({ status: "running", startedAt: sql`now() - interval '7 minutes'` });
   const lost = await decide(action.id, "approve");
   assert.match(lost.outcome!, /niet zeker/);
   assert.equal(mails.length, 0);
@@ -271,8 +272,7 @@ test("a refused mail is told without the words of the mail service", async (t) =
   mailService.refuse = "You have reached your daily email sending quota on resend.com";
   t.after(() => void delete mailService.refuse);
   const reply = await decide(action.id, "approve");
-  const said = reply.messages!.at(-1)!.content;
-  assert.match(said, /niet gelukt: de mail kon niet worden verstuurd/);
+  assert.match(outcomeOf(reply), /niet gelukt: de mail kon niet worden verstuurd/);
   assert.ok(!/quota|resend/i.test(JSON.stringify(reply)));
 });
 
@@ -285,7 +285,7 @@ test("the hours card has the names and amounts of the database, and approving bo
     clientId: client.id,
     status: "client_signed",
   });
-  const calls = assistantOn(t, [{ tools: [["hours.approve", { hoursId: hours.id }]] }, "Klaar."]);
+  const claude = assistantOn(t, [calls("hours__approve", { hoursId: hours.id }), says("Klaar.")]);
   await signIn({ role: "owner" });
   const { actions } = await send({ text: "Keur de uren goed" });
   const { card, id } = actions![0]!;
@@ -303,34 +303,35 @@ test("the hours card has the names and amounts of the database, and approving bo
   assert.deepEqual([...receivers].sort(), card.recipients.map((r) => r.match(/<(.+)>/)![1]).sort());
   const [row] = await db.select().from(shiftHours).where(eq(shiftHours.id, hours.id));
   assert.equal(row!.status, "admin_approved");
-  // The model reads what was done in the server's record.
-  await send({ text: "Is het gelukt?" });
-  const read = calls.at(-1)!.messages.map((m) => m.content).join("\n");
-  assert.ok(read.includes("Goedgekeurd en uitgevoerd: hours.approve") && read.includes(hours.id));
+  // The model reads what was done as the result of its own call.
+  const [result] = claude.requests[1]!.body.messages.at(-1)!.content as (Block & { content: string })[];
+  assert.ok(result!.content.startsWith("Uitgevoerd (") && result!.content.includes(hours.id));
   // The person does not see ids.
   assert.ok(!JSON.stringify((await open()).messages).includes(hours.id));
 });
 
 test("an action on something that does not exist gets no card, and the assistant hears why", async (t) => {
-  const calls = assistantOn(t, [
-    { tools: [["placements.confirm", { placementId: crypto.randomUUID() }]] },
-    "Die plaatsing kan ik niet vinden.",
+  const claude = assistantOn(t, [
+    calls("placements__confirm", { placementId: crypto.randomUUID() }),
+    says("Die plaatsing kan ik niet vinden."),
   ]);
   await signIn({ role: "owner" });
   const reply = await send({ text: "Bevestig hem" });
   assert.deepEqual(reply.actions, []);
-  assert.equal(reply.messages!.at(-1)!.content, "Die plaatsing kan ik niet vinden.");
-  assert.ok(calls[1]!.messages.some((m) => m.content?.includes("Deze plaatsing bestaat niet (meer).")));
+  assert.deepEqual(reply.messages!.map((m) => m.content), ["Bevestig hem", "Die plaatsing kan ik niet vinden."]);
+  const [result] = claude.requests[1]!.body.messages.at(-1)!.content as (Block & { content: string })[];
+  assert.match(result!.content, /^Niet gelukt.* Deze plaatsing bestaat niet \(meer\)\.$/);
+  assert.equal(result!.is_error, true);
 });
 
 test("two actions in one answer give two cards", async (t) => {
   const [a, b] = [await makeChef({ fullName: "Chef Een" }), await makeChef({ fullName: "Chef Twee" })];
-  const mail = (chefId: string) => ["email.send_to_chef", { chefId, subject: "Rooster", body }] as [string, object];
-  assistantOn(t, [{ tools: [mail(a.id), mail(b.id), mail(crypto.randomUUID())] }]);
+  const mail = (chefId: string) => calls("email__send_to_chef", { chefId, subject: "Rooster", body });
+  assistantOn(t, [[mail(a.id), mail(b.id), mail(crypto.randomUUID())]]);
   await signIn({ role: "owner" });
   const reply = await send({ text: "Mail beide chefs" });
-  assert.deepEqual(reply.actions!.map((x) => x.card.title).sort(), ["Mail naar Chef Een", "Mail naar Chef Twee"]);
-  assert.match(reply.messages!.at(-1)!.content, /Niet klaargezet: Deze chef bestaat niet/);
+  assert.deepEqual(reply.actions!.map((x) => x.card.title), ["Mail naar Chef Een", "Mail naar Chef Twee"]);
+  assert.ok(reply.messages!.some((m) => /^Niet klaargezet: Deze chef bestaat niet/.test(m.content)));
   await decide(reply.actions![0]!.id, "approve");
   assert.equal(mails.length, 1);
   assert.equal((await open()).actions!.length, 1);
@@ -352,10 +353,10 @@ test("what was done is told as done, also when the log cannot be written", async
   });
   const reply = await decide(action.id, "approve");
   assert.equal(mails.length, 1);
-  assert.ok(!/niet gelukt|niet zeker/.test(reply.messages!.at(-1)!.content), reply.messages!.at(-1)!.content);
+  assert.equal(outcomeOf(reply), "E-mail verstuurd naar Hotel Noord (1 ontvanger).");
 });
 
-test("every action that needs approval has a card in words, without ids", async () => {
+test("everything that changes something has a card in words, without ids", async () => {
   const { client, chef, shift, placement } = await makeJob();
   const hours = await makeHours({
     placementId: placement.id,
@@ -391,6 +392,9 @@ test("every action that needs approval has a card in words, without ids", async 
     .values({ externalId: "c1", rawPayload: {}, fullName: "Nieuwe Chef", email: "nieuw@test.invalid" })
     .returning();
   const worker = await makeUser({ name: "Kantoor Een" });
+  const own = { userId: worker.id, id: "1", now: new Date().toISOString() };
+  await rememberFact({ ...own, text: "Hotel Noord wil twee koks" });
+  await createOwnerReminder({ ...own, body: "Hotel bellen", dueAt: null });
 
   const mail = { subject: "Vraag", body };
   const time = { startsAt: "2027-03-01T08:00:00Z", endsAt: "2027-03-01T16:00:00Z" };
@@ -440,13 +444,20 @@ test("every action that needs approval has a card in words, without ids", async 
     ],
     "roster.autofill": [{ period: "this_month" }, ["Open diensten"]],
     "roster.copy_last_week": [{ period: rosterWeekOf(openShift.startsAt) }, ["Open diensten"]],
+    "memory.remember": [{ text: "Hotel Zon wil twee koks" }, ["Hotel Zon wil twee koks", "tekst van anderen"]],
+    "memory.forget": [{ id: own.id }, ["Hotel Noord wil twee koks"]],
+    "reminders.create": [{ body: "Contract mailen", dueAt: "2027-03-01T09:00" }, ["Contract mailen", "1 mrt", "09:00"]],
+    "reminders.complete": [{ id: own.id }, ["Hotel bellen"]],
+    "agenda.remember": [{ title: "Bellen", date: "2027-03-01", time: "10:00", linkedChefId: chef.id }, ["Bellen", "1 mrt", "10:00", chef.fullName]],
+    "chefs.update_contact": [{ chefId: chef.id, phone: "0612345678" }, [chef.fullName, "0612345678"]],
+    "chefs.enrich_from_cv": [{ chefId: chef.id }, [chef.fullName]],
   };
 
-  const tools = buildRegistry().list().filter((tool) => tool.risk === "outbound" || tool.risk === "financial");
+  const tools = buildRegistry().list().filter((tool) => tool.risk !== "read");
   assert.deepEqual(tools.map((tool) => tool.name).sort(), Object.keys(actions).sort());
   for (const tool of tools) {
     const [input, words] = actions[tool.name]!;
-    const prepared = await prepareAction(tool, input);
+    const prepared = await prepareAction(tool, input, worker.id);
     assert.ok(prepared.ok, `${tool.name}: ${JSON.stringify(prepared)}`);
     const card = JSON.stringify(prepared.card);
     for (const word of words) assert.ok(card.includes(word), `${tool.name} does not show "${word}": ${card}`);
@@ -459,19 +470,3 @@ function rosterWeekOf(date: Date) {
   const monday = (d: Date) => Math.floor((Math.floor(d.getTime() / 86_400_000) + 3) / 7);
   return monday(new Date(date.getTime() + 3600_000)) === monday(new Date(Date.now() + 3600_000)) ? "this_week" : "next_week";
 }
-
-test("the loop without cards still pauses on an action", async () => {
-  // The scripts that check the tools use it this way.
-  const registry = buildRegistry();
-  const outcome = await runAgent({
-    brain: { plan: async () => ({ kind: "tool_call", tool: "email.send", input: { to: "a@test.invalid", subject: "s", body: "b" } }) },
-    registry,
-    messages: [{ role: "user", content: "mail" }],
-    ctx: {
-      channel: "dashboard",
-      actor: { requestedByUserId: "u", requestedByRole: "owner", paServiceUserId: "u", effectivePerms: new Set(registry.list().flatMap((x) => (x.permission ? [`${x.permission.resource}.${x.permission.action}`] : []))) },
-    },
-    executeOptions: { auditSink: async () => {}, confirmSecret: "test" },
-  });
-  assert.equal(outcome.kind, "awaiting_confirmation");
-});

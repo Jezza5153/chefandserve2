@@ -20,7 +20,7 @@ export const ratesCard = defineTool({
   name: "rates.card",
   title: "Standaardtarieven per functie",
   description:
-    "De standaardtarieven per functie: wat we een klant per uur rekenen en wat de chef per uur verdient. Voor 'wat rekenen we voor een sous-chef', 'hoeveel marge zit er op een commis', en om te zien of een tarief op een dienst normaal is. Het zijn normen, geen vaste prijzen: per klant of dienst kan er een andere afspraak zijn, en toeslagen voor nacht, weekend of spoed zitten er niet in. Niet voor de marge van een bestaande dienst (shifts.margin). Read-only.",
+    "De standaardtarieven per functie: wat we een klant per uur rekenen en wat de chef per uur verdient. Voor 'wat rekenen we voor een sous-chef', 'hoeveel tariefmarge zit er op een commis', en om te zien of een tarief op een dienst normaal is. Het zijn normen, geen vaste prijzen: per klant of dienst kan er een andere afspraak zijn, en toeslagen voor nacht, weekend of spoed zitten er niet in. Niet voor de marge van een bestaande dienst (shifts.margin). Read-only.",
   risk: "read",
   permission: { resource: "shifts", action: "read" },
   input: z.object({
@@ -43,7 +43,7 @@ export const ratesCard = defineTool({
       functie: formatChefRole(rol),
       klantPerUurCents: n.klantCents,
       chefPerUurCents: n.chefCents,
-      margePct: normMarge(n),
+      tariefmargePct: normMarge(n),
     });
 
     if (input.rol) {
@@ -57,7 +57,7 @@ export const ratesCard = defineTool({
       const [rol, n] = treffer;
       return {
         data: { ingesteld: true, tarieven: [vorm(rol, n)] },
-        summary: `${formatChefRole(rol)}: klant ${euro(n.klantCents)} per uur, chef ${euro(n.chefCents)} per uur (marge ${normMarge(n)}%). Dit is de norm — per klant kan er een andere afspraak gelden.`,
+        summary: `${formatChefRole(rol)}: klant ${euro(n.klantCents)} per uur, chef ${euro(n.chefCents)} per uur (tariefmarge ${normMarge(n)}%). Dit is de norm — per klant kan er een andere afspraak gelden.`,
       };
     }
 

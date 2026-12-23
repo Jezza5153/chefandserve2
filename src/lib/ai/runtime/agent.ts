@@ -1,270 +1,172 @@
 /**
- * The channel-agnostic agent loop. Given a pluggable "brain" (the real LLM later, or a
- * scripted stand-in for tests), it lets the brain choose tools, runs each through the
- * executor, and either finishes with a message or PAUSES to ask the human to confirm.
+ * The loop of the assistant, the same for every supplier and every surface: a step of the model,
+ * then the tools it called, until it has answered or a card waits for the person.
  *
- * The brain is an interface, so the dashboard, WhatsApp and voice channels all reuse
- * this exact loop — and the whole thing is testable with zero LLM calls.
+ * Every tool goes through `executeTool`. What changes something outside goes on a card, with what the
+ * database says about it. An internal change runs by itself, unless text by others was read before it:
+ * then it goes on a card too.
  */
-import type { AnyTool, ConfirmationRequest, ToolContext, ToolResult } from "@/lib/ai/types";
-import type { ToolRegistry, ToolSpec } from "@/lib/ai/tools/registry";
-import type { ActionCard, PreparedAction } from "@/lib/ai/runtime/action-card";
-import { executeTool, type ExecuteOptions } from "@/lib/ai/runtime/execute";
+import { aiConfirmSecret, type AiJob } from "@/lib/ai/config";
+import { aiReady } from "@/lib/ai/read-model/assistant-ready";
+import { fingerprintOf, prepareAction } from "@/lib/ai/runtime/action-card";
+import { aiAuditSink } from "@/lib/ai/runtime/audit-sink";
+import { doing } from "@/lib/ai/runtime/doing";
+import { executeTool } from "@/lib/ai/runtime/execute";
+import type { StepBrain, StepRequest } from "@/lib/ai/runtime/step";
+import {
+  appendAnswer,
+  appendResults,
+  endWithoutAnswer,
+  finishAction,
+  holdsTurn,
+  noteSubjects,
+  releaseTurn,
+  REST_FAILED,
+  TurnLostError,
+  wire,
+  type Call,
+  type Prepared,
+  type Turn,
+} from "@/lib/ai/runtime/store";
+import { subjectsIn } from "@/lib/ai/runtime/subjects";
+import { SupplierError, type SupplierErrorKind } from "@/lib/ai/runtime/supplier-error";
+import { fromClaudeName } from "@/lib/ai/runtime/tool-definitions";
+import { forModel, forPerson, TEXT_BY_OTHERS } from "@/lib/ai/runtime/tool-result";
+import type { ToolRegistry } from "@/lib/ai/tools/registry";
+import type { AiActor, ToolContext, ToolResult } from "@/lib/ai/types";
+import { env } from "@/lib/env";
+import { buildShortlistEnvelope } from "@/lib/shortlist-envelope";
 
-export type ToolCallRef = { id: string; name: string; arguments: string };
+/** The last step has to be an answer. */
+const MAX_STEPS = 8;
+/** The whole request. The function ends at 300 seconds, and what happened still has to be stored. */
+const LIMIT_MS = 270_000;
+/** How often it looks whether somebody pressed stop, which can arrive at another server than this one. */
+const LOOK_MS = 1_000;
+/** After these the supplier would not take the same chat with the next question either. */
+const SPOILED: readonly SupplierErrorKind[] = ["other_conversation", "bad_request", "refused"];
 
-export type Msg = {
-  role: "user" | "assistant" | "tool" | "system";
-  content: string;
-  /** Present on an assistant message that IS a single tool call — so the model sees its own call. */
-  toolCall?: ToolCallRef;
-  /** Present on an assistant message that batched MULTIPLE tool calls in one turn (parallel). */
-  toolCalls?: ToolCallRef[];
-  /** Present on a tool-result message: the call it answers + the tool name. */
-  toolCallId?: string;
-  toolName?: string;
-};
+/** The settings, the budget or an outage stop the assistant halfway. The message is for the person. */
+export class NotReadyError extends Error {}
 
-export type BrainToolCall = { tool: string; input: unknown; call?: ToolCallRef };
+export type Work = {
+  brain: StepBrain;
+  job: AiJob;
+  actor: AiActor;
+  registry: ToolRegistry;
+  /** When the request began. */
+  since: number;
+  /** Text by others was read earlier in this question. */
+  sawUntrusted?: boolean;
+  /** Something was already done in this question. */
+  done?: boolean;
+  /** What it does now, in Dutch. The text before it is finished. */
+  onDoing?: (text: string) => void;
+} & Pick<StepRequest, "onText" | "onReset">;
 
-export type BrainStep =
-  // single tool call (scripted test brains use this shape)
-  | { kind: "tool_call"; tool: string; input: unknown; call?: ToolCallRef }
-  // one or more tool calls the model batched in a single turn — executed concurrently
-  | { kind: "tool_calls"; calls: BrainToolCall[] }
-  | { kind: "final"; text: string };
-
-/** The pluggable reasoning layer. The real implementation calls the LLM; tests script it. */
-export interface Brain {
-  plan(args: { messages: Msg[]; tools: ToolSpec[] }): Promise<BrainStep>;
+/**
+ * Go on from the last message until there is an answer or a card. When it breaks off, the chat gets
+ * a line that says so, and one that is not taken back is closed. It only throws when nothing was done
+ * yet: then the question can be asked again. After a stop, or when the chat was cleared, it writes
+ * nothing more and throws a `TurnLostError`.
+ */
+export async function think(turn: Turn, work: Work): Promise<void> {
+  const limit = AbortSignal.timeout(Math.max(0, work.since + LIMIT_MS - Date.now()));
+  const stopped = new AbortController();
+  const look = setInterval(() => {
+    // When the database does not answer, the next look will.
+    holdsTurn(turn).then((ours) => ours || stopped.abort(new TurnLostError()), () => {});
+  }, LOOK_MS);
+  const progress = { done: work.done ?? false };
+  try {
+    await steps(turn, work, progress, AbortSignal.any([stopped.signal, limit]));
+  } catch (err) {
+    if (stopped.signal.aborted) throw stopped.signal.reason;
+    if (err instanceof TurnLostError) throw err;
+    const why = limit.aborted ? new SupplierError("busy", "no answer within the time of a request") : err;
+    await endWithoutAnswer(turn, progress.done ? REST_FAILED : "Niet gelukt.");
+    if (why instanceof SupplierError && SPOILED.includes(why.kind)) await releaseTurn(turn, { newThread: true });
+    if (!progress.done) throw why;
+    console.error("[ai] the rest of a question failed:", why instanceof Error ? why.message : why);
+  } finally {
+    clearInterval(look);
+  }
 }
 
-export type AgentStep = { tool: string; input: unknown; result: ToolResult };
+async function steps(turn: Turn, work: Work, progress: { done: boolean }, signal: AbortSignal): Promise<void> {
+  const { brain, job, actor, registry, onDoing, onText, onReset } = work;
+  const ctx: ToolContext = { actor, channel: "dashboard" };
+  const gate = { auditSink: aiAuditSink, confirmSecret: aiConfirmSecret(), askFirst: true };
+  let sawUntrusted = work.sawUntrusted ?? false;
+  const ran: { tool: string; input: unknown; result: ToolResult }[] = [];
 
-export type AgentOutcome =
-  | { kind: "final"; text: string; steps: AgentStep[] }
-  | {
-      kind: "awaiting_confirmation";
-      confirmation: ConfirmationRequest;
-      pending: { tool: string; input: unknown };
-      /** Every action of this step that can be approved, with its card. */
-      actions: { tool: string; input: unknown; card: ActionCard }[];
-      /** Why another action of the same step could not be prepared. */
-      refused: string[];
-      /** What was already written down before this. */
-      done: string[];
-      steps: AgentStep[];
+  /** What a call is, before anything runs: a card, a reason why not, or a tool that can run. */
+  const prepare = async ({ name, input }: { name: string; input: unknown }): Promise<Prepared> => {
+    const tool = registry.get(fromClaudeName(name));
+    const refuse = (error: string, content = error) => ({ content, outcome: `Niet klaargezet: ${error}` });
+    if (!tool) return { tool: name, risk: "read", input, refused: refuse("Dit kan de assistent niet (meer).") };
+    const call = { tool: tool.name, risk: tool.risk, input, sawUntrusted: sawUntrusted || TEXT_BY_OTHERS.has(tool.name) };
+    if (tool.risk === "read" || (tool.risk === "self" && !sawUntrusted)) return call;
+    const allowed = await executeTool(tool, input, ctx, gate);
+    if (allowed.status !== "needs_confirmation") return { ...call, refused: refuse(forPerson(allowed), forModel(tool, allowed)) };
+    const prepared = await prepareAction(tool, input, actor.requestedByUserId);
+    if (!prepared.ok) return { ...call, refused: refuse(prepared.error) };
+    return { ...call, input: prepared.input, card: prepared.card, fingerprint: fingerprintOf(prepared.card) };
+  };
+
+  const noteWho = async (text: string) => noteSubjects(turn.threadId, await subjectsIn(text));
+  const run = async (call: Call): Promise<void> => {
+    const tool = registry.get(call.tool)!;
+    const result = await executeTool(tool, call.input, ctx, { ...gate, askFirst: false });
+    const content = forModel(tool, result);
+    ran.push({ tool: tool.name, input: call.input, result });
+    const worked = result.status === "ok";
+    if (worked && TEXT_BY_OTHERS.has(tool.name)) sawUntrusted = true;
+    const wroteDown = worked && tool.risk === "self";
+    if (wroteDown) progress.done = true;
+    await noteWho(content);
+    await finishAction(call.id, worked ? "done" : "failed", { content, ...(wroteDown && { outcome: result.summary }) });
+  };
+
+  for (let step = 1; step <= MAX_STEPS; step++) {
+    const messages = await wire(turn);
+    const next = async (first: boolean) => {
+      const state = first ? null : await aiReady();
+      if (state?.ready === false) throw new NotReadyError(state.message);
+      return brain.step({ job, frozen: turn.frozen, messages, last: step === MAX_STEPS, onText, onReset, signal });
     };
-
-export type RunAgentArgs = {
-  brain: Brain;
-  registry: ToolRegistry;
-  messages: Msg[];
-  ctx: ToolContext;
-  executeOptions: ExecuteOptions;
-  /** Builds the card of an action from the database. When it cannot, the model hears why. */
-  prepareAction?: (tool: AnyTool, input: unknown) => Promise<PreparedAction>;
-  maxSteps?: number;
-  /** Cap on conversation-history messages kept (most recent), so a long session can't
-   *  overflow the model's context window. Default 60 — a dense turn (user + assistant +
-   *  several tool calls + their results) can be ~6 messages, so 24 only held ~3-4 turns and
-   *  the assistant "forgot" earlier context; 60 keeps ~10 turns. The static system prefix
-   *  stays cached, so the extra history is the only uncached cost. */
-  maxHistoryMessages?: number;
-};
-
-export async function runAgent(args: RunAgentArgs): Promise<AgentOutcome> {
-  const { brain, registry, ctx, executeOptions } = args;
-  const convo: Msg[] = capRecentHistory(args.messages, args.maxHistoryMessages ?? 60);
-  const steps: AgentStep[] = [];
-  const maxSteps = args.maxSteps ?? 8;
-  /** What was already written down along the way (a reminder, a fact). Unsaid, somebody asks for it twice. */
-  const writtenDown = () =>
-    steps.flatMap(({ tool, result }) => (result.status === "ok" && registry.get(tool)?.risk === "self" ? [result.summary] : []));
-
-  for (let i = 0; i < maxSteps; i++) {
-    let step: BrainStep;
-    try {
-      step = await brain.plan({ messages: convo, tools: registry.specs() });
-    } catch (err) {
-      const done = writtenDown();
-      if (done.length === 0) throw err;
-      return { kind: "final", text: [...done, "Daarna ging er iets mis. Vraag alleen de rest opnieuw."].join("\n"), steps };
+    let answer = await next(step === 1);
+    if (answer.stopReason === "schema_enforcement_failed") {
+      onReset?.();
+      answer = await next(false);
+      if (answer.stopReason === "schema_enforcement_failed") {
+        throw new SupplierError("refused", `${answer.model}: the input of a tool did not fit twice (${answer.requestId})`);
+      }
     }
 
-    if (step.kind === "final") {
-      return { kind: "final", text: step.text, steps };
+    const wanted = answer.content.filter((block) => block.type === "tool_use");
+    const final = wanted.length === 0;
+    if (!final || answer.stopReason === "pause_turn") {
+      onDoing?.(doing(wanted.flatMap(({ name }) => registry.get(fromClaudeName(String(name))) ?? [])));
     }
+    const shortlist = final && env.AI_SHORTLIST_ACTIONS_ENABLED === "true" ? buildShortlistEnvelope(ran) : null;
+    const calls = await appendAnswer(turn, answer, prepare, shortlist);
+    if (answer.stopReason === "pause_turn") continue;
+    if (calls.length === 0) return;
+    await noteWho(JSON.stringify(calls.map((call) => call.input)));
 
-    // Normalise the single (scripted) + batched (real model) shapes into one list, each with
-    // a stable call ref. The model is told to batch independent tools in one turn; running
-    // them together saves a model round-trip per extra tool (the big efficiency win).
-    const rawCalls: BrainToolCall[] =
-      step.kind === "tool_calls" ? step.calls : [{ tool: step.tool, input: step.input, call: step.call }];
-    const calls = rawCalls.map((c, j) => ({
-      tool: c.tool,
-      input: c.input,
-      call: c.call ?? { id: `call_${i}_${j}`, name: c.tool, arguments: safeArguments(c.input) },
-    }));
-
-    // The assistant turn lists ALL its calls (the API requires this before the matching tool
-    // results). One message, N tool_calls — native parallel-tool-call threading.
-    convo.push({ role: "assistant", content: "", toolCalls: calls.map((c) => c.call) });
-
-    // Run them concurrently. Reads are independent; if one is an action, the confirm gate
-    // returns needs_confirmation WITHOUT a side effect, so parallel execution is still safe.
-    const ran = await Promise.all(
-      calls.map(async (c) => {
-        const tool = registry.get(c.tool);
-        if (!tool) return { c, result: { status: "error", error: `Onbekende tool: ${c.tool}` } as ToolResult };
-        return { c, result: await executeTool(tool, c.input, ctx, executeOptions) };
+    // The model tells the person why something could not be prepared. Next to a card it does not get to that.
+    const waits = calls.some((call) => call.waits);
+    const ended = await Promise.allSettled(
+      calls.map(async (call) => {
+        const { refused } = call;
+        if (refused) await finishAction(call.id, "failed", waits ? refused : { content: refused.content });
+        else if (!call.waits) await run(call);
       }),
     );
-    const actions: { tool: string; input: unknown; card: ActionCard }[] = [];
-    const refused: string[] = [];
-    for (const r of args.prepareAction ? ran : []) {
-      if (r.result.status !== "needs_confirmation") continue;
-      const prepared = await args.prepareAction!(registry.get(r.c.tool)!, r.c.input);
-      if (prepared.ok) {
-        actions.push(prepared);
-      } else {
-        refused.push(prepared.error);
-        r.result = { status: "error", error: prepared.error };
-      }
-    }
-    for (const { c, result } of ran) steps.push({ tool: c.tool, input: c.input, result });
-
-    // Pause when an action waits for the human's OK. Reads in the same batch already ran
-    // (side-effect-free); the channel re-reads next turn if it still needs them.
-    const pend = ran.find((r) => r.result.status === "needs_confirmation");
-    if (pend && pend.result.status === "needs_confirmation") {
-      return {
-        kind: "awaiting_confirmation",
-        confirmation: pend.result.confirmation,
-        pending: { tool: pend.c.tool, input: pend.c.input },
-        actions,
-        refused,
-        done: writtenDown(),
-        steps,
-      };
-    }
-
-    // Feed every call's result back, tied to its id, so the model sees all its answers and
-    // can produce a final reply in the NEXT turn (instead of re-calling).
-    for (const { c, result } of ran) {
-      convo.push({ role: "tool", toolCallId: c.call.id, toolName: c.tool, content: toolMessage(result) });
-    }
+    // Only now is it known what was done.
+    for (const end of ended) if (end.status === "rejected") throw end.reason;
+    if (!(await appendResults(turn))) return;
   }
-
-  // Step budget exhausted. Make one last call with NO tools so the model must answer in
-  // words using whatever it already gathered, instead of a dead-end "max steps" message.
-  try {
-    const finalStep = await brain.plan({ messages: convo, tools: [] });
-    if (finalStep.kind === "final" && finalStep.text.trim()) {
-      return { kind: "final", text: finalStep.text, steps };
-    }
-  } catch {
-    // fall through to the safe fallback below
-  }
-  return {
-    kind: "final",
-    text: [...writtenDown(), "Ik kon dit niet helemaal afronden. Kun je het iets specifieker vragen?"].join("\n"),
-    steps,
-  };
-}
-
-function toolMessage(result: ToolResult): string {
-  switch (result.status) {
-    case "ok": {
-      // Feed the STRUCTURED data back to the brain, not just the human summary. The
-      // summary is a short headline and usually omits the exact number/name the user
-      // asked for; without the data the brain can't see its own tool's output and just
-      // re-calls the tool until maxSteps ("maximum aantal stappen bereikt"). Capped so a
-      // large snapshot can't blow the context window.
-      const json = jsonForBrain(result.data);
-      return json ? `${result.summary}\n\nData (JSON): ${json}` : result.summary;
-    }
-    case "denied":
-      return `[geweigerd] ${result.reason}`;
-    case "error":
-      return `[fout] ${result.error}`;
-    default:
-      return "[onbekend]";
-  }
-}
-
-const JSON_FOR_BRAIN_MAX = 6000;
-
-/** Serialize tool data for the brain, capped. Audit gap #8: a naive char-slice cuts mid-
- *  object so the JSON is unparseable AND silently loses trailing rows — the model then
- *  answers "8 chefs" when there were 25. Instead drop whole trailing ELEMENTS from the
- *  biggest array and tell the model it's a subset, so it stays valid + honest. */
-export function jsonForBrain(data: unknown, max = JSON_FOR_BRAIN_MAX): string {
-  if (data === undefined || data === null) return "";
-  const enc = (v: unknown): string => {
-    try {
-      return JSON.stringify(v) ?? "";
-    } catch {
-      return "";
-    }
-  };
-  const full = enc(data);
-  if (!full || full === "{}" || full === "[]") return "";
-  if (full.length <= max) return full;
-
-  const trim = (arr: unknown[]): { kept: unknown[]; total: number } => {
-    const total = arr.length;
-    let kept = arr.slice();
-    while (kept.length > 1 && enc(kept).length > max) kept = kept.slice(0, Math.max(1, Math.floor(kept.length / 2)));
-    while (kept.length > 1 && enc([...kept].concat()).length > max) kept = kept.slice(0, kept.length - 1);
-    return { kept, total };
-  };
-
-  if (Array.isArray(data)) {
-    const { kept, total } = trim(data);
-    const out = enc(kept);
-    // trim() floors at 1 element, so a single element bigger than `max` would otherwise blow the
-    // cap entirely (a 1MB blob despite a 6000-char budget). Guard like the object branch below:
-    // only return the element-trimmed form if it actually fits; else fall through to the char-slice.
-    if (out.length <= max) return `${out}\n…(${kept.length} van ${total} getoond — vraag gerichter voor de rest)`;
-  }
-  if (typeof data === "object") {
-    const obj = data as Record<string, unknown>;
-    let field: string | null = null;
-    let biggest = -1;
-    for (const [k, v] of Object.entries(obj)) {
-      if (Array.isArray(v)) {
-        const len = enc(v).length;
-        if (len > biggest) {
-          biggest = len;
-          field = k;
-        }
-      }
-    }
-    if (field) {
-      const { kept, total } = trim(obj[field] as unknown[]);
-      const out = enc({ ...obj, [field]: kept });
-      if (out.length <= max) return `${out}\n…(${field}: ${kept.length} van ${total} getoond — vraag gerichter voor de rest)`;
-    }
-  }
-  // Last resort: char-slice, but tell the model it's incomplete so it doesn't answer blind.
-  return `${full.slice(0, max)}…(ingekort — ONVOLLEDIG, vraag gerichter)`;
-}
-
-function safeArguments(input: unknown): string {
-  try {
-    return JSON.stringify(input ?? {});
-  } catch {
-    return "{}";
-  }
-}
-
-/** Keep only the most recent `max` messages so a long conversation can't overflow the
- *  model's context window. Skips a leading orphaned tool result (its assistant tool_call
- *  would otherwise be dropped, which the API rejects). */
-function capRecentHistory(messages: Msg[], max: number): Msg[] {
-  if (max <= 0 || messages.length <= max) return [...messages];
-  let start = messages.length - max;
-  while (start < messages.length && messages[start]?.role === "tool") start += 1;
-  return messages.slice(start);
+  throw new SupplierError("refused", `no answer within ${MAX_STEPS} steps`);
 }

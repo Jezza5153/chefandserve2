@@ -12,6 +12,7 @@ import { and, eq } from "drizzle-orm";
 
 import { db } from "@/lib/db/client";
 import { chefs, placementComments, placements, shiftHours, shifts } from "@/lib/db/schema";
+import { formatDutchRange } from "@/lib/dutch-time";
 import { humanStatus } from "@/lib/hours-labels";
 import { formatChefRole } from "@/lib/labels";
 
@@ -22,10 +23,9 @@ const PLACEMENT_STATUS_NL: Record<string, string> = {
   proposed: "voorgesteld", accepted: "geaccepteerd", rejected: "afgewezen", confirmed: "bevestigd",
   cancelled: "geannuleerd", no_show: "no-show", completed: "afgerond", draft: "concept",
 };
-const FILLED = new Set(["accepted", "confirmed", "completed"]);
-
-const hhmm = (d: Date | string) => new Date(d).toLocaleTimeString("nl-NL", { hour: "2-digit", minute: "2-digit" });
-const dayNl = (d: Date | string) => new Date(d).toLocaleDateString("nl-NL", { weekday: "long", day: "numeric", month: "long" });
+const SAID_YES = new Set(["accepted", "confirmed", "completed"]);
+/** As filledPlaces in report-definitions.ts. */
+const FILLED = new Set(["confirmed", "completed"]);
 
 export async function clientShiftDetail(clientId: string, shiftId: string) {
   // Ownership IS the lookup — scope by the asking klant; any other shift returns null.
@@ -65,7 +65,7 @@ export async function clientShiftDetail(clientId: string, shiftId: string) {
   // Klanten only ever see chefs that are actually committed to them — hide proposed/
   // rejected/draft churn (those are internal matching state).
   const team = rows
-    .filter((r) => FILLED.has(r.status))
+    .filter((r) => SAID_YES.has(r.status))
     .map((r) => {
       const hoursStatus = hoursByPlacement.get(r.placementId);
       return {
@@ -74,14 +74,14 @@ export async function clientShiftDetail(clientId: string, shiftId: string) {
         uren: hoursStatus ? humanStatus(hoursStatus) : null,
       };
     });
-  const filled = team.length;
+  const filled = Math.min(rows.filter((r) => FILLED.has(r.status)).length, shift.headcount);
 
   return {
-    wanneer: `${dayNl(shift.startsAt)} ${hhmm(shift.startsAt)}–${hhmm(shift.endsAt)}`,
+    wanneer: formatDutchRange(shift.startsAt, shift.endsAt, { weekday: "long", day: "numeric", month: "long" }),
     rol: formatChefRole(shift.role ?? null),
     status: SHIFT_STATUS_NL[shift.status] ?? shift.status,
     bezetting: `${filled}/${shift.headcount}`,
-    open: Math.max(0, shift.headcount - filled),
+    open: shift.headcount - filled,
     omschrijving: shift.whenDescription?.trim() || null,
     team,
     opmerkingen: visibleComments.length,

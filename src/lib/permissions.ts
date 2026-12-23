@@ -59,19 +59,31 @@ export function hasRole(
 }
 
 /**
+ * The login check, once per page view: the layout, the page and its parts all ask. React's
+ * `cache()` lives as long as one render on the server. A next request, an action and an API route
+ * always check again.
+ */
+export const loggedIn = cache(() => auth());
+
+/** The person whose pages these are, and whether they still have to agree to the privacy text. */
+const currentPerson = cache(async () => {
+  const real = await loggedIn();
+  if (!real?.user) return null;
+  // Phase B: overlay impersonation (no-op unless a super_admin is actively
+  // impersonating). Safe fallback to `real` on any failure.
+  const session = (await applyImpersonation(real)) ?? real;
+  return { session, mustAgree: await consentMissing(session.user) };
+});
+
+/**
  * Server helper — get the current session or redirect to /login.
  * Use in any server component that requires auth.
  */
 export async function requireAuth(nextPath = "/admin"): Promise<Session> {
-  const real = await auth();
-  if (!real?.user) {
-    redirect(`/login?next=${encodeURIComponent(nextPath)}`);
-  }
-  // Phase B: overlay impersonation (no-op unless a super_admin is actively
-  // impersonating). Safe fallback to `real` on any failure.
-  const session = (await applyImpersonation(real)) ?? real;
-  await requireConsent(session);
-  return session;
+  const person = await currentPerson();
+  if (!person) redirect(`/login?next=${encodeURIComponent(nextPath)}`);
+  if (person.mustAgree) await toPrivacyPage(person.session);
+  return person.session;
 }
 
 /**
@@ -79,8 +91,7 @@ export async function requireAuth(nextPath = "/admin"): Promise<Session> {
  * the privacy page of the portal; the layout asks for the agreement there. Logging
  * out and stopping "Bekijk als" do not come through here, so they always work.
  */
-async function requireConsent(session: Session): Promise<void> {
-  if (!(await consentMissing(session.user))) return;
+async function toPrivacyPage(session: Session): Promise<void> {
   const privacyPage = `/${session.user.kind}/privacy`;
   const path = (await headers()).get("x-cs-pathname"); // set by the middleware
   if (path === privacyPage) return;

@@ -34,7 +34,7 @@ export const clientsIntelSnapshot = defineTool({
   name: "clients.intel_snapshot",
   title: "Klant intel-snapshot",
   description:
-    "Het gemeten beeld van één klant: het oordeel dat de eigenaar zelf invulde (welk type chef past, waar ze echt om geven, verborgen risico, volgende actie), boekingspatronen in dit systeem (drukste dag, rollen) en de vaste chefs. Voor 'wat speelt er bij klant X en wat is de volgende stap'. Niet voor de verhalen, briefings en blokkeerredenen (clients.dossier): begin daar bij 'vertel me over klant X'. Niet voor omzet en marge (clients.history). Read-only, intern.",
+    "Het gemeten beeld van één klant: het oordeel dat de eigenaar zelf invulde (welk type chef past, waar ze echt om geven, verborgen risico, volgende actie), boekingspatronen in dit systeem (drukste dag, rollen) en de vaste chefs. Voor 'wat speelt er bij klant X en wat is de volgende stap'. Niet voor de verhalen, briefings en blokkeerredenen (clients.dossier): begin daar bij 'vertel me over klant X'. Niet voor omzet en tariefmarge (clients.history). Read-only, intern.",
   risk: "read",
   permission: { resource: "clients", action: "read" },
   input: z.object({ clientId: clientIdField }),

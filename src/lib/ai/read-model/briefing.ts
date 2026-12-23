@@ -11,11 +11,13 @@
  * Read-only, owner-scoped (the owner spans all tenants).
  */
 import { and, desc, eq, gte, inArray, lt, sql } from "drizzle-orm";
+import { alias } from "drizzle-orm/pg-core";
 
 import { db } from "@/lib/db/client";
 import { chefs, clients, placementComments, shiftHours, shifts } from "@/lib/db/schema";
 import { legeAgendaZin } from "@/lib/lege-agenda";
-import { addDaysToKey, amsterdamDayKey, amsterdamMidnightUtc } from "@/lib/roster-format";
+import { agreedShift, filledPlaces } from "@/lib/domain/report-definitions";
+import { addDaysToKey, amsterdamDayKey, amsterdamMidnightUtc, formatDutchDay } from "@/lib/dutch-time";
 import { expiringDocumentsForAi } from "@/lib/ai/read-model/oversight";
 import { listHoursAwaitingApproval } from "@/lib/ai/read-model/hours";
 import { scanRisksForAi } from "@/lib/ai/read-model/risks";
@@ -28,8 +30,6 @@ const HOURS_PROBLEM_NL: Record<string, string> = {
 };
 const PROBLEM_STATUSES = ["draft", "submitted", "client_rejected"] as const;
 
-const dutchDate = (d: Date) =>
-  new Date(d).toLocaleDateString("nl-NL", { weekday: "long", day: "numeric", month: "long" });
 const snippet = (s: string, n = 90) => (s.length > n ? `${s.slice(0, n).trim()}…` : s);
 const names = (xs: (string | null)[], max = 3) => {
   const u = [...new Set(xs.filter((x): x is string => !!x))];
@@ -58,14 +58,15 @@ export async function buildDailyBriefing(now: Date): Promise<DailyBriefing> {
   const weekAgo = amsterdamMidnightUtc(addDaysToKey(todayKey, -7));
   const tStart = amsterdamMidnightUtc(todayKey);
   const tEnd = amsterdamMidnightUtc(addDaysToKey(todayKey, 1));
+  const s = alias(shifts, "s"); // the name report-definitions expects
 
   const [yShifts, problemRows, newComments, tShifts, awaiting, expiring, riskScan, birthdayRows, staleRows, draftRows, benchRows, weekShiftRows] = await Promise.all([
     // Yesterday — shifts that ran
     db
       .select({ client: clients.companyName })
-      .from(shifts)
-      .leftJoin(clients, eq(clients.id, shifts.clientId))
-      .where(and(gte(shifts.startsAt, yStart), lt(shifts.startsAt, tStart))),
+      .from(s)
+      .leftJoin(clients, eq(clients.id, s.clientId))
+      .where(and(agreedShift, gte(s.startsAt, yStart), lt(s.startsAt, tStart))),
     // Past week — hours still not through (the "missing hours")
     db
       .select({ status: shiftHours.status, chef: chefs.fullName, client: clients.companyName })
@@ -91,10 +92,9 @@ export async function buildDailyBriefing(now: Date): Promise<DailyBriefing> {
       .limit(5),
     // Today — shifts on the planning
     db
-      .select({ status: shifts.status, client: clients.companyName })
-      .from(shifts)
-      .leftJoin(clients, eq(clients.id, shifts.clientId))
-      .where(and(gte(shifts.startsAt, tStart), lt(shifts.startsAt, tEnd))),
+      .select({ open: sql<boolean>`s.status <> 'completed' and ${filledPlaces} < s.headcount` })
+      .from(s)
+      .where(and(agreedShift, gte(s.startsAt, tStart), lt(s.startsAt, tEnd))),
     listHoursAwaitingApproval(),
     expiringDocumentsForAi({ days: 14, limit: 5 }),
     scanRisksForAi(now),
@@ -127,7 +127,7 @@ export async function buildDailyBriefing(now: Date): Promise<DailyBriefing> {
     `),
     db.execute(sql`
       select c.full_name as "fullName",
-             extract(day from now() - coalesce(max(cl.created_at), c.joined_at))::int as "daysSilent"
+             (now() AT TIME ZONE 'Europe/Amsterdam')::date - (coalesce(max(cl.created_at), c.joined_at) AT TIME ZONE 'Europe/Amsterdam')::date as "daysSilent"
       from chefs c
       left join contact_logs cl on cl.target_type = 'chef' and cl.target_id = c.id
       where c.deleted_at is null and c.status = 'active'
@@ -165,12 +165,12 @@ export async function buildDailyBriefing(now: Date): Promise<DailyBriefing> {
     // "alle uren zijn rond" hetzelfde bij een afgeronde week als bij een lege week.
     db
       .select({ n: sql<number>`count(*)::int` })
-      .from(shifts)
-      .where(and(gte(shifts.startsAt, weekAgo), lt(shifts.startsAt, tStart))),
+      .from(s)
+      .where(and(agreedShift, gte(s.startsAt, weekAgo), lt(s.startsAt, tStart))),
   ]);
 
   const weekShiftCount = (Array.isArray(weekShiftRows) ? weekShiftRows : []).at(0)?.n ?? 0;
-  const openToday = tShifts.filter((s) => s.status === "open" || s.status === "request").length;
+  const openToday = tShifts.filter((t) => t.open).length;
   const rowsOf = (r: unknown) => (Array.isArray(r) ? r : ((r as { rows?: unknown[] }).rows ?? []));
   const birthdays = rowsOf(birthdayRows) as { fullName: string; dayMonth: string }[];
   const stale = rowsOf(staleRows) as { fullName: string; daysSilent: number }[];
@@ -182,7 +182,7 @@ export async function buildDailyBriefing(now: Date): Promise<DailyBriefing> {
   gisteren.push(
     yShifts.length === 0
       ? `• ${legeAgendaZin("gisteren", { verwijsNaarArchief: false })}`
-      : `• ${plural(yShifts.length, "dienst", "diensten")} gedraaid (${names(yShifts.map((s) => s.client))}).`,
+      : `• ${plural(yShifts.length, "dienst", "diensten")} gedraaid (${names(yShifts.map((y) => y.client))}).`,
   );
   if (problemRows.length === 0) {
     // Zonder diensten valt er niets te tekenen of goed te keuren; dat is geen 👍.
@@ -231,9 +231,9 @@ export async function buildDailyBriefing(now: Date): Promise<DailyBriefing> {
   const mensen: string[] = [];
   if (birthdays.length > 0 || stale.length > 0 || (bench > 0 && tShifts.length > 0)) {
     mensen.push("👥 *Je mensen*");
-    const todayDM = new Date().toLocaleDateString("nl-NL", { day: "2-digit", month: "2-digit", timeZone: "Europe/Amsterdam" }).replace("/", "-");
+    const [, month, day] = todayKey.split("-");
     for (const b of birthdays) {
-      mensen.push(b.dayMonth === todayDM
+      mensen.push(b.dayMonth === `${day}-${month}`
         ? `• 🎉 ${b.fullName} is VANDAAG jarig — bel even!`
         : `• 🎂 ${b.fullName} is binnenkort jarig (${b.dayMonth}) — stuur een berichtje.`);
     }
@@ -247,7 +247,7 @@ export async function buildDailyBriefing(now: Date): Promise<DailyBriefing> {
   const sections = [gisteren.join("\n"), vandaag.join("\n")];
   if (mensen.length > 0) sections.push(mensen.join("\n"));
   if (risico.length > 0) sections.push(risico.join("\n"));
-  const text = `Goedemorgen Maarten — je dagstart voor ${dutchDate(now)}.\n\n${sections.join("\n\n")}`;
+  const text = `Goedemorgen Maarten — je dagstart voor ${formatDutchDay(now, { weekday: "long", day: "numeric", month: "long" })}.\n\n${sections.join("\n\n")}`;
 
   const highRisk = riskScan.risks.some((r) => r.ernst === "hoog");
   return {

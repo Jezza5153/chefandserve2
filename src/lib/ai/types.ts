@@ -92,7 +92,8 @@ export type ToolResult =
   | { status: "ok"; data: unknown; summary: string }
   | { status: "needs_confirmation"; confirmation: ConfirmationRequest }
   | { status: "denied"; reason: string }
-  | { status: "error"; error: string };
+  /** `error` is for a person; `detail` is for the model only: which field is wrong, and why. */
+  | { status: "error"; error: string; detail?: string };
 
 /** One audit signal emitted by the executor. The real sink maps these to `audit_log` rows. */
 export type AiAuditEvent = {

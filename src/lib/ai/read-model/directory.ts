@@ -13,10 +13,11 @@
  * because that eval never executes a tool. Always go through `arrayText()` below, and keep
  * scripts/smoke-chefs-find.ts green — it RUNS the query.
  */
-import { and, asc, desc, eq, ilike, isNull, or, sql, type SQL } from "drizzle-orm";
+import { and, asc, desc, eq, ilike, inArray, isNull, or, sql, type SQL } from "drizzle-orm";
 
 import { db } from "@/lib/db/client";
-import { chefAvailability, chefs, clients, shifts } from "@/lib/db/schema";
+import { chefAvailability, chefs, clients, shifts, vakniveauEnum } from "@/lib/db/schema";
+import { formatShiftRole } from "@/lib/labels";
 import { CHEF_AVERAGE_MIN_COUNT } from "@/lib/rating-tags";
 
 /**
@@ -30,6 +31,14 @@ const clampLimit = (n: number | undefined, max = 25): number => Math.min(Math.ma
 
 /** A text[] column flattened for substring search. See the array warning above. */
 const arrayText = (col: unknown): SQL => sql`array_to_string(coalesce(${col}, '{}'), ' ')`;
+
+/** The roles somebody means with a word: "sous chef", "Sous-chef" and "sous_chef" are the same. */
+const rolesLike = (word: string) => {
+  const plain = (text: string) => text.toLowerCase().replace(/[\s_-]/g, "");
+  const meant = plain(word);
+  if (!meant) return [];
+  return vakniveauEnum.enumValues.filter((role) => [role, formatShiftRole(role)].some((name) => plain(name).includes(meant)));
+};
 
 export type ChefHit = {
   id: string;
@@ -242,6 +251,7 @@ export type ShiftStatus = "request" | "open" | "filled" | "completed" | "cancell
 
 export type ShiftHit = {
   id: string;
+  clientId: string;
   client: string | null;
   roleNeeded: string;
   startsAt: Date;
@@ -278,7 +288,7 @@ export async function findShifts(opts: {
   if (like) {
     const m = or(
       ilike(clients.companyName, like),
-      ilike(shifts.roleNeeded, like),
+      inArray(shifts.roleNeeded, rolesLike(q!)),
       ilike(shifts.location, like),
       ilike(shifts.city, like),
     );
@@ -288,6 +298,7 @@ export async function findShifts(opts: {
   const rows = await db
     .select({
       id: shifts.id,
+      clientId: shifts.clientId,
       client: clients.companyName,
       roleNeeded: shifts.roleNeeded,
       startsAt: shifts.startsAt,

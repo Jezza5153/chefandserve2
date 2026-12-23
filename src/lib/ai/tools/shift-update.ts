@@ -8,18 +8,8 @@
 import { z } from "zod";
 
 import { updateShift, SHIFT_ROLE_VALUES, type ShiftRole } from "@/lib/domain/shifts";
-import { shiftIdField } from "@/lib/ai/tools/fields";
+import { mustReadTime, shiftIdField, showTime, timeField } from "@/lib/ai/tools/fields";
 import { defineTool } from "@/lib/ai/tools/registry";
-
-const fmt = (iso: string) =>
-  new Intl.DateTimeFormat("nl-NL", {
-    timeZone: "Europe/Amsterdam",
-    weekday: "short",
-    day: "numeric",
-    month: "short",
-    hour: "2-digit",
-    minute: "2-digit",
-  }).format(new Date(iso));
 
 const euro = (cents: number) => `€${(cents / 100).toLocaleString("nl-NL", { minimumFractionDigits: 2 })}`;
 
@@ -32,8 +22,8 @@ export const shiftsUpdate = defineTool({
   permission: { resource: "shifts", action: "write" },
   input: z.object({
     shiftId: shiftIdField,
-    startsAt: z.string().min(10).optional().describe("Nieuwe starttijd als ISO-tijd met tijdzone, bv. 2026-10-12T08:00:00+02:00"),
-    endsAt: z.string().min(10).optional().describe("Nieuwe eindtijd als ISO-tijd met tijdzone, bv. 2026-10-12T16:00:00+02:00"),
+    startsAt: timeField("Nieuwe begintijd").optional(),
+    endsAt: timeField("Nieuwe eindtijd").optional(),
     roleNeeded: z.enum(SHIFT_ROLE_VALUES as [ShiftRole, ...ShiftRole[]]).optional().describe("Nieuwe functie"),
     headcount: z.number().int().min(1).max(20).optional().describe("Nieuw aantal plekken"),
     clientRateCents: z.number().int().min(0).optional().describe("Wat de klant per uur betaalt, in centen (€45 = 4500)"),
@@ -54,8 +44,8 @@ export const shiftsUpdate = defineTool({
   }),
   describeAction: (i) => {
     const parts: string[] = [];
-    if (i.startsAt) parts.push(`start → ${fmt(i.startsAt)}`);
-    if (i.endsAt) parts.push(`eind → ${fmt(i.endsAt)}`);
+    if (i.startsAt) parts.push(`start → ${showTime(i.startsAt)}`);
+    if (i.endsAt) parts.push(`eind → ${showTime(i.endsAt)}`);
     if (i.roleNeeded) parts.push(`rol → ${i.roleNeeded}`);
     if (i.headcount != null) parts.push(`plekken → ${i.headcount}`);
     if (i.clientRateCents != null) parts.push(`klanttarief → ${euro(i.clientRateCents)}`);
@@ -79,8 +69,8 @@ export const shiftsUpdate = defineTool({
     const res = await updateShift({
       shiftId: input.shiftId,
       editorUserId: ctx.actor.requestedByUserId,
-      startsAt: input.startsAt ? new Date(input.startsAt) : undefined,
-      endsAt: input.endsAt ? new Date(input.endsAt) : undefined,
+      startsAt: input.startsAt ? mustReadTime(input.startsAt) : undefined,
+      endsAt: input.endsAt ? mustReadTime(input.endsAt) : undefined,
       roleNeeded: input.roleNeeded,
       headcount: input.headcount,
       clientRateCents: input.clientRateCents,

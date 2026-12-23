@@ -12,7 +12,6 @@ import { sendOwnerEmail } from "@/lib/ai/actions/send-owner-email";
 import { recipientsForClient } from "@/lib/domain/client-recipients";
 import { db } from "@/lib/db/client";
 import { chefs } from "@/lib/db/schema";
-import { env } from "@/lib/env";
 
 const previewBody = (body: string) => (body.length > 600 ? `${body.slice(0, 600)}…` : body);
 
@@ -28,15 +27,8 @@ export const emailSend = defineTool({
     subject: z.string().min(1, "Onderwerp is verplicht").describe("Onderwerp van de mail"),
     body: z.string().min(1, "Bericht mag niet leeg zijn").describe("Tekst van de mail. Een lege regel begint een nieuwe alinea; de groet onderaan komt er vanzelf bij"),
   }),
-  describeAction: (input) => {
-    const ccLine =
-      env.MAARTEN_EMAIL && env.MAARTEN_EMAIL.toLowerCase() !== input.to.toLowerCase()
-        ? `\nCC: ${env.MAARTEN_EMAIL} (jij, kopie)`
-        : "";
-    return `E-mail sturen naar ${input.to}${ccLine}\nOnderwerp: ${input.subject}\n\n${
-      input.body.length > 600 ? `${input.body.slice(0, 600)}…` : input.body
-    }`;
-  },
+  describeAction: (input) =>
+    `E-mail sturen naar ${input.to} (kopie naar de eigenaar)\nOnderwerp: ${input.subject}\n\n${previewBody(input.body)}`,
   run: async (input) => {
     const res = await sendOwnerEmail({ to: input.to, subject: input.subject, body: input.body });
     if (!res.ok) throw new Error(res.error);
@@ -72,7 +64,8 @@ export const emailSendToClient = defineTool({
     }
     const ids: string[] = [];
     for (const to of tos) {
-      const res = await sendOwnerEmail({ to, subject: input.subject, body: input.body });
+      const about = { entityType: "clients", entityId: input.clientId } as const;
+      const res = await sendOwnerEmail({ to, subject: input.subject, body: input.body, about });
       if (!res.ok) throw new Error(res.error);
       ids.push(res.id);
     }
@@ -107,7 +100,8 @@ export const emailSendToChef = defineTool({
       .where(eq(chefs.id, input.chefId))
       .limit(1);
     if (!chef?.email) throw new Error("Geen e-mailadres bekend voor deze chef.");
-    const res = await sendOwnerEmail({ to: chef.email, subject: input.subject, body: input.body });
+    const about = { entityType: "chefs", entityId: input.chefId } as const;
+    const res = await sendOwnerEmail({ to: chef.email, subject: input.subject, body: input.body, about });
     if (!res.ok) throw new Error(res.error);
     return { data: { chefId: input.chefId, id: res.id }, summary: `E-mail verstuurd naar ${chef.fullName ?? "de chef"}.` };
   },

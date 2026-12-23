@@ -6,6 +6,7 @@
  */
 import { z } from "zod";
 
+import { clientsOfShifts } from "@/lib/ai/read-model/ids";
 import { defineTool } from "@/lib/ai/tools/registry";
 import { emergencyModeEnabled, listOpenEscalations } from "@/lib/domain/emergencies";
 
@@ -35,10 +36,12 @@ export const escalationsList = defineTool({
           : "Geen open spoedsituaties. (Let op: emergency-mode staat uit, dus er wordt nu niet automatisch gedetecteerd.)",
       };
     }
+    const clientIds = await clientsOfShifts(rows.map((e) => e.shiftId));
     const escalations = rows.map((e) => ({
       soort: KIND_LABEL[e.kind] ?? e.kind,
       reden: e.reason,
       klant: e.companyName,
+      clientId: clientIds.get(e.shiftId),
       shiftId: e.shiftId,
       dienstStart: e.shiftStartsAt,
     }));

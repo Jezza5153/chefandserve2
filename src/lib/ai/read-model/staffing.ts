@@ -6,6 +6,7 @@
  */
 import { and, desc, eq, inArray, isNull, sql } from "drizzle-orm";
 
+import { chefsOfPlacements, clientsOfShifts } from "@/lib/ai/read-model/ids";
 import { db } from "@/lib/db/client";
 import { chefAvailability, chefs, clients, placements, shifts } from "@/lib/db/schema";
 import {
@@ -13,7 +14,7 @@ import {
   scoreChefForShift,
   type MatchResult,
 } from "@/lib/domain/matching";
-import { getPlannerCockpit } from "@/lib/domain/planner-intel";
+import { getPlannerCockpit, type UrgentShift } from "@/lib/domain/planner-intel";
 import { estimateMargin } from "@/lib/domain/travel";
 import { getMoneyAssumptions } from "@/lib/business-settings";
 import { formatChefRole, formatShiftRole } from "@/lib/labels";
@@ -36,51 +37,64 @@ function shapeMatch(m: MatchResult) {
   };
 }
 
+const shapeOpen = (s: UrgentShift, clientIds: Map<string, string>) => ({
+  shiftId: s.id,
+  clientId: clientIds.get(s.id),
+  client: s.clientName,
+  role: formatShiftRole(s.roleNeeded),
+  startsAt: s.startsAt,
+  headcount: s.headcount,
+  confirmed: s.confirmed,
+  open: s.open,
+  city: s.city,
+});
+
+/** Shifts with free places in the next 48 hours, and how many there are this week. */
+export async function openSoon(now: Date) {
+  const c = await getPlannerCockpit(now);
+  const clientIds = await clientsOfShifts(c.open48h.map((s) => s.id));
+  return {
+    open48h: c.open48h.map((s) => shapeOpen(s, clientIds)),
+    open48hSlots: c.open48hSlots,
+    open7dCount: c.open7dCount,
+    acceptedUnconfirmed: c.acceptedUnconfirmed,
+  };
+}
+
 export async function plannerCockpit(now: Date) {
   const c = await getPlannerCockpit(now);
+  const queues = [...c.toConfirm, ...c.awaitingChef];
+  const [clientIds, chefIds] = await Promise.all([
+    clientsOfShifts([...c.open48h.map((s) => s.id), ...queues.map((p) => p.shiftId), ...c.pendingChangeRequests.map((r) => r.shiftId)]),
+    chefsOfPlacements(queues.map((p) => p.placementId)),
+  ]);
+  const shapeQueued = (p: (typeof queues)[number]) => ({
+    ...p,
+    chefId: chefIds.get(p.placementId),
+    clientId: clientIds.get(p.shiftId),
+    roleNeeded: formatShiftRole(p.roleNeeded),
+  });
+  // W1: the cockpit now suggests for the top 3 urgent shifts; the tool surfaces them all
+  // (and keeps `topMatch` as the first entry for prompt/back-compat).
+  const topMatches = c.topMatches.map((tm) => ({
+    shift: shapeOpen(tm.shift, clientIds),
+    suggestions: tm.matches.map(shapeMatch),
+  }));
   return {
     intake: c.intake,
     acceptedUnconfirmed: c.acceptedUnconfirmed,
     open48hSlots: c.open48hSlots,
     open7dCount: c.open7dCount,
-    open48h: c.open48h.map((s) => ({
-      shiftId: s.id,
-      client: s.clientName,
-      role: formatShiftRole(s.roleNeeded),
-      startsAt: s.startsAt,
-      open: s.open,
-      city: s.city,
-    })),
-    // W1: the cockpit now suggests for the top 3 urgent shifts; the tool surfaces them all
-    // (and keeps `topMatch` as the first entry for prompt/back-compat).
-    topMatches: c.topMatches.map((tm) => ({
-      shift: {
-        shiftId: tm.shift.id,
-        client: tm.shift.clientName,
-        role: formatShiftRole(tm.shift.roleNeeded),
-        startsAt: tm.shift.startsAt,
-        open: tm.shift.open,
-      },
-      suggestions: tm.matches.map(shapeMatch),
-    })),
-    topMatch: c.topMatches[0]
-      ? {
-          shift: {
-            shiftId: c.topMatches[0].shift.id,
-            client: c.topMatches[0].shift.clientName,
-            role: formatShiftRole(c.topMatches[0].shift.roleNeeded),
-            startsAt: c.topMatches[0].shift.startsAt,
-            open: c.topMatches[0].shift.open,
-          },
-          suggestions: c.topMatches[0].matches.map(shapeMatch),
-        }
-      : null,
+    open48h: c.open48h.map((s) => shapeOpen(s, clientIds)),
+    topMatches,
+    topMatch: topMatches[0] ?? null,
     // W1 work-queues — the assistant can now answer "wat moet ik bevestigen / wie is stil?".
     // Humanized like the rest of this read-model: no raw enum labels reach the model.
-    toConfirm: c.toConfirm.map((p) => ({ ...p, roleNeeded: formatShiftRole(p.roleNeeded) })),
-    awaitingChef: c.awaitingChef.map((p) => ({ ...p, roleNeeded: formatShiftRole(p.roleNeeded) })),
+    toConfirm: c.toConfirm.map(shapeQueued),
+    awaitingChef: c.awaitingChef.map(shapeQueued),
     pendingChangeRequests: c.pendingChangeRequests.map((r) => ({
       ...r,
+      clientId: clientIds.get(r.shiftId),
       kind: r.kind === "cancel" ? "annulering" : "wijziging",
     })),
   };
@@ -108,6 +122,7 @@ export async function shiftMargin(shiftId: string) {
       endsAt: shifts.endsAt,
       clientRateCents: shifts.clientRateCents,
       chefRateCents: shifts.chefRateCents,
+      clientId: shifts.clientId,
       companyName: clients.companyName,
     })
     .from(shifts)
@@ -124,6 +139,7 @@ export async function shiftMargin(shiftId: string) {
   const shift = {
     id: s.id,
     role: formatShiftRole(s.roleNeeded),
+    clientId: s.clientId,
     client: s.companyName,
     headcount: s.headcount,
     hoursPerChef: Math.round(hoursPerChef * 10) / 10,
@@ -289,7 +305,7 @@ export async function matchChefsToRequirement(req: ChefRequirement): Promise<{
       .where(
         and(
           inArray(placements.status, ["draft", "accepted", "confirmed"]),
-          sql`${shifts.startsAt}::date = ${day}::date`,
+          sql`(${shifts.startsAt} at time zone 'Europe/Amsterdam')::date = ${day}::date`,
         ),
       );
     for (const r of conflicts) conflictSet.add(r.chefId);

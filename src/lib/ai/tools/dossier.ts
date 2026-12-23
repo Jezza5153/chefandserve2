@@ -21,6 +21,7 @@ import { db } from "@/lib/db/client";
 import { chefs, clients } from "@/lib/db/schema";
 import { getLegacyForClient } from "@/lib/domain/legacy-ops";
 import { chefIdField, clientIdField } from "@/lib/ai/tools/fields";
+import { kopieVan, maandNl } from "@/lib/ai/tools/legacy-ops";
 import { defineTool } from "@/lib/ai/tools/registry";
 import { redact } from "@/lib/ai/rag/redact";
 
@@ -89,7 +90,10 @@ export const clientsDossier = defineTool({
     // "vertel me over Hotel X" answers with nothing for a klant we served for four years.
     const oud = await getLegacyForClient(input.clientId);
     const oudRegel = oud
-      ? `In het oude systeem ${oud.diensten.toLocaleString("nl-NL")} diensten, van ${oud.eersteMaand} tot ${oud.laatsteMaand}.`
+      ? `In het oude systeem (${kopieVan(oud.bijgewerkt)}) ${oud.diensten.toLocaleString("nl-NL")} diensten, ` +
+        (oud.boekteNog
+          ? `vanaf ${maandNl(oud.eersteMaand)}. Ze boekten nog toen de kopie werd gemaakt.`
+          : `van ${maandNl(oud.eersteMaand)} t/m ${maandNl(oud.laatsteMaand)}. Of ze na de kopie weer boekten, is hier niet bekend.`)
       : "";
     return {
       data: {

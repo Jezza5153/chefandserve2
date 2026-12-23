@@ -1,7 +1,7 @@
 /**
  * Owner memory — facts/preferences Maarten tells the assistant to remember
- * (memory.remember / list / forget), AND injected into the system prompt every turn so
- * the assistant actually USES them. This is the "smarter over time" lever the owner can
+ * (memory.remember / list / forget), AND told to the assistant with his question (aboutBlock in
+ * runtime/turn.ts), so it actually USES them. This is the "smarter over time" lever the owner can
  * fill himself (vs the curated playbook).
  *
  * Stored as a jsonb bag in the existing business_settings table — NO migration, ships live.
@@ -22,7 +22,7 @@ import { businessSettings } from "@/lib/db/schema";
 /** Legacy shared row — read-only fallback now; never written to again (lazy migration drains it). */
 const LEGACY_KEY = "owner_memory";
 const keyFor = (userId: string) => `${LEGACY_KEY}:${userId}`;
-/** Cap per user — every fact is injected into EVERY turn's context, so unbounded growth would
+/** Cap per user — all facts together go along with a question, so unbounded growth would
  *  silently bloat tokens. Oldest facts fall off when the cap is hit (the assistant tells Maarten). */
 export const MEMORY_CAP = 50;
 
@@ -144,17 +144,4 @@ export async function forgetFact(args: { userId: string; id: string }): Promise<
     }
   });
   return changed;
-}
-
-/** Compact block appended to the system prompt so the assistant always knows these facts.
- *  Empty string when there's nothing remembered (or on any error — best-effort). */
-export async function ownerMemoryPromptBlock(userId: string): Promise<string> {
-  try {
-    const facts = await listOwnerMemory(userId);
-    if (facts.length === 0) return "";
-    const lines = facts.map((f) => `- ${f.text}`).join("\n");
-    return `\n\n## Wat Maarten je heeft laten onthouden\n${lines}`;
-  } catch {
-    return "";
-  }
 }

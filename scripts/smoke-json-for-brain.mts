@@ -1,9 +1,9 @@
 /**
  * smoke-json-for-brain — element-aware truncation (audit gap #8): a big tool result must
  * stay VALID JSON (no mid-object cut) and tell the model it's a subset, so it can't answer
- * "8 chefs" when there were 25. Imports agent.ts (pulls the AI chain) → run with dummy env.
+ * "8 chefs" when there were 25. Needs no key and no database.
  */
-const { jsonForBrain } = await import("../src/lib/ai/runtime/agent.ts");
+const { jsonForBrain } = await import("../src/lib/ai/runtime/tool-result.ts");
 
 let pass = 0;
 const fail: string[] = [];

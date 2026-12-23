@@ -8,18 +8,19 @@ import { desc, inArray } from "drizzle-orm";
 
 import { db } from "@/lib/db/client";
 import { chefSubmissions, clientSubmissions } from "@/lib/db/schema";
+import { formatShiftDay } from "@/lib/hours-labels";
 
 const SUB_STATUS_NL: Record<string, string> = {
   new: "nieuw", triaged: "bekeken", converted: "omgezet", rejected: "afgewezen",
   duplicate: "duplicaat", cancelled_by_client: "ingetrokken",
 };
 const OPEN = ["new", "triaged"] as const;
-const dayNl = (d: Date | string) => new Date(d).toLocaleDateString("nl-NL", { day: "numeric", month: "long" });
 
 export async function intakeInboxForAi(args: { limit: number }) {
   const [chefSubs, clientSubs] = await Promise.all([
     db
       .select({
+        submissionId: chefSubmissions.id,
         fullName: chefSubmissions.fullName,
         roles: chefSubmissions.rolesRequested,
         years: chefSubmissions.yearsExperience,
@@ -34,6 +35,7 @@ export async function intakeInboxForAi(args: { limit: number }) {
       .limit(args.limit),
     db
       .select({
+        submissionId: clientSubmissions.id,
         company: clientSubmissions.companyName,
         contact: clientSubmissions.contactName,
         role: clientSubmissions.roleRequested,
@@ -51,17 +53,22 @@ export async function intakeInboxForAi(args: { limit: number }) {
       .limit(args.limit),
   ]);
 
+  // `kind` and `submissionId` are what intake.convert asks for.
   return {
     chefs: chefSubs.map((s) => ({
+      submissionId: s.submissionId,
+      kind: "chef" as const,
       naam: s.fullName ?? "onbekend",
       wil: s.roles ?? "—",
       ervaring: s.years != null ? `${s.years} jr` : null,
       plaats: s.place ?? null,
       status: SUB_STATUS_NL[s.status] ?? s.status,
-      aangevraagd: dayNl(s.at),
+      aangevraagd: formatShiftDay(s.at),
       notitie: s.notes ?? null,
     })),
     klanten: clientSubs.map((s) => ({
+      submissionId: s.submissionId,
+      kind: "client" as const,
       bedrijf: s.company ?? "onbekend",
       contact: s.contact ?? null,
       rol: s.role ?? null,
@@ -70,7 +77,7 @@ export async function intakeInboxForAi(args: { limit: number }) {
       wanneer: s.when ?? null,
       aantal: s.headcount ?? null,
       status: SUB_STATUS_NL[s.status] ?? s.status,
-      aangevraagd: dayNl(s.at),
+      aangevraagd: formatShiftDay(s.at),
       notitie: s.notes ?? null,
     })),
     totaal: chefSubs.length + clientSubs.length,

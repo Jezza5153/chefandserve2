@@ -201,11 +201,12 @@ export async function decideChefInvoice(args: {
 
 /** Admin: invoices awaiting action (submitted + approved-but-unpaid). */
 export async function listPendingChefInvoices(): Promise<
-  Array<{ id: string; chefName: string; status: string; amountCents: number; periodFrom: string | null; periodTo: string | null; reference: string | null; invoiceR2Key: string | null; submittedAt: Date | null; paymentBatch: string | null }>
+  Array<{ id: string; chefId: string; chefName: string; status: string; amountCents: number; periodFrom: string | null; periodTo: string | null; reference: string | null; invoiceR2Key: string | null; submittedAt: Date | null; paymentBatch: string | null }>
 > {
   return db
     .select({
       id: chefInvoices.id,
+      chefId: chefInvoices.chefId,
       chefName: chefs.fullName,
       status: chefInvoices.status,
       amountCents: chefInvoices.amountCents,

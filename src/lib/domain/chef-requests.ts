@@ -257,12 +257,13 @@ async function notifyChefOfDecision(
 
 /** Admin: all pending requests across chefs (for /admin/business/chef-requests). */
 export async function listPendingChefRequests(): Promise<{
-  vacation: Array<{ id: string; chefName: string; kind: string; amountCents: number | null; startDate: string | null; endDate: string | null; note: string | null; createdAt: Date }>;
-  expenses: Array<{ id: string; chefName: string; category: string; amountCents: number; description: string | null; receiptR2Key: string | null; createdAt: Date }>;
+  vacation: Array<{ id: string; chefId: string; chefName: string; kind: string; amountCents: number | null; startDate: string | null; endDate: string | null; note: string | null; createdAt: Date }>;
+  expenses: Array<{ id: string; chefId: string; chefName: string; category: string; amountCents: number; description: string | null; receiptR2Key: string | null; createdAt: Date }>;
 }> {
   const vac = await db
     .select({
       id: chefVacationRequests.id,
+      chefId: chefVacationRequests.chefId,
       chefName: chefs.fullName,
       kind: chefVacationRequests.kind,
       amountCents: chefVacationRequests.amountCents,
@@ -279,6 +280,7 @@ export async function listPendingChefRequests(): Promise<{
   const exp = await db
     .select({
       id: chefExpenseClaims.id,
+      chefId: chefExpenseClaims.chefId,
       chefName: chefs.fullName,
       category: chefExpenseClaims.category,
       amountCents: chefExpenseClaims.amountCents,

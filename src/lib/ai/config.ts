@@ -81,7 +81,6 @@ export function assistantSetupProblem(): string | null {
   if (provider === "fake" && (env.APP_ENV || env.VERCEL_ENV) === "production") {
     return "AI_PROVIDER staat op fake. Dat mag niet op de echte site.";
   }
-  if (provider === "anthropic") return "AI_PROVIDER staat op anthropic. Dat deel is nog niet gebouwd.";
   for (const job of ["office", "portal", "cv", "fallback"] as const) {
     const model = modelFor(job);
     if (model && providerOfModel(model) !== provider) return `Het model "${model}" staat niet in de prijslijst.`;
@@ -89,7 +88,8 @@ export function assistantSetupProblem(): string | null {
   if (provider !== "fake") {
     const key = aiKey();
     if (!key) return "Er is geen sleutel voor het taalmodel ingesteld.";
-    if (!key.startsWith("sk-") || key.startsWith("sk-ant-")) return "De ingestelde sleutel hoort niet bij AI_PROVIDER.";
+    const maker = key.startsWith("sk-ant-") ? "anthropic" : key.startsWith("sk-") ? "openai" : null;
+    if (maker !== provider) return "De ingestelde sleutel hoort niet bij AI_PROVIDER.";
   }
   if (!env.AI_CONFIRM_SECRET) return "AI_CONFIRM_SECRET ontbreekt. Zonder dat kan niemand een actie goedkeuren.";
   if (!(dailyBudgetUsd() > 0)) return "AI_DAILY_BUDGET_USD moet een bedrag boven nul zijn.";

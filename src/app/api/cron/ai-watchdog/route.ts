@@ -20,6 +20,7 @@ import { and, eq, gt, inArray } from "drizzle-orm";
 import { runWatchdog } from "@/lib/ai/read-model/watchdog";
 import { db } from "@/lib/db/client";
 import { notifications } from "@/lib/db/schema";
+import { formatDutchDay } from "@/lib/dutch-time";
 import { env } from "@/lib/env";
 import { tellOffice } from "@/lib/notifications";
 
@@ -62,9 +63,6 @@ async function recentlyNotified(type: string, entityIds: string[]): Promise<Set<
 
 const firstName = (full: string): string => full.trim().split(/\s+/)[0] || full;
 
-const fmtDay = (d: Date): string =>
-  new Intl.DateTimeFormat("nl-NL", { timeZone: "Europe/Amsterdam", weekday: "short", day: "numeric", month: "short" }).format(d);
-
 export async function GET(req: Request): Promise<Response> {
   if (!env.CRON_SECRET) {
     return NextResponse.json({ ok: false, error: "CRON_SECRET not configured" }, { status: 503 });
@@ -86,7 +84,7 @@ export async function GET(req: Request): Promise<Response> {
       const told = await tellOffice("shift_alert", {
         type: TYPES.staleShift,
         title: `Dienst staat al ${s.openForHours} uur open`,
-        body: `${s.role} bij ${s.client} (${fmtDay(s.startsAt)}) heeft nog ${s.openSlots} open plek(ken). Overweeg het tarief te verhogen of de selectie te verbreden — of vraag de assistent: "stel chefs voor voor deze dienst".`,
+        body: `${s.role} bij ${s.client} (${formatDutchDay(s.startsAt)}) heeft nog ${s.openSlots} open plek(ken). Overweeg het tarief te verhogen of de selectie te verbreden — of vraag de assistent: "stel chefs voor voor deze dienst".`,
         actionUrl: `/admin/business/shifts/${s.shiftId}`,
         entityType: "shifts",
         entityId: s.shiftId,

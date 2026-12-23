@@ -7,6 +7,7 @@ import React from "react";
 import { Document, Page, Text, View, StyleSheet, Svg, Rect } from "@react-pdf/renderer";
 
 import type { ChefsReportData } from "@/lib/ai/read-model/report-chefs";
+import { DEFINITIONS } from "@/lib/domain/report-definitions";
 
 const BURGUNDY = "#801B2B";
 const INK = "#29292A";
@@ -17,7 +18,7 @@ const BG = "#FAF7F5";
 const eur = (cents: number): string => "€" + Math.round(cents / 100).toLocaleString("nl-NL");
 
 const s = StyleSheet.create({
-  page: { padding: 36, fontSize: 10, color: INK, fontFamily: "Helvetica" },
+  page: { padding: 36, paddingBottom: 56, fontSize: 10, color: INK, fontFamily: "Helvetica" },
   brand: { fontSize: 9, letterSpacing: 2, color: BURGUNDY, textTransform: "uppercase" },
   title: { fontSize: 22, marginTop: 4, fontFamily: "Helvetica-Bold" },
   sub: { fontSize: 10, color: MUTED, marginTop: 2 },
@@ -36,10 +37,11 @@ const s = StyleSheet.create({
   td: { fontSize: 9 },
   cRank: { width: 22 },
   cName: { flex: 1 },
-  cNum: { width: 70, textAlign: "right" },
+  cNum: { width: 84, textAlign: "right" },
   cDetail: { width: 96, textAlign: "right", color: MUTED, fontSize: 8 },
   narrative: { fontSize: 10, lineHeight: 1.5 },
   empty: { fontSize: 10, color: MUTED, fontStyle: "italic", marginTop: 8 },
+  meaning: { fontSize: 8, lineHeight: 1.4, color: MUTED, marginTop: 14 },
   footer: { position: "absolute", bottom: 24, left: 36, right: 36, fontSize: 8, color: MUTED, borderTop: `1 solid ${LIGHT}`, paddingTop: 6, flexDirection: "row", justifyContent: "space-between" },
 });
 
@@ -63,15 +65,15 @@ export function ChefsReportDoc({ data }: { data: ChefsReportData }) {
             <Text style={s.cardValue}>{chefs.length}</Text>
           </View>
           <View style={s.card}>
-            <Text style={s.cardLabel}>Totale omzet</Text>
+            <Text style={s.cardLabel}>Omzet</Text>
             <Text style={s.cardValue}>{eur(data.totalRevenueCents)}</Text>
           </View>
           <View style={s.card}>
-            <Text style={s.cardLabel}>Totale marge</Text>
+            <Text style={s.cardLabel}>Tariefmarge</Text>
             <Text style={s.cardValue}>{eur(data.totalMarginCents)}</Text>
           </View>
           <View style={s.card}>
-            <Text style={s.cardLabel}>Marge %</Text>
+            <Text style={s.cardLabel}>Tariefmarge %</Text>
             <Text style={s.cardValue}>{marginPct}%</Text>
           </View>
         </View>
@@ -99,7 +101,7 @@ export function ChefsReportDoc({ data }: { data: ChefsReportData }) {
                 <Text style={[s.th, s.cRank]}>#</Text>
                 <Text style={[s.th, s.cName]}>Chef</Text>
                 <Text style={[s.th, s.cNum]}>Omzet</Text>
-                <Text style={[s.th, s.cNum]}>Marge</Text>
+                <Text style={[s.th, s.cNum]}>Tariefmarge</Text>
                 <Text style={[s.th, s.cDetail]}>Inzet</Text>
               </View>
               {chefs.map((c, i) => (
@@ -119,11 +121,13 @@ export function ChefsReportDoc({ data }: { data: ChefsReportData }) {
                 {top[0]
                   ? `${top[0].name} is je grootste omzetbrenger over deze periode (${eur(top[0].revenueCents)}). `
                   : ""}
-                De {chefs.length} actieve omzet-chefs brachten samen {eur(data.totalRevenueCents)} omzet binnen met een marge van {eur(data.totalMarginCents)} ({marginPct}%).
+                De {chefs.length} actieve omzet-chefs brachten samen {eur(data.totalRevenueCents)} omzet binnen met een tariefmarge van {eur(data.totalMarginCents)} ({marginPct}%).
               </Text>
             </View>
           </>
         )}
+
+        <Text style={s.meaning}>{DEFINITIONS.revenue} {DEFINITIONS.rateMargin}</Text>
 
         <View style={s.footer} fixed>
           <Text>Chef &amp; Serve — intern chef-rapport</Text>

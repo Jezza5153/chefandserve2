@@ -4,22 +4,22 @@
  * decides; never instant). Read-only; returns the requestId so the decide tool can act on it.
  * Soonest-shift-first (urgency). Owner-gated.
  */
-import { and, asc, eq, inArray } from "drizzle-orm";
+import { asc, eq, inArray } from "drizzle-orm";
 
 import { db } from "@/lib/db/client";
 import { clients, clientShiftChangeRequests, shifts } from "@/lib/db/schema";
+import { formatDutchDay, formatDutchRange } from "@/lib/dutch-time";
 import { formatChefRole } from "@/lib/labels";
 
 const KIND_NL: Record<string, string> = { change: "wijziging", cancel: "annulering" };
 const STATUS_NL: Record<string, string> = { pending: "open", in_progress: "in behandeling", approved: "goedgekeurd", rejected: "afgewezen" };
-const hhmm = (d: Date | string) => new Date(d).toLocaleTimeString("nl-NL", { hour: "2-digit", minute: "2-digit" });
-const dayNl = (d: Date | string) => new Date(d).toLocaleDateString("nl-NL", { weekday: "short", day: "numeric", month: "short" });
-const dateNl = (d: Date | string) => new Date(d).toLocaleDateString("nl-NL", { day: "numeric", month: "long" });
 
 export async function pendingShiftChangeRequestsForAi(limit: number) {
   const rows = await db
     .select({
       id: clientShiftChangeRequests.id,
+      shiftId: clientShiftChangeRequests.shiftId,
+      clientId: clientShiftChangeRequests.clientId,
       kind: clientShiftChangeRequests.kind,
       reason: clientShiftChangeRequests.reason,
       status: clientShiftChangeRequests.status,
@@ -38,11 +38,13 @@ export async function pendingShiftChangeRequestsForAi(limit: number) {
 
   return rows.map((r) => ({
     requestId: r.id,
+    shiftId: r.shiftId,
+    clientId: r.clientId,
     soort: KIND_NL[r.kind] ?? r.kind,
     status: STATUS_NL[r.status] ?? r.status,
     klant: r.client ?? "—",
-    dienst: `${dayNl(r.shiftStart)} ${hhmm(r.shiftStart)}–${hhmm(r.shiftEnd)} (${formatChefRole(r.role ?? null)})`,
+    dienst: `${formatDutchRange(r.shiftStart, r.shiftEnd)} (${formatChefRole(r.role ?? null)})`,
     reden: r.reason,
-    aangevraagd: dateNl(r.createdAt),
+    aangevraagd: formatDutchDay(r.createdAt, { day: "numeric", month: "long" }),
   }));
 }

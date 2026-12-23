@@ -7,12 +7,27 @@ import { randomUUID } from "node:crypto";
 
 import { z } from "zod";
 
+import { mustReadTime, readTime } from "@/lib/ai/tools/fields";
 import { defineTool } from "@/lib/ai/tools/registry";
 import {
   completeOwnerReminder,
   createOwnerReminder,
   listOwnerReminders,
 } from "@/lib/ai/read-model/owner-reminders";
+import { amsterdamDayKey, dutchInputValue, formatDutchDay } from "@/lib/dutch-time";
+
+/** The day, or the day and time, in Dutch time. Refuses a day that is over; earlier today is fine. */
+function dueFrom(text: string): string {
+  const typed = text.trim();
+  const dayOnly = /^\d{4}-\d{2}-\d{2}$/.test(typed);
+  const at = (dayOnly ? readTime(`${typed}T12:00`) : null) ?? mustReadTime(typed);
+  const today = new Date();
+  if (amsterdamDayKey(at) < amsterdamDayKey(today)) {
+    const day = (d: Date) => formatDutchDay(d, { day: "numeric", month: "long", year: "numeric" });
+    throw new Error(`${day(at)} is al voorbij, het is vandaag ${day(today)}. Vraag voor welke dag de herinnering is.`);
+  }
+  return dayOnly ? typed : dutchInputValue(at);
+}
 
 export const remindersCreate = defineTool({
   name: "reminders.create",
@@ -29,7 +44,7 @@ export const remindersCreate = defineTool({
     const r = await createOwnerReminder({
       userId: ctx.actor.requestedByUserId,
       body: input.body,
-      dueAt: input.dueAt ?? null,
+      dueAt: input.dueAt?.trim() ? dueFrom(input.dueAt) : null,
       id: randomUUID(),
       now: new Date().toISOString(),
     });

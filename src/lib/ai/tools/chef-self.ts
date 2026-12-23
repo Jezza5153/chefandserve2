@@ -8,6 +8,7 @@ import { z } from "zod";
 
 import { defineTool } from "@/lib/ai/tools/registry";
 import type { ToolContext } from "@/lib/ai/types";
+import { CHEF_AVERAGE_MIN_COUNT } from "@/lib/rating-tags";
 import { chefMyShifts, chefMyHours, chefMyProfile, chefMyAvailability } from "@/lib/ai/read-model/chef-self";
 
 function requireChefId(ctx: ToolContext): string {
@@ -118,7 +119,7 @@ export const chefMyRatingTool = defineTool({
   name: "mijn.beoordeling",
   title: "Mijn beoordeling",
   description:
-    "Je eigen gemiddelde beoordeling. Het gemiddelde wordt pas zichtbaar vanaf 5 beoordelingen (huisregel); individuele beoordelingen of opmerkingen zie je niet. Read-only.",
+    `Je eigen gemiddelde beoordeling. Het gemiddelde wordt pas zichtbaar vanaf ${CHEF_AVERAGE_MIN_COUNT} beoordelingen (huisregel); individuele beoordelingen of opmerkingen zie je niet. Read-only.`,
   risk: "read",
   permission: null,
   input: z.object({}),
@@ -130,7 +131,7 @@ export const chefMyRatingTool = defineTool({
       summary:
         r.average != null
           ? `Je gemiddelde beoordeling is ${r.average}★ over ${r.count} beoordelingen.`
-          : `Nog te weinig beoordelingen voor een gemiddelde (${r.count} van 5).`,
+          : `Nog te weinig beoordelingen voor een gemiddelde (${r.count} van ${CHEF_AVERAGE_MIN_COUNT}).`,
     };
   },
 });

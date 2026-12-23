@@ -1,7 +1,7 @@
 /**
  * AI token-usage tally: what the assistant uses and what that costs. Stored in
  * business_settings (jsonb), mirroring the owner-memory / owner-reminders pattern, no
- * migration. Bucketed per day, per model, so the blob stays bounded (pruned after 120 days).
+ * migration. Bucketed per Dutch day, per model, so the blob stays bounded (pruned after 120 days).
  *
  * Every call to a model is counted by itself, at the price of the model that answered
  * (lib/ai/prices.ts). Older days hold tokens without an amount; those are priced when read.
@@ -11,6 +11,7 @@ import { and, eq, gt, inArray, sql } from "drizzle-orm";
 import { db } from "@/lib/db/client";
 import { auditLog, businessSettings } from "@/lib/db/schema";
 import { withTx } from "@/lib/db/tx";
+import { addDaysToKey, amsterdamDayKey } from "@/lib/dutch-time";
 import { dailyBudgetUsd } from "@/lib/ai/config";
 import { alertOffice } from "@/lib/ai/office-alert";
 import { callCostUsd } from "@/lib/ai/prices";
@@ -40,11 +41,6 @@ function readBag(value: unknown): UsageBag {
     return { days: days as UsageBag["days"] };
   }
   return { days: {} };
-}
-
-/** yyyy-mm-dd in UTC — matches the date-only storage used elsewhere in the app. */
-export function dayKey(d: Date): string {
-  return d.toISOString().slice(0, 10);
 }
 
 /** What a day of one model cost. Without an amount: every token at the price without cache. */
@@ -109,8 +105,8 @@ export async function recordAiUsage(args: {
   const cacheWrite1h = args.cacheWrite1hTokens ?? 0;
   const input = args.promptTokens - cacheRead - cacheWrite5m - cacheWrite1h;
   const cost = callCostUsd(args.model, { input, output: args.completionTokens, cacheRead, cacheWrite5m, cacheWrite1h });
-  const key = dayKey(args.now);
-  const cutoff = dayKey(new Date(args.now.getTime() - PRUNE_AFTER_DAYS * 86_400_000));
+  const key = amsterdamDayKey(args.now);
+  const cutoff = addDaysToKey(key, -PRUNE_AFTER_DAYS);
   await withTx(async (tx) => {
     const [row] = await tx
       .select({ value: businessSettings.value })
@@ -213,7 +209,7 @@ export async function checkAiBudget(now: Date): Promise<AiBudgetState> {
     .from(businessSettings)
     .where(eq(businessSettings.key, KEY))
     .limit(1);
-  const spent = aggregateUsage(readBag(row?.value), dayKey(now)).usd;
+  const spent = aggregateUsage(readBag(row?.value), amsterdamDayKey(now)).usd;
   return { limited: spent >= limit, nearLimit: spent >= 0.8 * limit && spent < limit, spent, limit };
 }
 
@@ -244,7 +240,7 @@ export type AiUsageSummary = {
 /** Rolling summary over the last `windowDays` (default 30), for the AI-tokens card. */
 export async function getAiUsageSummary(args: { now: Date; windowDays?: number }): Promise<AiUsageSummary> {
   const windowDays = args.windowDays ?? 30;
-  const fromKey = dayKey(new Date(args.now.getTime() - (windowDays - 1) * 86_400_000));
+  const fromKey = addDaysToKey(amsterdamDayKey(args.now), 1 - windowDays);
   const [row] = await db
     .select({ value: businessSettings.value })
     .from(businessSettings)

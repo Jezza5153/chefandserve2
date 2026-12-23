@@ -1,4 +1,4 @@
-/** File storage with two CVs. Import this first. */
+/** File storage with a few CVs. Any other file is not there. Import this first. */
 import { stubModule } from "../_support/preload";
 
 /** A PDF of one page with this text on it. */
@@ -25,8 +25,14 @@ function pdf(text: string): Uint8Array {
 const files: Record<string, string> = {
   "cv.pdf": "Sous-chef in een hotel, spreekt Frans, tien jaar ervaring",
   "oud.pdf": "Leerling in een lunchroom",
+  /** A photo: a page without text. */
+  "scan.pdf": "",
 };
 stubModule("@/lib/r2", {
   r2IsConfigured: () => true,
-  getObjectBytes: async (key: string) => pdf(files[key]!),
+  getObjectBytes: async (key: string) => {
+    const text = files[key.split("/").at(-1)!];
+    if (text === undefined) throw new Error(`no file ${key}`);
+    return pdf(text);
+  },
 });

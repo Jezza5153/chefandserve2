@@ -3,14 +3,14 @@
  * throwaway data subject. Run with tsx (it imports the TS domain so the
  * redaction allow-list is genuinely tested, not re-implemented):
  *
- *     npx tsx scripts/smoke-avg-erasure.ts
+ *     npx tsx scripts/smoke-avg-erasure.mts
  *
  * Seeds a chef subject + third-party fixtures across ≥5 tables, then asserts:
  *   - the export package CONTAINS the subject's own data
  *   - the export package EXCLUDES every third party's data (5 fixtures)
  *   - legal holds (shift_hours) are surfaced in preview + retained on erasure
  *   - erasure anonymises PII, preserves held rows, writes a tombstone
- *   - a simulated R2 failure → partially_fulfilled + failedDocuments
+ *   - a simulated R2 failure → the request stays open, and a second run finishes it
  *   - the tombstone is findable by the original email hash (re-import guard)
  * Self-cleaning. Safe to re-run.
  */
@@ -68,6 +68,7 @@ const clientId = uuid();
 const shiftId = uuid();
 const placementId = uuid();
 const docId = uuid();
+const mailIds = [uuid(), uuid()]; // erasure takes the address off the mail, so cleanup goes by id
 let reqId: string | null = null;
 
 console.log("=== PR-AVG-2 export + erasure smoke ===\n");
@@ -108,9 +109,9 @@ try {
     (${placementId}, 'admin', 'internal', ${`Tweede chef bereikbaar op ${SECOND_CHEF_PHONE}`})`;
 
   // FIXTURE 2 — email to a third party (must be excluded); one to subject (included)
-  await sql`INSERT INTO email_messages (to_email, template, status) VALUES
-    (${THIRD_PARTY_EMAIL}, 'SomeOtherEmail', 'sent'),
-    (${SUBJECT_EMAIL}, 'ShiftConfirmedEmail', 'sent')`;
+  await sql`INSERT INTO email_messages (id, to_email, template, status) VALUES
+    (${mailIds[0]}, ${THIRD_PARTY_EMAIL}, 'SomeOtherEmail', 'sent'),
+    (${mailIds[1]}, ${SUBJECT_EMAIL}, 'ShiftConfirmedEmail', 'sent')`;
 
   // FIXTURE 3 — audit_log row about another user (audit_log is excluded wholesale)
   await sql`INSERT INTO audit_log (user_id, action, resource, resource_id) VALUES
@@ -187,6 +188,7 @@ try {
   });
   assert("erase returned ok", result.ok === true);
   if (result.ok) {
+    assert("erase is not finished while a file is left", result.finished === false);
     assert("erase outcome = partially_fulfilled (hold + R2 fail)", result.outcome === "partially_fulfilled");
     assert("erase reported 1 failed document", result.failedDocuments === 1);
     assert("erase retained shift_hours", result.retained.some((h) => h.entityType === "shift_hours"));
@@ -205,13 +207,24 @@ try {
   assert("user account anonymised + disabled", userRow.email === `deleted-${subjectUserId}@erased.invalid` && userRow.status === "disabled");
 
   const [docRow] = await sql`SELECT deleted_at FROM chef_documents WHERE id=${docId}` as { deleted_at: string | null }[];
-  assert("chef_document soft-deleted", docRow.deleted_at !== null);
+  assert("chef_document hidden while its file is still there", docRow.deleted_at !== null);
 
   const tombByEmail = await subj.findTombstoneByEmail(SUBJECT_EMAIL);
   assert("tombstone findable by original email hash (re-import guard)", Boolean(tombByEmail) && tombByEmail!.originalUserId === subjectUserId);
 
-  const [reqRow] = await sql`SELECT status FROM privacy_requests WHERE id=${reqId}` as { status: string }[];
-  assert("request closed as partially_fulfilled", reqRow.status === "partially_fulfilled");
+  const status = async () =>
+    (await sql`SELECT status FROM privacy_requests WHERE id=${reqId}` as { status: string }[])[0].status;
+  assert("request stays open while a file is left", (await status()) === "in_progress");
+
+  const again = await era.eraseUserData({
+    requestId: reqId,
+    actorId: actorUserId,
+    reason: "SMOKE erasure",
+    deleteObjectFn: async () => {},
+  });
+  assert("second run finishes the erasure", again.ok && again.finished && again.failedDocuments === 0);
+  assert("chef_document gone with its file", (await sql`SELECT id FROM chef_documents WHERE id=${docId}`).length === 0);
+  assert("request closed as partially_fulfilled (legal hold)", (await status()) === "partially_fulfilled");
 } finally {
   console.log("\n── cleanup ──");
   if (reqId) {
@@ -225,7 +238,7 @@ try {
     await sql`DELETE FROM chef_availability WHERE chef_id=${subjectChefId}`;
     await sql`DELETE FROM chefs WHERE id IN (${subjectChefId}, ${secondChefId})`;
     await sql`DELETE FROM clients WHERE id=${clientId}`;
-    await sql`DELETE FROM email_messages WHERE to_email IN (${SUBJECT_EMAIL}, ${THIRD_PARTY_EMAIL})`;
+    await sql`DELETE FROM email_messages WHERE id IN (${mailIds[0]}, ${mailIds[1]})`;
     await sql`DELETE FROM integration_outbox WHERE idempotency_key=${`smoke-${ts}`}`;
     await sql`DELETE FROM audit_log WHERE resource_id=${reqId} OR action=${AUDIT_TOKEN} OR user_id IN (${subjectUserId}, ${actorUserId}, ${otherUserId})`;
     await sql`DELETE FROM notifications WHERE user_id IN (${subjectUserId}, ${actorUserId})`;

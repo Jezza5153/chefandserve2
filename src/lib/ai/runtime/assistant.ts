@@ -1,143 +1,85 @@
-/**
- * Owner-assistant orchestration — the thin glue a channel (dashboard route, later a
- * WhatsApp webhook / voice handler) calls. Resolves the acting identity, builds the
- * registry, and runs the agent (or executes a single confirmed action). The brain is
- * passed in by the channel so this stays independent of any specific LLM.
- */
-import type { AiChannel, ToolContext, ToolResult } from "@/lib/ai/types";
-import { resolveAiActor, resolveChefActor, resolveClientActor } from "@/lib/ai/runtime/actor";
+/** What a person does with an action of the assistant: change its text, approve it. No model comes near this. */
+import { aiConfirmSecret } from "@/lib/ai/config";
+import { fingerprintOf, prepareAction, type ActionCard } from "@/lib/ai/runtime/action-card";
+import { resolveAiActor } from "@/lib/ai/runtime/actor";
 import { aiAuditSink } from "@/lib/ai/runtime/audit-sink";
-import { prepareAction, sameCard, type ActionCard } from "@/lib/ai/runtime/action-card";
-import { mintConfirmToken, hashInput } from "@/lib/ai/runtime/confirm-token";
+import { withDraft, type Draft } from "@/lib/ai/runtime/card-words";
+import { hashInput, mintConfirmToken } from "@/lib/ai/runtime/confirm-token";
 import { executeTool } from "@/lib/ai/runtime/execute";
-import { runAgent, type AgentOutcome, type Brain, type Msg } from "@/lib/ai/runtime/agent";
-import { buildRegistry, buildScopedRegistry } from "@/lib/ai/tools/index";
-import { buildChefRegistry, buildClientRegistry } from "@/lib/ai/tools/portal-index";
+import { UNSURE, type Result } from "@/lib/ai/runtime/store";
+import { forModel, forPerson } from "@/lib/ai/runtime/tool-result";
+import { buildRegistry } from "@/lib/ai/tools/index";
+import type { AnyTool, ToolResult } from "@/lib/ai/types";
 
-export async function runOwnerAssistant(args: {
+type Approved = {
   userId: string;
-  channel: AiChannel;
-  messages: Msg[];
-  brain: Brain;
-  confirmSecret: string;
-  reason?: string;
-  /** Per-request dynamic context (page the owner is on + their remembered notes). Appended as a
-   *  TRAILING system message — not folded into the brain's system prompt — so the static prefix
-   *  (system prompt + tool defs) stays byte-stable across turns and pages, keeping it cacheable. */
-  systemContext?: string;
-}): Promise<AgentOutcome> {
-  const actor = await resolveAiActor(args.userId);
-  // Owner/super_admin get the full registry; other roles (planner, wave B1) get a
-  // permission-scoped one so owner-only tools never reach their model context.
-  const fullAccess = actor.requestedByRole === "owner" || actor.requestedByRole === "super_admin";
-  const registry = fullAccess ? buildRegistry() : buildScopedRegistry(actor.effectivePerms);
-  const ctx: ToolContext = {
-    actor,
-    channel: args.channel,
-    ...(args.reason ? { reason: args.reason } : {}),
-  };
-  const messages = args.systemContext
-    ? [...args.messages, { role: "system" as const, content: args.systemContext }]
-    : args.messages;
-  return runAgent({
-    brain: args.brain,
-    registry,
-    messages,
-    ctx,
-    prepareAction,
-    executeOptions: { auditSink: aiAuditSink, confirmSecret: args.confirmSecret },
-  });
-}
-
-/**
- * CHEF portal assistant — read-only, own-scoped. Resolves the chef from the session user id
- * (the subject), runs the agent against the chef-only registry. Returns null when the account
- * has no chef profile (the route maps that to a friendly message). No confirm path needed (all
- * chef tools are reads), but the executor still audits every call.
- */
-export async function runChefAssistant(args: {
-  userId: string;
-  channel: AiChannel;
-  messages: Msg[];
-  brain: Brain;
-  confirmSecret: string;
-  /** Dynamic per-request context (e.g. the time block) — trailing message, see runOwnerAssistant. */
-  systemContext?: string;
-}): Promise<AgentOutcome | null> {
-  const actor = await resolveChefActor(args.userId);
-  if (!actor) return null;
-  const registry = buildChefRegistry();
-  const ctx: ToolContext = { actor, channel: args.channel };
-  const messages = args.systemContext
-    ? [...args.messages, { role: "system" as const, content: args.systemContext }]
-    : args.messages;
-  return runAgent({
-    brain: args.brain,
-    registry,
-    messages,
-    ctx,
-    executeOptions: { auditSink: aiAuditSink, confirmSecret: args.confirmSecret },
-  });
-}
-
-/** KLANT portal assistant — read-only, own-scoped. Mirror of {@link runChefAssistant}. */
-export async function runClientAssistant(args: {
-  userId: string;
-  channel: AiChannel;
-  messages: Msg[];
-  brain: Brain;
-  confirmSecret: string;
-  /** Dynamic per-request context (e.g. the time block) — trailing message, see runOwnerAssistant. */
-  systemContext?: string;
-}): Promise<AgentOutcome | null> {
-  const actor = await resolveClientActor(args.userId);
-  if (!actor) return null;
-  const registry = buildClientRegistry();
-  const ctx: ToolContext = { actor, channel: args.channel };
-  const messages = args.systemContext
-    ? [...args.messages, { role: "system" as const, content: args.systemContext }]
-    : args.messages;
-  return runAgent({
-    brain: args.brain,
-    registry,
-    messages,
-    ctx,
-    executeOptions: { auditSink: aiAuditSink, confirmSecret: args.confirmSecret },
-  });
-}
-
-/**
- * Carry out one action a person approved. The caller has claimed it, so this runs once, and only
- * when the facts on the card still hold. Signing and checking happen here with the stored input:
- * a browser never holds the signature.
- */
-export async function runApprovedAction(args: {
-  userId: string;
-  channel: AiChannel;
   tool: string;
   input: unknown;
-  card: ActionCard;
-  confirmSecret: string;
-}): Promise<ToolResult> {
-  const actor = await resolveAiActor(args.userId);
-  const tool = buildRegistry().get(args.tool);
-  if (!tool) return { status: "error", error: "Deze actie bestaat niet meer. Er is niets uitgevoerd." };
-  const now = await prepareAction(tool, args.input);
-  if (!now.ok || !sameCard(now.card, args.card)) {
+  /** Of the card as the person saw it. */
+  fingerprint: string | null;
+};
+
+/**
+ * The caller has claimed the action, so this runs once, and only when the facts on the card still
+ * hold. Gives back how it ended; it does not throw.
+ */
+export async function runApprovedAction(action: Approved): Promise<Result & { ended: "done" | "failed" }> {
+  const tool = buildRegistry().get(action.tool);
+  if (!tool) {
+    const gone = "Deze actie bestaat niet meer. Er is niets uitgevoerd.";
+    return { ended: "failed", content: gone, outcome: gone };
+  }
+  try {
+    const result = await carryOut(tool, action);
+    return { ended: result.status === "ok" ? "done" : "failed", content: forModel(tool, result), outcome: forPerson(result) };
+  } catch (err) {
+    console.error(`[ai] approved ${tool.name} failed:`, err instanceof Error ? err.message : err);
+    return { ended: "failed", content: UNSURE, outcome: `${tool.title}: ${UNSURE}` };
+  }
+}
+
+/** Signing and checking happen here with the stored input: a browser never holds the signature. */
+async function carryOut(tool: AnyTool, { userId, input, fingerprint }: Approved): Promise<ToolResult> {
+  const actor = await resolveAiActor(userId);
+  const now = await prepareAction(tool, input, userId);
+  if (!now.ok || fingerprintOf(now.card) !== fingerprint) {
     const reason = now.ok ? "De gegevens zijn intussen veranderd. Vraag de assistent om het opnieuw klaar te zetten." : now.error;
     return { status: "error", error: `Er is niets uitgevoerd. ${reason}` };
   }
-  const input = tool.input.safeParse(args.input);
+  const confirmSecret = aiConfirmSecret();
+  const parsed = tool.input.safeParse(input);
   const confirmation = mintConfirmToken({
     tool: tool.name,
-    inputHash: hashInput(input.success ? input.data : args.input),
+    inputHash: hashInput(parsed.success ? parsed.data : input),
     actorUserId: actor.requestedByUserId,
-    secret: args.confirmSecret,
+    secret: confirmSecret,
   });
-  return executeTool(
-    tool,
-    args.input,
-    { actor, channel: args.channel, confirmation },
-    { auditSink: aiAuditSink, confirmSecret: args.confirmSecret },
-  );
+  return executeTool(tool, input, { actor, channel: "dashboard", confirmation }, { auditSink: aiAuditSink, confirmSecret });
 }
+
+/**
+ * The person changed the text on a card. The new card is made like the first one: with the rights of
+ * this person and from what the database says now. `more`: something else on it is different too, like
+ * who gets it. Nothing is stored here.
+ */
+export async function redraft(
+  userId: string,
+  old: { tool: string; input: unknown; card: ActionCard },
+  draft: Draft,
+): Promise<{ ok: true; input: unknown; card: ActionCard; fingerprint: string; more: boolean } | { ok: false; error: string }> {
+  const tool = buildRegistry().get(old.tool);
+  const input = withDraft(old.input, old.card, draft);
+  if (!tool || !input) return { ok: false, error: "Deze tekst kun je hier niet aanpassen." };
+  if (!tool.input.safeParse(input).success) return { ok: false, error: "Deze tekst past niet: te kort of te lang." };
+  const actor = await resolveAiActor(userId);
+  const gate = { auditSink: aiAuditSink, confirmSecret: aiConfirmSecret(), askFirst: true };
+  const allowed = await executeTool(tool, input, { actor, channel: "dashboard" }, gate);
+  if (allowed.status !== "needs_confirmation") return { ok: false, error: forPerson(allowed) };
+  const now = await prepareAction(tool, input, userId);
+  if (!now.ok) return now;
+  const more = besidesText(now.card) !== besidesText(old.card);
+  return { ok: true, input: now.input, card: now.card, fingerprint: fingerprintOf(now.card), more };
+}
+
+const besidesText = ({ title, risk, lines, recipients, warning }: ActionCard) =>
+  fingerprintOf({ title, risk, recipients, warning, lines: lines.filter(({ label }) => label !== "Onderwerp") });

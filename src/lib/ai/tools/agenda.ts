@@ -13,10 +13,11 @@ import { z } from "zod";
 
 import { db } from "@/lib/db/client";
 import { chefs, clients } from "@/lib/db/schema";
+import { mustReadTime } from "@/lib/ai/tools/fields";
 import { defineTool } from "@/lib/ai/tools/registry";
 import { createAgendaEvent, agendaEventLabel } from "@/lib/domain/agenda-events";
 import { agendaToday } from "@/lib/ai/read-model/agenda";
-import { amsterdamMidnightUtc } from "@/lib/roster-format";
+import { amsterdamDayKey, formatDutchDateTime } from "@/lib/dutch-time";
 
 export const agendaVandaag = defineTool({
   name: "agenda.vandaag",
@@ -56,14 +57,8 @@ export const agendaRemember = defineTool({
     linkedClientId: z.string().optional().describe("Id van de klant om wie het gaat (uuid), uit clients.find"),
   }),
   run: async (input, ctx) => {
-    const day = input.date?.trim() || new Date().toISOString().slice(0, 10);
-    if (!/^\d{4}-\d{2}-\d{2}$/.test(day)) throw new Error(`"${input.date}" is geen geldige datum (JJJJ-MM-DD)`);
-    const time = input.time?.trim() || "09:00";
-    if (!/^\d{2}:\d{2}$/.test(time)) throw new Error(`"${input.time}" is geen geldige tijd (UU:MM)`);
-    // Amsterdam wall clock, DST-correct (the SPOED-page lesson: a hardcoded +02:00
-    // is wrong from late October to late March).
-    const [hh, mm] = time.split(":").map(Number);
-    const startsAt = new Date(amsterdamMidnightUtc(day).getTime() + hh! * 3600e3 + mm! * 60e3);
+    const day = input.date?.trim() || amsterdamDayKey(new Date());
+    const startsAt = mustReadTime(`${day}T${input.time?.trim() || "09:00"}`);
 
     // Linked ids are FK-constrained — a hallucinated id would raise a raw 23503. Validate
     // first so the model gets a correctable Dutch error instead.
@@ -87,7 +82,7 @@ export const agendaRemember = defineTool({
     });
     return {
       data: { id: row.id, title: row.title, startsAt: row.startsAt, type: agendaEventLabel(row.type) },
-      summary: `Vastgelegd: "${row.title}" op ${day} ${time}. Staat op je dashboard en in de agenda.`,
+      summary: `Vastgelegd: "${row.title}" op ${formatDutchDateTime(startsAt)}. Staat op je dashboard en in de agenda.`,
     };
   },
 });

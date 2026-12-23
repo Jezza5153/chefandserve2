@@ -16,17 +16,23 @@ import {
 } from "@/lib/domain/reporting";
 import { getUnbilledHoursByClient } from "@/lib/domain/invoicing";
 import { getReactivationChefs } from "@/lib/domain/intel";
+import { DEFINITIONS } from "@/lib/domain/report-definitions";
+import { amsterdamDayKey } from "@/lib/dutch-time";
 
-const eur = (cents: number) => Math.round(cents / 100);
+/** To the cent, as the screens show it. */
+const eur = (cents: number) => cents / 100;
 
-/** Clients running a negative margin over the window — ranked most-loss-making first. */
+/** Goes along with every answer about revenue. */
+export const moneyNote = `${DEFINITIONS.revenue} ${DEFINITIONS.rateMargin}`;
+
+/** Clients whose rates cost more than they bring in — ranked most-loss-making first. */
 export async function lossMakingClients(rangeDays = 30) {
   const rows = await getClientRevenueBreakdown(rangeDays, { limit: 200 });
   const losing = rows
     .filter((r) => r.marginCents < 0)
     .sort((a, b) => a.marginCents - b.marginCents)
-    .map((r) => ({ name: r.name, revenueEur: eur(r.revenueCents), marginEur: eur(r.marginCents), detail: r.detail }));
-  return { rangeDays, count: losing.length, clients: losing };
+    .map((r) => ({ clientId: r.id, name: r.name, revenueEur: eur(r.revenueCents), tariefmargeEur: eur(r.marginCents), detail: r.detail }));
+  return { rangeDays, count: losing.length, clients: losing, uitleg: moneyNote };
 }
 
 /** Approved-but-uninvoiced hours per client — "wat kan ik nog factureren". Wraps the cockpit nudge. */
@@ -36,6 +42,7 @@ export async function unbilledByClient() {
     count: rows.length,
     totalEur: eur(rows.reduce((a, r) => a + r.totalCents, 0)),
     clients: rows.map((r) => ({
+      clientId: r.clientId,
       name: r.companyName,
       hours: r.hoursCount,
       amountEur: eur(r.totalCents),
@@ -44,9 +51,14 @@ export async function unbilledByClient() {
   };
 }
 
-/** Platform revenue/margin/fill-rate trend over week or month buckets + anomaly swings. */
+/** The remark with a week or month on its first day: figures go up to yesterday. */
+export const NO_FIGURES_YET = "begint vandaag, dus er zijn nog geen cijfers";
+
+/** Platform revenue/rate margin/fill-rate trend over week or month buckets + anomaly swings. */
 export async function platformKpiTrend(bucket: TimeBucket = "month") {
-  const series = await getPlatformTimeSeries({ bucket });
+  const now = new Date();
+  const today = amsterdamDayKey(now);
+  const series = await getPlatformTimeSeries({ bucket, now });
   const revenueSwing = detectSwing(series.points, "revenueCents");
   const marginSwing = detectSwing(series.points, "marginCents");
   return {
@@ -54,12 +66,14 @@ export async function platformKpiTrend(bucket: TimeBucket = "month") {
     points: series.points.map((p) => ({
       label: p.label,
       revenueEur: eur(p.revenueCents),
-      marginEur: eur(p.marginCents),
+      tariefmargeEur: eur(p.marginCents),
       fillRate: p.fillRate,
+      opmerking: !p.partial ? undefined : p.key === today ? NO_FIGURES_YET : "loopt nog, telt tot en met gisteren",
     })),
-    totals: { revenueEur: eur(series.totals.revenueCents), marginEur: eur(series.totals.marginCents), fillRate: series.totals.fillRate },
-    revenueSwing: revenueSwing ? { pct: revenueSwing.pct, direction: revenueSwing.direction } : null,
-    marginSwing: marginSwing ? { pct: marginSwing.pct, direction: marginSwing.direction } : null,
+    totals: { revenueEur: eur(series.totals.revenueCents), tariefmargeEur: eur(series.totals.marginCents), fillRate: series.totals.fillRate },
+    revenueSwing,
+    marginSwing,
+    uitleg: `${moneyNote} ${DEFINITIONS.filled}`,
   };
 }
 
@@ -68,31 +82,28 @@ export async function atRiskChefs() {
   const rows = await getReactivationChefs();
   return {
     count: rows.length,
-    chefs: rows.map((r) => ({ name: r.fullName, daysSinceLastShift: r.daysSince, completedShifts: r.completedShifts })),
+    chefs: rows.map((r) => ({ chefId: r.chefId, name: r.fullName, daysSinceLastShift: r.daysSince, completedShifts: r.completedShifts })),
   };
 }
 
 /**
- * Clients with hours awaiting THEIR signature (submitted, not yet client-signed), ranked by
- * count, with how long the oldest has been waiting. One grouped query + JS fold (the
- * per-row filter aggregates stay in the GROUP BY, never a projection subquery).
+ * Clients with hours awaiting THEIR signature, ranked by count, with how long the oldest has
+ * been waiting.
  */
 export async function signoffBacklog() {
   const rows = await db
     .select({
       clientId: shiftHours.clientId,
       name: clients.companyName,
-      pending: sql<number>`count(*) filter (where ${shiftHours.clientSignedAt} is null and ${shiftHours.submittedAt} is not null)::int`,
-      maxWaitDays: sql<
-        number | null
-      >`round(max(extract(epoch from (now() - ${shiftHours.submittedAt})) / 86400) filter (where ${shiftHours.clientSignedAt} is null and ${shiftHours.submittedAt} is not null))`,
+      pending: sql<number>`count(*)::int`,
+      maxWaitDays: sql<number | null>`(now() AT TIME ZONE 'Europe/Amsterdam')::date - (min(${shiftHours.submittedAt}) AT TIME ZONE 'Europe/Amsterdam')::date`,
     })
     .from(shiftHours)
     .innerJoin(clients, eq(clients.id, shiftHours.clientId))
+    .where(eq(shiftHours.status, "submitted"))
     .groupBy(shiftHours.clientId, clients.companyName);
   const backlog = rows
-    .filter((r) => r.pending > 0)
     .sort((a, b) => b.pending - a.pending)
-    .map((r) => ({ name: r.name, pending: r.pending, oldestWaitingDays: r.maxWaitDays != null ? Number(r.maxWaitDays) : null }));
+    .map((r) => ({ clientId: r.clientId, name: r.name, pending: r.pending, oldestWaitingDays: r.maxWaitDays != null ? Number(r.maxWaitDays) : null }));
   return { count: backlog.length, totalPending: backlog.reduce((a, r) => a + r.pending, 0), clients: backlog };
 }

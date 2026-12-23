@@ -603,6 +603,13 @@
       "when": 1797957983064,
       "tag": "0085_one_live_line_per_hour",
       "breakpoints": true
+    },
+    {
+      "idx": 86,
+      "version": "7",
+      "when": 1797963614000,
+      "tag": "0086_ai_threads",
+      "breakpoints": true
     }
   ]
 }

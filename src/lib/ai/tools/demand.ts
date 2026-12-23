@@ -11,10 +11,10 @@ export const demandForecast = defineTool({
   name: "demand.forecast",
   title: "Vraag & bezetting vooruit",
   description:
-    "Waar de KOMENDE WEKEN chefs tekort komen: het aantal open plekken (nodig min bevestigd) over alle aankomende diensten, per week en per rol. Alleen aantallen, geen namen. Voor 'waar kom ik chefs tekort / voor welke rollen moet ik werven'. Niet voor het rooster van één week (roster.overview) of de open diensten van de komende twee dagen (shifts.open_soon). Read-only.",
+    "Waar de KOMENDE WEKEN chefs tekort komen: het aantal open plekken (nodig min bevestigd) over alle afgesproken diensten in de rest van deze week en de weken erna, per week en per rol. Alleen aantallen, geen namen. Voor 'waar kom ik chefs tekort / voor welke rollen moet ik werven'. Niet voor het rooster van één week (roster.overview) of de open diensten van de komende twee dagen (shifts.open_soon). Read-only.",
   risk: "read",
   permission: { resource: "shifts", action: "read" },
-  input: z.object({ weeks: z.number().int().min(1).max(26).optional().describe("Hoeveel weken vooruit. Standaard 6") }),
+  input: z.object({ weeks: z.number().int().min(1).max(26).optional().describe("Hoeveel hele weken vooruit, na deze week. Standaard 6") }),
   run: async (input) => {
     const f = await buildDemandForecast(new Date(), input.weeks ?? 6);
     if (f.totalOpen === 0) {
@@ -22,7 +22,7 @@ export const demandForecast = defineTool({
       // upcoming shifts at all the same sentence tells the owner everything is fine
       // while the old system is booking 380 diensten a month — a zero that means
       // "not planned here yet" must never be reported as a zero that means "covered".
-      const nietsGepland = (f.totalShifts ?? 0) === 0;
+      const nietsGepland = f.totalShifts === 0;
       return {
         data: { ...f, legeAgenda: nietsGepland },
         summary: nietsGepland
@@ -36,7 +36,7 @@ export const demandForecast = defineTool({
       .join(", ");
     return {
       data: f,
-      summary: `${f.totalOpen} openstaande plek(ken) in de komende ${f.weeks} weken. Grootste tekorten: ${top}${f.shortfalls.length > 5 ? " …" : ""}.`,
+      summary: `${f.totalOpen} openstaande plek(ken) in de komende ${f.weeks} weken. De eerste: ${top}${f.shortfalls.length > 5 ? " …" : ""}.`,
     };
   },
 });

@@ -13,14 +13,17 @@ import ClientLayout from "@/app/(client)/layout";
 import { ActionCardView } from "@/components/ai/ActionCardView";
 import { OpenShiftDrawer } from "@/components/dashboard/drawer/OpenShiftDrawer";
 import { assistantReady } from "@/lib/ai/read-model/assistant-ready";
+import { wordsFor } from "@/lib/ai/runtime/card-words";
+import type { ActionView } from "@/lib/ai/runtime/store";
 import { rememberSupplierBlock, supplierBlock } from "@/lib/ai/supplier-block";
 import { recordConsent } from "@/lib/consent";
 import { env } from "@/lib/env";
 
+import { calls } from "../../scripts/lib/fake-claude";
 import { useDatabase } from "../_support/db";
 import { makeClient, makeShift, signIn } from "../_support/factories";
 import { actionOf, chefLogin, show, words } from "./_chef-portal";
-import { assistantOn, decide, open, send, sendPortal, settings } from "./_assistant";
+import { assistantOn, decide, greets, open, openAiOn, send, sendPortal, settings } from "./_assistant";
 
 useDatabase();
 
@@ -36,7 +39,7 @@ async function clientLogin() {
 const has = async (part: string, screen: ReactNode, path: string) => (await show(screen, path)).includes(part);
 
 test("with a working key and nothing else set, only the owner has the assistant", async (t) => {
-  const calls = assistantOn(t);
+  const claude = assistantOn(t, greets());
 
   await clientLogin();
   assert.equal(await has(BUTTON, await ClientLayout({ children: page }), "/client"), false);
@@ -51,7 +54,7 @@ test("with a working key and nothing else set, only the owner has the assistant"
   assert.equal(await has(BUTTON, await AdminLayout({ children: page }), "/admin"), false);
   assert.equal(await has(CHIPS, await PlanningPage(search), "/admin/planning"), false);
   assert.equal((await send({ text: "Dag" })).status, 403);
-  assert.equal(calls.length, 0);
+  assert.equal(claude.requests.length, 0);
 
   await signIn({ role: "owner", grants: [] });
   assert.equal(await has(BUTTON, await AdminLayout({ children: page }), "/admin"), true);
@@ -59,7 +62,7 @@ test("with a working key and nothing else set, only the owner has the assistant"
 });
 
 test("everybody on the list has a button that works", async (t) => {
-  assistantOn(t, ["Dag."], { AI_AUDIENCE: "owner, planner, chef, client" });
+  assistantOn(t, greets(3), { AI_AUDIENCE: "owner, planner, chef, client" });
   await clientLogin();
   assert.equal(await has(BUTTON, await ClientLayout({ children: page }), "/client"), true);
   assert.equal((await sendPortal({ text: "Dag" })).status, 200);
@@ -83,14 +86,14 @@ test("the older switches for planners and chefs change nothing", async (t) => {
 });
 
 test("a chef who still has to agree with the use of their data has no assistant yet", async (t) => {
-  const calls = assistantOn(t, ["Dag."], { AI_AUDIENCE: "owner,chef" });
+  const claude = assistantOn(t, greets(), { AI_AUDIENCE: "owner,chef" });
   process.env.AVG_CONSENT_ENFORCED = "true";
   t.after(() => void delete process.env.AVG_CONSENT_ENFORCED);
   const { user } = await chefLogin();
   assert.equal(await assistantReady(["chef"]), false);
   assert.equal((await sendPortal({ text: "Dag" })).status, 403);
   assert.equal((await open()).status, 403);
-  assert.equal(calls.length, 0);
+  assert.equal(claude.requests.length, 0);
 
   await recordConsent({ userId: user.id, kind: "chef" });
   assert.equal(await assistantReady(["chef"]), true);
@@ -98,7 +101,7 @@ test("a chef who still has to agree with the use of their data has no assistant 
 });
 
 test("the office does not get the chat of a portal, and a portal not the chat of the office", async (t) => {
-  assistantOn(t, ["Dag."], { AI_AUDIENCE: "owner,planner,chef,client" });
+  assistantOn(t, [], { AI_AUDIENCE: "owner,planner,chef,client" });
   await chefLogin();
   assert.equal((await send({ text: "Dag" })).status, 403);
   await signIn({ role: "owner" });
@@ -108,7 +111,7 @@ test("the office does not get the chat of a portal, and a portal not the chat of
 });
 
 test("a role without a place on the list has no assistant", async (t) => {
-  assistantOn(t, ["Dag."], { AI_AUDIENCE: "owner,planner,chef,client" });
+  assistantOn(t, [], { AI_AUDIENCE: "owner,planner,chef,client" });
   await signIn({ role: "finance", grants: [] });
   assert.equal((await send({ text: "Dag" })).status, 403);
   assert.equal(await assistantReady(), false);
@@ -125,12 +128,12 @@ test("the question chips are only there when a question can be answered", async 
   assistantOn(t);
   assert.deepEqual(await chips(), [true, true]);
   // Switched on, but without a key nobody answers.
-  settings(t, { OPENAI_API_KEY: undefined });
+  settings(t, { ANTHROPIC_API_KEY: undefined });
   assert.deepEqual(await chips(), [false, false]);
 });
 
 test("the owner reads that the credit is used up, and tries again after topping up", async (t) => {
-  assistantOn(t);
+  assistantOn(t, greets());
   await signIn({ role: "owner" });
   await rememberSupplierBlock("no_credit");
   const screen = await AssistantPage();
@@ -145,7 +148,7 @@ test("the owner reads that the credit is used up, and tries again after topping 
 
 test("the way to a waiting action stays open when no question can be asked", async (t) => {
   const client = await makeClient();
-  assistantOn(t, [{ tools: [["email.send_to_client", { clientId: client.id, subject: "s", body: "b" }]] }]);
+  assistantOn(t, [calls("email__send_to_client", { clientId: client.id, subject: "s", body: "b" })]);
   await signIn({ role: "owner" });
   const { actions } = await send({ text: "Mail" });
   await rememberSupplierBlock("no_credit");
@@ -155,13 +158,15 @@ test("the way to a waiting action stays open when no question can be asked", asy
 });
 
 test("a setting that cannot work switches the assistant off, and the owner reads which one", async (t) => {
-  assistantOn(t);
+  openAiOn(t);
   await signIn({ role: "owner" });
   const wrong: [Partial<typeof env>, RegExp][] = [
     [{ OPENAI_MODEL: "gpt-99" }, /gpt-99.* staat niet in de prijslijst/],
     [{ OPENAI_MODEL: "gpt-5.4", OPENAI_FALLBACK_MODEL: "claude-haiku-5-5" }, /claude-haiku-5-5.* staat niet/],
     [{ OPENAI_FALLBACK_MODEL: undefined, AI_PROVIDER: "gemini" }, /AI_PROVIDER kent alleen/],
-    [{ AI_PROVIDER: "anthropic", ANTHROPIC_API_KEY: "sk-ant-test" }, /nog niet gebouwd/],
+    [{ AI_PROVIDER: "anthropic" }, /geen sleutel/],
+    [{ ANTHROPIC_API_KEY: "sk-test" }, /hoort niet bij AI_PROVIDER/],
+    [{ ANTHROPIC_API_KEY: "sk-ant-test", AI_MODEL_LIGHT: "gpt-5.4" }, /gpt-5\.4.* staat niet/],
     [{ AI_PROVIDER: "fake", VERCEL_ENV: "production" }, /mag niet op de echte site/],
     [{ AI_PROVIDER: "openai", VERCEL_ENV: undefined, OPENAI_API_KEY: "sk-ant-test" }, /hoort niet bij AI_PROVIDER/],
   ];
@@ -176,16 +181,16 @@ test("a setting that cannot work switches the assistant off, and the owner reads
 
 test("the stand-in answers without a key, away from the real site", async (t) => {
   // A staging site of its own is a "production" project for Vercel; APP_ENV says what it is.
-  const calls = assistantOn(t, ["Dag."], {
+  const claude = assistantOn(t, [], {
     AI_PROVIDER: "fake",
-    OPENAI_API_KEY: undefined,
+    ANTHROPIC_API_KEY: undefined,
     VERCEL_ENV: "production",
     APP_ENV: "staging",
   });
   await signIn({ role: "owner" });
   const reply = await send({ text: "Hoe laat?" });
   assert.match(reply.messages!.at(-1)!.content, /zonder taalmodel.*Hoe laat\?/);
-  assert.equal(calls.length, 0);
+  assert.equal(claude.requests.length, 0);
 });
 
 test("the card shows every receiver and the text with its line breaks, and asks for a yes", async () => {
@@ -196,14 +201,13 @@ test("the card shows every receiver and the text with its line breaks, and asks 
     recipients: ["Hotel Noord <a@test.invalid>", "Hotel Noord <b@test.invalid>"],
     text: "Regel een\n\nRegel twee",
   };
-  const view = { id: "1", card, outcome: null };
-  const html = await show(<ActionCardView action={{ ...view, status: "pending" }} busy={false} onDecide={() => {}} />);
+  const view = { id: "1", card, outcome: null, until: "14:32", version: "v1", changed: false, ...wordsFor("email.send_to_client", {}, card) };
+  const shown = (action: ActionView) => show(<ActionCardView action={action} busy={false} onDecide={() => {}} onChange={async () => null} />);
+  const html = await shown({ ...view, status: "pending" });
   assert.match(html, /whitespace-pre-wrap[^>]*>Regel een\n\nRegel twee</);
-  for (const word of ["Onderwerp", "Morgen", "a@test.invalid", "b@test.invalid", "Goedkeuren", "Annuleren"]) {
+  for (const word of ["Onderwerp", "Morgen", "a@test.invalid", "b@test.invalid", "Verstuur naar 2 ontvangers", "Niet doen", "14:32"]) {
     assert.ok(html.includes(word), word);
   }
-  const running = await show(
-    <ActionCardView action={{ ...view, status: "running", outcome: "Dit wordt nu uitgevoerd." }} busy={false} onDecide={() => {}} />,
-  );
-  assert.ok(running.includes("Dit wordt nu uitgevoerd.") && !running.includes("Goedkeuren"));
+  const running = await shown({ ...view, status: "running", outcome: "Dit wordt nu uitgevoerd." });
+  assert.ok(running.includes("Dit wordt nu uitgevoerd.") && !running.includes("Verstuur"));
 });

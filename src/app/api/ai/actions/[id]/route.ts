@@ -1,73 +1,97 @@
 /**
- * POST /api/ai/actions/[id]: somebody approves or cancels an action the assistant prepared.
+ * POST /api/ai/actions/[id]: somebody approves or cancels an action the assistant prepared, or
+ * changes the text on its card.
  *
  * A person decides here, so nothing about the model matters: not its key, not the budget, not an
  * outage. What is carried out is what the server stored with the card, with the rights the person
- * has at this moment. One click takes the action; every later click gets the outcome.
+ * has at this moment. A yes counts for the card that was on the screen, and `version` says which
+ * one that was. `sure` is the second yes, for a card that asks twice. One click takes the action;
+ * every later click gets the outcome.
  */
 import { NextResponse } from "next/server";
 import { z } from "zod";
 
-import { aiConfirmSecret, aiEnabled } from "@/lib/ai/config";
-import { appendMessages, type StoredMsg } from "@/lib/ai/conversation";
-import { runApprovedAction } from "@/lib/ai/runtime/assistant";
-import { actionMemo, chatError, chatView, identify } from "@/lib/ai/runtime/turn";
-import { cancelAction, claimAction, finishAction, UNSURE, type ActionView } from "@/lib/ai/waiting-actions";
+import { MAX_DRAFT_CHARS, MAX_SUBJECT_CHARS } from "@/lib/ai/chat-view";
+import { aiEnabled } from "@/lib/ai/config";
+import { redraft, runApprovedAction } from "@/lib/ai/runtime/assistant";
+import { wordsFor } from "@/lib/ai/runtime/card-words";
+import { cancelAction, claimAction, finishAction, noteSubjects, openAction, replaceCard, type ActionView } from "@/lib/ai/runtime/store";
+import { subjectsIn } from "@/lib/ai/runtime/subjects";
+import { afterDecision, chatError, chatView, identify, STILL_BUSY } from "@/lib/ai/runtime/turn";
 import { env } from "@/lib/env";
 
 export const dynamic = "force-dynamic";
 export const maxDuration = 300;
 
-const Decision = z.object({ decision: z.enum(["approve", "cancel"]) }).strict();
+const GONE = "Deze actie bestaat niet meer.";
+const MORE_CHANGED = "Let op: op deze kaart is meer veranderd dan je tekst. Lees hem na voordat je hem goedkeurt.";
+const ASKS_TWICE = "Er is niets uitgevoerd: hiervoor is een tweede bevestiging nodig. Ververs de pagina en probeer het opnieuw.";
+const version = z.string().min(1).max(100);
+const Decision = z.discriminatedUnion("decision", [
+  z.object({ decision: z.literal("cancel") }).strict(),
+  z.object({ decision: z.literal("approve"), version, sure: z.boolean().optional() }).strict(),
+  z
+    .object({
+      decision: z.literal("change"),
+      version,
+      text: z.string().trim().min(1).max(MAX_DRAFT_CHARS),
+      // On one line: it becomes the subject of a mail.
+      subject: z.string().trim().min(1).max(MAX_SUBJECT_CHARS).regex(/^[^\r\n]*$/).optional(),
+    })
+    .strict(),
+]);
 
 export async function POST(req: Request, { params }: { params: Promise<{ id: string }> }): Promise<Response> {
   const who = await identify();
   if (who instanceof Response) return who;
-  const { userId, audience } = who;
   const id = z.string().uuid().safeParse((await params).id);
-  if (!id.success) return chatError(404, "Deze actie bestaat niet meer.");
+  if (!id.success) return chatError(404, GONE);
   const body = Decision.safeParse(await req.json().catch(() => null));
-  if (!body.success) return chatError(400, "Kies goedkeuren of annuleren.");
+  if (!body.success) {
+    const changing = body.error.issues.some(({ path }) => path[0] === "text" || path[0] === "subject");
+    return chatError(400, changing ? "Vul een onderwerp en een tekst in, en maak ze niet te lang." : "Kies goedkeuren of annuleren.");
+  }
+  const wanted = body.data;
 
-  /** The chat after this click. `outcome` only when somebody had already decided. */
-  const reply = async (outcome?: string | null) =>
-    NextResponse.json({ ...(await chatView(userId, audience)), ...(outcome ? { outcome } : {}) });
-  const tooLate = (action: ActionView | null) =>
-    action ? reply(action.outcome) : chatError(404, "Deze actie bestaat niet meer.");
-  const tell = (message: Omit<StoredMsg, "role">) =>
-    appendMessages({ userId, surface: audience, messages: [{ role: "assistant", ...message }] });
+  /** It was not taken: somebody decided already (the chat, with what came of it), or it cannot be done yet. */
+  const tooLate = async (action: ActionView | null) => {
+    if (!action) return chatError(404, GONE);
+    if (action.status !== "pending") return NextResponse.json({ ...(await chatView(who)), outcome: action.outcome });
+    const other = wanted.decision !== "cancel" && action.version !== wanted.version;
+    return chatError(409, other ? "De tekst op deze kaart is intussen aangepast. Lees hem na en keur hem dan goed." : STILL_BUSY);
+  };
 
-  if (body.data.decision === "cancel") {
-    const { cancelled, view } = await cancelAction(userId, audience, id.data);
-    if (!cancelled || !view) return tooLate(view);
-    await tell({ content: `Geannuleerd: ${view.card.title}. Er is niets uitgevoerd.` });
-    return reply();
+  if (wanted.decision === "cancel") {
+    const { cancelled, view } = await cancelAction(who, id.data);
+    return cancelled ? afterDecision(who) : tooLate(view);
   }
 
   if (!aiEnabled() || !env.AI_CONFIRM_SECRET) {
     return chatError(503, "De assistent staat uit. Er is niets uitgevoerd.");
   }
-  const claim = await claimAction(userId, audience, id.data);
+
+  const found = await openAction(who, id.data, wanted.version);
+  if (!found.open) return tooLate(found.view);
+
+  if (wanted.decision === "change") {
+    const draft = { text: wanted.text, ...(wanted.subject !== undefined && { subject: wanted.subject }) };
+    const next = await redraft(who.userId, found.open, draft);
+    if (!next.ok) return chatError(422, `${next.error} Er is niets veranderd.`);
+    const placed = await replaceCard(who, id.data, wanted.version, next, draft);
+    if (!placed.replaced) return tooLate(placed.view);
+    return NextResponse.json({ ...(await chatView(who)), ...(next.more && { outcome: MORE_CHANGED }) });
+  }
+
+  const { tool, input, card } = found.open;
+  if (wordsFor(tool, input, card).sure && !wanted.sure) return chatError(409, ASKS_TWICE);
+
+  const claim = await claimAction(who, id.data, wanted.version);
   if (!claim.claimed) return tooLate(claim.view);
 
-  const { tool, input, card } = claim.claimed;
-  const result = await runApprovedAction({
-    userId,
-    channel: "dashboard",
-    tool,
-    input,
-    card,
-    confirmSecret: aiConfirmSecret(),
-  }).catch((err: unknown) => {
-    console.error(`[ai] approved ${tool} failed:`, err instanceof Error ? err.message : err);
-    return { status: "error", error: `${card.title}: ${UNSURE}` } as const;
+  const { threadId, ...action } = claim.claimed;
+  return afterDecision(who, async () => {
+    const { ended, ...result } = await runApprovedAction({ userId: who.userId, ...action });
+    await finishAction(action.id, ended, result);
+    await noteSubjects(threadId, await subjectsIn(result.content));
   });
-  const done = result.status === "ok";
-  const outcome = done ? result.summary : result.status === "denied" ? result.reason : result.status === "error" ? result.error : UNSURE;
-  await finishAction(userId, id.data, done ? "done" : "failed", outcome);
-  await tell({
-    content: outcome,
-    memo: actionMemo(done ? "Goedgekeurd en uitgevoerd" : "Goedgekeurd, maar niet gelukt", tool, input, result),
-  });
-  return reply();
 }

@@ -45,7 +45,7 @@ export const clientsDecideShiftRequest = defineTool({
     decisionNotes: z.string().optional().describe("Toelichting. De klant leest die in de mail, en bij een goedgekeurde annulering ook de chefs die al ja hadden gezegd"),
   }),
   describeAction: (i) =>
-    `Klant-verzoek ${i.requestId} ${i.decision === "approved" ? "GOEDKEUREN" : "AFWIJZEN"}${i.decisionNotes ? ` — toelichting: "${i.decisionNotes}"` : ""}. De klant krijgt automatisch bericht${i.decision === "approved" ? "; als het een annulering is, wordt de dienst geannuleerd." : "."}`,
+    `Klant-verzoek ${i.requestId} ${i.decision === "approved" ? "GOEDKEUREN" : "AFWIJZEN"}${i.decisionNotes ? ` — toelichting: "${i.decisionNotes}"` : ""}. De klant krijgt automatisch bericht${i.decision === "approved" ? "; als het een annulering is, wordt de dienst geannuleerd en horen ook de chefs het." : "."}`,
   run: async (input, ctx) => {
     const res = await decideShiftChangeRequest({
       requestId: input.requestId,
@@ -54,11 +54,18 @@ export const clientsDecideShiftRequest = defineTool({
       decisionNotes: input.decisionNotes ?? null,
     });
     if (!res.ok) {
-      throw new Error(res.error === "not_found" ? "dit verzoek bestaat niet (meer)" : `kon het verzoek niet verwerken (${res.error})`);
+      throw new Error(
+        res.error === "started"
+          ? "Er is niets veranderd. Deze dienst is al begonnen of voorbij, dus via dit verzoek kun je hem niet meer annuleren. Bel de klant en wijs het verzoek af. Is er echt niet gewerkt? Dan kan iemand van kantoor de dienst annuleren op de pagina van de dienst."
+          : "Er is niets veranderd: dit verzoek is al behandeld of bestaat niet meer.",
+      );
     }
-    return {
-      data: { requestId: input.requestId, decision: input.decision },
-      summary: `Verzoek ${input.decision === "approved" ? "goedgekeurd" : "afgewezen"} — de klant is op de hoogte gebracht.`,
-    };
+    const done =
+      input.decision === "rejected"
+        ? "Verzoek afgewezen. De dienst blijft zoals hij was. De klant krijgt bericht."
+        : res.kind === "cancel"
+          ? "De dienst is geannuleerd. De klant krijgt bericht, en ook elke chef die erop stond of ervoor gevraagd was."
+          : "Akkoord gegeven. Er is nog niets aangepast, en alleen de klant krijgt bericht. Overleg met de chef, annuleer deze dienst en maak een nieuwe met de juiste gegevens.";
+    return { data: { requestId: input.requestId, decision: input.decision, shiftId: res.shiftId }, summary: done };
   },
 });

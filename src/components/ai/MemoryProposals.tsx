@@ -57,7 +57,7 @@ export function MemoryProposals({ enabled }: { enabled: boolean }) {
   }
 
   if (!enabled || items.length === 0) {
-    return note ? <p className="text-right font-ui text-[11px] text-ink-400">{note}</p> : null;
+    return note ? <p className="text-right font-ui text-[11px] text-ink-600">{note}</p> : null;
   }
 
   return (
@@ -96,7 +96,7 @@ export function MemoryProposals({ enabled }: { enabled: boolean }) {
           </li>
         ))}
       </ul>
-      {note ? <p className="mt-1.5 text-right font-ui text-[11px] text-ink-500">{note}</p> : null}
+      {note ? <p className="mt-1.5 text-right font-ui text-[11px] text-ink-600">{note}</p> : null}
     </div>
   );
 }

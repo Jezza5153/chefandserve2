@@ -13,7 +13,6 @@ import { test } from "node:test";
 import type { ZodTypeAny } from "zod";
 import { z } from "zod";
 
-import { createOpenAiBrain } from "@/lib/ai/runtime/openai-brain";
 import {
   claudeToolDefinitions,
   fromClaudeName,
@@ -179,34 +178,13 @@ test("every tool that acts on others is strict, or named here with the reason", 
 
 // ── The words ──────────────────────────────────────────────────────────────
 
-/** Fields that still have no words. Take one off the list when its tool gets them. */
-const BARE = new Set([
-  "placements.propose.shiftId",
-  "placements.propose.chefId",
-  "placements.propose.matchScore",
-  "placements.confirm.placementId",
-  "placements.cancel.placementId",
-  "placements.complete.placementId",
-  "reports.chefs.rangeDays",
-  "reports.clients.rangeDays",
-  "shifts.create.clientId",
-  "shifts.create.startsAt",
-  "shifts.create.endsAt",
-  "shifts.create.roleNeeded",
-  "shifts.create.headcount",
-  "shifts.create.city",
-  "shifts.create.location",
-]);
-
 test("every field of every tool arrives with its words, its kind and its duty", () => {
-  const bare: string[] = [];
   for (const { path, zod, json, required } of all.flatMap((t) => fieldsOf(t, STRICT_TOOLS.has(t.name)))) {
     assert.ok(json.type ?? json.anyOf, `${path}: the converter does not know this kind of field`);
     assert.equal(required, !zod.isOptional(), path);
-    if (zod.description) assert.ok((json.description as string).startsWith(zod.description), path);
-    else bare.push(path);
+    assert.ok(zod.description, `${path} does not say what it is for`);
+    assert.ok((json.description as string).startsWith(zod.description), path);
   }
-  assert.deepEqual(bare.sort(), [...BARE].sort());
 });
 
 /** Every limit of a field and of what is in its list, as it must stand in the description. */
@@ -308,6 +286,8 @@ const LOOKALIKES = [
   ["knowledge.search", "chefs.dossier"],
   ["clients.shift_requests", "chefs.list_profile_changes"],
   ["clients.shift_requests", "escalations.list"],
+  ["placements.cancel", "clients.decide_shift_request"],
+  ["shifts.create", "shifts.update"],
   ["intake.list", "inbound.list"],
   ["inbound.list", "email.status"],
   ["integrations.health", "system.health"],
@@ -345,30 +325,10 @@ test("the owners' own words lead to the right tool", () => {
     [/\bjarig\b/, ["chefs.momenten"]],
     [/jubileum\b/, ["chefs.momenten"]],
     [/\bverlopen certificaat\b/, ["documents.expiring"]],
-    [/\baf te zeggen\b|\bafzeg(t|gen)\b/, ["clients.decide_shift_request", "clients.shift_requests", "escalations.list"]],
+    [/\baf te zeggen\b|\bafzeg(t|gen)\b/, ["clients.decide_shift_request", "clients.shift_requests", "escalations.list", "placements.cancel"]],
     [/\binvallen\b/, ["chefs.match_requirement", "escalations.list", "shifts.suggest_chefs"]],
   ];
   for (const [word, tools] of words) {
     assert.deepEqual([...owner.keys()].filter((name) => word.test(parts(name).use)).sort(), tools, String(word));
   }
-});
-
-// ── The brain of today ─────────────────────────────────────────────────────
-
-test("the OpenAI brain still gets every tool and gives the same name back", async () => {
-  let sent: { tools: { function: { name: string; parameters: JsonSchema } }[] } | undefined;
-  const brain = createOpenAiBrain({
-    apiKey: "test",
-    model: "test",
-    transport: async (req) => {
-      sent = JSON.parse(req.body);
-      const call = { id: "1", function: { name: sent!.tools[0]!.function.name, arguments: "{}" } };
-      return { status: 200, json: { choices: [{ message: { tool_calls: [call] } }] } };
-    },
-  });
-  const specs = buildRegistry().specs();
-  const step = await brain.plan({ messages: [{ role: "user", content: "Hoi" }], tools: specs });
-  assert.equal(sent!.tools.length, specs.length);
-  assert.ok(sent!.tools.every((t) => t.function.parameters.type === "object"));
-  assert.match(JSON.stringify(step), new RegExp(specs[0]!.name.replace(".", "\\.")));
 });

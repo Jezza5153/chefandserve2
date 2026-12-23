@@ -10,12 +10,14 @@
  */
 import { eq } from "drizzle-orm";
 
+import { clientsOfChef } from "@/lib/ai/read-model/ids";
 import { db } from "@/lib/db/client";
 import { chefs } from "@/lib/db/schema";
 import { getChefWorkSummary, getChefFeedbackSummary } from "@/lib/domain/chef-history";
 import { buildChefTrends } from "@/lib/domain/chef-trends";
 import { getProfileCompleteness } from "@/lib/domain/profile-completeness";
 import { getChefDailySeries } from "@/lib/domain/metrics-history";
+import { DEFINITIONS } from "@/lib/domain/report-definitions";
 import { hasActiveSubscription } from "@/lib/domain/push-subscriptions";
 import { formatChefRole, formatSegment, formatClientType } from "@/lib/labels";
 import { env } from "@/lib/env";
@@ -40,7 +42,7 @@ async function loadChef(chefId: string) {
 export async function chefWorkSummary(chefId: string) {
   const chef = await loadChef(chefId);
   if (!chef) return null;
-  const s = await getChefWorkSummary(chefId);
+  const [s, clientIds] = await Promise.all([getChefWorkSummary(chefId), clientsOfChef(chefId)]);
   return {
     chef: {
       id: chef.id,
@@ -62,7 +64,7 @@ export async function chefWorkSummary(chefId: string) {
     averageRating: s.averageRating,
     ratingCount: s.ratingCount,
     lastWorkedAt: s.lastWorkedAt,
-    topClients: s.topClients,
+    topClients: s.topClients.map((c) => ({ clientId: clientIds.get(c.name), ...c })),
     topSegments: s.topSegments.map((x) => ({ segment: formatSegment(x.segment), count: x.count })),
     topClientTypes: s.topClientTypes.map((x) => ({ clientType: formatClientType(x.clientType), count: x.count })),
   };
@@ -73,10 +75,10 @@ export type ChefWorkSummary = NonNullable<Awaited<ReturnType<typeof chefWorkSumm
 export async function chefFeedback(chefId: string) {
   const chef = await loadChef(chefId);
   if (!chef) return null;
-  const fb = await getChefFeedbackSummary(chefId);
+  const [fb, clientIds] = await Promise.all([getChefFeedbackSummary(chefId), clientsOfChef(chefId)]);
   return {
     chef: { id: chef.id, name: chef.fullName },
-    recent: fb.recent,
+    recent: fb.recent.map((r) => ({ clientId: clientIds.get(r.clientName ?? ""), ...r })),
     topTags: fb.topTags,
   };
 }
@@ -99,7 +101,8 @@ export async function chefTrends(chefId: string) {
     ratingAvg28d: t.ratingAvg28d,
     acceptanceRate28d: t.acceptanceRate28d,
     hasEnoughHistory: t.hasEnoughHistory,
-    deltas7d: { hours: t.hoursDelta, marginEur: t.marginDelta, completedShifts: t.shiftsDelta },
+    deltas7d: { hours: t.hoursDelta, tariefmargeEur: t.marginDelta, completedShifts: t.shiftsDelta },
+    uitleg: DEFINITIONS.rateMargin,
   };
 }
 

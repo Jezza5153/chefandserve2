@@ -20,7 +20,7 @@ import { actionOn, form, makeWorkedJob, read, textOf } from "./_hours";
 useDatabase();
 
 // 224 euro for eight hours at 28 euro.
-const CHEF_PAY = /224|28,00/;
+const CHEF_PAY = /224,00|28,00/;
 
 const signPage = (shiftId: string) =>
   ClientHoursPage({ params: Promise.resolve({ shiftId }), searchParams: Promise.resolve({}) });
@@ -140,14 +140,15 @@ test("the reminder to sign holds no amount", async () => {
 });
 
 test("the client's assistant cannot read what a chef earns", async () => {
-  // 28,77 an hour is 230,16 for the shift: numbers that cannot come from anything else.
+  // 28,77 an hour is 230,16 for the shift: as a whole number, not as a piece of an id.
+  const pay = /(?<![\w-])(28[.,]?77|230([.,]16)?|23016)(?!\w)|rate|tarief|loon|marge/i;
   const rates = { chefRateCents: 2877, clientRateCents: 4500 };
   for (const status of ["submitted", "admin_approved"] as const) {
     const job = await makeWorkedJob({ status, adminApprovedAt: new Date(), ...rates });
     const ctx = { actor: { subject: { kind: "client", entityId: job.client.id } } } as unknown as ToolContext;
     for (const tool of CLIENT_TOOLS) {
       const answer = JSON.stringify(await tool.run({ shiftId: job.shift.id }, ctx));
-      assert.doesNotMatch(answer, /28[.,]?77|230[.,]?16|230\b|rate|tarief|loon|marge/i, tool.name);
+      assert.doesNotMatch(answer, pay, tool.name);
     }
   }
 });

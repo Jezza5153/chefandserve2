@@ -10,9 +10,10 @@
  *   else RETENTION_DRY_RUN !== "false" → DRY-RUN: report candidates, delete nothing
  *   else                              → LIVE: hard-delete + purge R2
  *
- * Only acts on entity types that (a) have a row in `retention_policies` AND
- * (b) have a coded purge strategy here (chef_documents, chefs, clients —
- * the soft-deletable tables). Everything else is policy-documented only.
+ * Only acts on what has a coded purge strategy here. The soft-deletable tables
+ * (chef_documents, chefs, clients) also need a row in `retention_policies`; the
+ * others have a standard period that such a row overrides. Everything else is
+ * policy-documented only.
  *
  * Legal hold = any `shift_hours` (and, for chefs, `placements`/`ratings` that
  * the DB also RESTRICTs) referencing the subject. Held rows are skipped.
@@ -48,10 +49,7 @@ async function main() {
   }
 
   const policies = (await sql`SELECT entity_type, retention_period FROM retention_policies`) as Policy[];
-  if (policies.length === 0) {
-    log("retention: no retention_policies rows → nothing to purge. Done.");
-    return;
-  }
+  if (policies.length === 0) log("retention: no retention_policies rows → only what has a standard period");
 
   let totalCandidates = 0;
   let totalPurged = 0;
@@ -239,6 +237,58 @@ async function main() {
         });
         totalPurged += delSup.length + delEr.length;
       }
+    }
+  }
+
+  // ===== strategy 6: ai_threads (chats with the assistant, always as a whole) =====
+  // Counted from the last use. Of what somebody approved the row stays, without its content.
+  // 90 days for the office and 30 for the portals; override via a retention_policy.
+  for (const { policy, surfaces, standard } of [
+    { policy: "ai_threads", surfaces: ["owner", "planner"], standard: "90 days" },
+    { policy: "ai_threads_portal", surfaces: ["chef", "client"], standard: "30 days" },
+  ]) {
+    const period = getPeriod(policies, policy) ?? standard;
+    const old = (await sql`
+      SELECT id FROM ai_threads
+      WHERE surface = ANY(${surfaces}) AND (last_used_at + ${period}::interval) < now()
+    `) as Array<{ id: string }>;
+    totalCandidates += old.length;
+    log(`retention: ${policy} — ${old.length} chat(s) not used for ${period}`);
+
+    if (!DRY_RUN && old.length > 0) {
+      const deleted = (await sql`
+        WITH old AS (
+          SELECT id FROM ai_threads
+          WHERE surface = ANY(${surfaces}) AND (last_used_at + ${period}::interval) < now()
+        ), emptied AS (
+          UPDATE ai_actions SET input = NULL, preview = NULL, result = NULL, fingerprint = NULL
+          WHERE thread_id IN (SELECT id FROM old)
+        )
+        DELETE FROM ai_threads WHERE id IN (SELECT id FROM old)
+        RETURNING id
+      `) as Array<{ id: string }>;
+      await audit("retention.ai_threads_pruned", "ai_threads", null, { deleted: deleted.length, period, surfaces });
+      totalPurged += deleted.length;
+    }
+  }
+
+  // ===== strategy 7: notifications (the bell, read or not) =====
+  // Default 1 year; override via a retention_policy.
+  {
+    const period = getPeriod(policies, "notifications") ?? "1 year";
+    const old = (await sql`
+      SELECT count(*)::int AS n FROM notifications WHERE (created_at + ${period}::interval) < now()
+    `) as Array<{ n: number }>;
+    const n = Number(old[0]?.n ?? 0);
+    totalCandidates += n;
+    log(`retention: notifications — ${n} older than ${period}`);
+
+    if (!DRY_RUN && n > 0) {
+      const deleted = (await sql`
+        DELETE FROM notifications WHERE (created_at + ${period}::interval) < now() RETURNING id
+      `) as Array<{ id: string }>;
+      await audit("retention.notifications_pruned", "notifications", null, { deleted: deleted.length, period });
+      totalPurged += deleted.length;
     }
   }
 

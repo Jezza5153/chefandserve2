@@ -6,10 +6,11 @@
  * All statuses come out as DUTCH LABELS (never the raw enum — the #91 lesson): the assistant
  * has the right words and can't leak `confirmed` / `client_signed` into an answer.
  */
-import { and, desc, eq } from "drizzle-orm";
+import { eq } from "drizzle-orm";
 
 import { db } from "@/lib/db/client";
 import { chefs, clients, placementComments, placements, shiftHours, shifts } from "@/lib/db/schema";
+import { formatDutchRange } from "@/lib/dutch-time";
 import { humanStatus } from "@/lib/hours-labels";
 import { formatChefRole } from "@/lib/labels";
 
@@ -20,10 +21,8 @@ const PLACEMENT_STATUS_NL: Record<string, string> = {
   proposed: "voorgesteld", accepted: "geaccepteerd", rejected: "afgewezen", confirmed: "bevestigd",
   cancelled: "geannuleerd", no_show: "no-show", completed: "afgerond", draft: "concept",
 };
-const FILLED = new Set(["accepted", "confirmed", "completed"]);
-
-const hhmm = (d: Date | string) => new Date(d).toLocaleTimeString("nl-NL", { hour: "2-digit", minute: "2-digit" });
-const dayNl = (d: Date | string) => new Date(d).toLocaleDateString("nl-NL", { weekday: "long", day: "numeric", month: "long" });
+/** As filledPlaces in report-definitions.ts. */
+const FILLED = new Set(["confirmed", "completed"]);
 
 export async function shiftDetailForAi(shiftId: string) {
   const [shift] = await db
@@ -35,6 +34,7 @@ export async function shiftDetailForAi(shiftId: string) {
       headcount: shifts.headcount,
       whenDescription: shifts.whenDescription,
       notes: shifts.notes,
+      clientId: shifts.clientId,
       clientName: clients.companyName,
     })
     .from(shifts)
@@ -45,42 +45,45 @@ export async function shiftDetailForAi(shiftId: string) {
 
   const [rows, hoursRows, commentCount] = await Promise.all([
     db
-      .select({ status: placements.status, chef: chefs.fullName, placementId: placements.id })
+      .select({ status: placements.status, chefId: chefs.id, chef: chefs.fullName, placementId: placements.id })
       .from(placements)
       .innerJoin(chefs, eq(chefs.id, placements.chefId))
       .where(eq(placements.shiftId, shiftId)),
     db
-      .select({ placementId: shiftHours.placementId, status: shiftHours.status })
+      .select({ id: shiftHours.id, placementId: shiftHours.placementId, status: shiftHours.status })
       .from(shiftHours)
       .where(eq(shiftHours.shiftId, shiftId)),
     db
       .select({ id: placementComments.id })
       .from(placementComments)
       .innerJoin(placements, eq(placements.id, placementComments.placementId))
-      .where(and(eq(placements.shiftId, shiftId)))
-      .orderBy(desc(placementComments.createdAt)),
+      .where(eq(placements.shiftId, shiftId)),
   ]);
 
-  const hoursByPlacement = new Map(hoursRows.map((h) => [h.placementId, h.status]));
-  const filled = rows.filter((r) => FILLED.has(r.status)).length;
+  const hoursByPlacement = new Map(hoursRows.map((h) => [h.placementId, h]));
+  const filled = Math.min(rows.filter((r) => FILLED.has(r.status)).length, shift.headcount);
 
   const team = rows.map((r) => {
-    const hoursStatus = hoursByPlacement.get(r.placementId);
+    const hours = hoursByPlacement.get(r.placementId);
     return {
       chef: r.chef,
-      placementId: r.placementId, // so the assistant can target a reply (placements.reply)
+      chefId: r.chefId,
+      placementId: r.placementId,
+      hoursId: hours?.id ?? null,
       status: PLACEMENT_STATUS_NL[r.status] ?? r.status,
-      uren: hoursStatus ? humanStatus(hoursStatus) : null,
+      uren: hours ? humanStatus(hours.status) : null,
     };
   });
 
   return {
+    shiftId,
+    clientId: shift.clientId,
     klant: shift.clientName ?? "—",
-    wanneer: `${dayNl(shift.startsAt)} ${hhmm(shift.startsAt)}–${hhmm(shift.endsAt)}`,
+    wanneer: formatDutchRange(shift.startsAt, shift.endsAt, { weekday: "long", day: "numeric", month: "long" }),
     rol: formatChefRole(shift.role ?? null),
     status: SHIFT_STATUS_NL[shift.status] ?? shift.status,
     bezetting: `${filled}/${shift.headcount}`,
-    open: Math.max(0, shift.headcount - filled),
+    open: shift.headcount - filled,
     omschrijving: [shift.whenDescription, shift.notes].filter((x) => x && x.trim()).join(" · ") || null,
     team,
     opmerkingen: commentCount.length,

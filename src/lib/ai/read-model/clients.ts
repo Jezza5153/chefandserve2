@@ -6,11 +6,14 @@
  */
 import { eq } from "drizzle-orm";
 
+import { chefsOfClient } from "@/lib/ai/read-model/ids";
+import { moneyNote } from "@/lib/ai/read-model/kpi";
 import { db } from "@/lib/db/client";
 import { clients } from "@/lib/db/schema";
 import { getClientSummary } from "@/lib/domain/client-history";
 import { recipientsForClient } from "@/lib/domain/client-recipients";
 import { hasActiveSubscription } from "@/lib/domain/push-subscriptions";
+import { DEFINITIONS } from "@/lib/domain/report-definitions";
 import { formatClientType } from "@/lib/labels";
 
 export async function clientHistory(clientId: string) {
@@ -28,7 +31,7 @@ export async function clientHistory(clientId: string) {
     .limit(1);
   if (!client) return null;
 
-  const s = await getClientSummary(clientId);
+  const [s, chefIds] = await Promise.all([getClientSummary(clientId), chefsOfClient(clientId)]);
   return {
     client: {
       id: client.id,
@@ -45,14 +48,15 @@ export async function clientHistory(clientId: string) {
     fillRate: s.fillRate,
     totalHoursWorked: s.totalHoursWorked,
     spendEur: Math.round(s.spendCents / 100),
-    marginEur: Math.round(s.marginCents / 100),
+    tariefmargeEur: Math.round(s.marginCents / 100),
     distinctChefs: s.distinctChefs,
     repeatChefs: s.repeatChefs,
-    topChefs: s.topChefs,
+    topChefs: s.topChefs.map((c) => ({ chefId: chefIds.get(c.name), ...c })),
     ratingsGiven: s.ratingsGiven,
     averageRatingGiven: s.averageRatingGiven,
     signoffAvgHours: s.signoffAvgHours,
     pendingSignoff: s.pendingSignoff,
+    uitleg: `Alles sinds het begin in dit systeem. ${moneyNote} ${DEFINITIONS.filled}`,
   };
 }
 

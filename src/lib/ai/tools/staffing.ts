@@ -19,7 +19,7 @@ export const plannerCockpitTool = defineTool({
   name: "planner.cockpit",
   title: "Wat heeft vandaag mijn aandacht",
   description:
-    "De werklijst van dit moment: nieuwe intake, geaccepteerde plaatsingen die nog bevestigd moeten worden, open plekken binnen 48 uur en 7 dagen, verzoeken van klanten, en voor de dringendste open diensten welke chefs passen. Voor 'wat heeft vandaag mijn aandacht / wat moet ik oppakken'. Niet voor een verhaal over gisteren en vandaag (briefing.daily), noodgevallen (escalations.list) of omzet en marge (business.overview). Read-only.",
+    "De werklijst van dit moment: nieuwe intake, geaccepteerde plaatsingen die nog bevestigd moeten worden, open plekken binnen 48 uur en 7 dagen, verzoeken van klanten, en voor de dringendste open diensten welke chefs passen. Voor 'wat heeft vandaag mijn aandacht / wat moet ik oppakken'. Niet voor een verhaal over gisteren en vandaag (briefing.daily), noodgevallen (escalations.list) of omzet en tariefmarge (business.overview). Read-only.",
   risk: "read",
   permission: { resource: "planning", action: "read" },
   input: z.object({}),
@@ -60,7 +60,7 @@ export const shiftsMargin = defineTool({
   name: "shifts.margin",
   title: "Marge van een dienst",
   description:
-    "Of één dienst geld oplevert: omzet min chefkosten met werkgeverslasten, per chef en in totaal, in euro. Het is een indicatie: reiskosten, no-shows en onbetaalde facturen zitten er niet in, zeg dat erbij als het krap is. Voor 'is dienst X winstgevend'. Niet voor de standaardtarieven (rates.card) of de marge van een klant (clients.history). Read-only.",
+    "Of één dienst geld oplevert: omzet min chefkosten met werkgeverslasten, per chef en in totaal, in euro. Het is een indicatie: reiskosten, no-shows en onbetaalde facturen zitten er niet in, zeg dat erbij als het krap is. Voor 'is dienst X winstgevend'. Niet voor de standaardtarieven (rates.card) of de tariefmarge van een klant (clients.history). Read-only.",
   risk: "read",
   permission: { resource: "shifts", action: "read" },
   input: z.object({ shiftId: shiftIdField }),

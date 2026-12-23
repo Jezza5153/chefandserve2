@@ -8,6 +8,7 @@ import { z } from "zod";
 
 import { chefIdField, limitField } from "@/lib/ai/tools/fields";
 import { defineTool } from "@/lib/ai/tools/registry";
+import { DEFINITIONS } from "@/lib/domain/report-definitions";
 import { searchAudit, chefDocumentsForAi, expiringDocumentsForAi, listPrivacyRequestsForAi, emailStatusForAi, payrollBatchesForAi } from "@/lib/ai/read-model/oversight";
 
 export const auditSearch = defineTool({
@@ -61,7 +62,7 @@ export const documentsExpiring = defineTool({
   name: "documents.expiring",
   title: "Verlopende documenten",
   description:
-    "Documenten van ALLE chefs die al verlopen zijn of binnenkort verlopen, de meest dringende eerst: chef, soort (ID, certificaat), status en verloopdatum. Nooit het bestand zelf. Voor 'wie heeft een verlopen certificaat / welke documenten verlopen binnenkort'. Niet voor één chef (documents.list_for_chef) of documenten die er nooit waren (onboarding.missing). Read-only.",
+    "Documenten van ALLE chefs die al verlopen zijn of binnenkort verlopen, de meest dringende eerst: chef met chefId, soort (ID, certificaat), status en verloopdatum. Nooit het bestand zelf. Voor 'wie heeft een verlopen certificaat / welke documenten verlopen binnenkort'. Niet voor één chef (documents.list_for_chef) of documenten die er nooit waren (onboarding.missing). Read-only.",
   risk: "read",
   permission: { resource: "chefs", action: "read" },
   input: z.object({
@@ -103,7 +104,7 @@ export const emailStatus = defineTool({
           ? input.toEmail
             ? `Geen e-mails gevonden naar ${input.toEmail}.`
             : "Geen recente e-mails gevonden."
-          : `${rows.length} e-mail(s)${problems > 0 ? ` — ⚠ ${problems} met een afleverprobleem (bounce/klacht)` : " — allemaal goed afgeleverd"}.`,
+          : `${rows.length} e-mail(s)${problems > 0 ? ` — ⚠ ${problems} niet goed aangekomen` : " — geen problemen bekend"}.`,
     };
   },
 });
@@ -112,18 +113,18 @@ export const payrollRead = defineTool({
   name: "payroll.read",
   title: "Payroll-batches",
   description:
-    "De laatste payroll-batches: periode, status, aantal regels, omzet, loonkosten en marge in euro, en of ze geëxporteerd zijn. Voor 'wat staat er klaar voor uitbetaling / wat was de marge vorige periode'. Niet voor facturen van zzp-chefs, vakantiegeld en declaraties (chefs.uitbetalingen) of uren die nog goedgekeurd moeten worden (hours.list_awaiting_approval). Read-only.",
+    "De laatste payroll-batches: periode, status, aantal regels, omzet, uurloon van de chefs en tariefmarge in euro, en of ze geëxporteerd zijn. Voor 'wat staat er klaar voor uitbetaling / wat was de tariefmarge vorige periode'. Niet voor facturen van zzp-chefs, vakantiegeld en declaraties (chefs.uitbetalingen) of uren die nog goedgekeurd moeten worden (hours.list_awaiting_approval). Read-only.",
   risk: "read",
   permission: { resource: "payroll", action: "read" },
   input: z.object({ limit: limitField(24, 6) }),
   run: async (input) => {
     const rows = await payrollBatchesForAi(input.limit ?? 6);
     return {
-      data: { count: rows.length, batches: rows },
+      data: { count: rows.length, batches: rows, uitleg: DEFINITIONS.rateMargin },
       summary:
         rows.length === 0
           ? "Nog geen payroll-batches."
-          : `${rows.length} batch(es) — laatste: ${rows[0].periode} (${rows[0].status}), marge ${rows[0].marge}.`,
+          : `${rows.length} batch(es) — laatste: ${rows[0].periode} (${rows[0].status}), tariefmarge ${rows[0].tariefmarge}.`,
     };
   },
 });

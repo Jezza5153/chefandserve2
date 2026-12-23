@@ -2,7 +2,7 @@
  * The gate. Every tool call — from any channel — passes through here, in order:
  *   1. validate inputs       (bad args never reach a handler)
  *   2. permission ceiling    (the assistant can never exceed the human's RBAC)
- *   3. confirmation gate      (outbound/financial actions need a signed human "yes")
+ *   3. confirmation gate      (outbound/financial actions, and with `askFirst` self ones, need a signed human "yes")
  *   4. run + audit            (invoked → completed/failed, always recorded)
  *
  * The audit sink and confirm secret are INJECTED so this module stays pure and
@@ -15,6 +15,8 @@ export type ExecuteOptions = {
   auditSink: (event: AiAuditEvent) => Promise<void>;
   confirmSecret: string;
   now?: number;
+  /** Ask for a yes on a "self" tool as well. */
+  askFirst?: boolean;
 };
 
 export async function executeTool(
@@ -42,7 +44,8 @@ export async function executeTool(
   const parsed = tool.input.safeParse(rawInput);
   if (!parsed.success) {
     await audit("failed", { reason: "invalid_input", detail: { issues: parsed.error.issues } });
-    return { status: "error", error: `Ongeldige invoer voor "${tool.title}".` };
+    const detail = parsed.error.issues.map((issue) => `${issue.path.join(".") || "invoer"}: ${issue.message}`).join("; ");
+    return { status: "error", error: `Ongeldige invoer voor "${tool.title}".`, detail };
   }
   const input = parsed.data;
 
@@ -56,7 +59,7 @@ export async function executeTool(
   }
 
   // 3. confirmation gate — outbound + financial actions require a signed human "yes"
-  if (tool.risk === "outbound" || tool.risk === "financial") {
+  if (tool.risk === "outbound" || tool.risk === "financial" || (tool.risk === "self" && opts.askFirst)) {
     const tokenArgs = {
       tool: tool.name,
       inputHash: hashInput(input),

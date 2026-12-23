@@ -8,12 +8,15 @@
 import { ListObjectsV2Command } from "@aws-sdk/client-s3";
 import { and, desc, eq, isNotNull, like, notInArray, sql } from "drizzle-orm";
 
-import { aiEnabled } from "@/lib/ai/config";
+import { aiEnabled, assistantSetupProblem } from "@/lib/ai/config";
+import { supplierBlock, type SupplierBlock } from "@/lib/ai/supplier-block";
 import { db } from "@/lib/db/client";
 import { backupRuns, businessSettings, emailMessages, integrationOutbox, webhooksReceived } from "@/lib/db/schema";
-import { env } from "@/lib/env";
+import { formatDutchDay } from "@/lib/dutch-time";
+import { env, TEST_ENVIRONMENTS } from "@/lib/env";
 import { pushSetup, type ChannelSetup } from "@/lib/integrations/push";
 import { whatsAppSetup } from "@/lib/integrations/whatsapp";
+import { mailIsLive } from "@/lib/mailer";
 import { getR2 } from "@/lib/r2";
 
 export type PartState = "ok" | "late" | "broken" | "never" | "off";
@@ -149,6 +152,20 @@ async function databasePart(): Promise<HealthPart> {
   }
 }
 
+/** The site is live on Vercel, and still no mail reaches anybody: src/lib/mailer.ts decides on APP_ENV. */
+function mailHeldBack(): Pick<HealthPart, "state" | "detail" | "todo" | "alarm"> | null {
+  const { APP_ENV, MAIL_REDIRECT_TO, NODE_ENV, VERCEL_ENV } = process.env;
+  if (VERCEL_ENV !== "production" || NODE_ENV !== "production" || mailIsLive()) return null;
+  const name = APP_ENV?.trim().toLowerCase();
+  const meant = TEST_ENVIRONMENTS.some((known) => known === name);
+  return {
+    state: meant ? "off" : "broken",
+    detail: `${MAIL_REDIRECT_TO?.trim() ? "Alle mail gaat naar de testmailbox" : "Alle mail wordt tegengehouden"}, want APP_ENV staat op "${name}".`,
+    todo: "Is dit de echte site? Zet APP_ENV dan op production op Vercel, of haal hem weg.",
+    alarm: !meant,
+  };
+}
+
 async function mailOutPart(): Promise<HealthPart> {
   const [last] = await db
     .select({ at: emailMessages.createdAt })
@@ -177,6 +194,8 @@ async function mailOutPart(): Promise<HealthPart> {
       alarm: true,
     };
   }
+  const held = mailHeldBack();
+  if (held) return { ...part, ...held };
   if (!last) return { ...part, state: "never", detail: "Er is nog geen mail verstuurd.", todo: "Stuur een inloglink naar jezelf.", alarm: false };
   return { ...part, state: "ok", detail: "Resend antwoordt en kent onze sleutel.", alarm: false };
 }
@@ -285,7 +304,14 @@ async function channelPart(key: string, label: string, provider: string, setup: 
   return { ...part, state: "ok", detail: "Het laatste bericht is aangenomen.", alarm: false };
 }
 
-function assistantPart(settings: Map<string, { value: unknown; updatedAt: Date }>, now: number): HealthPart {
+/** What is wrong, and what to do first. */
+const SUPPLIER_BLOCKS: Record<SupplierBlock["reason"], [string, string]> = {
+  no_credit: ["Het tegoed voor het taalmodel is op.", "Vul het tegoed aan"],
+  bad_key: ["De sleutel van het taalmodel werkt niet meer.", "Zet er een nieuwe sleutel in"],
+  over_budget: ["Het maandbudget van de assistent is op.", "Verhoog de limiet bij de leverancier van het taalmodel"],
+};
+
+async function assistantPart(settings: Map<string, { value: unknown; updatedAt: Date }>, now: number): Promise<HealthPart> {
   // Both rows are kept by the assistant itself: a tally per answer, and the failures in a row.
   const lastOkAt = settings.get("ai_usage")?.updatedAt ?? null;
   const { fails = 0, lastFailAt = null } = (settings.get("ai_breaker")?.value ?? {}) as { fails?: number; lastFailAt?: number | null };
@@ -293,15 +319,23 @@ function assistantPart(settings: Map<string, { value: unknown; updatedAt: Date }
   if (!aiEnabled()) {
     return { ...part, state: "off", detail: "Doet niets: AI_ENABLED staat niet aan.", todo: "Niets, als dit zo bedoeld is.", alarm: false };
   }
-  if (!env.OPENAI_API_KEY) {
-    return { ...part, state: "broken", detail: "Staat aan, maar OPENAI_API_KEY ontbreekt.", todo: "Vul de sleutel in op Vercel.", alarm: true };
+  const problem = assistantSetupProblem();
+  if (problem) {
+    return { ...part, state: "broken", detail: `Staat aan, maar kan niet starten: ${problem}`, todo: "Pas de instelling aan op Vercel.", alarm: true };
+  }
+  // Nobody gets an answer until somebody has done this, or until the month of a limit is over.
+  const block = await supplierBlock(new Date(now));
+  if (block) {
+    const [detail, first] = SUPPLIER_BLOCKS[block.reason];
+    const wait = block.until ? ` Anders werkt hij weer vanaf ${formatDutchDay(block.until, { day: "numeric", month: "long" })}.` : "";
+    return { ...part, state: "broken", detail, todo: `${first} en klik op de pagina van de assistent op "Probeer opnieuw".${wait}`, alarm: true };
   }
   if (fails > 0) {
     return {
       ...part,
       state: "broken",
       detail: "De laatste vraag kreeg geen antwoord van het model.",
-      todo: "Controleer het tegoed en de sleutel bij OpenAI.",
+      todo: "Een storing gaat vaak vanzelf over. Blijft het zo, kijk dan in de logs op Vercel.",
       alarm: lastFailAt !== null && now - lastFailAt > 30 * MINUTE,
     };
   }
@@ -351,12 +385,13 @@ export async function getSystemHealth(now = Date.now()): Promise<HealthPart[]> {
     .filter((r) => r.key.startsWith("job:"))
     .map((r) => ({ name: r.key.slice(4), state: r.value as JobState }));
 
-  const [mailOut, mailIn, files, push, whatsapp, backup] = await Promise.all([
+  const [mailOut, mailIn, files, push, whatsapp, assistant, backup] = await Promise.all([
     mailOutPart(),
     mailInPart(),
     filesPart(),
     channelPart("push", "Pushberichten", "web_push", pushSetup()),
     channelPart("whatsapp", "WhatsApp", "whatsapp", whatsAppSetup()),
+    assistantPart(settings, now),
     backupPart(jobs.find((j) => j.name === "backup")?.state, now),
   ]);
   return [
@@ -366,7 +401,7 @@ export async function getSystemHealth(now = Date.now()): Promise<HealthPart[]> {
     files,
     push,
     whatsapp,
-    assistantPart(settings, now),
+    assistant,
     backup,
     workerPart(jobs.map((j) => j.state), now),
     ...jobs.filter((j) => j.name !== "backup").map((j) => jobPart(j.name, j.state, now)),

@@ -6,6 +6,7 @@
  */
 import { z } from "zod";
 
+import { chefIdField, placementIdField, shiftIdField } from "@/lib/ai/tools/fields";
 import { defineTool } from "@/lib/ai/tools/registry";
 import { recordAuditCore } from "@/lib/audit";
 import { proposePlacement } from "@/lib/domain/matching";
@@ -21,9 +22,9 @@ export const placementsPropose = defineTool({
   risk: "outbound",
   permission: { resource: "shifts", action: "write" },
   input: z.object({
-    shiftId: z.string().min(1, "shiftId is verplicht"),
-    chefId: z.string().min(1, "chefId is verplicht"),
-    matchScore: z.number().int().min(0).max(100).optional(),
+    shiftId: shiftIdField,
+    chefId: chefIdField,
+    matchScore: z.number().int().min(0).max(100).optional().describe("De matchscore uit shifts.suggest_chefs, als je die hebt"),
   }),
   describeAction: (input) => `Chef ${input.chefId} voorstellen voor dienst ${input.shiftId}.`,
   run: async (input, ctx) => {
@@ -66,7 +67,7 @@ export const placementsConfirm = defineTool({
     "Bevestigt een geaccepteerde plaatsing (→ confirmed). Chef en klant krijgen een bevestigingsmail. Werkt niet op een al afgeronde of geannuleerde plaatsing.",
   risk: "financial",
   permission: { resource: "shifts", action: "write" },
-  input: z.object({ placementId: z.string().min(1, "placementId is verplicht") }),
+  input: z.object({ placementId: placementIdField }),
   describeAction: (input) => `Plaatsing ${input.placementId} bevestigen (chef + klant krijgen bericht).`,
   run: async (input, ctx) => {
     const res = await transitionPlacement({
@@ -98,10 +99,10 @@ export const placementsCancel = defineTool({
   name: "placements.cancel",
   title: "Plaatsing annuleren",
   description:
-    "Annuleert een plaatsing (ONOMKEERBAAR). De dienst komt weer (deels) open te staan. Werkt niet op een al afgeronde of geannuleerde plaatsing.",
+    "Haalt één chef van een dienst af (ONOMKEERBAAR). Zijn plek komt weer open te staan, de dienst zelf blijft. Voor 'haal chef X van die dienst, hij kan toch niet' als de chef afzegt. Werkt niet op een al afgeronde of geannuleerde plaatsing. Niet voor een klant die een dienst wil afzeggen (clients.decide_shift_request). Bevestiging vereist.",
   risk: "financial",
   permission: { resource: "shifts", action: "write" },
-  input: z.object({ placementId: z.string().min(1, "placementId is verplicht") }),
+  input: z.object({ placementId: placementIdField }),
   describeAction: (input) => `Plaatsing ${input.placementId} ANNULEREN — dit is onomkeerbaar.`,
   run: async (input, ctx) => {
     const res = await transitionPlacement({
@@ -121,10 +122,10 @@ export const placementsComplete = defineTool({
   name: "placements.complete",
   title: "Plaatsing afronden",
   description:
-    "Markeert een BEVESTIGDE, al gewerkte plaatsing als afgerond (→ completed) en zet er een concept-urenregel voor klaar — dit boekt de dienst als gedraaid (loon/factuur volgt). Werkt alleen op een bevestigde plaatsing waarvan de dienst al voorbij is; gebruik shifts.detail om het placementId + de status te checken. Daarna logt de chef de uren.",
+    "Markeert een BEVESTIGDE, al gewerkte plaatsing als afgerond (→ completed) en zet er een concept-urenregel voor klaar — dit boekt de dienst als gedraaid. Werkt alleen op een bevestigde plaatsing waarvan de dienst al voorbij is; gebruik shifts.detail om het placementId + de status te checken. Daarna logt de chef de uren.",
   risk: "financial",
   permission: { resource: "shifts", action: "write" },
-  input: z.object({ placementId: z.string().min(1, "placementId is verplicht") }),
+  input: z.object({ placementId: placementIdField }),
   describeAction: (input) => `Plaatsing ${input.placementId} afronden — boekt de dienst als gedraaid + zet een concept-urenregel klaar.`,
   run: async (input, ctx) => {
     const res = await completePlacement({ placementId: input.placementId, actorUserId: ctx.actor.requestedByUserId });

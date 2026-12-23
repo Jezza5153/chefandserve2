@@ -9,16 +9,12 @@ import { and, desc, eq, gte, inArray } from "drizzle-orm";
 import { db } from "@/lib/db/client";
 import { chefAvailability, chefs, clients, placements, shiftHours, shifts } from "@/lib/db/schema";
 import { computeChefAmountCents, formatEuro, humanStatus } from "@/lib/hours-labels";
+import { addDaysToKey, amsterdamDayKey, amsterdamMidnightUtc, formatDutchDateTime, formatDutchDay } from "@/lib/dutch-time";
 import { formatShiftRole } from "@/lib/labels";
-
-const dt = (d: Date | string) =>
-  new Date(d).toLocaleString("nl-NL", { weekday: "short", day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" });
 
 /** Upcoming confirmed/accepted shifts + open proposals awaiting this chef's answer. */
 export async function chefMyShifts(chefId: string) {
-  const now = new Date();
-  const startOfToday = new Date(now);
-  startOfToday.setHours(0, 0, 0, 0);
+  const startOfToday = amsterdamMidnightUtc(amsterdamDayKey(new Date()));
 
   const rows = await db
     .select({ p: placements, s: shifts, client: clients.companyName, city: shifts.city, loc: shifts.location })
@@ -33,7 +29,7 @@ export async function chefMyShifts(chefId: string) {
   const shape = (r: (typeof rows)[number]) => ({
     client: r.client,
     role: formatShiftRole(r.s.roleNeeded),
-    when: dt(r.s.startsAt),
+    when: formatDutchDateTime(r.s.startsAt),
     where: [r.loc, r.city].filter(Boolean).join(", ") || null,
     status: r.p.status === "proposed" ? "voorgesteld (wacht op jouw antwoord)" : r.p.status === "accepted" ? "geaccepteerd (nog te bevestigen door kantoor)" : "bevestigd",
   });
@@ -63,22 +59,23 @@ export async function chefMyHours(chefId: string) {
   const shape = (r: (typeof rows)[number]) => ({
     client: r.client,
     role: formatShiftRole(r.s.roleNeeded),
-    when: dt(r.s.startsAt),
+    when: formatDutchDateTime(r.s.startsAt),
     status: humanStatus(r.h.status),
   });
   return {
     toLog: toLog.map(shape),
-    rejected: rejected.map(shape),
+    // The same words the chef reads on the hours page.
+    rejected: rejected.map((r) => ({ ...shape(r), reason: r.h.status === "client_rejected" ? r.h.clientNotes : r.h.adminNotes })),
     money: { teOntvangen: eur(approved), inControle: eur(inControle), afgekeurd: eur(rejected) },
   };
 }
 
 /** Availability the chef has submitted going forward — "heb ik m'n beschikbaarheid door?". */
 export async function chefMyAvailability(chefId: string) {
-  const today = new Date();
-  today.setHours(0, 0, 0, 0);
-  const in14 = new Date(today);
-  in14.setDate(in14.getDate() + 14);
+  // The date column holds 00:00 UTC of the Dutch day.
+  const todayKey = amsterdamDayKey(new Date());
+  const today = new Date(todayKey);
+  const in14 = new Date(addDaysToKey(todayKey, 14));
 
   const rows = await db
     .select({ date: chefAvailability.date, available: chefAvailability.available })
@@ -88,12 +85,11 @@ export async function chefMyAvailability(chefId: string) {
 
   const availableDates = rows.filter((r) => r.available);
   const next = availableDates[0]?.date ?? null;
-  const dayNl = (d: Date | string) => new Date(d).toLocaleDateString("nl-NL", { weekday: "long", day: "numeric", month: "long" });
   return {
     futureEntries: rows.length,
     availableCount: availableDates.length,
     blockedCount: rows.length - availableDates.length,
-    nextAvailable: next ? dayNl(next) : null,
+    nextAvailable: next ? formatDutchDay(next, { weekday: "long", day: "numeric", month: "long" }) : null,
     hasUpcomingTwoWeeks: rows.some((r) => new Date(r.date) <= in14),
   };
 }
@@ -146,13 +142,13 @@ export async function chefMyDocuments(chefId: string) {
     })
     .from(chefDocuments)
     .where(and(eq(chefDocuments.chefId, chefId), isNull(chefDocuments.deletedAt)));
-  const soon = new Date(Date.now() + 60 * 24 * 60 * 60 * 1000);
+  const soon = addDaysToKey(amsterdamDayKey(new Date()), 60);
   return rows.map((r) => ({
     type: r.type,
     filename: r.filename,
-    expiresAt: r.expiresAt ? new Date(r.expiresAt).toISOString().slice(0, 10) : null,
+    expiresAt: r.expiresAt ? formatDutchDay(r.expiresAt, { day: "numeric", month: "long", year: "numeric" }) : null,
     verified: r.verifiedAt != null,
-    expiringSoon: r.expiresAt != null && new Date(r.expiresAt) < soon,
+    expiringSoon: r.expiresAt != null && amsterdamDayKey(r.expiresAt) <= soon,
   }));
 }
 

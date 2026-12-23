@@ -6,19 +6,21 @@ import { asc, eq } from "drizzle-orm";
 
 import { db } from "@/lib/db/client";
 import { chefs, clients, shiftHours, shifts } from "@/lib/db/schema";
-import { humanStatus } from "@/lib/hours-labels";
+import { DEFINITIONS } from "@/lib/domain/report-definitions";
+import { formatDutchDateTime, formatDutchRange, formatDutchTime } from "@/lib/dutch-time";
+import { formatWorkedMinutes, humanStatus } from "@/lib/hours-labels";
 import { formatChefRole } from "@/lib/labels";
 
 const eur2 = (cents: number) => `€${(cents / 100).toFixed(2).replace(".", ",")}`;
-const hhmm = (d: Date | string) => new Date(d).toLocaleTimeString("nl-NL", { hour: "2-digit", minute: "2-digit" });
-const dayNl = (d: Date | string) => new Date(d).toLocaleDateString("nl-NL", { weekday: "short", day: "numeric", month: "short" });
-const dtNl = (d: Date | string) => new Date(d).toLocaleString("nl-NL", { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" });
 
 /** Rows the klant has signed and that now await the owner's (admin) approval. */
 export async function listHoursAwaitingApproval() {
   const rows = await db
     .select({
       hoursId: shiftHours.id,
+      shiftId: shiftHours.shiftId,
+      chefId: shiftHours.chefId,
+      clientId: shiftHours.clientId,
       workedMinutes: shiftHours.workedMinutes,
       chefName: chefs.fullName,
       clientName: clients.companyName,
@@ -57,6 +59,9 @@ export async function hoursDetailForAi(hoursId: string) {
       chefNotes: shiftHours.chefNotes,
       clientNotes: shiftHours.clientNotes,
       clientSignedAt: shiftHours.clientSignedAt,
+      shiftId: shiftHours.shiftId,
+      chefId: shiftHours.chefId,
+      clientId: shiftHours.clientId,
       chefName: chefs.fullName,
       clientName: clients.companyName,
       shiftStart: shifts.startsAt,
@@ -79,7 +84,7 @@ export async function hoursDetailForAi(hoursId: string) {
 
   const flags: string[] = [];
   if (Math.abs(deviationMin) > 30) {
-    flags.push(`rooster-afwijking ${deviationMin > 0 ? "+" : ""}${deviationMin} min (gepland ${(scheduledMin / 60).toFixed(1)}u, werkelijk ${hoursWorked.toFixed(1)}u)`);
+    flags.push(`rooster-afwijking ${deviationMin > 0 ? "+" : ""}${deviationMin} min (gepland ${formatWorkedMinutes(scheduledMin)}, werkelijk ${formatWorkedMinutes(row.workedMinutes)})`);
   }
   if (row.chefNotes?.trim()) flags.push(`notitie van de chef: "${row.chefNotes.trim()}"`);
   if (row.clientNotes?.trim()) flags.push(`notitie van de klant: "${row.clientNotes.trim()}"`);
@@ -93,18 +98,22 @@ export async function hoursDetailForAi(hoursId: string) {
         : "Let op: bekijk de markeringen hierboven vóór je goedkeurt — niet blind goedkeuren.";
 
   return {
+    shiftId: row.shiftId,
+    chefId: row.chefId,
     chef: row.chefName,
+    clientId: row.clientId,
     klant: row.clientName,
     rol: formatChefRole(row.role ?? null),
-    dienst: `${dayNl(row.shiftStart)} ${hhmm(row.shiftStart)}–${hhmm(row.shiftEnd)}`,
-    gepland: `${(scheduledMin / 60).toFixed(1)} uur`,
-    werkelijk: `${hoursWorked.toFixed(1)} uur (${hhmm(row.startedAt)}–${hhmm(row.endedAt)}, pauze ${row.breakMinutes} min)`,
+    dienst: formatDutchRange(row.shiftStart, row.shiftEnd),
+    gepland: formatWorkedMinutes(scheduledMin),
+    werkelijk: `${formatWorkedMinutes(row.workedMinutes)} (${formatDutchTime(row.startedAt)}–${formatDutchTime(row.endedAt)}, pauze ${row.breakMinutes} min)`,
     afwijking: `${deviationMin > 0 ? "+" : ""}${deviationMin} min`,
     status: humanStatus(row.status),
-    klantAkkoord: row.clientSignedAt ? dtNl(row.clientSignedAt) : null,
+    klantAkkoord: row.clientSignedAt ? formatDutchDateTime(row.clientSignedAt) : null,
     omzet: eur2(omzet),
     loonkosten: eur2(loon),
-    marge: eur2(omzet - loon),
+    tariefmarge: eur2(omzet - loon),
+    uitleg: DEFINITIONS.rateMargin,
     flags,
     advies,
   };

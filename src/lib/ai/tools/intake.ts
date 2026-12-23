@@ -2,39 +2,12 @@
  * intake.list — the intake inbox (new/awaiting-triage chef applications + klant requests).
  * Read-only, owner-gated (inbox.read).
  */
-import { desc, inArray } from "drizzle-orm";
 import { z } from "zod";
 
-import { db } from "@/lib/db/client";
-import { chefSubmissions, clientSubmissions } from "@/lib/db/schema";
 import { limitField } from "@/lib/ai/tools/fields";
 import { defineTool } from "@/lib/ai/tools/registry";
 import { intakeInboxForAi } from "@/lib/ai/read-model/intake";
 import { convertChefSubmission, convertClientSubmission } from "@/lib/domain/conversions";
-import { formatShiftDay } from "@/lib/hours-labels";
-
-const OPEN = ["new", "triaged"] as const;
-
-/** The id and kind that intake.convert asks for. The day tells two applications with one name apart. */
-async function openSubmissions(limit: number) {
-  const [chefs, clients] = await Promise.all([
-    db
-      .select({ submissionId: chefSubmissions.id, naam: chefSubmissions.fullName, at: chefSubmissions.createdAt })
-      .from(chefSubmissions)
-      .where(inArray(chefSubmissions.status, [...OPEN]))
-      .orderBy(desc(chefSubmissions.createdAt))
-      .limit(limit),
-    db
-      .select({ submissionId: clientSubmissions.id, naam: clientSubmissions.companyName, at: clientSubmissions.createdAt })
-      .from(clientSubmissions)
-      .where(inArray(clientSubmissions.status, [...OPEN]))
-      .orderBy(desc(clientSubmissions.createdAt))
-      .limit(limit),
-  ]);
-  const shaped = (kind: "chef" | "client", rows: typeof chefs) =>
-    rows.map(({ submissionId, naam, at }) => ({ submissionId, kind, naam: naam ?? "onbekend", aangevraagd: formatShiftDay(at) }));
-  return [...shaped("chef", chefs), ...shaped("client", clients)];
-}
 
 export const intakeList = defineTool({
   name: "intake.list",
@@ -45,10 +18,9 @@ export const intakeList = defineTool({
   permission: { resource: "inbox", action: "read" },
   input: z.object({ limit: limitField(50, 15) }),
   run: async (input) => {
-    const limit = input.limit ?? 15;
-    const [d, omzetten] = await Promise.all([intakeInboxForAi({ limit }), openSubmissions(limit)]);
+    const d = await intakeInboxForAi({ limit: input.limit ?? 15 });
     return {
-      data: { ...d, omzetten },
+      data: d,
       summary:
         d.totaal === 0
           ? "De intake-inbox is leeg — geen openstaande aanmeldingen."

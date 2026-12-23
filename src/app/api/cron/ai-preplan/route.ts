@@ -13,6 +13,7 @@ import { timingSafeEqual } from "node:crypto";
 import { NextResponse } from "next/server";
 
 import { autofillWeek } from "@/lib/domain/roster-autofill";
+import { addDaysToKey, amsterdamDayKey, amsterdamMidnightUtc } from "@/lib/dutch-time";
 import { env } from "@/lib/env";
 import { createNotification } from "@/lib/integrations/notifications";
 import { firstOwner } from "@/lib/notifications";
@@ -44,7 +45,7 @@ export async function GET(req: Request): Promise<Response> {
   const start = new Date();
   const res = await autofillWeek({
     startUtc: start,
-    endUtc: new Date(start.getTime() + 7 * 24 * 3600 * 1000),
+    endUtc: amsterdamMidnightUtc(addDaysToKey(amsterdamDayKey(start), 7)),
     actorUserId: owner.id,
   });
 

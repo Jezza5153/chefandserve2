@@ -7,24 +7,38 @@ import { NextResponse } from "next/server";
 import { z } from "zod";
 
 import { MAX_QUESTION_CHARS, type ChatView } from "@/lib/ai/chat-view";
-import { aiConfirmSecret, audienceOf, hasAssistant, type Audience } from "@/lib/ai/config";
-import { appendMessages, loadConversation, toModelMessages, type StoredMsg } from "@/lib/ai/conversation";
+import { aiProvider, audienceOf, hasAssistant, type Audience } from "@/lib/ai/config";
 import { aiReady } from "@/lib/ai/read-model/assistant-ready";
-import { ownerMemoryPromptBlock } from "@/lib/ai/read-model/owner-memory";
-import { jsonForBrain, type AgentOutcome } from "@/lib/ai/runtime/agent";
-import { runChefAssistant, runClientAssistant, runOwnerAssistant } from "@/lib/ai/runtime/assistant";
-import { DEFAULT_SYSTEM_PROMPT } from "@/lib/ai/runtime/openai-brain";
-import { CHEF_SYSTEM_PROMPT, CLIENT_SYSTEM_PROMPT } from "@/lib/ai/runtime/portal-prompts";
+import { listOwnerMemory } from "@/lib/ai/read-model/owner-memory";
+import { resolveAiActor, resolveChefActor, resolveClientActor } from "@/lib/ai/runtime/actor";
+import { NotReadyError, think, type Work } from "@/lib/ai/runtime/agent";
+import { streamed, type Say } from "@/lib/ai/runtime/chat-stream";
 import { createBrain } from "@/lib/ai/runtime/provider";
+import type { WireMessage } from "@/lib/ai/runtime/step";
+import {
+  appendResults,
+  ask,
+  continueTurn,
+  noteSubjects,
+  releaseTurn,
+  startTurn,
+  threadView,
+  TurnLostError,
+  UNSURE,
+  wire,
+  type ActionView,
+  type Handover,
+  type Owner,
+} from "@/lib/ai/runtime/store";
+import { subjectsIn } from "@/lib/ai/runtime/subjects";
 import { SUPPLIER_ERROR_TEXT, SupplierError } from "@/lib/ai/runtime/supplier-error";
+import { frozenFor, registryFor } from "@/lib/ai/runtime/system-prompt";
 import { timeContextBlock } from "@/lib/ai/runtime/time-context";
-import type { ToolResult } from "@/lib/ai/types";
-import { addWaitingAction, cancelOpenActions, openActions } from "@/lib/ai/waiting-actions";
 import { auth } from "@/lib/auth";
 import { consentMissing } from "@/lib/consent";
-import { env } from "@/lib/env";
+import { formatDutchDay } from "@/lib/dutch-time";
+import { computeEffectivePermissionSet } from "@/lib/permissions";
 import { checkRateLimit } from "@/lib/rate-limit";
-import { buildShortlistEnvelope } from "@/lib/shortlist-envelope";
 
 const Question = z
   .object({
@@ -37,121 +51,180 @@ const Question = z
 export const chatError = (status: number, error: string) => NextResponse.json({ error }, { status });
 export const NO_ACCESS = "Je hebt geen toegang tot de assistent.";
 const CHAT_GONE = "Dit gesprek bestaat niet meer. Stel je vraag opnieuw.";
+export const STILL_BUSY = "De assistent is nog bezig met het vorige antwoord. Probeer het zo opnieuw.";
+
+/** `since`: when this request began. The time for an answer counts from there. */
+type Visitor = Owner & { name: string | null; since: number };
 
 /** Who is asking and which chat is theirs, from the login alone. A `Response` is a refusal. */
-export async function identify(): Promise<{ userId: string; audience: Audience } | Response> {
+export async function identify(): Promise<Visitor | Response> {
+  const since = Date.now();
   const user = (await auth())?.user;
   if (!user?.id) return chatError(401, "Je bent uitgelogd. Log opnieuw in.");
-  const audience = audienceOf(user);
-  if (!audience) return chatError(403, NO_ACCESS);
+  const surface = audienceOf(user);
+  if (!surface) return chatError(403, NO_ACCESS);
   if (await consentMissing(user)) return chatError(403, "Ga eerst akkoord op de pagina Privacy.");
-  return { userId: user.id, audience };
+  return { userId: user.id, surface, name: user.name ?? null, since };
 }
 
-/** The chat as it stands on the server. */
-export async function chatView(userId: string, surface: Audience): Promise<ChatView> {
-  const [{ id, messages }, actions, state] = await Promise.all([
-    loadConversation(userId, surface),
-    openActions(userId, surface),
-    aiReady(),
-  ]);
+/* ----- what the screen shows ----------------------------------------------- */
+
+/** What came of a card that no longer waits. */
+function afterwards({ status, card, outcome }: ActionView): string {
+  if (status === "cancelled") return `Geannuleerd: ${card.title}. Er is niets uitgevoerd.`;
+  if (status === "expired") return `Verlopen: ${card.title}. Er is niets uitgevoerd.`;
+  return status === "unknown" ? `${card.title}: ${UNSURE}` : (outcome ?? card.title);
+}
+
+/** The number is there to put things in order and never leaves the server. */
+function withoutSeq<T extends { seq: number }>(item: T): Omit<T, "seq"> {
+  const copy: Omit<T, "seq"> & { seq?: number } = { ...item };
+  delete copy.seq;
+  return copy;
+}
+
+/** The chat as it stands on the server: what was said, and between it what was done. */
+export async function chatView(owner: Owner): Promise<ChatView> {
+  const [thread, state] = await Promise.all([threadView(owner), aiReady()]);
+  const { threadId, messages, actions, notes = [], answering = false, earlier } = thread;
+  const open = actions.filter((a) => a.status === "pending" || a.status === "running");
+  const spoken = new Set(messages.map((m) => m.seq));
+  const silent = [...new Set(open.map((a) => a.seq))].filter((seq) => !spoken.has(seq));
+  const line = (seq: number, content: string) => ({ seq, role: "assistant" as const, content });
+  const all = [
+    ...messages.map(({ seq, role, text, shortlist }) => ({ seq, role, content: text, shortlist })),
+    ...notes.map(({ seq, text }) => line(seq, text)),
+    ...actions.filter((a) => !open.includes(a)).map((a) => line(a.seq, afterwards(a))),
+    ...silent.map((seq) => {
+      const titles = open.filter((a) => a.seq === seq).map((a) => a.card.title);
+      return line(seq, `Klaargezet: ${titles.join(", ")}. Kijk het na en keur het goed of annuleer het.`);
+    }),
+  ].sort((a, b) => a.seq - b.seq);
   return {
-    conversationId: id,
-    messages: messages.map(({ role, content, shortlist }) => ({ role, content, shortlist })),
-    actions,
+    conversationId: threadId,
+    messages: all.map(withoutSeq),
+    actions: open.map(withoutSeq),
+    answering,
+    earlier: earlier ? `Dit is een nieuw gesprek. Het gesprek van ${formatDutchDay(earlier)} zie je hier niet meer.` : null,
     notice: state.ready ? null : state.message,
   };
 }
 
-/** For the model: the action with its ids and what came of it, so the next question can build on it. */
-export function actionMemo(what: string, tool: string, input: unknown, result?: ToolResult): string {
-  const head = `(systeem) ${what}: ${tool}(${JSON.stringify(input).slice(0, 4000)}).`;
-  if (result?.status !== "ok") return head;
-  const json = jsonForBrain(result.data);
-  return json ? `${head} Resultaatdata (JSON): ${json}` : head;
-}
+/* ----- what goes along with a question ------------------------------------- */
+
+const ROLE: Record<Audience, string> = { owner: "eigenaar", planner: "planner", chef: "chef", client: "klant" };
+const oneLine = (text: string) => text.replace(/\s+/g, " ").trim();
 
 /**
  * Which page the question is about. The path comes from the browser, so only a clean /admin path
  * counts. The page of one chef, client or shift already has its id in the path.
  */
-function pageContext(path: string | undefined): string {
-  if (!path || !/^\/admin[\w/.[\]-]*$/.test(path)) return "";
+function pageLine(path: string | undefined): string[] {
+  if (!path || !/^\/admin[\w/.[\]-]*$/.test(path)) return [];
   const page = path.slice(0, 200);
-  const block = `\n\nContext: Maarten kijkt nu naar de pagina "${page}". Verwijst hij naar "deze/dit/hier" zonder verdere details, gebruik dan deze pagina als context. Haal de bijbehorende gegevens altijd via een tool op.`;
-  const entity = page.match(/^\/admin\/business\/(chefs|clients|shifts)\/([\w-]{6,})(?:\/|$)/);
-  if (!entity) return block;
-  const { noun, idName, tools } = {
-    chefs: { noun: "chef", idName: "chefId", tools: "chefs.work_summary · chefs.feedback · chefs.trends · chefs.history_at_client · email.send_to_chef" },
-    clients: { noun: "klant", idName: "clientId", tools: "clients.history · clients.health · email.send_to_client" },
-    shifts: { noun: "dienst", idName: "shiftId", tools: "shifts.detail · shifts.margin · shifts.suggest_chefs" },
-  }[entity[1] as "chefs" | "clients" | "shifts"];
-  return `${block}\n\nDe pagina gaat over één ${noun} met ${idName} "${entity[2]}". Verwijst Maarten naar "deze ${noun}"/"hier"/"hem"/"haar"/"dit", gebruik dan dit ${idName} DIRECT bij de bijbehorende tools (bijv. ${tools}) — zoek de ${noun} NIET eerst op met een naam, je hebt het id al.`;
+  const [, kind, id] = page.match(/^\/admin\/business\/(chefs|clients|shifts)\/([\w-]{6,})(?:\/|$)/) ?? [];
+  const about = { chefs: "één chef, met chefId", clients: "één klant, met clientId", shifts: "één dienst, met shiftId" }[kind ?? ""];
+  return [`Open pagina: ${page}${about ? `. Die gaat over ${about} ${id}` : ""}.`];
 }
 
-const PLANNER_CONTEXT =
-  "\n\nJe praat met een PLANNER (geen eigenaar): focus op diensten vullen, voorstellen en bevestigen. Financiële informatie, klantwaarde en uren-goedkeuring horen niet bij deze rol — verwijs daarvoor naar Maarten.";
+/** A thread that goes on from another one gets to hear what that was about: ids, names and outcomes. */
+function handoverLines(handover: Handover | null): string[] {
+  if (!handover) return [];
+  const { subjects, actions } = handover;
+  return [
+    ...(subjects.length ? ["Het vorige gesprek ging over:"] : []),
+    ...subjects.slice(0, 20).map(({ kind, id, name }) => `- ${kind}Id ${id}: ${oneLine(name)}`),
+    ...(actions.length ? ["Acties in het vorige gesprek:"] : []),
+    ...actions.slice(-20).map(({ card, outcome }) => `- ${oneLine(`${card.title}: ${outcome ?? UNSURE}`)}`),
+  ];
+}
 
-async function think(
-  userId: string,
-  audience: Audience,
-  history: StoredMsg[],
+const REMEMBERED = "\nOnthouden:\n";
+const NOTHING = "- niets";
+/** The notes as they were last told in this chat. */
+const toldBefore = (messages: WireMessage[]): string =>
+  messages
+    .filter((m) => m.role === "user")
+    .map((m) => String(m.content.at(-2)?.text ?? ""))
+    .findLast((about) => about.includes(REMEMBERED))
+    ?.split(REMEMBERED)[1] ?? NOTHING;
+
+/** Our own text in front of what the person typed. The notes go along again only when they changed. */
+async function aboutBlock(
+  { userId, surface, name }: Visitor,
   path: string | undefined,
-): Promise<AgentOutcome | null> {
-  const run = { userId, channel: "dashboard" as const, messages: toModelMessages(history), confirmSecret: aiConfirmSecret() };
-  // What changes per question goes behind the chat, so the start stays the same and is cheaper.
-  const time = timeContextBlock();
-  if (audience === "chef" || audience === "client") {
-    const portal = {
-      ...run,
-      systemContext: time.trim(),
-      brain: createBrain({ job: "portal", systemPrompt: audience === "chef" ? CHEF_SYSTEM_PROMPT : CLIENT_SYSTEM_PROMPT }),
-    };
-    return audience === "chef" ? runChefAssistant(portal) : runClientAssistant(portal);
-  }
-  const memory = await ownerMemoryPromptBlock(userId);
-  return runOwnerAssistant({
-    ...run,
-    systemContext: `${time}${audience === "planner" ? PLANNER_CONTEXT : ""}${pageContext(path)}${memory}`.trim(),
-    brain: createBrain({ job: "office", systemPrompt: DEFAULT_SYSTEM_PROMPT, cacheKey: `${audience}:${userId}` }),
-  });
+  handover: Handover | null,
+  said: WireMessage[],
+): Promise<string> {
+  const lines = [
+    "Door het systeem toegevoegd.",
+    `Je praat met ${name ? `${oneLine(name)}, ` : ""}${ROLE[surface]}. ${timeContextBlock()}`,
+  ];
+  // The tools of a portal find everything from the login, and the names of others are not for there.
+  if (surface === "chef" || surface === "client") return lines.join("\n");
+  const facts = await listOwnerMemory(userId);
+  const notes = facts.map((fact) => `- ${oneLine(fact.text)}`).join("\n") || NOTHING;
+  const changed = notes !== toldBefore(said);
+  return [...lines, ...pageLine(path), ...handoverLines(handover)].join("\n") + (changed ? REMEMBERED + notes : "");
 }
 
-/** What the assistant says, after its actions are put ready for approval. */
-async function answer(userId: string, audience: Audience, outcome: AgentOutcome | null): Promise<StoredMsg> {
-  if (!outcome) {
-    const profile = audience === "chef" ? "chefprofiel" : "klantprofiel";
-    return {
-      role: "assistant",
-      content: `Er is nog geen ${profile} aan je account gekoppeld. Neem contact op met kantoor.`,
-    };
-  }
-  if (outcome.kind === "final") {
-    const shortlist = env.AI_SHORTLIST_ACTIONS_ENABLED === "true" ? buildShortlistEnvelope(outcome.steps) : null;
-    return {
-      role: "assistant",
-      content: outcome.text.trim() || "Hier heb ik geen antwoord op. Stel je vraag op een andere manier.",
-      ...(shortlist ? { shortlist } : {}),
-    };
-  }
-  for (const action of outcome.actions) await addWaitingAction(userId, { surface: audience, ...action });
-  const ready = `Klaargezet: ${outcome.actions.map((a) => a.card.title).join(", ")}. Kijk het na en keur het goed of annuleer het.`;
+/* ----- answering ----------------------------------------------------------- */
+
+/** With whose rights the tools run, and which tools there are. Null: a portal login without a profile. */
+async function workFor({ userId, surface, since }: Visitor, newQuestion: boolean): Promise<Work | null> {
+  const inPortal = surface === "chef" || surface === "client";
+  const [actor, plannerRights] = await Promise.all([
+    surface === "chef" ? resolveChefActor(userId) : surface === "client" ? resolveClientActor(userId) : resolveAiActor(userId),
+    surface === "planner" ? computeEffectivePermissionSet("", ["planner"]) : new Set<string>(),
+  ]);
+  if (!actor) return null;
   return {
-    role: "assistant",
-    content: [...outcome.done, ready, ...outcome.refused.map((reason) => `Niet klaargezet: ${reason}`)].join("\n"),
-    memo: outcome.actions.map((a) => actionMemo("Wacht op goedkeuring", a.tool, a.input)).join("\n"),
+    brain: createBrain({ newQuestion }),
+    job: inPortal ? "portal" : "office",
+    actor,
+    registry: registryFor(surface, plannerRights),
+    since,
   };
+}
+
+const failureOf = (err: unknown): { status: number; error: string } => {
+  if (err instanceof TurnLostError) return { status: 404, error: CHAT_GONE };
+  if (err instanceof NotReadyError) return { status: 503, error: err.message };
+  if (err instanceof SupplierError) return { status: 502, error: SUPPLIER_ERROR_TEXT[err.kind] };
+  console.error("[ai] question failed:", err instanceof Error ? err.message : err);
+  return { status: 500, error: "Er ging iets mis. Stel je vraag opnieuw, of probeer het later." };
+};
+
+/** What the loop tells on the way, for the screen. */
+const onScreen = (say: Say): Pick<Work, "onDoing" | "onText" | "onReset"> => ({
+  onDoing: (text) => say({ type: "doing", text }),
+  onText: (text) => say({ type: "text", text }),
+  onReset: () => say({ type: "reset" }),
+});
+
+type Asked = { text: string; path: string | undefined };
+type Started = NonNullable<Awaited<ReturnType<typeof startTurn>>>;
+
+/** Put the question in the chat and answer it, until there is an answer or a card. */
+async function answer(who: Visitor, work: Work, turn: Started, { text, path }: Asked, say: Say): Promise<void> {
+  try {
+    await noteSubjects(turn.threadId, await subjectsIn(`${path ?? ""} ${text}`));
+    await ask(turn, { about: await aboutBlock(who, path, turn.handover, await wire(turn)), text });
+    say({ type: "chat", chat: await chatView(who) });
+    await think(turn, { ...work, ...onScreen(say) });
+  } finally {
+    await releaseTurn(turn);
+  }
 }
 
 /** Answer one question. `allowed` is who may use this address at all; AI_AUDIENCE decides the rest. */
 export async function answerQuestion(req: Request, allowed: readonly Audience[]): Promise<Response> {
   const who = await identify();
   if (who instanceof Response) return who;
-  const { userId, audience } = who;
-  if (!allowed.includes(audience) || !hasAssistant(audience)) return chatError(403, NO_ACCESS);
+  if (!allowed.includes(who.surface) || !hasAssistant(who.surface)) return chatError(403, NO_ACCESS);
 
   // When the limiter itself does not work, the question goes through.
-  const limit = await checkRateLimit("ai_chat_user", userId).catch(() => null);
+  const limit = await checkRateLimit("ai_chat_user", who.userId).catch(() => null);
   if (limit && !limit.ok) {
     return NextResponse.json(
       { error: `Dat waren veel vragen achter elkaar. Probeer het over ${limit.retryAfterSec} seconden opnieuw.` },
@@ -167,32 +240,76 @@ export async function answerQuestion(req: Request, allowed: readonly Audience[])
 
   const state = await aiReady();
   if (!state.ready) return chatError(503, state.message);
+  if (conversationId && conversationId !== (await threadView(who)).threadId) return chatError(404, CHAT_GONE);
 
-  const said = { userId, surface: audience };
-  let chat = await loadConversation(userId, audience);
-  if (conversationId && conversationId !== chat.id) return chatError(404, CHAT_GONE);
-
-  // Asking something else is a no to what was waiting.
-  const dropped = await cancelOpenActions(userId, audience);
-  if (dropped.length > 0) {
-    const messages = dropped.map((card): StoredMsg => ({ role: "assistant", content: `Niet uitgevoerd: ${card.title}.` }));
-    chat = (await appendMessages({ ...said, messages }))!;
-  }
-
-  // A question is kept together with its answer. Without an answer the browser still has it.
-  const asked: StoredMsg = { role: "user", content: text };
   try {
-    const outcome = await think(userId, audience, [...chat.messages, asked], path);
-    const answered = await answer(userId, audience, outcome);
-    // Cleared in another tab in the meantime: then it stays empty.
-    if (!(await appendMessages({ ...said, conversationId: chat.id, messages: [asked, answered] }))) {
-      await cancelOpenActions(userId, audience);
-      return chatError(404, CHAT_GONE);
+    const work = await workFor(who, true);
+    if (!work) {
+      const profile = who.surface === "chef" ? "chefprofiel" : "klantprofiel";
+      return chatError(403, `Er is nog geen ${profile} aan je account gekoppeld. Neem contact op met kantoor.`);
     }
+    const start = () => startTurn(who, { provider: aiProvider()!, frozen: frozenFor(who.surface, work.registry) });
+    const turn = await start();
+    if (!turn) return chatError(409, STILL_BUSY);
+
+    return streamed(async (say) => {
+      const failed = await answer(who, work, turn, { text, path }, say)
+        .catch(async (err: unknown) => {
+          if (!(err instanceof SupplierError && err.kind === "other_conversation")) throw err;
+          // The old chat is not taken back and is closed now: the same question once more, in a new one.
+          const again = await start();
+          if (!again) throw err;
+          await answer(who, work, again, { text, path }, say);
+        })
+        .then(() => null, failureOf);
+      const chat = await chatView(who);
+      // Stopped, and not cleared: the chat says so itself.
+      const stopped = failed?.status === 404 && chat.conversationId !== null;
+      if (failed && !stopped) say({ type: "error", ...failed });
+      say({ type: "chat", chat });
+    });
   } catch (err) {
-    if (err instanceof SupplierError) return chatError(502, SUPPLIER_ERROR_TEXT[err.kind]);
-    console.error("[ai] question failed:", err instanceof Error ? err.message : err);
-    return chatError(500, "Er ging iets mis. Stel je vraag opnieuw, of probeer het later.");
+    const { status, error } = failureOf(err);
+    return chatError(status, error);
   }
-  return NextResponse.json(await chatView(userId, audience));
+}
+
+/**
+ * After a decision about a card. When nothing of that answer waits any more, the assistant hears
+ * what came of it and goes on. When it cannot run now, it hears that with the next question.
+ */
+async function goOn(who: Visitor, say: Say): Promise<void> {
+  if (!hasAssistant(who.surface) || !(await aiReady()).ready) return;
+  const turn = await continueTurn(who);
+  if (!turn) return;
+  try {
+    const work = await workFor(who, false);
+    if (!work || !(await appendResults(turn))) return;
+    say({ type: "chat", chat: await chatView(who) });
+    await think(turn, { ...work, ...onScreen(say), sawUntrusted: turn.sawUntrusted, done: true });
+  } finally {
+    await releaseTurn(turn);
+  }
+}
+
+/**
+ * The answer to a decision. `carryOut` is what was approved: it can take a while, so the screen hears
+ * that first. What was carried out or cancelled stands, whatever happens next.
+ */
+export function afterDecision(who: Visitor, carryOut?: () => Promise<void>): Response {
+  return streamed(async (say) => {
+    try {
+      if (carryOut) {
+        say({ type: "doing", text: "Voert het uit" });
+        await carryOut();
+      }
+      await goOn(who, say);
+    } catch (err) {
+      // Not after a stop, or when the chat was cleared.
+      if (!(err instanceof TurnLostError)) {
+        console.error("[ai] going on after a decision failed:", err instanceof Error ? err.message : err);
+      }
+    }
+    say({ type: "chat", chat: await chatView(who) });
+  });
 }

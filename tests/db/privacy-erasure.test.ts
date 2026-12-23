@@ -174,6 +174,7 @@ const KEPT = [
 ];
 /** What else is left of a row about the person: names of things, no content. */
 const LEFTOVERS = {
+  ai_actions: ["risk", "status", "tool", "tool_use_id"],
   audit_log: ["action", "ip", "user_agent"],
   email_events: ["provider_event_type"],
   email_messages: ["entity_id", "entity_type", "event_key", "template"],
@@ -191,8 +192,9 @@ const notAbout = (others: string[]) => {
 
 /** Every row of the other chef, read without the name of the person. */
 async function others(): Promise<string[]> {
-  // A fact the assistant held about the person is gone; a raw message that named them is emptied.
-  const gone = ["ai_memory_proposals", "webhooks_received"];
+  // A fact the assistant held about the person is gone, and a chat in which they are named; a raw
+  // message that named them is emptied, and so is an action from such a chat.
+  const gone = ["ai_memory_proposals", "webhooks_received", "ai_threads", "ai_thread_messages", "ai_thread_subjects", "ai_actions"];
   return (await rowsOf())
     .filter((r) => !gone.includes(r.name) && (r.row.includes("ANDER") || r.row.includes(OTHER.email)))
     .map((r) =>
@@ -411,6 +413,56 @@ test("the search index of the assistant forgets the person too", async () => {
   }
 });
 
+test("chats with the assistant go as a whole, also the ones the office had about somebody", async () => {
+  const [boss, planner, chefUser] = await Promise.all([1, 2, 3].map(() => makeUser()));
+  const chef = await makeChef({ fullName: PERSON.name, email: PERSON.email, userId: chefUser!.id });
+  const hotel = await makeClient({ contactName: "Kim Receptie", email: HOTEL.email });
+  const shift = await makeShift({ clientId: hotel.id });
+  await db.insert(schema.aiPromptSnapshots).values({ id: "h", frozen: "{}" });
+  /** A chat with one question and one approved action. */
+  const chat = async (userId: string, surface: "owner" | "planner" | "chef", text: string, about: { kind: "chef" | "client" | "shift"; subjectId: string }[] = []) => {
+    const [{ id: threadId } = { id: "" }] = await db
+      .insert(schema.aiThreads)
+      .values({ userId, surface, provider: "fake", snapshotId: "h", status: "archived" })
+      .returning();
+    await db.insert(schema.aiThreadMessages).values({ threadId, seq: 0, role: "user", content: JSON.stringify([{ type: "text", text }]), display: { text } });
+    if (about.length) await db.insert(schema.aiThreadSubjects).values(about.map((a) => ({ threadId, ...a })));
+    await db.insert(schema.aiActions).values({
+      threadId, userId, assistantSeq: 1, position: 0, toolUseId: "c", tool: "email.send", risk: "outbound", status: "done",
+      input: { text }, preview: { title: text }, result: { content: text }, fingerprint: "f", startedAt: new Date(),
+    });
+  };
+  await chat(boss!.id, "owner", "Hoeveel verdient hij?", [{ kind: "chef", subjectId: chef.id }]);
+  await chat(boss!.id, "owner", "Wat zei de klant?", [{ kind: "client", subjectId: hotel.id }]);
+  await chat(boss!.id, "owner", `Bel Sanne\nvan Testdam`);
+  await chat(boss!.id, "owner", "Hoe laat begint de dienst?", [{ kind: "shift", subjectId: shift.id }]);
+  await chat(planner!.id, "planner", "Hoeveel uren staan open?");
+  await chat(chefUser!.id, "chef", "Wanneer werk ik?");
+  const left = async () => ({
+    chats: (await db.select().from(schema.aiThreadMessages)).map((m) => (m.display as { text: string }).text).sort(),
+    threads: (await db.select().from(schema.aiThreads)).length,
+    subjects: (await db.select().from(schema.aiThreadSubjects)).length,
+    actions: (await db.select().from(schema.aiActions)).map((a) => [a.userId !== null, a.tool, a.status, a.startedAt !== null].join()),
+    emptied: (await db.select().from(schema.aiActions)).filter((a) => a.input === null && a.preview === null && a.result === null && a.fingerprint === null).length,
+  });
+  const kept = Array.from({ length: 6 }, () => "true,email.send,done,true");
+  const { actor, request, erase } = await askToForget({ email: PERSON.email });
+  const eraseToo = async (who: { userId: string | null; requesterEmail: string | null }) => {
+    const requestId = crypto.randomUUID();
+    await db.insert(privacyRequests).values({ ...request, ...who, id: requestId });
+    return eraseUserData({ requestId, actorId: actor.id, reason: "Verzoek van de aanvrager" });
+  };
+
+  assert.ok((await erase()).ok);
+  assert.deepEqual(await left(), {
+    chats: ["Hoe laat begint de dienst?", "Hoeveel uren staan open?", "Wat zei de klant?"], threads: 3, subjects: 2, actions: kept, emptied: 3,
+  });
+  assert.ok((await eraseToo({ userId: null, requesterEmail: HOTEL.email })).ok);
+  assert.deepEqual(await left(), { chats: ["Hoe laat begint de dienst?", "Hoeveel uren staan open?"], threads: 2, subjects: 1, actions: kept, emptied: 4 });
+  assert.ok((await eraseToo({ userId: planner!.id, requesterEmail: null })).ok);
+  assert.deepEqual(await left(), { chats: ["Hoe laat begint de dienst?"], threads: 1, subjects: 1, actions: kept, emptied: 5 });
+});
+
 test("the export comes from the same list and holds nothing about somebody else", async () => {
   const mine = await everywhereAsChef(PERSON, "EIGEN");
   await everywhereAsChef(OTHER, "ANDER");
@@ -423,6 +475,7 @@ test("the export comes from the same list and holds nothing about somebody else"
 
   for (const part of [
     "shift_hours.chef_notes", "chefs.bio", "placement_comments.body", "notifications.body", "ai_conversations.messages",
+    "ai_thread_messages.display", "ai_actions.preview",
     "inbound_messages.body_preview", "chef_field_values.field_key", "consent_log.ip", "chef_invoices.decision_note",
     "chef_submissions.notes", "betaalbatch_regels.omschrijving",
   ]) assert.ok(all.includes(`EIGEN:${part}`), `${part} is missing`);
@@ -433,6 +486,7 @@ test("the export comes from the same list and holds nothing about somebody else"
     "chefs.notes", "chefs.intel", "chefs.owner_tags", "shift_hours.admin_notes", "shift_hours.client_notes", "placements.notes",
     "match_intel", "ratings", "escalations", "audit_log", "error_log", "webhooks_received", "integration_outbox", "users.",
     "agenda_events.notes", "contact_logs.note", "auth_", "clients.",
+    "ai_thread_messages.content", "ai_actions.input", "ai_actions.result", "ai_actions.fingerprint",
   ]) assert.ok(!all.includes(`EIGEN:${internal}`), `${internal} is in the export`);
   assert.doesNotMatch(all, /ANDER|Piet Anders|piet@other|Kim Receptie|kim@hotel/);
 });

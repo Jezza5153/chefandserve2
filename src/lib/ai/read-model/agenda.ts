@@ -8,7 +8,7 @@ import { and, asc, eq, gte, inArray, isNull, lt } from "drizzle-orm";
 import { db } from "@/lib/db/client";
 import { agendaEvents, chefs, clients } from "@/lib/db/schema";
 import { agendaEventLabel } from "@/lib/domain/agenda-events";
-import { addDaysToKey, amsterdamDayKey, amsterdamMidnightUtc } from "@/lib/roster-format";
+import { addDaysToKey, amsterdamDayKey, amsterdamMidnightUtc, formatDutchTime } from "@/lib/dutch-time";
 
 export type AgendaTodayItem = {
   id: string;
@@ -17,7 +17,9 @@ export type AgendaTodayItem = {
   title: string;
   type: string; // humanized label
   notes: string | null;
+  chefId: string | null;
   chefName: string | null;
+  clientId: string | null;
   clientName: string | null;
 };
 
@@ -33,7 +35,9 @@ export async function agendaToday(opts: { includeTomorrow?: boolean } = {}): Pro
       title: agendaEvents.title,
       type: agendaEvents.type,
       notes: agendaEvents.notes,
+      chefId: chefs.id,
       chefName: chefs.fullName,
+      clientId: clients.id,
       clientName: clients.companyName,
     })
     .from(agendaEvents)
@@ -51,12 +55,14 @@ export async function agendaToday(opts: { includeTomorrow?: boolean } = {}): Pro
 
   return rows.map((r) => ({
     id: r.id,
-    time: new Date(r.startsAt).toLocaleTimeString("nl-NL", { hour: "2-digit", minute: "2-digit", timeZone: "Europe/Amsterdam" }),
+    time: formatDutchTime(r.startsAt),
     day: amsterdamDayKey(r.startsAt) === todayKey ? ("vandaag" as const) : ("morgen" as const),
     title: r.title,
     type: agendaEventLabel(r.type),
     notes: r.notes,
+    chefId: r.chefId,
     chefName: r.chefName,
+    clientId: r.clientId,
     clientName: r.clientName,
   }));
 }

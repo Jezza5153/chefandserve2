@@ -5,10 +5,30 @@
  */
 import type { AnyTool, RiskTier, ToolDef } from "@/lib/ai/types";
 import { zodToJsonSchema, type JsonSchema } from "@/lib/ai/runtime/zod-schema";
+import { formatDutchDateTime } from "@/lib/dutch-time";
 
-/** Identity helper that preserves the input type for `run` / `describeAction`. */
+/** A moment that is text already: a date from JSON, or a raw one from the database. */
+const UTC_TEXT = /^\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}:\d{2}(\.\d+)?(Z|\+00(:00)?)$/;
+
+/** The model reads the data as text, so a moment goes along as Dutch time: "za 12 jun 2027, 17:00". */
+function withDutchTimes(value: unknown): unknown {
+  if (value instanceof Date || (typeof value === "string" && UTC_TEXT.test(value))) {
+    return formatDutchDateTime(value, { weekday: "short", day: "numeric", month: "short", year: "numeric" });
+  }
+  if (Array.isArray(value)) return value.map(withDutchTimes);
+  if (value === null || typeof value !== "object") return value;
+  return Object.fromEntries(Object.entries(value).map(([key, v]) => [key, withDutchTimes(v)]));
+}
+
+/** Keeps the input type for `run` and `describeAction`, and gives every moment in the answer as Dutch time. */
 export function defineTool<I>(def: ToolDef<I>): ToolDef<I> {
-  return def;
+  return {
+    ...def,
+    run: async (input, ctx) => {
+      const result = await def.run(input, ctx);
+      return { ...result, data: withDutchTimes(result.data) };
+    },
+  };
 }
 
 /** What the brain is told about a tool (no executable bits, no secrets). */

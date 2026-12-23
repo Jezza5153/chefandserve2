@@ -20,6 +20,7 @@ import { listPendingChefInvoices } from "@/lib/domain/chef-invoices";
 import { listPendingChefRequests } from "@/lib/domain/chef-requests";
 import { getQuietClients } from "@/lib/domain/intel";
 import { getDebiteurenOuderdom, ouderdomSamenvatting } from "@/lib/domain/invoice-aging";
+import { amsterdamDayKey, daysBetweenKeys } from "@/lib/dutch-time";
 
 const eur = (c: number) => `€${Math.round(c / 100).toLocaleString("nl-NL")}`;
 
@@ -53,7 +54,7 @@ export const invoicingOpen = defineTool({
       .orderBy(desc(invoices.createdAt))
       .limit(Math.min(input.limit ?? 25, 50));
 
-    const now = Date.now();
+    const today = amsterdamDayKey(new Date());
     const shaped = rows.map((r) => ({
       invoiceId: r.id,
       clientId: r.clientId,
@@ -61,7 +62,7 @@ export const invoicingOpen = defineTool({
       client: r.client,
       status: r.status === "sent" ? "verstuurd" : "concept",
       totalCents: r.totalCents,
-      daysOpen: r.sentAt ? Math.floor((now - new Date(r.sentAt).getTime()) / 864e5) : null,
+      daysOpen: r.sentAt ? daysBetweenKeys(amsterdamDayKey(r.sentAt), today) : null,
     }));
     const sent = shaped.filter((r) => r.status === "verstuurd");
     const drafts = shaped.length - sent.length;
@@ -109,9 +110,9 @@ export const chefsUitbetalingen = defineTool({
     if (requests.expenses.length) parts.push(`${requests.expenses.length} declaratie(s) (${eur(expTotal)})`);
     return {
       data: {
-        chefInvoices: invoicesPending.map((r) => ({ chefName: r.chefName, amountCents: r.amountCents, status: r.status, submittedAt: r.submittedAt })),
-        vacation: requests.vacation.map((r) => ({ chefName: r.chefName, kind: r.kind, amountCents: r.amountCents, startDate: r.startDate, endDate: r.endDate })),
-        expenses: requests.expenses.map((r) => ({ chefName: r.chefName, category: r.category, amountCents: r.amountCents })),
+        chefInvoices: invoicesPending.map((r) => ({ chefId: r.chefId, chefName: r.chefName, amountCents: r.amountCents, status: r.status, submittedAt: r.submittedAt })),
+        vacation: requests.vacation.map((r) => ({ chefId: r.chefId, chefName: r.chefName, kind: r.kind, amountCents: r.amountCents, startDate: r.startDate, endDate: r.endDate })),
+        expenses: requests.expenses.map((r) => ({ chefId: r.chefId, chefName: r.chefName, category: r.category, amountCents: r.amountCents })),
       },
       summary: parts.length === 0 ? "Niets wacht op uitbetaling of goedkeuring richting chefs. 👍" : `Wacht op jou: ${parts.join(" · ")}.`,
     };

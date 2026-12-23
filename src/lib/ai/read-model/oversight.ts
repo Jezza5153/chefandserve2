@@ -6,10 +6,19 @@
  *   - documents.list     → type/status/expiry/verified ONLY (never bytes or a download URL)
  *   - privacy.list       → type/status/due/requester ONLY (never the raw request text)
  */
-import { and, asc, desc, eq, gte, ilike, isNotNull, isNull, lte } from "drizzle-orm";
+import { and, asc, desc, eq, gte, ilike, isNull, lt } from "drizzle-orm";
 
 import { db } from "@/lib/db/client";
 import { auditLog, chefDocuments, chefs, emailMessages, payrollBatches, privacyRequests, users } from "@/lib/db/schema";
+import {
+  addDaysToKey,
+  amsterdamDayKey,
+  amsterdamMidnightUtc,
+  daysBetweenKeys,
+  formatDutchDateTime,
+  formatDutchDay,
+} from "@/lib/dutch-time";
+import { PRIVACY_TYPE_LABELS } from "@/lib/privacy-labels";
 
 const DOC_TYPE_NL: Record<string, string> = {
   cv: "CV",
@@ -29,21 +38,23 @@ const DOC_STATUS_NL: Record<string, string> = {
   expired: "verlopen",
   rejected: "afgekeurd",
 };
-const PRIVACY_TYPE_NL: Record<string, string> = {
-  access: "inzage", correction: "correctie", deletion: "verwijdering", export: "export", other: "overig",
-};
 const PRIVACY_STATUS_NL: Record<string, string> = {
   pending: "open", in_progress: "in behandeling", fulfilled: "afgehandeld",
   rejected: "afgewezen", partially_fulfilled: "gedeeltelijk afgehandeld", withdrawn: "ingetrokken",
 };
-const dt = (d: Date | string) => new Date(d).toLocaleString("nl-NL", { day: "numeric", month: "short", year: "numeric", hour: "2-digit", minute: "2-digit" });
-const day = (d: Date | string) => new Date(d).toLocaleDateString("nl-NL", { day: "numeric", month: "long", year: "numeric" });
+const dt = (d: Date) => formatDutchDateTime(d, { day: "numeric", month: "short", year: "numeric" });
+const day = (d: Date | string) => formatDutchDay(d, { day: "numeric", month: "long", year: "numeric" });
+/** A payroll period is stored from 00:00 to 23:59 UTC of the days somebody chose. */
+const periodDay = (d: Date) => day(d.toISOString().slice(0, 10));
 const eur = (cents: number | null) => `€${Math.round((cents ?? 0) / 100).toLocaleString("nl-NL")}`;
 
 const EMAIL_STATUS_NL: Record<string, string> = {
   queued: "in wachtrij", sent: "verzonden", delivered: "afgeleverd", delivery_delayed: "vertraagd",
   bounced: "gebounced", complained: "spam-klacht", opened: "geopend", clicked: "geklikt", failed: "mislukt",
+  suppressed: "niet naar de ontvanger gestuurd",
 };
+/** The mail did not reach the person, or the person did not want it. */
+const EMAIL_PROBLEM = ["bounced", "complained", "failed", "suppressed"];
 
 /** Recent audit entries, optionally filtered. Metadata only — NEVER the before/after payloads. */
 export async function searchAudit(args: { resource?: string; resourceId?: string; action?: string; sinceDays?: number; limit: number }) {
@@ -78,6 +89,9 @@ export async function searchAudit(args: { resource?: string; resourceId?: string
   }));
 }
 
+/** Calendar days left. A document or a deadline still counts on its last day, so below 0 it is over. */
+const daysLeft = (d: Date) => daysBetweenKeys(amsterdamDayKey(new Date()), amsterdamDayKey(d));
+
 /** A chef's documents — METADATA only (type/status/expiry/verified). Never bytes/URLs. */
 export async function chefDocumentsForAi(chefId: string) {
   const [chef] = await db.select({ name: chefs.fullName }).from(chefs).where(eq(chefs.id, chefId)).limit(1);
@@ -95,12 +109,11 @@ export async function chefDocumentsForAi(chefId: string) {
     .where(and(eq(chefDocuments.chefId, chefId), isNull(chefDocuments.deletedAt)))
     .orderBy(desc(chefDocuments.createdAt));
 
-  const now = Date.now();
   const documents = rows.map((r) => {
     let expiry: string | null = null;
     if (r.expiresAt) {
-      const ms = new Date(r.expiresAt).getTime();
-      expiry = ms < now ? "verlopen" : ms - now < 30 * 86_400_000 ? `verloopt binnenkort (${day(r.expiresAt)})` : day(r.expiresAt);
+      const left = daysLeft(r.expiresAt);
+      expiry = left < 0 ? "verlopen" : left <= 30 ? `verloopt binnenkort (${day(r.expiresAt)})` : day(r.expiresAt);
     }
     return {
       type: DOC_TYPE_NL[r.type] ?? r.type,
@@ -122,10 +135,10 @@ export async function chefDocumentsForAi(chefId: string) {
  *  only, sorted soonest-first. Answers "welke documenten/VOG's verlopen binnenkort?" in one shot
  *  instead of looping documents.list_for_chef per chef. */
 export async function expiringDocumentsForAi(args: { days: number; limit: number }) {
-  const now = Date.now();
-  const horizon = new Date(now + args.days * 86_400_000);
+  const horizon = amsterdamMidnightUtc(addDaysToKey(amsterdamDayKey(new Date()), args.days + 1));
   const rows = await db
     .select({
+      chefId: chefs.id,
       chef: chefs.fullName,
       type: chefDocuments.type,
       status: chefDocuments.status,
@@ -133,19 +146,20 @@ export async function expiringDocumentsForAi(args: { days: number; limit: number
     })
     .from(chefDocuments)
     .innerJoin(chefs, eq(chefs.id, chefDocuments.chefId))
-    .where(and(isNull(chefDocuments.deletedAt), isNotNull(chefDocuments.expiresAt), lte(chefDocuments.expiresAt, horizon)))
+    .where(and(isNull(chefDocuments.deletedAt), lt(chefDocuments.expiresAt, horizon)))
     .orderBy(asc(chefDocuments.expiresAt))
     .limit(args.limit);
 
   return rows.map((r) => {
-    const ms = new Date(r.expiresAt as Date).getTime();
-    const dleft = Math.round((ms - now) / 86_400_000);
+    const on = day(r.expiresAt!);
+    const left = daysLeft(r.expiresAt!);
     return {
+      chefId: r.chefId,
       chef: r.chef,
       soort: DOC_TYPE_NL[r.type] ?? r.type,
       status: DOC_STATUS_NL[r.status] ?? r.status,
-      verloopt: ms < now ? `verlopen (${day(r.expiresAt as Date)})` : `${day(r.expiresAt as Date)} (over ${dleft} ${dleft === 1 ? "dag" : "dagen"})`,
-      verlopen: ms < now,
+      verloopt: left < 0 ? `verlopen (${on})` : left === 0 ? `${on} (vandaag)` : `${on} (over ${left} ${left === 1 ? "dag" : "dagen"})`,
+      verlopen: left < 0,
     };
   });
 }
@@ -156,6 +170,7 @@ export async function listPrivacyRequestsForAi(args: { status?: string; limit: n
   if (args.status) conds.push(eq(privacyRequests.status, args.status as (typeof privacyRequests.status.enumValues)[number]));
   const rows = await db
     .select({
+      requestId: privacyRequests.id,
       type: privacyRequests.type,
       status: privacyRequests.status,
       dueDate: privacyRequests.dueDate,
@@ -169,13 +184,13 @@ export async function listPrivacyRequestsForAi(args: { status?: string; limit: n
     .orderBy(desc(privacyRequests.createdAt))
     .limit(args.limit);
 
-  const now = Date.now();
   return rows.map((r) => ({
-    type: PRIVACY_TYPE_NL[r.type] ?? r.type,
+    requestId: r.requestId,
+    type: PRIVACY_TYPE_LABELS[r.type] ?? r.type,
     status: PRIVACY_STATUS_NL[r.status] ?? r.status,
     requester: r.requesterName ?? (r.requesterKind ?? "onbekend"),
     identity: r.identityStatus === "verified" ? "geverifieerd" : "nog niet geverifieerd",
-    due: r.dueDate ? `${day(r.dueDate)}${new Date(r.dueDate).getTime() < now ? " (verlopen!)" : ""}` : null,
+    due: r.dueDate ? `${day(r.dueDate)}${daysLeft(r.dueDate) < 0 ? " (verlopen!)" : ""}` : null,
     aangevraagd: day(r.createdAt),
   }));
 }
@@ -201,7 +216,7 @@ export async function emailStatusForAi(args: { toEmail?: string; limit: number }
     to: r.to,
     soort: r.template ?? r.eventKey ?? "e-mail",
     status: EMAIL_STATUS_NL[r.status] ?? r.status,
-    probleem: r.status === "bounced" || r.status === "complained" || r.status === "failed" ? (r.error ?? "ja") : null,
+    probleem: EMAIL_PROBLEM.includes(r.status) ? (r.error ?? "ja") : null,
     laatst: dt(r.lastEventAt ?? r.at),
   }));
 }
@@ -226,13 +241,13 @@ export async function payrollBatchesForAi(limit: number) {
     .limit(limit);
 
   return rows.map((r) => ({
-    periode: `${day(r.periodStart)} – ${day(r.periodEnd)}`,
+    periode: `${periodDay(r.periodStart)} – ${periodDay(r.periodEnd)}`,
     status: r.status,
     provider: r.provider,
     regels: r.rowCount,
     omzet: eur(r.clientRevenue),
     loonkosten: eur(r.chefCost),
-    marge: eur(r.margin),
+    tariefmarge: eur(r.margin),
     geexporteerd: r.exportedAt ? day(r.exportedAt) : null,
   }));
 }

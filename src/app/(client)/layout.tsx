@@ -47,6 +47,8 @@ export default async function ClientLayout({
     kind: "client",
   });
 
+  const showAssistant = await assistantReady(["client"]);
+
   const nav = [
     { label: "Dashboard", href: "/client" },
     { label: "Mijn week", href: "/client/week" },
@@ -101,7 +103,10 @@ export default async function ClientLayout({
         </div>
       </header>
       <main className="flex-1">
-        <div className="mx-auto max-w-4xl px-4 py-8">{children}</div>
+        {/* The last lines of a page can be scrolled clear of the assistant's button. */}
+        <div className={`mx-auto max-w-4xl px-4 pt-8 ${showAssistant ? "pb-[calc(6rem+env(safe-area-inset-bottom))]" : "pb-8"}`}>
+          {children}
+        </div>
       </main>
 
       {!consented ? (
@@ -112,8 +117,9 @@ export default async function ClientLayout({
         />
       ) : null}
 
-      {(await assistantReady(["client"])) ? (
+      {showAssistant ? (
         <AssistantWidget
+          layer="z-[44]"
           endpoint="/api/ai/portal/chat"
           subtitle="Jullie hulp"
           placeholder="Stel een vraag, bijvoorbeeld: “welke uren moet ik tekenen?” of “wie komt er deze week?”"

@@ -115,7 +115,7 @@
     },
     {
       "name": "business__overview",
-      "description": "Het bedrijf in cijfers van nu: omzet en marge (week, maand en dit jaar), bezetting, actieve chefs en aandachtspunten (open diensten binnen 48 uur, geaccepteerd maar niet bevestigd, intake). Voor 'hoe staan we ervoor', 'hoeveel chefs heb ik', 'wat is de omzet deze maand'. Niet voor het verloop over weken of maanden (reports.platform_kpi), een PDF (reports.business_kpi) of ranglijsten (insights.leaderboards). Read-only.",
+      "description": "Het bedrijf in cijfers van nu: omzet en tariefmarge (de laatste 7 dagen, de laatste 30 dagen en sinds 1 januari, steeds tot en met gisteren), bezetting over de laatste 30 dagen, actieve chefs en aandachtspunten (open diensten binnen 48 uur, geaccepteerd maar niet bevestigd, intake). Voor 'hoe staan we ervoor', 'hoeveel chefs heb ik', 'wat is de omzet'. Niet voor een kalendermaand of het verloop over weken of maanden (reports.platform_kpi), een PDF (reports.business_kpi) of ranglijsten (insights.leaderboards). Read-only.",
       "input_schema": {
         "type": "object",
         "properties": {},
@@ -205,6 +205,10 @@
             "type": "string",
             "minLength": 1,
             "description": "Id van de chef (uuid), uit chefs.find. Niet leeg."
+          },
+          "again": {
+            "type": "boolean",
+            "description": "Alleen true als de gebruiker een CV dat al gelezen is nog eens wil laten lezen."
           }
         },
         "additionalProperties": false,
@@ -604,7 +608,7 @@
     },
     {
       "name": "chefs__trends",
-      "description": "Hoe één chef zich de laatste weken ontwikkelt: kans op afhaken (geen, laag, let op, verhoogd) met de redenen, dagen sinds hij voor het laatst werkte, acceptatiegraad en beoordeling over 28 dagen, en het verschil per week in uren, marge en diensten. Voor 'dreigt chef X af te haken / hoe ontwikkelt hij zich'. Niet voor de lijst van alle stilgevallen chefs (chefs.at_risk) of het totaal van zijn werk (chefs.work_summary). Read-only.",
+      "description": "Hoe één chef zich de laatste weken ontwikkelt: kans op afhaken (geen, laag, let op, verhoogd) met de redenen, dagen sinds hij voor het laatst werkte, acceptatiegraad en beoordeling over 28 dagen, en het verschil van de laatste 7 dagen met de 7 dagen ervoor in uren, tariefmarge en diensten. Voor 'dreigt chef X af te haken / hoe ontwikkelt hij zich'. Niet voor de lijst van alle stilgevallen chefs (chefs.at_risk) of het totaal van zijn werk (chefs.work_summary). Read-only.",
       "input_schema": {
         "type": "object",
         "properties": {
@@ -765,7 +769,7 @@
     },
     {
       "name": "clients__health",
-      "description": "Een kort oordeel over één klant: sterk, goed of vraagt aandacht, met de sterke punten (volume, marge, vaste chefs, snel tekenen) en de aandachtspunten (negatieve marge, openstaande handtekeningen, geen nieuwe diensten, geen feedback). Voor 'is dit een goede klant'. Niet voor de cijfers zelf (clients.history) of een lijst van klanten die geld kosten (clients.loss_making). Read-only.",
+      "description": "Een kort oordeel over één klant: sterk, goed of vraagt aandacht, met de sterke punten (volume, tariefmarge, vaste chefs, snel tekenen) en de aandachtspunten (negatieve tariefmarge, openstaande handtekeningen, geen nieuwe diensten, geen feedback). Voor 'is dit een goede klant'. Niet voor de cijfers zelf (clients.history) of een lijst van klanten die geld kosten (clients.loss_making). Read-only.",
       "input_schema": {
         "type": "object",
         "properties": {
@@ -783,7 +787,7 @@
     },
     {
       "name": "clients__history",
-      "description": "Eén klant in cijfers: diensten (totaal, afgerond, open, komend), bezetting, gewerkte uren, besteed bedrag en marge in euro, vaste en losse chefs met de top, gegeven beoordelingen, en hoe snel ze uren aftekenen. Voor 'hoeveel besteedt klant X / welke chefs werken er / wat is hun marge'. Niet voor het korte oordeel (clients.health) of wat er over de klant genoteerd is (clients.dossier). Read-only.",
+      "description": "Eén klant in cijfers: diensten (totaal, afgerond, open, komend), bezetting, gewerkte uren, omzet (wat de klant betaalt) en tariefmarge in euro, vaste en losse chefs met de top, gegeven beoordelingen, en hoe snel ze uren aftekenen. Voor 'hoeveel besteedt klant X / welke chefs werken er / wat verdienen we aan ze'. Niet voor het korte oordeel (clients.health) of wat er over de klant genoteerd is (clients.dossier). Read-only.",
       "input_schema": {
         "type": "object",
         "properties": {
@@ -801,7 +805,7 @@
     },
     {
       "name": "clients__intel_snapshot",
-      "description": "Het gemeten beeld van één klant: het oordeel dat de eigenaar zelf invulde (welk type chef past, waar ze echt om geven, verborgen risico, volgende actie), boekingspatronen in dit systeem (drukste dag, rollen) en de vaste chefs. Voor 'wat speelt er bij klant X en wat is de volgende stap'. Niet voor de verhalen, briefings en blokkeerredenen (clients.dossier): begin daar bij 'vertel me over klant X'. Niet voor omzet en marge (clients.history). Read-only, intern.",
+      "description": "Het gemeten beeld van één klant: het oordeel dat de eigenaar zelf invulde (welk type chef past, waar ze echt om geven, verborgen risico, volgende actie), boekingspatronen in dit systeem (drukste dag, rollen) en de vaste chefs. Voor 'wat speelt er bij klant X en wat is de volgende stap'. Niet voor de verhalen, briefings en blokkeerredenen (clients.dossier): begin daar bij 'vertel me over klant X'. Niet voor omzet en tariefmarge (clients.history). Read-only, intern.",
       "input_schema": {
         "type": "object",
         "properties": {
@@ -819,7 +823,7 @@
     },
     {
       "name": "clients__loss_making",
-      "description": "De klanten met een NEGATIEVE marge over een periode: omzet, marge in euro en een korte toelichting, het grootste verlies eerst. Voor 'welke klanten kosten me geld'. Niet voor één klant (clients.history) of één dienst (shifts.margin). Read-only.",
+      "description": "De klanten met een NEGATIEVE tariefmarge over een periode, dus waar de chefs meer kosten dan de klant betaalt: omzet, tariefmarge in euro en een korte toelichting, het grootste verlies eerst. Voor 'welke klanten kosten me geld'. Niet voor één klant (clients.history) of één dienst (shifts.margin). Read-only.",
       "input_schema": {
         "type": "object",
         "properties": {
@@ -835,7 +839,7 @@
     },
     {
       "name": "clients__overpromise",
-      "description": "Klanten bij wie het werk vaak anders is dan afgesproken: diensten die uitlopen, een briefing die niet klopte, gemiste pauzes, chefs die niet terug willen. Per klant een score van 0 tot 100 (hoger is erger) met de percentages en het aantal diensten. Alleen klanten met genoeg afgeronde diensten, zonder namen van chefs. Voor 'welke hotels beloven meer dan ze waarmaken / waar willen chefs niet terug'. Niet voor de losse diensten van de laatste dagen (reports.planned_vs_actual). Read-only.",
+      "description": "Klanten bij wie het werk vaak anders is dan afgesproken: diensten die uitlopen, een briefing die niet klopte, gemiste pauzes, chefs die niet terug willen. Per klant een score van 0 tot 100 (hoger is erger) met de percentages en het aantal diensten. Alleen klanten met genoeg diensten waarvan de chef de uren indiende, zonder namen van chefs. Voor 'welke hotels beloven meer dan ze waarmaken / waar willen chefs niet terug'. Niet voor de losse diensten van de laatste dagen (reports.planned_vs_actual). Read-only.",
       "input_schema": {
         "type": "object",
         "properties": {
@@ -1049,7 +1053,7 @@
     },
     {
       "name": "demand__forecast",
-      "description": "Waar de KOMENDE WEKEN chefs tekort komen: het aantal open plekken (nodig min bevestigd) over alle aankomende diensten, per week en per rol. Alleen aantallen, geen namen. Voor 'waar kom ik chefs tekort / voor welke rollen moet ik werven'. Niet voor het rooster van één week (roster.overview) of de open diensten van de komende twee dagen (shifts.open_soon). Read-only.",
+      "description": "Waar de KOMENDE WEKEN chefs tekort komen: het aantal open plekken (nodig min bevestigd) over alle afgesproken diensten in de rest van deze week en de weken erna, per week en per rol. Alleen aantallen, geen namen. Voor 'waar kom ik chefs tekort / voor welke rollen moet ik werven'. Niet voor het rooster van één week (roster.overview) of de open diensten van de komende twee dagen (shifts.open_soon). Read-only.",
       "input_schema": {
         "type": "object",
         "properties": {
@@ -1057,7 +1061,7 @@
             "type": "integer",
             "minimum": 1,
             "maximum": 26,
-            "description": "Hoeveel weken vooruit. Standaard 6. 1 t/m 26."
+            "description": "Hoeveel hele weken vooruit, na deze week. Standaard 6. 1 t/m 26."
           }
         },
         "additionalProperties": false
@@ -1065,7 +1069,7 @@
     },
     {
       "name": "documents__expiring",
-      "description": "Documenten van ALLE chefs die al verlopen zijn of binnenkort verlopen, de meest dringende eerst: chef, soort (ID, certificaat), status en verloopdatum. Nooit het bestand zelf. Voor 'wie heeft een verlopen certificaat / welke documenten verlopen binnenkort'. Niet voor één chef (documents.list_for_chef) of documenten die er nooit waren (onboarding.missing). Read-only.",
+      "description": "Documenten van ALLE chefs die al verlopen zijn of binnenkort verlopen, de meest dringende eerst: chef met chefId, soort (ID, certificaat), status en verloopdatum. Nooit het bestand zelf. Voor 'wie heeft een verlopen certificaat / welke documenten verlopen binnenkort'. Niet voor één chef (documents.list_for_chef) of documenten die er nooit waren (onboarding.missing). Read-only.",
       "input_schema": {
         "type": "object",
         "properties": {
@@ -1261,7 +1265,7 @@
     },
     {
       "name": "hours__detail",
-      "description": "Eén urenregel volledig: chef, klant, dienst, gepland en werkelijk gewerkt, pauze, tarieven met omzet, loonkosten en marge, status en wanneer de klant tekende. Afwijkingen staan vooraan (meer dan 30 minuten verschil met het rooster, notities van chef of klant, ontbrekend tarief), met een advies of je kunt goedkeuren. Voor 'klopt deze regel / kan ik deze uren goedkeuren'. Niet voor de lijst van wat er wacht (hours.list_awaiting_approval). Read-only.",
+      "description": "Eén urenregel volledig: chef, klant, dienst, gepland en werkelijk gewerkt, pauze, omzet, uurloon van de chef en tariefmarge, status en wanneer de klant tekende. Afwijkingen staan vooraan (meer dan 30 minuten verschil met het rooster, notities van chef of klant, ontbrekend tarief), met een advies of je kunt goedkeuren. Voor 'klopt deze regel / kan ik deze uren goedkeuren'. Niet voor de lijst van wat er wacht (hours.list_awaiting_approval). Read-only.",
       "input_schema": {
         "type": "object",
         "properties": {
@@ -1625,7 +1629,7 @@
     },
     {
       "name": "ops__history",
-      "description": "Cijfers uit het OUDE systeem (2022 tot nu): diensten en gewerkte uren per maand, bezetting, en welke klanten hoeveel boekten. Voor vroeger en voor wat normaal is: 'hoe druk is juli normaal', 'hoeveel diensten deden we vorig jaar', 'welke klanten zijn we kwijt'. Het oude systeem draait nog: een klant die daar staat en hier niet, is meestal nog niet overgezet in plaats van weg (per_klant geeft de status). Tel deze cijfers NOOIT op bij die van dit systeem, noem ze apart. Niet voor de cijfers van dit systeem (business.overview, reports.platform_kpi). Read-only.",
+      "description": "Cijfers uit het OUDE systeem, vanaf 2022: diensten en gewerkte uren per maand, bezetting, en welke klanten hoeveel boekten. Het is een KOPIE die stopt op de dag dat hij gemaakt is: noem die datum altijd. Voor vroeger en voor wat normaal is: 'hoe druk is juli normaal', 'hoeveel diensten deden we vorig jaar'. Bij 'welke klanten zijn we kwijt' laat per_klant alleen zien wie toen al maanden niet boekte, niet wie er weg is: het oude systeem liep daarna door. Tel deze cijfers NOOIT op bij die van dit systeem, noem ze apart. Niet voor de cijfers van dit systeem (business.overview, reports.platform_kpi). Read-only.",
       "input_schema": {
         "type": "object",
         "properties": {
@@ -1657,7 +1661,7 @@
     },
     {
       "name": "payroll__read",
-      "description": "De laatste payroll-batches: periode, status, aantal regels, omzet, loonkosten en marge in euro, en of ze geëxporteerd zijn. Voor 'wat staat er klaar voor uitbetaling / wat was de marge vorige periode'. Niet voor facturen van zzp-chefs, vakantiegeld en declaraties (chefs.uitbetalingen) of uren die nog goedgekeurd moeten worden (hours.list_awaiting_approval). Read-only.",
+      "description": "De laatste payroll-batches: periode, status, aantal regels, omzet, uurloon van de chefs en tariefmarge in euro, en of ze geëxporteerd zijn. Voor 'wat staat er klaar voor uitbetaling / wat was de tariefmarge vorige periode'. Niet voor facturen van zzp-chefs, vakantiegeld en declaraties (chefs.uitbetalingen) of uren die nog goedgekeurd moeten worden (hours.list_awaiting_approval). Read-only.",
       "input_schema": {
         "type": "object",
         "properties": {
@@ -1673,13 +1677,13 @@
     },
     {
       "name": "placements__cancel",
-      "description": "Annuleert een plaatsing (ONOMKEERBAAR). De dienst komt weer (deels) open te staan. Werkt niet op een al afgeronde of geannuleerde plaatsing.",
+      "description": "Haalt één chef van een dienst af (ONOMKEERBAAR). Zijn plek komt weer open te staan, de dienst zelf blijft. Voor 'haal chef X van die dienst, hij kan toch niet' als de chef afzegt. Werkt niet op een al afgeronde of geannuleerde plaatsing. Niet voor een klant die een dienst wil afzeggen (clients.decide_shift_request). Bevestiging vereist.",
       "input_schema": {
         "type": "object",
         "properties": {
           "placementId": {
             "type": "string",
-            "description": "Niet leeg."
+            "description": "Id van de plaatsing (uuid), uit shifts.detail. Niet leeg."
           }
         },
         "additionalProperties": false,
@@ -1691,13 +1695,13 @@
     },
     {
       "name": "placements__complete",
-      "description": "Markeert een BEVESTIGDE, al gewerkte plaatsing als afgerond (→ completed) en zet er een concept-urenregel voor klaar — dit boekt de dienst als gedraaid (loon/factuur volgt). Werkt alleen op een bevestigde plaatsing waarvan de dienst al voorbij is; gebruik shifts.detail om het placementId + de status te checken. Daarna logt de chef de uren.",
+      "description": "Markeert een BEVESTIGDE, al gewerkte plaatsing als afgerond (→ completed) en zet er een concept-urenregel voor klaar — dit boekt de dienst als gedraaid. Werkt alleen op een bevestigde plaatsing waarvan de dienst al voorbij is; gebruik shifts.detail om het placementId + de status te checken. Daarna logt de chef de uren.",
       "input_schema": {
         "type": "object",
         "properties": {
           "placementId": {
             "type": "string",
-            "description": "Niet leeg."
+            "description": "Id van de plaatsing (uuid), uit shifts.detail. Niet leeg."
           }
         },
         "additionalProperties": false,
@@ -1715,7 +1719,7 @@
         "properties": {
           "placementId": {
             "type": "string",
-            "description": "Niet leeg."
+            "description": "Id van de plaatsing (uuid), uit shifts.detail. Niet leeg."
           }
         },
         "additionalProperties": false,
@@ -1733,15 +1737,15 @@
         "properties": {
           "shiftId": {
             "type": "string",
-            "description": "Niet leeg."
+            "description": "Id van de dienst (uuid), uit shifts.find. Niet leeg."
           },
           "chefId": {
             "type": "string",
-            "description": "Niet leeg."
+            "description": "Id van de chef (uuid), uit chefs.find. Niet leeg."
           },
           "matchScore": {
             "type": "integer",
-            "description": "0 t/m 100."
+            "description": "De matchscore uit shifts.suggest_chefs, als je die hebt. 0 t/m 100."
           }
         },
         "additionalProperties": false,
@@ -1786,7 +1790,7 @@
     },
     {
       "name": "planner__cockpit",
-      "description": "De werklijst van dit moment: nieuwe intake, geaccepteerde plaatsingen die nog bevestigd moeten worden, open plekken binnen 48 uur en 7 dagen, verzoeken van klanten, en voor de dringendste open diensten welke chefs passen. Voor 'wat heeft vandaag mijn aandacht / wat moet ik oppakken'. Niet voor een verhaal over gisteren en vandaag (briefing.daily), noodgevallen (escalations.list) of omzet en marge (business.overview). Read-only.",
+      "description": "De werklijst van dit moment: nieuwe intake, geaccepteerde plaatsingen die nog bevestigd moeten worden, open plekken binnen 48 uur en 7 dagen, verzoeken van klanten, en voor de dringendste open diensten welke chefs passen. Voor 'wat heeft vandaag mijn aandacht / wat moet ik oppakken'. Niet voor een verhaal over gisteren en vandaag (briefing.daily), noodgevallen (escalations.list) of omzet en tariefmarge (business.overview). Read-only.",
       "input_schema": {
         "type": "object",
         "properties": {},
@@ -1823,7 +1827,7 @@
     },
     {
       "name": "rates__card",
-      "description": "De standaardtarieven per functie: wat we een klant per uur rekenen en wat de chef per uur verdient. Voor 'wat rekenen we voor een sous-chef', 'hoeveel marge zit er op een commis', en om te zien of een tarief op een dienst normaal is. Het zijn normen, geen vaste prijzen: per klant of dienst kan er een andere afspraak zijn, en toeslagen voor nacht, weekend of spoed zitten er niet in. Niet voor de marge van een bestaande dienst (shifts.margin). Read-only.",
+      "description": "De standaardtarieven per functie: wat we een klant per uur rekenen en wat de chef per uur verdient. Voor 'wat rekenen we voor een sous-chef', 'hoeveel tariefmarge zit er op een commis', en om te zien of een tarief op een dienst normaal is. Het zijn normen, geen vaste prijzen: per klant of dienst kan er een andere afspraak zijn, en toeslagen voor nacht, weekend of spoed zitten er niet in. Niet voor de marge van een bestaande dienst (shifts.margin). Read-only.",
       "input_schema": {
         "type": "object",
         "properties": {
@@ -1900,7 +1904,7 @@
     },
     {
       "name": "reports__business_kpi",
-      "description": "Genereer een nette PDF-bedrijfsrapportage (KPI-dashboard): omzet & marge (deze maand + YTD + een grafiek van de laatste 6 maanden), bezetting, actieve chefs en operationele aandachtspunten — mét grafiek en uitleg in gewone taal. Geeft een downloadlink terug (24 uur geldig). Voor 'maak een rapport / KPI-overzicht / managementrapportage in PDF / stuur me de cijfers als rapport'. Read-only.",
+      "description": "Genereer een nette PDF-bedrijfsrapportage (KPI-dashboard): omzet en tariefmarge (de laatste 30 dagen, sinds 1 januari en een grafiek van de laatste 6 maanden), bezetting, actieve chefs en operationele aandachtspunten — mét grafiek en uitleg in gewone taal. Geeft een downloadlink terug (24 uur geldig). Voor 'maak een rapport / KPI-overzicht / managementrapportage in PDF / stuur me de cijfers als rapport'. Read-only.",
       "input_schema": {
         "type": "object",
         "properties": {},
@@ -1909,7 +1913,7 @@
     },
     {
       "name": "reports__chefs",
-      "description": "Genereer een nette PDF-rapportage over de chefs: per chef de omzet, marge en inzet (uren · diensten) over de gekozen periode (standaard 90 dagen), met een top-chefs-grafiek, een volledige tabel en uitleg in gewone taal. Geeft een downloadlink terug (24u geldig). Voor 'maak me een rapport over de chefs / chef-prestaties in PDF'. Read-only.",
+      "description": "Genereer een nette PDF-rapportage over de chefs: per chef de omzet, tariefmarge en inzet (uren · diensten) over de gekozen periode (standaard 90 dagen), met een top-chefs-grafiek, een volledige tabel en uitleg in gewone taal. Geeft een downloadlink terug (24u geldig). Voor 'maak me een rapport over de chefs / chef-prestaties in PDF'. Read-only.",
       "input_schema": {
         "type": "object",
         "properties": {
@@ -1917,7 +1921,7 @@
             "type": "integer",
             "minimum": 7,
             "maximum": 365,
-            "description": "7 t/m 365."
+            "description": "Over hoeveel dagen terug. Standaard 90. 7 t/m 365."
           }
         },
         "additionalProperties": false
@@ -1925,7 +1929,7 @@
     },
     {
       "name": "reports__clients",
-      "description": "Genereer een nette PDF-rapportage over de klanten: per klant de omzet, marge en bezetting over de gekozen periode (standaard 90 dagen), met een top-klanten-grafiek, een volledige tabel en uitleg in gewone taal. Geeft een downloadlink terug (24u geldig). Voor 'maak me een rapport over de klanten / welke hotels brengen het meest op in PDF'. Read-only.",
+      "description": "Genereer een nette PDF-rapportage over de klanten: per klant de omzet, tariefmarge en bezetting over de gekozen periode (standaard 90 dagen), met een top-klanten-grafiek, een volledige tabel en uitleg in gewone taal. Geeft een downloadlink terug (24u geldig). Voor 'maak me een rapport over de klanten / welke hotels brengen het meest op in PDF'. Read-only.",
       "input_schema": {
         "type": "object",
         "properties": {
@@ -1933,7 +1937,7 @@
             "type": "integer",
             "minimum": 7,
             "maximum": 365,
-            "description": "7 t/m 365."
+            "description": "Over hoeveel dagen terug. Standaard 90. 7 t/m 365."
           }
         },
         "additionalProperties": false
@@ -1957,7 +1961,7 @@
     },
     {
       "name": "reports__platform_kpi",
-      "description": "Het verloop van omzet, marge en bezetting over de laatste weken of maanden, met uitschieters van 30% of meer. Cijfers in het gesprek, geen bestand. Voor 'hoe ontwikkelt mijn marge zich / deze maand vergeleken met vorige'. Niet voor de stand van nu (business.overview), een PDF (reports.business_kpi) of jaren uit het oude systeem (ops.history). Read-only.",
+      "description": "Het verloop van omzet, tariefmarge en bezetting over 12 maanden of 13 weken, met een uitschieter van 30% of meer tussen de laatste twee volle maanden of weken. De maand of week die nog loopt staat er apart in: vergelijk die nooit met een volle. Cijfers in het gesprek, geen bestand. Voor 'hoe ontwikkelt mijn omzet zich / wat was de omzet in november'. Niet voor de stand van nu (business.overview), een PDF (reports.business_kpi) of jaren uit het oude systeem (ops.history). Read-only.",
       "input_schema": {
         "type": "object",
         "properties": {
@@ -2065,24 +2069,22 @@
     },
     {
       "name": "shifts__create",
-      "description": "Maak een nieuwe OPEN dienst aan voor een klant. Vereist clientId (zoek eerst met clients.find), start- en eindtijd (ISO, Europe/Amsterdam), en de rol (een van: keukenhulp, bediening, host, runner, commis, chef_de_partie, sous_chef, chef_de_cuisine, executive_chef, patissier, banqueting, breakfast, roomservice, other). Optioneel: headcount (default 1), city, location, notes (notitie voor kantoor, de chef en de klant zien die niet), chefVisibleNotes (notitie voor de chef). De dienst komt als 'open' in de planning; stel daarna chefs voor met shifts.suggest_chefs. Bevestiging vereist.",
+      "description": "Maakt een nieuwe dienst aan voor een klant. De dienst komt als 'open' in de planning; stel daarna chefs voor met shifts.suggest_chefs. Niemand krijgt bericht. Voor 'maak vrijdag een dienst aan bij hotel X'. Niet om een bestaande dienst te veranderen (shifts.update). Bevestiging vereist.",
       "input_schema": {
         "type": "object",
         "properties": {
           "clientId": {
             "type": "string",
             "minLength": 1,
-            "description": "Niet leeg."
+            "description": "Id van de klant (uuid), uit clients.find. Niet leeg."
           },
           "startsAt": {
             "type": "string",
-            "minLength": 10,
-            "description": "Minstens 10 tekens."
+            "description": "Begintijd, Nederlandse tijd als JJJJ-MM-DDTUU:MM, bv. 2026-10-12T08:00."
           },
           "endsAt": {
             "type": "string",
-            "minLength": 10,
-            "description": "Minstens 10 tekens."
+            "description": "Eindtijd, Nederlandse tijd als JJJJ-MM-DDTUU:MM, bv. 2026-10-12T08:00."
           },
           "roleNeeded": {
             "type": "string",
@@ -2101,19 +2103,22 @@
               "breakfast",
               "roomservice",
               "other"
-            ]
+            ],
+            "description": "Welke functie er nodig is."
           },
           "headcount": {
             "type": "integer",
             "minimum": 1,
             "maximum": 20,
-            "description": "1 t/m 20."
+            "description": "Aantal chefs. Standaard 1. 1 t/m 20."
           },
           "city": {
-            "type": "string"
+            "type": "string",
+            "description": "Plaats van de dienst."
           },
           "location": {
-            "type": "string"
+            "type": "string",
+            "description": "Adres of locatie van de dienst."
           },
           "notes": {
             "type": "string",
@@ -2265,7 +2270,7 @@
     },
     {
       "name": "shifts__margin",
-      "description": "Of één dienst geld oplevert: omzet min chefkosten met werkgeverslasten, per chef en in totaal, in euro. Het is een indicatie: reiskosten, no-shows en onbetaalde facturen zitten er niet in, zeg dat erbij als het krap is. Voor 'is dienst X winstgevend'. Niet voor de standaardtarieven (rates.card) of de marge van een klant (clients.history). Read-only.",
+      "description": "Of één dienst geld oplevert: omzet min chefkosten met werkgeverslasten, per chef en in totaal, in euro. Het is een indicatie: reiskosten, no-shows en onbetaalde facturen zitten er niet in, zeg dat erbij als het krap is. Voor 'is dienst X winstgevend'. Niet voor de standaardtarieven (rates.card) of de tariefmarge van een klant (clients.history). Read-only.",
       "input_schema": {
         "type": "object",
         "properties": {
@@ -2327,13 +2332,11 @@
           },
           "startsAt": {
             "type": "string",
-            "minLength": 10,
-            "description": "Nieuwe starttijd als ISO-tijd met tijdzone, bv. 2026-10-12T08:00:00+02:00. Minstens 10 tekens."
+            "description": "Nieuwe begintijd, Nederlandse tijd als JJJJ-MM-DDTUU:MM, bv. 2026-10-12T08:00."
           },
           "endsAt": {
             "type": "string",
-            "minLength": 10,
-            "description": "Nieuwe eindtijd als ISO-tijd met tijdzone, bv. 2026-10-12T16:00:00+02:00. Minstens 10 tekens."
+            "description": "Nieuwe eindtijd, Nederlandse tijd als JJJJ-MM-DDTUU:MM, bv. 2026-10-12T08:00."
           },
           "roleNeeded": {
             "type": "string",
@@ -2466,7 +2469,7 @@
   "chef": [
     {
       "name": "mijn__beoordeling",
-      "description": "Je eigen gemiddelde beoordeling. Het gemiddelde wordt pas zichtbaar vanaf 5 beoordelingen (huisregel); individuele beoordelingen of opmerkingen zie je niet. Read-only.",
+      "description": "Je eigen gemiddelde beoordeling. Het gemiddelde wordt pas zichtbaar vanaf 3 beoordelingen (huisregel); individuele beoordelingen of opmerkingen zie je niet. Read-only.",
       "input_schema": {
         "type": "object",
         "properties": {},
@@ -2549,7 +2552,7 @@
     },
     {
       "name": "onze__diensten",
-      "description": "Jullie geplande diensten: deze week (chef, rol, wanneer, status) plus het aantal bevestigde komende diensten, en de eerstvolgende 20 diensten met hun shiftId, ook als er nog geen chef is. Niet voor het hele team en de uren van één dienst (onze.dienst_detail) of de diensten die elke week terugkomen (onze.vaste_diensten). Read-only, alleen jullie eigen diensten.",
+      "description": "Jullie geplande diensten: de komende 7 dagen (chef, rol, wanneer, status) plus het aantal bevestigde komende diensten, en de eerstvolgende 20 diensten met hun shiftId, ook als er nog geen chef is. Niet voor het hele team en de uren van één dienst (onze.dienst_detail) of de diensten die elke week terugkomen (onze.vaste_diensten). Read-only, alleen jullie eigen diensten.",
       "input_schema": {
         "type": "object",
         "properties": {},

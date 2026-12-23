@@ -8,6 +8,7 @@ import { z } from "zod";
 import { hoursIdField } from "@/lib/ai/tools/fields";
 import { defineTool } from "@/lib/ai/tools/registry";
 import { approveHoursRow, rejectHoursRow } from "@/lib/domain/hours";
+import { approvalRefusedText } from "@/lib/hours-labels";
 import { hoursDetailForAi, listHoursAwaitingApproval } from "@/lib/ai/read-model/hours";
 import { sendHoursReminder } from "@/lib/ai/actions/send-hours-reminder";
 
@@ -33,7 +34,7 @@ export const hoursDetail = defineTool({
   name: "hours.detail",
   title: "Urenregel in detail",
   description:
-    "Eén urenregel volledig: chef, klant, dienst, gepland en werkelijk gewerkt, pauze, tarieven met omzet, loonkosten en marge, status en wanneer de klant tekende. Afwijkingen staan vooraan (meer dan 30 minuten verschil met het rooster, notities van chef of klant, ontbrekend tarief), met een advies of je kunt goedkeuren. Voor 'klopt deze regel / kan ik deze uren goedkeuren'. Niet voor de lijst van wat er wacht (hours.list_awaiting_approval). Read-only.",
+    "Eén urenregel volledig: chef, klant, dienst, gepland en werkelijk gewerkt, pauze, omzet, uurloon van de chef en tariefmarge, status en wanneer de klant tekende. Afwijkingen staan vooraan (meer dan 30 minuten verschil met het rooster, notities van chef of klant, ontbrekend tarief), met een advies of je kunt goedkeuren. Voor 'klopt deze regel / kan ik deze uren goedkeuren'. Niet voor de lijst van wat er wacht (hours.list_awaiting_approval). Read-only.",
   risk: "read",
   permission: { resource: "hours", action: "read" },
   input: z.object({ hoursId: hoursIdField.describe("Id van de urenregel (uuid), uit hours.list_awaiting_approval of shifts.detail") }),
@@ -42,7 +43,7 @@ export const hoursDetail = defineTool({
     if (!d) throw new Error("deze urenregel bestaat niet (meer)");
     const summary =
       d.flags.length === 0
-        ? `${d.chef} bij ${d.klant} — ${d.werkelijk}, marge ${d.marge}. ${d.advies}`
+        ? `${d.chef} bij ${d.klant} — ${d.werkelijk}, tariefmarge ${d.tariefmarge}. ${d.advies}`
         : `⚠ ${d.flags.length} aandachtspunt(en) — ${d.flags.join("; ")}. ${d.advies}`;
     return { data: d, summary };
   },
@@ -62,9 +63,7 @@ export const hoursApprove = defineTool({
       hoursId: input.hoursId,
       approverUserId: ctx.actor.requestedByUserId,
     });
-    if (!res.ok) {
-      throw new Error(res.reason === "stale" ? "deze urenregel is alweer veranderd" : res.reason);
-    }
+    if (!res.ok) throw new Error(approvalRefusedText(res.reason));
     return { data: { id: input.hoursId }, summary: "Uren goedgekeurd." };
   },
 });
@@ -88,9 +87,13 @@ export const hoursReject = defineTool({
       adminNotes: input.reason,
     });
     if (!res.ok) {
-      throw new Error(res.reason === "reason-too-short" ? "de reden is te kort" : res.reason);
+      throw new Error(
+        res.reason === "reason-too-short"
+          ? "Geef een reden (minimaal 5 tekens) waarom je terugzet."
+          : approvalRefusedText("stale"),
+      );
     }
-    return { data: { id: input.hoursId }, summary: "Uren afgekeurd — de chef is op de hoogte gebracht." };
+    return { data: { id: input.hoursId }, summary: "Uren teruggezet naar de chef. De chef en de klant krijgen bericht, met de reden erbij." };
   },
 });
 

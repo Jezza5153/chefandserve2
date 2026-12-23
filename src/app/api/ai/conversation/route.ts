@@ -5,9 +5,8 @@
 import { NextResponse } from "next/server";
 
 import { hasAssistant } from "@/lib/ai/config";
-import { clearConversation } from "@/lib/ai/conversation";
+import { clearThread } from "@/lib/ai/runtime/store";
 import { chatError, chatView, identify, NO_ACCESS } from "@/lib/ai/runtime/turn";
-import { cancelOpenActions } from "@/lib/ai/waiting-actions";
 import { checkRateLimit } from "@/lib/rate-limit";
 
 export const dynamic = "force-dynamic";
@@ -22,14 +21,13 @@ async function visitor() {
 export async function GET(): Promise<Response> {
   const who = await visitor();
   if (who instanceof Response) return who;
-  if (!hasAssistant(who.audience)) return chatError(403, NO_ACCESS);
-  return NextResponse.json(await chatView(who.userId, who.audience));
+  if (!hasAssistant(who.surface)) return chatError(403, NO_ACCESS);
+  return NextResponse.json(await chatView(who), { headers: { "Cache-Control": "no-store" } });
 }
 
 export async function DELETE(): Promise<Response> {
   const who = await visitor();
   if (who instanceof Response) return who;
-  await cancelOpenActions(who.userId, who.audience);
-  await clearConversation(who.userId, who.audience);
+  await clearThread(who);
   return NextResponse.json({ ok: true });
 }

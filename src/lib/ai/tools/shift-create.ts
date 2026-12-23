@@ -6,35 +6,25 @@
 import { z } from "zod";
 
 import { createShift, SHIFT_ROLE_VALUES, type ShiftRole } from "@/lib/domain/shifts";
+import { formatDutchDateTime } from "@/lib/dutch-time";
+import { clientIdField, mustReadTime, showTime, timeField } from "@/lib/ai/tools/fields";
 import { defineTool } from "@/lib/ai/tools/registry";
-
-const fmt = (iso: string) =>
-  new Intl.DateTimeFormat("nl-NL", {
-    timeZone: "Europe/Amsterdam",
-    weekday: "short",
-    day: "numeric",
-    month: "short",
-    hour: "2-digit",
-    minute: "2-digit",
-  }).format(new Date(iso));
 
 export const shiftsCreate = defineTool({
   name: "shifts.create",
   title: "Dienst aanmaken",
   description:
-    "Maak een nieuwe OPEN dienst aan voor een klant. Vereist clientId (zoek eerst met clients.find), start- en eindtijd (ISO, Europe/Amsterdam), en de rol (een van: " +
-    SHIFT_ROLE_VALUES.join(", ") +
-    "). Optioneel: headcount (default 1), city, location, notes (notitie voor kantoor, de chef en de klant zien die niet), chefVisibleNotes (notitie voor de chef). De dienst komt als 'open' in de planning; stel daarna chefs voor met shifts.suggest_chefs. Bevestiging vereist.",
+    "Maakt een nieuwe dienst aan voor een klant. De dienst komt als 'open' in de planning; stel daarna chefs voor met shifts.suggest_chefs. Niemand krijgt bericht. Voor 'maak vrijdag een dienst aan bij hotel X'. Niet om een bestaande dienst te veranderen (shifts.update). Bevestiging vereist.",
   risk: "outbound",
   permission: { resource: "shifts", action: "write" },
   input: z.object({
-    clientId: z.string().min(1, "clientId is verplicht (zoek met clients.find)"),
-    startsAt: z.string().min(10, "starttijd (ISO) is verplicht"),
-    endsAt: z.string().min(10, "eindtijd (ISO) is verplicht"),
-    roleNeeded: z.enum(SHIFT_ROLE_VALUES as [ShiftRole, ...ShiftRole[]]),
-    headcount: z.number().int().min(1).max(20).optional(),
-    city: z.string().optional(),
-    location: z.string().optional(),
+    clientId: clientIdField,
+    startsAt: timeField("Begintijd"),
+    endsAt: timeField("Eindtijd"),
+    roleNeeded: z.enum(SHIFT_ROLE_VALUES as [ShiftRole, ...ShiftRole[]]).describe("Welke functie er nodig is"),
+    headcount: z.number().int().min(1).max(20).optional().describe("Aantal chefs. Standaard 1"),
+    city: z.string().optional().describe("Plaats van de dienst"),
+    location: z.string().optional().describe("Adres of locatie van de dienst"),
     notes: z.string().max(2000).optional().describe("Notitie voor kantoor. Alleen intern."),
     chefVisibleNotes: z
       .string()
@@ -54,14 +44,15 @@ export const shiftsCreate = defineTool({
     startFlexible: z.boolean().optional().describe("Mag de starttijd schuiven."),
   }),
   describeAction: (i) =>
-    `Nieuwe dienst aanmaken: ${i.roleNeeded}${(i.headcount ?? 1) > 1 ? ` ×${i.headcount}` : ""} op ${fmt(i.startsAt)}–${fmt(i.endsAt)} voor klant ${i.clientId}${i.city ? ` (${i.city})` : ""}.` +
+    `Nieuwe dienst aanmaken: ${i.roleNeeded}${(i.headcount ?? 1) > 1 ? ` ×${i.headcount}` : ""} van ${showTime(i.startsAt)} tot ${showTime(i.endsAt)} voor klant ${i.clientId}${i.city ? ` (${i.city})` : ""}.` +
     (i.chefVisibleNotes ? ` De chef leest: "${i.chefVisibleNotes}".` : "") +
     (i.notes ? ` Voor kantoor: "${i.notes}".` : ""),
   run: async (input, ctx) => {
+    const startsAt = mustReadTime(input.startsAt);
     const res = await createShift({
       clientId: input.clientId,
-      startsAt: new Date(input.startsAt),
-      endsAt: new Date(input.endsAt),
+      startsAt,
+      endsAt: mustReadTime(input.endsAt),
       roleNeeded: input.roleNeeded,
       headcount: input.headcount,
       city: input.city ?? null,
@@ -82,7 +73,7 @@ export const shiftsCreate = defineTool({
     if (!res.ok) return { data: res, summary: `Niet gelukt: ${res.error}` };
     return {
       data: res,
-      summary: `Dienst aangemaakt bij ${res.client} (${fmt(input.startsAt)}). Bekijk: /admin/business/shifts/${res.shiftId} — zal ik chefs voorstellen?`,
+      summary: `Dienst aangemaakt bij ${res.client} (${formatDutchDateTime(startsAt)}). Bekijk: /admin/business/shifts/${res.shiftId} — zal ik chefs voorstellen?`,
     };
   },
 });

@@ -556,18 +556,13 @@ export const userRecoveryCodes = pgTable(
 /* =============================================================================
  * Notification routes (PR-F1) — per-event configurable recipient list.
  *
- * Today every transactional/admin email is hardcoded to MAARTEN_EMAIL or
- * JEZZA_EMAIL via env var. This table lets the admin reroute per event from
- * the UI without a redeploy.
+ * Who at the office gets the mail and the bell of an event. Admin sets it on
+ * /admin/system/notifications.
  *
- * Falls back to env vars when no row exists for the event (so behavior is
- * unchanged on first deploy). See src/lib/notifications.ts → routeFor().
+ * No row for the event: every active owner, for technical events every active
+ * super admin. See src/lib/notifications.ts → recipientsFor().
  *
- * Events:
- *   chef_submission_received   client_submission_received
- *   client_portal_request      weekly_digest
- *   error_critical             totp_lockout
- *   erasure_r2_failure
+ * The events: NotificationEvent in the same file.
  * =========================================================================== */
 export const notificationRoutes = pgTable("notification_routes", {
   /** stable event key — primary key */
@@ -3400,7 +3395,7 @@ export const privacyRequestMessages = pgTable(
  *      the erased PII. We store an HMAC of the email, never the email itself.
  *   2. PREVENT silent re-import — if the same person re-submits via Jotform, a
  *      lookup on hashedEmail flags "this subject was erased; reconfirm intent".
- *   3. SURVIVE backup restore — `scripts/replay-erasure-tombstones.mjs` re-applies
+ *   3. SURVIVE backup restore — `scripts/replay-erasure-tombstones.ts` re-applies
  *      every tombstone after a restore so old PII does not resurrect (art. 17 +
  *      `docs/privacy/backup-erasure-policy.md`).
  *
@@ -3584,8 +3579,8 @@ export const shiftHourCorrections = pgTable("shift_hour_corrections", {
 
 /* =============================================================================
  * Invoicing (facturatie) — PR-INVOICE-A. The klant-billing side of the hours
- * chain (payroll = the chef-payout side, already shipped in PR-CHEF-7). The
- * approval email already promises "de factuur volgt"; this produces + tracks it.
+ * chain (payroll = the chef-payout side, already shipped in PR-CHEF-7).
+ * This produces the invoice and tracks it.
  * An invoice is a SELF-CONTAINED financial record: billing details are snapshot
  * at issue time (never re-derived), and each line links to the admin_approved
  * shift_hours that justify its amount. Cents; lines are ex-BTW, BTW on the invoice.
@@ -4053,7 +4048,7 @@ export const aiFeedback = pgTable(
     userId: text("user_id")
       .notNull()
       .references(() => users.id, { onDelete: "cascade" }),
-    /** Which assistant surface: owner | chef | client. */
+    /** Which assistant surface: owner | planner | chef | client. */
     channel: text("channel").notNull().default("owner"),
     verdict: aiFeedbackVerdictEnum("verdict").notNull(),
     /** The user question the answer responded to (capped at write time). */
@@ -4071,11 +4066,9 @@ export type AiFeedback = typeof aiFeedback.$inferSelect;
 export type NewAiFeedback = typeof aiFeedback.$inferInsert;
 
 /* ──────────────────────────────────────────────────────────────────────────
- * AI conversations (PR-AI-PERSIST) — server-side mirror of the assistant chat, so a refresh,
- * new tab or other device picks the conversation back up (sessionStorage only survives one tab).
- * ONE active conversation per user per surface (owner | chef | client), messages as a capped
- * jsonb array {role, content} — same shape the chat client already keeps. Synced best-effort by
- * /api/ai/conversation (GET/PUT/DELETE); never on the chat hot path. Cascades with the user (AVG).
+ * AI conversations (PR-AI-PERSIST) — the chats from before `ai_threads` (below). No chat is
+ * written here any more. ONE conversation per user per surface (owner | chef | client), messages
+ * as a capped jsonb array {role, content}. Cascades with the user (AVG).
  * ────────────────────────────────────────────────────────────────────────── */
 export const aiConversations = pgTable(
   "ai_conversations",
@@ -4086,7 +4079,7 @@ export const aiConversations = pgTable(
       .references(() => users.id, { onDelete: "cascade" }),
     /** Which assistant surface: owner | chef | client. */
     surface: text("surface").notNull().default("owner"),
-    /** Capped array of { role: "user"|"assistant", content } — see lib/ai/conversation.ts. */
+    /** Capped array of { role: "user"|"assistant", content }. */
     messages: jsonb("messages").notNull().default([]),
     createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
     updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
@@ -4099,10 +4092,123 @@ export type AiConversation = typeof aiConversations.$inferSelect;
 export type NewAiConversation = typeof aiConversations.$inferInsert;
 
 /* ──────────────────────────────────────────────────────────────────────────
+ * AI threads — the chats with the assistant as Claude has to get them back: rows are only added,
+ * never changed. Everything goes through src/lib/ai/runtime/store.ts.
+ *
+ * Personal data. A thread is only ever deleted as a whole: with the user, with a chef or client it
+ * is about (`ai_thread_subjects`), or after the retention period (workers/retention.ts).
+ * ────────────────────────────────────────────────────────────────────────── */
+
+/** System prompt, tools and beta headers, the same for everybody on one surface. No names in it. */
+export const aiPromptSnapshots = pgTable("ai_prompt_snapshots", {
+  /** sha256 of `frozen`. */
+  id: text("id").primaryKey(),
+  /** JSON as text: jsonb changes the order of the keys, and these bytes may not change. */
+  frozen: text("frozen").notNull(),
+});
+
+export const aiThreads = pgTable(
+  "ai_threads",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    userId: text("user_id")
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    surface: text("surface").$type<"owner" | "planner" | "chef" | "client">().notNull(),
+    provider: text("provider").notNull(),
+    snapshotId: text("snapshot_id")
+      .notNull()
+      .references(() => aiPromptSnapshots.id),
+    status: text("status").$type<"active" | "archived">().notNull().default("active"),
+    /** Who is answering now. Every write has to name it, so a turn that was taken over cannot write. */
+    turnId: uuid("turn_id"),
+    turnStartedAt: timestamp("turn_started_at", { withTimezone: true }),
+    nextSeq: integer("next_seq").notNull().default(0),
+    /** How long the chat was at the last answer. Too long: the next question starts a new thread. */
+    tokens: integer("tokens").notNull().default(0),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+    lastUsedAt: timestamp("last_used_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => ({
+    oneActive: uniqueIndex("ai_threads_one_active").on(t.userId, t.surface).where(sql`${t.status} = 'active'`),
+  }),
+);
+
+export const aiThreadMessages = pgTable(
+  "ai_thread_messages",
+  {
+    threadId: uuid("thread_id")
+      .notNull()
+      .references(() => aiThreads.id, { onDelete: "cascade" }),
+    seq: integer("seq").notNull(),
+    role: text("role").$type<"user" | "assistant">().notNull(),
+    /** The content blocks as JSON, exactly as they went over the wire. Text for the same reason as `frozen`. */
+    content: text("content").notNull(),
+    /** What the screen shows. Null: nothing. Never thinking, or the input or output of a tool. */
+    display: jsonb("display"),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => ({ pk: primaryKey({ columns: [t.threadId, t.seq] }) }),
+);
+
+/** The tool calls of the assistant. One that needs approval outlives its thread as proof, without content. */
+export const aiActions = pgTable(
+  "ai_actions",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    threadId: uuid("thread_id").references(() => aiThreads.id, { onDelete: "set null" }),
+    /** Whose chat it is. Nobody else can approve or cancel, so this is also who decided. */
+    userId: text("user_id").references(() => users.id, { onDelete: "set null" }),
+    /** The message with the call, and the place in that message. */
+    assistantSeq: integer("assistant_seq").notNull(),
+    position: integer("position").notNull(),
+    toolUseId: text("tool_use_id").notNull(),
+    tool: text("tool").notNull(),
+    risk: text("risk").$type<"read" | "self" | "outbound" | "financial">().notNull(),
+    /** Checked, as it will run. */
+    input: jsonb("input"),
+    /** The card exactly as it was shown. Null: runs without asking. */
+    preview: jsonb("preview"),
+    /** Of the data on the card. Different when it is approved: the card is out of date. */
+    fingerprint: text("fingerprint"),
+    /** Claude had read text by others in this turn when it made the call. */
+    sawUntrusted: boolean("saw_untrusted").notNull().default(false),
+    /** Past its time a row keeps its status; the store reads it as expired or unknown. */
+    status: text("status").$type<"pending" | "running" | "done" | "failed" | "cancelled" | "expired">().notNull(),
+    /** { content: for Claude, outcome: for the person } */
+    result: jsonb("result"),
+    expiresAt: timestamp("expires_at", { withTimezone: true }),
+    startedAt: timestamp("started_at", { withTimezone: true }),
+    finishedAt: timestamp("finished_at", { withTimezone: true }),
+  },
+  (t) => ({
+    placeUnique: uniqueIndex("ai_actions_place_unique").on(t.threadId, t.assistantSeq, t.position),
+  }),
+);
+
+/** Who and what a thread is about, so it is found when that person has to be forgotten. */
+export const aiThreadSubjects = pgTable(
+  "ai_thread_subjects",
+  {
+    threadId: uuid("thread_id")
+      .notNull()
+      .references(() => aiThreads.id, { onDelete: "cascade" }),
+    kind: text("kind").$type<"chef" | "client" | "shift">().notNull(),
+    subjectId: text("subject_id").notNull(),
+    /** Only named at the start, in what the thread before this one was about. Not told to the next one again. */
+    handedOver: boolean("handed_over").notNull().default(false),
+  },
+  (t) => ({
+    pk: primaryKey({ columns: [t.threadId, t.kind, t.subjectId] }),
+    bySubject: index("ai_thread_subjects_by_subject").on(t.kind, t.subjectId),
+  }),
+);
+
+/* ──────────────────────────────────────────────────────────────────────────
  * Inbox access (PR-INBOX-ACCESS) — which staff member may see which captured mailbox.
  * Roles ≠ inboxes: the system captures mail for multiple addresses (planning@, the owners'
  * own boxes, …); super_admin maps users ↔ inboxes here. Berichten filters on it; inbound
- * notifications go to the matched inbox's members (fallback: MAARTEN_EMAIL). No inboxes
+ * notifications go to the matched inbox's members, else to officeUserIds("inbound_message"). No inboxes
  * configured at all → pre-config behaviour (everyone with clients.read sees everything).
  * ────────────────────────────────────────────────────────────────────────── */
 export const inboxes = pgTable(

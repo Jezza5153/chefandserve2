@@ -5,6 +5,7 @@
  * passed straight through. No fabrication — every field is observed, captured, or
  * Maarten-written. Tools call THESE, not the domain directly.
  */
+import { chefsOfClient, clientsOfChef } from "@/lib/ai/read-model/ids";
 import {
   getChefIntelSnapshot,
   getClientIntelSnapshot,
@@ -14,7 +15,7 @@ import { formatChefRole } from "@/lib/labels";
 
 /** Full intel on one chef — judgment + patterns + decline signals + reactivation. */
 export async function chefIntelForAi(chefId: string) {
-  const s = await getChefIntelSnapshot(chefId);
+  const [s, clientIds] = await Promise.all([getChefIntelSnapshot(chefId), clientsOfChef(chefId)]);
   if (!s) return null;
   return {
     brein: s.brein, // best ingezet voor / risico / volgende actie … (human text already)
@@ -23,6 +24,7 @@ export async function chefIntelForAi(chefId: string) {
     topRoles: s.patterns.roleMix.map((r) => ({ rol: formatChefRole(r.role), aantal: r.count })),
     earningsPerClient: s.patterns.clientEarnings.map((c) => ({
       klant: c.name,
+      clientId: clientIds.get(c.name),
       verdiendEur: Math.round(c.cents / 100),
       diensten: c.shifts,
     })),
@@ -36,13 +38,13 @@ export type ChefIntelForAi = NonNullable<Awaited<ReturnType<typeof chefIntelForA
 
 /** Full intel on one klant — judgment + booking patterns + repeat chefs. */
 export async function clientIntelForAi(clientId: string) {
-  const s = await getClientIntelSnapshot(clientId);
+  const [s, chefIds] = await Promise.all([getClientIntelSnapshot(clientId), chefsOfClient(clientId)]);
   if (!s) return null;
   return {
     brein: s.brein, // beste chef-type / waar ze om geven / risico / volgende actie
     busiestBookingDay: s.patterns.busiestDayLabel,
     topRoles: s.patterns.roleMix.map((r) => ({ rol: formatChefRole(r.role), aantal: r.count })),
-    repeatChefs: s.patterns.repeatChefs.map((c) => ({ chef: c.name, diensten: c.count })),
+    repeatChefs: s.patterns.repeatChefs.map((c) => ({ chef: c.name, chefId: chefIds.get(c.name), diensten: c.count })),
   };
 }
 export type ClientIntelForAi = NonNullable<Awaited<ReturnType<typeof clientIntelForAi>>>;
