@@ -21,7 +21,7 @@ const TIMEZONE = "Europe/Amsterdam";
 
 /** `name` and `schedule` come first and on one line: scripts/gen-docs-state.ts reads them. */
 const JOBS: Job[] = [
-  { name: "weekly-digest", schedule: "0 8 * * 1", label: "Weekoverzicht per mail aan de eigenaar", needs: ["RESEND_API_KEY", "RESEND_FROM_EMAIL"], script: "weekly-digest.ts" },
+  { name: "weekly-digest", schedule: "0 8 * * 1", label: "Weekoverzicht per mail", needs: ["RESEND_API_KEY", "RESEND_FROM_EMAIL"], script: "weekly-digest.ts" },
   { name: "error-digest", schedule: "0 7 * * *", label: "Dagelijkse mail met foutmeldingen", needs: ["RESEND_API_KEY", "RESEND_FROM_EMAIL"], script: "error-digest.ts" },
   { name: "embedding-refresh", schedule: "0 3 * * *", label: "Zoeken op betekenis: chefs, klanten en diensten bijwerken", needs: ["OPENAI_API_KEY"], script: "embedding-refresh.ts" },
   { name: "payingit-sync", schedule: "0 17 * * 5", label: "Wekelijkse mail met uren die op uitbetaling wachten (Payingit, proef)", script: "payingit-sync.ts" },
@@ -45,7 +45,7 @@ const JOBS: Job[] = [
   // Hourly: the route sends at the hour the owner chose, and tries again an hour later if that failed.
   { name: "daily-briefing", schedule: "0 * * * *", label: "Dagstart voor de eigenaar", setting: "daily_briefing", route: "/api/cron/daily-briefing" },
   { name: "onboarding-nudge", schedule: "0 9 * * 1", label: "Herinneren aan onvolledige profielen", flag: "ONBOARDING_NUDGE_ENABLED", route: "/api/cron/onboarding-nudge" },
-  { name: "ai-watchdog", schedule: "15 8 * * *", label: "Signalen voor de eigenaar: open diensten, stille chefs, lage cijfers", flag: "AI_WATCHDOG_ENABLED", route: "/api/cron/ai-watchdog" },
+  { name: "ai-watchdog", schedule: "15 8 * * *", label: "Signalen voor kantoor: open diensten, stille chefs, lage cijfers", flag: "AI_WATCHDOG_ENABLED", route: "/api/cron/ai-watchdog" },
   { name: "ai-memory-mining", schedule: "30 3 * * *", label: "Assistent: voorstellen om te onthouden", flag: "AI_MEMORY_MINING_ENABLED", route: "/api/cron/ai-memory-mining" },
   { name: "ai-preplan", schedule: "30 5 * * *", label: "Assistent: conceptrooster voor de komende week", flag: "AI_PREPLAN_ENABLED", route: "/api/cron/ai-preplan" },
   { name: "cv-profiling", schedule: "30 4 * * *", label: "Assistent: profielvoorstellen uit cv's", flag: "CV_AI_PROFILING_ENABLED", route: "/api/cron/cv-profiling" },

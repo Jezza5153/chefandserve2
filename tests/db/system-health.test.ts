@@ -138,6 +138,29 @@ test("sending mail: a key Resend refuses is broken, a key that may only send is 
   assert.equal((await part("mail-out")).state, "broken");
 });
 
+test("sending mail: the live site says so when no mail reaches people", async (t) => {
+  const { NODE_ENV } = process.env;
+  const site = (values: Record<string, string>) => Object.assign(process.env, { VERCEL_ENV: "production", NODE_ENV: "production", ...values });
+  t.after(() => {
+    for (const name of ["VERCEL_ENV", "NODE_ENV", "APP_ENV", "MAIL_REDIRECT_TO"]) delete process.env[name];
+    if (NODE_ENV !== undefined) Object.assign(process.env, { NODE_ENV });
+  });
+  await db.insert(emailMessages).values({ providerMessageId: "a", toEmail: "a@test.invalid", template: "x", eventKey: "x", status: "sent" });
+
+  site({ APP_ENV: "Productie" });
+  const wrong = await part("mail-out");
+  assert.deepEqual([wrong.state, wrong.alarm], ["broken", true]);
+  assert.match(wrong.detail, /Alle mail wordt tegengehouden/);
+  assert.match(wrong.todo!, /APP_ENV dan op production/);
+  site({ MAIL_REDIRECT_TO: "tester@office.example" });
+  assert.match((await part("mail-out")).detail, /naar de testmailbox/);
+
+  site({ APP_ENV: "staging" });
+  assert.deepEqual([(await part("mail-out")).state, (await part("mail-out")).alarm], ["off", false]);
+  site({ APP_ENV: "production" });
+  assert.equal((await part("mail-out")).state, "ok");
+});
+
 test("one missed answer is not an outage", async (t) => {
   await db.insert(emailMessages).values({ providerMessageId: "a", toEmail: "a@test.invalid", template: "x", eventKey: "x", status: "sent" });
   const missed = new Set<string>();

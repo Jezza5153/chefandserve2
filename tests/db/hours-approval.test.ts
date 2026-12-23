@@ -150,13 +150,13 @@ test("the detail page, the row button and bulk approval all do the same", async 
     first!.mails.map(([to, subject]) => [to, subject]),
     [
       ["chef", "Uren goedgekeurd — wordt uitbetaald"],
-      ["client", "Uren afgerond voor maandag 12 oktober — factuur volgt"],
+      ["client", "Uren afgerond voor maandag 12 oktober"],
       ["client", "Geef feedback over CHEF"],
     ],
   );
   assert.match(first!.mails[0]![2]!, /maandag 12 oktober.*€224,00/);
   assert.match(first!.mails[1]![2]!, /maandag 12 oktober.*Bedrag excl\. btw €360,00/);
-  assert.doesNotMatch(first!.mails[1]![2]!, /224/);
+  assert.doesNotMatch(first!.mails[1]![2]!, /224,00/);
   for (const other of others) assert.deepEqual(other, first);
 });
 

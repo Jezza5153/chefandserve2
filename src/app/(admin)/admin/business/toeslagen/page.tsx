@@ -130,7 +130,7 @@ export default async function ToeslagenPage({
         <p className="mt-4 rounded-lg border border-amber-300 bg-amber-50/60 px-4 py-3 text-sm text-amber-900">
           <strong>Er staat nog geen enkele toeslag aan.</strong> Op onze eigen website staat wél dat nacht-, weekend- en
           spoeddiensten een toeslag conform horeca-cao kennen. Zolang hier niets is ingevuld, wordt die toeslag nergens
-          berekend en verdwijnt hij in het uurtarief — onzichtbaar voor de klant, de chef en de marge.
+          berekend en verdwijnt hij in het uurtarief — onzichtbaar voor de klant, de chef en in de tariefmarge.
         </p>
       ) : null}
 

@@ -24,6 +24,7 @@ import { db } from "@/lib/db/client";
 import { recordAuditFromRequest } from "@/lib/audit";
 import { users } from "@/lib/db/schema";
 import { sendEmail } from "@/lib/email";
+import { recordEmailMessage } from "@/lib/integrations";
 import { createIntent, type RecoveryIntentKind } from "@/lib/recovery-intents";
 
 import { RecoveryEmail } from "@/emails/RecoveryEmail";
@@ -81,6 +82,16 @@ export async function requestRecovery(args: {
       recoveryUrl,
     }),
   });
+  if (send.ok) {
+    await recordEmailMessage({
+      providerMessageId: send.id,
+      toEmail: user.email,
+      template: "RecoveryEmail",
+      entityType: "users",
+      entityId: user.id,
+      userId: user.id,
+    });
+  }
 
   // Best-effort audit. We log SUCCESS distinctly from REQUEST so an attacker
   // brute-forcing emails can't tell which got delivered (they only see the

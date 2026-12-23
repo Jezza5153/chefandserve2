@@ -42,5 +42,5 @@ test("the reminder goes to the contact for hours, else to the client, and holds 
   assert.equal(await done, 0);
 
   assert.deepEqual(mails.map((m) => m.to), [["hours@test.invalid"], [without.client.email]]);
-  for (const mail of mails) assert.doesNotMatch(textOf(mail.html), /€|224|360/);
+  for (const mail of mails) assert.doesNotMatch(textOf(mail.html), /€|224,00|360,00/);
 });

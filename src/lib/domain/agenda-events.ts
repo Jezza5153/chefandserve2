@@ -62,7 +62,11 @@ export type CreateAgendaEventInput = {
   createdBy: string;
 };
 
+/** Every way to make an appointment comes through here: the screens and the assistant. */
 export async function createAgendaEvent(input: CreateAgendaEventInput): Promise<AgendaEventRow> {
+  if (input.endsAt && input.endsAt <= input.startsAt) {
+    throw new Error("Een afspraak kan niet eindigen voordat hij begint. Kies een eindtijd na het begin, of laat hem weg.");
+  }
   const [row] = await db
     .insert(agendaEvents)
     .values({

@@ -5,7 +5,7 @@
 import { config } from "dotenv";
 import { neon, type NeonQueryFunction } from "@neondatabase/serverless";
 
-import { deliver, type MailResult } from "./_mailer";
+import { deliver, heldBack, type MailResult } from "./_mailer";
 
 config({ path: ".env.local" });
 
@@ -107,6 +107,19 @@ function cleanAddresses(addresses: (string | undefined)[]): string[] {
 /** As in src/lib/site.ts, which this deploy cannot read. */
 const OFFICE = { email: "info@chefandserve.nl", phone: "+31 6 25 18 23 59" };
 
+const setAppEnv = (error: string) =>
+  `MailError: ${error} Is dit de echte omgeving? Zet dan APP_ENV=production op Railway.`;
+
+/** For a job that writes down who it reminds before it sends: throws when no mail can leave. */
+export function mustBeAbleToMail(addresses: string[]): void {
+  if (addresses.length === 0) return;
+  for (const name of ["RESEND_API_KEY", "RESEND_FROM_EMAIL"]) {
+    if (!process.env[name]) throw new Error(`MailError: ${name} ontbreekt op Railway.`);
+  }
+  const reason = heldBack(addresses);
+  if (reason) throw new Error(setAppEnv(reason));
+}
+
 /**
  * Held back means that this deploy does not know it is production. Then the job stops with an
  * error, so the health page says why, and nobody is written down as reminded.
@@ -114,7 +127,7 @@ const OFFICE = { email: "info@chefandserve.nl", phone: "+31 6 25 18 23 59" };
 export async function sendPlainEmail(to: string | string[], subject: string, html: string): Promise<MailResult> {
   const result = await deliver({ to, subject, html, office: OFFICE });
   if (!result.ok && result.diverted) {
-    console.error(`MailError: ${result.error} Is dit de echte omgeving? Zet dan APP_ENV=production op Railway.`);
+    console.error(setAppEnv(result.error));
     process.exit(1);
   }
   if (result.diverted) log(result.diverted);

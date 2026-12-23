@@ -1,6 +1,8 @@
 import { Heading, Link, Section, Text } from "@react-email/components";
 import * as React from "react";
 
+import { COMPANY_RULES } from "@/lib/company-rules";
+
 import { EmailLayout, styles } from "./_layout";
 
 /**
@@ -27,12 +29,6 @@ export function ShiftCancelledByChefClientEmail({
   const greeting = clientContactName
     ? `Hallo ${clientContactName.split(" ")[0]},`
     : `Hallo ${companyName},`;
-  const urgencyLine =
-    hoursUntilShift < 24
-      ? "We zoeken direct naar een passende oplossing en houden u vandaag op de hoogte via het portaal."
-      : hoursUntilShift < 48
-        ? "We zoeken direct naar een passende oplossing en houden u via het portaal op de hoogte."
-        : "We zoeken direct naar een passende oplossing en houden u ruim op tijd op de hoogte via het portaal.";
   return (
     <EmailLayout preview={`Annulering: ${chefName} op ${shiftWhen}`}>
       <Heading as="h1" style={styles.h1}>
@@ -48,7 +44,7 @@ export function ShiftCancelledByChefClientEmail({
         {hoursUntilShift >= 1
           ? `De dienst start over ${Math.round(hoursUntilShift)} uur. `
           : ""}
-        {urgencyLine}
+        {COMPANY_RULES.replacement.text} In het portaal ziet u hoe het ervoor staat.
       </Text>
 
       {hubUrl && (

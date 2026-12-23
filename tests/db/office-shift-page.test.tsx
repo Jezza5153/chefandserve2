@@ -130,3 +130,22 @@ test("a chef without a level is named next to the matches, with a link to the pr
   assert.match(html, /1 chef staat niet in de matches/);
   assert.match(html, new RegExp(`href="/admin/business/chefs/${chef.id}"[^>]*>Zonder Niveau`));
 });
+
+test("a place is filled by a chef who is confirmed or has worked, not by one who only said yes", async () => {
+  await signIn({ role: "owner" });
+  const shift = await makeShift({ clientId: (await makeClient()).id });
+  const p = await makePlacement({ shiftId: shift.id, chefId: (await makeChef()).id, status: "accepted" });
+  const other = await makeChef({ vakniveau: "sous_chef", phone: "06-00000000" });
+  const filled = async () => (await show(shift.id)).match(/Bevestigd[\s\S]*?(\d+ \/ \d+)/)?.[1];
+
+  assert.equal(await filled(), "0 / 1");
+  const html = await show(shift.id);
+  assert.ok(html.includes(other.fullName), "somebody else can still be asked");
+  assert.match(html, /href="https:\/\/wa\.me\/31600000000"/);
+  assert.match(html, /afstand × tariefmarge × historie/);
+  for (const status of ["confirmed", "completed"] as const) {
+    await db.update(placements).set({ status }).where(eq(placements.id, p.id));
+    assert.equal(await filled(), "1 / 1", status);
+    assert.ok(!(await show(shift.id)).includes(other.fullName));
+  }
+});

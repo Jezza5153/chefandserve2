@@ -6,7 +6,7 @@
  * week" flips them → proposed and fires the proposal mails. Build-only: gated on
  * shifts:write — the same right the shift page + AI placement tools require.
  */
-import { and, eq, gte, inArray, isNull, lt } from "drizzle-orm";
+import { and, eq, gte, inArray, isNull, lt, ne } from "drizzle-orm";
 
 import { db } from "@/lib/db/client";
 import { chefAvailability, chefs, clients, placements, shifts } from "@/lib/db/schema";
@@ -47,12 +47,12 @@ export default async function PlanbordPage({
     })
     .from(shifts)
     .leftJoin(clients, eq(clients.id, shifts.clientId))
-    .where(and(gte(shifts.startsAt, week.startUtc), lt(shifts.startsAt, week.endUtc)))
+    .where(and(gte(shifts.startsAt, week.startUtc), lt(shifts.startsAt, week.endUtc), ne(shifts.status, "cancelled")))
     .orderBy(shifts.startsAt);
 
   const shiftIds = shiftRows.map((s) => s.id);
 
-  // 2. Live placements (draft + pipeline) on those shifts, with chef names.
+  // 2. Everybody who holds a place on those shifts, with chef names.
   const plRows = shiftIds.length
     ? await db
         .select({
@@ -68,7 +68,7 @@ export default async function PlanbordPage({
         .where(
           and(
             inArray(placements.shiftId, shiftIds),
-            inArray(placements.status, ["draft", "proposed", "accepted", "confirmed"]),
+            inArray(placements.status, ["draft", "proposed", "accepted", "confirmed", "completed"]),
           ),
         )
     : [];

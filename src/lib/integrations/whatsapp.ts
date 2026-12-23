@@ -9,6 +9,7 @@ import { chefs } from "@/lib/db/schema";
 import { drainChannel, type Delivery } from "@/lib/integrations/outbox";
 import { shouldSendToUser } from "@/lib/integrations/prefs";
 import type { ChannelSetup } from "@/lib/integrations/push";
+import { internationalNumber } from "@/lib/phone";
 import { sendWhatsAppTemplate, whatsAppConfigured, type WhatsAppTransport } from "@/lib/whatsapp";
 import type { WaTemplateKey } from "@/lib/whatsapp-templates";
 
@@ -26,18 +27,6 @@ export function whatsAppSetup(): ChannelSetup {
   }
   if (!whatsAppConfigured()) return { state: "broken", reason: "SENT_DM_API_KEY ontbreekt" };
   return { state: "on" };
-}
-
-/** A number as people type it ("06-…", "0031 6…", "+31 (0)6…") in the form WhatsApp wants. */
-export function internationalNumber(typed: string): string | null {
-  const bare = typed
-    .replace("(0)", "")
-    .replace(/[^\d+]/g, "")
-    .replace(/^00/, "+")
-    .replace(/^0|^(?=6\d{8}$)/, "+31")
-    .replace(/^\+?310/, "+31");
-  const number = bare.startsWith("+") ? bare : `+${bare}`;
-  return /^\+[1-9]\d{8,14}$/.test(number) ? number : null;
 }
 
 /**

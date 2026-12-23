@@ -74,7 +74,7 @@ export function HoursSignedAdminEmail({
           {clientAmountLabel}
         </Text>
         <Text style={styles.detailRow}>
-          <span style={styles.detailLabel}>Marge</span> {marginLabel}
+          <span style={styles.detailLabel}>Tariefmarge</span> {marginLabel}
         </Text>
       </Section>
 

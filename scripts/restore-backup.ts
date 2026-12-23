@@ -52,7 +52,7 @@ async function main() {
     notes: [name, ...report.broken].join("; "),
   });
   console.log(report.broken.length > 0 ? `Teruggezet, maar deze relaties kloppen niet: ${report.broken.join(", ")}` : "Teruggezet en gecontroleerd.");
-  console.log("Nu eerst: node scripts/replay-erasure-tombstones.mjs. Daarna pas gebruiken.");
+  console.log("Nu eerst: npx tsx scripts/replay-erasure-tombstones.ts, en daarna met --execute. Dan pas gebruiken.");
 }
 
 main()

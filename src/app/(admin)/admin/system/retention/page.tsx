@@ -70,9 +70,10 @@ export default async function RetentionAdminPage() {
     <div className="mx-auto max-w-4xl">
       <h1 className="font-serif text-3xl text-ink-900">Retentiebeleid</h1>
       <p className="mt-2 text-sm text-ink-500">
-        Bewaartermijnen per gegevenssoort (opslagbeperking, art. 5(1)(e) AVG). De
-        wekelijkse retention-worker verwijdert alleen <strong>soft-deleted</strong> rijen
-        die hun termijn voorbij zijn én niet onder een wettelijke bewaarplicht vallen.
+        Hoe lang we elk soort gegeven bewaren (opslagbeperking, art. 5(1)(e) AVG). Een wekelijkse
+        taak ruimt op wat over zijn termijn is. Chefs, klanten en documenten alleen als iemand ze
+        eerder heeft verwijderd en de wet niet zegt dat we ze moeten bewaren. Meldingen, oude
+        gesprekken met de assistent en verwerkte berichten vanzelf.
       </p>
 
       {/* ----- risk banner ----- */}
@@ -104,7 +105,7 @@ export default async function RetentionAdminPage() {
           <ul className="mt-1 space-y-1 text-sm text-ink-700">
             <li>☐ Dry-run gecontroleerd (kandidaten kloppen)</li>
             <li>☐ Recente backup bestaat (Mac Mini / Neon branch)</li>
-            <li>☐ Restore + tombstone-replay getest (`scripts/replay-erasure-tombstones.mjs`)</li>
+            <li>☐ Restore + tombstone-replay getest (`scripts/replay-erasure-tombstones.ts`)</li>
             <li>☐ Retentiematrix juridisch goedgekeurd</li>
           </ul>
         </div>

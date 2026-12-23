@@ -42,7 +42,7 @@ test("a refused mail is not counted as sent, and result and log say who got noth
   const { without, send } = await twoChefs();
   mailService.refuse = "daily limit";
   assert.deepEqual(await send(), { ok: true, verstuurd: 1, alleenInApp: 1, nietBereikt: [without.id] });
-  assert.equal((await db.select().from(emailMessages)).length, 0);
+  assert.deepEqual((await db.select().from(emailMessages)).map((m) => m.status), ["failed", "failed"]);
   const [row] = await db.select().from(auditLog);
   assert.deepEqual((row!.after as { nietBereikt: string[] }).nietBereikt, [without.id]);
 });

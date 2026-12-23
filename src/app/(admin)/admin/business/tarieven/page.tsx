@@ -109,7 +109,7 @@ export default async function TarievenPage({
               <th className="pb-2 font-ui text-[10px] uppercase tracking-[0.18em] text-ink-500">Functie</th>
               <th className="pb-2 font-ui text-[10px] uppercase tracking-[0.18em] text-ink-500">Klant / uur</th>
               <th className="pb-2 font-ui text-[10px] uppercase tracking-[0.18em] text-ink-500">Chef / uur</th>
-              <th className="pb-2 text-right font-ui text-[10px] uppercase tracking-[0.18em] text-ink-500">Marge</th>
+              <th className="pb-2 text-right font-ui text-[10px] uppercase tracking-[0.18em] text-ink-500">Tariefmarge</th>
             </tr>
           </thead>
           <tbody>

@@ -282,6 +282,13 @@ test("a chef who cannot start also reaches the phone of every owner", async (t) 
   assert.deepEqual(phones.sort(), owners.sort());
 });
 
+test("with the bell for low ratings switched off the call still has to be made", async (t) => {
+  await route("client_signal", [], false);
+  const [first] = await when(t, "a client gives a low rating");
+  assert.deepEqual((await db.select().from(agendaEvents)).map((e) => [e.type, e.assignedTo]), [["follow_up", first]]);
+  assert.equal((await db.select().from(notifications)).length, 0);
+});
+
 test("a low rating is one call to make, not one per owner", async (t) => {
   const [first] = await when(t, "a client gives a low rating");
   assert.deepEqual((await db.select().from(agendaEvents)).map((e) => e.assignedTo), [first]);

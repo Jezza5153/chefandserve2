@@ -4,6 +4,7 @@ import { test } from "node:test";
 
 import { eq } from "drizzle-orm";
 
+import { COMPANY_RULES } from "@/lib/company-rules";
 import { db } from "@/lib/db/client";
 import {
   auditLog,
@@ -21,6 +22,7 @@ import { proposePlacement } from "@/lib/domain/matching";
 import { useDatabase } from "../_support/db";
 import { makeChef, makeClient, makeJob, makePlacement, makeShift, makeUser, signIn } from "../_support/factories";
 import { mails, mailService, onFetch } from "../_support/preload";
+import { textOf } from "./_hours";
 
 useDatabase();
 
@@ -74,6 +76,7 @@ test("the client hears that the chef cannot come, not why", async () => {
   await cancel();
   const mail = mails.find((m) => m.to.includes(client.email!))!;
   assert.match(mail.html, /verhinderd/);
+  assert.ok(textOf(mail.html).includes(COMPANY_RULES.replacement.text), "what the client may expect is the rule of the house");
   const bell = (await db.select().from(notifications)).find((n) => n.userId === clientUser.id)!;
   assert.doesNotMatch(`${mail.subject} ${mail.html} ${bell.title} ${bell.body}`, /ziek|griep|koorts|Reden/i);
 });

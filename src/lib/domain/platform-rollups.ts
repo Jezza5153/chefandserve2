@@ -52,16 +52,17 @@ function fill(slots: number, filled: number, key = ""): FillBreakdown {
 }
 
 /**
- * No-shows on shifts that start in [from, to), for one chef or for everybody. The office
+ * No-shows on shifts that start in [from, to), for one chef, one client or everybody. The office
  * reports one as a cancelled placement plus an event with the reason. The event stays when the
  * chef is put back on the shift, so the placement has to be cancelled still.
  */
-export async function countNoShows(from: Date, to: Date, chefId?: string): Promise<number> {
+export async function countNoShows(from: Date, to: Date, chefId?: string, clientId?: string): Promise<number> {
   const res = await db.execute(sql`
     SELECT count(*)::int AS n
     FROM placements p JOIN shifts s ON s.id = p.shift_id
     WHERE s.starts_at >= ${from.toISOString()}::timestamptz AND s.starts_at < ${to.toISOString()}::timestamptz
       ${chefId ? sql`AND p.chef_id = ${chefId}` : sql``}
+      ${clientId ? sql`AND s.client_id = ${clientId}` : sql``}
       AND (p.status = 'no_show' OR (p.status = 'cancelled' AND EXISTS (
         SELECT 1 FROM chef_events e
         WHERE e.chef_id = p.chef_id AND e.entity_type = 'placement' AND e.entity_id = p.id

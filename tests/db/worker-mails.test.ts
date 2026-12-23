@@ -5,11 +5,12 @@ import { join } from "node:path";
 import { test, type TestContext } from "node:test";
 
 import { db } from "@/lib/db/client";
-import { auditLog, businessSettings, errorLog, roles, userRoles } from "@/lib/db/schema";
+import { auditLog, businessSettings, errorLog, reminderRules, reminderSends, roles, userRoles } from "@/lib/db/schema";
+import { addDaysToKey, amsterdamDayKey } from "@/lib/dutch-time";
 import { site } from "@/lib/site";
 
 import { useDatabase } from "../_support/db";
-import { makeClient, makeShift, makeUser } from "../_support/factories";
+import { makeChef, makeClient, makeShift, makeUser } from "../_support/factories";
 import { mails, mailService, stubModule } from "../_support/preload";
 import { makeWorkedJob, textOf } from "./_hours";
 
@@ -28,7 +29,7 @@ async function start(t: TestContext, name: string): Promise<{ code: number; erro
   const code = await exit;
   // The real exit does not come back. This one does, so let the worker reach its end.
   await new Promise((resolve) => setImmediate(resolve));
-  return { code, errors: errors.mock.calls.map((call) => String(call.arguments[0])).join("\n") };
+  return { code, errors: errors.mock.calls.map((call) => call.arguments.map(String).join(" ")).join("\n") };
 }
 
 async function withRole(key: string, ...emails: string[]) {
@@ -83,13 +84,38 @@ test("hours a client leaves for ten days: one mail to the office, tried again un
   await makeWorkedJob({ status: "submitted", submittedAt: new Date(Date.now() - 11 * 24 * 3600_000) });
 
   mailService.refuse = "daily limit";
-  await start(t, "hours-reminders");
+  assert.equal((await start(t, "hours-reminders")).code, 1);
   assert.equal(await db.$count(auditLog), 0, "a mail that did not leave is not written down as sent");
 
   mailService.refuse = undefined;
   for (let i = 0; i < 2; i++) assert.equal((await start(t, "hours-reminders")).code, 0);
   assert.deepEqual(mails.map((m) => m.to), [OWNERS]);
   assert.match(mails[0]!.subject, /11 dagen niet getekend/);
+});
+
+test("somebody without an account whose mail about hours was refused gets it the next time", async (t) => {
+  await db.insert(businessSettings).values({ key: "hours_reminders", value: { enabled: true } });
+  const chefs = await makeWorkedJob({ status: "draft", createdAt: new Date(Date.now() - 2 * 24 * 3600_000) });
+  const clients = await makeWorkedJob({ status: "submitted", submittedAt: new Date(Date.now() - 6 * 24 * 3600_000) });
+
+  mailService.refuse = "daily limit";
+  const { code, errors } = await start(t, "hours-reminders");
+  assert.equal(code, 1);
+  assert.match(errors, /geen enkele mail kon weg/);
+
+  mailService.refuse = undefined;
+  for (let i = 0; i < 2; i++) assert.equal((await start(t, "hours-reminders")).code, 0);
+  assert.deepEqual(mails.map((m) => m.to), [[chefs.chef.email], [clients.client.email]]);
+});
+
+test("the question for next week's days: refused, the job has failed and asks again", async (t) => {
+  await db.insert(businessSettings).values({ key: "availability_reminders", value: { enabled: true } });
+  const { email } = await makeChef({ userId: (await makeUser({ kind: "chef" })).id, status: "active" });
+  mailService.refuse = "daily limit";
+  assert.equal((await start(t, "availability-reminder")).code, 1);
+  mailService.refuse = undefined;
+  for (let i = 0; i < 2; i++) assert.equal((await start(t, "availability-reminder")).code, 0);
+  assert.deepEqual(mails.map((m) => m.to), [[email]]);
 });
 
 test("Railway without APP_ENV: no mail, and the job fails with what to do", async (t) => {
@@ -109,3 +135,69 @@ test("a test environment with a test mailbox: the mail goes there", async (t) =>
   assert.deepEqual(mails.map((m) => m.to), [["tester@office.example"]]);
   assert.match(mails[0]!.subject, /^\[TEST voor owner@office\.example\]/);
 });
+
+/** Two rules about the same document: one that mails, one that only rings the bell of the chef. */
+async function reminderByMailAndBell(t: TestContext, recipient: string) {
+  process.env.REMINDERS_ENABLED = "true";
+  t.after(() => delete process.env.REMINDERS_ENABLED);
+  const user = await makeUser({ kind: "chef" });
+  await makeChef({ userId: user.id, idExpiresAt: addDaysToKey(amsterdamDayKey(new Date()), 5) });
+  const rule = { triggerType: "id_document_expiry" as const, leadDays: 5 };
+  await db.insert(reminderRules).values([
+    { ...rule, name: "Mail over ID", channel: "email", recipients: [recipient] },
+    { ...rule, name: "Bel over ID", channel: "in_app", notifySubjectChef: true },
+  ]);
+}
+const reminded = async () => (await db.select().from(reminderSends)).map((s) => [s.channel, s.status]).sort();
+
+test("a reminder that cannot leave is not written down as sent, and leaves once mail works", async (t) => {
+  await reminderByMailAndBell(t, "owner@office.example");
+  t.mock.method(console, "warn", () => {});
+  const { code, errors } = await start(t, "reminders");
+  assert.equal(code, 1);
+  assert.match(errors, /FAILED: Mail over ID: MailError: .*APP_ENV=production op Railway/);
+  assert.equal(mails.length, 0);
+  assert.deepEqual(await reminded(), [["in_app", "sent"]], "a rule without mail does its work");
+
+  process.env.APP_ENV = "production";
+  t.after(() => delete process.env.APP_ENV);
+  assert.equal((await start(t, "reminders")).code, 0);
+  assert.deepEqual(mails.map((m) => m.to), [["owner@office.example"]]);
+  assert.deepEqual(await reminded(), [["email", "sent"], ["in_app", "sent"]]);
+});
+
+test("a reminder rule whose mail is refused makes the job fail, after the other rules", async (t) => {
+  await reminderByMailAndBell(t, "owner@test.invalid");
+  mailService.refuse = "daily limit";
+  const { code, errors } = await start(t, "reminders");
+  assert.equal(code, 1);
+  assert.match(errors, /Mail over ID: geen enkele mail kon weg/);
+  assert.deepEqual(await reminded(), [["email", "error"], ["in_app", "sent"]]);
+});
+
+test("a refused mail makes the job fail, also when the bell of the same rule rang", async (t) => {
+  await reminderByMailAndBell(t, "owner@test.invalid");
+  await db.update(reminderRules).set({ channel: "both", notifySubjectChef: true });
+  mailService.refuse = "daily limit";
+  const { code, errors } = await start(t, "reminders");
+  assert.equal(code, 1);
+  assert.match(errors, /Mail over ID: geen enkele mail kon weg/);
+  assert.deepEqual(await reminded(), [["both", "sent"], ["both", "sent"]], "the bell did ring");
+});
+
+for (const name of ["RESEND_API_KEY", "RESEND_FROM_EMAIL"]) {
+  test(`without ${name} no reminder is written down as sent`, async (t) => {
+    await reminderByMailAndBell(t, "owner@test.invalid");
+    const value = process.env[name];
+    delete process.env[name];
+    t.after(() => void (process.env[name] = value));
+    const { code, errors } = await start(t, "reminders");
+    assert.equal(code, 1);
+    assert.match(errors, new RegExp(`Mail over ID: MailError: ${name} ontbreekt`));
+    assert.deepEqual(await reminded(), [["in_app", "sent"]]);
+
+    process.env[name] = value;
+    assert.equal((await start(t, "reminders")).code, 0);
+    assert.deepEqual(mails.map((m) => m.to), [["owner@test.invalid"]]);
+  });
+}

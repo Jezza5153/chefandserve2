@@ -259,8 +259,8 @@ function build(): string {
   p("## Evals & smokes");
   p();
   p(`- **${e.total}** eval cases — ${Object.entries(e.counts).map(([k, v]) => `${v} ${k}`).join(" · ")} (\`scripts/eval-ai.mts\`)`);
-  p("  - These score **tool routing only** — `brain.plan` is called, no tool is executed. A tool that");
-  p("    throws on every call still scores a pass. Result quality is not measured anywhere.");
+  p("  - These score **tool routing only**: the model picks a tool and nothing is executed. A tool that");
+  p("    throws on every call still scores a pass. `scripts/eval-ai-answers.mts` scores the answers.");
   if (e.dupes.length) p(`  - ⚠️ Duplicate case ids (one masks the other in the log): ${e.dupes.map((x) => `\`${x}\``).join(", ")}`);
   p(`- **${smokes.length}** smoke scripts — \`scripts/smoke-*\``);
   p();

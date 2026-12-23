@@ -4,8 +4,7 @@ import * as React from "react";
 import { EmailLayout, styles } from "./_layout";
 
 /**
- * Sent to the klant when an invoice is issued for a billing period. Closes the
- * loop the hours-approved mail opened ("de factuur volgt"). Calm, professional
+ * Sent to the klant when an invoice is issued for a billing period. Calm, professional
  * tone; the line table mirrors the invoice, and the mail ends with one clear
  * next step: pay before the due date. The full invoice also lives in the portal.
  *

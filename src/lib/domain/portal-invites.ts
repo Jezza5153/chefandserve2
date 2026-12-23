@@ -245,8 +245,7 @@ export async function activatePortalUser(
     emailError = e instanceof Error ? e.message : String(e);
   }
 
-  // A failed send has no provider id, so it can't go in email_messages — record it in
-  // the audit log instead, so the failure is visible (not a console line that dies in prod).
+  // In the audit log too: that is where somebody looks for what happened to an account.
   if (!emailSent) {
     console.error("[activate] invite email NOT sent:", emailError);
     await recordAuditFromRequest({

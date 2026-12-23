@@ -33,7 +33,14 @@ export type Mail = {
 };
 
 export type MailResult = (
-  | { ok: true; id: string; /** Who did not get it, while others did. */ missed?: { address: string; error: string }[] }
+  | {
+      ok: true;
+      id: string;
+      /** Set when everybody got a mail of their own: whose id is whose. Then `id` is all of them, with commas. */
+      parts?: { address: string; id: string }[];
+      /** Who did not get it, while others did. */
+      missed?: { address: string; error: string }[];
+    }
   | { ok: false; error: string }
 ) & {
   /** Set when the mail did not go to the person: what happened to it instead. */
@@ -50,6 +57,14 @@ export function mailIsLive(settings: Settings = process.env): boolean {
   if (name) return name === "production";
   // `next dev` or a script with settings pulled from production is still somebody's laptop.
   return settings.VERCEL_ENV === "production" && settings.NODE_ENV === "production";
+}
+
+/** Why nothing may leave for these people from this environment. Null: it may. */
+export function heldBack(addresses: string[]): string | null {
+  // `.invalid` never belongs to anybody (RFC 2606), so there is nobody to protect. The tests use it.
+  const nobodyReal = addresses.every((address) => address.endsWith(".invalid"));
+  if (mailIsLive() || process.env.MAIL_REDIRECT_TO?.trim() || nobodyReal) return null;
+  return "Mail staat uit: dit is niet de echte omgeving en er is geen testmailbox ingesteld.";
 }
 
 /** The last lines of every mail. No number known: only the address, never a made-up number. */
@@ -109,11 +124,9 @@ export async function deliver(mail: Mail): Promise<MailResult> {
   const everybody = [...new Set([...to, ...cc])];
 
   const testMailbox = MAIL_REDIRECT_TO?.trim();
-  // `.invalid` never belongs to anybody (RFC 2606), so there is nobody to protect. The tests use it.
-  const nobodyReal = everybody.every((address) => address.endsWith(".invalid"));
-  if (!mailIsLive() && !testMailbox && !nobodyReal) {
+  const reason = heldBack(everybody);
+  if (reason) {
     console.warn(`[mail] held back, this is not production and MAIL_REDIRECT_TO is empty: ${mail.subject}`);
-    const reason = "Mail staat uit: dit is niet de echte omgeving en er is geen testmailbox ingesteld.";
     return { ok: false, error: reason, diverted: reason };
   }
   if (!RESEND_API_KEY) return { ok: false, error: "RESEND_API_KEY not set" };
@@ -133,12 +146,13 @@ export async function deliver(mail: Mail): Promise<MailResult> {
   // One bad address makes the service refuse the mail for everybody. Then each gets their own.
   // Only after a 4xx about the content: with no answer the first mail may have left after all.
   if (everybody.length < 2 || ![400, 422].includes(sent.status)) return { ok: false, error: sent.error };
-  let id: string | undefined;
+  const parts: { address: string; id: string }[] = [];
   const missed: { address: string; error: string }[] = [];
   for (const address of everybody) {
     const answer = await post({ ...content, to: [address] });
-    if (answer.ok) id ??= answer.id;
+    if (answer.ok) parts.push({ address, id: answer.id });
     else missed.push({ address, error: answer.error });
   }
-  return id ? { ok: true, id, missed } : { ok: false, error: sent.error };
+  if (parts.length === 0) return { ok: false, error: sent.error };
+  return { ok: true, id: parts.map((part) => part.id).join(), parts, missed };
 }

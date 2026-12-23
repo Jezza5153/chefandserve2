@@ -8,7 +8,7 @@ import ChefAvailabilityPage from "@/app/(chef)/chef/availability/page";
 import { db } from "@/lib/db/client";
 import { auditLog, chefAvailability } from "@/lib/db/schema";
 import { nl } from "@/lib/i18n/dictionaries/nl";
-import { amsterdamCalendarDayUTC } from "@/lib/tz-day";
+import { amsterdamCalendarDayUTC } from "@/lib/dutch-time";
 
 import { useDatabase } from "../_support/db";
 import { redirectOf } from "../_support/factories";

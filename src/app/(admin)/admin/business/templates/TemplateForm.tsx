@@ -268,7 +268,7 @@ export function TemplateForm({
             {chefRate && clientRate ? (
               <>
                 Tariefafspraak: €{chefRate}/uur chef · €{clientRate}/uur klant ·{" "}
-                <strong>marge €{marginPerShift} per shift</strong> ({hours} uur)
+                <strong>tariefmarge €{marginPerShift} per shift</strong> ({hours} uur)
               </>
             ) : (
               <>Duur: {hours} uur per shift</>

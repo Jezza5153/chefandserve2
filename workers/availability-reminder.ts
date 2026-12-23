@@ -92,6 +92,7 @@ async function main() {
   }
 
   log(`availability-reminder: done — ${sent} sent, ${failed} failed`);
+  if (failed > 0 && sent === 0) throw new Error("geen enkele mail kon weg");
 }
 
 main()

@@ -3,16 +3,17 @@ import assert from "node:assert/strict";
 import { createHmac } from "node:crypto";
 import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
-import { afterEach, test } from "node:test";
+import { afterEach, test, type TestContext } from "node:test";
 
 import { createElement } from "react";
 
 import { HoursSignedChefEmail } from "@/emails/HoursSignedChefEmail";
 import { POST as deliveryReport } from "@/app/api/webhooks/resend/route";
+import { emailStatusForAi } from "@/lib/ai/read-model/oversight";
 import { db } from "@/lib/db/client";
 import { emailMessages, errorLog } from "@/lib/db/schema";
 import { sendEmail } from "@/lib/email";
-import { getIntegrationHealth, recordEmailMessage } from "@/lib/integrations";
+import { getIntegrationHealth, invalidateHealthCache, recordEmailMessage } from "@/lib/integrations";
 import { mailIsLive, withOffice } from "@/lib/mailer";
 import { site } from "@/lib/site";
 
@@ -47,10 +48,10 @@ async function sendAndRecord(args: Parameters<typeof sendEmail>[0] = mail) {
   return sent;
 }
 
-/** The mail service tells what became of the first mail of this test. */
-async function report(type: string, to: string[]) {
+/** The mail service tells what became of a mail: the first of this test, or another. */
+async function report(type: string, to: string[], id = "mail-1") {
   process.env.RESEND_WEBHOOK_SECRET = "whsec_dGVzdA==";
-  const body = JSON.stringify({ type, data: { email_id: "mail-1", to } });
+  const body = JSON.stringify({ type, data: { email_id: id, to } });
   const signature = createHmac("sha256", Buffer.from("dGVzdA==", "base64")).update(`1.2.${body}`).digest("base64");
   const headers = { "svix-id": "1", "svix-timestamp": "2", "svix-signature": `v1,${signature}` };
   const answer = await deliveryReport(new Request("https://app.test.invalid", { method: "POST", body, headers }));
@@ -123,7 +124,8 @@ test("one real address among test addresses is enough to hold the mail back", as
   assert.equal(mails.length, 0);
 });
 
-test("an address the mail service refuses does not stop the mail to the others", async (t) => {
+/** The mail service does not take a mail that names wrong@test.invalid. */
+const refuseWrong = (t: TestContext) =>
   t.after(
     onFetch((url, init) =>
       url.startsWith("https://api.resend.com/") && String(init?.body).includes("wrong@test.invalid")
@@ -131,6 +133,9 @@ test("an address the mail service refuses does not stop the mail to the others",
         : undefined,
     ),
   );
+
+test("an address the mail service refuses does not stop the mail to the others", async (t) => {
+  refuseWrong(t);
   const to = ["wrong@test.invalid", "a@test.invalid", "b@test.invalid"];
   assert.ok((await sendEmail({ ...mail, to })).ok);
   assert.deepEqual(mails.map((m) => m.to), [["a@test.invalid"], ["b@test.invalid"]]);
@@ -229,6 +234,18 @@ test("a delivery report counts for the people it names, not for the others", asy
   assert.deepEqual(await state(), { "a@test.invalid": "delivered", "b@test.invalid": "bounced", "c@test.invalid": "delivered" });
 });
 
+test("when everybody gets a mail of their own, a report is about the person of that mail", async (t) => {
+  refuseWrong(t);
+  const sent = await sendEmail({ ...mail, to: ["a@test.invalid", "wrong@test.invalid"], cc: "b@test.invalid" });
+  assert.ok(sent.ok);
+  await recordEmailMessage({ providerMessageId: sent.id, toEmail: "a@test.invalid", ...about });
+  assert.deepEqual((await kept()).map((m) => m.template), ["Planning", "Planning", "Planning"]);
+
+  await report("email.delivered", ["a@test.invalid"], "mail-1");
+  await report("email.bounced", ["b@test.invalid"], "mail-2");
+  assert.deepEqual(await state(), { "a@test.invalid": "delivered", "b@test.invalid": "bounced", "wrong@test.invalid": "failed" });
+});
+
 test("an account belongs to its own address, not to the others who got the same mail", async () => {
   const user = await makeUser({ email: TEAM[1]! });
   const sent = await sendEmail({ ...mail, to: TEAM });
@@ -239,6 +256,55 @@ test("an account belongs to its own address, not to the others who got the same 
 test("a mail whose sender records nothing is on record too", async () => {
   await sendEmail({ ...mail, to: "a@test.invalid" });
   assert.deepEqual(await state(), { "a@test.invalid": "sent" });
+});
+
+for (const [why, refuse] of [
+  ["the day limit is reached", () => void (mailService.refuse = "daily limit")],
+  ["every address is wrong", refuseWrong],
+] as const) {
+  test(`${why}: everybody the mail was for is on record once, with the reason and what it was about`, async (t) => {
+    t.mock.method(console, "error", () => {});
+    refuse(t);
+    const to = ["also-wrong@test.invalid", "wrong@test.invalid"];
+    const sent = await sendEmail({ ...mail, to, cc: to[1], about });
+    assert.ok(!sent.ok);
+    const rows = await kept();
+    assert.deepEqual(rows.map((m) => [m.toEmail, m.status, m.error, m.providerMessageId]).sort(), [
+      [to[0], "failed", sent.error, null],
+      [to[1], "failed", sent.error, null],
+    ]);
+    for (const row of rows) assert.deepEqual([row.template, row.entityType, row.entityId], ["Planning", "shifts", "s1"]);
+    assert.deepEqual((await emailStatusForAi({ limit: 10 })).map((m) => [m.soort, m.status, m.probleem]), [
+      ["Planning", "mislukt", sent.error],
+      ["Planning", "mislukt", sent.error],
+    ]);
+  });
+}
+
+test("a refused mail whose sender said nothing about it is on record too, and does not count as arrived", async (t) => {
+  t.mock.method(console, "error", () => {});
+  mailService.refuse = "daily limit";
+  await sendEmail({ ...mail, to: "a@test.invalid" });
+  mailService.refuse = undefined;
+  await sendAndRecord({ ...mail, to: "a@test.invalid" });
+  assert.deepEqual((await kept()).map((m) => [m.template, m.status]).sort(), [["Overig", "failed"], ["Planning", "sent"]]);
+
+  await report("email.delivered", ["a@test.invalid"]);
+  invalidateHealthCache();
+  const { emailDeliveredLast7d, emailTotalLast7d } = await getIntegrationHealth();
+  assert.deepEqual([emailDeliveredLast7d, emailTotalLast7d], [1, 2]);
+});
+
+test("a record that cannot be written changes nothing for the sender", async (t) => {
+  t.mock.method(console, "error", () => {});
+  t.after(
+    onFetch((_url, init) =>
+      String(init?.body).includes("email_messages") ? Promise.resolve(Response.json({ message: "no" }, { status: 400 })) : undefined,
+    ),
+  );
+  assert.deepEqual(await sendEmail({ ...mail, to: "a@test.invalid" }), { ok: true, id: "mail-1" });
+  mailService.refuse = "daily limit";
+  assert.deepEqual(await sendEmail({ ...mail, to: "a@test.invalid" }), { ok: false, error: "daily limit" });
 });
 
 /* ----- how to reach the office -------------------------------------------- */

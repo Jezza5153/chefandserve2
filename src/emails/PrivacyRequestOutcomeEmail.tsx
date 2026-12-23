@@ -24,17 +24,17 @@ export function PrivacyRequestOutcomeEmail({
   const greeting = requesterName ? `Hallo ${requesterName},` : "Hallo,";
   const headline =
     outcome === "rejected"
-      ? "Je verzoek is afgewezen"
+      ? "Uw verzoek is afgewezen"
       : outcome === "partially_fulfilled"
-        ? "Je verzoek is deels afgehandeld"
-        : "Je verzoek is afgehandeld";
+        ? "Uw verzoek is deels afgehandeld"
+        : "Uw verzoek is afgehandeld";
 
   return (
     <EmailLayout preview={`Privacyverzoek (${type}) — ${headline}`}>
       <Heading as="h1" style={styles.h1}>Uitkomst van uw privacyverzoek</Heading>
       <Text style={styles.lead}>{greeting}</Text>
       <Text style={styles.para}>
-        Uw privacyverzoek over {type} is afgehandeld met de volgende uitkomst:{" "}
+        Uw privacyverzoek ({type}) heeft de volgende uitkomst:{" "}
         <strong>
           {outcome === "fulfilled"
             ? "afgehandeld"

@@ -20,30 +20,55 @@ import type { MailResult } from "@/lib/mailer";
 
 /**
  * One mail to several people has one id at Resend, and that column is unique. The first person
- * has the id itself, the others the id with a number behind it.
+ * has the id itself, the others the id with a number behind it. When everybody got a mail of
+ * their own (`parts` of MailResult), they have the id of that mail.
  */
 const keyOf = (id: string, place: number) => (place === 0 ? id : `${id}#${place + 1}`);
 /** More people than Resend takes in one mail, so this finds them all. */
 const ofMail = (id: string) =>
-  inArray(emailMessages.providerMessageId, Array.from({ length: 100 }, (_, place) => keyOf(id, place)));
+  inArray(emailMessages.providerMessageId, [
+    ...id.split(","),
+    ...Array.from({ length: 100 }, (_, place) => keyOf(id, place)),
+  ]);
 
 /** The name of a mail whose sender did not say what it was about (yet). */
 const UNNAMED = "Overig";
 
 const clean = (address: string) => address.trim().toLowerCase();
 
+/** What a mail was about, for the overview of a shift, a chef or a client. */
+export type MailSubject = {
+  /** Template name as a string ('HoursApprovedChefEmail' etc.) */
+  template: string;
+  /** Optional: NotificationEvent key when send was routable. */
+  eventKey?: string;
+  entityType?: string;
+  entityId?: string;
+};
+
 /** Write down for everybody a mail was for what became of it. Never throws. */
-export async function recordRecipients(addresses: string[], result: MailResult): Promise<void> {
-  const missed = new Map((result.ok ? (result.missed ?? []) : []).map((m) => [clean(m.address), m.error]));
+export async function recordRecipients(
+  addresses: string[],
+  result: MailResult,
+  about: MailSubject = { template: UNNAMED },
+): Promise<void> {
+  if (addresses.length === 0) return;
+  // Refused as a whole: then everybody missed it.
+  const missed = new Map(
+    result.ok
+      ? (result.missed ?? []).map((m) => [clean(m.address), m.error])
+      : addresses.map((address) => [clean(address), result.error]),
+  );
+  const own = new Map((result.ok ? (result.parts ?? []) : []).map((part) => [clean(part.address), part.id]));
   // The id belongs to the mail of somebody who did get it.
   const people = [...new Set(addresses.map(clean))].sort((a, b) => Number(missed.has(a)) - Number(missed.has(b)));
   await db
     .insert(emailMessages)
     .values(
       people.map((toEmail, place) => ({
-        providerMessageId: result.ok ? keyOf(result.id, place) : null,
+        providerMessageId: result.ok ? (own.get(toEmail) ?? keyOf(result.id, place)) : null,
         toEmail,
-        template: UNNAMED,
+        ...about,
         status: result.diverted ? ("suppressed" as const) : missed.has(toEmail) ? ("failed" as const) : ("sent" as const),
         error: result.diverted ?? missed.get(toEmail),
       })),
@@ -51,15 +76,9 @@ export async function recordRecipients(addresses: string[], result: MailResult):
     .catch((err) => console.error("[email] recordRecipients failed:", err instanceof Error ? err.message : "unknown"));
 }
 
-export type RecordEmailMessageArgs = {
+export type RecordEmailMessageArgs = MailSubject & {
   providerMessageId: string;
   toEmail: string;
-  /** Template name as a string ('HoursApprovedChefEmail' etc.) */
-  template: string;
-  /** Optional: NotificationEvent key when send was routable. */
-  eventKey?: string;
-  entityType?: string;
-  entityId?: string;
   /** Optional: user the email is addressed to (lets us join to users). */
   userId?: string;
 };
@@ -183,8 +202,7 @@ export async function recordEmailEventFromWebhook(payload: {
   const [msg] = rows;
 
   if (!msg) {
-    // We didn't record the send (e.g. a worker sent it). Log and
-    // skip — nothing to update.
+    // Not one of ours to update: the workers send without a row here.
     return { ok: false };
   }
 

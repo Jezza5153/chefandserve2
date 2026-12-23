@@ -7,7 +7,7 @@ import { EmailLayout, styles } from "./_layout";
 
 /**
  * Sent to the client when admin has given the final approval on chef hours
- * for one of their shifts. The invoice follows within 5 working days.
+ * for one of their shifts. When the invoice comes is an open rule: COMPANY_RULES.invoiceMoment.
  */
 export function HoursApprovedKlantEmail({
   recipientName,
@@ -28,7 +28,7 @@ export function HoursApprovedKlantEmail({
 
   return (
     <EmailLayout
-      preview={`Uren afgerond voor ${dateLabel} — factuur volgt`}
+      preview={`Uren afgerond voor ${dateLabel}`}
     >
       <Heading as="h1" style={styles.h1}>
         Uren zijn afgerond
@@ -56,7 +56,7 @@ export function HoursApprovedKlantEmail({
       </Section>
 
       <Text style={styles.para}>
-        De factuur volgt binnen 5 werkdagen via de normale route.
+        We factureren de goedgekeurde uren. Je hoeft nu niets te doen.
       </Text>
 
       <Text style={styles.small}>

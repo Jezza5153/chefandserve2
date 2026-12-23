@@ -36,7 +36,7 @@ test("no number of the office: the app starts and says that mails leave without 
 });
 
 test("a wrong mail setting is named at the start, a right or empty one is not", (t) => {
-  assert.match(start(t, { APP_ENV: "prod" }), /APP_ENV/);
+  assert.match(start(t, { APP_ENV: "prod" }), /APP_ENV: .*all mail is held back/);
   assert.match(start(t, { MAIL_REDIRECT_TO: "tester" }), /MAIL_REDIRECT_TO/);
   assert.equal(start(t, { APP_ENV: "", MAIL_REDIRECT_TO: "" }), "");
   assert.equal(start(t, { APP_ENV: "staging", MAIL_REDIRECT_TO: "tester@office.example" }), "");

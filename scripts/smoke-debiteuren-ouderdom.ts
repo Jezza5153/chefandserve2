@@ -28,7 +28,8 @@ async function main() {
   console.log("\n— dagen te laat —");
   const nu = new Date("2026-07-28T12:30:00Z");
   check("vandaag vervallen = 0 dagen, niet 1", dagenTeLaat("2026-07-28", nu) === 0, String(dagenTeLaat("2026-07-28", nu)));
-  check("halverwege de dag telt niet als een dag", dagenTeLaat("2026-07-28", new Date("2026-07-28T23:30:00Z")) === 0);
+  check("laat op de dag telt niet als een dag", dagenTeLaat("2026-07-28", new Date("2026-07-28T21:30:00Z")) === 0);
+  check("na middernacht in Nederland is het een dag", dagenTeLaat("2026-07-28", new Date("2026-07-28T22:30:00Z")) === 1);
   check("net na middernacht telt ook niet", dagenTeLaat("2026-07-28", new Date("2026-07-28T00:30:00Z")) === 0);
   check("gisteren vervallen = 1", dagenTeLaat("2026-07-27", nu) === 1, String(dagenTeLaat("2026-07-27", nu)));
   check("morgen vervallen = -1 (nog niet te laat)", dagenTeLaat("2026-07-29", nu) === -1);

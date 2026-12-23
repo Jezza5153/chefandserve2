@@ -25,7 +25,7 @@ export function OverrideDeployabilityBlock({
   action: (formData: FormData) => Promise<void> | void;
   /** Hidden inputs the propose action needs (shiftId/chefId/matchScore — values vary per surface). */
   hidden: Record<string, string | number>;
-  /** PII-free Dutch chips (compliance: verdict.blockers · margin: "marge -€X"). */
+  /** PII-free Dutch chips (compliance: verdict.blockers · margin: "tariefmarge -€X"). */
   blockers: string[];
   /** Label for the final submit button, matching the surface ("Stel voor" / "Voorstel"). */
   cta?: string;

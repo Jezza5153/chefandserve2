@@ -19,13 +19,7 @@ import { useCallback, useRef, useState } from "react";
 import { Icon } from "@/components/admin/icons";
 import { formatChefRole } from "@/lib/labels";
 import type { ChefCardData } from "@/lib/domain/chef-cards";
-
-/** wa.me needs digits with country code; Dutch 06… becomes 316…. */
-function waHref(phone: string): string {
-  const digits = phone.replace(/\D/g, "");
-  const intl = digits.startsWith("06") ? `31${digits.slice(1)}` : digits.replace(/^00/, "");
-  return `https://wa.me/${intl}`;
-}
+import { whatsAppLink } from "@/lib/phone";
 
 function dayWord(n: number): string {
   return n === 0 ? "vandaag" : n === 1 ? "morgen" : `over ${n} dagen`;
@@ -33,10 +27,13 @@ function dayWord(n: number): string {
 
 export function ChefCard({
   data,
+  mayOpen = true,
   align = "left",
   children,
 }: {
   data: ChefCardData;
+  /** False for somebody who may not open the page of a chef: the name is no link then. */
+  mayOpen?: boolean;
   /** Which edge the popover hugs; use "right" near the right viewport edge. */
   align?: "left" | "right";
   children: React.ReactNode;
@@ -61,6 +58,7 @@ export function ChefCard({
   if (data.totalShifts > 0) facts.push(`${data.totalShifts} diensten`);
   if (data.rating) facts.push(`★ ${Number(data.rating.average).toFixed(1)} (${data.rating.count})`);
   if (data.tenureYears >= 1) facts.push(`${data.tenureYears} jaar bij ons`);
+  const appHref = whatsAppLink(data.phone);
 
   return (
     <span
@@ -105,12 +103,16 @@ export function ChefCard({
               </span>
             )}
             <span className="min-w-0 flex-1">
-              <Link
-                href={`/admin/business/chefs/${data.id}`}
-                className="block truncate font-serif text-base text-ink-900 hover:text-burgundy"
-              >
-                {data.fullName}
-              </Link>
+              {mayOpen ? (
+                <Link
+                  href={`/admin/business/chefs/${data.id}`}
+                  className="block truncate font-serif text-base text-ink-900 hover:text-burgundy"
+                >
+                  {data.fullName}
+                </Link>
+              ) : (
+                <span className="block truncate font-serif text-base text-ink-900">{data.fullName}</span>
+              )}
               {sub && <span className="block truncate text-xs text-ink-500">{sub}</span>}
             </span>
           </span>
@@ -159,14 +161,16 @@ export function ChefCard({
               >
                 <Icon name="phone" className="h-3.5 w-3.5" /> Bel
               </a>
-              <a
-                href={waHref(data.phone)}
-                target="_blank"
-                rel="noopener noreferrer"
-                className="flex flex-1 items-center justify-center gap-1.5 rounded-full border border-ink-200 py-1.5 font-ui text-[11px] text-ink-700 hover:border-emerald-600 hover:text-emerald-700"
-              >
-                <Icon name="message-circle" className="h-3.5 w-3.5" /> App
-              </a>
+              {appHref && (
+                <a
+                  href={appHref}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="flex flex-1 items-center justify-center gap-1.5 rounded-full border border-ink-200 py-1.5 font-ui text-[11px] text-ink-700 hover:border-emerald-600 hover:text-emerald-700"
+                >
+                  <Icon name="message-circle" className="h-3.5 w-3.5" /> App
+                </a>
+              )}
             </span>
           )}
         </span>

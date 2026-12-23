@@ -12,6 +12,7 @@ import type { MatchResult } from "@/lib/domain/matching";
 import type { DeployabilityGate } from "@/lib/domain/chef-deployability-gate";
 import type { Chef, Shift } from "@/lib/db/schema";
 import { formatChefRole } from "@/lib/labels";
+import { whatsAppLink } from "@/lib/phone";
 import { OverrideDeployabilityBlock } from "@/components/OverrideDeployabilityBlock";
 
 type TravelMargin = { t: TravelEstimate; margin: MarginEstimate } | null;
@@ -68,7 +69,7 @@ export function MatchSuggestions({
         Vul deze dienst — beste matches (top {matches.length})
       </h2>
       <p className="mt-2 text-sm text-ink-700">
-        Gerankt op match × beschikbaarheid × afstand × marge × historie ·
+        Gerankt op match × beschikbaarheid × afstand × tariefmarge × historie ·
         klant-favorieten boven, geblokkeerde chefs onderaan. Bestaande
         voorstellen zijn uitgesloten.
       </p>
@@ -84,7 +85,7 @@ export function MatchSuggestions({
             idx > 0 && topSignals && !sig.isBlocked
               ? getRankGapReasons(topSignals, sig)
               : [];
-          const phoneDigits = c?.phone?.replace(/\D/g, "") ?? "";
+          const appHref = whatsAppLink(c?.phone);
           const tm = travelFor(m.chef.id);
           // P3a compliance hard-gate (distinct from sig.isBlocked, which is klant-blocked).
           const compGate = deployByChef?.get(m.chef.id);
@@ -150,7 +151,7 @@ export function MatchSuggestions({
                               : "bg-emerald-100 text-emerald-700"
                         }`}
                       >
-                        marge {eur(tm.margin.marginCents)}
+                        tariefmarge na reiskosten {eur(tm.margin.marginCents)}
                         {tm.margin.tone === "low" ? " (laag)" : tm.margin.tone === "negative" ? " (negatief)" : ""}
                       </span>
                     </div>
@@ -214,13 +215,13 @@ export function MatchSuggestions({
               <div className="mt-3 flex flex-wrap items-center gap-2 border-t border-ink-100 pt-3">
                 {/* CHEF-CTA: a found chef must be one tap from contact — call AND message.
                     (The App link existed; the call button did not.) */}
-                {phoneDigits && (
-                  <a href={`tel:${c?.phone?.replace(/[^+\d]/g, "") ?? ""}`} className="rounded-full border border-ink-200 bg-white px-3 py-1 font-ui text-[10px] font-medium uppercase tracking-[0.15em] text-ink-700 hover:border-burgundy hover:text-burgundy">
+                {c?.phone && (
+                  <a href={`tel:${c.phone.replace(/[^+\d]/g, "")}`} className="rounded-full border border-ink-200 bg-white px-3 py-1 font-ui text-[10px] font-medium uppercase tracking-[0.15em] text-ink-700 hover:border-burgundy hover:text-burgundy">
                     Bel
                   </a>
                 )}
-                {phoneDigits && (
-                  <a href={`https://wa.me/${phoneDigits}`} target="_blank" rel="noopener noreferrer" className="rounded-full border border-ink-200 bg-white px-3 py-1 font-ui text-[10px] font-medium uppercase tracking-[0.15em] text-ink-700 hover:border-burgundy hover:text-burgundy">
+                {appHref && (
+                  <a href={appHref} target="_blank" rel="noopener noreferrer" className="rounded-full border border-ink-200 bg-white px-3 py-1 font-ui text-[10px] font-medium uppercase tracking-[0.15em] text-ink-700 hover:border-burgundy hover:text-burgundy">
                     App
                   </a>
                 )}

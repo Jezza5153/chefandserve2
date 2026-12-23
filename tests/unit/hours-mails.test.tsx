@@ -130,6 +130,17 @@ for (const [name, template] of Object.entries(templates)) {
   });
 }
 
+test("the client reads that the hours will be invoiced, and no day for it: the office agrees on that", () => {
+  const html = renderToStaticMarkup(templates.approvedClient!(new Date("2027-07-01T12:00:00Z")));
+  assert.match(html, /We factureren de goedgekeurde uren\./);
+  assert.doesNotMatch(html, /werkdagen|factuur volgt/);
+});
+
+test("the office reads the difference between the two rates as the rate margin", () => {
+  const html = renderToStaticMarkup(templates.signedAdmin!(new Date("2027-07-01T12:00:00Z")));
+  assert.match(html, /Tariefmarge<\/span>\s*€\s?136,00/);
+});
+
 test("the client mails say that the amount is without VAT", () => {
   const noon = new Date("2027-07-01T12:00:00Z");
   for (const mail of [templates.submitted!, templates.approvedClient!]) {

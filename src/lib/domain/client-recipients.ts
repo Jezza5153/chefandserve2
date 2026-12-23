@@ -34,7 +34,7 @@ const EVENT_ROLE_MAP: Record<ClientEmailEvent, Array<typeof clientContacts.$infe
   chef_proposed: ["planning", "onsite"],
   shift_confirmed: ["planning", "onsite"],
   hours_ready_to_sign: ["hours_approval"],
-  // Hours-approved ("afgerond, factuur volgt") + admin-rejected ("uren-correctie") are
+  // Hours-approved ("uren afgerond") + admin-rejected ("uren-correctie") are
   // transactional financial confirmations tied to money owed — like billing mail, they
   // route by role but are NOT in CLIENT_NOTIFICATION_PREFS (intentionally always-on).
   hours_approved: ["hours_approval", "finance"],

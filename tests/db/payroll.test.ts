@@ -192,14 +192,20 @@ test("the page counts approved hours outside the chosen period", async () => {
   assert.match(read(await page()), /Buiten deze periode staat nog 1 dienst die in geen batch zit/);
 });
 
-test("a period needs two dates in the right order", async () => {
+test("a period needs two dates that exist, in the right order", async () => {
   await signIn({ role: "owner" });
   await hoursOf("payroll");
   for (const dates of [
     { periodStart: "", periodEnd: "2026-10-31" },
     { periodStart: "2026-10-31", periodEnd: "2026-10-01" },
+    { periodStart: "2026-02-30", periodEnd: "2026-10-31" },
+    { periodStart: "2026-10-01", periodEnd: "2026-11-31" },
   ]) {
     assert.match(await redirectOf(createBatchAction(form(dates))), /error=missing-dates/);
+    const text = read(await page({ van: dates.periodStart, tot: dates.periodEnd }));
+    assert.match(text, /Deze periode kan niet: .* Hieronder staat vorige maand\./);
   }
+  assert.doesNotMatch(read(await page()), /Deze periode kan niet/);
+  assert.doesNotMatch(read(await PayrollPage({ searchParams: Promise.resolve({}) })), /Deze periode kan niet/);
   assert.deepEqual(await batches(), []);
 });

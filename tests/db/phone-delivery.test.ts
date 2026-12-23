@@ -14,7 +14,7 @@ import { subscribePush } from "@/lib/domain/push-subscriptions";
 import { notifyUser } from "@/lib/integrations/notifications";
 import { retryRow } from "@/lib/integrations/outbox";
 import { setPref } from "@/lib/integrations/prefs";
-import { internationalNumber } from "@/lib/integrations/whatsapp";
+import { internationalNumber } from "@/lib/phone";
 
 import { useDatabase } from "../_support/db";
 import { makeChef, makeUser } from "../_support/factories";

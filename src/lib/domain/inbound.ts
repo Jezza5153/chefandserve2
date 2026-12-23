@@ -2,8 +2,9 @@
  * Inbound message domain (PR-AI-INBOUND) — chef/klant e-mail RECEIVED via Resend inbound.
  *
  * processInboundEmail(): parse sender → match to a chef/klant → heuristically classify
- * (klacht / spoed / vraag / overig) → store (deduped on providerMessageId) → notify Maarten for
- * anything that matters (known sender, or urgent/complaint from anyone). listRecentInbound() is the
+ * (klacht / spoed / vraag / overig) → store (deduped on providerMessageId) → a message in the app for
+ * anything that matters (known sender, or urgent/complaint from anyone), to the people of the inbox it
+ * was sent to, or else the office people set for "inbound_message". listRecentInbound() is the
  * AI's read surface (subject-level — never dumps the raw body).
  *
  * SECURITY: `bodyPreview` is UNTRUSTED sender content. It is stored + shown as DATA, never executed

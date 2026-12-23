@@ -10,12 +10,14 @@ import ChefProfileCompleetPage from "@/app/(chef)/chef/profile/compleet/page";
 import ChefProfilePage from "@/app/(chef)/chef/profile/page";
 import { chefMyRating } from "@/lib/ai/read-model/chef-self";
 import { db } from "@/lib/db/client";
-import { chefs, profileChangeRequests } from "@/lib/db/schema";
+import { chefs, emailMessages, profileChangeRequests } from "@/lib/db/schema";
 import { submitInternalRating, submitRating } from "@/lib/domain/ratings";
+import { invalidateCache } from "@/lib/notifications";
 import { CHEF_AVERAGE_MIN_COUNT } from "@/lib/rating-tags";
 
 import { useDatabase } from "../_support/db";
 import { makeClient, makePlacement, makeShift, redirectOf } from "../_support/factories";
+import { mails, mailService } from "../_support/preload";
 import { actionOf, chefLogin, show, words } from "./_chef-portal";
 
 useDatabase();
@@ -139,6 +141,32 @@ test("a chef saves the own transport on the profile page", async () => {
   await redirectOf(save(data));
   assert.equal(await stored(), null);
 });
+
+for (const [what, refuse, status, sentMails] of [
+  ["is on record with the request it is about", undefined, "sent", 1],
+  ["that is refused is on record too, and the request stands", "daily limit", "failed", 0],
+] as const) {
+  test(`the mail to the office about a change a chef asks for ${what}`, async (t) => {
+    t.mock.method(console, "error", () => {});
+    invalidateCache();
+    mailService.refuse = refuse;
+    await chefLogin({ fullName: "Chef Oud" });
+    const ask = actionOf(await ChefProfilePage({ searchParams: Promise.resolve({}) }), { prop: "requestAction" });
+    const data = new FormData();
+    for (const [name, value] of Object.entries({ field: "fullName", proposed: "Chef Nieuw", reason: "Getrouwd" })) data.set(name, value);
+    assert.equal(await redirectOf(ask(data)), "/chef/profile?ok=requested");
+
+    const [request] = await db.select().from(profileChangeRequests);
+    assert.equal(request!.proposedValue, "Chef Nieuw");
+    assert.equal(mails.length, sentMails);
+    const [row, ...more] = await db.select().from(emailMessages);
+    assert.equal(more.length, 0);
+    assert.deepEqual(
+      [row!.toEmail, row!.status, row!.eventKey, row!.entityType, row!.entityId],
+      ["owner@test.invalid", status, "profile_change_request", "profile_change_requests", request!.id],
+    );
+  });
+}
 
 test("portal, dashboard and assistant show the average from the same number of ratings", async () => {
   const { user, chef } = await chefLogin();
