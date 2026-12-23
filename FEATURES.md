@@ -314,7 +314,7 @@ Werkwachtrij met vier filters die in mensentaal zeggen wie aan zet is: Wacht op 
 
 *ik wil deze urenregel handmatig nakijken en corrigeren voordat er geld uitgaat*
 
-Detailpagina per urenregel voor de gevallen die niet automatisch door kunnen. Acties: goedkeuren, afkeuren met een reden (gaat terug naar de chef), uren bijstellen, finaliseren en een regel laten vervallen met een reden. Stel je uren bij die de klant al tekende, dan kies je: opnieuw laten tekenen, of de klant is akkoord, met wie en op welke dag. Onder de bedragen staat welke toeslag erin zit of er bij het goedkeuren bij komt.
+Detailpagina per urenregel voor de gevallen die niet automatisch door kunnen. Acties: goedkeuren, afkeuren met een reden (gaat terug naar de chef), uren bijstellen met een reden, en een regel laten vervallen met een reden. Heeft de klant niet getekend, dan kun je toch goedkeuren als je opschrijft waarom; die reden blijft bij de uren staan. Stel je uren bij die de klant al tekende, dan kies je: opnieuw laten tekenen, of de klant is akkoord, met wie en op welke dag. Onder de bedragen staat welke toeslag erin zit of er bij het goedkeuren bij komt.
 
 Zijn de uren al goedgekeurd, dan leg je een correctie vast, ook als ze al op een factuur of in een payroll-batch staan. Je ziet eerst wat er verandert in tijd, tarief en bedrag, en geeft een reden. Wat was goedgekeurd blijft staan; eronder staat elke correctie met wie, waarom en waar het verschil naartoe gaat. Voor de klant komt het verschil op de volgende factuur, voor de chef in een volgende payroll-batch of op de eigen factuur.
 
@@ -561,8 +561,10 @@ Alle verstuurde facturen waar nog iets op openstaat, verdeeld over vijf groepen:
 
 De eerste aanmaning kan vanaf de derde dag na de vervaldatum, elke volgende vanaf de zevende dag na de vorige, telkens iets steviger. Het zijn kalenderdagen. De mail gaat op werkdagen om 10:00 naar het factuuradres van de klant, met het bedrag dat nog openstaat en de pdf erbij, en met een melding in het klantportaal. Na drie aanmaningen, of als een factuur meer dan 60 dagen te laat is, stopt het en krijgt kantoor een melding om zelf contact op te nemen, hooguit eens per 30 dagen.
 
-**Waar:** gaat vanzelf · wat er per factuur is verstuurd staat op `/admin/business/invoices/[id]` · `GET /api/cron/invoice-reminders?dryRun=1` (alleen kijken wie er een zou krijgen)
-**Let op:** Een factuur in overleg of met gepauzeerde herinneringen krijgt niets. Het stuurt er hooguit 10 per keer, en een mail die werd geweigerd telt niet als aanmaning. Er is geen scherm dat vooraf laat zien wie er een krijgt.
+Op de factuur zelf staat bij Opvolging de knop 'Verstuur herinnering', met de tekst en het adres erbij. Die werkt ook als het automatische versturen uit staat, vanaf de eerste dag na de vervaldatum.
+
+**Waar:** gaat vanzelf · knop en wat er per factuur is verstuurd staat op `/admin/business/invoices/[id]` · `GET /api/cron/invoice-reminders?dryRun=1` (alleen kijken wie er een zou krijgen)
+**Let op:** Een factuur in overleg of met gepauzeerde herinneringen krijgt niets. Het stuurt er hooguit 10 per keer, en een mail die werd geweigerd telt niet als aanmaning. Ook met de knop zitten er zeven dagen tussen twee aanmaningen, en na drie is het klaar.
 <sub>`src/lib/domain/invoice-reminders.ts` · `src/app/api/cron/invoice-reminders/route.ts`</sub>
 
 #### ZZP-facturen — chef-zelffacturen keuren 🟢 live

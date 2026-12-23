@@ -10,8 +10,8 @@ Files in `src/lib/ai/tools/`: `shift-*.ts`, `placements.ts`, `roster.ts`, `staff
 | Tool | For | Right |
 | --- | --- | --- |
 | `shifts.find` | Shifts by client, role, place, status or date | `shifts.read` |
-| `shifts.detail` | One shift with its team and the hours. Gives the ids for a next step | `shifts.read` |
-| `shifts.suggest_chefs` | Who fits a shift that is already in the system | `shifts.read` |
+| `shifts.detail` | One shift with its team, the hours, and what every chef reported on the way. "Nog niets gehoord" is not "not there". Gives the ids for a next step | `shifts.read` |
+| `shifts.suggest_chefs` | Who fits a shift that is already in the system. With `chefId`: whether that one chef can, and everything that is in the way | `shifts.read` |
 | `chefs.match_requirement` | Who fits work that is not in the system yet. Also names chefs who missed on one demand | `shifts.read` |
 | `shifts.interested_chefs` | Chefs who offered themselves for an open shift | `shifts.read` |
 | `shifts.margin` | What one shift earns. An indication | `shifts.read` |
@@ -32,8 +32,21 @@ Files in `src/lib/ai/tools/`: `shift-*.ts`, `placements.ts`, `roster.ts`, `staff
 | `placements.complete` | Marks a confirmed shift in the past as worked, with a draft for the hours | `financial` | `shifts.write` |
 | `roster.autofill` | Drafts with the chefs that fit best. Nobody gets a message | `outbound` | `shifts.write` |
 | `roster.copy_last_week` | Drafts with the chefs of last week. Nobody gets a message | `outbound` | `shifts.write` |
-| `roster.concept` | Only with `planning` in `AI_ACTS`, and then in place of the two above: fill, copy last week, put or remove one draft, or clear a period. It runs at once and can be undone. Clearing waits on a card | `self`, clearing `outbound` | `shifts.write` |
 | `roster.publish` | Publishes the drafts of a period: one mail per chef with the invitations, one per client with the proposals. A draft that is no longer possible is skipped and named | `outbound` | `shifts.write` |
+
+**With `planning` in `AI_ACTS`** these come in place of the older tool next to them, or on top of it:
+
+| Tool | What it does | In place of | Kind |
+| --- | --- | --- | --- |
+| `shifts.add` | New shift, on one day or the same on more days, with a rate of its own when somebody names one. Undo takes a shift back in silence, as long as nobody was asked for it and nobody changed it. With `requestId` it settles a request from the portal: one shift, the client reads that it was picked up, and no undo | `shifts.create` | `outbound`, with a rate `financial` |
+| `shifts.cancel` | Cancels a whole shift with everybody on it. The card names them, who hears it and who has to be called, and the costs by the terms when those are shown. Not when hours were written | | `financial` |
+| `placements.confirm_accepted` | Confirms chefs who said yes, one or a list with a tick per chef | `placements.confirm` | `financial` |
+| `placements.answer` | Writes down the yes or no that a chef gave by phone | | `outbound` |
+| `placements.take_off` | Takes a chef off with the reason (ill, not shown up, other), as "Chef valt uit" does, and on the same card proposes others | `placements.cancel` | `financial` |
+| `roster.concept` | Fill a period, copy last week, put or remove one draft, or clear a period. Runs at once and can be undone. Clearing waits on a card | `roster.autofill`, `roster.copy_last_week` | `self`, clearing `outbound` |
+| `escalations.close` | Closes an emergency as solved or as a false alarm. Runs at once; undo opens it again. The shift does not change and nobody hears it | | `self` |
+
+All of them need `shifts.write`. A list on a card is done one by one: what does not work is named, the rest goes on.
 
 Writing about a placement: `placements.reply` ([message-tools.md](message-tools.md)). Under a list of chefs
 the chat can show a button "Stel voor". That click proposes the chef without a model
@@ -62,8 +75,9 @@ the chat can show a button "Stel voor". That click proposes the chef without a m
 
 **Never**
 
-- Cancel a whole shift. A person does that on the page of the shift, or by approving the request of the
-  client.
+- Cancel a whole shift while `planning` is not in `AI_ACTS`. A person does that on the page of the shift, or by
+  approving the request of the client. A request of the client is always answered with that request, also when
+  `shifts.cancel` is there: otherwise it stays open and the client hears nothing.
 - Go past a check that stops a placement, such as a chef who already works at that time or a shift that is
   full. The answer says what is in the way and whether a reason helps. When it does, a person can write one on the page
   of the shift; the assistant never gives it.

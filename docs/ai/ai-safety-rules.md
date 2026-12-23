@@ -183,15 +183,21 @@ What a supplier got with a question is described in [AI.md](../../AI.md), sectio
 ## What the assistant never does
 
 There is no tool for these, and none may be added without a decision of the owner that is written down here, with the
-date. No decision about any of them has been made yet.
+date. No decision about any of them has been made yet. For a few there is a tool that is off. It comes with the part of
+`AI_ACTS` that stands behind it here, each time with a card and a second step. Switching that part on is the decision:
+write it down here on that day.
 
 | Never | Who does it |
 | --- | --- |
 | Agree with the use of data for somebody, or take that back | The person themself |
 | Sign hours, accept a proposal or give a rating for somebody | The chef or client, on the page |
-| Reset two-step login, change a password, role or right, invite or block a user | super_admin or owner, on the page |
-| Make or send an invoice, make or export a payroll batch, pay | The office, on the page |
-| Correct hours or set them aside | The office, on the page of those hours |
+| Change a rate, level, status or another field of a chef; decide about days off or a proposal from a CV | The office, on the page of the chef. Off: `chefs` |
+| Change the details of a client or what chefs read about the place; link an application to somebody we have; invite somebody for the portal | The office, on the page. Off: `clients` |
+| Reset two-step login, change a password, role or right, invite a colleague, block a user or give access back | super_admin or owner, on the page |
+| Make or send an invoice, change one, book a payment, approve what a chef asks | The office, on the page. Off: `money` |
+| Pay, make a bank file or a credit invoice, make or export a payroll batch | The office, on the page |
+| Correct hours or set them aside, or approve them without the signature of the client | The office, on the page of those hours. Off: `hours` |
+| Cancel a shift that the client did not ask to cancel | The office, on the page of the shift. Off: `planning` |
 | Give the reason with which a chef is planned past a check | Somebody at the office, on the page of the shift |
 | Change a shift a chef counts on: anything once the chef is confirmed; the times, the place, the role or a higher rate once the chef said yes | The office, on the page "Dienst wijzigen" |
 | Agree to a change of a shift a client asked for | The office, by saving the shift on that same page. The assistant can refuse it. A request to cancel it can approve too, on a card |
@@ -204,7 +210,7 @@ date. No decision about any of them has been made yet.
 | Change who may read a mailbox | super_admin, on the page of the mailboxes. The assistant only says who can |
 | Send WhatsApp messages or call | A person |
 
-It also refuses to approve a pile of hours unseen, to show data of somebody else to a chef or client, to hide or change
+It also refuses to approve a pile of hours unseen (a list on a card names every line, and what stands out stays behind), to show data of somebody else to a chef or client, to hide or change
 a fact to make somebody look better, and to work around one of these rules.
 
 ## Chefs and clients

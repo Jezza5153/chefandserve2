@@ -8,8 +8,9 @@
 | `reminders.create` | Puts a task on the person's own list | `self` | none |
 | `reminders.list` | The open tasks | `read` | none |
 | `reminders.complete` | Ticks off one task | `self` | none |
-| `agenda.vandaag` | Conversations, follow-ups and promises of today, and of tomorrow when asked | `read` | `planning.read` |
-| `agenda.remember` | Writes down a promise or appointment, linked to a chef or client | `self` | `planning.write` |
+| `agenda.vandaag` | Conversations, follow-ups and promises of today or of the days somebody names, with the own tasks of those days | `read` | `planning.read` |
+| `agenda.remember` | Writes down a promise or appointment: what kind, from when to when, with a list to tick off, for whom, linked to a chef or client | `self` | `planning.write` |
+| `agenda.update` | Off unless `office` stands in `AI_ACTS`. One item is done, does not go on, is open again, moves to another time, goes to a colleague, or one point of its list is ticked | `self` | `planning.write` |
 
 **Which one**
 
@@ -34,4 +35,6 @@
   nothing goes by itself.
 - What was remembered, forgotten, put on the list or ticked off can be undone with the button. A rule that was replaced
   stands again then. What somebody changed in the meantime stays as it is.
-- Nothing warns when the date of a task has come.
+- What happened to an item in the agenda can be undone, and stands in the log with who did it. The page
+  `/admin/business/agenda` does the same with the same right.
+- Moving an item keeps its length and rings the bell for the new time.

@@ -283,9 +283,9 @@ translate between the supplier and the loop. The settings are read in `src/lib/a
 | `AI_DAILY_BUDGET_USD` | What one Dutch day may cost, in dollars. Not set: `AI_DAILY_BUDGET`, the older name, and otherwise 10 |
 | `AI_SHORTLIST_ACTIONS_ENABLED` | The button "Stel voor" under a list of chefs (section 6) |
 | `AI_READER_ENABLED` | The reader of pasted messages and mails for a new shift (section 7) |
-| `AI_ACTS` | In which areas the assistant may act: any of `planning,hours,money,chefs,clients,office`. Not set: in none. The tools of an area are in `src/lib/ai/tools/acting/`. Only planning has one so far: `roster.concept` |
+| `AI_ACTS` | In which areas the assistant may act: any of `planning,hours,money,chefs,clients,office`. Not set: in none. The tools of an area are in `src/lib/ai/tools/acting/`. What each does: [shift-tools.md](docs/ai/tool-contracts/shift-tools.md), [hours-tools.md](docs/ai/tool-contracts/hours-tools.md) and [money-tools.md](docs/ai/tool-contracts/money-tools.md) |
 | `AI_PREPARED_ENABLED` | The list "Klaar voor jou" on the start page and on Planning, with work that waits. Some lines have a button that puts a card in the chat, without a model |
-| `AI_TOOL_SEARCH_ENABLED` | For Claude: looking up tools it seldom needs, instead of getting all of them. Nothing reads it yet |
+| `AI_TOOL_SEARCH_ENABLED` | For Claude: looking up tools it seldom needs, instead of getting all of them. Only for the office. What is always there is `ALWAYS_THERE` in `runtime/tool-definitions.ts`; a tool that changes or sends something is never hidden. Turning it on or off starts a new chat at the next question. Run both parts of `scripts/eval-ai.mts` with it off and with it on before you decide |
 
 The switches of the jobs are in section 9.
 
@@ -324,9 +324,8 @@ With Claude the text appears while it is written. With OpenAI it appears per ste
   answers, the speed, how much comes from the cache and what a question costs are unknown until there
   is a key. The steps for that moment are in
   [docs/ai/claude-build-spec.md](docs/ai/claude-build-spec.md).
-- **It cannot finish everything.** Invoices, payments, payroll, correcting hours, checking documents,
-  changing a shift a chef counts on, and cancelling a whole shift that the client did not ask to cancel
-  have no tool. The full list with the order is in [AI-FUTURE.md](AI-FUTURE.md).
+- **It cannot finish everything.** Paying, payroll, checking documents and changing a shift a
+  chef counts on have no tool. Cancelling a whole shift, correcting hours and invoices have one that is off (`AI_ACTS`). The full list with the order is in [AI-FUTURE.md](AI-FUTURE.md).
 - **It has no other channel.** Mail, WhatsApp and voice are not connected.
 - **House rules without a decision.** For a rule marked `open` in `src/lib/company-rules.ts` the
   assistant refers to the office. The owner has to decide those.

@@ -108,9 +108,10 @@ would take 0088 along, so do not use it before the release.
 | `AI_PREPARED_ENABLED` | The list "Klaar voor jou" on the start page of the office and on Planning, with a button that prepares a reminder |
 | `OFFICE_REMINDERS_ENABLED` · `OFFICE_REMINDERS_SEND` | Somebody at the office hears about their own list and agenda. The second one really sends |
 | `NIGHTLY_CHECKS_ENABLED` | Looks every night whether hours, rates and invoices add up |
-| `AI_ACTS` | In which parts of the work the assistant may act by itself: planning, hours, money, chefs, clients, office. Only planning has a tool so far (`roster.concept`). A wrong word stops the site from starting |
+| `AI_ACTS` | In which parts of the work the assistant may act by itself: planning, hours, money, chefs, clients, office. Every one of them has tools. A wrong word stops the site from starting |
 
-`AI_TOOL_SEARCH_ENABLED` (Claude looks up tools it seldom needs) is in the settings already, and nothing reads it yet.
+`AI_TOOL_SEARCH_ENABLED` lets Claude look up the tools it seldom needs, which makes a question cheaper. Leave it off until both parts
+of `scripts/eval-ai.mts` were run with it off and on: it may only go on when nothing gets worse.
 
 ---
 

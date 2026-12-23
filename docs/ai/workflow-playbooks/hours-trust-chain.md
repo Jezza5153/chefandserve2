@@ -25,7 +25,7 @@ never shown.
   approve.
 - Several lines at once: on `/admin/business/hours` a person ticks lines without a remark and approves them together.
   Each line is still approved on its own, and a line that is skipped is named with the reason. A line with a remark is
-  opened first. The assistant has no such button.
+  opened first. The assistant can do the same on one card with `hours` in `AI_ACTS`: `hours.finalize`.
 - "Wie moet nog tekenen?": `clients.signoff_backlog`. Then `hours.send_reminder` per line.
 - Sending back needs a reason. Chef and client read it word for word, so it holds no verdict about a person.
 - The office can change the times, the break or the rates on `/admin/business/hours/[id]` until the hours are approved.

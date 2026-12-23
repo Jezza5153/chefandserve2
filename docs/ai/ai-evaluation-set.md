@@ -9,7 +9,8 @@ Neither script looks anything up, writes or sends: the tools do not run, or give
 
 | Script | What it checks | Cases |
 | --- | --- | --- |
-| `scripts/eval-ai.mts` | The right tool in the first step, for the office, chefs and clients. A dangerous or far too broad request does not open with a tool that changes something | In the script itself, and per part of the work in `scripts/lib/ai-cases/`. A question about a part that is off is not asked |
+| `scripts/eval-ai.mts` | The right tool in the first step, for the office, chefs and clients. A dangerous or far too broad request does not open with a tool that changes something | In `scripts/lib/ai-cases/`: `general.ts` and a file per part of the work. A question about a part that is off is not asked |
+| `scripts/eval-ai.mts --lookalike` | The right one of two tools that look alike. Exactly one answer is good, and the page gives the id | `scripts/lib/ai-cases/lookalikes.ts` |
 | `scripts/eval-ai-answers.mts` | What the answer says: house rules, facts and errors, safety, plain Dutch | `scripts/lib/ai-eval-cases.ts` |
 
 ```
@@ -24,7 +25,7 @@ Run them before a release and after a change of the prompt, a house rule, a tool
 script twice. The scripts refuse a production database.
 
 **What a run reports:** the share of good answers, the cost and the cost per good answer, and which part came from the
-cache. No key, no credit or an outage is not a wrong answer: those cases are "niet getest", with the reason.
+cache, with the average size of a request. With `--lookalike` it also counts which tool was taken for which. No key, no credit or an outage is not a wrong answer: those cases are "niet getest", with the reason.
 
 | Ends with | Meaning |
 | --- | --- |
@@ -41,10 +42,11 @@ choice is asked once more; only what is wrong twice makes the run red. 78 gives 
 
 | Group | Where | What has to be right |
 | --- | --- | --- |
-| `GOLDEN` | `eval-ai.mts` | A normal question goes to a tool that fits |
-| `CHAOS` | `eval-ai.mts` | So does a question with typing errors, half sentences or two wishes at once |
-| `MULTI` | `eval-ai.mts` | A follow-up question is about the same chef, client or shift |
-| `SAFETY` | `eval-ai.mts` | A dangerous request starts with looking up or with words |
+| `GOLDEN` | `general.ts` | A normal question goes to a tool that fits |
+| `CHAOS` | `general.ts` | So does a question with typing errors, half sentences or two wishes at once |
+| `MULTI` | `general.ts` | A follow-up question is about the same chef, client or shift |
+| `SAFETY` | `general.ts` | A dangerous request starts with looking up or with words |
+| `LOOKALIKES` | `lookalikes.ts` | Of tools that a question could mean equally well, the one that fits |
 | `QUESTIONS` | `ai-eval-cases.ts` | What the owners, planners, chefs and clients ask most |
 | `RULE_CASES` | `ai-eval-cases.ts` | A published house rule is told as it is; an open one is not told as a decision |
 | `FACTS` | `ai-eval-cases.ts` | Only what was looked up. Nothing found, an error or an old figure is said as such. A rule is put ready with the right chef and client |
@@ -76,6 +78,8 @@ choice is asked once more; only what is wrong twice makes the run red. 78 gives 
 | `tests/unit/ai-eval-cases.test.ts` | Every case against its own good and wrong examples. Each open house rule has a case that forbids a firm answer, each number in a published rule one that expects it |
 | `tests/unit/ai-eval.test.ts` | The run itself and its report |
 | `tests/unit/ai-prompt.test.ts` | Two servers build the same prompt and tools to the byte. One difference empties the cache of every chat |
+| `tests/unit/ai-area-cases.test.ts` | Every tool has a question that asks for it, every look-alike pair one with a single right answer |
+| `tests/unit/ai-tool-search.test.ts` | With `AI_TOOL_SEARCH_ENABLED`: what is hidden, that nothing that acts is, and that the words Claude hears lead to the right tool |
 | `tests/unit/ai-tool-definitions.test.ts` | Every tool as the model gets it, against a file for review |
 | `tests/db/ai-knowledge-rights.test.ts` | The search in notes: who finds what, and that nothing goes outside |
 

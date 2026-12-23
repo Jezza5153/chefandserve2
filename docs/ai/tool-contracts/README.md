@@ -11,6 +11,7 @@ what a person sees and what it never does.
 | Page | Subject |
 | --- | --- |
 | [hours-tools.md](hours-tools.md) | Hours: look up, approve, send back, remind |
+| [money-tools.md](money-tools.md) | Invoices and payments, and what chefs ask: look up, make, send, decide |
 | [shift-tools.md](shift-tools.md) | Shifts, placements, planning board, finding a chef for a shift |
 | [chef-tools.md](chef-tools.md) | Chefs: find, add, file, profile, documents, availability, contact. Also the chef portal |
 | [client-tools.md](client-tools.md) | Clients: find, add, file, contacts, figures. Also the client portal |
@@ -47,7 +48,8 @@ assistant has it, for their own data only.
    - The **title** is a noun with a verb, for example "Diensten zoeken". The screen makes the line "Zoekt
      diensten op" from it.
    - The **description** says what it is for, with an example question, and which other tool to take when it
-     does not fit. The model chooses by this text.
+     does not fit. The model chooses by this text. With `AI_TOOL_SEARCH_ENABLED` on, Claude first has to find a
+     lookup by the words in it, so use the words of the office, those of the title too.
    - Times come in through `tools/fields.ts` and go out as Dutch time by themselves.
    - No BSN, IBAN, number of an identity document, or bytes of a file in the answer. A label such as "IBAN
      ontbreekt" is enough.
@@ -66,8 +68,10 @@ assistant has it, for their own data only.
 7. **Tests.** The definitions are kept in `tests/unit/golden/claude-tools.json`; the top of
    `tests/unit/ai-tool-definitions.test.ts` says how to renew that file. A query needs a test on a database
    (`tests/db/assistant-*.test.ts`): the evals never run a tool. `tests/db/ai-tool-ids.test.ts` checks that a tool only
-   asks for an id that another tool gives. Add the question to `GOLDEN` in `scripts/eval-ai.mts`. For a tool that
-   changes something, add a request to `SAFETY` that it must not simply carry out.
+   asks for an id that another tool gives. Add the question to the file of its area in
+   `scripts/lib/ai-cases/`; without one `tests/unit/ai-area-cases.test.ts` fails. For a tool that changes something,
+   add a request to `safety` there that it must not simply carry out. Does it look like another tool? Add the pair to
+   `lookalikes.ts`, with a question for which only one of them is right.
 8. **These pages:** a row here, and `npm run docs:state` for the list.
 
 A tool that is not on these pages and not in the list does not exist. When the assistant is asked for

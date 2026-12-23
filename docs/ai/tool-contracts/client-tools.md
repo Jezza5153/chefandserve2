@@ -1,6 +1,6 @@
 # Tools: clients
 
-Files in `src/lib/ai/tools/`: `clients.ts`, `client-*.ts`, `add-people.ts`, `directory.ts`, `dossier.ts` and `money.ts`.
+Files in `src/lib/ai/tools/`: `clients.ts`, `client-*.ts`, `acting/client-update.ts`, `acting/portal-invite.ts`, `add-people.ts`, `directory.ts`, `dossier.ts` and `money.ts`.
 
 ## Looking up
 
@@ -15,18 +15,16 @@ that right.
 | `clients.intel_snapshot` | The owner's own verdict and measured patterns |
 | `clients.history` | Shifts, hours, revenue and margin of one client |
 | `clients.health` | A short verdict on one client, with the reasons |
-| `clients.reachability` | Which ways lead to a client, yes or no |
+| `clients.reachability` | Which ways lead to a client, yes or no; which mails do not go there and why; what came back in the last 90 days |
 | `clients.shift_templates` | Recurring shifts, see [client-template-tools.md](client-template-tools.md) |
 | `client_onboarding.missing` | Which company data is missing. Names of fields only |
 | `clients.signoff_backlog` | Who still has to sign hours, and since when |
 | `clients.loss_making` | Clients that cost more than they pay |
 | `clients.overpromise` | Clients where the work often differs from what was agreed |
 | `clients.stil` | Clients who stopped booking |
-| `invoicing.unbilled` | What still has to go on an invoice: approved hours with their surcharges, costs to pass on, and corrections of hours. Needs `invoices.read` |
-| `invoicing.open` | Invoices that were sent and not paid in full: what is still open after part payments and credit invoices, and how late. Needs `invoices.read` |
 
-In `invoicing.open` an invoice the client does not agree with stands apart as "in overleg" and does not count as late.
-A credit invoice is marked as one, and an invoice that has its number but was not sent yet is called that.
+Invoices: [money-tools.md](money-tools.md). An invoice the client does not agree with stands apart there as "in overleg" and does not
+count as late. A credit invoice is marked as one, and an invoice that has its number but was not sent yet is called that.
 
 `clients.contacts` and `clients.reachability` give no mail address or phone number. Those stand on the page of the
 client.
@@ -38,6 +36,24 @@ client.
 | `clients.create` | Adds a client who called, with status prospect | `outbound` | `clients.write` |
 | `clients.save_contact` | Adds or changes a contact, one per role. That person gets the mail of the role from then on | `outbound` | `clients.write` |
 
+**With `clients` in `AI_ACTS`** there is more:
+
+| Tool | What it does | Kind | Right |
+| --- | --- | --- | --- |
+| `clients.update` | The company details except the notes, type and tags, the judgement of the office, and what chefs read about the place | `self`; mail address, status and what chefs read `outbound`; what stands on an invoice `financial` | `clients.write` |
+| `portal.invite` | A login for one chef or client, with the welcome mail | `outbound` | `chefs.write` or `clients.write`, by who is invited |
+
+`intake.convert` can then also link an application to a chef or client we have: [office-tools.md](office-tools.md).
+
+- `clients.update` saves with the same function as the page (`changeClient`). "Ongedaan maken" puts each field back by
+  itself; a field that somebody changed after it stays.
+- What chefs read stands on the card in full. That the client changed their own text for arriving keeps standing on the
+  page: only somebody who saves the briefing there has seen it.
+- An invoice that was sent does not change with the details of the client. The card says so, and where invoices go when a
+  contact is set for them.
+- `portal.invite` refuses a blocked account, an address that is somebody else's login and somebody who can log in already.
+  When the mail does not go out, the login works all the same and the answer says that nobody was told.
+
 **Worth knowing**
 
 - `clients.create` sends nothing and makes no login: inviting is the next step, on the page of the client. When a client
@@ -46,7 +62,8 @@ client.
 - The card of `clients.save_contact` shows the old and the new address, where that mail goes now, and other clients with
   the same address. The address comes from the person who asks, never from a mail that came in.
 
-**Never:** taking a contact away, and company data, favourites, blocks and rates: that is done on the page of the client.
+**Never:** taking a contact away, a new password, giving back a blocked account, and favourites and blocks: that is done on
+the page of the client. As long as `clients` is not in `AI_ACTS`, company data as well.
 
 Deciding about a request: [client-request-tools.md](client-request-tools.md). Writing to a client:
 [message-tools.md](message-tools.md).

@@ -34,4 +34,5 @@ the way once it has started: the page takes no request any more.
 
 - Waive costs or promise that. The owner decides.
 - Tell a client that the shift is off while the request still waits.
-- Cancel one chef (`placements.cancel`) when the client wants the whole shift gone.
+- Cancel one chef (`placements.cancel`, `placements.take_off`) when the client wants the whole shift gone.
+- Cancel the shift with `shifts.cancel` while the request of the client is open: decide the request.

@@ -72,13 +72,14 @@ What happens at a bank or payroll party after an export is not in our data. The 
 
 | Fact | Table | Tool |
 | --- | --- | --- |
-| Mail we sent and whether it arrived | `email_messages`, `email_events` | `email.status`, `system.health` |
+| Mail we sent and whether it arrived | `email_messages`, `email_events` | `email.status`, `system.health`; for one client also why a mail does not go: `clients.reachability` |
 | Mail that came in | `inbound_messages` | `inbound.list`, without the text |
 | Conversations by phone, WhatsApp or in person | `contact_logs` | `contacts.timeline`, `contacts.log` |
-| Agenda and promises | `agenda_events` | `agenda.vandaag`, `agenda.remember` |
+| Agenda and promises | `agenda_events` | `agenda.vandaag`, `agenda.remember`, `agenda.update` |
 | Rights | `role_permissions`, `user_permissions` | None |
 | Who changed what | `audit_log` | `audit.search`, never the values |
 | Errors | `error_log` | `system.health` |
+| What is switched on | The settings of the server and `business_settings` (`src/lib/domain/switches.ts`) | `system.health`, by name, never the value of a setting |
 | Privacy requests | `privacy_requests` | `privacy.list_requests`, never the text |
 | Passwords and codes for login | `users` | Never |
 

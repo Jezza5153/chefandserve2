@@ -18,7 +18,9 @@ off some subjects.
   address and fills in none. A mail from the assistant has no subject of its own, so it goes to the general address and
   not to the contact for planning or invoices.
 - The card shows every address. The person checks it there.
-- "Krijgt dit hotel onze mails wel?": `clients.reachability` says which ways there are and how many addresses.
+- "Krijgt dit hotel onze mails wel?" and "waarom kreeg dit hotel geen mail?": `clients.reachability` says which ways there
+  are, how many addresses, which mails do not go and why (the client switched it off, no address, off for everybody) and
+  what came back.
   `email.status` says whether a mail arrived, but only a super_admin can look that up.
 
 **Never**

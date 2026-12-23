@@ -7,7 +7,8 @@ The flow: [WORKFLOW.md](../../../WORKFLOW.md), §1.6. Tools: [shift-tools.md](..
 | A shift is open | office | `shifts.suggest_chefs`, or `chefs.match_requirement` when the shift is not in the system yet |
 | Propose | office | `placements.propose`: a card with the chef, the shift and who gets a message |
 | Accept or decline | the chef, in the portal | Says whether the answer is there. Everybody at the office who may plan gets a bell of a yes and a no |
-| Confirm | office | `placements.confirm`: a card with a second step, only after the chef accepted |
+| The chef answers by phone | office | "Accepteer" on the page of the shift. With `planning` in `AI_ACTS`: `placements.answer` |
+| Confirm | office | `placements.confirm`: a card with a second step, only after the chef accepted. With `planning` in `AI_ACTS`: `placements.confirm_accepted`, also for several at once |
 | Worked | system or office | `placements.complete` when the system did not do it yet |
 
 **What it says**

@@ -30,7 +30,7 @@ A switch is off until it is `true`, unless the table says otherwise. A setting i
 | `health-check` (route) | every 15 minutes | none here; the alerts: `HEALTH_ALERTS_ENABLED` on Vercel | looks whether something is broken |
 | `shift-reminders` (route) | 7, 22, 37 and 52 past the hour | `SHIFT_REMINDERS_ENABLED` | reminds chefs of their shift |
 | `complete-placements` | every 30 minutes | none | closes shifts that were worked and prepares the hours |
-| `daily-briefing` (route) | every hour | setting `daily_briefing` | the start of the day for the owner, sent at the hour the owner chose |
+| `daily-briefing` (route) | every hour | setting `daily_briefing` | the start of the day for the people chosen in the settings (nobody: the first owner), sent at the hour chosen there |
 | `offer-expiry` (route) | every 6 hours | `OFFER_EXPIRY_SWEEP_ENABLED` | says that a proposal without an answer has run out |
 | `metrics-snapshot` | 00:30 | none | writes down the figures of the day |
 | `backup` | 01:15 | `BACKUP_ENABLED` | see "Backup" |

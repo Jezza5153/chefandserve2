@@ -17,7 +17,8 @@ level and hourly rate are a request that the office decides about. The rest the 
 
 **Something else**
 
-- The office corrects a phone number, name or city itself: `chefs.update_contact`.
+- The office corrects a phone number, name or city itself: `chefs.update_contact`. With `chefs` in `AI_ACTS` it is
+  `chefs.update`, for every field, and `chefs.decide_request` decides about requests, days off and proposals from a CV.
 - Proposals from a CV: `chefs.enrich_from_cv` and `chefs.pending_cv_suggestions`. The office decides on the page of the
   chef, or the chef on `/chef/profile/compleet`. A level that the chef accepts there becomes a request.
 

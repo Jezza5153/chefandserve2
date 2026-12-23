@@ -76,7 +76,9 @@ Each workflow lists: trigger, actors, route flow, state changes, side effects (e
 
 The klant side works the same way: `convertClientSubmission()` creates the klant with
 status `prospect` (audit `clients.create`) or links to one we already have (`intake.linked`). A request that a klant
-sent from the portal never becomes a new klant (error `known_client`): make a shift of it, §1.30. `inviteClientToPortal()` +
+sent from the portal never becomes a new klant (error `known_client`): make a shift of it, §1.30.
+The assistant can do these steps too, each on a card: `intake.convert` (linking with `clients` in `AI_ACTS`), `portal.invite`,
+and `shifts.add` with `requestId`. `inviteClientToPortal()` +
 `activatePortalUser()` run from `/admin/business/clients/[id]`. The klant finishes
 `/client/onboarding`; the office then gets the bell `client_onboarding_completed` (event `client_signal`, Part 4.4).
 
@@ -256,7 +258,8 @@ sends the same mail again until the shift starts, audit `placements.client_confi
 
 - The chef cancels in the portal → §1.27.
 - The office presses **Chef valt uit** on the shift page: `chefValtUit` →
-  `transitionPlacement(newStatus='cancelled')`, audit `placements.chef_valt_uit`. Sick and no-show also write a
+  `chefDropsOut()` in `src/lib/domain/chef-drops-out.ts` → `transitionPlacement(newStatus='cancelled')`, audit
+  `placements.chef_valt_uit`. The assistant uses the same function (`placements.take_off`, with `AI_ACTS`). Sick and no-show also write a
   `chef_events` row; "anders" does not. The chef gets the bell and push `replacement_handover` ("ga niet naar de
   locatie") with `REPLACEMENT_HANDOVER_ENABLED` and a mail with `SHIFT_NEWS_CHEF_ENABLED`; after a no-show the chef
   gets nothing. The klant gets a neutral mail and the bell `chef_unavailable` with `SHIFT_NEWS_CLIENT_ENABLED`. When
@@ -267,7 +270,9 @@ sends the same mail again until the shift starts, audit `placements.client_confi
 - The office cancels the whole shift: `cancelShift` → `cancelShift()` in `src/lib/domain/shift-cancel.ts`, audit
   `shifts.cancelled`. Refused for a finished shift and for one with hours. Chefs who were asked, accepted or confirmed
   get a mail and the bell `shift_cancelled`. The klant gets a mail and the bell `shift_cancelled` with
-  `SHIFT_NEWS_CLIENT_ENABLED`. The page names who was told and who was not: call them.
+  `SHIFT_NEWS_CLIENT_ENABLED`. The page names who was told and who was not: call them. The assistant uses the same
+  function (`shifts.cancel`, with `AI_ACTS`). A new shift that the assistant made by mistake goes back with
+  `takeShiftBack()`: the same audit row with `takenBack`, and nobody hears it, because nobody was asked for it yet.
 - The office changes the shift → §1.11.
 - The klant asks for it → §1.11.
 
@@ -793,6 +798,8 @@ De klant-kant van de uren-keten (payroll = de chef-uitbetaalkant, §1.26). De he
 6. **Terugdraaien.** Een concept: `voidInvoiceAction` → `voidInvoice()`, status `void`, audit `invoices.voided`; het werk is weer vrij. Een uitgegeven factuur kan niet meer worden geannuleerd: `creditAction` → `createCreditInvoice()` (`src/lib/domain/invoice-credit.ts`) maakt een creditfactuur voor alles of voor gekozen regels, met een reden die alleen kantoor leest; audit `invoices.credit_made`. Je verstuurt hem als elke andere, met een nummer in dezelfde reeks. Zodra hij is uitgegeven gaat het openstaande bedrag omlaag, en is het werk weer vrij als je daarvoor koos; na het versturen is zijn status `credit`.
 7. **Klant ziet** `/client/invoices` (alleen `sent`/`paid`/`credit`; eigendom via `clients.userId`). Status + "wat gebeurt er nu?" via `src/lib/invoice-labels.ts` (`invoiceStatusView`; hard rule: geen rauwe status). Met `CLIENT_INVOICE_DETAILS_ENABLED` staat de hele factuur op de pagina, met wat er nog openstaat, en kan de klant de PDF downloaden (`GET /api/invoice/[id]/pdf`).
 
+De assistent gebruikt dezelfde functies met `money` in `AI_ACTS`: `invoices.prepare` (stap 1, met vooraf de bedragen uit `previewInvoices()` in `src/lib/domain/invoice-preview.ts`), `invoices.send` (stap 3) en `invoices.change` (stap 2, 4, 5 en een concept weggooien). Een creditfactuur maakt een mens op de pagina.
+
 Smoke: `scripts/smoke-invoicing.mts`.
 
 ## 1.26 — Hours chain: shift done → signed → approved → payroll (PR-CHEF-1/3/7, was §2.1)
@@ -908,14 +915,16 @@ Payroll page: looking `payroll.read`, the actions `payroll.write`, the CSV `payr
 - `reject` → `rejectHoursRow()` (reason of at least 5 characters, only from `client_signed`) → `admin_rejected`, audit
   `shift_hours.admin_rejected`, bell `hours_rejected_by_admin` + HoursRejectedByAdminEmail to chef and klant
   (`recipientsForClient('hours_admin_rejected')`). The assistant uses the same function.
-- `editHours` → `adminEditHours()`, audit `shift_hours.admin_edited`. Not possible once approved, exported or void. When
+- `editHours` → `adminEditHours()` with a reason, audit `shift_hours.admin_edited`. Not possible once approved, exported or void. When
   the klant signed already and the times, the break or the klant rate change, the klant signs again: the hours go back
   to `submitted`, with the mail and bell of the first time. Unless you write down who of the klant agreed and on which
   day; that stands in the audit row. Filling in a klant rate that was missing asks nothing of the klant.
 - `correctHours` changes hours that are approved or exported → §1.38.
-- `finalizeHours` approves without the klant's signature, through `approveHoursRow()`. `voidHours` (reason of at least
+- `finalizeHours` approves without the klant's signature, through `approveHoursRow()` with a reason of at least 5
+  characters: `shift_hours.unsigned_reason`, on the page and in the audit row. `voidHours` (reason of at least
   3 characters) → `void`, audit `shift_hours.voided`. Refused after export, and while the hours or a correction of them
   are on a live invoice, on an approved invoice of the chef or in a live payroll batch: take them off that first.
+- The assistant uses the same functions with `hours` in `AI_ACTS`: `hours.finalize`, `hours.correct`, `hours.void`.
 
 **Reminders:** `workers/hours-reminders.ts` (daily 09:00) nudges the chef after 24h and 72h, the klant after 5 days
 (the `hours_approval` contact, else `clients.email`, else `billing_email`), and warns the office after 10 days. The
@@ -988,6 +997,10 @@ ADMIN: /admin/business/chefs/[id] → "Wijzigingsverzoeken" section → Goedkeur
 ```
 
 (Mirrors the klant Wijzigingsverzoeken flow §1.10. There is no bell for this flow, only mail.)
+
+**What the office changes itself.** The page of a chef and the assistant (`chefs.update`) save with one function,
+`changeChef()` in `src/lib/domain/chef-edit.ts`; for a client that is `changeClient()` in `client-edit.ts`. Both save only
+what differs, only over what was just read, and write one line in the log with who did it and which fields.
 
 ## 1.29 — AVG consent gate (PR-CHEF-10, was §2.5)
 
@@ -1074,6 +1087,9 @@ wish in the portal request. The flow therefore starts at the request.
     as a reminder. After that a person has to look: bell `invoice.needs_person` → office (event `client_signal`), once in
     30 days per invoice. `?dryRun=1` shows who would get one. With only `INVOICE_REMINDERS_ENABLED` the route is a trial;
     sending also needs `INVOICE_REMINDERS_SEND`.
+    The office can also send the next one by hand: `sendReminderAction` → `sendReminder()`, audit
+    `invoices.reminder_sent`. That works without the settings, from the first day after the due date and also for an
+    invoice that is late for months. The rest is the same, and the job and the button send one mail together.
 12. **Paid.** The office checks the bank and writes down what came in: `addPaymentAction` for an amount, `markPaidAction`
     for all that is open. Nothing open any more → `paid`. Audit `invoices.payment_added`. No mail. There is no link with
     the bank or with accounting software.
@@ -1098,7 +1114,8 @@ For chefs with employment type `zzp` or `both`. Payroll chefs are paid through t
    written reason, which the chef never reads. Rejecting is on the same page, with a reason that the chef does read:
    `decideAction`. Audits `chef_invoice.approved` / `.rejected`, bell `chef_invoice_decision` → chef. An invoice that
    was paid another way is set to `paid` on the list `/admin/business/chef-invoices` (guard `payroll.pay`), but not
-   while it is in a live payment batch.
+   while it is in a live payment batch. With `money` in `AI_ACTS` the assistant can approve or reject too
+   (`payouts.decide`), but never for more than the approved work, and it never pays.
 3. **Office makes a payment batch** on `/admin/business/betalingen` (looking `payroll.read`, actions `payroll.pay`).
    The page lists approved, unpaid chef invoices that are in no live batch, and shows separately which ones cannot be
    paid because the chef has no valid account number. `batchAanmaken` → `maakBetaalbatch()` in
@@ -1174,7 +1191,8 @@ active owner gets the bell `company_account_changed`.
    urgent signal (also needs `SHIFT_SIGNALS_ENABLED`). The emergency drawer closes it:
    `resolveEscalationFromDashboard` or `standDownFromDashboard` (guard `shifts.write`), audits
    `escalation.resolved` and `escalation.stood_down`. Opening one writes no audit row: the `escalations` row is the
-   record.
+   record. The assistant closes one the same way (`escalations.close`, with `AI_ACTS`); undoing that opens it again
+   with `reopenEscalation()`, audit `escalation.reopened`.
 
 **Where it stops today:** making a spoed shift alerts nobody; a chef only sees it after opening `/chef/open`, so
 keep calling or use a group message (§1.35). Only `/admin/business/spoed` sets the emergency mark: a planned shift that
@@ -1441,7 +1459,7 @@ pages says so.
 | `resolveEscalationFromDashboard` / `standDownFromDashboard` | same | shifts.write | UPDATE escalations (§1.33) |
 | `snoozeSignal` / `dismissSignal` | same | cockpit.read | UPSERT dashboard_signal_state |
 | `quickBelofte` | `(admin)/admin/business/page.tsx` | planning.write | INSERT agenda_events |
-| `createAgendaEventAction` / `completeAgendaEventAction` / `cancelAgendaEventAction` / `setChecklistItemAction` | `(admin)/admin/business/agenda/_actions.ts` | cockpit.read | INSERT / UPDATE agenda_events |
+| `createAgendaEventAction` / `completeAgendaEventAction` / `cancelAgendaEventAction` / `reopenAgendaEventAction` / `moveAgendaEventAction` / `setChecklistItemAction` | `(admin)/admin/business/agenda/_actions.ts` | planning.write (reading the page: cockpit.read) | INSERT / UPDATE agenda_events · audit |
 | `proposeFromCockpit` / `confirmFromCockpit` / `autofillFromCockpit` | `(admin)/admin/planning/page.tsx` | shifts.write | same domain functions as the shift page and the planbord |
 | `draftChefAction` / `removeDraftAction` / `clearDraftsAction` / `autofillWeekAction` / `copyLastWeekAction` / `publishWeekAction` / `confirmWeekAction` / `matchesForShiftAction` | `(admin)/admin/business/roster/planbord/actions.ts` | shifts.write | placements (§1.24) |
 | `createTemplate` | `(admin)/admin/business/templates/new/page.tsx` | templates.write | INSERT shift_templates · audit |
@@ -1480,6 +1498,7 @@ pages says so.
 | `settleClaimAction` | same | payroll.write | expense claim "al betaald buiten het systeem", and undoing it (§1.32) |
 | `generateInvoiceAction` / `sendInvoiceAction` / `sentByHandAction` / `voidInvoiceAction` / `creditAction` | `(admin)/admin/business/invoices/actions.ts` | invoices.write | invoices + invoice_lines · klant email for `sendInvoiceAction` (§1.25) |
 | `markPaidAction` / `addPaymentAction` / `reversePaymentAction` | same | invoices.write | invoice_payments · invoices sent ↔ paid (§1.25) |
+| `sendReminderAction` | same | invoices.write | UPDATE invoices · email · notif (§1.30 step 11) |
 | `openDisputeAction` / `closeDisputeAction` / `pauseRemindersAction` | same | invoices.write | UPDATE invoices, holds the reminders back (§1.25) |
 | `addLineAction` / `removeLineAction` / `setOrderNumberAction` | same | invoices.write | invoice_lines + invoice totals · order number (§1.30) |
 | `save` (company details) | `(admin)/admin/business/bedrijfsgegevens/page.tsx` | settings.write | business_settings `company_details` · a new account number: notification to every active owner (§1.25) |
@@ -1639,7 +1658,7 @@ flag again)
 
 | Job | Route | What it does | Switch |
 |---|---|---|---|
-| `daily-briefing` | `/api/cron/daily-briefing` | Morning briefing for one person, the active owner with the oldest account (`firstOwner()`): called every hour, sends from the hour chosen in the settings, once a day. If neither the bell nor the mail arrived it tries again an hour later; if only the mail was refused, the owner has it under the bell and it is not sent again | `/admin/business/instellingen` |
+| `daily-briefing` | `/api/cron/daily-briefing` | Morning briefing for the people chosen on `/admin/business/instellingen`, each with their own agenda and tasks and only what they may see; nobody chosen is the active owner with the oldest account (`morningReaders()`): called every hour, sends from the hour chosen in the settings, once a day. If neither the bell nor the mail arrived it tries again an hour later; if only the mail was refused, the owner has it under the bell and it is not sent again | `/admin/business/instellingen` |
 | `invoice-reminders` | `/api/cron/invoice-reminders` | Payment reminders on working days at 10:00: mail and bell to the klant, bell to the office (`client_signal`) when a person has to look (§1.30 step 11) | `INVOICE_REMINDERS_ENABLED` (trial) · `INVOICE_REMINDERS_SEND` |
 | `onboarding-nudge` | `/api/cron/onboarding-nudge` | Bell to chefs and klanten with missing onboarding fields (a chef is not asked for an ID that waits for the office) + summary to the office (`client_signal`) | `ONBOARDING_NUDGE_ENABLED` |
 | `ai-watchdog` | `/api/cron/ai-watchdog` | Bell to the office about stale shifts and silent chefs (`shift_alert`) and low ratings (`client_signal`) | `AI_WATCHDOG_ENABLED` |
@@ -1796,7 +1815,7 @@ A notification is kept for a year, read or not; then the retention job removes i
 | `rating_pending` | approveHoursRow | /client/shifts/[shiftId]/rate |
 | `client_shift_change_decided` | decideShiftChangeRequest, or saving the shift with the request (§1.11) | /client/shifts/[shiftId] |
 | `request_fulfilled` | markFulfilledByShift, only for a klant with a login (§1.30) | /client/shifts/[shiftId] or /client/requests |
-| `invoice_sent` / `invoice.reminder` | sendInvoice / cron invoice-reminders | /client/invoices/[id] · /client/invoices |
+| `invoice_sent` / `invoice.reminder` | sendInvoice / cron invoice-reminders or the button "Verstuur herinnering" | /client/invoices/[id] · /client/invoices |
 | `client_onboarding_nudge` | cron onboarding-nudge | /client/onboarding |
 
 **Owner / office**
@@ -1825,7 +1844,7 @@ A notification is kept for a year, read or not; then the retention job removes i
 | `onboarding_nudge_summary` | cron onboarding-nudge | `client_signal` | /admin/business |
 | `inbound_message` | inbound mail webhook | the members of the inbox; nobody there: `inbound_message` | /admin/business/berichten |
 | `reminder` | worker reminders (own rules) | whoever the rule names | /admin/business or the chef page |
-| `daily_briefing` | cron daily-briefing | `firstOwner()` | /admin/business |
+| `daily_briefing` | cron daily-briefing | `morningReaders()`: who is chosen in the settings, or else the first owner | /admin/business, without `cockpit.read` /admin/planning |
 | `ai_preplan` | cron ai-preplan | `firstOwner()` | /admin/business/roster/planbord |
 | `ai_memory_proposal` | cron ai-memory-mining | the person whose chat it was, with only the number of proposals | /admin/assistant/geheugen |
 | `watchdog_stale_shift` / `watchdog_silent_chef` / `watchdog_low_rating` | cron ai-watchdog | `shift_alert` · `shift_alert` · `client_signal` | the shift or the chef page |
@@ -2153,8 +2172,8 @@ Shifts and placements
   placement_comments.created · match_intel.upsert
   client_shift_change.change_requested · .cancel_requested · .approved · .rejected
   shift_templates.created · .generated · .exception_added · .exception_removed · .activated · .paused
-  escalation.resolved · escalation.stood_down
-  agenda_event.created · .completed · .cancelled · agenda.quick_belofte
+  escalation.resolved · escalation.stood_down · escalation.reopened
+  agenda_event.created · .completed · .cancelled · .reopened · .moved · .reassigned · .checked · agenda.quick_belofte
   dashboard.signal.snooze · dashboard.signal.dismiss · ratings.created · ratings.internal_created
 
 Hours and money
@@ -2163,7 +2182,7 @@ Hours and money
   payroll_batches.created · payroll_batches.exported · payroll_batches.cancelled
   invoices.generated · .extended · .line_added · .line_removed · .order_number_set · .issued · .sent · .sent_by_hand
   invoices.payment_added · .payment_reversed · .credit_made · .voided
-  invoices.dispute_opened · .dispute_closed · .reminders_paused · .reminders_resumed
+  invoices.dispute_opened · .dispute_closed · .reminder_sent · .reminders_paused · .reminders_resumed
   chef_invoice.submitted · .approved · .rejected · .paid
   betaalbatches.created · .file_generated · .marked_paid · .cancelled
   chef_expense_claim.created · .approved · .rejected · .sell_amount_changed · .settled_outside · .settled_outside_undone

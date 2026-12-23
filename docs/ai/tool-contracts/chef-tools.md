@@ -1,6 +1,6 @@
 # Tools: chefs
 
-Files in `src/lib/ai/tools/`: `chef-*.ts`, `add-people.ts`, `availability.ts`, `directory.ts`, `dossier.ts`,
+Files in `src/lib/ai/tools/`: `chef-*.ts`, `acting/chef-*.ts`, `acting/portal-invite.ts`, `add-people.ts`, `availability.ts`, `directory.ts`, `dossier.ts`,
 `intel.ts`, `onboarding.ts`, `contacts.ts` and `profile-changes.ts`.
 
 ## Looking up
@@ -25,7 +25,7 @@ All of these need `chefs.read`, unless the row says otherwise.
 | `documents.list_for_chef`, `documents.expiring` | Documents and when they expire. Never the file, and of an identity paper not the name of the file either. `documents.expiring` also names chefs of whom only the date is known |
 | `documents.to_review` | Papers that wait for a check by the office, first those of chefs who work within two weeks |
 | `chefs.pending_cv_suggestions` | Proposals from a CV that nobody decided about yet |
-| `chefs.list_profile_changes` | Changes that chefs asked for |
+| `chefs.list_profile_changes` | Changes that chefs asked for, and days off with the shifts they already have on those days |
 | `chefs.at_risk` | Good chefs who fell silent |
 | `chefs.momenten` | Birthdays, anniversaries, milestones |
 | `chefs.uitbetalingen` | Invoices of zzp chefs, holiday pay and expenses that wait. Needs `payroll.read` |
@@ -46,6 +46,22 @@ Ratings: [rating-tools.md](rating-tools.md).
 | `chefs.approve_profile_change`, `chefs.reject_profile_change` | Decides about a change a chef asked for. The chef gets a mail | `outbound` | `chefs.write` |
 | `chefs.send_availability_reminder` | Reminds one chef, or all active chefs, to fill in availability | `outbound` | `reminders.write` |
 
+**With `chefs` in `AI_ACTS`** there is more:
+
+| Tool | What it does | Kind | Right |
+| --- | --- | --- | --- |
+| `chefs.update` | Any field of the form "Bewerken" except the notes, the labels, the judgement of the office and WhatsApp. Takes the place of `chefs.update_contact` | `self`; mail address and status `outbound`; rate `financial` | `chefs.write` |
+| `chefs.decide_request` | Approves or refuses changes a chef asked for, days off, and proposals from a CV. More at once, of one kind. Takes the place of `chefs.approve_profile_change` and `chefs.reject_profile_change` | `outbound` | `chefs.write` |
+
+With `clients` in `AI_ACTS` there is also `portal.invite`, for a chef too: [client-tools.md](client-tools.md).
+
+- `chefs.update` saves with the same function as the page (`changeChef`), so a mistake is refused in the same words, and
+  one mistake saves nothing. "Ongedaan maken" puts each field back by itself; a field that somebody changed after it stays.
+- The card says what does not change with it: a rate on shifts that already stand, the address somebody logs in with, and
+  the shifts of a chef who is paused.
+- Refusing needs a reason, because the chef reads it. A proposal from a CV is refused in silence.
+- Days off: the card names the shifts the chef already has then. Those stay.
+
 **Worth knowing**
 
 - When no chef is named, `onboarding.request_missing` goes to every active chef who still misses something, and
@@ -64,8 +80,8 @@ Ratings: [rating-tools.md](rating-tools.md).
   approved time off are made free again, the answer says so.
 
 **Never:** BSN, IBAN or the number of an identity document, also not in part. The chef fills in BSN and IBAN on
-`/chef/onboarding`; the office only sees whether they are there. A level or rate changes on the page of the chef, or
-by approving a request of the chef. A document is approved or refused on "Documenten te controleren", because somebody
+`/chef/onboarding`; the office only sees whether they are there. As long as `chefs` is not in `AI_ACTS`, a level or rate
+changes on the page of the chef, or by approving a request of the chef. A document is approved or refused on "Documenten te controleren", because somebody
 has to look at it. The assistant cannot archive or remove a chef.
 
 ## The chef portal

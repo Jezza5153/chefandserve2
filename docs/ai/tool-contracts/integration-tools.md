@@ -2,7 +2,7 @@
 
 | Tool | For | Kind | Right |
 | --- | --- | --- | --- |
-| `system.health` | Errors in the platform and when the nightly figures were made | `read` | `integrations.read` |
+| `system.health` | Errors in the platform, when the nightly figures were made, and which features are on, on trial or off | `read` | `integrations.read` |
 | `audit.search` | Who did what and when. Never the changed values | `read` | `audit.read` |
 | `email.status` | Whether one mail arrived | `read` | `emails.read` |
 | `inboxes.list` | Which inboxes there are and who may see them | `read` | `cockpit.read` |
