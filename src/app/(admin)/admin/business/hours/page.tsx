@@ -25,6 +25,7 @@ import {
   hoursRemark,
   type BulkApproval,
 } from "@/lib/domain/hours";
+import { formatDutchDay } from "@/lib/dutch-time";
 import {
   computeChefAmountCents,
   formatEuro,
@@ -187,7 +188,7 @@ export default async function AdminHoursQueuePage({
                     Bedrag chef
                   </th>
                   <th className="px-3 py-3 font-ui text-[10px] uppercase tracking-[0.2em] text-burgundy">
-                    Marge
+                    Tariefmarge
                   </th>
                   <th className="px-3 py-3 font-ui text-[10px] uppercase tracking-[0.2em] text-burgundy">
                     Status
@@ -221,10 +222,7 @@ export default async function AdminHoursQueuePage({
                       <td className="px-3 py-2 text-sm text-ink-900">{chefName}</td>
                       <td className="px-3 py-2 text-sm text-ink-700">{clientName}</td>
                       <td className="px-3 py-2 text-xs text-ink-500">
-                        {new Date(shiftStart).toLocaleDateString("nl-NL", {
-                          day: "numeric",
-                          month: "short",
-                        })}
+                        {formatDutchDay(shiftStart, { day: "numeric", month: "short" })}
                       </td>
                       <td className="px-3 py-2 font-mono text-xs">
                         {formatWorkedMinutes(h.workedMinutes)}

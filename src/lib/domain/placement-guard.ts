@@ -17,6 +17,7 @@ import { clients, placements, shifts } from "@/lib/db/schema";
 import { db } from "@/lib/db/client";
 import type { TxConn } from "@/lib/db/tx";
 import { assertChefsDeployable } from "@/lib/domain/chef-deployability-gate";
+import { formatDutchDay, formatDutchTime } from "@/lib/dutch-time";
 import { env } from "@/lib/env";
 
 type Conn = typeof db | TxConn;
@@ -47,12 +48,8 @@ export async function lockForPlacement(
   await tx.select({ id: shifts.id }).from(shifts).where(eq(shifts.id, on.shiftId)).for("update");
 }
 
-const shortWhen = (start: Date, end: Date) => {
-  const part = (d: Date, options: Intl.DateTimeFormatOptions) =>
-    new Date(d).toLocaleString("nl-NL", { timeZone: "Europe/Amsterdam", ...options });
-  const time: Intl.DateTimeFormatOptions = { hour: "2-digit", minute: "2-digit" };
-  return `${part(start, { weekday: "short", day: "numeric", month: "short" })} ${part(start, time)}–${part(end, time)}`;
-};
+const shortWhen = (start: Date, end: Date) =>
+  `${formatDutchDay(start)} ${formatDutchTime(start)}–${formatDutchTime(end)}`;
 
 /** What stands in the way, per chef. A chef without an entry is free to go. */
 export async function placementBlocks(

@@ -38,6 +38,7 @@ import {
 import { withTx, type TxConn } from "@/lib/db/tx";
 import { CATEGORIE_LABEL, getDoorTeBelastenDeclaraties } from "@/lib/domain/expense-claims";
 import { recipientsForClient } from "@/lib/domain/client-recipients";
+import { amsterdamCalendarDayUTC, amsterdamDayKey, formatDutchDay, getDutchPeriod } from "@/lib/dutch-time";
 import { computeChefAmountCents } from "@/lib/hours-labels";
 import { formatChefRole } from "@/lib/labels";
 import { sendEmail } from "@/lib/email";
@@ -63,10 +64,15 @@ export type GenerateInvoiceResult =
   | { ok: true; status: "empty" }
   | { ok: false; error: string };
 
-/** Normalize any Date to UTC midnight — the period/date columns are mode:"date". */
+/**
+ * The period, issue and due dates of an invoice are calendar days without a time, held as
+ * midnight UTC. A shift is a moment: `amsterdamCalendarDayUTC` gives the day it starts on.
+ */
 function toDateOnly(d: Date): Date {
   return new Date(Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate()));
 }
+
+const keyOfDate = (d: Date) => d.toISOString().slice(0, 10);
 
 /** Add whole days to a UTC-midnight date. */
 function addDays(d: Date, days: number): Date {
@@ -74,7 +80,7 @@ function addDays(d: Date, days: number): Date {
 }
 
 function fmtDateNl(d: Date): string {
-  return d.toLocaleDateString("nl-NL", { day: "numeric", month: "long", year: "numeric" });
+  return formatDutchDay(d, { day: "numeric", month: "long", year: "numeric" });
 }
 
 /** Final hours. Whether payroll already has them makes no difference to the klant. */
@@ -120,17 +126,18 @@ async function computeNextNumber(year: number, conn: TxConn): Promise<string> {
 
 type GenerateInvoiceArgs = {
   clientId: string;
-  periodStart: Date; // inclusive (work on/after this day)
-  periodEnd: Date; // inclusive (work on/before this day)
+  periodStart: Date; // calendar day, inclusive (work on/after this day)
+  periodEnd: Date; // calendar day, inclusive (work on/before this day)
   actorUserId: string;
-  issueDate?: Date; // default today
+  issueDate?: Date; // calendar day, default today
 };
 
 /**
  * Generate (or return the existing) invoice for one klant over a period.
  *
  * Bills all approved shift_hours, exported to payroll or not, whose shift falls in
- * [periodStart, periodEnd] (inclusive, by shift date) and that aren't on a live invoice.
+ * [periodStart, periodEnd] (inclusive, by the Dutch day it starts on) and that aren't on a
+ * live invoice.
  * Returns:
  *   - status:"created" — a fresh draft invoice + its lines + audit.
  *   - status:"exists"  — an invoice already covers this exact (client, period).
@@ -171,11 +178,8 @@ async function findLiveInvoice(clientId: string, periodStart: Date, periodEnd: D
 async function tryGenerateInvoice(args: GenerateInvoiceArgs): Promise<GenerateInvoiceResult> {
   const periodStart = toDateOnly(args.periodStart);
   const periodEnd = toDateOnly(args.periodEnd);
-  const issue = toDateOnly(args.issueDate ?? new Date());
-
-  // Selection window: shifts.startsAt within [periodStart 00:00, periodEnd+1 00:00).
-  const windowStart = periodStart;
-  const windowEndExclusive = addDays(periodEnd, 1);
+  const issue = args.issueDate ? toDateOnly(args.issueDate) : amsterdamCalendarDayUTC(new Date());
+  const startsIn = getDutchPeriod(keyOfDate(periodStart), keyOfDate(periodEnd));
 
   // 1. Idempotency — one LIVE invoice per (client, period).
   const existing = await findLiveInvoice(args.clientId, periodStart, periodEnd);
@@ -205,8 +209,8 @@ async function tryGenerateInvoice(args: GenerateInvoiceArgs): Promise<GenerateIn
       and(
         eq(shiftHours.clientId, args.clientId),
         inArray(shiftHours.status, BILLABLE_STATUSES),
-        gte(shifts.startsAt, windowStart),
-        lt(shifts.startsAt, windowEndExclusive),
+        gte(shifts.startsAt, startsIn.startUtc),
+        lt(shifts.startsAt, startsIn.endUtc),
         isNull(invoiceLines.id), // exclude hours already on an invoice
       ),
     )
@@ -228,7 +232,7 @@ async function tryGenerateInvoice(args: GenerateInvoiceArgs): Promise<GenerateIn
       shiftHoursId: c.hoursId,
       description: `${c.chefName} — ${role} op ${fmtDateNl(shiftStart)}`,
       chefName: c.chefName,
-      shiftDate: toDateOnly(shiftStart),
+      shiftDate: amsterdamCalendarDayUTC(shiftStart),
       workedMinutes: c.workedMinutes,
       rateCents: c.clientRateCents,
       amountCents,
@@ -259,8 +263,8 @@ async function tryGenerateInvoice(args: GenerateInvoiceArgs): Promise<GenerateIn
     resource: "invoices",
     after: {
       clientId: args.clientId,
-      periodStart: periodStart.toISOString().slice(0, 10),
-      periodEnd: periodEnd.toISOString().slice(0, 10),
+      periodStart: startsIn.startKey,
+      periodEnd: startsIn.endKey,
       lineCount: lineValues.length + declaratieRegels.length,
       declaraties: declaratieRegels.length,
       subtotalCents,
@@ -394,7 +398,7 @@ export async function getUnbilledHoursByClient(): Promise<UnbilledClient[]> {
   const map = new Map<string, UnbilledClient>();
   for (const r of rows) {
     const amount = computeChefAmountCents(r.workedMinutes, r.clientRateCents);
-    const day = new Date(r.shiftStart).toISOString().slice(0, 10);
+    const day = amsterdamDayKey(r.shiftStart);
     const cur = map.get(r.clientId);
     if (cur) {
       cur.hoursCount += 1;

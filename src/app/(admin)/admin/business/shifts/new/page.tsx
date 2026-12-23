@@ -2,6 +2,8 @@ import { asc, isNull } from "drizzle-orm";
 import Link from "next/link";
 import { redirect } from "next/navigation";
 
+import { readTypedTime } from "../../typed-time";
+import { AnswerForm } from "@/components/admin/AnswerForm";
 import { db } from "@/lib/db/client";
 import { clients } from "@/lib/db/schema";
 import { createShift as createShiftDomain } from "@/lib/domain/shifts";
@@ -54,12 +56,10 @@ export default async function NewShiftPage({
     .where(isNull(clients.deletedAt))
     .orderBy(asc(clients.companyName));
 
-  async function createShift(formData: FormData) {
+  async function createShift(_previous: string | null, formData: FormData): Promise<string | null> {
     "use server";
     const session = await requirePermission("shifts", "write");
     const clientId = String(formData.get("clientId") ?? "").trim();
-    const startsAtStr = String(formData.get("startsAt") ?? "").trim();
-    const endsAtStr = String(formData.get("endsAt") ?? "").trim();
     const roleNeeded = String(formData.get("roleNeeded") ?? "") as
       | (typeof ROLE_OPTIONS)[number];
     const segment = (String(formData.get("segment") ?? "") || null) as
@@ -73,15 +73,17 @@ export default async function NewShiftPage({
     const notes = String(formData.get("notes") ?? "").trim() || null;
     const chefVisibleNotes = String(formData.get("chefVisibleNotes") ?? "").trim() || null;
 
-    if (!clientId || !startsAtStr || !endsAtStr || !roleNeeded) {
-      throw new Error("Verplichte velden ontbreken");
-    }
+    if (!clientId || !roleNeeded) return "Kies een klant en een rol.";
+    const starts = readTypedTime("Starttijd", String(formData.get("startsAt") ?? ""));
+    if (!starts.at) return starts.error;
+    const ends = readTypedTime("Eindtijd", String(formData.get("endsAt") ?? ""));
+    if (!ends.at) return ends.error;
 
     // Domain extraction (wave PR-8): the UI and the AI tool share ONE createShift().
     const result = await createShiftDomain({
       clientId,
-      startsAt: new Date(startsAtStr),
-      endsAt: new Date(endsAtStr),
+      startsAt: starts.at,
+      endsAt: ends.at,
       roleNeeded,
       segment,
       headcount,
@@ -104,7 +106,7 @@ export default async function NewShiftPage({
       startFlexible: formData.get("startFlexible") === "on" ? true : null,
       createdBy: session.user.id,
     });
-    if (!result.ok) throw new Error(result.error);
+    if (!result.ok) return result.error;
 
     redirect(`/admin/business/shifts/${result.shiftId}`);
   }
@@ -137,7 +139,7 @@ export default async function NewShiftPage({
         </div>
       )}
 
-      <form
+      <AnswerForm
         action={createShift}
         className="mt-8 grid gap-4 rounded-lg border border-ink-200 bg-white p-6 md:grid-cols-2"
       >
@@ -270,7 +272,7 @@ export default async function NewShiftPage({
             Shift opslaan
           </button>
         </div>
-      </form>
+      </AnswerForm>
     </div>
   );
 }

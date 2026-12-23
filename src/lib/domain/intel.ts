@@ -10,12 +10,11 @@
  * Returns plain data (AI-ready: a tool can read these directly). Day-of-week is
  * computed in Europe/Amsterdam so "werkt meestal op zaterdag" is true locally.
  */
-import { and, desc, eq, inArray, isNotNull, ne, sql } from "drizzle-orm";
+import { and, desc, eq, inArray, isNotNull, lte, ne, sql } from "drizzle-orm";
 
 import { db } from "@/lib/db/client";
 import {
   chefs,
-  clientMetricsDaily,
   clients,
   matchIntel,
   placements,
@@ -25,6 +24,8 @@ import {
   type ClientIntel,
 } from "@/lib/db/schema";
 import { getChefClientHistory } from "@/lib/domain/chef-history";
+import { daysAgoISO } from "@/lib/domain/metrics-history";
+import { amsterdamDayKey, amsterdamMidnightUtc, daysBetweenKeys } from "@/lib/dutch-time";
 
 /** FINAL hours = money is real (admin-approved or already exported). */
 const FINAL_HOURS = ["admin_approved", "exported"] as const;
@@ -32,6 +33,11 @@ const FINAL_HOURS = ["admin_approved", "exported"] as const;
 const REAL_PLACEMENTS = ["confirmed", "completed"] as const;
 
 const DAY_LABELS = ["Ma", "Di", "Wo", "Do", "Vr", "Za", "Zo"];
+
+/** Start of the Dutch day `n` days ago, as a query bound. */
+const dayStart = (n: number) => sql`${amsterdamMidnightUtc(daysAgoISO(n)).toISOString()}::timestamptz`;
+/** Calendar days since a moment: a shift of last night was yesterday. */
+const daysSince = (at: string) => daysBetweenKeys(amsterdamDayKey(at), amsterdamDayKey(new Date()));
 
 export type DayStat = { weekday: number; label: string; count: number };
 export type RoleStat = { role: string; count: number };
@@ -129,7 +135,7 @@ export async function getChefPatterns(chefId: string): Promise<ChefPatterns> {
   const [totals] = await db
     .select({
       total: sql<number>`coalesce(sum(${earnExpr}),0)::bigint`,
-      last30: sql<number>`coalesce(sum(case when ${shiftHours.adminApprovedAt} > now() - interval '30 days' then ${earnExpr} else 0 end),0)::bigint`,
+      last30: sql<number>`coalesce(sum(case when ${shiftHours.adminApprovedAt} >= ${dayStart(30)} then ${earnExpr} else 0 end),0)::bigint`,
     })
     .from(shiftHours)
     .where(and(eq(shiftHours.chefId, chefId), inArray(shiftHours.status, [...FINAL_HOURS])));
@@ -192,46 +198,6 @@ export async function getClientPatterns(clientId: string): Promise<ClientPattern
   return { bookingDays, busiestDayLabel, roleMix, repeatChefs };
 }
 
-export type PlatformIntelKpis = {
-  /** Avg klant hours-signing latency (submit → sign), hours, last 90d. */
-  avgSigningHours: number | null;
-  /** Distinct chefs who completed a shift in the last 30 days. */
-  activeChefs30d: number;
-  /** Distinct klanten with a (non-cancelled) shift in the last 30 days. */
-  activeKlanten30d: number;
-};
-
-/** Operator-level "are relationships healthy + responsive?" KPIs. */
-export async function getPlatformIntelKpis(): Promise<PlatformIntelKpis> {
-  const [sign] = await db
-    .select({
-      minutes: sql<number>`coalesce(sum(${clientMetricsDaily.approvalSlaMinutesSum}),0)::bigint`,
-      count: sql<number>`coalesce(sum(${clientMetricsDaily.approvalSlaCount}),0)::bigint`,
-    })
-    .from(clientMetricsDaily)
-    .where(sql`${clientMetricsDaily.snapshotDate} > current_date - 90`);
-  const signCount = Number(sign?.count ?? 0);
-  const avgSigningHours =
-    signCount > 0 ? Math.round((Number(sign?.minutes ?? 0) / signCount / 60) * 10) / 10 : null;
-
-  const [chefsActive] = await db
-    .select({ n: sql<number>`count(distinct ${placements.chefId})::int` })
-    .from(placements)
-    .innerJoin(shifts, eq(shifts.id, placements.shiftId))
-    .where(and(eq(placements.status, "completed"), sql`${shifts.startsAt} > now() - interval '30 days'`));
-
-  const [klantenActive] = await db
-    .select({ n: sql<number>`count(distinct ${shifts.clientId})::int` })
-    .from(shifts)
-    .where(and(ne(shifts.status, "cancelled"), sql`${shifts.startsAt} > now() - interval '30 days'`));
-
-  return {
-    avgSigningHours,
-    activeChefs30d: Number(chefsActive?.n ?? 0),
-    activeKlanten30d: Number(klantenActive?.n ?? 0),
-  };
-}
-
 const DECLINE_LABELS: Record<string, string> = {
   te_ver: "Te ver",
   verkeerd_tijdstip: "Verkeerd tijdstip",
@@ -273,7 +239,7 @@ export type ChefIntelSnapshot = {
   patterns: ChefPatterns;
   /** What they turn down most (preference signal). */
   declineSignals: Array<{ reason: string; label: string; count: number }>;
-  /** Reactivation hint: days since their last confirmed/completed shift. */
+  /** Reactivation hint: days since the last confirmed/completed shift that has started. */
   daysSinceLastWorked: number | null;
 };
 
@@ -292,12 +258,16 @@ export async function getChefIntelSnapshot(chefId: string): Promise<ChefIntelSna
       .select({ d: sql<string | null>`max(${shifts.startsAt})` })
       .from(placements)
       .innerJoin(shifts, eq(shifts.id, placements.shiftId))
-      .where(and(eq(placements.chefId, chefId), inArray(placements.status, [...REAL_PLACEMENTS])))
+      .where(
+        and(
+          eq(placements.chefId, chefId),
+          inArray(placements.status, [...REAL_PLACEMENTS]),
+          lte(shifts.startsAt, new Date()),
+        ),
+      )
       .then((r) => r[0]?.d ?? null),
   ]);
-  const daysSinceLastWorked = lastWorked
-    ? Math.floor((Date.now() - new Date(lastWorked).getTime()) / 86_400_000)
-    : null;
+  const daysSinceLastWorked = lastWorked ? daysSince(lastWorked) : null;
   return { brein: row.intel ?? null, patterns, declineSignals, daysSinceLastWorked };
 }
 
@@ -446,7 +416,7 @@ export async function getReactivationChefs(opts?: {
     .groupBy(chefs.id, chefs.fullName)
     .having(
       and(
-        sql`max(${shifts.startsAt}) < now() - make_interval(days => ${threshold})`,
+        sql`max(${shifts.startsAt}) < ${dayStart(threshold - 1)}`,
         sql`count(*) >= ${minShifts}`,
       ),
     )
@@ -478,9 +448,7 @@ export async function getReactivationChefs(opts?: {
       chefId: c.chefId,
       fullName: c.fullName,
       lastWorkedAt: c.lastWorkedAt ? new Date(c.lastWorkedAt) : null,
-      daysSince: c.lastWorkedAt
-        ? Math.floor((Date.now() - new Date(c.lastWorkedAt).getTime()) / 86_400_000)
-        : 0,
+      daysSince: c.lastWorkedAt ? daysSince(c.lastWorkedAt) : 0,
       completedShifts: Number(c.completedShifts),
     }));
 }
@@ -521,7 +489,7 @@ export async function getQuietClients(opts?: {
     .groupBy(clients.id, clients.companyName)
     .having(
       and(
-        sql`max(${shifts.startsAt}) < now() - make_interval(days => ${threshold})`,
+        sql`max(${shifts.startsAt}) < ${dayStart(threshold - 1)}`,
         sql`count(*) >= ${minShifts}`,
       ),
     )
@@ -532,9 +500,7 @@ export async function getQuietClients(opts?: {
     clientId: r.clientId,
     companyName: r.companyName,
     lastShiftAt: r.lastShiftAt ? new Date(r.lastShiftAt) : null,
-    daysSince: r.lastShiftAt
-      ? Math.floor((Date.now() - new Date(r.lastShiftAt).getTime()) / 86_400_000)
-      : 0,
+    daysSince: r.lastShiftAt ? daysSince(r.lastShiftAt) : 0,
     totalShifts: Number(r.totalShifts),
   }));
 }
@@ -630,7 +596,7 @@ export async function getProvenMatchOpportunities(opts?: {
       and(
         eq(shifts.status, "open"),
         sql`${shifts.startsAt} > now()`,
-        sql`${shifts.startsAt} < now() + make_interval(days => ${horizon})`,
+        sql`${shifts.startsAt} < ${dayStart(-horizon)}`,
       ),
     )
     .orderBy(sql`${shifts.startsAt} asc`)

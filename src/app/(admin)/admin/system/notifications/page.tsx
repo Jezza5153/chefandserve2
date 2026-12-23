@@ -12,6 +12,7 @@ import { redirect } from "next/navigation";
 import { db } from "@/lib/db/client";
 import { recordAuditFromRequest } from "@/lib/audit";
 import { notificationRoutes, users } from "@/lib/db/schema";
+import { formatDutchDay } from "@/lib/dutch-time";
 import {
   ALL_EVENTS,
   EVENT_LABELS,
@@ -204,7 +205,7 @@ export default async function NotificationsPage({
                 </div>
                 {m ? (
                   <p className="text-[11px] text-ink-500">
-                    Laatst bewerkt {new Date(m.updatedAt).toLocaleDateString("nl-NL")}
+                    Laatst bewerkt {formatDutchDay(m.updatedAt, {})}
                     {m.email ? ` door ${m.email}` : ""}
                   </p>
                 ) : (

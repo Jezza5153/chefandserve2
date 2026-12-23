@@ -30,6 +30,7 @@ import {
   type AanmaningKandidaat,
 } from "@/lib/domain/invoice-reminders";
 import { runReminders } from "@/lib/domain/reminder-run";
+import { formatDutchDay } from "@/lib/dutch-time";
 import { sendEmail } from "@/lib/email";
 import { env } from "@/lib/env";
 import { recordEmailMessage } from "@/lib/integrations";
@@ -92,12 +93,7 @@ async function maanAan(k: AanmaningKandidaat): Promise<"sent" | "already" | "fai
 
   const toon = aanmaningToon(k.eerdereAanmaningen + 1);
   const onderwerp = toon.onderwerp(k.nummer);
-  const vervaldatum = new Date(k.vervaldatum).toLocaleDateString("nl-NL", {
-    timeZone: "Europe/Amsterdam",
-    day: "numeric",
-    month: "long",
-    year: "numeric",
-  });
+  const vervaldatum = formatDutchDay(k.vervaldatum, { day: "numeric", month: "long", year: "numeric" });
   const tekst =
     `${toon.opening}\n\n` +
     `Factuur ${k.nummer} van ${euro(k.bedragCents)} verviel op ${vervaldatum} ` +

@@ -8,9 +8,10 @@ import {
   placements,
   shifts,
 } from "@/lib/db/schema";
+import { formatDutchRange } from "@/lib/dutch-time";
 import { formatShiftRole } from "@/lib/labels";
 import { getI18n } from "@/lib/i18n/server";
-import { INTL_TAG, type Locale } from "@/lib/i18n/locales";
+import { INTL_TAG } from "@/lib/i18n/locales";
 import { type Dict } from "@/lib/i18n/get-dict";
 import { requireAuth } from "@/lib/permissions";
 
@@ -63,7 +64,7 @@ export default async function ChefShiftsPage() {
                       {formatShiftRole(shift.roleNeeded)} · {clientName}
                     </h3>
                     <p className="mt-0.5 text-xs text-ink-500">
-                      {formatRange(shift.startsAt, shift.endsAt, locale)}
+                      {formatDutchRange(shift.startsAt, shift.endsAt, undefined, INTL_TAG[locale])}
                       {shift.city && ` · ${shift.city}`}
                     </p>
                   </div>
@@ -76,17 +77,6 @@ export default async function ChefShiftsPage() {
       )}
     </div>
   );
-}
-
-function formatRange(start: Date, end: Date, locale: Locale): string {
-  const tag = INTL_TAG[locale];
-  const s = new Date(start);
-  const e = new Date(end);
-  return `${s.toLocaleDateString(tag, {
-    weekday: "short",
-    day: "numeric",
-    month: "short",
-  })} · ${s.toLocaleTimeString(tag, { hour: "2-digit", minute: "2-digit" })}–${e.toLocaleTimeString(tag, { hour: "2-digit", minute: "2-digit" })}`;
 }
 
 function StatusBadge({ status, t }: { status: string; t: Dict }) {

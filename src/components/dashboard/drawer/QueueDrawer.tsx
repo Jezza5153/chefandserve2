@@ -1,13 +1,16 @@
 import Link from "next/link";
 
 import { logChefContactFromDashboard } from "@/app/(admin)/admin/business/_actions";
-import { asc, desc, eq } from "drizzle-orm";
+import { and, asc, desc, eq, ne } from "drizzle-orm";
 
 import { db } from "@/lib/db/client";
 import { chefs, clients, placements, shiftHours, shifts } from "@/lib/db/schema";
 import { assertChefsDeployable } from "@/lib/domain/chef-deployability-gate";
+import { formatDutchDateTime } from "@/lib/dutch-time";
 import { env } from "@/lib/env";
 import { formatShiftRole } from "@/lib/labels";
+import { hasPermission, requireAuth } from "@/lib/permissions";
+import { whatsAppLink } from "@/lib/phone";
 import { OverrideDeployabilityBlock } from "@/components/OverrideDeployabilityBlock";
 import { confirmFromDashboard, approveHoursFromDashboard } from "@/app/(admin)/admin/business/_actions";
 
@@ -17,14 +20,16 @@ export type QueueKind = "accepted_unconfirmed" | "hours_to_approve" | "proposed_
 const LIMIT = 25;
 
 export async function QueueDrawer({ kind }: { kind: QueueKind }) {
-  if (kind === "accepted_unconfirmed") return <AcceptedUnconfirmed />;
-  if (kind === "hours_to_approve") return <HoursToApprove />;
-  if (kind === "proposed_no_response") return <ProposedNoResponse />;
+  const session = await requireAuth();
+  const mayPlan = await hasPermission(session, "shifts", "write");
+  if (kind === "accepted_unconfirmed") return <AcceptedUnconfirmed mayPlan={mayPlan} />;
+  if (kind === "hours_to_approve") return <HoursToApprove mayApprove={await hasPermission(session, "hours", "approve")} />;
+  if (kind === "proposed_no_response") return <ProposedNoResponse mayPlan={mayPlan} />;
   return <p className="text-sm text-ink-700">Onbekende wachtrij.</p>;
 }
 
 /* ---- accepted, awaiting admin confirmation → Bevestig ---- */
-async function AcceptedUnconfirmed() {
+async function AcceptedUnconfirmed({ mayPlan }: { mayPlan: boolean }) {
   const rows = await db
     .select({
       placementId: placements.id,
@@ -38,7 +43,7 @@ async function AcceptedUnconfirmed() {
     .innerJoin(shifts, eq(shifts.id, placements.shiftId))
     .leftJoin(clients, eq(clients.id, shifts.clientId))
     .leftJoin(chefs, eq(chefs.id, placements.chefId))
-    .where(eq(placements.status, "accepted"))
+    .where(and(eq(placements.status, "accepted"), ne(shifts.status, "cancelled")))
     .orderBy(asc(shifts.startsAt))
     .limit(LIMIT);
 
@@ -47,12 +52,18 @@ async function AcceptedUnconfirmed() {
   // P3a-2: per-row deployability (flag-gated, one batched read). Blocked chefs can't be
   // confirmed one-click → the override-with-reason panel replaces the Bevestig button.
   const gateByChef =
-    env.COMPLIANCE_HARDGATE_ENABLED === "true"
+    mayPlan && env.COMPLIANCE_HARDGATE_ENABLED === "true"
       ? await assertChefsDeployable(rows.map((r) => r.chefId).filter((id): id is string => Boolean(id)))
       : new Map();
 
   return (
-    <Wrap intro="Chef zei ja — bevestig met de klant zodat de dienst rond is.">
+    <Wrap
+      intro={
+        mayPlan
+          ? "Chef zei ja — bevestig met de klant zodat de dienst rond is."
+          : "Chef zei ja. Een collega die diensten mag plannen moet nog bevestigen."
+      }
+    >
       {rows.map((r) => {
         const sub = `${r.companyName ?? "Klant"} · ${formatShiftRole(r.roleNeeded)} · ${dateLabel(r.startsAt)}`;
         const gate = r.chefId ? gateByChef.get(r.chefId) : undefined;
@@ -69,10 +80,12 @@ async function AcceptedUnconfirmed() {
         }
         return (
           <Row key={r.placementId} title={r.chefName ?? "Chef"} sub={sub}>
-            <form action={confirmFromDashboard}>
-              <input type="hidden" name="placementId" value={r.placementId} />
-              <Action>Bevestig</Action>
-            </form>
+            {mayPlan && (
+              <form action={confirmFromDashboard}>
+                <input type="hidden" name="placementId" value={r.placementId} />
+                <Action>Bevestig</Action>
+              </form>
+            )}
           </Row>
         );
       })}
@@ -81,7 +94,7 @@ async function AcceptedUnconfirmed() {
 }
 
 /* ---- client-signed hours → Keur uren ---- */
-async function HoursToApprove() {
+async function HoursToApprove({ mayApprove }: { mayApprove: boolean }) {
   const rows = await db
     .select({
       hoursId: shiftHours.id,
@@ -100,17 +113,25 @@ async function HoursToApprove() {
   if (rows.length === 0) return <Empty>Geen urenbriefjes te keuren.</Empty>;
 
   return (
-    <Wrap intro="Klant heeft getekend — keur de uren zodat ze de loonadministratie in kunnen.">
+    <Wrap
+      intro={
+        mayApprove
+          ? "Klant heeft getekend — keur de uren zodat ze de loonadministratie in kunnen."
+          : "Klant heeft getekend. Een collega die uren mag goedkeuren is aan zet."
+      }
+    >
       {rows.map((r) => (
         <Row
           key={r.hoursId}
           title={r.chefName ?? "Chef"}
           sub={`${r.companyName ?? "Klant"} · ${hoursLabel(r.workedMinutes)} · ${dateLabel(r.startedAt)}`}
         >
-          <form action={approveHoursFromDashboard}>
-            <input type="hidden" name="hoursId" value={r.hoursId} />
-            <Action>Keur uren</Action>
-          </form>
+          {mayApprove && (
+            <form action={approveHoursFromDashboard}>
+              <input type="hidden" name="hoursId" value={r.hoursId} />
+              <Action>Keur uren</Action>
+            </form>
+          )}
         </Row>
       ))}
     </Wrap>
@@ -118,7 +139,7 @@ async function HoursToApprove() {
 }
 
 /* ---- proposed, no chef response → Bekijk (contact/log lands in DASH-5) ---- */
-async function ProposedNoResponse() {
+async function ProposedNoResponse({ mayPlan }: { mayPlan: boolean }) {
   const rows = await db
     .select({
       id: placements.id,
@@ -136,14 +157,20 @@ async function ProposedNoResponse() {
     .innerJoin(shifts, eq(shifts.id, placements.shiftId))
     .leftJoin(clients, eq(clients.id, shifts.clientId))
     .leftJoin(chefs, eq(chefs.id, placements.chefId))
-    .where(eq(placements.status, "proposed"))
+    .where(and(eq(placements.status, "proposed"), ne(shifts.status, "cancelled")))
     .orderBy(desc(placements.proposedAt))
     .limit(LIMIT);
 
   if (rows.length === 0) return <Empty>Geen openstaande voorstellen.</Empty>;
 
   return (
-    <Wrap intro="Voorgesteld, nog geen reactie. Jaag na zonder de lade te verlaten — elke log telt mee in de contact-historie.">
+    <Wrap
+      intro={
+        mayPlan
+          ? "Voorgesteld, nog geen reactie. Jaag na zonder de lade te verlaten — elke log telt mee in de contact-historie."
+          : "Voorgesteld, nog geen reactie van de chef."
+      }
+    >
       {rows.map((r) => (
         <Row key={r.id} title={r.chefName ?? "Chef"} sub={`${r.companyName ?? "Klant"} · ${formatShiftRole(r.roleNeeded)} · ${dateLabel(r.startsAt)}`}>
           {/* DASH-PANIC: the chase loop, in-drawer — the same App/Mail/Log widgets the
@@ -156,9 +183,9 @@ async function ProposedNoResponse() {
                 Bel
               </a>
             )}
-            {r.chefPhone && (
+            {whatsAppLink(r.chefPhone) && (
               <a
-                href={`https://wa.me/${r.chefPhone.replace(/\D/g, "")}`}
+                href={whatsAppLink(r.chefPhone)!}
                 target="_blank"
                 rel="noopener noreferrer"
                 className="rounded-full border border-ink-200 bg-white px-2.5 py-1 font-ui text-[10px] font-medium uppercase tracking-[0.12em] text-ink-700 hover:border-burgundy hover:text-burgundy"
@@ -174,7 +201,7 @@ async function ProposedNoResponse() {
                 Mail
               </a>
             )}
-            {r.chefId && (
+            {mayPlan && r.chefId && (
               <form action={logChefContactFromDashboard} className="flex items-center gap-1">
                 <input type="hidden" name="shiftId" value={r.shiftId} />
                 <input type="hidden" name="chefId" value={r.chefId} />
@@ -193,12 +220,14 @@ async function ProposedNoResponse() {
                 </button>
               </form>
             )}
-            <Link
-              href={`/admin/business/shifts/${r.shiftId}`}
-              className="rounded-full border border-burgundy/40 bg-white px-3.5 py-1.5 font-ui text-[10px] font-medium uppercase tracking-[0.14em] text-burgundy hover:bg-burgundy/5"
-            >
-              Bekijk
-            </Link>
+            {mayPlan && (
+              <Link
+                href={`/admin/business/shifts/${r.shiftId}`}
+                className="rounded-full border border-burgundy/40 bg-white px-3.5 py-1.5 font-ui text-[10px] font-medium uppercase tracking-[0.14em] text-burgundy hover:bg-burgundy/5"
+              >
+                Bekijk
+              </Link>
+            )}
           </span>
         </Row>
       ))}
@@ -241,8 +270,7 @@ function Empty({ children }: { children: React.ReactNode }) {
 }
 
 function dateLabel(d: Date | string): string {
-  const dt = new Date(d);
-  return dt.toLocaleString("nl-NL", { weekday: "short", day: "numeric", month: "short", hour: "2-digit", minute: "2-digit", timeZone: "Europe/Amsterdam" });
+  return formatDutchDateTime(d);
 }
 function hoursLabel(minutes: number): string {
   const h = Math.floor(minutes / 60);

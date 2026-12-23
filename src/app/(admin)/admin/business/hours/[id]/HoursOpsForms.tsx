@@ -2,6 +2,7 @@
 
 import { useState } from "react";
 
+import { AnswerForm, type AnswerAction } from "@/components/admin/AnswerForm";
 import { fieldClass } from "@/components/forms/Fields";
 
 type Action = (formData: FormData) => Promise<void> | void;
@@ -25,7 +26,7 @@ export function HoursCorrectForm({
   adminNotes,
 }: {
   hoursId: string;
-  editAction: Action;
+  editAction: AnswerAction;
   startedAtLocal: string;
   endedAtLocal: string;
   breakMinutes: number;
@@ -46,7 +47,7 @@ export function HoursCorrectForm({
     );
   }
   return (
-    <form action={editAction} className="max-w-xl space-y-4">
+    <AnswerForm action={editAction} className="max-w-xl space-y-4">
       <input type="hidden" name="hoursId" value={hoursId} />
       <p className="font-ui text-[11px] uppercase tracking-[0.18em] text-burgundy">
         Uren corrigeren
@@ -148,7 +149,7 @@ export function HoursCorrectForm({
           Annuleer
         </button>
       </div>
-    </form>
+    </AnswerForm>
   );
 }
 

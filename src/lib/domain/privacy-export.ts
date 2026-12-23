@@ -24,6 +24,7 @@ import {
   recordAuditFromRequest,
   stampFromRequest,
 } from "@/lib/audit";
+import { formatDutchDay } from "@/lib/dutch-time";
 import { withTx } from "@/lib/db/tx";
 import { chefDocuments, chefExpenseClaims, chefInvoices, privacyRequests } from "@/lib/db/schema";
 import {
@@ -192,7 +193,7 @@ function esc(s: unknown): string {
 
 function fmtNl(d: Date | null): string {
   if (!d) return "—";
-  return d.toLocaleDateString("nl-NL", { day: "numeric", month: "long", year: "numeric" });
+  return formatDutchDay(d, { day: "numeric", month: "long", year: "numeric" });
 }
 
 /**

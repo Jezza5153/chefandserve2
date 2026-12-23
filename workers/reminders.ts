@@ -16,7 +16,7 @@
  * Run manually: `npx tsx workers/reminders.ts` (or via supervisor --run-now=reminders).
  */
 
-import { audit, log, sendPlainEmail, sql } from "./_lib";
+import { audit, log, mustBeAbleToMail, sendPlainEmail, sql } from "./_lib";
 
 const ENABLED = process.env.REMINDERS_ENABLED === "true";
 const TZ = "Europe/Amsterdam";
@@ -128,7 +128,7 @@ async function findCandidates(rule: Rule, today: string): Promise<Candidate[]> {
         FROM chef_documents d
         JOIN chefs c ON c.id = d.chef_id
         WHERE d.deleted_at IS NULL AND d.status = 'verified' AND d.type = 'certificate'
-          AND d.expires_at IS NOT NULL AND d.expires_at::date = ${t.iso}::date
+          AND d.expires_at IS NOT NULL AND (d.expires_at AT TIME ZONE ${TZ})::date = ${t.iso}::date
       `) as Array<ChefRow & { doc_id: string }>;
       return rows.map((r) => toCandidate(r, t.iso, `${r.doc_id}:${t.iso}`));
     }
@@ -212,20 +212,11 @@ async function main() {
   const rules = (await sql`SELECT * FROM reminder_rules WHERE enabled = true`) as Rule[];
   log(`reminders: ${rules.length} enabled rule(s); today=${today}`);
 
+  const failed = new Map<string, string>();
   for (const rule of rules) {
     try {
       const candidates = await findCandidates(rule, today);
       for (const c of candidates) {
-        // Idempotency gate: only send if the ledger insert is fresh.
-        const inserted = (await sql`
-          INSERT INTO reminder_sends (rule_id, chef_id, occurrence_key, target_date, channel, recipient_count, status)
-          VALUES (${rule.id}, ${c.chefId}, ${c.occurrenceKey}, ${c.targetDate}::date, ${rule.channel}, 0, 'pending')
-          ON CONFLICT DO NOTHING
-          RETURNING id
-        `) as Array<{ id: string }>;
-        if (inserted.length === 0) continue; // already fired this occurrence
-        const sendId = inserted[0].id;
-
         // Resolve recipients (emails) + in-app user ids.
         const emailSet = new Set<string>();
         for (const e of rule.recipients) emailSet.add(e);
@@ -241,6 +232,19 @@ async function main() {
         const wantsEmail = rule.channel === "email" || rule.channel === "both";
         const wantsInApp = rule.channel === "in_app" || rule.channel === "both";
         const totalRecipients = (wantsEmail ? emails.length : 0) + (wantsInApp ? userIds.length : 0);
+
+        // What is in the ledger is never sent again, so nothing goes in while no mail can leave.
+        if (wantsEmail) mustBeAbleToMail(emails);
+
+        // Idempotency gate: only send if the ledger insert is fresh.
+        const inserted = (await sql`
+          INSERT INTO reminder_sends (rule_id, chef_id, occurrence_key, target_date, channel, recipient_count, status)
+          VALUES (${rule.id}, ${c.chefId}, ${c.occurrenceKey}, ${c.targetDate}::date, ${rule.channel}, 0, 'pending')
+          ON CONFLICT DO NOTHING
+          RETURNING id
+        `) as Array<{ id: string }>;
+        if (inserted.length === 0) continue; // already fired this occurrence
+        const sendId = inserted[0].id;
 
         if (totalRecipients === 0) {
           await sql`UPDATE reminder_sends SET status = 'skipped_empty' WHERE id = ${sendId}`;
@@ -284,6 +288,7 @@ async function main() {
         const emailDelivered = wantsEmail ? emails.length - emailFailures : 0;
         const delivered = emailDelivered + inAppDelivered;
         const status = delivered > 0 ? "sent" : "error";
+        if (emailFailures > 0 && emailDelivered === 0) failed.set(rule.name, "geen enkele mail kon weg");
         await sql`UPDATE reminder_sends
           SET status = ${status}, recipient_count = ${delivered},
               detail = ${JSON.stringify({ emailDelivered, emailFailures, inAppDelivered })}::jsonb
@@ -300,16 +305,19 @@ async function main() {
       await sql`UPDATE reminder_rules SET last_run_at = now() WHERE id = ${rule.id}`;
     } catch (e) {
       log(`reminders: rule '${rule.name}' failed:`, e);
+      failed.set(rule.name, e instanceof Error ? e.message : String(e));
       await audit("reminder.error", "reminder_rules", rule.id, { error: String(e) }).catch(() => {});
     }
   }
 
   log("reminders: done");
+  // The other rules had their turn. Now the health page has to hear that one did not work.
+  if (failed.size > 0) throw new Error([...failed].map(([name, why]) => `${name}: ${why}`).join("; "));
 }
 
 main()
   .then(() => process.exit(0))
   .catch((err) => {
-    console.error("[reminders] FAILED:", err);
+    console.error("[reminders] FAILED:", err instanceof Error ? err.message : err);
     process.exit(1);
   });

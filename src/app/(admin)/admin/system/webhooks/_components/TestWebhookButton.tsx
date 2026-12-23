@@ -2,6 +2,7 @@
 
 import { useState, useTransition } from "react";
 import { useRouter } from "next/navigation";
+import { formatDutchStamp } from "@/lib/dutch-time";
 
 /**
  * Test-webhook button. POSTs a sample Jotform payload to /api/intake/[kind]
@@ -44,7 +45,7 @@ export function TestWebhookButton({
             q9_ervaring: "8",
             q10_specialiteiten: "patisserie, Frans, banketkok",
             q11_talen: "nl, en, fr",
-            q12_notes: `[Webhook test van /admin/system/webhooks · ${new Date().toLocaleString("nl-NL")}]`,
+            q12_notes: `[Webhook test van /admin/system/webhooks · ${formatDutchStamp(new Date())}]`,
           }
         : {
             submissionID: submissionId,
@@ -55,7 +56,7 @@ export function TestWebhookButton({
             q7_stad: "Amsterdam",
             q8_segment: "fine_dining",
             q9_aanvraag: "Souschef nodig voor zaterdagavond, brigade van 4.",
-            q10_notes: `[Webhook test van /admin/system/webhooks · ${new Date().toLocaleString("nl-NL")}]`,
+            q10_notes: `[Webhook test van /admin/system/webhooks · ${formatDutchStamp(new Date())}]`,
           };
 
     try {

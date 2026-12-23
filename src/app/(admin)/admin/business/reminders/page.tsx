@@ -3,6 +3,7 @@ import { desc } from "drizzle-orm";
 import { db } from "@/lib/db/client";
 import { reminderRules } from "@/lib/db/schema";
 import type { ReminderRule } from "@/lib/db/schema";
+import { formatDutchStamp } from "@/lib/dutch-time";
 import { requirePermission } from "@/lib/permissions";
 import { fieldClass as INPUT, btnClass as BTN } from "@/components/forms/Fields";
 
@@ -86,7 +87,7 @@ export default async function RemindersPage({
                     {r.notifySubjectChef ? " · ook de chef zelf" : ""}
                   </p>
                   <p className="mt-0.5 text-[11px] text-ink-400">
-                    {r.lastRunAt ? `Laatst uitgevoerd: ${new Date(r.lastRunAt).toLocaleString("nl-NL")}` : "Nog niet uitgevoerd"}
+                    {r.lastRunAt ? `Laatst uitgevoerd: ${formatDutchStamp(r.lastRunAt)}` : "Nog niet uitgevoerd"}
                   </p>
                 </div>
                 <div className="flex shrink-0 items-center gap-2">

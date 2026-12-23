@@ -10,6 +10,7 @@
  */
 
 import type { ShiftHours } from "@/lib/db/schema";
+import { formatDutchDay } from "@/lib/dutch-time";
 
 export type HoursStatus = ShiftHours["status"];
 
@@ -254,12 +255,7 @@ export function formatWorkedMinutes(workedMinutes: number): string {
 
 /** "dinsdag 10 maart": the day a shift starts in the Netherlands. For mails. */
 export function formatShiftDay(startsAt: Date | string): string {
-  return new Date(startsAt).toLocaleDateString("nl-NL", {
-    weekday: "long",
-    day: "numeric",
-    month: "long",
-    timeZone: "Europe/Amsterdam",
-  });
+  return formatDutchDay(startsAt, { weekday: "long", day: "numeric", month: "long" });
 }
 
 /** Cents → "€230,00" (NL formatting). */

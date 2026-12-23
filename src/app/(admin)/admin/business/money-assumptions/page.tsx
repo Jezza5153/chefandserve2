@@ -10,6 +10,7 @@ import { revalidatePath } from "next/cache";
 import { redirect } from "next/navigation";
 
 import { getMoneyAssumptions, setMoneyAssumptions } from "@/lib/business-settings";
+import { amsterdamDayKey } from "@/lib/dutch-time";
 import { eur } from "@/lib/money";
 import { recordAuditFromRequest } from "@/lib/audit";
 import { requirePermission } from "@/lib/permissions";
@@ -38,13 +39,8 @@ async function save(formData: FormData) {
   }
   const source = String(formData.get("source") ?? "").trim();
   if (source) patch.source = source.slice(0, 500);
-  // Stamp "last verified" to today (Amsterdam) on every save.
-  patch.lastUpdated = new Intl.DateTimeFormat("en-CA", {
-    timeZone: "Europe/Amsterdam",
-    year: "numeric",
-    month: "2-digit",
-    day: "2-digit",
-  }).format(new Date());
+  // Stamp "last verified" to today on every save.
+  patch.lastUpdated = amsterdamDayKey(new Date());
 
   await setMoneyAssumptions(patch, session.user.id);
   await recordAuditFromRequest({

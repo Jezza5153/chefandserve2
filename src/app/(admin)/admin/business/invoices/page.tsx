@@ -12,6 +12,7 @@ import Link from "next/link";
 import { db } from "@/lib/db/client";
 import { clients, invoices } from "@/lib/db/schema";
 import { getDebiteurenOuderdom, ouderdomSamenvatting } from "@/lib/domain/invoice-aging";
+import { amsterdamDayKey, formatDutchDay, getDutchMonthRange, shiftMonthKey } from "@/lib/dutch-time";
 import { formatEuro } from "@/lib/hours-labels";
 import { invoiceStatusView, invoiceToneClasses } from "@/lib/invoice-labels";
 import { hasPermission, requirePermission } from "@/lib/permissions";
@@ -24,11 +25,7 @@ export const metadata = { title: "Facturen", robots: { index: false } };
 export const dynamic = "force-dynamic";
 
 function fmtDate(d: Date | string): string {
-  return new Date(d).toLocaleDateString("nl-NL", {
-    day: "numeric",
-    month: "short",
-    year: "numeric",
-  });
+  return formatDutchDay(d, { day: "numeric", month: "short", year: "numeric" });
 }
 
 export default async function InvoicesPage({
@@ -45,13 +42,7 @@ export default async function InvoicesPage({
     : null;
 
   // Period default: last calendar month (same convention as payroll).
-  const now = new Date();
-  const defaultStart = new Date(now.getFullYear(), now.getMonth() - 1, 1)
-    .toISOString()
-    .slice(0, 10);
-  const defaultEnd = new Date(now.getFullYear(), now.getMonth(), 0)
-    .toISOString()
-    .slice(0, 10);
+  const lastMonth = getDutchMonthRange(shiftMonthKey(amsterdamDayKey(new Date()).slice(0, 7), -1));
 
   const clientRows = await db
     .select({ id: clients.id, companyName: clients.companyName })
@@ -138,7 +129,7 @@ export default async function InvoicesPage({
                 type="date"
                 name="periodStart"
                 required
-                defaultValue={defaultStart}
+                defaultValue={lastMonth.startKey}
                 className="rounded border border-ink-200 bg-white px-3 py-2 font-mono text-sm text-ink-900 focus:border-burgundy focus:outline-none focus:ring-1 focus:ring-burgundy"
               />
             </label>
@@ -150,7 +141,7 @@ export default async function InvoicesPage({
                 type="date"
                 name="periodEnd"
                 required
-                defaultValue={defaultEnd}
+                defaultValue={lastMonth.endKey}
                 className="rounded border border-ink-200 bg-white px-3 py-2 font-mono text-sm text-ink-900 focus:border-burgundy focus:outline-none focus:ring-1 focus:ring-burgundy"
               />
             </label>

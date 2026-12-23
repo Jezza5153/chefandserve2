@@ -14,6 +14,7 @@ import {
   convertChefSubmission,
   convertClientSubmission,
 } from "@/lib/domain/conversions";
+import { formatDutchDateTime, formatDutchStamp } from "@/lib/dutch-time";
 import { createNotification } from "@/lib/integrations";
 import { isErasedResubmission } from "@/lib/domain/privacy-subject";
 import { requirePermission } from "@/lib/permissions";
@@ -294,13 +295,10 @@ export default async function InboxDetailPage({
           </h1>
           <p className="mt-1 text-xs text-ink-500">
             Ontvangen{" "}
-            {new Date(row.createdAt).toLocaleString("nl-NL", {
-              dateStyle: "short",
-              timeStyle: "short",
-            })}{" "}
+            {formatDutchDateTime(row.createdAt, { dateStyle: "short" })}{" "}
             · via {row.source}
             {row.triagedAt &&
-              ` · in behandeling sinds ${new Date(row.triagedAt).toLocaleString("nl-NL")}`}
+              ` · in behandeling sinds ${formatDutchStamp(row.triagedAt)}`}
           </p>
         </div>
         <StatusBadge status={row.status} />

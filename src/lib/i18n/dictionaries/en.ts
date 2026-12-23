@@ -65,6 +65,7 @@ export const en: Dict = {
     last30: "Last 30 days",
     last30Sub: "recently approved",
     forecastLabel: "Expected · next {days} days",
+    forecastWeek: "week of {date}",
     forecastEmpty:
       "No confirmed shifts scheduled yet. Once you're rostered, you'll see what you expect to earn here.",
     forecastDisclaimer:
@@ -222,9 +223,22 @@ export const en: Dict = {
     reviewIssuePlaceholder: "e.g. they had me work longer, no break possible",
     reviewSubmit: "Send",
     reviewThanks: "✓ Thanks for your feedback — this helps us pick better shifts.",
-    errBadTimes: "End time must be later than start time.",
+    errBadTimes:
+      "End time must be later than start time. Did you work past midnight? Then choose the next day for the end.",
+    errSkippedTime:
+      "{time} does not exist on {date}: at 02:00 the clock goes forward one hour. Choose a time before 02:00 or from 03:00.",
     errBreakTooLong: "A break can't be longer than your total working time.",
     errStale: "The status changed in the meantime — refresh the page.",
+    timeline: {
+      chef_submit: "Filled in by chef",
+      client_sign: "Client approval",
+      admin_approve: "Chef & Serve approval",
+      exported: "Preparing payout",
+      paid: "Paid out",
+      waiting: "waiting",
+      sentBack: "sent back",
+      later: "later",
+    },
   },
   money: {
     eyebrow: "Money",

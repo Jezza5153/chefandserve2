@@ -14,6 +14,7 @@ import Link from "next/link";
 import { db } from "@/lib/db/client";
 import { payrollBatches } from "@/lib/db/schema";
 import { getPayrollPreview, parsePayrollPeriod, type PayrollHours } from "@/lib/domain/payroll";
+import { amsterdamDayKey, formatDutchDay, getDutchMonthRange, shiftMonthKey } from "@/lib/dutch-time";
 import { formatEuro } from "@/lib/hours-labels";
 import { hasPermission, requirePermission } from "@/lib/permissions";
 
@@ -35,17 +36,11 @@ export default async function PayrollPage({
   const sp = await searchParams;
 
   // Period default: last calendar month
-  const now = new Date();
-  const defaultStart = new Date(now.getFullYear(), now.getMonth() - 1, 1)
-    .toISOString()
-    .slice(0, 10);
-  const defaultEnd = new Date(now.getFullYear(), now.getMonth(), 0)
-    .toISOString()
-    .slice(0, 10);
+  const lastMonth = getDutchMonthRange(shiftMonthKey(amsterdamDayKey(new Date()).slice(0, 7), -1));
 
   const asked = parsePayrollPeriod(sp.van ?? "", sp.tot ?? "");
-  const start = asked ? sp.van! : defaultStart;
-  const end = asked ? sp.tot! : defaultEnd;
+  const start = asked ? sp.van! : lastMonth.startKey;
+  const end = asked ? sp.tot! : lastMonth.endKey;
 
   const { included, toChoose, ownInvoice } = await getPayrollPreview(
     parsePayrollPeriod(start, end)!,
@@ -72,8 +67,8 @@ export default async function PayrollPage({
   const flashErr =
     sp.error === "no-rows"
       ? "Geen uren om klaar te zetten in die periode. Ze zitten al in een andere batch, of je hebt nog niets gekozen."
-      : sp.error === "missing-dates"
-        ? "Vul beide datums in."
+      : sp.error === "missing-dates" || ((sp.van || sp.tot) && !asked)
+        ? "Deze periode kan niet: een datum ontbreekt of bestaat niet, of de laatste dag ligt voor de eerste. Hieronder staat vorige maand. Kies de datums opnieuw."
         : sp.error === "stale"
           ? "Batch is in de tussentijd al veranderd."
           : sp.error === "hours-changed"
@@ -226,11 +221,11 @@ export default async function PayrollPage({
               >
                 <div className="min-w-0">
                   <p className="font-serif text-base text-ink-900">
-                    Batch · {formatDate(b.periodStart)} – {formatDate(b.periodEnd)}
+                    Batch · {formatPeriodDay(b.periodStart)} – {formatPeriodDay(b.periodEnd)}
                   </p>
                   <p className="mt-1 text-xs text-ink-500">
                     {b.rowCount ?? 0} regels · Chef {formatEuro(b.totalChefCostCents ?? 0)}{" "}
-                    · Klant {formatEuro(b.totalClientRevenueCents ?? 0)} · Marge{" "}
+                    · Klant {formatEuro(b.totalClientRevenueCents ?? 0)} · Tariefmarge{" "}
                     {formatEuro(b.totalMarginCents ?? 0)}
                   </p>
                   {b.exportedAt ? (
@@ -318,9 +313,8 @@ function BatchStatusBadge({ status }: { status: string }) {
 }
 
 function formatDate(d: Date | string): string {
-  return new Date(d).toLocaleDateString("nl-NL", {
-    day: "numeric",
-    month: "short",
-    year: "numeric",
-  });
+  return formatDutchDay(d, { day: "numeric", month: "short", year: "numeric" });
 }
+
+/** A day of a batch period is held in UTC; the last day of an older batch as 23:59 of that day. */
+const formatPeriodDay = (d: Date) => formatDate(d.toISOString().slice(0, 10));

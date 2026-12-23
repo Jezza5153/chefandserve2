@@ -14,13 +14,15 @@ import Link from "next/link";
 import { redirect } from "next/navigation";
 import { and, eq, isNull } from "drizzle-orm";
 
+import { readTypedTime } from "../typed-time";
+import { AnswerForm } from "@/components/admin/AnswerForm";
 import { db } from "@/lib/db/client";
 import { clients } from "@/lib/db/schema";
 import { createShift, SHIFT_ROLE_VALUES, type ShiftRole } from "@/lib/domain/shifts";
 import { formatChefRole } from "@/lib/labels";
 import { requirePermission } from "@/lib/permissions";
 import { fieldClass } from "@/components/forms/Fields";
-import { amsterdamDayKey, amsterdamMidnightUtc } from "@/lib/roster-format";
+import { addDaysToKey, amsterdamDayKey } from "@/lib/dutch-time";
 
 export const metadata = { title: "Spoed" };
 export const dynamic = "force-dynamic";
@@ -36,7 +38,7 @@ export default async function SpoedPage() {
 
   const todayKey = amsterdamDayKey(new Date());
 
-  async function createSpoed(formData: FormData) {
+  async function createSpoed(_previous: string | null, formData: FormData): Promise<string | null> {
     "use server";
     const session = await requirePermission("shifts", "write");
     const clientId = String(formData.get("clientId") ?? "").trim();
@@ -45,35 +47,26 @@ export default async function SpoedPage() {
     const startTime = String(formData.get("startTime") ?? "").trim();
     const endTime = String(formData.get("endTime") ?? "").trim();
 
-    if (!clientId || !roleNeeded || !/^\d{4}-\d{2}-\d{2}$/.test(date) || !/^\d{2}:\d{2}$/.test(startTime) || !/^\d{2}:\d{2}$/.test(endTime)) {
-      redirect("/admin/business/spoed?err=1");
-    }
-    // Amsterdam wall-clock → UTC instant, DST-correct: anchor on the existing
-    // amsterdamMidnightUtc helper and add the wall-clock offset. (A hardcoded
-    // +02:00 would be wrong from late October to late March. Only a shift that
-    // straddles the 02:00 DST switch itself — twice a year — can be 1h off.)
-    const wall = (t: string) => {
-      const [h, m] = t.split(":").map(Number);
-      return h! * 3600e3 + m! * 60e3;
-    };
-    const midnight = amsterdamMidnightUtc(date).getTime();
-    const startsAt = new Date(midnight + wall(startTime));
-    // An end before the start means "past midnight" → roll to the next day.
-    let endsAt = new Date(midnight + wall(endTime));
-    if (endsAt <= startsAt) endsAt = new Date(endsAt.getTime() + 24 * 3600e3);
+    if (!clientId || !roleNeeded) return "Kies een klant en een rol.";
+    const starts = readTypedTime("Van", `${date}T${startTime}`);
+    if (!starts.at) return starts.error;
+    // An end before the start means "past midnight" → the next day.
+    const endDate = endTime > startTime ? date : addDaysToKey(date, 1);
+    const ends = readTypedTime("Tot", `${endDate}T${endTime}`);
+    if (!ends.at) return ends.error;
 
     const client = clientList.find((c) => c.id === clientId);
     const result = await createShift({
       clientId,
-      startsAt,
-      endsAt,
+      startsAt: starts.at,
+      endsAt: ends.at,
       roleNeeded,
       headcount: 1,
       city: client?.city ?? null,
       isEmergency: true,
       createdBy: session.user.id,
     });
-    if (!result.ok) redirect("/admin/business/spoed?err=1");
+    if (!result.ok) return result.error;
 
     // Straight into the panic toolkit — not the shift page.
     redirect(`/admin/business?drawer=open-shift&shiftId=${result.shiftId}`);
@@ -98,7 +91,7 @@ export default async function SpoedPage() {
           Er zijn nog geen actieve klanten.
         </div>
       ) : (
-        <form action={createSpoed} className="mt-6 grid gap-4 rounded-xl border border-ink-200 bg-white p-6">
+        <AnswerForm action={createSpoed} className="mt-6 grid gap-4 rounded-xl border border-ink-200 bg-white p-6">
           <label className="block">
             <span className="font-ui text-[10px] uppercase tracking-[0.15em] text-ink-500">Voor wie</span>
             <select name="clientId" required className={`${fieldClass} mt-1`} defaultValue="">
@@ -139,7 +132,7 @@ export default async function SpoedPage() {
           <p className="text-center text-[11px] text-ink-500">
             Eindtijd vóór de starttijd? Dan rekenen we tot ná middernacht.
           </p>
-        </form>
+        </AnswerForm>
       )}
     </div>
   );

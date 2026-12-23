@@ -25,6 +25,7 @@ import {
   disablePortalUser,
   inviteClientToPortal,
 } from "@/lib/domain/portal-invites";
+import { formatDutchDay } from "@/lib/dutch-time";
 import { requirePermission } from "@/lib/permissions";
 import { DetailShell } from "@/components/ui/DetailShell";
 import { BasicsForm } from "./_components/BasicsForm";
@@ -339,9 +340,7 @@ export default async function ClientDetailPage({
       ) : null}
       <p className="mt-1 text-xs text-ink-500">
         Toegevoegd{" "}
-        {new Date(client.joinedAt).toLocaleDateString("nl-NL", {
-          dateStyle: "long",
-        })}
+        {formatDutchDay(client.joinedAt, { dateStyle: "long" })}
         {sourceSubmission && (
           <>
             {" · "}

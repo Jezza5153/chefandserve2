@@ -18,6 +18,7 @@ import { drizzle } from "drizzle-orm/neon-http";
 import { neon } from "@neondatabase/serverless";
 
 import { clearDemoData, DEMO_MARKER } from "@/lib/domain/demo-data";
+import { addDaysToKey, amsterdamDayKey, parseDutchDateTime } from "@/lib/dutch-time";
 
 import { chefs, clients, clientSubmissions, placements, ratings, shiftHours, shifts, users } from "./schema";
 
@@ -27,23 +28,11 @@ if (!DB_URL) throw new Error("DATABASE_URL_UNPOOLED or DATABASE_URL required");
 const dbClient = drizzle(neon(DB_URL));
 
 /* ----- Amsterdam date helpers (for the rich roster spread) --------------- */
-const AMS_OFFSET = 2; // CEST (summer); demo data only, exactness not critical
-const todayKey = new Intl.DateTimeFormat("en-CA", {
-  timeZone: "Europe/Amsterdam",
-  year: "numeric",
-  month: "2-digit",
-  day: "2-digit",
-}).format(new Date());
+const todayKey = amsterdamDayKey(new Date());
 const monthPrefix = todayKey.slice(0, 7);
-function addDays(key: string, n: number): string {
-  const [y, mo, d] = key.split("-").map(Number);
-  const dt = new Date(Date.UTC(y, mo - 1, d, 12) + n * 86_400_000);
-  return `${dt.getUTCFullYear()}-${String(dt.getUTCMonth() + 1).padStart(2, "0")}-${String(dt.getUTCDate()).padStart(2, "0")}`;
-}
 /** A Date at the given Amsterdam wall-clock hour on `dayKey`. */
-function at(dayKey: string, h: number, m = 0): Date {
-  const [y, mo, d] = dayKey.split("-").map(Number);
-  return new Date(Date.UTC(y, mo - 1, d, h - AMS_OFFSET, m));
+function at(dayKey: string, h: number): Date {
+  return parseDutchDateTime(dayKey, `${String(h).padStart(2, "0")}:00`)!;
 }
 const monthDay = (d: number) => `${monthPrefix}-${String(d).padStart(2, "0")}`;
 
@@ -237,11 +226,11 @@ async function seedDemo() {
     { c: 1, day: t, sh: 11, eh: 15, role: "chef_de_partie", hc: 1, segment: "hotel", fill: { prop: [4] } },
     { c: 1, day: t, sh: 18, eh: 23, role: "sous_chef", hc: 2, segment: "hotel", fill: { conf: [2], acc: [5] } },
     { c: 2, day: t, sh: 20, eh: 23, role: "patissier", hc: 1, segment: "fine_dining", fill: { conf: [3] } },
-    { c: 0, day: addDays(t, -2), sh: 17, eh: 23, role: "sous_chef", hc: 2, fill: { conf: [0, 1] } },
-    { c: 1, day: addDays(t, -1), sh: 8, eh: 12, role: "chef_de_partie", hc: 2, fill: { conf: [6] } },
-    { c: 3, day: addDays(t, -1), sh: 18, eh: 23, role: "chef_de_cuisine", hc: 2, fill: { conf: [2, 7] } },
-    { c: 2, day: addDays(t, 1), sh: 17, eh: 23, role: "sous_chef", hc: 2, fill: { conf: [3], acc: [4] } },
-    { c: 3, day: addDays(t, 1), sh: 11, eh: 15, role: "chef_de_partie", hc: 1, fill: {} },
+    { c: 0, day: addDaysToKey(t, -2), sh: 17, eh: 23, role: "sous_chef", hc: 2, fill: { conf: [0, 1] } },
+    { c: 1, day: addDaysToKey(t, -1), sh: 8, eh: 12, role: "chef_de_partie", hc: 2, fill: { conf: [6] } },
+    { c: 3, day: addDaysToKey(t, -1), sh: 18, eh: 23, role: "chef_de_cuisine", hc: 2, fill: { conf: [2, 7] } },
+    { c: 2, day: addDaysToKey(t, 1), sh: 17, eh: 23, role: "sous_chef", hc: 2, fill: { conf: [3], acc: [4] } },
+    { c: 3, day: addDaysToKey(t, 1), sh: 11, eh: 15, role: "chef_de_partie", hc: 1, fill: {} },
   ];
   const monthPlan: Array<[number, number, number, number, number]> = [
     [3, 0, 2, 2, 0], [5, 1, 2, 1, 0], [7, 2, 1, 1, 0], [9, 3, 3, 2, 1],
@@ -325,7 +314,7 @@ async function seedDemo() {
     [24, 0, 7, "chef_de_partie", "admin_approved"],
   ];
   const pastShiftRows = pastSpecs.map(([daysAgo, cidx, , role]) => {
-    const dk = addDays(t, -daysAgo);
+    const dk = addDaysToKey(t, -daysAgo);
     const [clientRateCents, chefRateCents] = RATES[role] ?? [4000, 2900];
     return {
       clientId: cl[cidx].id,
@@ -345,7 +334,7 @@ async function seedDemo() {
   const pastShifts = await dbClient.insert(shifts).values(pastShiftRows).returning({ id: shifts.id });
 
   const pastPlaceRows = pastSpecs.map(([daysAgo, , chidx], i) => {
-    const dk = addDays(t, -daysAgo);
+    const dk = addDaysToKey(t, -daysAgo);
     return {
       shiftId: pastShifts[i].id,
       chefId: ch[chidx].id,
@@ -360,7 +349,7 @@ async function seedDemo() {
   const pastPlacements = await dbClient.insert(placements).values(pastPlaceRows).returning({ id: placements.id });
 
   const hoursRows = pastSpecs.map(([daysAgo, cidx, chidx, role, hstatus], i) => {
-    const dk = addDays(t, -daysAgo);
+    const dk = addDaysToKey(t, -daysAgo);
     const [clientRateCents, chefRateCents] = RATES[role] ?? [4000, 2900];
     const end = at(dk, 23);
     return {
@@ -416,7 +405,7 @@ async function seedDemo() {
     roleRequested: "sous_chef",
     segment: "hotel",
     headcount: 2,
-    dateNeeded: addDays(t, 9),
+    dateNeeded: addDaysToKey(t, 9),
     status: "triaged",
     rawPayload: { demo: true },
     notes: DEMO_MARKER,

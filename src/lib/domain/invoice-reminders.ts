@@ -20,15 +20,16 @@
  * Switched on with INVOICE_REMINDERS_ENABLED; sends only with INVOICE_REMINDERS_SEND as well
  * (`./reminder-run`).
  */
-import { and, eq, isNull, lt, or, sql } from "drizzle-orm";
+import { and, eq, isNull, lt, lte, or, sql } from "drizzle-orm";
 
 import { db } from "@/lib/db/client";
 import { clients, invoices } from "@/lib/db/schema";
 import { dagenTeLaat } from "@/lib/domain/invoice-aging";
+import { addDaysToKey, amsterdamDayKey, amsterdamMidnightUtc } from "@/lib/dutch-time";
 
 /** Days past the due date before the first reminder. Not the same day — that reads as distrust. */
 export const EERSTE_AANMANING_NA_DAGEN = 3;
-/** Minimum gap between two reminders for the same invoice. */
+/** Minimum gap between two reminders for the same invoice, in calendar days. */
 export const HERHAAL_NA_DAGEN = 7;
 /** After this many reminders a person takes over. */
 export const MAX_AANMANINGEN = 3;
@@ -54,6 +55,12 @@ export function remindersEnabled(): boolean {
   return process.env.INVOICE_REMINDERS_ENABLED === "true";
 }
 
+/** Never chased, or last chased on a day long enough ago. */
+function magWeer(nu: Date) {
+  const eersteTeRecenteDag = addDaysToKey(amsterdamDayKey(nu), 1 - HERHAAL_NA_DAGEN);
+  return or(isNull(invoices.lastReminderAt), lt(invoices.lastReminderAt, amsterdamMidnightUtc(eersteTeRecenteDag)));
+}
+
 /**
  * Which invoices are due a reminder right now.
  *
@@ -61,8 +68,8 @@ export function remindersEnabled(): boolean {
  * anything — the same preview-before-act shape as the group message.
  */
 export async function getAanmaningKandidaten(nu: Date = new Date()): Promise<AanmaningKandidaat[]> {
-  const eersteGrens = new Date(nu.getTime() - EERSTE_AANMANING_NA_DAGEN * 86_400_000);
-  const herhaalGrens = new Date(nu.getTime() - HERHAAL_NA_DAGEN * 86_400_000);
+  // A due date is a calendar day, held as midnight UTC.
+  const vervallenTot = new Date(addDaysToKey(amsterdamDayKey(nu), -EERSTE_AANMANING_NA_DAGEN));
 
   const rows = (await db
     .select({
@@ -79,9 +86,8 @@ export async function getAanmaningKandidaten(nu: Date = new Date()): Promise<Aan
     .where(
       and(
         eq(invoices.status, "sent"),
-        lt(invoices.dueDate, eersteGrens),
-        // Never chased, or last chased long enough ago.
-        or(isNull(invoices.lastReminderAt), lt(invoices.lastReminderAt, herhaalGrens)),
+        lte(invoices.dueDate, vervallenTot),
+        magWeer(nu),
       ),
     )
     .orderBy(invoices.dueDate)) as {
@@ -111,7 +117,6 @@ export async function getAanmaningKandidaten(nu: Date = new Date()): Promise<Aan
  * write would let two runs both decide to send.
  */
 export async function claimAanmaning(invoiceId: string, nu: Date = new Date()): Promise<boolean> {
-  const herhaalGrens = new Date(nu.getTime() - HERHAAL_NA_DAGEN * 86_400_000);
   const geclaimd = await db
     .update(invoices)
     .set({
@@ -123,7 +128,7 @@ export async function claimAanmaning(invoiceId: string, nu: Date = new Date()): 
       and(
         eq(invoices.id, invoiceId),
         eq(invoices.status, "sent"),
-        or(isNull(invoices.lastReminderAt), lt(invoices.lastReminderAt, herhaalGrens)),
+        magWeer(nu),
         lt(invoices.reminderCount, MAX_AANMANINGEN),
       ),
     )

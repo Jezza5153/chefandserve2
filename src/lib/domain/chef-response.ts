@@ -17,6 +17,7 @@ import { recipientsForClient } from "@/lib/domain/client-recipients";
 import { addPlacementComment } from "@/lib/domain/comments";
 import { lockForPlacement, placementBlocks } from "@/lib/domain/placement-guard";
 import { recomputeShiftStatus } from "@/lib/domain/shift-status";
+import { formatDutchDateTime, formatDutchTime } from "@/lib/dutch-time";
 import { sendEmail } from "@/lib/email";
 import { env } from "@/lib/env";
 import {
@@ -226,16 +227,8 @@ type CancelNews = OwnPlacement & {
 };
 
 function whenOf(shift: { startsAt: Date; endsAt: Date }): string {
-  const timeZone = "Europe/Amsterdam";
-  const time = (d: Date) =>
-    d.toLocaleTimeString("nl-NL", { timeZone, hour: "2-digit", minute: "2-digit" });
-  const day = shift.startsAt.toLocaleDateString("nl-NL", {
-    timeZone,
-    weekday: "long",
-    day: "numeric",
-    month: "long",
-  });
-  return `${day}, ${time(shift.startsAt)}–${time(shift.endsAt)}`;
+  const start = formatDutchDateTime(shift.startsAt, { weekday: "long", day: "numeric", month: "long" });
+  return `${start}–${formatDutchTime(shift.endsAt)}`;
 }
 
 /** Everyone in the office who may plan. */

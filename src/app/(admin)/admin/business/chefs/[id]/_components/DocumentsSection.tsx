@@ -1,5 +1,6 @@
 import { chefs } from "@/lib/db/schema";
 import { listChefDocuments } from "@/lib/domain/chef-documents";
+import { formatDutchDay } from "@/lib/dutch-time";
 
 import { DocumentUploader } from "./DocumentUploader";
 
@@ -55,7 +56,7 @@ export function DocumentsSection({
                   {doc.sizeBytes &&
                     ` · ${(doc.sizeBytes / 1024 / 1024).toFixed(1)} MB`}
                   {" · "}
-                  {new Date(doc.createdAt).toLocaleDateString("nl-NL")}
+                  {formatDutchDay(doc.createdAt, {})}
                 </p>
               </div>
               <div className="flex items-center gap-2">

@@ -30,7 +30,7 @@ import { gateBlockers, lockForPlacement, overrideReason, placementBlocks } from 
 import { skillTagLabel, skillTagOverlap } from "@/lib/domain/skill-tags";
 import { getClientPrefsForChefs, type ChefClientPrefKind } from "@/lib/domain/chef-client-prefs";
 import { type LatLng } from "@/lib/domain/geo";
-import { amsterdamCalendarDayUTC } from "@/lib/tz-day";
+import { amsterdamCalendarDayUTC, formatDutchDay, formatDutchTime } from "@/lib/dutch-time";
 import { estimateTravel } from "@/lib/domain/travel";
 import { sendEmail, formatShiftWhen } from "@/lib/email";
 import { env } from "@/lib/env";
@@ -887,9 +887,7 @@ const REOPENABLE: (typeof placements.$inferSelect)["status"][] = ["draft", "reje
 /** Until when the chef can say yes, for in a message: "donderdag 1 juli 14:00". */
 function answerBefore(expiresAt: Date | null, startsAt: Date): string {
   const last = expiresAt && expiresAt < startsAt ? expiresAt : startsAt;
-  const part = (options: Intl.DateTimeFormatOptions) =>
-    last.toLocaleString("nl-NL", { timeZone: "Europe/Amsterdam", ...options });
-  return `${part({ weekday: "long", day: "numeric", month: "long" })} ${part({ hour: "2-digit", minute: "2-digit" })}`;
+  return `${formatDutchDay(last, { weekday: "long", day: "numeric", month: "long" })} ${formatDutchTime(last)}`;
 }
 
 /**

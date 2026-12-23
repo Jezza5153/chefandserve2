@@ -12,6 +12,7 @@ import type {
   QuietClient,
   ReactivationChef,
 } from "@/lib/domain/intel";
+import { formatDutchDay } from "@/lib/dutch-time";
 import { formatShiftRole } from "@/lib/labels";
 
 export function DaglijstCard({
@@ -54,7 +55,7 @@ export function DaglijstCard({
                 </Link>
                 <span className="text-ink-500">
                   {" · "}
-                  {formatShiftRole(o.roleNeeded)} · {formatWhen(o.startsAt)}
+                  {formatShiftRole(o.roleNeeded)} · {formatDutchDay(o.startsAt)}
                 </span>
               </li>
             ))}
@@ -86,14 +87,6 @@ export function DaglijstCard({
       </div>
     </section>
   );
-}
-
-function formatWhen(d: Date): string {
-  return d.toLocaleDateString("nl-NL", {
-    weekday: "short",
-    day: "numeric",
-    month: "short",
-  });
 }
 
 function Column({

@@ -17,6 +17,7 @@ import {
   type ChefMetricsDaily,
   type PeriodDelta,
 } from "@/lib/domain/metrics-history";
+import { amsterdamDayKey, daysBetweenKeys } from "@/lib/dutch-time";
 
 export type { PeriodDelta };
 
@@ -46,21 +47,14 @@ export type ChefTrends = {
 const SEVERITY: Record<ChurnRisk["level"], number> = { none: 0, low: 1, watch: 2, elevated: 3 };
 const worse = (a: ChurnRisk["level"], b: ChurnRisk["level"]) => (SEVERITY[a] >= SEVERITY[b] ? a : b);
 
-function midnightUTC(d: Date): number {
-  const x = new Date(d);
-  x.setUTCHours(0, 0, 0, 0);
-  return x.getTime();
-}
-function daysBetween(isoDate: string, today: Date): number {
-  return Math.floor((midnightUTC(today) - new Date(`${isoDate}T00:00:00Z`).getTime()) / 86_400_000);
-}
+const daysSince = (day: string, today: Date) => daysBetweenKeys(day, amsterdamDayKey(today));
 
 export function buildChefTrends(series: ChefMetricsDaily[], today: Date = new Date()): ChefTrends {
   const WEEKS = 8;
 
   // History gate: earliest snapshot at least 14 days old (enough span for a real sparkline).
   const earliest = series[0]?.snapshotDate;
-  const hasEnoughHistory = earliest != null && daysBetween(earliest, today) >= 14;
+  const hasEnoughHistory = earliest != null && daysSince(earliest, today) >= 14;
 
   const hoursSparkline = bucketByWeek(series, (r) => r.hoursWorkedMinutes, WEEKS, today).map((m) =>
     Math.round(m / 60),
@@ -90,7 +84,7 @@ export function buildChefTrends(series: ChefMetricsDaily[], today: Date = new Da
   // last worked = most recent snapshot day with real work (series is ascending).
   const workedDays = series.filter((r) => r.completedShifts > 0 || r.hoursWorkedMinutes > 0);
   const lastWorked = workedDays.length ? workedDays[workedDays.length - 1].snapshotDate : null;
-  const daysSinceLastWorked = lastWorked != null ? daysBetween(lastWorked, today) : null;
+  const daysSinceLastWorked = lastWorked != null ? daysSince(lastWorked, today) : null;
 
   // cancellation slope: recent 28d vs the prior 28d.
   const cancRecent = windowSum(series, (r) => r.cancellations, 28, today);

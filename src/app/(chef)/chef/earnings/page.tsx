@@ -14,6 +14,7 @@ import {
   getChefPaymentStatus,
   getChefVacationEstimate,
 } from "@/lib/domain/chef-payments";
+import { formatDutchDay } from "@/lib/dutch-time";
 import { formatEuro, formatWorkedMinutes } from "@/lib/hours-labels";
 import { formatChefRole } from "@/lib/labels";
 import { getI18n } from "@/lib/i18n/server";
@@ -72,11 +73,7 @@ export default async function ChefEarningsPage() {
   const maxDay = Math.max(1, ...patterns.preferredDays.map((d) => d.count));
   const hasData = patterns.preferredDays.some((d) => d.count > 0);
   const unit = (n: number) => (n === 1 ? t.common.shift : t.common.shifts);
-  const dayFmt = new Intl.DateTimeFormat(INTL_TAG[locale], {
-    timeZone: "Europe/Amsterdam",
-    day: "numeric",
-    month: "short",
-  });
+  const day = (d: Date | string) => formatDutchDay(d, { day: "numeric", month: "short" }, INTL_TAG[locale]);
 
   return (
     <div>
@@ -124,7 +121,7 @@ export default async function ChefEarningsPage() {
                   className="flex items-center justify-between gap-3 py-2 text-sm"
                 >
                   <span className="text-ink-700">
-                    {w.label}{" "}
+                    {fill(t.earnings.forecastWeek, { date: day(w.weekStart) })}{" "}
                     <span className="text-ink-400">
                       · {w.shifts} {unit(w.shifts)}
                     </span>
@@ -174,7 +171,7 @@ export default async function ChefEarningsPage() {
                       >
                         {l.company ?? t.common.aClient}{" "}
                         <span className="text-ink-400">
-                          · {dayFmt.format(l.startsAt)} · {formatWorkedMinutes(l.workedMinutes)}
+                          · {day(l.startsAt)} · {formatWorkedMinutes(l.workedMinutes)}
                         </span>
                       </Link>
                       <span className="shrink-0 font-mono text-ink-700">{formatEuro(l.amountCents)}</span>

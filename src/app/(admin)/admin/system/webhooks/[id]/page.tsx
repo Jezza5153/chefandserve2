@@ -5,6 +5,7 @@ import { notFound, redirect } from "next/navigation";
 import { db } from "@/lib/db/client";
 import { recordAuditFromRequest } from "@/lib/audit";
 import { webhooksReceived } from "@/lib/db/schema";
+import { formatDutchStamp } from "@/lib/dutch-time";
 import { handleJotformWebhook } from "@/lib/intake/handler";
 import { requirePermission } from "@/lib/permissions";
 
@@ -83,9 +84,9 @@ export default async function WebhookDetailPage({
         {row.source} · {kind ?? "—"}
       </h1>
       <p className="mt-2 text-xs text-ink-500">
-        Ontvangen {new Date(row.createdAt).toLocaleString("nl-NL")} ·{" "}
+        Ontvangen {formatDutchStamp(row.createdAt)} ·{" "}
         {row.processedAt
-          ? `verwerkt ${new Date(row.processedAt).toLocaleTimeString("nl-NL")}`
+          ? `verwerkt ${formatDutchStamp(row.processedAt).slice(-8)}`
           : "niet verwerkt"}
         {row.signatureValid !== null &&
           (row.signatureValid ? " · ✓ signature OK" : " · ✗ signature INVALID")}

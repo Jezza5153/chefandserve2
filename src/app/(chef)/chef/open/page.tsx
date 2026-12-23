@@ -20,10 +20,11 @@ import {
   withdrawInterest,
 } from "@/lib/domain/shift-interests";
 import { meetsLevel } from "@/lib/domain/matching";
+import { formatDutchRange } from "@/lib/dutch-time";
 import { formatEuro } from "@/lib/hours-labels";
 import { formatChefRole } from "@/lib/labels";
 import { getI18n } from "@/lib/i18n/server";
-import { fill, INTL_TAG, type Locale } from "@/lib/i18n/locales";
+import { fill, INTL_TAG } from "@/lib/i18n/locales";
 import { type Dict } from "@/lib/i18n/get-dict";
 import { requireAuth } from "@/lib/permissions";
 
@@ -31,19 +32,6 @@ export const metadata = { title: "Open diensten" };
 export const dynamic = "force-dynamic";
 
 const LABEL = "font-ui text-[11px] uppercase tracking-[0.18em] text-burgundy";
-
-function formatWhen(start: Date, end: Date, locale: Locale): string {
-  const tag = INTL_TAG[locale];
-  const day = new Intl.DateTimeFormat(tag, {
-    weekday: "short",
-    day: "numeric",
-    month: "short",
-    timeZone: "Europe/Amsterdam",
-  }).format(start);
-  const time = (x: Date) =>
-    new Intl.DateTimeFormat(tag, { hour: "2-digit", minute: "2-digit", timeZone: "Europe/Amsterdam" }).format(x);
-  return `${day} · ${time(start)}–${time(end)}`;
-}
 
 /** Fit% badge tone — green strong, amber decent, grey weak. */
 function fitTone(score: number): string {
@@ -192,7 +180,7 @@ export default async function ChefOpenShiftsPage({
                     </div>
                     <p className="mt-1 text-sm font-medium text-ink-900">{s.clientName}</p>
                     <p className="mt-0.5 text-xs text-ink-600">
-                      {formatWhen(s.startsAt, s.endsAt, locale)}
+                      {formatDutchRange(s.startsAt, s.endsAt, undefined, INTL_TAG[locale])}
                       {s.city ? ` · ${s.city}` : ""}
                       {s.rateCents ? ` · ${formatEuro(s.rateCents)}${t.shifts.perHour}` : ""}
                     </p>

@@ -21,8 +21,9 @@ import { proposePlacement } from "@/lib/domain/matching";
 import { transitionPlacement } from "@/lib/domain/placement-transition";
 import { autofillWeek } from "@/lib/domain/roster-autofill";
 import { getPlannerCockpit, getPlannerReport } from "@/lib/domain/planner-intel";
+import { addDaysToKey, amsterdamDayKey, amsterdamMidnightUtc, formatDutchDateTime, formatDutchDay } from "@/lib/dutch-time";
 import { formatChefRole } from "@/lib/labels";
-import { hasRole, requirePermission } from "@/lib/permissions";
+import { hasPermission, hasRole, requirePermission } from "@/lib/permissions";
 
 export const metadata = { title: "Planning", robots: { index: false } };
 export const dynamic = "force-dynamic";
@@ -30,15 +31,8 @@ export const dynamic = "force-dynamic";
 /** Display-cap for the critical list — the full set stays one click away in the roster. */
 const CRITICAL_LIST_CAP = 20;
 
-const fmtWhen = (d: Date) =>
-  new Intl.DateTimeFormat("nl-NL", {
-    weekday: "short",
-    day: "numeric",
-    month: "short",
-    hour: "2-digit",
-    minute: "2-digit",
-    timeZone: "Europe/Amsterdam",
-  }).format(new Date(d));
+/** The figures that look back count whole Dutch days. */
+const UNTIL_YESTERDAY = { text: "tot en met gisteren", tone: "muted" as const };
 
 export default async function PlanningPage({
   searchParams,
@@ -55,7 +49,8 @@ export default async function PlanningPage({
     superAdmin: hasRole(session, "super_admin"),
     owner: hasRole(session, "owner", "super_admin"),
   });
-  const [c, report, staleShifts, inboundRows, demand] = await Promise.all([
+  const [mayReadMail, c, report, staleShifts, inboundRows, demand] = await Promise.all([
+    hasPermission(session, "clients", "read"),
     getPlannerCockpit(),
     getPlannerReport(),
     findStaleOpenShifts(new Date()),
@@ -112,7 +107,7 @@ export default async function PlanningPage({
     const start = new Date();
     const res = await autofillWeek({
       startUtc: start,
-      endUtc: new Date(start.getTime() + 7 * 24 * 3600 * 1000),
+      endUtc: amsterdamMidnightUtc(addDaysToKey(amsterdamDayKey(start), 7)),
       actorUserId: session.user.id,
     });
     redirect(`/admin/planning?ok=voorgevuld&f=${res.filled}&o=${res.openSlotsBefore}`);
@@ -121,11 +116,11 @@ export default async function PlanningPage({
   const intakeLine =
     d.mode === "arrow"
       ? d.dir === "flat"
-        ? "gelijk aan vorige week"
-        : `${d.dir === "up" ? "▲" : "▼"} ${Math.abs(d.diff)} vs vorige week`
+        ? "gelijk aan de 7 dagen ervoor"
+        : `${d.dir === "up" ? "▲" : "▼"} ${Math.abs(d.diff)} vs 7 dagen ervoor`
       : d.mode === "plain"
-        ? `vorige week: ${d.previous}`
-        : "nieuw deze week";
+        ? `7 dagen ervoor: ${d.previous}`
+        : "nieuwe aanvragen";
 
   return (
     <div className="max-w-5xl">
@@ -176,7 +171,7 @@ export default async function PlanningPage({
             ? [
                 {
                   label: "Voorstel voor de urgentste dienst",
-                  prompt: `Wie kan ik voorstellen voor de ${formatChefRole(urgent.roleNeeded)}-dienst bij ${urgent.clientName ?? "de klant"} op ${fmtWhen(urgent.startsAt)}?`,
+                  prompt: `Wie kan ik voorstellen voor de ${formatChefRole(urgent.roleNeeded)}-dienst bij ${urgent.clientName ?? "de klant"} op ${formatDutchDateTime(urgent.startsAt)}?`,
                 },
               ]
             : []),
@@ -228,12 +223,16 @@ export default async function PlanningPage({
                   {m.fromName ?? m.fromEmail}
                   {m.subject ? ` — "${m.subject}"` : ""}
                 </p>
-                <Link
-                  href="/admin/business/berichten"
-                  className="shrink-0 rounded-full border border-red-300 px-3 py-1 font-ui text-[10px] font-medium uppercase tracking-[0.14em] text-red-800 hover:bg-red-100"
-                >
-                  Lees & handel af
-                </Link>
+                {mayReadMail ? (
+                  <Link
+                    href="/admin/business/berichten"
+                    className="shrink-0 rounded-full border border-red-300 px-3 py-1 font-ui text-[10px] font-medium uppercase tracking-[0.14em] text-red-800 hover:bg-red-100"
+                  >
+                    Lees & handel af
+                  </Link>
+                ) : (
+                  <span className="shrink-0 text-xs text-ink-600">De eigenaar handelt dit af</span>
+                )}
               </li>
             ))}
           </ul>
@@ -282,16 +281,16 @@ export default async function PlanningPage({
         />
         <OpsCard
           icon="calendar-days"
-          label="Open · 7 dagen"
+          label="Open · komende 7 dagen"
           value={c.open7dCount}
           href="/admin/business/shifts"
           cta="Diensten"
           lines={[
-            { text: "onderbezette diensten deze week", tone: "muted" },
+            { text: "onderbezette diensten, vandaag telt mee", tone: "muted" },
             ...(demand.shortfalls.length > 0
               ? [
                   {
-                    text: `vooruit: ${demand.shortfalls
+                    text: `tekort t/m ${formatDutchDay(demand.to, { day: "numeric", month: "short" })}: ${demand.shortfalls
                       .slice(0, 2)
                       .map((s) => `wk ${s.weekNo} ${s.open}× ${s.role}`)
                       .join(" · ")}`,
@@ -307,27 +306,27 @@ export default async function PlanningPage({
       <div className="mt-6 grid gap-3 sm:grid-cols-3">
         <OpsCard
           icon="inbox"
-          label="Intake · deze week"
+          label="Intake · laatste 7 dagen"
           value={report.intakeThis7d}
           href="/admin/business/inbox"
           cta="Inbox"
-          lines={[{ text: intakeLine, tone: "muted" }]}
+          lines={[{ text: intakeLine, tone: "muted" }, UNTIL_YESTERDAY]}
         />
         <OpsCard
           icon="check-circle"
-          label="Bezetting · 30 dagen"
+          label="Bezetting · laatste 30 dagen"
           value={report.fillRate30d != null ? `${Math.round(report.fillRate30d * 100)}%` : "—"}
           href="/admin/business/roster?view=week"
           cta="Rooster"
-          lines={[{ text: `${report.fillFilled}/${report.fillSlots} plekken bevestigd`, tone: "muted" }]}
+          lines={[{ text: `${report.fillFilled}/${report.fillSlots} plekken gevuld`, tone: "muted" }, UNTIL_YESTERDAY]}
         />
         <OpsCard
           icon="clock"
-          label="Mediane reactietijd"
+          label="Mediane reactietijd · laatste 30 dagen"
           value={report.medianResponseMin != null ? `${report.medianResponseMin} min` : "—"}
           href="/admin/business/chefs"
           cta="Chefs"
-          lines={[{ text: "chef-reactie op voorstellen (30d)", tone: "muted" }]}
+          lines={[{ text: "chefs op een voorstel", tone: "muted" }, UNTIL_YESTERDAY]}
         />
       </div>
 
@@ -356,7 +355,7 @@ export default async function PlanningPage({
                       {s.clientName ?? "—"} · {formatChefRole(s.roleNeeded)}
                     </p>
                     <p className="text-[11px] text-ink-500">
-                      {fmtWhen(s.startsAt)}
+                      {formatDutchDateTime(s.startsAt)}
                       {s.city ? ` · ${s.city}` : ""}
                     </p>
                   </div>
@@ -400,7 +399,7 @@ export default async function PlanningPage({
                   <p className="truncate text-sm text-ink-900">
                     {p.chefName} → {p.clientName ?? "—"} · {formatChefRole(p.roleNeeded)}
                   </p>
-                  <p className="text-[11px] text-ink-500">{fmtWhen(p.startsAt)}</p>
+                  <p className="text-[11px] text-ink-500">{formatDutchDateTime(p.startsAt)}</p>
                 </div>
                 <div className="flex shrink-0 items-center gap-2">
                   <Link
@@ -448,7 +447,7 @@ export default async function PlanningPage({
                   <p className="truncate text-sm text-ink-900">
                     {p.chefName} → {p.clientName ?? "—"} · {formatChefRole(p.roleNeeded)}
                   </p>
-                  <p className="text-[11px] text-ink-500">dienst: {fmtWhen(p.startsAt)}</p>
+                  <p className="text-[11px] text-ink-500">dienst: {formatDutchDateTime(p.startsAt)}</p>
                 </div>
                 <div className="flex shrink-0 items-center gap-2">
                   <span
@@ -485,7 +484,7 @@ export default async function PlanningPage({
             {c.topMatches.map(({ shift, matches }) => (
               <div key={shift.id}>
                 <p className="font-ui text-[11px] uppercase tracking-[0.14em] text-ink-500">
-                  {shift.clientName ?? "dienst"} · {formatChefRole(shift.roleNeeded)} · {fmtWhen(shift.startsAt)} ·{" "}
+                  {shift.clientName ?? "dienst"} · {formatChefRole(shift.roleNeeded)} · {formatDutchDateTime(shift.startsAt)} ·{" "}
                   {shift.open} open
                 </p>
                 {matches.length === 0 ? (

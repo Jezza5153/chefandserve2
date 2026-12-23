@@ -12,12 +12,14 @@ import Link from "next/link";
 import { revalidatePath } from "next/cache";
 import { asc, eq } from "drizzle-orm";
 
+import { AnswerForm } from "@/components/admin/AnswerForm";
 import { CopyUrlBlock } from "@/components/CopyUrlBlock";
 import { db } from "@/lib/db/client";
 import { chefs, clients, users } from "@/lib/db/schema";
 import { deriveCalendarToken, newCalendarSecret } from "@/lib/calendar/ics";
 import { getAgendaEvents, type AgendaEvent, type AgendaTone } from "@/lib/domain/agenda";
 import { AGENDA_EVENT_KINDS, agendaEventLabel } from "@/lib/domain/agenda-events";
+import { formatDutchDay, formatDutchTime } from "@/lib/dutch-time";
 import { amsterdamDayKey, amsterdamMidnightUtc, addDaysToKey } from "@/lib/roster-format";
 import { requirePermission } from "@/lib/permissions";
 import { assistantReady } from "@/lib/ai/read-model/assistant-ready";
@@ -204,7 +206,7 @@ export default async function OwnerAgendaPage({
                     <li key={e.id}>
                       <Link href={e.href} className="flex items-start gap-3 px-5 py-3 hover:bg-bg-gray">
                         <span aria-hidden="true" className={`mt-1 h-2.5 w-2.5 shrink-0 rounded-full ${toneDot(e.tone)}`} />
-                        <span className="w-14 shrink-0 font-ui text-[11px] tabular-nums text-ink-500">{timeLabel(e.startsAt)}</span>
+                        <span className="w-14 shrink-0 font-ui text-[11px] tabular-nums text-ink-500">{formatDutchTime(e.startsAt)}</span>
                         <span className="min-w-0 flex-1">
                           <span className="flex flex-wrap items-center gap-2">
                             <span className="text-sm text-ink-900">{e.title}</span>
@@ -231,7 +233,7 @@ export default async function OwnerAgendaPage({
       <section className="mt-8 rounded-xl border border-ink-200 bg-white">
         <details>
           <summary className="cursor-pointer px-5 py-3 font-serif text-base text-ink-900">+ Nieuwe afspraak</summary>
-          <form action={createAgendaEventAction} className="space-y-3 border-t border-ink-100 px-5 py-4">
+          <AnswerForm action={createAgendaEventAction} className="space-y-3 border-t border-ink-100 px-5 py-4">
             <input type="hidden" name="view" value={view} />
             <input type="hidden" name="lensClient" value={ctx.lensClient} />
             <input type="hidden" name="lensChef" value={ctx.lensChef} />
@@ -282,7 +284,7 @@ export default async function OwnerAgendaPage({
             >
               Afspraak opslaan
             </button>
-          </form>
+          </AnswerForm>
         </details>
       </section>
 
@@ -326,7 +328,7 @@ function ManualRow({ e, ctx }: { e: AgendaEvent; ctx: { view: string; lensClient
       <details>
         <summary className="flex cursor-pointer items-start gap-3 list-none">
           <span aria-hidden="true" className={`mt-1 h-2.5 w-2.5 shrink-0 rounded-full ${toneDot(e.tone)}`} />
-          <span className="w-14 shrink-0 font-ui text-[11px] tabular-nums text-ink-500">{timeLabel(e.startsAt)}</span>
+          <span className="w-14 shrink-0 font-ui text-[11px] tabular-nums text-ink-500">{formatDutchTime(e.startsAt)}</span>
           <span className="min-w-0 flex-1">
             <span className="flex flex-wrap items-center gap-2">
               <span className="text-sm text-ink-900">{e.title}</span>
@@ -427,16 +429,10 @@ function AgendaFlash({ done }: { done: string }) {
     "agenda-afgerond": "✓ Afspraak afgerond.",
     "agenda-geannuleerd": "✓ Afspraak geannuleerd.",
     "agenda-ongewijzigd": "Niets gewijzigd — de afspraak stond al zo.",
-    "agenda-onvolledig": "Kon de afspraak niet opslaan — type, titel en tijd zijn verplicht.",
   };
   const msg = MAP[done];
   if (!msg) return null;
-  const bad = done === "agenda-onvolledig";
-  return (
-    <div className={`mt-4 rounded-lg px-4 py-2.5 text-sm ${bad ? "bg-amber-50 text-amber-800" : "bg-emerald-50 text-emerald-800"}`}>
-      {msg}
-    </div>
-  );
+  return <div className="mt-4 rounded-lg bg-emerald-50 px-4 py-2.5 text-sm text-emerald-800">{msg}</div>;
 }
 
 function toneDot(tone: AgendaTone): string {
@@ -445,10 +441,6 @@ function toneDot(tone: AgendaTone): string {
   return "bg-ink-300";
 }
 function dayLabel(dayKey: string): string {
-  const d = amsterdamMidnightUtc(dayKey);
-  const s = d.toLocaleDateString("nl-NL", { weekday: "long", day: "numeric", month: "long", timeZone: "Europe/Amsterdam" });
+  const s = formatDutchDay(dayKey, { weekday: "long", day: "numeric", month: "long" });
   return s.charAt(0).toUpperCase() + s.slice(1);
-}
-function timeLabel(d: Date): string {
-  return new Date(d).toLocaleTimeString("nl-NL", { hour: "2-digit", minute: "2-digit", timeZone: "Europe/Amsterdam" });
 }

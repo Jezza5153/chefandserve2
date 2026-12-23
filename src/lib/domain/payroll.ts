@@ -14,7 +14,7 @@
  *
  * A batch says nothing about the invoice to the klant; see `./invoicing`.
  */
-import { and, eq, gte, inArray, isNull, lte, sql } from "drizzle-orm";
+import { and, eq, gte, inArray, isNull, lt, sql } from "drizzle-orm";
 
 import { recordAuditCore, stampFromRequest } from "@/lib/audit";
 import { db } from "@/lib/db/client";
@@ -27,15 +27,21 @@ import {
   shifts,
 } from "@/lib/db/schema";
 import { withTx } from "@/lib/db/tx";
+import { getDutchPeriod } from "@/lib/dutch-time";
 import { computeChefAmountCents } from "@/lib/hours-labels";
 
+/** The first and the last day, both included. Calendar days, held as midnight UTC. */
 export type PayrollPeriod = { start: Date; end: Date };
 
 /** Two form dates (YYYY-MM-DD, both inclusive), or null when they are not a period. */
 export function parsePayrollPeriod(start: string, end: string): PayrollPeriod | null {
-  const period = { start: new Date(`${start}T00:00:00Z`), end: new Date(`${end}T23:59:59Z`) };
-  return period.start <= period.end ? period : null;
+  const period = { start: new Date(`${start}T00:00:00Z`), end: new Date(`${end}T00:00:00Z`) };
+  if (!(period.start <= period.end)) return null;
+  // Date turns 30 February into 2 March.
+  return keyOfDate(period.start) === start && keyOfDate(period.end) === end ? period : null;
 }
+
+const keyOfDate = (d: Date) => d.toISOString().slice(0, 10);
 
 export type PayrollHours = {
   hoursId: string;
@@ -61,6 +67,7 @@ const notCancelled = sql`${payrollBatchLines.status} <> 'void'`;
 
 /** All approved hours that are in no live batch, split by how the chef is paid. */
 export async function getPayrollPreview(period?: PayrollPeriod): Promise<PayrollPreview> {
+  const startsIn = period && getDutchPeriod(keyOfDate(period.start), keyOfDate(period.end));
   const rows = await db
     .select({
       hoursId: shiftHours.id,
@@ -85,8 +92,8 @@ export async function getPayrollPreview(period?: PayrollPeriod): Promise<Payroll
         eq(shiftHours.status, "admin_approved"),
         isNull(shiftHours.payingitExportedAt),
         isNull(payrollBatchLines.id),
-        period ? gte(shifts.startsAt, period.start) : undefined,
-        period ? lte(shifts.startsAt, period.end) : undefined,
+        startsIn ? gte(shifts.startsAt, startsIn.startUtc) : undefined,
+        startsIn ? lt(shifts.startsAt, startsIn.endUtc) : undefined,
       ),
     )
     .orderBy(shifts.startsAt);

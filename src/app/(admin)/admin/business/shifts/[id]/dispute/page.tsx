@@ -13,6 +13,7 @@ import { and, eq, inArray } from "drizzle-orm";
 
 import { db } from "@/lib/db/client";
 import { chefs, clients, placements, shiftArrivalChecks, shiftHours, shiftSignals, shifts } from "@/lib/db/schema";
+import { formatDutchDateTime } from "@/lib/dutch-time";
 import { formatShiftRole } from "@/lib/labels";
 import { requirePermission } from "@/lib/permissions";
 
@@ -37,14 +38,7 @@ const ARRIVAL_LABEL: Record<string, string> = {
   stopped: "Aankomstcontrole gestopt",
 };
 
-const dt = (d: Date) =>
-  new Intl.DateTimeFormat("nl-NL", {
-    timeZone: "Europe/Amsterdam",
-    day: "numeric",
-    month: "short",
-    hour: "2-digit",
-    minute: "2-digit",
-  }).format(d);
+const dt = (d: Date) => formatDutchDateTime(d, { day: "numeric", month: "short" });
 
 export default async function ShiftDisputePage({ params }: { params: Promise<{ id: string }> }) {
   await requirePermission("cockpit", "read");

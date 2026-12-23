@@ -14,6 +14,7 @@ import Link from "next/link";
 
 import { db } from "@/lib/db/client";
 import { clients, invoices } from "@/lib/db/schema";
+import { formatDutchDay } from "@/lib/dutch-time";
 import { formatEuro } from "@/lib/hours-labels";
 import { invoiceStatusView, invoiceToneClasses } from "@/lib/invoice-labels";
 import { requireAuth } from "@/lib/permissions";
@@ -22,11 +23,7 @@ export const metadata = { title: "Facturen" };
 export const dynamic = "force-dynamic";
 
 function formatDate(d: Date): string {
-  return new Date(d).toLocaleDateString("nl-NL", {
-    day: "numeric",
-    month: "long",
-    year: "numeric",
-  });
+  return formatDutchDay(d, { day: "numeric", month: "long", year: "numeric" });
 }
 
 export default async function ClientInvoicesPage() {

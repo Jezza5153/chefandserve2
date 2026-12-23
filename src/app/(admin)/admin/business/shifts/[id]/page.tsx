@@ -1,4 +1,5 @@
 import { and, desc, eq, inArray, sql } from "drizzle-orm";
+import { alias } from "drizzle-orm/pg-core";
 import Link from "next/link";
 import { notFound, redirect } from "next/navigation";
 import { revalidatePath } from "next/cache";
@@ -40,6 +41,7 @@ import {
   recomputeShiftStatus,
 } from "@/lib/domain/shift-status";
 import { getProfileCompleteness } from "@/lib/domain/profile-completeness";
+import { filledPlaces } from "@/lib/domain/report-definitions";
 import {
   estimateMargin,
   estimateTravel,
@@ -49,7 +51,7 @@ import {
   getRankScore,
   type CandidateSignals,
 } from "@/lib/domain/staffing-intelligence";
-import { amsterdamDayKey } from "@/lib/roster-format";
+import { amsterdamDayKey, formatDutchRange } from "@/lib/dutch-time";
 import { requirePermission } from "@/lib/permissions";
 import { OverrideDeployabilityBlock } from "@/components/OverrideDeployabilityBlock";
 import { DetailShell } from "@/components/ui/DetailShell";
@@ -107,10 +109,13 @@ export default async function ShiftDetailPage({
     .where(eq(placements.shiftId, id))
     .orderBy(desc(placements.proposedAt));
 
-  // Suggested chefs (skip if all placements confirmed for headcount)
-  const confirmedCount = existingPlacements.filter(
-    (p) => p.placement.status === "accepted" || p.placement.status === "confirmed",
-  ).length;
+  // Suggested chefs (skip if every place is filled)
+  const s = alias(shifts, "s"); // the name report-definitions expects
+  const [places] = await db
+    .select({ filled: sql<number>`${filledPlaces}` })
+    .from(s)
+    .where(eq(s.id, id));
+  const confirmedCount = places?.filled ?? 0;
   const matches =
     confirmedCount < shift.headcount
       ? await findMatchesForShift(id, { limit: 10 })
@@ -992,12 +997,7 @@ function StatusBadge({ status }: { status: string }) {
   );
 }
 
+/** "zaterdag 12 juni, 17:00–01:00" */
 function formatDateRange(start: Date, end: Date): string {
-  const s = new Date(start);
-  const e = new Date(end);
-  return `${s.toLocaleDateString("nl-NL", {
-    weekday: "long",
-    day: "numeric",
-    month: "long",
-  })}, ${s.toLocaleTimeString("nl-NL", { hour: "2-digit", minute: "2-digit" })}–${e.toLocaleTimeString("nl-NL", { hour: "2-digit", minute: "2-digit" })}`;
+  return formatDutchRange(start, end, { weekday: "long", day: "numeric", month: "long" }).replace(" · ", ", ");
 }

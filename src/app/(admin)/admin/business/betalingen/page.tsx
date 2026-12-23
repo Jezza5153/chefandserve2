@@ -10,6 +10,7 @@
  * te worden — anders wacht iemand op geld dat nooit vertrekt en ziet niemand waarom.
  */
 import { getTeBetalen, listBetaalbatches } from "@/lib/domain/betaalbatch";
+import { addDaysToKey, amsterdamDayKey } from "@/lib/dutch-time";
 import { hasPermission, requirePermission } from "@/lib/permissions";
 
 import { batchAanmaken, batchAnnuleren, betaaldMarkeren } from "./actions";
@@ -45,7 +46,7 @@ export default async function BetalingenPage({
   const [open, batches] = await Promise.all([getTeBetalen(), listBetaalbatches(15)]);
   const betaalbaar = open.filter((t) => t.betaalbaar);
   const geblokkeerd = open.filter((t) => !t.betaalbaar);
-  const morgen = new Date(Date.now() + 86_400_000).toISOString().slice(0, 10);
+  const morgen = addDaysToKey(amsterdamDayKey(new Date()), 1);
 
   return (
     <div className="mx-auto max-w-4xl">

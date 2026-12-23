@@ -15,6 +15,7 @@ import {
   getOnboardingReadiness,
   getProfileCompleteness,
 } from "@/lib/domain/profile-completeness";
+import { formatDutchDay } from "@/lib/dutch-time";
 import { RATING_TAG_LABELS, type RatingTag } from "@/lib/rating-tags";
 import { formatShiftRole } from "@/lib/labels";
 
@@ -165,7 +166,7 @@ export function Chef360({
         ) : onboarding.idExpiringSoon ? (
           <p className="mt-1 text-[11px] text-amber-700">
             ID-bewijs verloopt binnenkort
-            {chef.idExpiresAt ? ` (${new Date(chef.idExpiresAt).toLocaleDateString("nl-NL")})` : ""}.
+            {chef.idExpiresAt ? ` (${formatDutchDay(chef.idExpiresAt, {})})` : ""}.
           </p>
         ) : null}
       </div>
@@ -382,7 +383,7 @@ export function Chef360({
         {trends.hasEnoughHistory ? (
           <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
             <TrendTile label="Uren" spark={trends.hoursSparkline} value={`${trends.hoursDelta.thisPeriod} u`} delta={trends.hoursDelta} />
-            <TrendTile label="Marge" spark={trends.marginSparkline} value={`€ ${trends.marginDelta.thisPeriod}`} delta={trends.marginDelta} />
+            <TrendTile label="Tariefmarge" spark={trends.marginSparkline} value={`€ ${trends.marginDelta.thisPeriod}`} delta={trends.marginDelta} />
             <TrendTile label="Diensten" spark={trends.shiftsSparkline} value={String(trends.shiftsDelta.thisPeriod)} delta={trends.shiftsDelta} />
           </div>
         ) : (
@@ -391,7 +392,7 @@ export function Chef360({
           </p>
         )}
         <p className="mt-1 text-[10px] text-ink-500">
-          Per week opgeteld uit de dagelijkse snapshot · deze week vs. vorige · ▲▼ alleen bij een betekenisvolle basis (ruisfilter).
+          Per 7 dagen opgeteld uit de dagelijkse snapshot, tot en met gisteren · vergeleken met de 7 dagen ervoor · ▲▼ alleen bij een betekenisvolle basis (ruisfilter).
         </p>
       </div>
 
@@ -516,7 +517,7 @@ export function Chef360({
 /* ----- helpers (relocated verbatim from page.tsx — Chef-360-scoped) ----- */
 
 function fmtNlDate(d: Date | string): string {
-  return new Date(d).toLocaleDateString("nl-NL", { day: "numeric", month: "short", year: "numeric" });
+  return formatDutchDay(d, { day: "numeric", month: "short", year: "numeric" });
 }
 
 const CHURN_STYLE: Record<Exclude<ChurnRisk["level"], "none">, { cls: string; label: string }> = {

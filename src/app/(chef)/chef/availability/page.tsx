@@ -15,7 +15,7 @@
  * The user can NEVER write to a different chefId — the lookup IS the auth.
  */
 
-import { and, eq, gte, inArray, lte } from "drizzle-orm";
+import { and, eq, gte, inArray, lt, lte } from "drizzle-orm";
 import { revalidatePath } from "next/cache";
 import { redirect } from "next/navigation";
 
@@ -25,9 +25,15 @@ import { recordAuditFromRequest } from "@/lib/audit";
 import { recordChefEvent } from "@/lib/chef-events";
 import { confirmDays } from "@/lib/domain/chef-availability";
 import { sanitizeSkillTags, skillTagsByCategory } from "@/lib/domain/skill-tags";
-import { amsterdamCalendarDayUTC } from "@/lib/tz-day";
+import {
+  addDaysToKey,
+  amsterdamCalendarDayUTC,
+  amsterdamDayKey,
+  amsterdamMidnightUtc,
+  formatDutchDay,
+} from "@/lib/dutch-time";
 import { getI18n } from "@/lib/i18n/server";
-import { fill } from "@/lib/i18n/locales";
+import { fill, INTL_TAG } from "@/lib/i18n/locales";
 import { requireAuth } from "@/lib/permissions";
 
 import { AvailabilityCalendar } from "./_components/AvailabilityCalendar";
@@ -78,17 +84,6 @@ function parseIsoDate(iso: string): Date {
   return date;
 }
 
-/** UTC-midnight Date for "today" in Amsterdam (matches the calendar's day keys). */
-function amsTodayUtcMidnight(): Date {
-  const key = new Intl.DateTimeFormat("en-CA", {
-    timeZone: "Europe/Amsterdam",
-    year: "numeric",
-    month: "2-digit",
-    day: "2-digit",
-  }).format(new Date()); // en-CA → "YYYY-MM-DD"
-  return parseIsoDate(key);
-}
-
 function isoOf(d: Date): string {
   const y = d.getUTCFullYear();
   const m = String(d.getUTCMonth() + 1).padStart(2, "0");
@@ -101,9 +96,7 @@ async function toggleDate(isoDate: string, blocked: boolean): Promise<void> {
   const { chefId } = await requireChefSelf();
   const date = parseIsoDate(isoDate);
   // Guard: past dates are read-only.
-  const today = new Date();
-  today.setUTCHours(0, 0, 0, 0);
-  if (date < today) return;
+  if (date < amsterdamCalendarDayUTC(new Date())) return;
 
   if (blocked) {
     await db
@@ -148,8 +141,7 @@ async function setRange(
   const end = parseIsoDate(endIso);
   if (end < start) return;
 
-  const today = new Date();
-  today.setUTCHours(0, 0, 0, 0);
+  const today = amsterdamCalendarDayUTC(new Date());
   const effectiveStart = start < today ? today : start;
   if (effectiveStart > end) return;
 
@@ -200,13 +192,14 @@ async function setRange(
 async function quickBlock(fd: FormData): Promise<void> {
   "use server";
   const scope = String(fd.get("scope") ?? "");
-  const base = amsTodayUtcMidnight();
+  const base = amsterdamCalendarDayUTC(new Date());
   const dow = base.getUTCDay(); // 0=Sun … 6=Sat
   const add = (n: number) => {
     const d = new Date(base);
     d.setUTCDate(d.getUTCDate() + n);
     return d;
   };
+  const toSun = (7 - dow) % 7;
   let start = base;
   let end = base;
   if (scope === "today") {
@@ -216,11 +209,10 @@ async function quickBlock(fd: FormData): Promise<void> {
     start = add(1);
     end = add(1);
   } else if (scope === "weekend") {
-    const toSat = (6 - dow + 7) % 7;
-    start = add(toSat);
-    end = add(toSat + 1);
+    // On a Sunday only today is left of it.
+    start = add(Math.max(0, toSun - 1));
+    end = add(toSun);
   } else if (scope === "week") {
-    const toSun = (7 - dow) % 7;
     start = base;
     end = add(toSun);
   } else {
@@ -234,7 +226,7 @@ async function quickBlock(fd: FormData): Promise<void> {
 async function repeatLastWeek(): Promise<void> {
   "use server";
   const { chefId } = await requireChefSelf();
-  const base = amsTodayUtcMidnight();
+  const base = amsterdamCalendarDayUTC(new Date());
   const weekAgo = new Date(base);
   weekAgo.setUTCDate(weekAgo.getUTCDate() - 7);
   const yesterday = new Date(base);
@@ -341,14 +333,14 @@ export default async function ChefAvailabilityPage({
   searchParams: Promise<{ error?: string }>;
 }) {
   const { chefId } = await requireChefSelf();
-  const { dict: t } = await getI18n();
+  const { locale, dict: t } = await getI18n();
   const { error } = await searchParams;
   const confirmError = error === "no_days" || error === "failed" ? t.availability.confirmErrors[error] : null;
   const chef = await db.query.chefs.findFirst({ where: eq(chefs.id, chefId) });
 
   // Load blocked rows for the next 8 weeks (anything else = available).
-  const today = new Date();
-  today.setUTCHours(0, 0, 0, 0);
+  const today = amsterdamCalendarDayUTC(new Date());
+  const todayKey = isoOf(today);
   const horizon = new Date(today);
   horizon.setUTCDate(horizon.getUTCDate() + WEEKS_AHEAD * 7);
 
@@ -366,17 +358,15 @@ export default async function ChefAvailabilityPage({
   const blockedDates = rows.map((r) => isoOf(new Date(r.date)));
 
   // FLYWHEEL: explicit "ik kan" rows (bounded to the next 14 days) + the payoff count.
-  const amsToday = amsTodayUtcMidnight();
-  const amsMax = new Date(amsToday);
-  amsMax.setUTCDate(amsMax.getUTCDate() + 14);
+  const lastKey = addDaysToKey(todayKey, 14);
   const confirmedRows = await db
     .select({ date: chefAvailability.date })
     .from(chefAvailability)
     .where(
       and(
         eq(chefAvailability.chefId, chefId),
-        gte(chefAvailability.date, amsToday),
-        lte(chefAvailability.date, amsMax),
+        gte(chefAvailability.date, today),
+        lte(chefAvailability.date, parseIsoDate(lastKey)),
         eq(chefAvailability.available, true),
       ),
     );
@@ -389,25 +379,18 @@ export default async function ChefAvailabilityPage({
       .where(
         and(
           inArray(shifts.status, ["request", "open"]),
-          gte(shifts.startsAt, amsToday),
-          lte(shifts.startsAt, amsMax),
+          gte(shifts.startsAt, amsterdamMidnightUtc(todayKey)),
+          lt(shifts.startsAt, amsterdamMidnightUtc(addDaysToKey(lastKey, 1))),
         ),
       );
     // Bucket on the AMSTERDAM calendar day — chefAvailability.date stores exactly that
     // (a 00:30-Amsterdam shift belongs to that local day, not the previous UTC day).
-    payoffCount = openRows.filter((r) =>
-      confirmedDates.has(isoOf(amsterdamCalendarDayUTC(new Date(r.startsAt)))),
-    ).length;
+    payoffCount = openRows.filter((r) => confirmedDates.has(amsterdamDayKey(r.startsAt))).length;
   }
-  const nextSeven: { iso: string; label: string }[] = [];
-  for (let i = 0; i < 7; i++) {
-    const d = new Date(amsToday);
-    d.setUTCDate(d.getUTCDate() + i);
-    nextSeven.push({
-      iso: isoOf(d),
-      label: d.toLocaleDateString("nl-NL", { weekday: "short", day: "numeric", timeZone: "Europe/Amsterdam" }),
-    });
-  }
+  const nextSeven = Array.from({ length: 7 }, (_, i) => {
+    const iso = addDaysToKey(todayKey, i);
+    return { iso, label: formatDutchDay(iso, { weekday: "short", day: "numeric" }, INTL_TAG[locale]) };
+  });
 
   const likes = new Set(chef?.preferences ?? []);
   const avoid = new Set(chef?.avoidPreferences ?? []);
@@ -507,6 +490,7 @@ export default async function ChefAvailabilityPage({
       {/* 2 — Calendar */}
       <section>
         <AvailabilityCalendar
+          today={todayKey}
           weeks={WEEKS_AHEAD}
           initialBlockedDates={blockedDates}
           toggleDate={toggleDate}

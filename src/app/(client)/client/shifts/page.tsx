@@ -13,21 +13,12 @@ import { db } from "@/lib/db/client";
 import { clients, shifts } from "@/lib/db/schema";
 import { clientShiftStatus } from "@/lib/client-shift-labels";
 import { clientPlacements } from "@/lib/domain/client-shifts";
+import { formatDutchRange } from "@/lib/dutch-time";
 import { formatChefRole } from "@/lib/labels";
 import { requireAuth } from "@/lib/permissions";
 
 export const metadata = { title: "Alle shifts" };
 export const dynamic = "force-dynamic";
-
-function formatRange(start: Date | string, end: Date | string): string {
-  const s = new Date(start);
-  const e = new Date(end);
-  return `${s.toLocaleDateString("nl-NL", {
-    weekday: "short",
-    day: "numeric",
-    month: "short",
-  })} · ${s.toLocaleTimeString("nl-NL", { hour: "2-digit", minute: "2-digit" })}–${e.toLocaleTimeString("nl-NL", { hour: "2-digit", minute: "2-digit" })}`;
-}
 
 export default async function ClientShiftsPage() {
   const session = await requireAuth();
@@ -86,7 +77,7 @@ export default async function ClientShiftsPage() {
                       {label.humanStatus}
                     </span>
                   </div>
-                  <p className="mt-0.5 text-xs text-ink-500">{formatRange(s.startsAt, s.endsAt)}</p>
+                  <p className="mt-0.5 text-xs text-ink-500">{formatDutchRange(s.startsAt, s.endsAt)}</p>
                 </Link>
               </li>
             );

@@ -33,7 +33,9 @@ import {
 } from "@/lib/domain/privacy-export";
 import { eraseUserData, previewUserErasure } from "@/lib/domain/privacy-erasure";
 import { resolveSubject, type DataSubject } from "@/lib/domain/privacy-subject";
+import { formatDutchDay, formatDutchStamp, parseDutchDateTime } from "@/lib/dutch-time";
 import { requirePermission } from "@/lib/permissions";
+import { CORRECTION_FIELD_LABELS, PRIVACY_TYPE_LABELS } from "@/lib/privacy-labels";
 
 export const metadata = { title: "Privacyverzoek" };
 export const dynamic = "force-dynamic";
@@ -45,7 +47,7 @@ const OPEN = ["pending", "in_progress"];
 
 function fmtDate(d: Date | string | null): string {
   if (!d) return "—";
-  return new Date(d).toLocaleDateString("nl-NL", { dateStyle: "long" });
+  return formatDutchDay(d, { dateStyle: "long" });
 }
 
 export default async function PrivacyRequestDetailPage({
@@ -138,10 +140,11 @@ export default async function PrivacyRequestDetailPage({
   async function doExtendSla(formData: FormData) {
     "use server";
     const s = await requirePermission("privacy", "process", "/admin/system/privacy-requests");
-    const dateStr = String(formData.get("newDueDate") ?? "");
+    // The last day still counts.
+    const newDueDate = parseDutchDateTime(String(formData.get("newDueDate") ?? ""), "23:59");
     const reason = String(formData.get("reason") ?? "");
-    if (dateStr && reason.trim()) {
-      await extendSla({ requestId: id, actorId: s.user.id, reason, newDueDate: new Date(dateStr) });
+    if (newDueDate && reason.trim()) {
+      await extendSla({ requestId: id, actorId: s.user.id, reason, newDueDate });
     }
     redirect(`/admin/system/privacy-requests/${id}`);
   }
@@ -220,7 +223,7 @@ export default async function PrivacyRequestDetailPage({
       </Link>
       <h1 className="mt-2 font-serif text-3xl text-ink-900">{requesterLabel}</h1>
       <p className="mt-1 text-sm text-ink-700">
-        {TYPE_LABELS[r.type] ?? r.type} · kanaal {CHANNEL_LABELS[r.originalChannel]} · status {STATUS_LABELS[r.status]}
+        verzoek: {PRIVACY_TYPE_LABELS[r.type]} · kanaal {CHANNEL_LABELS[r.originalChannel]} · status {STATUS_LABELS[r.status]}
       </p>
       <p className="mt-1 text-xs text-ink-500">
         Uiterlijk: {fmtDate(r.dueDate)}
@@ -300,7 +303,7 @@ export default async function PrivacyRequestDetailPage({
               <li key={m.id} className="rounded border border-ink-200 bg-white px-3 py-2 text-sm">
                 <p className="text-ink-900 whitespace-pre-wrap">{m.body}</p>
                 <p className="mt-1 text-[11px] text-ink-500">
-                  {DIRECTION_LABELS[m.direction]} · {CHANNEL_LABELS[m.channel]} · {new Date(m.createdAt).toLocaleString("nl-NL")}
+                  {DIRECTION_LABELS[m.direction]} · {CHANNEL_LABELS[m.channel]} · {formatDutchStamp(m.createdAt)}
                 </p>
               </li>
             ))}
@@ -417,7 +420,7 @@ export default async function PrivacyRequestDetailPage({
                     <span className={labelCls}>Veld</span>
                     <select name="field" className={inputCls}>
                       {correctableFields(correctionTable).map((f) => (
-                        <option key={f} value={f}>{f}</option>
+                        <option key={f} value={f}>{CORRECTION_FIELD_LABELS[f]}</option>
                       ))}
                     </select>
                   </label>
@@ -605,9 +608,6 @@ function Section({ title, children }: { title: string; children: React.ReactNode
   );
 }
 
-const TYPE_LABELS: Record<string, string> = {
-  access: "Inzage", export: "Export", correction: "Correctie", deletion: "Verwijdering", other: "Overig",
-};
 const STATUS_LABELS: Record<string, string> = {
   pending: "nieuw", in_progress: "in behandeling", fulfilled: "afgehandeld",
   partially_fulfilled: "deels afgehandeld", rejected: "afgewezen", withdrawn: "ingetrokken",

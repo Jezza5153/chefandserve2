@@ -17,7 +17,7 @@ import { and, asc, eq, gte, inArray, lt, sql } from "drizzle-orm";
 import { db } from "@/lib/db/client";
 import { placements, shifts } from "@/lib/db/schema";
 import { draftPlacement, findMatchesForShift } from "@/lib/domain/matching";
-import { amsterdamDayKey } from "@/lib/roster-format";
+import { addDaysToKey, amsterdamDayKey, amsterdamMidnightUtc, weekdayOfKey } from "@/lib/dutch-time";
 
 /** Live placements (draft/proposed/accepted/confirmed) per shift — grouped query + Map.
  *  ⚠ Never compute this as a correlated subquery in a select PROJECTION: drizzle+neon-http
@@ -109,9 +109,10 @@ export async function autofillWeek(args: {
 /* ----- "Kopieer vorige week" (PR-PLANBORD-9) ------------------------------- */
 
 /** Amsterdam weekday (0=Sun … 6=Sat) — same for a shift and its −7d twin. */
-function amsWeekday(d: Date | string): number {
-  return new Date(`${amsterdamDayKey(d)}T12:00:00Z`).getUTCDay();
-}
+const amsWeekday = (d: Date | string) => weekdayOfKey(amsterdamDayKey(d));
+
+/** The same Dutch midnight a week earlier. */
+const aWeekBefore = (edge: Date) => amsterdamMidnightUtc(addDaysToKey(amsterdamDayKey(edge), -7));
 
 export type CopyResult = {
   /** Concepts created from last week. */
@@ -133,9 +134,8 @@ export async function copyLastWeek(args: {
   endUtc: Date;
   actorUserId: string;
 }): Promise<CopyResult> {
-  const WEEK_MS = 7 * 24 * 60 * 60 * 1000;
-  const prevStart = new Date(args.startUtc.getTime() - WEEK_MS);
-  const prevEnd = new Date(args.endUtc.getTime() - WEEK_MS);
+  const prevStart = aWeekBefore(args.startUtc);
+  const prevEnd = aWeekBefore(args.endUtc);
 
   // This week's shifts that still have open slots.
   const thisRows = await db

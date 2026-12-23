@@ -24,9 +24,11 @@ import {
 import { PrivacyRequestExtensionEmail } from "@/emails/PrivacyRequestExtensionEmail";
 import { PrivacyRequestOutcomeEmail } from "@/emails/PrivacyRequestOutcomeEmail";
 import { PrivacyRequestReceivedAdminEmail } from "@/emails/PrivacyRequestReceivedAdminEmail";
+import { addDaysToKey, amsterdamDayKey, formatDutchDay, parseDutchDateTime } from "@/lib/dutch-time";
 import { sendEmail } from "@/lib/email";
 import { recordEmailMessage } from "@/lib/integrations";
 import { recipientsFor } from "@/lib/notifications";
+import { CORRECTION_FIELD_LABELS, PRIVACY_TYPE_LABELS } from "@/lib/privacy-labels";
 
 import { isErasedMail } from "./privacy-subject";
 
@@ -39,7 +41,7 @@ type RequesterKind = "chef" | "klant" | "unknown" | "external";
 type IdentityStatus = "not_started" | "requested" | "verified" | "failed";
 
 function fmtDate(d: Date): string {
-  return d.toLocaleDateString("nl-NL", { day: "numeric", month: "long", year: "numeric" });
+  return formatDutchDay(d, { day: "numeric", month: "long", year: "numeric" });
 }
 
 /** Resolve who to email for outcome/extension notices (account or off-portal). */
@@ -72,7 +74,7 @@ export async function createPrivacyRequest(args: {
   identityStatus?: IdentityStatus;
   actorId?: string | null;
 }): Promise<{ ok: true; id: string } | { ok: false; error: string }> {
-  const dueDate = new Date(Date.now() + SLA_DAYS * 24 * 60 * 60 * 1000);
+  const dueDate = parseDutchDateTime(addDaysToKey(amsterdamDayKey(new Date()), SLA_DAYS), "23:59")!;
   const [row] = await db
     .insert(privacyRequests)
     .values({
@@ -108,10 +110,10 @@ export async function createPrivacyRequest(args: {
       (args.userId ? `account ${args.userId}` : "onbekend");
     const send = await sendEmail({
       to,
-      subject: `Privacyverzoek (${args.type}) — ${label}`,
+      subject: `Privacyverzoek (${PRIVACY_TYPE_LABELS[args.type]}) — ${label}`,
       react: PrivacyRequestReceivedAdminEmail({
         requesterLabel: label,
-        type: args.type,
+        type: PRIVACY_TYPE_LABELS[args.type]!,
         channel: args.originalChannel,
         dueDate: fmtDate(dueDate),
         adminUrl: `${APP_URL}/admin/system/privacy-requests/${row.id}`,
@@ -343,10 +345,10 @@ export async function decidePrivacyRequest(args: {
   if (contact.email) {
     const send = await sendEmail({
       to: contact.email,
-      subject: `Privacyverzoek (${req.type}) — uitkomst`,
+      subject: `Privacyverzoek (${PRIVACY_TYPE_LABELS[req.type]}) — uitkomst`,
       react: PrivacyRequestOutcomeEmail({
         requesterName: contact.name,
-        type: req.type,
+        type: PRIVACY_TYPE_LABELS[req.type]!,
         outcome: args.outcome,
         decisionNotes: args.decisionNotes,
         retainedExplanation: args.retainedExplanation,
@@ -470,9 +472,9 @@ export async function applyCorrection(args: {
       subject: "Privacyverzoek (correctie) — uitkomst",
       react: PrivacyRequestOutcomeEmail({
         requesterName: contact.name,
-        type: "correction",
+        type: PRIVACY_TYPE_LABELS.correction!,
         outcome: "fulfilled",
-        decisionNotes: `Het veld "${args.field}" is gecorrigeerd.`,
+        decisionNotes: `We hebben uw ${CORRECTION_FIELD_LABELS[args.field]} aangepast.`,
         retainedExplanation: null,
       }),
     });

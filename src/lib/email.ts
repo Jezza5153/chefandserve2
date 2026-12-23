@@ -2,15 +2,17 @@
  * Mail from the app: renders a React template and hands it to `mailer.ts`, which decides where it
  * goes. Never call the mail service from anywhere else.
  *
- * Everybody the mail was for, copies too, gets a row in `email_messages` with what became of it.
- * The caller's recordEmailMessage() adds what the mail was about.
+ * Everybody the mail was for, copies too, gets a row in `email_messages` with what became of it,
+ * also when the mail service refused it. The caller's recordEmailMessage() adds what the mail was
+ * about. It needs the id of a mail that left, so for a refused one only `about` can say it.
  */
 
 import { render } from "@react-email/components";
 
 import { db } from "@/lib/db/client";
 import { errorLog } from "@/lib/db/schema";
-import { recordRecipients } from "@/lib/integrations/email";
+import { formatDutchRange } from "@/lib/dutch-time";
+import { recordRecipients, type MailSubject } from "@/lib/integrations/email";
 import { deliver, type MailAttachment } from "@/lib/mailer";
 import { officePhone, site } from "@/lib/site";
 
@@ -24,6 +26,8 @@ export type SendEmailArgs = {
   cc?: string | string[];
   /** Optional attachments (e.g. a week .ics so recipients add it to their calendar). */
   attachments?: MailAttachment[];
+  /** What the mail is about, for the record. */
+  about?: MailSubject;
 };
 
 export type SendEmailResult = ({ ok: true; id: string } | { ok: false; error: string }) & {
@@ -39,9 +43,9 @@ export function officeContact(): { email: string; phone: string | null } {
 
 export async function sendEmail(args: SendEmailArgs): Promise<SendEmailResult> {
   try {
-    const { react, ...mail } = args;
+    const { react, about, ...mail } = args;
     const result = await deliver({ ...mail, html: await render(react), office: officeContact() });
-    if (result.ok || result.diverted) await recordRecipients([args.to, args.cc ?? []].flat(), result);
+    await recordRecipients([args.to, args.cc ?? []].flat(), result, about);
     const diverted = result.diverted ? { diverted: result.diverted } : {};
     if (!result.ok) {
       console.error("[email] not sent:", result.error);
@@ -67,14 +71,8 @@ async function logMissed(count: number): Promise<void> {
     .catch(() => {});
 }
 
-/** Format a Date range as "Maandag 15 juni, 18:00–23:00". */
+/** When a shift is, as every shift mail says it: "maandag 15 juni 2026, 18:00–23:00". */
 export function formatShiftWhen(startsAt: Date, endsAt: Date): string {
-  const s = new Date(startsAt);
-  const e = new Date(endsAt);
-  return `${s.toLocaleDateString("nl-NL", {
-    weekday: "long",
-    day: "numeric",
-    month: "long",
-    year: "numeric",
-  })}, ${s.toLocaleTimeString("nl-NL", { hour: "2-digit", minute: "2-digit" })}–${e.toLocaleTimeString("nl-NL", { hour: "2-digit", minute: "2-digit" })}`;
+  const day = { weekday: "long", day: "numeric", month: "long", year: "numeric" } as const;
+  return formatDutchRange(startsAt, endsAt, day).replace(" · ", ", ");
 }

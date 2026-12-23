@@ -16,6 +16,7 @@ import { notFound } from "next/navigation";
 
 import { db } from "@/lib/db/client";
 import { clients, invoiceLines, invoices } from "@/lib/db/schema";
+import { formatDutchDay } from "@/lib/dutch-time";
 import { formatEuro } from "@/lib/hours-labels";
 import { invoiceStatusView, invoiceToneClasses } from "@/lib/invoice-labels";
 import { requireAuth } from "@/lib/permissions";
@@ -25,11 +26,7 @@ export const dynamic = "force-dynamic";
 const VISIBLE_STATUSES = new Set(["sent", "paid", "credit"]);
 
 function formatDate(d: Date): string {
-  return new Date(d).toLocaleDateString("nl-NL", {
-    day: "numeric",
-    month: "long",
-    year: "numeric",
-  });
+  return formatDutchDay(d, { day: "numeric", month: "long", year: "numeric" });
 }
 
 export async function generateMetadata({

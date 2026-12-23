@@ -29,11 +29,13 @@ import {
 import { recordAuditFromRequest } from "@/lib/audit";
 import { getChefSummaryForChef } from "@/lib/domain/ratings";
 import { listPendingSuggestions } from "@/lib/domain/profile-suggestions";
+import { formatDutchDay } from "@/lib/dutch-time";
 import { formatChefRole } from "@/lib/labels";
 import { sendEmail } from "@/lib/email";
 import {
   createNotificationsFanOut,
   enqueueIntegrationEvent,
+  recordEmailMessage,
 } from "@/lib/integrations";
 import { recipientsFor } from "@/lib/notifications";
 import { getI18n } from "@/lib/i18n/server";
@@ -194,9 +196,16 @@ async function requestChange(formData: FormData) {
   // is added later in notification routes admin UI.
   const adminEmails = await recipientsFor("chef_submission_received");
   if (adminEmails.length > 0) {
-    await sendEmail({
+    const about = {
+      template: "ChefProfileChangeRequestInline",
+      eventKey: "profile_change_request",
+      entityType: "profile_change_requests",
+      entityId: req.id,
+    };
+    const sent = await sendEmail({
       to: adminEmails,
       subject: `Wijzigingsverzoek van ${chef.fullName}: ${field}`,
+      about,
       // Plain text via a tiny inline template — no React Email needed for V1
       // (we'll add a proper template in PR-CHEF-5 polish if it gets noisy).
       react: (
@@ -221,6 +230,10 @@ async function requestChange(formData: FormData) {
         </div>
       ),
     });
+    if (sent.ok) {
+      // The other recipients are on record through sendEmail().
+      await recordEmailMessage({ providerMessageId: sent.id, toEmail: adminEmails[0]!, ...about });
+    }
   }
 
   // Best-effort fan-out notification to all admin users
@@ -521,9 +534,9 @@ async function DocumentsSection({ chefId }: { chefId: string }) {
                 </a>
                 <p className="mt-0.5 text-xs text-ink-500">
                   {t.profile.docType[d.type as keyof Dict["profile"]["docType"]] ?? d.type} ·{" "}
-                  {new Date(d.createdAt).toLocaleDateString(INTL_TAG[locale], dateOpts)}
+                  {formatDutchDay(d.createdAt, dateOpts, INTL_TAG[locale])}
                   {d.expiresAt
-                    ? ` · ${fill(t.profile.docExpires, { date: new Date(d.expiresAt).toLocaleDateString(INTL_TAG[locale], dateOpts) })}`
+                    ? ` · ${fill(t.profile.docExpires, { date: formatDutchDay(d.expiresAt, dateOpts, INTL_TAG[locale]) })}`
                     : ""}
                 </p>
               </div>

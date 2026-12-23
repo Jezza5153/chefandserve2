@@ -14,6 +14,7 @@ import { notFound, redirect } from "next/navigation";
 
 import { HumanStatusBadge } from "@/components/hours/HumanStatusBadge";
 import { TrustTimeline } from "@/components/hours/TrustTimeline";
+import { readTypedTime } from "../../typed-time";
 import { AdminRejectForm } from "./AdminRejectForm";
 import { HoursCorrectForm, HoursVoidForm } from "./HoursOpsForms";
 import { db } from "@/lib/db/client";
@@ -30,6 +31,7 @@ import {
   shiftHours,
   shifts,
 } from "@/lib/db/schema";
+import { dutchInputValue, formatDutchDay, formatDutchTime } from "@/lib/dutch-time";
 import {
   approvalRefusedText,
   computeChefAmountCents,
@@ -64,14 +66,6 @@ async function loadFull(id: string) {
     .where(eq(shiftHours.id, id))
     .limit(1);
   return row;
-}
-
-function shiftDateLabel(d: Date | string): string {
-  return new Date(d).toLocaleDateString("nl-NL", {
-    weekday: "long",
-    day: "numeric",
-    month: "long",
-  });
 }
 
 /* -------- server actions ----------------------------------------------- */
@@ -120,17 +114,17 @@ async function reject(formData: FormData) {
 
 // Correct the actual numbers on a row (admin). Recomputes worked-minutes in
 // the domain layer; keeps the current status. Blocked for exported/void.
-async function editHours(formData: FormData) {
+async function editHours(_previous: string | null, formData: FormData): Promise<string | null> {
   "use server";
   const session = await requirePermission("hours", "approve");
   const id = String(formData.get("hoursId") ?? "");
-  if (!id) return;
+  const row = id ? await loadFull(id) : undefined;
+  if (!row) return approvalRefusedText("stale");
 
-  const startedAt = new Date(String(formData.get("startedAt") ?? ""));
-  const endedAt = new Date(String(formData.get("endedAt") ?? ""));
-  if (Number.isNaN(startedAt.getTime()) || Number.isNaN(endedAt.getTime())) {
-    redirect(`/admin/business/hours/${id}?error=invalid-dates`);
-  }
+  const started = readTypedTime("Begin", String(formData.get("startedAt") ?? ""), row.h.startedAt);
+  if (!started.at) return started.error;
+  const ended = readTypedTime("Einde", String(formData.get("endedAt") ?? ""), row.h.endedAt);
+  if (!ended.at) return ended.error;
   const breakMinutes = parseInt(String(formData.get("breakMinutes") ?? "0"), 10);
 
   const chefRateRaw = String(formData.get("chefRateEur") ?? "").trim();
@@ -148,8 +142,8 @@ async function editHours(formData: FormData) {
   const result = await adminEditHours({
     hoursId: id,
     actorUserId: session.user.id,
-    startedAt,
-    endedAt,
+    startedAt: started.at,
+    endedAt: ended.at,
     breakMinutes: Number.isNaN(breakMinutes) ? 0 : breakMinutes,
     chefRateCents,
     clientRateCents,
@@ -157,10 +151,9 @@ async function editHours(formData: FormData) {
   });
 
   if (!result.ok) {
-    if (result.reason === "end-before-start") {
-      redirect(`/admin/business/hours/${id}?error=end-before-start`);
-    }
-    redirect(`/admin/business/hours/${id}?error=stale`);
+    return result.reason === "end-before-start"
+      ? "Het einde moet ná het begin liggen."
+      : approvalRefusedText("stale");
   }
 
   redirect(`/admin/business/hours/${id}?ok=edited`);
@@ -257,15 +250,11 @@ export default async function AdminHoursDetailPage({
       ? "Geef een reden (minimaal 5 tekens) waarom je terugzet."
       : sp.error === "reason-too-short"
         ? "Geef een reden (minimaal 3 tekens) waarom de uren vervallen."
-        : sp.error === "end-before-start"
-          ? "Het einde moet ná het begin liggen."
-          : sp.error === "invalid-dates"
-            ? "Begin- en eindtijd zijn ongeldig."
-            : sp.error === "not-voided"
-              ? "De uren zijn niet vervallen. Hieronder staat waarom."
-              : sp.error === "no_rate" || sp.error === "stale"
-                ? approvalRefusedText(sp.error)
-                : null;
+        : sp.error === "not-voided"
+          ? "De uren zijn niet vervallen. Hieronder staat waarom."
+          : sp.error === "no_rate" || sp.error === "stale"
+            ? approvalRefusedText(sp.error)
+            : null;
   const okMsg =
     sp.ok === "edited"
       ? "Uren bijgewerkt."
@@ -275,9 +264,9 @@ export default async function AdminHoursDetailPage({
           ? "Uren gemarkeerd als vervallen."
           : null;
 
-  // Prefill values for the correction form (local wall-clock + euros).
-  const startedAtLocal = toDatetimeLocal(ctx.h.startedAt);
-  const endedAtLocal = toDatetimeLocal(ctx.h.endedAt);
+  // Prefill values for the correction form (Dutch wall-clock + euros).
+  const startedAtLocal = dutchInputValue(ctx.h.startedAt);
+  const endedAtLocal = dutchInputValue(ctx.h.endedAt);
   const chefRateEur = (ctx.h.chefRateCents / 100).toFixed(2);
   const clientRateEur = (ctx.h.clientRateCents / 100).toFixed(2);
 
@@ -299,7 +288,7 @@ export default async function AdminHoursDetailPage({
         {ctx.chefName} · {ctx.clientName}
       </h1>
       <p className="mt-2 text-sm text-ink-500">
-        {shiftDateLabel(ctx.shiftStart)} · {ctx.shiftRole}
+        {formatDutchDay(ctx.shiftStart, { weekday: "long", day: "numeric", month: "long" })} · {ctx.shiftRole}
         {ctx.shiftLocation ? ` · ${ctx.shiftLocation}` : null}
       </p>
 
@@ -312,8 +301,8 @@ export default async function AdminHoursDetailPage({
       <div className="mt-8 rounded-lg border border-ink-200 bg-white p-6">
         <h2 className="font-serif text-lg text-ink-900">Ingevulde uren</h2>
         <dl className="mt-4 grid gap-2 text-sm sm:grid-cols-2">
-          <Row label="Gepland" value={`${formatTime(ctx.shiftStart)} – ${formatTime(ctx.shiftEnd)}`} />
-          <Row label="Ingevuld" value={`${formatTime(ctx.h.startedAt)} – ${formatTime(ctx.h.endedAt)}`} />
+          <Row label="Gepland" value={`${formatDutchTime(ctx.shiftStart)} – ${formatDutchTime(ctx.shiftEnd)}`} />
+          <Row label="Ingevuld" value={`${formatDutchTime(ctx.h.startedAt)} – ${formatDutchTime(ctx.h.endedAt)}`} />
           <Row label="Pauze" value={`${ctx.h.breakMinutes} min`} />
           <Row label="Totaal" value={formatWorkedMinutes(ctx.h.workedMinutes)} />
         </dl>
@@ -335,7 +324,7 @@ export default async function AdminHoursDetailPage({
         <dl className="mt-4 grid gap-2 text-sm sm:grid-cols-3">
           <Row label="Chef kost" value={formatEuro(chefCost)} />
           <Row label="Klant omzet" value={formatEuro(clientRev)} />
-          <Row label="Marge" value={formatEuro(margin)} bold />
+          <Row label="Tariefmarge" value={formatEuro(margin)} bold />
         </dl>
       </div>
 
@@ -447,22 +436,5 @@ function Row({ label, value, bold }: { label: string; value: string; bold?: bool
         {value}
       </p>
     </div>
-  );
-}
-
-function formatTime(d: Date | string): string {
-  return new Date(d).toLocaleTimeString("nl-NL", {
-    hour: "2-digit",
-    minute: "2-digit",
-  });
-}
-
-/** Date → local wall-clock "YYYY-MM-DDTHH:mm" for a datetime-local input. */
-function toDatetimeLocal(d: Date | string): string {
-  const dt = new Date(d);
-  const pad = (n: number) => String(n).padStart(2, "0");
-  return (
-    `${dt.getFullYear()}-${pad(dt.getMonth() + 1)}-${pad(dt.getDate())}` +
-    `T${pad(dt.getHours())}:${pad(dt.getMinutes())}`
   );
 }

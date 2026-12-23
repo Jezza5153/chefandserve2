@@ -1,16 +1,16 @@
 /**
  * /client — klant daily home.
  *
- * PR-CHEF-2. Rebuilt as "wat moet ik nu doen?" + this-week schedule.
+ * PR-CHEF-2. Rebuilt as "wat moet ik nu doen?" + schedule of the next 7 days.
  *
  * Sections:
  *   - ACTIE NODIG: hours to sign, newly-confirmed chefs (last 7d),
  *     pending portal-submitted requests waiting on Maarten
- *   - DEZE WEEK: chronological list of accepted/confirmed shifts (next 7 days)
+ *   - KOMENDE 7 DAGEN: chronological list of accepted/confirmed shifts, from today
  *   - CTA: nieuwe aanvraag + agenda link (PR-CHEF-11 ICS-feed)
  */
 
-import { and, count, desc, eq, gte, inArray, isNull, lte, sql } from "drizzle-orm";
+import { and, count, desc, eq, gte, inArray, isNull, lt, sql } from "drizzle-orm";
 import Link from "next/link";
 
 import { ActionCard, ActionRow } from "@/components/dashboard/ActionCard";
@@ -26,6 +26,14 @@ import {
   shiftHours,
   shifts,
 } from "@/lib/db/schema";
+import {
+  addDaysToKey,
+  amsterdamDayKey,
+  amsterdamMidnightUtc,
+  formatDutchDay,
+  formatDutchTime,
+  getDutchPeriod,
+} from "@/lib/dutch-time";
 import { formatChefRole } from "@/lib/labels";
 import { requireAuth } from "@/lib/permissions";
 import { site } from "@/lib/site";
@@ -61,12 +69,9 @@ export default async function ClientDashboardPage() {
   }
 
   const now = new Date();
-  const startOfToday = new Date(now);
-  startOfToday.setHours(0, 0, 0, 0);
-  const endOfWeek = new Date(startOfToday);
-  endOfWeek.setDate(endOfWeek.getDate() + 7);
-  const sevenDaysAgo = new Date(now);
-  sevenDaysAgo.setDate(sevenDaysAgo.getDate() - 7);
+  const todayKey = amsterdamDayKey(now);
+  const sevenDays = getDutchPeriod(todayKey, addDaysToKey(todayKey, 6));
+  const daysAgo = (n: number) => amsterdamMidnightUtc(addDaysToKey(todayKey, -n));
 
   // Hours to sign (submitted)
   const hoursToSign = await db
@@ -98,7 +103,7 @@ export default async function ClientDashboardPage() {
       and(
         eq(shifts.clientId, client.id),
         eq(placements.status, "confirmed"),
-        gte(placements.confirmedAt, sevenDaysAgo),
+        gte(placements.confirmedAt, daysAgo(7)),
       ),
     )
     .orderBy(desc(placements.confirmedAt))
@@ -118,8 +123,8 @@ export default async function ClientDashboardPage() {
     .orderBy(desc(clientSubmissions.createdAt))
     .limit(10);
 
-  // This week's shifts (accepted/confirmed, next 7d)
-  const thisWeek = await db
+  // Shifts of today and the six days after (accepted/confirmed)
+  const nextShifts = await db
     .select({
       p: placements,
       s: shifts,
@@ -134,8 +139,8 @@ export default async function ClientDashboardPage() {
       and(
         eq(shifts.clientId, client.id),
         inArray(placements.status, ["accepted", "confirmed"]),
-        gte(shifts.startsAt, startOfToday),
-        lte(shifts.startsAt, endOfWeek),
+        gte(shifts.startsAt, sevenDays.startUtc),
+        lt(shifts.startsAt, sevenDays.endUtc),
       ),
     )
     .orderBy(shifts.startsAt)
@@ -164,9 +169,6 @@ export default async function ClientDashboardPage() {
     .limit(5);
 
   // --- Jouw cijfers (read-only insights, PR-K2-6) — all scoped to client.id ---
-  const thirtyDaysAgo = new Date(now);
-  thirtyDaysAgo.setDate(thirtyDaysAgo.getDate() - 30);
-
   const [upcoming] = await db
     .select({ n: count() })
     .from(placements)
@@ -198,7 +200,7 @@ export default async function ClientDashboardPage() {
       and(
         eq(shiftHours.clientId, client.id),
         inArray(shiftHours.status, ["admin_approved", "exported"]),
-        gte(shiftHours.adminApprovedAt, thirtyDaysAgo),
+        gte(shiftHours.adminApprovedAt, daysAgo(30)),
       ),
     );
   const spendEur = Number(spendRow?.raw ?? 0) / 6000;
@@ -301,7 +303,7 @@ export default async function ClientDashboardPage() {
                 <ActionRow
                   key={h.id}
                   label={chefName}
-                  meta={formatShiftDateShort(shiftStart)}
+                  meta={formatDutchDay(shiftStart)}
                   href={`/client/shifts/${shiftId}`}
                   cta="Controleer →"
                 />
@@ -323,7 +325,7 @@ export default async function ClientDashboardPage() {
                 <ActionRow
                   key={p.id}
                   label={`${chef.fullName} · ${formatChefRole(s.roleNeeded)}`}
-                  meta={formatShiftDateShort(s.startsAt)}
+                  meta={formatDutchDay(s.startsAt)}
                   href={`/client/shifts/${s.id}`}
                   cta="Bekijk →"
                 />
@@ -358,7 +360,7 @@ export default async function ClientDashboardPage() {
                 <ActionRow
                   key={r.shiftId}
                   label={r.chefName}
-                  meta={formatShiftDateShort(r.shiftStart)}
+                  meta={formatDutchDay(r.shiftStart)}
                   href={`/client/shifts/${r.shiftId}/rate`}
                   cta="Geef feedback →"
                 />
@@ -377,11 +379,11 @@ export default async function ClientDashboardPage() {
         </div>
       </section>
 
-      {/* DEZE WEEK */}
+      {/* KOMENDE 7 DAGEN */}
       <section className="mt-10">
         <div className="flex items-baseline justify-between">
           <h2 className="font-ui text-[11px] uppercase tracking-[0.18em] text-burgundy">
-            Deze week ({thisWeek.length})
+            Komende 7 dagen ({nextShifts.length})
           </h2>
           <Link
             href="/client/shifts"
@@ -391,13 +393,13 @@ export default async function ClientDashboardPage() {
           </Link>
         </div>
 
-        {thisWeek.length === 0 ? (
+        {nextShifts.length === 0 ? (
           <div className="mt-3 rounded-lg border border-ink-200 bg-white p-6 text-center text-sm text-ink-500">
-            Geen shifts deze week.
+            Geen shifts in de komende 7 dagen.
           </div>
         ) : (
           <ul className="mt-3 space-y-2">
-            {thisWeek.map(({ p, s, chef, hoursStatus }) => (
+            {nextShifts.map(({ p, s, chef, hoursStatus }) => (
               <li key={p.id}>
                 <Link
                   href={`/client/shifts/${s.id}`}
@@ -409,8 +411,8 @@ export default async function ClientDashboardPage() {
                         {chef.fullName} · {formatChefRole(s.roleNeeded)}
                       </p>
                       <p className="mt-0.5 text-xs text-ink-500">
-                        {formatShiftDateShort(s.startsAt)} ·{" "}
-                        {formatTime(s.startsAt)} – {formatTime(s.endsAt)}
+                        {formatDutchDay(s.startsAt)} ·{" "}
+                        {formatDutchTime(s.startsAt)} – {formatDutchTime(s.endsAt)}
                       </p>
                     </div>
                     <StatusPill
@@ -448,21 +450,6 @@ export default async function ClientDashboardPage() {
 }
 
 /* --------------- helpers --------------- */
-
-function formatShiftDateShort(d: Date | string): string {
-  return new Date(d).toLocaleDateString("nl-NL", {
-    weekday: "short",
-    day: "numeric",
-    month: "short",
-  });
-}
-
-function formatTime(d: Date | string): string {
-  return new Date(d).toLocaleTimeString("nl-NL", {
-    hour: "2-digit",
-    minute: "2-digit",
-  });
-}
 
 function Stat({
   label,

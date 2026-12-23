@@ -8,7 +8,7 @@ import { recordAuditCore, stampFromRequest } from "@/lib/audit";
 import { recordChefEvent } from "@/lib/chef-events";
 import { chefAvailability } from "@/lib/db/schema";
 import { withTx } from "@/lib/db/tx";
-import { amsterdamCalendarDayUTC } from "@/lib/tz-day";
+import { amsterdamCalendarDayUTC } from "@/lib/dutch-time";
 
 export type ConfirmDaysResult = { ok: true } | { ok: false; error: "no_days" | "failed" };
 

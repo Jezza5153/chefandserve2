@@ -10,6 +10,8 @@
  * flipping MONEY_EXPLAINER_ENABLED. Pure + deterministic. Safe to import client-side.
  */
 
+import { amsterdamDayKey } from "@/lib/dutch-time";
+
 export type MoneyAssumptions = {
   /** Statutory minimum hourly wage (€), age 21+ — Rijksoverheid. */
   minimumWageHour: number;
@@ -41,8 +43,8 @@ const MINIMUM_WAGE: [from: string, eur: number][] = [
 
 /** The minimum hourly wage on a day in the Netherlands. */
 export function minimumWageOn(day: Date): number {
-  const iso = day.toLocaleDateString("sv-SE", { timeZone: "Europe/Amsterdam" });
-  return (MINIMUM_WAGE.find(([from]) => iso >= from) ?? MINIMUM_WAGE.at(-1)!)[1];
+  const key = amsterdamDayKey(day);
+  return (MINIMUM_WAGE.find(([from]) => key >= from) ?? MINIMUM_WAGE.at(-1)!)[1];
 }
 
 /**

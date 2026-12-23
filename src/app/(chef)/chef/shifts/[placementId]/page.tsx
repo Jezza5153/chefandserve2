@@ -40,6 +40,7 @@ import {
 } from "@/lib/db/schema";
 import { recordAuditFromRequest } from "@/lib/audit";
 import { MAARTEN_PHONE, tierForShift, asCancelReason } from "@/lib/cancellation-severity";
+import { formatDutchDay, formatDutchRange, formatDutchStamp } from "@/lib/dutch-time";
 import { formatShiftRole, formatSegment } from "@/lib/labels";
 import { answerOffer, cancelPlacementByChef } from "@/lib/domain/chef-response";
 import { listVisibleComments } from "@/lib/domain/comments";
@@ -47,6 +48,7 @@ import { getI18n } from "@/lib/i18n/server";
 import { fill, INTL_TAG, type Locale } from "@/lib/i18n/locales";
 import { type Dict } from "@/lib/i18n/get-dict";
 import { requireAuth } from "@/lib/permissions";
+import { whatsAppLink } from "@/lib/phone";
 
 export const metadata = { title: "Shift" };
 
@@ -509,7 +511,7 @@ export default async function ChefShiftDetailPage({
             {t.shifts.status[placement.status as keyof Dict["shifts"]["status"]] ?? placement.status}
           </strong>
           {placement.respondedAt &&
-            ` · ${fill(t.shiftDetail.respondedOn, { date: new Date(placement.respondedAt).toLocaleDateString(INTL_TAG[locale]) })}`}
+            ` · ${fill(t.shiftDetail.respondedOn, { date: formatDutchDay(placement.respondedAt, {}, INTL_TAG[locale]) })}`}
         </section>
       )}
 
@@ -555,7 +557,7 @@ export default async function ChefShiftDetailPage({
               <li key={m.id} className="rounded-lg border border-ink-200 bg-white p-3">
                 <p className="whitespace-pre-wrap break-words text-sm text-ink-900">{m.body}</p>
                 <p className="mt-1 text-[10px] text-ink-400">
-                  {new Date(m.createdAt).toLocaleString(INTL_TAG[locale])}
+                  {formatDutchStamp(m.createdAt, INTL_TAG[locale])}
                 </p>
               </li>
             ))}
@@ -580,15 +582,12 @@ function Row({ label, value }: { label: string; value: string }) {
 }
 
 function formatRange(start: Date, end: Date, locale: Locale): string {
-  const tag = INTL_TAG[locale];
-  const s = new Date(start);
-  const e = new Date(end);
-  return `${s.toLocaleDateString(tag, {
-    weekday: "long",
-    day: "numeric",
-    month: "long",
-    year: "numeric",
-  })}, ${s.toLocaleTimeString(tag, { hour: "2-digit", minute: "2-digit" })}–${e.toLocaleTimeString(tag, { hour: "2-digit", minute: "2-digit" })}`;
+  return formatDutchRange(
+    start,
+    end,
+    { weekday: "long", day: "numeric", month: "long", year: "numeric" },
+    INTL_TAG[locale],
+  ).replace(" · ", ", ");
 }
 
 function ClientPrefSection({
@@ -711,6 +710,7 @@ function ContactCard({
   address: string | null;
   t: Dict;
 }) {
+  const appHref = whatsAppLink(phone);
   return (
     <div className="mt-8 rounded-lg border border-burgundy/20 bg-burgundy/5 p-5">
       <p className="font-ui text-[10px] uppercase tracking-[0.18em] text-burgundy">
@@ -726,14 +726,16 @@ function ContactCard({
             >
               {fill(t.shiftDetail.contactCall, { phone })}
             </a>
-            <a
-              href={`https://wa.me/${phone.replace(/[^\d]/g, "")}`}
-              target="_blank"
-              rel="noopener noreferrer"
-              className="rounded-full border border-burgundy/40 bg-white px-4 py-2 font-ui text-[10px] font-medium uppercase tracking-[0.15em] text-burgundy hover:bg-burgundy/5"
-            >
-              {t.shiftDetail.contactWhatsApp}
-            </a>
+            {appHref ? (
+              <a
+                href={appHref}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="rounded-full border border-burgundy/40 bg-white px-4 py-2 font-ui text-[10px] font-medium uppercase tracking-[0.15em] text-burgundy hover:bg-burgundy/5"
+              >
+                {t.shiftDetail.contactWhatsApp}
+              </a>
+            ) : null}
           </>
         ) : null}
         {address ? (

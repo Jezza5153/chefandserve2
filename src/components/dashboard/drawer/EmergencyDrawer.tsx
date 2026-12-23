@@ -4,7 +4,9 @@ import { eq } from "drizzle-orm";
 import { db } from "@/lib/db/client";
 import { clients, escalations, shifts } from "@/lib/db/schema";
 import { assistantReady } from "@/lib/ai/read-model/assistant-ready";
+import { formatDutchDateTime } from "@/lib/dutch-time";
 import { formatShiftRole } from "@/lib/labels";
+import { hasPermission, requireAuth } from "@/lib/permissions";
 import { AiQuickAsk } from "@/components/ai/AiQuickAsk";
 import { resolveEscalationFromDashboard, standDownFromDashboard } from "@/app/(admin)/admin/business/_actions";
 
@@ -24,6 +26,7 @@ export async function EmergencyDrawer({ escalationId }: { escalationId: string }
       reason: escalations.reason,
       createdAt: escalations.createdAt,
       startsAt: shifts.startsAt,
+      shiftStatus: shifts.status,
       roleNeeded: shifts.roleNeeded,
       companyName: clients.companyName,
     })
@@ -38,6 +41,8 @@ export async function EmergencyDrawer({ escalationId }: { escalationId: string }
     return <p className="rounded-lg bg-bg-gray px-3 py-4 text-sm text-ink-700">Deze spoedsituatie is al afgehandeld.</p>;
   }
 
+  const mayPlan = await hasPermission(await requireAuth(), "shifts", "write");
+
   return (
     <div className="space-y-4">
       <div className="rounded-lg border border-red-300 bg-red-50 p-4">
@@ -50,7 +55,7 @@ export async function EmergencyDrawer({ escalationId }: { escalationId: string }
         <p className="mt-1 text-xs text-ink-500">Gemeld {stamp(e.createdAt)}.</p>
         {/* P5b: AI context chips — hand the spoed-context to the assistant (it answers via
             the confirm-gated tools: invallers-shortlist, belvolgorde, klantbericht). */}
-        {(await assistantReady()) && (
+        {e.shiftStatus !== "cancelled" && (await assistantReady()) && (
           <AiQuickAsk
             items={[
               { label: "Wie kan invallen?", prompt: emergencyCtx("Wie kan invallen voor deze spoeddienst", e) + " Geef een korte shortlist met redenen." },
@@ -62,33 +67,39 @@ export async function EmergencyDrawer({ escalationId }: { escalationId: string }
       </div>
 
       {/* Primary move — jump to the fill drawer (ranked replacements live there). */}
-      <Link
-        href={`/admin/business?drawer=open-shift&shiftId=${e.shiftId}`}
-        className="block rounded-lg bg-burgundy px-4 py-3 text-center font-ui text-[11px] font-medium uppercase tracking-[0.14em] text-white hover:bg-burgundy-900"
-      >
-        Vul deze dienst — bekijk vervangers
-      </Link>
+      {e.shiftStatus === "cancelled" ? (
+        <p className="text-sm text-ink-700">De dienst is geannuleerd, er is geen vervanger meer nodig.</p>
+      ) : (
+        <Link
+          href={`/admin/business?drawer=open-shift&shiftId=${e.shiftId}`}
+          className="block rounded-lg bg-burgundy px-4 py-3 text-center font-ui text-[11px] font-medium uppercase tracking-[0.14em] text-white hover:bg-burgundy-900"
+        >
+          {mayPlan ? "Vul deze dienst — bekijk vervangers" : "Bekijk vervangers"}
+        </Link>
+      )}
 
       {/* Close-out: resolve (handled) or stand down (false alarm). Both take an optional reason. */}
-      <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-        <form action={resolveEscalationFromDashboard} className="space-y-2 rounded-lg border border-ink-200 bg-white p-3">
-          <input type="hidden" name="escalationId" value={e.id} />
-          <p className="font-ui text-[10px] font-medium uppercase tracking-[0.12em] text-emerald-700">Opgelost</p>
-          <textarea name="resolutionNotes" rows={2} placeholder="bijv. ‘vervanger Sam bevestigd’" className="w-full rounded-md border border-ink-200 bg-white px-2.5 py-1.5 text-sm text-ink-900 placeholder-ink-400 focus:border-emerald-400 focus:outline-none" />
-          <button type="submit" className="w-full rounded-full bg-emerald-600 px-3.5 py-1.5 font-ui text-[10px] font-medium uppercase tracking-[0.12em] text-white hover:bg-emerald-700">
-            Markeer opgelost
-          </button>
-        </form>
+      {mayPlan && (
+        <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+          <form action={resolveEscalationFromDashboard} className="space-y-2 rounded-lg border border-ink-200 bg-white p-3">
+            <input type="hidden" name="escalationId" value={e.id} />
+            <p className="font-ui text-[10px] font-medium uppercase tracking-[0.12em] text-emerald-700">Opgelost</p>
+            <textarea name="resolutionNotes" rows={2} placeholder="bijv. ‘vervanger Sam bevestigd’" className="w-full rounded-md border border-ink-200 bg-white px-2.5 py-1.5 text-sm text-ink-900 placeholder-ink-400 focus:border-emerald-400 focus:outline-none" />
+            <button type="submit" className="w-full rounded-full bg-emerald-600 px-3.5 py-1.5 font-ui text-[10px] font-medium uppercase tracking-[0.12em] text-white hover:bg-emerald-700">
+              Markeer opgelost
+            </button>
+          </form>
 
-        <form action={standDownFromDashboard} className="space-y-2 rounded-lg border border-ink-200 bg-white p-3">
-          <input type="hidden" name="escalationId" value={e.id} />
-          <p className="font-ui text-[10px] font-medium uppercase tracking-[0.12em] text-ink-500">Loos alarm</p>
-          <textarea name="resolutionNotes" rows={2} placeholder="bijv. ‘chef was toch op tijd’" className="w-full rounded-md border border-ink-200 bg-white px-2.5 py-1.5 text-sm text-ink-900 placeholder-ink-400 focus:border-ink-400 focus:outline-none" />
-          <button type="submit" className="w-full rounded-full border border-ink-200 bg-white px-3.5 py-1.5 font-ui text-[10px] font-medium uppercase tracking-[0.12em] text-ink-600 hover:bg-bg-gray">
-            Stand down
-          </button>
-        </form>
-      </div>
+          <form action={standDownFromDashboard} className="space-y-2 rounded-lg border border-ink-200 bg-white p-3">
+            <input type="hidden" name="escalationId" value={e.id} />
+            <p className="font-ui text-[10px] font-medium uppercase tracking-[0.12em] text-ink-500">Loos alarm</p>
+            <textarea name="resolutionNotes" rows={2} placeholder="bijv. ‘chef was toch op tijd’" className="w-full rounded-md border border-ink-200 bg-white px-2.5 py-1.5 text-sm text-ink-900 placeholder-ink-400 focus:border-ink-400 focus:outline-none" />
+            <button type="submit" className="w-full rounded-full border border-ink-200 bg-white px-3.5 py-1.5 font-ui text-[10px] font-medium uppercase tracking-[0.12em] text-ink-600 hover:bg-bg-gray">
+              Sluit als loos alarm
+            </button>
+          </form>
+        </div>
+      )}
     </div>
   );
 }
@@ -103,8 +114,8 @@ function emergencyCtx(
 }
 
 function when(d: Date | string): string {
-  return new Date(d).toLocaleString("nl-NL", { weekday: "short", day: "numeric", month: "short", hour: "2-digit", minute: "2-digit", timeZone: "Europe/Amsterdam" });
+  return formatDutchDateTime(d);
 }
 function stamp(d: Date | string): string {
-  return new Date(d).toLocaleString("nl-NL", { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit", timeZone: "Europe/Amsterdam" });
+  return formatDutchDateTime(d, { day: "numeric", month: "short" });
 }

@@ -29,7 +29,7 @@ import { isChefBlockedByShiftClient } from "@/lib/domain/matching";
 import { lockForPlacement, placementBlocks } from "@/lib/domain/placement-guard";
 import { recomputeShiftStatus } from "@/lib/domain/shift-status";
 import { transitionPlacement } from "@/lib/domain/placement-transition";
-import { amsterdamCalendarDayUTC } from "@/lib/tz-day";
+import { amsterdamCalendarDayUTC, formatDutchDay } from "@/lib/dutch-time";
 import { sendEmail, formatShiftWhen } from "@/lib/email";
 import { env } from "@/lib/env";
 import { createNotification, recordEmailMessage } from "@/lib/integrations";
@@ -295,11 +295,7 @@ function groupBy<T>(rows: T[], key: (r: T) => string): Map<string, T[]> {
 }
 
 function weekLabelOf(startUtc: Date): string {
-  return `week van ${startUtc.toLocaleDateString("nl-NL", {
-    day: "numeric",
-    month: "long",
-    timeZone: "Europe/Amsterdam",
-  })}`;
+  return `week van ${formatDutchDay(startUtc, { day: "numeric", month: "long" })}`;
 }
 
 /**

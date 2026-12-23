@@ -1,14 +1,17 @@
 "use client";
 
-import { useMemo, useState, useTransition } from "react";
+import { useState, useTransition } from "react";
 import { useRouter } from "next/navigation";
 
+import { addDaysToKey, formatDutchDay, getAmsterdamWeekRange, weekdayOfKey } from "@/lib/dutch-time";
 import { fill, INTL_TAG } from "@/lib/i18n/locales";
 import { useLocale, useT } from "@/lib/i18n/LocaleProvider";
 
 import { readTap, type Period } from "./pick-days";
 
 type Props = {
+  /** The Dutch day it is now, as YYYY-MM-DD. The phone may stand in another time zone. */
+  today: string;
   weeks: number; // typically 8
   /** Server-side set of ISO YYYY-MM-DD strings that are currently BLOCKED. */
   initialBlockedDates: string[];
@@ -18,28 +21,8 @@ type Props = {
   setRange: (startIso: string, endIso: string, blocked: boolean) => Promise<void>;
 };
 
-const WEEKDAY_LABELS = ["ma", "di", "wo", "do", "vr", "za", "zo"];
-const MONTH_LABELS = [
-  "januari", "februari", "maart", "april", "mei", "juni",
-  "juli", "augustus", "september", "oktober", "november", "december",
-];
-
-function isoDate(d: Date): string {
-  const y = d.getFullYear();
-  const m = String(d.getMonth() + 1).padStart(2, "0");
-  const day = String(d.getDate()).padStart(2, "0");
-  return `${y}-${m}-${day}`;
-}
-
-function startOfWeekMonday(d: Date): Date {
-  const out = new Date(d);
-  out.setHours(0, 0, 0, 0);
-  const day = (out.getDay() + 6) % 7; // 0=Mon … 6=Sun
-  out.setDate(out.getDate() - day);
-  return out;
-}
-
 export function AvailabilityCalendar({
+  today,
   weeks,
   initialBlockedDates,
   toggleDate,
@@ -62,30 +45,12 @@ export function AvailabilityCalendar({
     setBlocked(new Set(initialBlockedDates));
   }
 
-  const today = useMemo(() => {
-    const t = new Date();
-    t.setHours(0, 0, 0, 0);
-    return t;
-  }, []);
-  const start = useMemo(() => startOfWeekMonday(today), [today]);
+  const week = getAmsterdamWeekRange(today).days;
+  const days = Array.from({ length: weeks * 7 }, (_, i) => addDaysToKey(week[0], i));
 
-  const days = useMemo(() => {
-    const out: Date[] = [];
-    for (let i = 0; i < weeks * 7; i++) {
-      const d = new Date(start);
-      d.setDate(start.getDate() + i);
-      out.push(d);
-    }
-    return out;
-  }, [start, weeks]);
-
-  const dayLabel = (iso: string) =>
-    new Date(iso).toLocaleDateString(INTL_TAG[locale], {
-      weekday: "short",
-      day: "numeric",
-      month: "long",
-      timeZone: "UTC",
-    });
+  const format = (day: string, options: Intl.DateTimeFormatOptions) =>
+    formatDutchDay(day, options, INTL_TAG[locale]);
+  const dayLabel = (day: string) => format(day, { weekday: "short", day: "numeric", month: "long" });
 
   /** Show the days in their new state right away; put them back when saving fails. */
   function save(days: string[], block: boolean, action: () => Promise<void>, message: string | null = null) {
@@ -107,11 +72,11 @@ export function AvailabilityCalendar({
     });
   }
 
-  function handleClick(date: Date, shift: boolean) {
-    if (date < today) return;
+  function handleClick(day: string, shift: boolean) {
+    if (day < today) return;
     setError(null);
     setSaved(null);
-    const tap = readTap(isoDate(date), period, shift);
+    const tap = readTap(day, period, shift);
     if (tap.kind === "from") {
       setPeriod({ from: tap.day });
       return;
@@ -132,22 +97,10 @@ export function AvailabilityCalendar({
     );
   }
 
-  // Group days by month for headings
-  const months = useMemo(() => {
-    const groups: { key: string; label: string; days: Date[] }[] = [];
-    for (const d of days) {
-      const key = `${d.getFullYear()}-${d.getMonth()}`;
-      const existing = groups.find((g) => g.key === key);
-      if (existing) existing.days.push(d);
-      else
-        groups.push({
-          key,
-          label: `${MONTH_LABELS[d.getMonth()]} ${d.getFullYear()}`,
-          days: [d],
-        });
-    }
-    return groups;
-  }, [days]);
+  const months = [...new Set(days.map((d) => d.slice(0, 7)))].map((key) => ({
+    key,
+    days: days.filter((d) => d.startsWith(key)),
+  }));
 
   return (
     <div>
@@ -206,33 +159,28 @@ export function AvailabilityCalendar({
       <div className="mt-6 space-y-8">
         {months.map((m) => (
           <section key={m.key}>
-            <h2 className="font-serif text-xl text-ink-900">{m.label}</h2>
+            <h2 className="font-serif text-xl text-ink-900">{format(m.days[0], { month: "long", year: "numeric" })}</h2>
             <div
               className="mt-3 grid gap-1 text-center"
               style={{ gridTemplateColumns: "repeat(7, minmax(0, 1fr))" }}
             >
-              {WEEKDAY_LABELS.map((w) => (
+              {week.map((d) => (
                 <div
-                  key={w}
+                  key={d}
                   className="py-1 font-ui text-[9px] uppercase tracking-wider text-ink-500"
                 >
-                  {w}
+                  {format(d, { weekday: "short" })}
                 </div>
               ))}
               {/* Pad until the first day's weekday */}
-              {(() => {
-                const firstDay = m.days[0];
-                const pad = (firstDay.getDay() + 6) % 7; // Mon=0
-                return Array.from({ length: pad }).map((_, i) => (
-                  <div key={`pad-${i}`} />
-                ));
-              })()}
+              {Array.from({ length: (weekdayOfKey(m.days[0]) + 6) % 7 }, (_, i) => (
+                <div key={`pad-${i}`} />
+              ))}
               {m.days.map((d) => {
-                const iso = isoDate(d);
                 const isPast = d < today;
-                const isToday = d.getTime() === today.getTime();
-                const isBlocked = blocked.has(iso);
-                const isRangeStart = period?.from === iso;
+                const isToday = d === today;
+                const isBlocked = blocked.has(d);
+                const isRangeStart = period?.from === d;
                 // Today ring beats the range ring (range ring still wins
                 // if the user explicitly shift-clicked today as the anchor).
                 const ring = isRangeStart
@@ -242,7 +190,7 @@ export function AvailabilityCalendar({
                     : "";
                 return (
                   <button
-                    key={iso}
+                    key={d}
                     type="button"
                     disabled={isPast || pending}
                     onClick={(e) => handleClick(d, e.shiftKey)}
@@ -263,7 +211,7 @@ export function AvailabilityCalendar({
                             : "Beschikbaar"
                     }
                   >
-                    {d.getDate()}
+                    {Number(d.slice(8))}
                   </button>
                 );
               })}

@@ -13,6 +13,7 @@ import { and, inArray, like, notInArray, sql } from "drizzle-orm";
 import { OwnerMessageEmail } from "@/emails/OwnerMessageEmail";
 import { db } from "@/lib/db/client";
 import { businessSettings } from "@/lib/db/schema";
+import { amsterdamDayKey } from "@/lib/dutch-time";
 import { officeContact, sendEmail } from "@/lib/email";
 import { env } from "@/lib/env";
 import { recordEmailMessage } from "@/lib/integrations/email";
@@ -99,7 +100,7 @@ export async function sendHealthAlerts(): Promise<AlertResult> {
   const problems = (await getSystemHealth()).filter((p) => p.alarm);
   const database = problems.find((p) => p.key === "database");
   if (database) {
-    const mailed = await mailDatabaseDown(database, new Date().toISOString().slice(0, 10));
+    const mailed = await mailDatabaseDown(database, amsterdamDayKey(new Date()));
     return { problems: ["database"], told: ["database"], over: [], mailed };
   }
 

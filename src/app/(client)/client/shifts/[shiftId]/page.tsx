@@ -36,6 +36,7 @@ import {
   shifts,
 } from "@/lib/db/schema";
 import { actionAllowed, clientShiftStatus } from "@/lib/client-shift-labels";
+import { formatDutchDay, formatDutchRange } from "@/lib/dutch-time";
 import { formatChefRole, formatSegment } from "@/lib/labels";
 import { clientPlacements } from "@/lib/domain/client-shifts";
 import { addPlacementComment, listVisibleComments } from "@/lib/domain/comments";
@@ -317,7 +318,12 @@ export default async function ClientShiftHubPage({
           <span className="text-ink-500"> · {formatSegment(shift.segment)}</span>
         ) : null}
       </h1>
-      <p className="mt-2 text-sm text-ink-700">{formatRange(shift.startsAt, shift.endsAt)}</p>
+      <p className="mt-2 text-sm text-ink-700">
+        {formatDutchRange(shift.startsAt, shift.endsAt, { weekday: "long", day: "numeric", month: "long" }).replace(
+          " · ",
+          ", ",
+        )}
+      </p>
       {shift.location ? (
         <p className="mt-1 text-sm text-ink-500">{shift.location}</p>
       ) : null}
@@ -560,7 +566,7 @@ export default async function ClientShiftHubPage({
                 <p className="text-ink-900">{c.body}</p>
                 <p className="mt-1 text-[11px] text-ink-500">
                   {c.authorKind === "admin" ? "Chef & Serve" : "Jij"} ·{" "}
-                  {new Date(c.createdAt).toLocaleDateString("nl-NL", {
+                  {formatDutchDay(c.createdAt, {
                     day: "numeric",
                     month: "short",
                     hour: "2-digit",
@@ -574,16 +580,6 @@ export default async function ClientShiftHubPage({
       ) : null}
     </div>
   );
-}
-
-function formatRange(start: Date | string, end: Date | string): string {
-  const s = new Date(start);
-  const e = new Date(end);
-  return `${s.toLocaleDateString("nl-NL", {
-    weekday: "long",
-    day: "numeric",
-    month: "long",
-  })}, ${s.toLocaleTimeString("nl-NL", { hour: "2-digit", minute: "2-digit" })}–${e.toLocaleTimeString("nl-NL", { hour: "2-digit", minute: "2-digit" })}`;
 }
 
 function PlacementPill({ status }: { status: string }) {

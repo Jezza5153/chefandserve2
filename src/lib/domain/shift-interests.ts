@@ -28,7 +28,7 @@ import { estimateTravel, type TransportMode } from "@/lib/domain/travel";
 import { env } from "@/lib/env";
 import { notifyUser } from "@/lib/integrations";
 import { tellOffice } from "@/lib/notifications";
-import { amsterdamDayKey } from "@/lib/roster-format";
+import { addDaysToKey, amsterdamDayKey, amsterdamMidnightUtc } from "@/lib/dutch-time";
 
 /** Parse a numeric lat/lng pair (Drizzle returns numerics as strings). */
 function toLatLng(lat: string | null, lng: string | null): LatLng | null {
@@ -109,7 +109,7 @@ export async function listOpenShiftsForChef(chefId: string, daysAhead = 28): Pro
   const chefMode = (chef.transportMode ?? null) as TransportMode | null;
 
   const now = new Date();
-  const horizon = new Date(now.getTime() + daysAhead * 24 * 3600 * 1000);
+  const horizon = amsterdamMidnightUtc(addDaysToKey(amsterdamDayKey(now), daysAhead));
   const rows = await db
     .select({
       id: shifts.id,

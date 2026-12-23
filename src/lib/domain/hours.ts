@@ -28,6 +28,7 @@ import {
   type ShiftHours,
 } from "@/lib/db/schema";
 import { recipientsForClient } from "@/lib/domain/client-recipients";
+import { formatDutchTime } from "@/lib/dutch-time";
 import { sendEmail } from "@/lib/email";
 import {
   approvalRefusedText,
@@ -133,10 +134,10 @@ export async function announceHoursToSign(hoursId: string): Promise<void> {
       recipientName: row.clientName,
       chefName: row.chefName,
       shiftDate: row.shiftStart,
-      scheduledStart: clockTime(row.shiftStart),
-      scheduledEnd: clockTime(row.shiftEnd),
-      actualStart: clockTime(row.startedAt),
-      actualEnd: clockTime(row.endedAt),
+      scheduledStart: formatDutchTime(row.shiftStart),
+      scheduledEnd: formatDutchTime(row.shiftEnd),
+      actualStart: formatDutchTime(row.startedAt),
+      actualEnd: formatDutchTime(row.endedAt),
       breakMinutes: row.breakMinutes,
       workedHoursLabel: formatWorkedMinutes(row.workedMinutes),
       amountExVatEur: row.clientRateCents
@@ -157,14 +158,6 @@ export async function announceHoursToSign(hoursId: string): Promise<void> {
       userId: row.clientUserId ?? undefined,
     });
   }
-}
-
-/**
- * No time zone on purpose: the chef's form stores the typed clock time as server time
- * and the page where the client signs prints it the same way. Mail and page must agree.
- */
-function clockTime(d: Date): string {
-  return d.toLocaleTimeString("nl-NL", { hour: "2-digit", minute: "2-digit" });
 }
 
 /**
@@ -322,7 +315,7 @@ export async function approveHoursRow(args: {
     if (to.length > 0) {
       const send = await sendEmail({
         to,
-        subject: `Uren afgerond voor ${formatShiftDay(ctx.shiftStart)} — factuur volgt`,
+        subject: `Uren afgerond voor ${formatShiftDay(ctx.shiftStart)}`,
         react: HoursApprovedKlantEmail({
           recipientName: ctx.clientName,
           chefName: ctx.chefName,

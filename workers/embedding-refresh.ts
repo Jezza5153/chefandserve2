@@ -108,7 +108,7 @@ function shiftText(s: ShiftRow): string {
     s.client_name ? `Klant: ${s.client_name}` : null,
     `Rol: ${s.role_needed}`,
     s.segment ? `Segment: ${s.segment}` : null,
-    `Wanneer: ${new Date(s.starts_at).toLocaleDateString("nl-NL")}`,
+    `Wanneer: ${new Date(s.starts_at).toLocaleDateString("nl-NL", { timeZone: "Europe/Amsterdam" })}`,
     s.when_description ? `Periode: ${s.when_description}` : null,
     s.location || s.city ? `Locatie: ${[s.location, s.city].filter(Boolean).join(", ")}` : null,
     s.notes ? `Notes: ${s.notes}` : null,

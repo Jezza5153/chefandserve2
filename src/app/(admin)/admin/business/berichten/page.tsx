@@ -14,6 +14,7 @@ import { redirect } from "next/navigation";
 
 import { listInboundAdmin, setInboundHandled, type InboundCategory } from "@/lib/domain/inbound";
 import { inboxLabelFor, listInboxesWithMembers, matchesViewer, viewerInboxFilter } from "@/lib/domain/inboxes";
+import { formatDutchDateTime } from "@/lib/dutch-time";
 import { hasRole, requireAuth, requirePermission } from "@/lib/permissions";
 
 export const metadata = { title: "Berichten" };
@@ -33,16 +34,6 @@ const CATEGORIES: { value: string; label: string }[] = [
   { value: "question", label: "Vragen" },
   { value: "other", label: "Overig" },
 ];
-
-function fmtTime(d: Date): string {
-  return new Intl.DateTimeFormat("nl-NL", {
-    timeZone: "Europe/Amsterdam",
-    day: "numeric",
-    month: "short",
-    hour: "2-digit",
-    minute: "2-digit",
-  }).format(d);
-}
 
 export default async function BerichtenPage({
   searchParams,
@@ -167,7 +158,7 @@ export default async function BerichtenPage({
                   {!m.matchedChefId && !m.matchedClientId && !m.matchedUserId ? (
                     <span className="font-ui text-[11px] text-ink-400">Onbekende afzender</span>
                   ) : null}
-                  <span className="ml-auto font-ui text-[11px] text-ink-400">{fmtTime(m.createdAt)}</span>
+                  <span className="ml-auto font-ui text-[11px] text-ink-400">{formatDutchDateTime(m.createdAt, { day: "numeric", month: "short" })}</span>
                 </div>
 
                 <p className="mt-2 text-sm font-medium text-ink-900">{m.subject || "(geen onderwerp)"}</p>

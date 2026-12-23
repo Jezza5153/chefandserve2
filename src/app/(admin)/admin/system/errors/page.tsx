@@ -2,6 +2,7 @@ import { desc, eq } from "drizzle-orm";
 
 import { db } from "@/lib/db/client";
 import { errorLog, users } from "@/lib/db/schema";
+import { formatDutchStamp } from "@/lib/dutch-time";
 import { requirePermission } from "@/lib/permissions";
 
 export const metadata = { title: "Errors" };
@@ -62,7 +63,7 @@ export default async function ErrorsPage() {
                 <div className="min-w-0 flex-1">
                   <p className="font-ui text-sm text-ink-900">{e.message}</p>
                   <p className="mt-1 text-xs text-ink-500">
-                    {new Date(e.createdAt).toLocaleString("nl-NL")}
+                    {formatDutchStamp(e.createdAt)}
                     {e.url && ` · ${e.url}`}
                     {e.userEmail && ` · ${e.userEmail}`}
                     {e.resolvedAt && ` · ✓ resolved`}

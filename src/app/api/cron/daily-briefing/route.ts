@@ -19,6 +19,7 @@ import { NextResponse } from "next/server";
 import { env } from "@/lib/env";
 import { getDailyBriefingConfig, setSettingValue, SETTING_KEYS } from "@/lib/business-settings";
 import { buildDailyBriefing } from "@/lib/ai/read-model/briefing";
+import { formatDutchDay, formatDutchTime } from "@/lib/dutch-time";
 import { createNotification } from "@/lib/integrations/notifications";
 import { sendEmail } from "@/lib/email";
 import { recordEmailMessage } from "@/lib/integrations";
@@ -52,9 +53,7 @@ export async function GET(req: Request): Promise<Response> {
   }
 
   const now = new Date();
-  const hour = Number(
-    new Intl.DateTimeFormat("en-GB", { hour: "2-digit", hourCycle: "h23", timeZone: "Europe/Amsterdam" }).format(now),
-  );
+  const hour = Number(formatDutchTime(now).slice(0, 2));
   if (hour < cfg.hour) return NextResponse.json({ ok: true, waitsUntilHour: cfg.hour }, { status: 200 });
 
   try {
@@ -70,7 +69,7 @@ export async function GET(req: Request): Promise<Response> {
       return NextResponse.json({ ok: false, error: "no owner user to brief" }, { status: 500 });
     }
 
-    const subject = `Je dagstart — ${now.toLocaleDateString("nl-NL", { weekday: "long", day: "numeric", month: "long" })}`;
+    const subject = `Je dagstart — ${formatDutchDay(now, { weekday: "long", day: "numeric", month: "long" })}`;
     const sent: Record<string, unknown> = {};
 
     if (cfg.channels.app) {

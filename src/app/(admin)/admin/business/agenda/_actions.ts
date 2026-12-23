@@ -11,6 +11,7 @@
 import { redirect } from "next/navigation";
 import { revalidatePath } from "next/cache";
 
+import { readTypedTime } from "../typed-time";
 import { requirePermission } from "@/lib/permissions";
 import { recordAuditFromRequest } from "@/lib/audit";
 import {
@@ -37,30 +38,29 @@ function backTo(formData: FormData, done: string): string {
 }
 
 /** Create a manual agenda event (intake call / follow-up / onboarding task / …). */
-export async function createAgendaEventAction(formData: FormData) {
+export async function createAgendaEventAction(_previous: string | null, formData: FormData): Promise<string | null> {
   const session = await requirePermission("cockpit", "read");
 
   const type = String(formData.get("type") ?? "").trim();
   const title = String(formData.get("title") ?? "").trim();
-  const startsRaw = String(formData.get("startsAt") ?? "").trim();
-  const endsRaw = String(formData.get("endsAt") ?? "").trim();
+  const endsRaw = String(formData.get("endsAt") ?? "");
   const notes = String(formData.get("notes") ?? "").trim() || null;
   const linkedClientId = String(formData.get("linkedClientId") ?? "").trim() || null;
   const linkedChefId = String(formData.get("linkedChefId") ?? "").trim() || null;
   const checklist = parseChecklist(String(formData.get("checklist") ?? ""));
 
-  if (!isAgendaEventKind(type) || !title || !startsRaw) {
-    return redirect(backTo(formData, "agenda-onvolledig"));
-  }
-  const startsAt = new Date(startsRaw);
-  if (Number.isNaN(startsAt.getTime())) return redirect(backTo(formData, "agenda-onvolledig"));
-  const endsAt = endsRaw ? new Date(endsRaw) : null;
+  if (!isAgendaEventKind(type) || !title) return "Kies een type en vul een titel in.";
+  const starts = readTypedTime("Wanneer", String(formData.get("startsAt") ?? ""));
+  if (!starts.at) return starts.error;
+  const ends = endsRaw ? readTypedTime("Tot", endsRaw) : null;
+  if (ends && !ends.at) return ends.error;
+  if (ends?.at && ends.at <= starts.at) return "Tot: kies een tijd na het begin, of laat dit veld leeg.";
 
   const row = await createAgendaEvent({
     type,
     title,
-    startsAt,
-    endsAt: endsAt && !Number.isNaN(endsAt.getTime()) ? endsAt : null,
+    startsAt: starts.at,
+    endsAt: ends?.at,
     notes,
     linkedClientId,
     linkedChefId,
@@ -73,7 +73,7 @@ export async function createAgendaEventAction(formData: FormData) {
     action: "agenda_event.created",
     resource: "agenda_event",
     resourceId: row.id,
-    after: { type, title, startsAt: startsAt.toISOString() },
+    after: { type, title, startsAt: starts.at.toISOString() },
   }).catch(() => {});
 
   redirect(backTo(formData, "agenda-aangemaakt"));

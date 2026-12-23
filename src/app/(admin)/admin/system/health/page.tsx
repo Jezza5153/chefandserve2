@@ -5,6 +5,7 @@
  * The truth comes from `getSystemHealth()`; the alarm mail uses the same.
  */
 import { PART_STATE_NL } from "@/lib/domain/system-intel";
+import { formatDutchDateTime } from "@/lib/dutch-time";
 import { env, isProduction } from "@/lib/env";
 import { getSystemHealth, type HealthPart, type PartState } from "@/lib/integrations/health-report";
 import { requirePermission } from "@/lib/permissions";
@@ -107,12 +108,5 @@ function PartList({ title, parts }: { title: string; parts: HealthPart[] }) {
 }
 
 function fmtDateTime(d: Date): string {
-  return d.toLocaleString("nl-NL", {
-    day: "numeric",
-    month: "short",
-    year: "numeric",
-    hour: "2-digit",
-    minute: "2-digit",
-    timeZone: "Europe/Amsterdam",
-  });
+  return formatDutchDateTime(d, { day: "numeric", month: "short", year: "numeric" });
 }

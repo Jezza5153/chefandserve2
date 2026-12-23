@@ -19,6 +19,7 @@ import { and, eq, sql } from "drizzle-orm";
 
 import { db } from "@/lib/db/client";
 import { clients, invoices } from "@/lib/db/schema";
+import { amsterdamDayKey, daysBetweenKeys } from "@/lib/dutch-time";
 
 /** The standard ageing ladder; `niet_vervallen` is money owed but not yet late. */
 export type OuderdomsBak = "niet_vervallen" | "1-30" | "31-60" | "61-90" | "90+";
@@ -55,17 +56,14 @@ export type DebiteurenOuderdom = {
 };
 
 /**
- * Days between the due date and now, counted in whole days.
+ * Days between the due date (a calendar day) and today in the Netherlands.
  *
- * Both sides are floored to a date first. Without that, an invoice due today at 00:00 is
+ * Both sides are a date first. Without that, an invoice due today at 00:00 is
  * "0.9 days late" by lunchtime and rounds into the 1–30 bucket, so a klant gets chased on
  * the very day they were given to pay.
  */
 export function dagenTeLaat(vervaldatum: Date | string, nu: Date): number {
-  const d = new Date(vervaldatum);
-  const due = Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate());
-  const today = Date.UTC(nu.getUTCFullYear(), nu.getUTCMonth(), nu.getUTCDate());
-  return Math.floor((today - due) / 86_400_000);
+  return daysBetweenKeys(new Date(vervaldatum).toISOString().slice(0, 10), amsterdamDayKey(nu));
 }
 
 export function bakVoor(dagen: number): OuderdomsBak {

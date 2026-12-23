@@ -27,6 +27,7 @@ import { db } from "@/lib/db/client";
 import { recordAuditFromRequest } from "@/lib/audit";
 import { clients, clientSubmissions } from "@/lib/db/schema";
 import { mailOfficeAboutLead } from "@/lib/domain/lead-mail";
+import { amsterdamDayKey } from "@/lib/dutch-time";
 import { env } from "@/lib/env";
 import { recipientsFor } from "@/lib/notifications";
 import { requireAuth } from "@/lib/permissions";
@@ -236,7 +237,7 @@ export default async function ClientRequestPage({
   const me = await requireClientSelf();
   const params = await searchParams;
 
-  const todayIso = new Date().toISOString().slice(0, 10);
+  const todayIso = amsterdamDayKey(new Date());
 
   const errorMsg =
     params.error === "missing-role"

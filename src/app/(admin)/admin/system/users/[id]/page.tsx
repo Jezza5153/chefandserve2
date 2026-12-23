@@ -22,6 +22,7 @@ import { db } from "@/lib/db/client";
 import { roles, userPermissions, userRoles, users } from "@/lib/db/schema";
 import { changeUserLoginEmail, resetInternalUser2FA } from "@/lib/domain/auth-admin";
 import { activatePortalUser, disablePortalUser } from "@/lib/domain/portal-invites";
+import { formatDutchStamp } from "@/lib/dutch-time";
 import { effectivePermissionKeys, requirePermission } from "@/lib/permissions";
 import { CATALOG } from "@/lib/rbac/catalog";
 import { assignRoles, setUserPermission } from "@/lib/rbac/manage";
@@ -296,16 +297,16 @@ export default async function UserDetailPage({
             : "geen"}
         </DetailCard>
         <DetailCard label="Aangemaakt op">
-          {new Date(user.createdAt).toLocaleString("nl-NL")}
+          {formatDutchStamp(user.createdAt)}
         </DetailCard>
         <DetailCard label="2FA">
           {user.totpEnabled
-            ? `Actief sinds ${user.totpEnrolledAt ? new Date(user.totpEnrolledAt).toLocaleString("nl-NL") : "—"}`
+            ? `Actief sinds ${user.totpEnrolledAt ? formatDutchStamp(user.totpEnrolledAt) : "—"}`
             : "Uit"}
         </DetailCard>
         <DetailCard label="Wachtwoord">
           {user.passwordHash
-            ? `Ingesteld op ${user.passwordSetAt ? new Date(user.passwordSetAt).toLocaleString("nl-NL") : "—"}`
+            ? `Ingesteld op ${user.passwordSetAt ? formatDutchStamp(user.passwordSetAt) : "—"}`
             : "Nog niet ingesteld"}
         </DetailCard>
       </div>

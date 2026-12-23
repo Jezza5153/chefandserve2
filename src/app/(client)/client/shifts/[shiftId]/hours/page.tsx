@@ -32,6 +32,7 @@ import {
   shiftHours,
   shifts,
 } from "@/lib/db/schema";
+import { formatDutchDay, formatDutchTime } from "@/lib/dutch-time";
 import { sendEmail } from "@/lib/email";
 import {
   createNotification,
@@ -422,7 +423,7 @@ export default async function ClientHoursPage({
         {formatShiftLabel(shiftRow.startsAt)}
       </h1>
       <p className="mt-2 text-sm text-ink-500">
-        Gepland: {formatTime(shiftRow.startsAt)} – {formatTime(shiftRow.endsAt)}
+        Gepland: {formatDutchTime(shiftRow.startsAt)} – {formatDutchTime(shiftRow.endsAt)}
         {shiftRow.location ? ` · ${shiftRow.location}` : null}
       </p>
 
@@ -472,7 +473,7 @@ export default async function ClientHoursPage({
 
                 {/* Receipt */}
                 <div className="mt-5 rounded-lg border border-ink-200 bg-bg-gray p-4 text-sm">
-                  <Row label="Ingevuld" value={`${formatTime(h.startedAt)} – ${formatTime(h.endedAt)}`} />
+                  <Row label="Ingevuld" value={`${formatDutchTime(h.startedAt)} – ${formatDutchTime(h.endedAt)}`} />
                   <Row label="Pauze" value={`${h.breakMinutes} minuten`} />
                   <Row label="Totaal" value={formatWorkedMinutes(h.workedMinutes)} bold />
                   <Row label="Bedrag excl. btw" value={amount} />
@@ -538,16 +539,5 @@ function Row({ label, value, bold }: { label: string; value: string; bold?: bool
 }
 
 function formatShiftLabel(d: Date | string): string {
-  return new Date(d).toLocaleDateString("nl-NL", {
-    weekday: "long",
-    day: "numeric",
-    month: "long",
-  });
-}
-
-function formatTime(d: Date | string): string {
-  return new Date(d).toLocaleTimeString("nl-NL", {
-    hour: "2-digit",
-    minute: "2-digit",
-  });
+  return formatDutchDay(d, { weekday: "long", day: "numeric", month: "long" });
 }

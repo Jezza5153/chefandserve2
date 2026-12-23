@@ -12,6 +12,7 @@ import {
   shifts,
 } from "@/lib/db/schema";
 import { SHIFT_CHANGE_TOPICS } from "@/lib/client-shift-labels";
+import { formatDutchDateTime, formatDutchDay } from "@/lib/dutch-time";
 import { decideShiftChangeRequest } from "@/lib/domain/shift-change-requests";
 import { isErasedResubmission } from "@/lib/domain/privacy-subject";
 import { requirePermission } from "@/lib/permissions";
@@ -281,10 +282,7 @@ export default async function InboxPage({
                     className="font-ui text-[10px] uppercase tracking-[0.15em] text-burgundy hover:underline"
                   >
                     {shiftRole} ·{" "}
-                    {new Date(shiftStart).toLocaleDateString("nl-NL", {
-                      day: "numeric",
-                      month: "short",
-                    })}{" "}
+                    {formatDutchDay(shiftStart, { day: "numeric", month: "short" })}{" "}
                     →
                   </Link>
                 </div>
@@ -403,10 +401,7 @@ export default async function InboxPage({
                       <StatusBadge status={r.status} />
                     )}
                     <span className="text-xs text-ink-500">
-                      {new Date(r.createdAt).toLocaleString("nl-NL", {
-                        dateStyle: "short",
-                        timeStyle: "short",
-                      })}
+                      {formatDutchDateTime(r.createdAt, { dateStyle: "short" })}
                     </span>
                   </div>
                 </div>

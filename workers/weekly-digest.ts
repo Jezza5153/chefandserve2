@@ -17,25 +17,31 @@ async function main() {
     process.exit(0);
   }
 
-  // Last 7 days window
+  // Seven whole Dutch days, up to and including yesterday: on Monday morning that is last week.
+  const [day] = await sql`SELECT (now() AT TIME ZONE 'Europe/Amsterdam')::date::text AS today`;
+  const today: string = day!.today;
   const newChefs = await sql`
-    SELECT count(*)::int AS n FROM chef_submissions WHERE created_at > now() - interval '7 days'
+    SELECT count(*)::int AS n FROM chef_submissions
+    WHERE (created_at AT TIME ZONE 'Europe/Amsterdam')::date BETWEEN ${today}::date - 7 AND ${today}::date - 1
   `;
   const newClients = await sql`
-    SELECT count(*)::int AS n FROM client_submissions WHERE created_at > now() - interval '7 days'
+    SELECT count(*)::int AS n FROM client_submissions
+    WHERE (created_at AT TIME ZONE 'Europe/Amsterdam')::date BETWEEN ${today}::date - 7 AND ${today}::date - 1
   `;
   const openShifts = await sql`
     SELECT count(*)::int AS n FROM shifts WHERE status = 'open' AND starts_at > now()
   `;
   const upcomingConfirmed = await sql`
     SELECT count(*)::int AS n FROM placements
-    WHERE status = 'confirmed' AND created_at > now() - interval '7 days'
+    WHERE status = 'confirmed'
+      AND (created_at AT TIME ZONE 'Europe/Amsterdam')::date BETWEEN ${today}::date - 7 AND ${today}::date - 1
   `;
   const next7Shifts = await sql`
     SELECT s.role_needed, s.starts_at, c.company_name
     FROM shifts s
     INNER JOIN clients c ON c.id = s.client_id
-    WHERE s.starts_at BETWEEN now() AND now() + interval '7 days'
+    WHERE s.starts_at >= now()
+      AND (s.starts_at AT TIME ZONE 'Europe/Amsterdam')::date < ${today}::date + 7
       AND s.status != 'cancelled'
     ORDER BY s.starts_at
     LIMIT 10
@@ -43,17 +49,17 @@ async function main() {
 
   // Money + KPIs from the nightly metrics snapshot (client_metrics_daily) +
   // the "te factureren" backlog (approved hours, in payroll or not, that are on no live invoice).
-  const thisWeek = await sql`
+  const last7 = await sql`
     SELECT COALESCE(SUM(spend_cents),0)::bigint AS rev,
            COALESCE(SUM(margin_cents),0)::bigint AS margin,
            COALESCE(SUM(filled_slots),0)::int AS filled,
            COALESCE(SUM(slots_count),0)::int AS slots
-    FROM client_metrics_daily WHERE snapshot_date > current_date - 7
+    FROM client_metrics_daily WHERE snapshot_date BETWEEN ${today}::date - 7 AND ${today}::date - 1
   `;
-  const prevWeek = await sql`
+  const before7 = await sql`
     SELECT COALESCE(SUM(spend_cents),0)::bigint AS rev
     FROM client_metrics_daily
-    WHERE snapshot_date > current_date - 14 AND snapshot_date <= current_date - 7
+    WHERE snapshot_date BETWEEN ${today}::date - 14 AND ${today}::date - 8
   `;
   const unbilled = await sql`
     SELECT COALESCE(SUM(ROUND(sh.worked_minutes / 60.0 * sh.client_rate_cents)),0)::bigint AS cents
@@ -65,24 +71,24 @@ async function main() {
   const topClient = await sql`
     SELECT c.company_name AS name, COALESCE(SUM(cmd.spend_cents),0)::bigint AS rev
     FROM client_metrics_daily cmd INNER JOIN clients c ON c.id = cmd.client_id
-    WHERE cmd.snapshot_date > current_date - 7
+    WHERE cmd.snapshot_date BETWEEN ${today}::date - 7 AND ${today}::date - 1
     GROUP BY c.company_name ORDER BY rev DESC LIMIT 1
   `;
 
   const eur = (cents: number) =>
     `€${(Number(cents) / 100).toLocaleString("nl-NL", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
-  const revNow = Number(thisWeek[0]?.rev ?? 0);
-  const revPrev = Number(prevWeek[0]?.rev ?? 0);
+  const revNow = Number(last7[0]?.rev ?? 0);
+  const revPrev = Number(before7[0]?.rev ?? 0);
   const revDeltaPct = revPrev > 0 ? Math.round(((revNow - revPrev) / revPrev) * 100) : null;
-  const slots = Number(thisWeek[0]?.slots ?? 0);
-  const filled = Number(thisWeek[0]?.filled ?? 0);
+  const slots = Number(last7[0]?.slots ?? 0);
+  const filled = Number(last7[0]?.filled ?? 0);
   const fillPct = slots > 0 ? Math.round((filled / slots) * 100) : null;
   const deltaLabel =
     revDeltaPct == null
       ? ""
       : revDeltaPct >= 0
-        ? ` (▲ ${revDeltaPct}% t.o.v. vorige week)`
-        : ` (▼ ${Math.abs(revDeltaPct)}% t.o.v. vorige week)`;
+        ? ` (▲ ${revDeltaPct}% t.o.v. de 7 dagen ervoor)`
+        : ` (▼ ${Math.abs(revDeltaPct)}% t.o.v. de 7 dagen ervoor)`;
   const unbilledCents = Number(unbilled[0]?.cents ?? 0);
 
   const html = `
@@ -97,10 +103,10 @@ async function main() {
         <li><strong>${upcomingConfirmed[0]?.n ?? 0}</strong> nieuwe bevestigde plaatsingen</li>
       </ul>
 
-      <h2 style="font-family: Georgia, serif; color: #29292A; margin-top: 32px;">Geld &amp; KPI's (deze week)</h2>
+      <h2 style="font-family: Georgia, serif; color: #29292A; margin-top: 32px;">Geld &amp; KPI's (afgelopen 7 dagen)</h2>
       <ul style="line-height: 1.8; color: #29292A;">
         <li>Omzet: <strong>${eur(revNow)}</strong>${deltaLabel}</li>
-        <li>Marge: <strong>${eur(Number(thisWeek[0]?.margin ?? 0))}</strong></li>
+        <li>Tariefmarge: <strong>${eur(Number(last7[0]?.margin ?? 0))}</strong></li>
         <li>Bezettingsgraad: <strong>${fillPct == null ? "—" : `${fillPct}%`}</strong></li>
         <li>Te factureren: <strong>${eur(unbilledCents)}</strong> aan goedgekeurde uren</li>
         ${

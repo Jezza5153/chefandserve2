@@ -20,6 +20,7 @@ import { and, asc, eq, gt, inArray, isNotNull, lte, sql } from "drizzle-orm";
 import { db } from "@/lib/db/client";
 import { auditLog, chefs, clients, placements, shifts } from "@/lib/db/schema";
 import { runReminders } from "@/lib/domain/reminder-run";
+import { amsterdamDayKey, formatDutchTime } from "@/lib/dutch-time";
 import { env } from "@/lib/env";
 import { notifyUser } from "@/lib/integrations/notifications";
 import { formatShiftRole } from "@/lib/labels";
@@ -47,13 +48,6 @@ function authorized(req: Request): boolean {
   const b = Buffer.from(`Bearer ${secret}`);
   return a.length === b.length && timingSafeEqual(a, b);
 }
-
-const hhmm = (d: Date): string =>
-  new Intl.DateTimeFormat("nl-NL", {
-    timeZone: "Europe/Amsterdam",
-    hour: "2-digit",
-    minute: "2-digit",
-  }).format(d);
 
 export async function GET(req: Request): Promise<Response> {
   if (!env.CRON_SECRET) {
@@ -121,13 +115,11 @@ async function findDue() {
   return { due, tooOld: open.length - due.length };
 }
 
-const day = (d: Date): string => d.toLocaleDateString("nl-NL", { timeZone: "Europe/Amsterdam" });
-
 function messageFor(r: DueReminder): { title: string; body: string } {
   const where = r.company ?? "een klant";
-  const when = hhmm(r.startsAt);
+  const when = formatDutchTime(r.startsAt);
   if (r.tier.key === "24h") {
-    return day(r.startsAt) === day(r.now)
+    return amsterdamDayKey(r.startsAt) === amsterdamDayKey(r.now)
       ? { title: `Vandaag: ${where}`, body: `${formatShiftRole(r.role)} om ${when}. Tot straks!` }
       : { title: `Morgen: ${where}`, body: `${formatShiftRole(r.role)} om ${when}. Tot morgen!` };
   }

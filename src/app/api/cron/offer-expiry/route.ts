@@ -20,6 +20,7 @@ import { and, asc, eq, gt, inArray, isNotNull, lt } from "drizzle-orm";
 import { db } from "@/lib/db/client";
 import { chefs, clients, notifications, placements, shifts } from "@/lib/db/schema";
 import { runReminders } from "@/lib/domain/reminder-run";
+import { formatDutchDay } from "@/lib/dutch-time";
 import { env } from "@/lib/env";
 import { formatShiftRole } from "@/lib/labels";
 import { officeUserIds, tellOffice } from "@/lib/notifications";
@@ -60,8 +61,6 @@ async function recentlyNotified(entityIds: string[]): Promise<Set<string>> {
 }
 
 const firstName = (full: string): string => full.trim().split(/\s+/)[0] || full;
-const fmtDay = (d: Date): string =>
-  new Intl.DateTimeFormat("nl-NL", { timeZone: "Europe/Amsterdam", weekday: "short", day: "numeric", month: "short" }).format(d);
 
 export async function GET(req: Request): Promise<Response> {
   if (!env.CRON_SECRET) {
@@ -96,7 +95,7 @@ function messageFor(e: ExpiredOffer) {
   const seen = e.seenAt ? "gezien maar niet gereageerd" : "nog niet geopend";
   return {
     title: `Voorstel verlopen — ${firstName(e.chef)} reageerde niet`,
-    body: `${formatShiftRole(e.role)} bij ${e.client ?? "een klant"} (${fmtDay(e.startsAt)}) — ${seen}. Opnieuw voorstellen of een andere chef kiezen?`,
+    body: `${formatShiftRole(e.role)} bij ${e.client ?? "een klant"} (${formatDutchDay(e.startsAt)}) — ${seen}. Opnieuw voorstellen of een andere chef kiezen?`,
   };
 }
 

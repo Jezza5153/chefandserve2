@@ -4,6 +4,7 @@ import Link from "next/link";
 
 import { db } from "@/lib/db/client";
 import { webhooksReceived } from "@/lib/db/schema";
+import { formatDutchStamp } from "@/lib/dutch-time";
 import { requirePermission } from "@/lib/permissions";
 
 import { TestWebhookButton } from "./_components/TestWebhookButton";
@@ -86,7 +87,7 @@ export default async function WebhooksListPage() {
                     className={i < rows.length - 1 ? "border-b border-ink-200" : ""}
                   >
                     <td className="px-4 py-3 text-xs text-ink-700">
-                      {new Date(r.createdAt).toLocaleString("nl-NL")}
+                      {formatDutchStamp(r.createdAt)}
                     </td>
                     <td className="px-4 py-3 text-xs text-ink-700">
                       {r.source}
@@ -94,7 +95,7 @@ export default async function WebhooksListPage() {
                     <td className="px-4 py-3 text-xs text-ink-700">{kind}</td>
                     <td className="px-4 py-3 text-xs text-ink-700">
                       {r.processedAt
-                        ? new Date(r.processedAt).toLocaleTimeString("nl-NL")
+                        ? formatDutchStamp(r.processedAt).slice(-8)
                         : "—"}
                     </td>
                     <td className="px-4 py-3 text-xs">

@@ -74,6 +74,17 @@ async function notify(
   `;
 }
 
+const mails = { left: 0, refused: 0 };
+async function mail(to: string | string[], subject: string, html: string, hoursId: string): Promise<boolean> {
+  const res = await sendPlainEmail(to, subject, html);
+  if (res.ok) mails.left++;
+  else {
+    mails.refused++;
+    log(`hours-reminders: email failed (${hoursId}): ${res.error}`);
+  }
+  return res.ok;
+}
+
 function shell(heading: string, lines: string[], cta: { href: string; label: string }): string {
   return `
     <div style="font-family:system-ui,-apple-system,sans-serif;max-width:560px;margin:0 auto;color:#29292A">
@@ -130,10 +141,9 @@ async function chefNudges(): Promise<{ sent: number }> {
       { href: url, label: "Uren indienen" },
     );
 
-    if (r.chef_email) {
-      const res = await sendPlainEmail(r.chef_email, subject, html);
-      if (!res.ok) log(`hours-reminders: chef email failed (${r.id}): ${res.error}`);
-    }
+    const mailed = r.chef_email ? await mail(r.chef_email, subject, html, r.id) : false;
+    // Nobody heard anything: not written down as reminded, so tomorrow's run tries again.
+    if (!mailed && !r.chef_user_id) continue;
     if (r.chef_user_id) {
       await notify(
         r.chef_user_id,
@@ -163,6 +173,7 @@ async function klantAndAdmin(): Promise<{ klant: number; admin: number }> {
   // Same address as the first mail too: the contact for hours, else the main one.
   const rows = (await sql`
     SELECT sh.id, sh.shift_id, sh.submitted_at,
+           (now() AT TIME ZONE 'Europe/Amsterdam')::date - (sh.submitted_at AT TIME ZONE 'Europe/Amsterdam')::date AS days_waiting,
            COALESCE(hc.email, cl.email, cl.billing_email) AS klant_email, cl.user_id AS klant_user_id,
            cl.company_name, c.full_name AS chef_name,
            (np.prefs->>'hours_ready_to_sign') AS klant_hours_pref
@@ -179,6 +190,7 @@ async function klantAndAdmin(): Promise<{ klant: number; admin: number }> {
     id: string;
     shift_id: string;
     submitted_at: string;
+    days_waiting: number;
     klant_email: string | null;
     klant_user_id: string | null;
     company_name: string | null;
@@ -198,21 +210,17 @@ async function klantAndAdmin(): Promise<{ klant: number; admin: number }> {
     if (ageD >= 10) {
       if (adminTo.length === 0) continue;
       if (await alreadySent(r.id, "shift_hours.reminder_klant", "admin_10d")) continue;
-      const subject = `Actie nodig: uren ${company} ${Math.floor(ageD)} dagen niet getekend`;
+      const subject = `Actie nodig: uren ${company} ${r.days_waiting} dagen niet getekend`;
       const html = shell(
         "Klant tekent de uren niet — keur ze handmatig",
         [
-          `De uren van <strong>${r.chef_name}</strong> bij <strong>${company}</strong> staan al ${Math.floor(ageD)} dagen op 'ingediend' zonder klant-handtekening.`,
+          `De uren van <strong>${r.chef_name}</strong> bij <strong>${company}</strong> staan al ${r.days_waiting} dagen op 'ingediend' zonder klant-handtekening.`,
           "Keur ze handmatig goed of neem contact op met de klant.",
         ],
         { href: `${APP}/admin/business/hours`, label: "Naar urenbeheer" },
       );
-      const res = await sendPlainEmail(adminTo, subject, html);
-      if (!res.ok) {
-        // Not written down as sent: tomorrow's run tries again.
-        log(`hours-reminders: admin email failed (${r.id}): ${res.error}`);
-        continue;
-      }
+      // Not written down as sent: tomorrow's run tries again.
+      if (!(await mail(adminTo, subject, html, r.id))) continue;
       await audit("shift_hours.reminder_klant", "shift_hours", r.id, {
         stage: "admin_10d",
         company,
@@ -238,8 +246,7 @@ async function klantAndAdmin(): Promise<{ klant: number; admin: number }> {
       { href: url, label: "Uren bekijken en tekenen" },
     );
     if (to && !emailMuted) {
-      const res = await sendPlainEmail(to, subject, html);
-      if (!res.ok) log(`hours-reminders: klant email failed (${r.id}): ${res.error}`);
+      if (!(await mail(to, subject, html, r.id)) && !r.klant_user_id) continue;
     } else if (emailMuted) {
       log(`hours-reminders: klant ${r.id} muted hours email — in-app only`);
     }
@@ -276,6 +283,7 @@ async function main() {
   log(
     `hours-reminders: done — ${chef.sent} chef, ${ka.klant} klant, ${ka.admin} admin`,
   );
+  if (mails.refused > 0 && mails.left === 0) throw new Error("geen enkele mail kon weg");
 }
 
 main()

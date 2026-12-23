@@ -13,6 +13,7 @@ import { eq } from "drizzle-orm";
 
 import { db } from "@/lib/db/client";
 import { users } from "@/lib/db/schema";
+import { formatDutchStamp } from "@/lib/dutch-time";
 import { requirePermission } from "@/lib/permissions";
 import { countUnused } from "@/lib/recovery-codes";
 
@@ -54,7 +55,7 @@ export default async function TwoFAPage() {
             </p>
             <p className="mt-1 text-sm text-ink-900">
               {userRow.totpEnrolledAt
-                ? new Date(userRow.totpEnrolledAt).toLocaleString("nl-NL")
+                ? formatDutchStamp(userRow.totpEnrolledAt)
                 : "—"}
             </p>
           </div>

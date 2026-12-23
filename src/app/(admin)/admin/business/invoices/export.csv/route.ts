@@ -15,6 +15,7 @@ import { db } from "@/lib/db/client";
 import { invoices } from "@/lib/db/schema";
 import { csvDownload, type CsvValue } from "@/lib/csv";
 import { logDownload } from "@/lib/download-log";
+import { amsterdamDayKey, dutchInputValue } from "@/lib/dutch-time";
 import { requirePermission } from "@/lib/permissions";
 
 export const runtime = "nodejs";
@@ -23,7 +24,10 @@ export const dynamic = "force-dynamic";
 const STATUSES = ["draft", "sent", "paid", "void", "credit"] as const;
 type InvoiceStatus = (typeof STATUSES)[number];
 
+/** The period, issue and due dates are calendar days, held as midnight UTC. */
 const day = (d: Date | string | null) => (d ? new Date(d).toISOString().slice(0, 10) : "");
+/** "2026-07-10 17:00", Dutch time. */
+const moment = (d: Date | null) => (d ? dutchInputValue(d).replace("T", " ") : "");
 
 export async function GET(req: Request) {
   const session = await requirePermission("invoices", "read");
@@ -73,12 +77,12 @@ export async function GET(req: Request) {
     { cents: inv.vatCents },
     { cents: inv.totalCents },
     inv.status,
-    inv.sentAt ? new Date(inv.sentAt).toISOString() : "",
-    inv.paidAt ? new Date(inv.paidAt).toISOString() : "",
+    moment(inv.sentAt),
+    moment(inv.paidAt),
     inv.externalRef,
   ]);
 
-  const stamp = new Date().toISOString().slice(0, 10);
+  const stamp = amsterdamDayKey(new Date());
   await logDownload({
     userId: session.user.id,
     resource: "invoices",

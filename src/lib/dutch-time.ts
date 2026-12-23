@@ -84,6 +84,18 @@ export function dutchInputValue(d: Moment): string {
   return `${amsterdamDayKey(d)}T${formatDutchTime(d)}`;
 }
 
+/**
+ * What a form says next to a typed time that the clock skips, in the night it goes forward.
+ * Null for a time that exists, and for text that is no date and time at all.
+ */
+export function skippedTimeMessage(date: string, time?: string): string | null {
+  const at = parseDutchDateTime(date, time);
+  const typed = (time ?? date.trim().slice(11)).trim().slice(0, 5);
+  if (!at || formatDutchTime(at) === typed) return null;
+  const night = formatDutchDay(at, { day: "numeric", month: "long" });
+  return `${typed} bestaat niet op ${night}: om 02:00 gaat de klok een uur vooruit. Kies een tijd vóór 02:00 of vanaf 03:00.`;
+}
+
 /* ----- moment → what a person reads --------------------------------------- */
 
 /** "za 12 jun", or with other options "zaterdag 12 juni 2027". Takes a day key too. */
@@ -110,6 +122,11 @@ export function formatDutchDateTime(d: Moment, options?: Intl.DateTimeFormatOpti
   return `${formatDutchDay(d, options, locale)}, ${formatDutchTime(d, locale)}`;
 }
 
+/** "12-6-2027, 17:00:05", for a log. */
+export function formatDutchStamp(d: Moment, locale = "nl-NL"): string {
+  return toDate(d).toLocaleString(locale, { timeZone: ZONE });
+}
+
 /** "za 12 jun · 17:00–01:00". From 24 hours on, the end gets its own day. */
 export function formatDutchRange(
   start: Moment,
@@ -131,6 +148,11 @@ export function addDaysToKey(dayKey: string, n: number): string {
   return new Date(Date.UTC(y, mo - 1, d + n)).toISOString().slice(0, 10);
 }
 
+/** Calendar days from one day key to another; negative when `to` is earlier. */
+export function daysBetweenKeys(from: string, to: string): number {
+  return (Date.parse(to) - Date.parse(from)) / DAY_MS;
+}
+
 /** 0=Sun … 6=Sat of a day key. */
 export function weekdayOfKey(dayKey: string): number {
   return new Date(`${dayKey}T12:00:00Z`).getUTCDay();
@@ -148,6 +170,15 @@ export function shiftMonthKey(monthKey: string, n: number): string {
   const [y, mo] = monthKey.split("-").map(Number);
   const total = y * 12 + (mo - 1) + n;
   return `${Math.floor(total / 12)}-${two((total % 12) + 1)}-01`;
+}
+
+/**
+ * The Dutch calendar day of a moment, the way a column for a day without a time holds it
+ * (`chef_availability.date`, the dates of an invoice): midnight UTC of that day. Read such a
+ * column back with `toISOString().slice(0, 10)` or `formatDutchDay`, never as a moment.
+ */
+export function amsterdamCalendarDayUTC(d: Moment): Date {
+  return new Date(amsterdamDayKey(d));
 }
 
 /* ----- edges of a day, week, month, year ----------------------------------- */
@@ -187,6 +218,11 @@ function period(startKey: string, nextKey: string): DutchPeriod {
     startUtc: amsterdamMidnightUtc(startKey),
     endUtc: amsterdamMidnightUtc(nextKey),
   };
+}
+
+/** From the first day through the last, both inside the period. */
+export function getDutchPeriod(firstKey: string, lastKey: string): DutchPeriod {
+  return period(firstKey, addDaysToKey(lastKey, 1));
 }
 
 /** The Dutch day containing `input`. 23 or 25 hours long when the clock changes. */

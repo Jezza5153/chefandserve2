@@ -12,7 +12,7 @@
  * Empty states designed (no gray voids).
  */
 
-import { and, eq, gte, inArray, lte, sql } from "drizzle-orm";
+import { and, eq, gt, gte, inArray, lt, or, sql } from "drizzle-orm";
 import Link from "next/link";
 
 import { ActionCard, ActionRow } from "@/components/dashboard/ActionCard";
@@ -28,6 +28,13 @@ import {
   computeChefAmountCents,
   formatEuro,
 } from "@/lib/hours-labels";
+import {
+  amsterdamDayKey,
+  daysBetweenKeys,
+  formatDutchDay,
+  formatDutchTime,
+  getDutchDayRange,
+} from "@/lib/dutch-time";
 import { getChefForecastEarnings } from "@/lib/domain/chef-forecast";
 import { getProfileCompleteness } from "@/lib/domain/profile-completeness";
 import { chefOpenShiftsEnabled, listOpenShiftsForChef } from "@/lib/domain/shift-interests";
@@ -70,12 +77,7 @@ export default async function ChefHomePage({
 
   /* ---------------- queries ---------------- */
   const now = new Date();
-  const startOfToday = new Date(now);
-  startOfToday.setHours(0, 0, 0, 0);
-  const startOfTomorrow = new Date(startOfToday);
-  startOfTomorrow.setDate(startOfTomorrow.getDate() + 1);
-  const horizon = new Date(now);
-  horizon.setDate(horizon.getDate() + 14);
+  const today = getDutchDayRange(now);
 
   // Today's confirmed shifts
   const todayShifts = await db
@@ -87,8 +89,9 @@ export default async function ChefHomePage({
       and(
         eq(placements.chefId, chef.id),
         inArray(placements.status, ["confirmed", "accepted"]),
-        gte(shifts.startsAt, startOfToday),
-        lte(shifts.startsAt, startOfTomorrow),
+        // A shift of last night is still on until it ends.
+        or(gte(shifts.startsAt, today.startUtc), gt(shifts.endsAt, now)),
+        lt(shifts.startsAt, today.endUtc),
       ),
     )
     .orderBy(shifts.startsAt);
@@ -179,7 +182,7 @@ export default async function ChefHomePage({
       and(
         eq(placements.chefId, chef.id),
         inArray(placements.status, ["accepted", "confirmed"]),
-        gte(shifts.startsAt, startOfToday),
+        gte(shifts.startsAt, today.startUtc),
       ),
     )
     .orderBy(shifts.startsAt)
@@ -187,7 +190,7 @@ export default async function ChefHomePage({
 
   // Next shift countdown (anything within 14 days)
   const nextShift = upcoming.find(
-    (u) => new Date(u.s.startsAt).getTime() > now.getTime() && new Date(u.s.startsAt) <= horizon,
+    (u) => u.s.startsAt > now && daysBetweenKeys(today.startKey, amsterdamDayKey(u.s.startsAt)) <= 14,
   );
 
   // Cockpit KPIs (forecast · profielvolledigheid · open diensten).
@@ -225,7 +228,7 @@ export default async function ChefHomePage({
   return (
     <div>
       <p className="font-ui text-[11px] uppercase tracking-[0.18em] text-burgundy">
-        {greeting()}
+        {greeting(now)}
       </p>
       <h1 className="mt-2 font-serif text-3xl text-ink-900 md:text-4xl">
         Hallo {chef.fullName.split(" ")[0]}
@@ -351,7 +354,7 @@ export default async function ChefHomePage({
                   {clientName}
                 </h3>
                 <p className="mt-1 text-sm text-ink-700">
-                  {formatTime(s.startsAt)} – {formatTime(s.endsAt)} ·{" "}
+                  {formatDutchTime(s.startsAt)} – {formatDutchTime(s.endsAt)} ·{" "}
                   {formatShiftRole(s.roleNeeded)}
                 </p>
                 {s.location ? (
@@ -399,7 +402,7 @@ export default async function ChefHomePage({
                 <ActionRow
                   key={p.id}
                   label={`${clientName} · ${formatShiftRole(s.roleNeeded)}`}
-                  meta={formatShiftDateShort(s.startsAt)}
+                  meta={formatDutchDay(s.startsAt)}
                   href={`/chef/shifts/${p.id}`}
                   cta="Bekijk →"
                 />
@@ -417,7 +420,7 @@ export default async function ChefHomePage({
                 <ActionRow
                   key={h.id}
                   label={`${clientName} · ${formatShiftRole(s.roleNeeded)}`}
-                  meta={formatShiftDateShort(s.startsAt)}
+                  meta={formatDutchDay(s.startsAt)}
                   href={`/chef/hours/${h.placementId}`}
                   cta="Vul in →"
                 />
@@ -440,7 +443,7 @@ export default async function ChefHomePage({
                 <ActionRow
                   key={h.id}
                   label={`${clientName} · ${formatShiftRole(s.roleNeeded)}`}
-                  meta={formatShiftDateShort(s.startsAt)}
+                  meta={formatDutchDay(s.startsAt)}
                   href={`/chef/hours/${h.placementId}`}
                   cta="Pas aan →"
                 />
@@ -498,8 +501,8 @@ export default async function ChefHomePage({
               {nextShift.clientName} · {formatShiftRole(nextShift.s.roleNeeded)}
             </p>
             <p className="mt-1 text-sm text-ink-700">
-              {countdownLabel(nextShift.s.startsAt)} ·{" "}
-              {new Date(nextShift.s.startsAt).toLocaleDateString("nl-NL", {
+              {countdownLabel(nextShift.s.startsAt, now)} ·{" "}
+              {formatDutchDay(nextShift.s.startsAt, {
                 weekday: "long",
                 day: "numeric",
                 month: "long",
@@ -538,7 +541,7 @@ export default async function ChefHomePage({
                     {clientName} · {formatShiftRole(s.roleNeeded)}
                   </p>
                   <p className="mt-0.5 text-xs text-ink-500">
-                    {formatShiftDateShort(s.startsAt)} · {formatTime(s.startsAt)} – {formatTime(s.endsAt)}
+                    {formatDutchDay(s.startsAt)} · {formatDutchTime(s.startsAt)} – {formatDutchTime(s.endsAt)}
                   </p>
                 </Link>
               </li>
@@ -606,36 +609,18 @@ export default async function ChefHomePage({
 
 /* ------------------- helpers ------------------- */
 
-function greeting(): string {
-  const h = new Date().getHours();
+function greeting(now: Date): string {
+  const h = Number(formatDutchTime(now).slice(0, 2));
   if (h < 12) return "Goedemorgen";
   if (h < 18) return "Goedemiddag";
   return "Goedenavond";
 }
 
-function formatTime(d: Date | string): string {
-  return new Date(d).toLocaleTimeString("nl-NL", {
-    hour: "2-digit",
-    minute: "2-digit",
-  });
-}
-
-function formatShiftDateShort(d: Date | string): string {
-  return new Date(d).toLocaleDateString("nl-NL", {
-    weekday: "short",
-    day: "numeric",
-    month: "short",
-  });
-}
-
-function countdownLabel(d: Date | string): string {
-  const ms = new Date(d).getTime() - Date.now();
-  const days = Math.floor(ms / (1000 * 60 * 60 * 24));
-  const hours = Math.floor((ms / (1000 * 60 * 60)) % 24);
-  if (days <= 0) return `over ${hours} uur`;
-  if (days === 1) return "morgen";
-  if (days < 7) return `over ${days} dagen`;
-  return `over ${days} dagen`;
+function countdownLabel(startsAt: Date, now: Date): string {
+  const hours = Math.floor((startsAt.getTime() - now.getTime()) / 3_600_000);
+  if (hours < 24) return `over ${hours} uur`;
+  const days = daysBetweenKeys(amsterdamDayKey(now), amsterdamDayKey(startsAt));
+  return days === 1 ? "morgen" : `over ${days} dagen`;
 }
 
 function MoneyStat({

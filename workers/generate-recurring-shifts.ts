@@ -9,7 +9,9 @@
  * (17:00–01:00). When `ends_next_day` is true — OR end time <= start time —
  * endsAt lands on the NEXT calendar day. All wall-clock → instant conversion
  * happens in Postgres via `AT TIME ZONE 'Europe/Amsterdam'`, so DST
- * boundaries are handled correctly (never naive UTC arithmetic).
+ * boundaries are handled correctly (never naive UTC arithmetic). In the night the clock goes
+ * back, 02:00-03:00 comes twice. Postgres takes the second one; an end there is the first one,
+ * as in the forms (`parseDutchDateTime`), hence the LEAST below.
  *
  * LOCATION SNAPSHOT (correction #2): copies clients.shift_address/city into
  * the generated shift at creation. Later edits to the client's address never
@@ -77,12 +79,9 @@ async function main() {
         gen_random_uuid()::text,
         ${t.client_id},
         ((g.d::date + ${t.starts_at_time}::time) AT TIME ZONE 'Europe/Amsterdam'),
-        (
-          (
-            g.d::date
-            + (CASE WHEN ${nextDayExpr} OR ${t.ends_at_time}::time <= ${t.starts_at_time}::time THEN 1 ELSE 0 END)
-            + ${t.ends_at_time}::time
-          ) AT TIME ZONE 'Europe/Amsterdam'
+        LEAST(
+          e.clock AT TIME ZONE 'Europe/Amsterdam',
+          (e.clock - interval '1 hour') AT TIME ZONE 'Europe/Amsterdam' + interval '1 hour'
         ),
         ${t.role_needed}::vakniveau,
         ${t.segment}::segment,
@@ -96,10 +95,16 @@ async function main() {
         g.d::date,
         now(), now()
       FROM generate_series(
-        CURRENT_DATE::timestamp,
-        (CURRENT_DATE + ${t.generate_horizon_days})::timestamp,
+        (now() AT TIME ZONE 'Europe/Amsterdam')::date::timestamp,
+        ((now() AT TIME ZONE 'Europe/Amsterdam')::date + ${t.generate_horizon_days}::int)::timestamp,
         interval '1 day'
       ) AS g(d)
+      CROSS JOIN LATERAL (
+        SELECT
+          g.d::date
+          + (CASE WHEN ${nextDayExpr} OR ${t.ends_at_time}::time <= ${t.starts_at_time}::time THEN 1 ELSE 0 END)
+          + ${t.ends_at_time}::time AS clock
+      ) AS e
       WHERE EXTRACT(DOW FROM g.d) = ${t.day_of_week}
         AND g.d::date NOT IN (
           SELECT date FROM shift_template_exceptions WHERE template_id = ${t.id}

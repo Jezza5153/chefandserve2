@@ -15,6 +15,8 @@
  * but wrong is not, so IBAN and amount validation happen before anything is written.
  */
 
+import { dutchInputValue } from "@/lib/dutch-time";
+
 /** One payment. Amounts in cents; the XML carries euros with two decimals. */
 export type SepaBetaling = {
   /** Unique within the batch; ends up on the bank statement as the end-to-end id. */
@@ -109,7 +111,8 @@ export function bouwSepaBestand(o: SepaOpdracht): SepaResultaat {
   if (ids.size !== o.betalingen.length) return { ok: false, error: "Dubbele regel-id's in de batch." };
 
   const totaal = o.betalingen.reduce((s, b) => s + b.bedragCents, 0);
-  const stamp = o.aangemaaktOp.toISOString().replace(/\.\d{3}Z$/, "");
+  // The file names no time zone, so a bank reads this as Dutch time.
+  const stamp = dutchInputValue(o.aangemaaktOp) + o.aangemaaktOp.toISOString().slice(16, 19);
 
   const regels = o.betalingen
     .map(

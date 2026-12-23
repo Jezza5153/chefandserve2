@@ -23,6 +23,7 @@ import {
   shiftHours,
   shifts,
 } from "@/lib/db/schema";
+import { formatDutchDay, getDutchMonthRange } from "@/lib/dutch-time";
 import { formatShiftRole } from "@/lib/labels";
 import {
   formatEuro,
@@ -90,10 +91,6 @@ export default async function ChefHoursPage() {
     )
     .orderBy(desc(shifts.startsAt));
 
-  const startOfMonth = new Date();
-  startOfMonth.setDate(1);
-  startOfMonth.setHours(0, 0, 0, 0);
-
   const afgerond = await db
     .select({
       h: shiftHours,
@@ -107,7 +104,7 @@ export default async function ChefHoursPage() {
       and(
         eq(shiftHours.chefId, chef.id),
         inArray(shiftHours.status, ["admin_approved", "exported"]),
-        gte(shifts.startsAt, startOfMonth),
+        gte(shifts.startsAt, getDutchMonthRange().startUtc),
       ),
     )
     .orderBy(desc(shifts.startsAt));
@@ -192,7 +189,7 @@ export default async function ChefHoursPage() {
                   <HumanStatusBadge status={h.status} />
                 </div>
                 <div className="mt-4">
-                  <TrustTimeline steps={timelineDots(h)} />
+                  <TrustTimeline steps={timelineDots(h)} locale={INTL_TAG[locale]} words={t.hours.timeline} />
                 </div>
               </li>
             ))}
@@ -242,9 +239,5 @@ export default async function ChefHoursPage() {
 }
 
 function formatShiftDate(d: Date, locale: Locale): string {
-  return new Date(d).toLocaleDateString(INTL_TAG[locale], {
-    weekday: "long",
-    day: "numeric",
-    month: "long",
-  });
+  return formatDutchDay(d, { weekday: "long", day: "numeric", month: "long" }, INTL_TAG[locale]);
 }

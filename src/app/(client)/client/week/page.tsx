@@ -14,6 +14,7 @@ import { db } from "@/lib/db/client";
 import { clients, shifts } from "@/lib/db/schema";
 import { clientShiftStatus } from "@/lib/client-shift-labels";
 import { clientPlacements } from "@/lib/domain/client-shifts";
+import { formatDutchDay, formatDutchTime } from "@/lib/dutch-time";
 import { formatChefRole } from "@/lib/labels";
 import { requireAuth } from "@/lib/permissions";
 import { addDaysToKey, amsterdamDayKey, getAmsterdamWeekRange } from "@/lib/roster-format";
@@ -22,13 +23,6 @@ export const metadata = { title: "Mijn week", robots: { index: false } };
 export const dynamic = "force-dynamic";
 
 const KEY_RE = /^\d{4}-\d{2}-\d{2}$/;
-
-function timeRange(start: Date | string, end: Date | string): string {
-  const s = new Date(start);
-  const e = new Date(end);
-  const t = (d: Date) => d.toLocaleTimeString("nl-NL", { hour: "2-digit", minute: "2-digit" });
-  return `${t(s)}–${t(e)}`;
-}
 
 export default async function ClientWeekPage({
   searchParams,
@@ -117,16 +111,15 @@ export default async function ClientWeekPage({
       <div className="mt-6 grid grid-cols-1 gap-2 sm:grid-cols-2 lg:grid-cols-7">
         {week.days.map((dayKey) => {
           const dShifts = byDay[dayKey] ?? [];
-          const dt = new Date(`${dayKey}T12:00:00Z`);
           const isToday = dayKey === todayKey;
           return (
             <div key={dayKey} className="rounded-lg border border-ink-200 bg-white p-2">
               <div className={`mb-2 px-1 ${isToday ? "text-burgundy" : "text-ink-500"}`}>
                 <p className="font-ui text-[10px] uppercase tracking-[0.15em]">
-                  {dt.toLocaleDateString("nl-NL", { weekday: "short" })}
+                  {formatDutchDay(dayKey, { weekday: "short" })}
                 </p>
                 <p className="font-serif text-lg text-ink-900">
-                  {dt.toLocaleDateString("nl-NL", { day: "numeric", month: "short" })}
+                  {formatDutchDay(dayKey, { day: "numeric", month: "short" })}
                 </p>
               </div>
               {dShifts.length === 0 ? (
@@ -145,7 +138,7 @@ export default async function ClientWeekPage({
                           className="block rounded-md border border-ink-100 bg-bg-gray px-2 py-1.5 hover:border-burgundy/40"
                         >
                           <p className="font-ui text-[11px] font-medium tabular-nums text-ink-900">
-                            {timeRange(s.startsAt, s.endsAt)}
+                            {formatDutchTime(s.startsAt)}–{formatDutchTime(s.endsAt)}
                           </p>
                           <p className="truncate text-xs text-ink-700">
                             {formatChefRole(s.roleNeeded)}

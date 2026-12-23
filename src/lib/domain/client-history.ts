@@ -24,6 +24,7 @@ import {
   type PeriodDelta,
 } from "@/lib/domain/metrics-history";
 import { agreedShift, filledPlaces } from "@/lib/domain/report-definitions";
+import { amsterdamDayKey, daysBetweenKeys } from "@/lib/dutch-time";
 
 /** shift_hours statuses that count as actually-worked, paid-grade hours. */
 const FINAL_HOURS_STATUSES = ["admin_approved", "exported"] as const;
@@ -346,18 +347,10 @@ export type ClientTrends = {
   ratingAvg28d: number | null;
 };
 
-function midnightUTC(d: Date): number {
-  const x = new Date(d);
-  x.setUTCHours(0, 0, 0, 0);
-  return x.getTime();
-}
-
 export function buildClientTrends(series: ClientMetricsDaily[], today: Date = new Date()): ClientTrends {
   const WEEKS = 8;
   const earliest = series[0]?.snapshotDate;
-  const hasEnoughHistory =
-    earliest != null &&
-    Math.floor((midnightUTC(today) - new Date(`${earliest}T00:00:00Z`).getTime()) / 86_400_000) >= 14;
+  const hasEnoughHistory = earliest != null && daysBetweenKeys(earliest, amsterdamDayKey(today)) >= 14;
 
   const round = (d: PeriodDelta): PeriodDelta => ({
     ...d,

@@ -16,6 +16,7 @@ import {
   requestChefDocumentUpload,
   type DocumentType,
 } from "@/lib/domain/chef-documents";
+import { amsterdamDayKey, daysBetweenKeys, formatDutchDay } from "@/lib/dutch-time";
 import { getI18n } from "@/lib/i18n/server";
 import { fill, INTL_TAG } from "@/lib/i18n/locales";
 import { type Dict } from "@/lib/i18n/get-dict";
@@ -77,7 +78,7 @@ function expiryNote(
   t: Dict,
 ): { text: string; cls: string } | null {
   if (!expiresAt) return null;
-  const days = Math.ceil((expiresAt.getTime() - Date.now()) / 86_400_000);
+  const days = daysBetweenKeys(amsterdamDayKey(new Date()), amsterdamDayKey(expiresAt));
   if (days < 0) return { text: t.documenten.expired, cls: "text-burgundy" };
   if (days <= 30)
     return {
@@ -99,12 +100,8 @@ export default async function ChefDocumentenPage({
   const { locale, dict: t } = await getI18n();
   const chefId = await resolveChefId();
   const docs = await listChefDocuments(chefId);
-  const dayFmt = new Intl.DateTimeFormat(INTL_TAG[locale], {
-    timeZone: "Europe/Amsterdam",
-    day: "numeric",
-    month: "short",
-    year: "numeric",
-  });
+  const day = (d: Date) =>
+    formatDutchDay(d, { day: "numeric", month: "short", year: "numeric" }, INTL_TAG[locale]);
 
   return (
     <div className="pb-24">
@@ -140,7 +137,7 @@ export default async function ChefDocumentenPage({
                   <div className="min-w-0">
                     <p className="truncate font-medium text-ink-900">{d.filename}</p>
                     <p className="text-xs text-ink-500">
-                      {t.documenten.types[d.type as keyof Dict["documenten"]["types"]] ?? d.type} · {dayFmt.format(d.createdAt)}
+                      {t.documenten.types[d.type as keyof Dict["documenten"]["types"]] ?? d.type} · {day(d.createdAt)}
                       {d.verifiedAt ? ` · ${t.documenten.verified}` : ""}
                       {exp ? (
                         <>

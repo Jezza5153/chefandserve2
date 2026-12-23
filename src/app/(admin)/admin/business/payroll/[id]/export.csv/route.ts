@@ -28,10 +28,14 @@ import {
   shifts, chefExpenseClaims } from "@/lib/db/schema";
 import { csvDownload, type CsvValue } from "@/lib/csv";
 import { logDownload } from "@/lib/download-log";
+import { amsterdamDayKey, dutchInputValue } from "@/lib/dutch-time";
 import { requirePermission } from "@/lib/permissions";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
+
+/** "2026-07-10 17:00", Dutch time. */
+const moment = (d: Date | undefined) => (d ? dutchInputValue(d).replace("T", " ") : "");
 
 export async function GET(
   _req: Request,
@@ -142,11 +146,9 @@ export async function GET(
     (r.clientId ? clientRefs.get(r.clientId) : "") ?? "",
     r.clientName ?? "",
     // Een declaratie heeft geen dienst; dan is de indiendatum de enige datum die klopt.
-    (r.shiftStart ? new Date(r.shiftStart) : r.claimCreatedAt ? new Date(r.claimCreatedAt) : new Date())
-      .toISOString()
-      .slice(0, 10),
-    r.h?.startedAt ? new Date(r.h.startedAt).toISOString() : "",
-    r.h?.endedAt ? new Date(r.h.endedAt).toISOString() : "",
+    amsterdamDayKey(r.shiftStart ?? r.claimCreatedAt ?? new Date()),
+    moment(r.h?.startedAt),
+    moment(r.h?.endedAt),
     r.h?.breakMinutes ?? "",
     r.h?.workedMinutes ?? "",
     r.h?.chefRateCents ?? "",

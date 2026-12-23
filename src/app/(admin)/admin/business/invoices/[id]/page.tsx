@@ -9,6 +9,7 @@ import { notFound } from "next/navigation";
 
 import { db } from "@/lib/db/client";
 import { invoices } from "@/lib/db/schema";
+import { formatDutchDay } from "@/lib/dutch-time";
 import { formatEuro } from "@/lib/hours-labels";
 import { invoiceStatusView, invoiceToneClasses } from "@/lib/invoice-labels";
 import { hasPermission, requirePermission } from "@/lib/permissions";
@@ -21,11 +22,7 @@ export const dynamic = "force-dynamic";
 
 function fmtDate(d: Date | string | null): string {
   if (!d) return "—";
-  return new Date(d).toLocaleDateString("nl-NL", {
-    day: "numeric",
-    month: "long",
-    year: "numeric",
-  });
+  return formatDutchDay(d, { day: "numeric", month: "long", year: "numeric" });
 }
 
 export default async function InvoiceDetailPage({

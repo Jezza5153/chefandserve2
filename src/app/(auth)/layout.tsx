@@ -1,5 +1,6 @@
 import type { Metadata } from "next";
 import Link from "next/link";
+import { amsterdamDayKey } from "@/lib/dutch-time";
 import { site } from "@/lib/site";
 
 /**
@@ -43,7 +44,7 @@ export default function AuthLayout({
 
       <footer className="border-t border-burgundy/10 bg-white">
         <div className="mx-auto max-w-container px-4 py-4 text-center font-ui text-[11px] uppercase tracking-[0.18em] text-ink-500">
-          © {new Date().getFullYear()} {site.name} · Closed system
+          © {amsterdamDayKey(new Date()).slice(0, 4)} {site.name} · Closed system
         </div>
       </footer>
     </div>

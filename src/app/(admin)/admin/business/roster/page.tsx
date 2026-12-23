@@ -44,6 +44,7 @@ import {
 } from "@/lib/domain/roster-intel";
 import { getRosterSettings } from "@/lib/domain/user-settings";
 import { getChefCards } from "@/lib/domain/chef-cards";
+import { formatDutchDay, formatDutchTime } from "@/lib/dutch-time";
 import { formatChefRole, formatSegment } from "@/lib/labels";
 import { requirePermission } from "@/lib/permissions";
 import {
@@ -70,28 +71,10 @@ export const dynamic = "force-dynamic";
 const KEY_RE = /^\d{4}-\d{2}-\d{2}$/;
 const cap = (s: string) => s.charAt(0).toUpperCase() + s.slice(1);
 
-function fmtDay(key: string, opts: Intl.DateTimeFormatOptions): string {
-  return new Date(`${key}T12:00:00Z`).toLocaleDateString("nl-NL", { timeZone: "UTC", ...opts });
-}
-function hhmm(d: Date | string): string {
-  return new Intl.DateTimeFormat("nl-NL", {
-    timeZone: "Europe/Amsterdam",
-    hour: "2-digit",
-    minute: "2-digit",
-    hourCycle: "h23",
-  }).format(d instanceof Date ? d : new Date(d));
-}
 /** Amsterdam hour-of-day as a float (13.5 = 13:30) for the now-marker. */
 function amsHourFloat(d: Date): number {
-  const parts = new Intl.DateTimeFormat("en-GB", {
-    timeZone: "Europe/Amsterdam",
-    hour: "2-digit",
-    minute: "2-digit",
-    hourCycle: "h23",
-  }).formatToParts(d);
-  const h = Number(parts.find((p) => p.type === "hour")?.value ?? 0);
-  const mn = Number(parts.find((p) => p.type === "minute")?.value ?? 0);
-  return h + mn / 60;
+  const [h, m] = formatDutchTime(d).split(":").map(Number);
+  return h + m / 60;
 }
 
 const TONE_DOT: Record<AttentionTone, string> = { red: "bg-red-500", amber: "bg-amber-500", blue: "bg-blue-500", grey: "bg-ink-400" };
@@ -315,7 +298,7 @@ export default async function RosterPage({
         all.push({
           shiftId: s.row.id,
           hotel: hotel.companyName,
-          start: `${hhmm(s.row.startsAt)} – ${hhmm(s.row.endsAt)}`,
+          start: `${formatDutchTime(s.row.startsAt)} – ${formatDutchTime(s.row.endsAt)}`,
           dienst: dienstLabel(s.row.startsAt),
           nodig: Math.max(0, s.fill.headcount - s.fill.confirmed),
           reden: tone === "leeg" ? "kritiek" : "open",
@@ -344,10 +327,10 @@ export default async function RosterPage({
     view === "day" ? addDaysToKey(anchor, 1) : view === "week" ? addDaysToKey(week!.startKey, 7) : shiftMonthKey(month!.monthKey, 1);
   const periodLabel =
     view === "day"
-      ? cap(fmtDay(anchor, { weekday: "long", day: "numeric", month: "long", year: "numeric" }))
+      ? cap(formatDutchDay(anchor, { weekday: "long", day: "numeric", month: "long", year: "numeric" }))
       : view === "week"
-        ? `${fmtDay(week!.startKey, { day: "numeric", month: "short" })} – ${fmtDay(week!.endKey, { day: "numeric", month: "short", year: "numeric" })}`
-        : cap(fmtDay(`${month!.monthKey}-01`, { month: "long", year: "numeric" }));
+        ? `${formatDutchDay(week!.startKey, { day: "numeric", month: "short" })} – ${formatDutchDay(week!.endKey, { day: "numeric", month: "short", year: "numeric" })}`
+        : cap(formatDutchDay(`${month!.monthKey}-01`, { month: "long", year: "numeric" }));
 
   const monthCells: MonthDayCell[] = view === "month" ? month!.gridDays.map((k, i) => monthCellFor(vmBody, k, month!.inMonth[i])) : [];
   const showMarker = view === "day" && anchor === todayKey;

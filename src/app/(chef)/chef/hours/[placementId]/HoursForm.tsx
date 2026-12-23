@@ -10,20 +10,25 @@
  * call it without exposing the function across the client/server boundary.
  */
 
-import { useMemo, useState } from "react";
+import { useState } from "react";
 
+import { readWorkedTime, type WasWorked } from "./worked-time";
 import { fieldClass } from "@/components/forms/Fields";
+import { formatDutchDay, skippedTimeMessage } from "@/lib/dutch-time";
 import {
   computeChefAmountCents,
   formatEuro,
   formatWorkedMinutes,
 } from "@/lib/hours-labels";
-import { useT } from "@/lib/i18n/LocaleProvider";
+import { fill, INTL_TAG } from "@/lib/i18n/locales";
+import { useLocale, useT } from "@/lib/i18n/LocaleProvider";
 
 type Props = {
   placementId: string;
   defaultStart: string;
   defaultEnd: string;
+  /** The times as they are saved now. */
+  was?: WasWorked;
   defaultBreakMinutes: number;
   defaultNotes: string;
   chefRateCents: number;
@@ -38,6 +43,7 @@ export function HoursForm({
   placementId,
   defaultStart,
   defaultEnd,
+  was,
   defaultBreakMinutes,
   defaultNotes,
   chefRateCents,
@@ -45,6 +51,7 @@ export function HoursForm({
   errorMsg,
 }: Props) {
   const t = useT();
+  const locale = useLocale();
   const [start, setStart] = useState(defaultStart);
   const [end, setEnd] = useState(defaultEnd);
   const [breakMinutes, setBreakMinutes] = useState(defaultBreakMinutes);
@@ -53,22 +60,20 @@ export function HoursForm({
   );
   const breakLabel = (m: number) => (m === 0 ? t.hours.breakNone : `${m} min`);
 
-  const { workedMinutes, expectedCents, totalDeltaMinutes } = useMemo(() => {
-    const s = new Date(start);
-    const e = new Date(end);
-    if (isNaN(s.getTime()) || isNaN(e.getTime()) || e <= s) {
-      return { workedMinutes: 0, expectedCents: 0, totalDeltaMinutes: 0 };
-    }
-    const totalMin = Math.floor((e.getTime() - s.getTime()) / 60000);
-    const worked = Math.max(0, totalMin - breakMinutes);
-    return {
-      workedMinutes: worked,
-      expectedCents: computeChefAmountCents(worked, chefRateCents),
-      totalDeltaMinutes: totalMin,
-    };
-  }, [start, end, breakMinutes, chefRateCents]);
-
-  const breakTooLong = breakMinutes >= totalDeltaMinutes && totalDeltaMinutes > 0;
+  const typed = readWorkedTime(start, end, breakMinutes, was);
+  const workedMinutes = typed.ok ? typed.workedMinutes : 0;
+  const expectedCents = computeChefAmountCents(workedMinutes, chefRateCents);
+  const breakTooLong = !typed.ok && typed.error === "break-too-long";
+  const endTooEarly = !typed.ok && typed.error === "bad-times" && start !== "" && end !== "";
+  const skippedTime = (value: string) =>
+    skippedTimeMessage(value) ? (
+      <span role="alert" className="mt-1 block text-xs text-burgundy">
+        {fill(t.hours.errSkippedTime, {
+          time: value.slice(11, 16),
+          date: formatDutchDay(value.slice(0, 10), { day: "numeric", month: "long" }, INTL_TAG[locale]),
+        })}
+      </span>
+    ) : null;
 
   return (
     <form action={submitAction} className="mt-8 space-y-6">
@@ -88,6 +93,7 @@ export function HoursForm({
             onChange={(e) => setStart(e.target.value)}
             className="w-full rounded border border-ink-200 bg-white px-4 py-3 font-mono text-base text-ink-900 focus:border-burgundy focus:outline-none focus:ring-1 focus:ring-burgundy"
           />
+          {skippedTime(start)}
         </label>
 
         <label className="block">
@@ -102,6 +108,12 @@ export function HoursForm({
             onChange={(e) => setEnd(e.target.value)}
             className="w-full rounded border border-ink-200 bg-white px-4 py-3 font-mono text-base text-ink-900 focus:border-burgundy focus:outline-none focus:ring-1 focus:ring-burgundy"
           />
+          {skippedTime(end)}
+          {endTooEarly ? (
+            <span role="alert" className="mt-1 block text-xs text-burgundy">
+              {t.hours.errBadTimes}
+            </span>
+          ) : null}
         </label>
       </div>
 
@@ -199,7 +211,7 @@ export function HoursForm({
         </div>
       </div>
 
-      {errorMsg ? (
+      {errorMsg && !endTooEarly ? (
         <p className="rounded border border-burgundy/30 bg-burgundy/5 px-4 py-2 text-sm text-burgundy">
           {errorMsg}
         </p>

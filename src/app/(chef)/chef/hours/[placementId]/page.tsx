@@ -19,6 +19,7 @@ import Link from "next/link";
 import { notFound, redirect } from "next/navigation";
 
 import { HoursForm } from "./HoursForm";
+import { readWorkedTime } from "./worked-time";
 import { db } from "@/lib/db/client";
 import {
   chefs,
@@ -29,6 +30,7 @@ import {
 } from "@/lib/db/schema";
 import { submitClockOutReview } from "@/lib/domain/clock-out-review";
 import { announceHoursToSign } from "@/lib/domain/hours";
+import { dutchInputValue, formatDutchDay, formatDutchTime } from "@/lib/dutch-time";
 import { recordAuditFromRequest } from "@/lib/audit";
 import { enqueueIntegrationEvent } from "@/lib/integrations";
 import { humanNextAction, humanStatus } from "@/lib/hours-labels";
@@ -58,6 +60,8 @@ async function submitHours(formData: FormData) {
       id: shiftHours.id,
       chefId: shiftHours.chefId,
       chefRateCents: shiftHours.chefRateCents,
+      startedAt: shiftHours.startedAt,
+      endedAt: shiftHours.endedAt,
       shiftStart: shifts.startsAt,
       shiftEnd: shifts.endsAt,
     })
@@ -74,27 +78,13 @@ async function submitHours(formData: FormData) {
   const breakMinutesStr = String(formData.get("breakMinutes") ?? "0");
   const chefNotes = String(formData.get("chefNotes") ?? "").trim() || null;
 
-  const startedAt = new Date(startedAtStr);
-  const endedAt = new Date(endedAtStr);
   const breakMinutes = Math.max(0, Math.min(480, Number(breakMinutesStr) || 0));
-
-  if (
-    !startedAtStr ||
-    !endedAtStr ||
-    isNaN(startedAt.getTime()) ||
-    isNaN(endedAt.getTime()) ||
-    endedAt <= startedAt
-  ) {
-    redirect(`/chef/hours/${placementId}?error=bad-times`);
+  const typed = readWorkedTime(startedAtStr, endedAtStr, breakMinutes, existing);
+  if (!typed.ok) {
+    const back = new URLSearchParams({ error: typed.error, start: startedAtStr, end: endedAtStr });
+    redirect(`/chef/hours/${placementId}?${back}`);
   }
-
-  const totalMinutes = Math.floor(
-    (endedAt.getTime() - startedAt.getTime()) / 60000,
-  );
-  if (breakMinutes >= totalMinutes) {
-    redirect(`/chef/hours/${placementId}?error=break-too-long`);
-  }
-  const workedMinutes = totalMinutes - breakMinutes;
+  const { startedAt, endedAt, workedMinutes } = typed;
 
   // Atomic state transition.
   const updated = await db
@@ -166,13 +156,6 @@ async function submitHours(formData: FormData) {
   redirect("/chef/hours?ok=submitted");
 }
 
-function formatTime(d: Date | string): string {
-  return new Date(d).toLocaleTimeString("nl-NL", {
-    hour: "2-digit",
-    minute: "2-digit",
-  });
-}
-
 /** CHEF-PR4: capture the 6-question clock-out review (post-shift). */
 async function submitReview(formData: FormData) {
   "use server";
@@ -204,7 +187,7 @@ export default async function ChefHoursFormPage({
   searchParams,
 }: {
   params: Promise<{ placementId: string }>;
-  searchParams: Promise<{ error?: string; ok?: string }>;
+  searchParams: Promise<{ error?: string; ok?: string; start?: string; end?: string }>;
 }) {
   const session = await requireAuth();
   const { locale, dict: t } = await getI18n();
@@ -274,14 +257,14 @@ export default async function ChefHoursFormPage({
         {t.hours.detailTitle}
       </h1>
       <p className="mt-2 text-sm text-ink-700">
-        {new Date(row.shift.startsAt).toLocaleDateString(INTL_TAG[locale], {
-          weekday: "long",
-          day: "numeric",
-          month: "long",
-        })}
+        {formatDutchDay(
+          row.shift.startsAt,
+          { weekday: "long", day: "numeric", month: "long" },
+          INTL_TAG[locale],
+        )}
       </p>
       <p className="mt-1 text-sm text-ink-500">
-        {t.hours.scheduledLabel} {formatTime(row.shift.startsAt)} – {formatTime(row.shift.endsAt)}
+        {t.hours.scheduledLabel} {formatDutchTime(row.shift.startsAt)} – {formatDutchTime(row.shift.endsAt)}
       </p>
 
       {/* Rejection callout */}
@@ -321,8 +304,9 @@ export default async function ChefHoursFormPage({
       ) : (
         <HoursForm
           placementId={placementId}
-          defaultStart={toDatetimeLocal(row.h.startedAt)}
-          defaultEnd={toDatetimeLocal(row.h.endedAt)}
+          defaultStart={sp.start ?? dutchInputValue(row.h.startedAt)}
+          defaultEnd={sp.end ?? dutchInputValue(row.h.endedAt)}
+          was={{ startedAt: row.h.startedAt, endedAt: row.h.endedAt }}
           defaultBreakMinutes={row.h.breakMinutes}
           defaultNotes={row.h.chefNotes ?? ""}
           chefRateCents={row.h.chefRateCents}
@@ -387,11 +371,4 @@ export default async function ChefHoursFormPage({
         ))}
     </div>
   );
-}
-
-function toDatetimeLocal(d: Date | string): string {
-  const dt = typeof d === "string" ? new Date(d) : d;
-  // datetime-local input expects YYYY-MM-DDTHH:mm without seconds or tz
-  const pad = (n: number) => String(n).padStart(2, "0");
-  return `${dt.getFullYear()}-${pad(dt.getMonth() + 1)}-${pad(dt.getDate())}T${pad(dt.getHours())}:${pad(dt.getMinutes())}`;
 }

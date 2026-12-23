@@ -10,6 +10,7 @@
 import Link from "next/link";
 import { and, desc, gte, inArray, isNull, sql } from "drizzle-orm";
 
+import { daysLeft, isDueSoon } from "./privacy-requests/days-left";
 import { Icon, type IconName } from "@/components/admin/icons";
 import { OpsCard } from "@/components/dashboard/OpsCard";
 import { db } from "@/lib/db/client";
@@ -31,6 +32,7 @@ import {
   type SystemAttentionItem,
   type SystemTone,
 } from "@/lib/domain/system-intel";
+import { formatDutchDateTime, formatDutchDay } from "@/lib/dutch-time";
 import { env } from "@/lib/env";
 import { getIntegrationHealth } from "@/lib/integrations";
 import { getSystemHealth } from "@/lib/integrations/health-report";
@@ -113,11 +115,8 @@ export default async function SystemDashboardPage() {
 
   /* ---- privacy SLA ---- */
   const openPrivacyCount = openPrivacy.length;
-  const privacyOverdue = openPrivacy.filter((r) => new Date(r.dueDate) < now).length;
-  const privacyDueSoon = openPrivacy.filter((r) => {
-    const d = new Date(r.dueDate).getTime();
-    return d >= now.getTime() && d <= now.getTime() + 7 * DAY;
-  }).length;
+  const privacyOverdue = openPrivacy.filter((r) => daysLeft(r.dueDate) < 0).length;
+  const privacyDueSoon = openPrivacy.filter((r) => isDueSoon(daysLeft(r.dueDate))).length;
 
   /* ---- build + rank the Aandacht-nodig queue ---- */
   const items: SystemAttentionItem[] = [];
@@ -133,7 +132,7 @@ export default async function SystemDashboardPage() {
   if (webhookFailures7d > 0)
     items.push({ kind: "webhook_failure", tone: "amber", icon: "arrow-right", title: `${webhookFailures7d} webhook-fout${webhookFailures7d === 1 ? "" : "en"} (7d)`, href: "/admin/system/webhooks", cta: "Bekijk" });
   if (privacyDueSoon > 0)
-    items.push({ kind: "privacy_due_soon", tone: "blue", icon: "shield-check", title: `${privacyDueSoon} privacyverzoek${privacyDueSoon === 1 ? "" : "en"} deze week`, detail: "binnen SLA, maar plan in", href: "/admin/system/privacy-requests", cta: "Plan" });
+    items.push({ kind: "privacy_due_soon", tone: "blue", icon: "shield-check", title: `${privacyDueSoon} privacyverzoek${privacyDueSoon === 1 ? "" : "en"} binnen 7 dagen`, detail: "binnen SLA, maar plan in", href: "/admin/system/privacy-requests", cta: "Plan" });
 
   const ranked = rankSystemItems(items);
   const rollup = systemHealthRollup({
@@ -157,7 +156,7 @@ export default async function SystemDashboardPage() {
     ranked.length > 0
       ? `${ranked.length} ${ranked.length === 1 ? "ding vraagt" : "dingen vragen"} aandacht — pak deze eerst.`
       : "Kern operationeel. Geen urgente systeemproblemen.";
-  const dateLabel = cap(now.toLocaleDateString("nl-NL", { weekday: "long", day: "numeric", month: "long", year: "numeric", timeZone: "Europe/Amsterdam" }));
+  const dateLabel = cap(formatDutchDay(now, { weekday: "long", day: "numeric", month: "long", year: "numeric" }));
 
   return (
     <div className="-mx-6 -my-10 md:-mx-10 md:-my-12">
@@ -219,7 +218,7 @@ export default async function SystemDashboardPage() {
             <span className="font-ui text-[11px] text-ink-500">laatste 30 dagen · kosten volgen zodra tarieven bekend zijn</span>
           </div>
           <div className="mt-4 grid gap-4 md:grid-cols-3">
-            <VerbruikCard icon="mail" title="E-mail" badge={{ text: "Live · 30d", tone: "green" }} value={emailTotal30.toLocaleString("nl-NL")} unit="verzonden"
+            <VerbruikCard icon="mail" title="E-mail" badge={{ text: "Live · 30d", tone: "green" }} value={(emailTotal30 - emailFailed).toLocaleString("nl-NL")} unit="verzonden"
               lines={[emailDeliveredPct != null ? `${emailDeliveredPct}% bezorgd · ${emailBounced30} bounces · ${emailFailed} mislukt` : "nog geen verzonden e-mail"]} href="/admin/system/emails" linkLabel="E-mail log" />
             <VerbruikCard icon="message-circle" title="WhatsApp" badge={{ text: "Handmatig", tone: "amber" }} value={whatsapp30d.toLocaleString("nl-NL")} unit="berichten gestart"
               lines={["via deep-link · API binnenkort"]} href="/admin/business/chefs" linkLabel="Contactlog" />
@@ -326,7 +325,7 @@ export default async function SystemDashboardPage() {
           <OpsCard icon="list" label="Audit" value={auditCount24h} href="/admin/system/audit" cta="Naar audit" lines={[{ text: "events (24u)" }]} />
           <OpsCard icon="arrow-right" label="Webhooks" value={webhookFailures7d} href="/admin/system/webhooks" cta="Naar webhooks" lines={[{ text: "fouten (7d)" }, webhookFailures7d > 0 ? { text: "controleer", tone: "amber" } : { text: "ok", tone: "muted" }]} />
           <OpsCard icon="mail" label="E-mail" value={deliveredPct7 != null ? `${deliveredPct7}%` : "—"} href="/admin/system/emails" cta="Naar e-mail" lines={[{ text: "bezorgd (7d)" }, health.emailBouncesLast7d > 0 ? { text: `${health.emailBouncesLast7d} bounces`, tone: "amber" } : { text: "geen bounces", tone: "muted" }]} />
-          <OpsCard icon="shield-check" label="Privacy" value={openPrivacyCount} href="/admin/system/privacy-requests" cta="Naar verzoeken" lines={[{ text: "open verzoeken" }, privacyOverdue > 0 ? { text: `${privacyOverdue} over tijd`, tone: "red" } : privacyDueSoon > 0 ? { text: `${privacyDueSoon} deze week`, tone: "amber" } : { text: "binnen SLA", tone: "muted" }]} />
+          <OpsCard icon="shield-check" label="Privacy" value={openPrivacyCount} href="/admin/system/privacy-requests" cta="Naar verzoeken" lines={[{ text: "open verzoeken" }, privacyOverdue > 0 ? { text: `${privacyOverdue} over tijd`, tone: "red" } : privacyDueSoon > 0 ? { text: `${privacyDueSoon} binnen 7 dagen`, tone: "amber" } : { text: "binnen SLA", tone: "muted" }]} />
         </div>
 
         {/* Footer */}
@@ -395,8 +394,8 @@ function cap(s: string): string {
   return s.charAt(0).toUpperCase() + s.slice(1);
 }
 function fmtDate(d: Date | string): string {
-  return new Date(d).toLocaleDateString("nl-NL", { day: "numeric", month: "short", timeZone: "Europe/Amsterdam" });
+  return formatDutchDay(d, { day: "numeric", month: "short" });
 }
 function fmtDateTime(d: Date | string): string {
-  return new Date(d).toLocaleString("nl-NL", { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit", timeZone: "Europe/Amsterdam" });
+  return formatDutchDateTime(d, { day: "numeric", month: "short" });
 }

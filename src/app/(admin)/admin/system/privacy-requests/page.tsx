@@ -7,10 +7,12 @@
 import { desc, eq } from "drizzle-orm";
 import Link from "next/link";
 
+import { daysLeft, isDueSoon } from "./days-left";
 import { StatusBadge, type StatusTone } from "@/components/ui/StatusBadge";
 import { db } from "@/lib/db/client";
 import { privacyRequests, users } from "@/lib/db/schema";
 import { requirePermission } from "@/lib/permissions";
+import { PRIVACY_TYPE_LABELS } from "@/lib/privacy-labels";
 
 export const metadata = { title: "Privacyverzoeken" };
 export const dynamic = "force-dynamic";
@@ -37,19 +39,17 @@ export default async function PrivacyRequestsPage({
     .orderBy(desc(privacyRequests.createdAt))
     .limit(200);
 
-  const now = Date.now();
-  const weekMs = 7 * 24 * 60 * 60 * 1000;
   const isOpen = (s: string) => (OPEN as readonly string[]).includes(s);
   const enriched = rows.map(({ r, userEmail, userName }) => {
-    const due = new Date(r.dueDate).getTime();
+    const left = daysLeft(r.dueDate);
     return {
       r,
       label: r.requesterName ?? userName ?? r.requesterEmail ?? userEmail ?? "onbekend",
       open: isOpen(r.status),
-      overdue: isOpen(r.status) && due < now,
-      dueSoon: isOpen(r.status) && due >= now && due - now < weekMs,
+      overdue: isOpen(r.status) && left < 0,
+      dueSoon: isOpen(r.status) && isDueSoon(left),
       waitingId: isOpen(r.status) && r.identityStatus !== "verified",
-      daysLeft: Math.ceil((due - now) / (24 * 60 * 60 * 1000)),
+      left,
     };
   });
 
@@ -117,7 +117,7 @@ export default async function PrivacyRequestsPage({
         </div>
       ) : (
         <ul className="mt-6 space-y-2">
-          {shown.map(({ r, label, overdue, daysLeft }) => (
+          {shown.map(({ r, label, overdue, left }) => (
             <li key={r.id}>
               <Link
                 href={`/admin/system/privacy-requests/${r.id}`}
@@ -125,7 +125,7 @@ export default async function PrivacyRequestsPage({
               >
                 <div className="flex flex-wrap items-baseline justify-between gap-2">
                   <p className="font-serif text-base text-ink-900">
-                    {label} · <span className="text-ink-500">{TYPE_LABELS[r.type] ?? r.type}</span>
+                    {label} · <span className="text-ink-500">{PRIVACY_TYPE_LABELS[r.type]}</span>
                   </p>
                   <div className="flex items-center gap-2">
                     <IdentityPill status={r.identityStatus} />
@@ -136,8 +136,10 @@ export default async function PrivacyRequestsPage({
                   Kanaal: {r.originalChannel} ·{" "}
                   {(OPEN as readonly string[]).includes(r.status)
                     ? overdue
-                      ? `🔴 ${Math.abs(daysLeft)} dagen te laat`
-                      : `nog ${daysLeft} dagen`
+                      ? `🔴 ${dagen(-left)} te laat`
+                      : left === 0
+                        ? "uiterlijk vandaag"
+                        : `nog ${dagen(left)}`
                     : "afgesloten"}
                 </p>
               </Link>
@@ -149,13 +151,11 @@ export default async function PrivacyRequestsPage({
   );
 }
 
+const dagen = (n: number) => (n === 1 ? "1 dag" : `${n} dagen`);
+
 const FILTER_LABELS: Record<Filter, string> = {
-  open: "Open", overdue: "Verlopen", due_week: "Deze week",
+  open: "Open", overdue: "Verlopen", due_week: "Binnen 7 dagen",
   waiting_identity: "Wacht op identiteit", closed: "Afgesloten", all: "Alle",
-};
-const TYPE_LABELS: Record<string, string> = {
-  access: "Inzage", export: "Export", correction: "Correctie",
-  deletion: "Verwijdering", other: "Overig",
 };
 
 function Stat({ label, n, tone }: { label: string; n: number; tone: "neutral" | "red" | "amber" }) {

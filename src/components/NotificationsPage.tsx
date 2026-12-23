@@ -8,9 +8,9 @@
  * server actions live with their pages.
  */
 
-import Link from "next/link";
-
+import { NotificationLink } from "@/components/NotificationLink";
 import type { Notification } from "@/lib/db/schema";
+import { formatDutchDay } from "@/lib/dutch-time";
 
 export function NotificationsPage({
   rows,
@@ -127,9 +127,9 @@ function NotificationRow({
   return (
     <li className={cls}>
       {n.actionUrl ? (
-        <Link href={n.actionUrl} className="block min-w-0 flex-1">
+        <NotificationLink id={n.id} href={n.actionUrl} markReadAction={muted ? undefined : markReadAction}>
           {body}
-        </Link>
+        </NotificationLink>
       ) : (
         body
       )}
@@ -157,9 +157,5 @@ function timeAgo(d: Date | string): string {
   if (hr < 24) return `${hr} u geleden`;
   const day = Math.floor(hr / 24);
   if (day < 30) return `${day} d geleden`;
-  return new Date(d).toLocaleDateString("nl-NL", {
-    day: "numeric",
-    month: "short",
-    year: "numeric",
-  });
+  return formatDutchDay(d, { day: "numeric", month: "short", year: "numeric" });
 }

@@ -49,6 +49,7 @@ import {
 } from "@/lib/domain/profile-suggestions";
 import { getChefAverageForAdmin, submitInternalRating } from "@/lib/domain/ratings";
 import { entityAuditTrail } from "@/lib/domain/audit-trail";
+import { formatDutchDateTime, formatDutchDay } from "@/lib/dutch-time";
 import { requirePermission } from "@/lib/permissions";
 import { r2IsConfigured } from "@/lib/r2";
 import { sanitizeSkillTags } from "@/lib/domain/skill-tags";
@@ -557,9 +558,7 @@ export default async function ChefDetailPage({
           "Toegevoegd … via inbox" line is rendered here, just under the header. */}
       <p className="mt-1 text-xs text-ink-500">
         Toegevoegd{" "}
-        {new Date(chef.joinedAt).toLocaleDateString("nl-NL", {
-          dateStyle: "long",
-        })}
+        {formatDutchDay(chef.joinedAt, { dateStyle: "long" })}
         {sourceSubmission && (
           <>
             {" · "}
@@ -715,7 +714,7 @@ export default async function ChefDetailPage({
                 <span className="text-ink-800">{e.label}</span>
                 <span className="shrink-0 font-ui text-[11px] text-ink-500">
                   {e.who ? `${e.who} · ` : ""}
-                  {e.at.toLocaleString("nl-NL", { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit", timeZone: "Europe/Amsterdam" })}
+                  {formatDutchDateTime(e.at, { day: "numeric", month: "short" })}
                 </span>
               </li>
             ))}

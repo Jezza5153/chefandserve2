@@ -27,6 +27,7 @@ import { useRouter } from "next/navigation";
 import { useMemo, useState, useTransition } from "react";
 
 import { Icon } from "@/components/admin/icons";
+import { formatDutchDay, formatDutchTime } from "@/lib/dutch-time";
 import { PUBLISH_SKIP_LABEL } from "@/lib/publish-skip-label";
 import {
   autofillWeekAction,
@@ -96,19 +97,8 @@ const SLOT_META: Record<string, { label: string; cls: string }> = {
   proposed: { label: "Voorgesteld", cls: "bg-blue-100 text-blue-700" },
   accepted: { label: "Geaccepteerd", cls: "bg-indigo-100 text-indigo-700" },
   confirmed: { label: "Bevestigd", cls: "bg-emerald-100 text-emerald-700" },
+  completed: { label: "Gewerkt", cls: "bg-bg-gray text-ink-600" },
 };
-
-function hhmm(iso: string): string {
-  return new Intl.DateTimeFormat("nl-NL", {
-    timeZone: "Europe/Amsterdam",
-    hour: "2-digit",
-    minute: "2-digit",
-    hourCycle: "h23",
-  }).format(new Date(iso));
-}
-function fmtDay(key: string, opts: Intl.DateTimeFormatOptions): string {
-  return new Date(`${key}T12:00:00Z`).toLocaleDateString("nl-NL", { timeZone: "UTC", ...opts });
-}
 
 export function Planbord({
   weekDays,
@@ -357,8 +347,8 @@ export function Planbord({
             <p className="font-ui text-[11px] uppercase tracking-[0.2em] text-burgundy">Planbord</p>
             <h1 className="mt-1 font-serif text-3xl text-ink-900">Maak het rooster</h1>
             <p className="mt-0.5 font-serif text-base text-ink-700">
-              {fmtDay(weekStartKey, { day: "numeric", month: "short" })} –{" "}
-              {fmtDay(weekDays[6], { day: "numeric", month: "short", year: "numeric" })}
+              {formatDutchDay(weekStartKey, { day: "numeric", month: "short" })} –{" "}
+              {formatDutchDay(weekDays[6], { day: "numeric", month: "short", year: "numeric" })}
             </p>
           </div>
           <div className="flex flex-wrap items-center gap-2">
@@ -471,7 +461,7 @@ export function Planbord({
                   <p
                     className={`mb-2 text-center font-ui text-[10px] uppercase tracking-wider ${d === todayKey ? "text-burgundy" : "text-ink-500"}`}
                   >
-                    {fmtDay(d, { weekday: "short", day: "numeric" })}
+                    {formatDutchDay(d, { weekday: "short", day: "numeric" })}
                   </p>
                   <div className="space-y-2">
                     {dayShifts.length === 0 ? (
@@ -514,7 +504,7 @@ export function Planbord({
               </div>
               {focusShift && (
                 <p className="mb-2 text-[11px] text-ink-500">
-                  {focusShift.companyName} · {focusShift.role} · {hhmm(focusShift.startsAt)}
+                  {focusShift.companyName} · {focusShift.role} · {formatDutchTime(focusShift.startsAt)}
                 </p>
               )}
               {loadingMatches ? (
@@ -604,7 +594,7 @@ function ChefWeekGrid({
                 key={d}
                 className={`px-2 py-2 text-center font-ui text-[10px] uppercase tracking-wider ${d === todayKey ? "text-burgundy" : "text-ink-500"}`}
               >
-                {fmtDay(d, { weekday: "short", day: "numeric" })}
+                {formatDutchDay(d, { weekday: "short", day: "numeric" })}
               </th>
             ))}
           </tr>
@@ -649,7 +639,7 @@ function ChefWeekGrid({
                                 className={`rounded px-1.5 py-0.5 text-[10px] leading-tight ${meta.cls}`}
                                 title={`${e.shift.companyName} · ${e.shift.role}`}
                               >
-                                <span className="block font-ui font-medium">{hhmm(e.shift.startsAt)}</span>
+                                <span className="block font-ui font-medium">{formatDutchTime(e.shift.startsAt)}</span>
                                 <span className="block truncate">{e.shift.companyName}</span>
                               </div>
                             );
@@ -683,7 +673,7 @@ function ChefCard({ chef }: { chef: RailChef }) {
         <span className="flex shrink-0 items-center gap-1">
           {chef.marginCents != null && chef.marginTone && (
             <span
-              title="Geschatte marge bij deze chef (omzet − loon − reis)"
+              title={`Geschatte tariefmarge bij deze chef${chef.travelKm != null ? ", na reiskosten" : ""}`}
               className={`rounded-full px-1.5 py-0.5 font-ui text-[9px] font-medium ${MARGIN_TONE[chef.marginTone]}`}
             >
               €{Math.round(chef.marginCents / 100)}
@@ -746,7 +736,7 @@ function ShiftCard({
         <div className="min-w-0">
           <p className="truncate font-ui text-[11px] font-medium text-ink-900">{shift.companyName}</p>
           <p className="truncate text-[10px] text-ink-500">
-            {shift.role} · {hhmm(shift.startsAt)}
+            {shift.role} · {formatDutchTime(shift.startsAt)}
           </p>
         </div>
         <button

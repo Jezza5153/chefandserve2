@@ -2,17 +2,18 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
-import type { ReactElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 
 import NewShiftPage from "@/app/(admin)/admin/business/shifts/new/page";
 import { NotesForm } from "@/app/(admin)/admin/business/shifts/[id]/_components/NotesForm";
+import type { AnswerAction } from "@/components/admin/AnswerForm";
 import { shiftsCreate } from "@/lib/ai/tools/shift-create";
 import { db } from "@/lib/db/client";
 import { shifts } from "@/lib/db/schema";
 
 import { useDatabase } from "../_support/db";
 import { makeClient, makeShift, redirectOf, signIn } from "../_support/factories";
+import { actionOf } from "./_chef-portal";
 
 useDatabase();
 
@@ -21,13 +22,6 @@ function labelOf(html: string, field: string): string {
   const label = html.match(/<label[\s\S]*?<\/label>/g)!.find((l) => l.includes(`name="${field}"`));
   assert.ok(label, `no field ${field}`);
   return label.replace(/<[^>]+>/g, " ").replace(/&#x27;/g, "'").replace(/\s+/g, " ");
-}
-
-function formAction(node: unknown): ((form: FormData) => Promise<void>) | undefined {
-  if (Array.isArray(node)) return node.map(formAction).find(Boolean);
-  const el = node as ReactElement<{ action?: (form: FormData) => Promise<void>; children?: unknown }> | null;
-  if (!el?.props) return undefined;
-  return el.type === "form" ? el.props.action : formAction(el.props.children);
 }
 
 test("the new-shift form says who reads which note, and saves each in its own place", async () => {
@@ -49,7 +43,7 @@ test("the new-shift form says who reads which note, and saves each in its own pl
     chefVisibleNotes: "Ingang aan de achterkant",
   }))
     form.set(k, v);
-  await redirectOf(formAction(page)!(form));
+  await redirectOf((actionOf(page, { prop: "action" }) as unknown as AnswerAction)(null, form));
   const [shift] = await db.select().from(shifts);
   assert.equal(shift!.notes, "Marge bespreken");
   assert.equal(shift!.chefVisibleNotes, "Ingang aan de achterkant");

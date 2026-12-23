@@ -5,6 +5,8 @@
  * All messages are Dutch (chef-facing).
  */
 
+import { amsterdamDayKey, parseDutchDateTime } from "@/lib/dutch-time";
+
 import type { FieldDTO, FormSubmitValue } from "./types";
 
 const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
@@ -99,10 +101,9 @@ export function validateField(field: FieldDTO, value: FormSubmitValue): string |
     }
     case "date": {
       const s = String(value).slice(0, 10);
-      if (!/^\d{4}-\d{2}-\d{2}$/.test(s) || Number.isNaN(new Date(s).getTime())) return "Ongeldige datum.";
-      // Compare YYYY-MM-DD strings against UTC "today" — timezone-stable so the
-      // client and the (UTC) server never disagree on the boundary day.
-      const todayStr = new Date().toISOString().slice(0, 10);
+      if (!parseDutchDateTime(s, "12:00")) return "Ongeldige datum.";
+      // Today in the Netherlands, so the browser and the (UTC) server never disagree.
+      const todayStr = amsterdamDayKey(new Date());
       if (v?.notFuture && s > todayStr) return "Datum mag niet in de toekomst liggen.";
       if (v?.notPast && s < todayStr) return "Datum mag niet in het verleden liggen.";
       return null;

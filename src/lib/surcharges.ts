@@ -7,14 +7,19 @@
  *
  * WHY THE TIMEZONE WORK. A surcharge window like "00:00–06:00" is a LOCAL clock window,
  * but shifts are stored as instants. Doing the arithmetic in UTC quietly shifts every
- * window by an hour for half the year, and on the two DST nights a shift is 23 or 25 hours
- * long — the October night has two 02:00–03:00 hours and both of them are worked. Splitting
- * the shift into local-day segments first is the only way those hours are paid.
+ * window by an hour for half the year, and on the two DST nights a day is 23 or 25 hours
+ * long — the October night has two 02:00–03:00 hours and both of them are worked. So the
+ * shift is split into Dutch days, and each minute is held against what the clock showed.
  *
  * V1 DOES NOT STACK. Per minute the highest-priority matching rule wins. Cao surcharges are
  * normally alternatives — a Sunday night is paid at the Sunday rate, not Sunday plus night —
  * and a stacking engine nobody asked for is a lot of surface to get wrong.
  */
+
+import { getDutchDayRange, weekdayOfKey, type DutchPeriod } from "@/lib/dutch-time";
+
+/** "2026-07-28" for an instant, in Amsterdam. */
+export { amsterdamDayKey as amsterdamDagSleutel } from "@/lib/dutch-time";
 
 export type ToeslagRegel = {
   id: string;
@@ -40,32 +45,6 @@ export type ToeslagUitkomst = {
   clientAmountCents: number;
   chefAmountCents: number;
 };
-
-/** Local wall-clock parts of an instant, in Amsterdam. */
-function amsterdamDelen(t: Date): { jaar: number; maand: number; dag: number; minuutVanDag: number; isoWeekdag: number } {
-  const f = new Intl.DateTimeFormat("en-GB", {
-    timeZone: "Europe/Amsterdam",
-    year: "numeric", month: "2-digit", day: "2-digit",
-    hour: "2-digit", minute: "2-digit", hour12: false,
-    weekday: "short",
-  });
-  const d = Object.fromEntries(f.formatToParts(t).map((p) => [p.type, p.value])) as Record<string, string>;
-  const WEEK: Record<string, number> = { Mon: 1, Tue: 2, Wed: 3, Thu: 4, Fri: 5, Sat: 6, Sun: 7 };
-  const uur = Number(d.hour) % 24; // en-GB renders midnight as 24 in some runtimes
-  return {
-    jaar: Number(d.year),
-    maand: Number(d.month),
-    dag: Number(d.day),
-    minuutVanDag: uur * 60 + Number(d.minute),
-    isoWeekdag: WEEK[d.weekday] ?? 1,
-  };
-}
-
-/** "2026-07-28" for an instant, in Amsterdam. */
-export function amsterdamDagSleutel(t: Date): string {
-  const p = amsterdamDelen(t);
-  return `${p.jaar}-${String(p.maand).padStart(2, "0")}-${String(p.dag).padStart(2, "0")}`;
-}
 
 /**
  * Dutch public holidays for a year, as "YYYY-MM-DD" keys.
@@ -102,37 +81,37 @@ export function nlFeestdagen(jaar: number): Set<string> {
   return dagen;
 }
 
-type Segment = { vanMs: number; totMs: number; dagSleutel: string; isoWeekdag: number; startMinuut: number };
+type Segment = { vanMs: number; totMs: number; dag: DutchPeriod; dagSleutel: string; isoWeekdag: number };
 
-/**
- * Split a worked span into segments that each sit inside one local day.
- *
- * Walks forward from the start, cutting at every local midnight. Because each cut is
- * recomputed from the actual local parts, a DST jump lands where it really is instead of
- * where a fixed 24-hour step would put it.
- */
+/** Split a worked span into segments that each sit inside one Dutch day, of 23, 24 or 25 hours. */
 export function lokaleSegmenten(van: Date, tot: Date): Segment[] {
   const uit: Segment[] = [];
   let cursor = van.getTime();
   const eind = tot.getTime();
-  let bewaking = 0;
-
-  while (cursor < eind && bewaking++ < 400) {
-    const p = amsterdamDelen(new Date(cursor));
-    // Minutes left until local midnight — from the local clock, so DST is included.
-    const totMiddernacht = (1440 - p.minuutVanDag) * 60_000;
-    const segEind = Math.min(cursor + totMiddernacht, eind);
+  while (cursor < eind) {
+    const dag = getDutchDayRange(new Date(cursor));
+    const segEind = Math.min(dag.endUtc.getTime(), eind);
     uit.push({
       vanMs: cursor,
       totMs: segEind,
-      dagSleutel: `${p.jaar}-${String(p.maand).padStart(2, "0")}-${String(p.dag).padStart(2, "0")}`,
-      isoWeekdag: p.isoWeekdag,
-      startMinuut: p.minuutVanDag,
+      dag,
+      dagSleutel: dag.startKey,
+      isoWeekdag: weekdayOfKey(dag.startKey) || 7,
     });
-    if (segEind <= cursor) break; // paranoia: never loop on a zero-length segment
     cursor = segEind;
   }
   return uit;
+}
+
+/**
+ * What the clock shows at this moment of the day, in minutes since 00:00. In the two nights it
+ * changes, that happens at 01:00 UTC; after that it is an hour ahead of, or behind, the time
+ * that has passed since midnight.
+ */
+function minuutOpDeKlok(ms: number, dag: DutchPeriod): number {
+  const verstreken = Math.floor((ms - dag.startUtc.getTime()) / 60_000);
+  const verzet = 1440 - (dag.endUtc.getTime() - dag.startUtc.getTime()) / 60_000;
+  return ms < Date.parse(`${dag.startKey}T01:00:00Z`) ? verstreken : verstreken + verzet;
 }
 
 /** Does this rule cover the given local minute of the given local day? */
@@ -192,7 +171,7 @@ export function berekenToeslagen(inv: BerekenInvoer): ToeslagUitkomst[] {
   for (const seg of segmenten) {
     const lengte = Math.round((seg.totMs - seg.vanMs) / 60_000);
     for (let i = 0; i < lengte; i++) {
-      const minuutVanDag = (seg.startMinuut + i) % 1440;
+      const minuutVanDag = minuutOpDeKlok(seg.vanMs + i * 60_000, seg.dag);
       let winnaar: ToeslagRegel | null = null;
       for (const r of actief) {
         const spoedMatch = r.kind !== "spoed" || (spoed && inv.leadTimeHours! < (r.leadTimeHours ?? 0));

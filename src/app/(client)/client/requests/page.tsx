@@ -30,6 +30,7 @@ import {
   shifts,
 } from "@/lib/db/schema";
 import { cancelClientSubmission } from "@/lib/domain/shift-change-requests";
+import { formatDutchDay } from "@/lib/dutch-time";
 import { requireAuth } from "@/lib/permissions";
 
 export const metadata = { title: "Mijn aanvragen", robots: { index: false } };
@@ -250,11 +251,7 @@ export default async function ClientRequestsPage({
                       {shiftRole}
                     </p>
                     <p className="mt-0.5 text-xs text-ink-500">
-                      {new Date(shiftStart).toLocaleDateString("nl-NL", {
-                        weekday: "short",
-                        day: "numeric",
-                        month: "short",
-                      })}
+                      {formatDutchDay(shiftStart)}
                     </p>
                     <p className="mt-1 text-xs text-ink-700">{r.reason}</p>
                     {r.decisionNotes ? (

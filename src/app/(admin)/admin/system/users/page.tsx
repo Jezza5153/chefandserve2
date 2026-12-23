@@ -5,6 +5,7 @@ import { Column, DataTable } from "@/components/ui/DataTable";
 import { StatusBadge, StatusTone } from "@/components/ui/StatusBadge";
 import { db } from "@/lib/db/client";
 import { auditLog, roles, userRoles, users } from "@/lib/db/schema";
+import { formatDutchDay } from "@/lib/dutch-time";
 import { requirePermission } from "@/lib/permissions";
 
 export const metadata = { title: "Users" };
@@ -82,11 +83,7 @@ export default async function UsersPage() {
     if (hours < 24) return `${hours} u geleden`;
     const days = Math.floor(hours / 24);
     if (days < 30) return `${days} d geleden`;
-    return d.toLocaleDateString("nl-NL", {
-      day: "numeric",
-      month: "short",
-      year: "numeric",
-    });
+    return formatDutchDay(d, { day: "numeric", month: "short", year: "numeric" });
   }
 
   type UserRow = (typeof userRows)[number];
@@ -143,7 +140,7 @@ export default async function UsersPage() {
             className="text-emerald-700"
             title={
               u.totpEnrolledAt
-                ? `sinds ${new Date(u.totpEnrolledAt).toLocaleDateString("nl-NL")}`
+                ? `sinds ${formatDutchDay(u.totpEnrolledAt, {})}`
                 : undefined
             }
           >

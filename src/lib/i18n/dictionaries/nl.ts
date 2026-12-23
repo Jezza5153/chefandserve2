@@ -66,6 +66,7 @@ export const nl = {
     last30: "Laatste 30 dagen",
     last30Sub: "recent goedgekeurd",
     forecastLabel: "Verwacht · komende {days} dagen",
+    forecastWeek: "week van {date}",
     forecastEmpty:
       "Nog geen bevestigde shifts ingepland. Zodra je ingeroosterd bent, zie je hier wat je verwacht te verdienen.",
     forecastDisclaimer:
@@ -223,9 +224,23 @@ export const nl = {
     reviewIssuePlaceholder: "bijv. ze lieten me langer doorwerken, geen pauze mogelijk",
     reviewSubmit: "Versturen",
     reviewThanks: "✓ Bedankt voor je terugkoppeling — dit helpt ons betere shifts te kiezen.",
-    errBadTimes: "Eindtijd moet later zijn dan starttijd.",
+    errBadTimes:
+      "Eindtijd moet later zijn dan starttijd. Werkte je door tot na middernacht? Kies dan bij het einde de volgende dag.",
+    errSkippedTime:
+      "{time} bestaat niet op {date}: om 02:00 gaat de klok een uur vooruit. Kies een tijd vóór 02:00 of vanaf 03:00.",
     errBreakTooLong: "Pauze kan niet langer zijn dan je totale werktijd.",
     errStale: "De status is in de tussentijd veranderd — vernieuw de pagina.",
+    /** Where the hours stand, step by step. The office and the client see the Dutch words too. */
+    timeline: {
+      chef_submit: "Ingevuld door chef",
+      client_sign: "Akkoord klant",
+      admin_approve: "Goedkeuring Chef & Serve",
+      exported: "Uitbetaling klaarzetten",
+      paid: "Uitbetaald",
+      waiting: "wacht",
+      sentBack: "teruggezet",
+      later: "later",
+    },
   },
   money: {
     eyebrow: "Geld",

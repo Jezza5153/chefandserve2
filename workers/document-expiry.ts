@@ -3,10 +3,12 @@
  *
  * Daily cron. Two responsibilities:
  *
- *   1. Find chef_documents with expiresAt < now() AND status != 'expired'
+ * A document is still valid on the day in expires_at. Days are Dutch calendar days.
+ *
+ *   1. Find chef_documents whose last day was before today AND status != 'expired'
  *      → flip status to 'expired' and notify the chef + admin.
  *
- *   2. Find chef_documents with expiresAt within next 30 days AND
+ *   2. Find chef_documents whose last day is today or within 30 days AND
  *      status='verified' AND no expiry-warning notification in last 30 days
  *      → create chef notification + send email (optional in V1 — for now
  *      just creates the in-app notification).
@@ -24,8 +26,7 @@ async function main() {
     UPDATE chef_documents
     SET status = 'expired'
     WHERE status = 'verified'
-      AND expires_at IS NOT NULL
-      AND expires_at < now()
+      AND (expires_at AT TIME ZONE 'Europe/Amsterdam')::date < (now() AT TIME ZONE 'Europe/Amsterdam')::date
       AND deleted_at IS NULL
     RETURNING id, chef_id, type, filename
   `) as Array<{ id: string; chef_id: string; type: string; filename: string }>;
@@ -68,14 +69,13 @@ async function main() {
   // the cooldown marker)
   const warnings = (await sql`
     SELECT
-      d.id, d.chef_id, d.type, d.filename, d.expires_at,
+      d.id, d.chef_id, d.type, d.filename,
+      (d.expires_at AT TIME ZONE 'Europe/Amsterdam')::date - (now() AT TIME ZONE 'Europe/Amsterdam')::date AS days_left,
       c.user_id, c.full_name
     FROM chef_documents d
     INNER JOIN chefs c ON c.id = d.chef_id
     WHERE d.status = 'verified'
-      AND d.expires_at IS NOT NULL
-      AND d.expires_at > now()
-      AND d.expires_at < now() + interval '30 days'
+      AND (d.expires_at AT TIME ZONE 'Europe/Amsterdam')::date - (now() AT TIME ZONE 'Europe/Amsterdam')::date BETWEEN 0 AND 30
       AND d.deleted_at IS NULL
       AND c.user_id IS NOT NULL
       AND NOT EXISTS (
@@ -91,7 +91,7 @@ async function main() {
     chef_id: string;
     type: string;
     filename: string;
-    expires_at: Date;
+    days_left: number;
     user_id: string;
     full_name: string;
   }>;
@@ -99,15 +99,14 @@ async function main() {
   log(`creating ${warnings.length} expiry-warning notifications`);
 
   for (const d of warnings) {
-    const daysLeft = Math.ceil(
-      (new Date(d.expires_at).getTime() - Date.now()) / (1000 * 60 * 60 * 24),
-    );
+    const daysLeft = d.days_left;
+    const when = daysLeft === 0 ? "vandaag" : `binnen ${daysLeft} ${daysLeft === 1 ? "dag" : "dagen"}`;
     await sql`
       INSERT INTO notifications (user_id, type, title, body, action_url, entity_type, entity_id)
       VALUES (
         ${d.user_id},
         'document_expiring_soon',
-        ${`${d.filename} verloopt binnen ${daysLeft} dagen`},
+        ${`${d.filename} verloopt ${when}`},
         'Upload een nieuwe versie via Chef & Serve.',
         '/chef/profile',
         'chef_document',
