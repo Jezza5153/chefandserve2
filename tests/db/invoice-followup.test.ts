@@ -25,7 +25,7 @@ import { claimAanmaning, getAanmaningKandidaten } from "@/lib/domain/invoice-rem
 
 import { useDatabase } from "../_support/db";
 import { redirectOf, signIn } from "../_support/factories";
-import { mails } from "../_support/preload";
+import { mails, mailService } from "../_support/preload";
 import { form, read } from "./_hours";
 import { makeSentInvoice } from "./_sent-invoice";
 
@@ -193,4 +193,66 @@ test("a dispute or a pause is for an invoice with something open", async (t) => 
   assert.deepEqual(await openDispute({ invoiceId: id, reason: "Te laat", actorUserId: actor.id }), notOpen);
   assert.deepEqual(await pauseReminders({ invoiceId: id, until: "2026-12-01", actorUserId: actor.id }), notOpen);
   assert.deepEqual(await closeDispute({ invoiceId: id, outcome: "Klaar", actorUserId: actor.id }), notOpen);
+});
+
+/* ----- the button -------------------------------------------------------------- */
+
+const press = (id: string) => redirectOf(buttons.sendReminderAction(form({ invoiceId: id })));
+
+test("the office sends the next reminder by hand, with the text on the page", async (t) => {
+  const { id, actor } = await makeSentInvoice();
+  at(t, "2026-11-14");
+  await signIn({ role: "owner" });
+  assert.match(await page(id), /nog niet te laat\. Een herinnering kan vanaf de dag na de vervaldatum/);
+  assert.match(await press(id), /err=reminder-not-sent$/);
+
+  at(t, "2026-11-15");
+  const before = await page(id);
+  assert.match(before, /Herinnering 1 van 3, naar \S+@test\.invalid\. De factuur is 1 dag te laat/);
+  assert.match(before, /verviel op 14 november 2026 — dat is 1 dag geleden/);
+  assert.match(await press(id), /ok=reminder-sent$/);
+  assert.equal(mails.length, 1);
+  assert.match(read(mails[0]!.html as never), /dat is 1 dag geleden/);
+  const [log] = await db.select().from(auditLog).where(eq(auditLog.action, "invoices.reminder_sent"));
+  assert.deepEqual([log!.resourceId, log!.after], [id, { reminder: 1, recipientCount: 1 }]);
+  assert.notEqual(log!.userId, actor.id);
+
+  assert.match(await press(id), /err=reminder-not-sent$/);
+  assert.match(await page(id), /De volgende herinnering kan vanaf 22 november 2026/);
+  await db.update(invoices).set({ reminderCount: 3, lastReminderAt: new Date("2026-11-01") }).where(eq(invoices.id, id));
+  assert.match(await page(id), /Na 3 herinneringen gaat er geen meer uit/);
+  assert.match(await press(id), /err=reminder-not-sent$/);
+  assert.equal(mails.length, 1);
+});
+
+test("the button and the job at one moment send one mail", async (t) => {
+  at(t, "2026-11-20");
+  await signIn({ role: "owner" });
+  const { id } = await makeSentInvoice();
+  await Promise.all([press(id), run(t), press(id)]);
+  assert.equal(mails.length, 1);
+  assert.equal((await row(id)).reminderCount, 1);
+});
+
+test("a reminder that did not arrive can be sent again at once, and an old invoice too", async (t) => {
+  at(t, "2027-03-20");
+  await signIn({ role: "owner" });
+  const { id } = await makeSentInvoice();
+  mailService.refuse = "quota";
+  t.after(() => (mailService.refuse = undefined));
+  assert.match(await press(id), /err=reminder-failed$/);
+  assert.deepEqual([(await row(id)).reminderCount, (await row(id)).lastReminderAt], [0, null]);
+  mailService.refuse = undefined;
+  assert.match(await press(id), /ok=reminder-sent$/);
+  assert.equal((await row(id)).reminderCount, 1);
+});
+
+test("somebody who may only look sees no button", async (t) => {
+  at(t, "2026-11-20");
+  const { id } = await makeSentInvoice();
+  await signIn({ role: "planner" });
+  const shown = await page(id).catch(() => "");
+  assert.doesNotMatch(shown, /Verstuur herinnering/);
+  await assert.rejects(async () => buttons.sendReminderAction(form({ invoiceId: id })));
+  assert.equal(mails.length, 0);
 });

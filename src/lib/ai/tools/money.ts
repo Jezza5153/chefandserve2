@@ -14,6 +14,7 @@ import { z } from "zod";
 
 import { db } from "@/lib/db/client";
 import { clients, invoices } from "@/lib/db/schema";
+import { invoiceDetail } from "@/lib/ai/read-model/invoice";
 import { limitField, silenceField } from "@/lib/ai/tools/fields";
 import { defineTool } from "@/lib/ai/tools/registry";
 import { listPendingChefInvoices } from "@/lib/domain/chef-invoices";
@@ -23,6 +24,7 @@ import { getDebiteurenOuderdom, ouderdomSamenvatting } from "@/lib/domain/invoic
 import { balance, isOutstanding } from "@/lib/domain/invoice-balance";
 import { countAll } from "@/lib/domain/part-of-list";
 import { amsterdamDayKey, daysBetweenKeys } from "@/lib/dutch-time";
+import { formatEuro } from "@/lib/hours-labels";
 import { shownInvoiceNumber } from "@/lib/invoice-labels";
 
 const eur = (c: number) => `€${Math.round(c / 100).toLocaleString("nl-NL")}`;
@@ -31,14 +33,21 @@ export const invoicingOpen = defineTool({
   name: "invoicing.open",
   title: "Openstaande klantfacturen",
   description:
-    "Klantfacturen die verstuurd en nog niet helemaal betaald zijn, met nummer, klant, wat er nog openstaat na deelbetalingen en creditfacturen en dagen sinds verzending, plus de ouderdom over al die facturen (nog niet vervallen, 1-30, 31-60, 61-90, 90+ dagen) en welke het langst TE LAAT zijn. Facturen in overleg (de klant is het er niet mee eens) staan apart: die tellen niet mee als te laat. Ook concepten die nog weg moeten. Voor 'welke facturen staan open / hoeveel geld staat er uit / wie moet ik bellen over een factuur'. Bij 'heeft klant X al betaald' zie je hier alleen wat nog openstaat: betaalde facturen staan er niet in. Niet voor uren die nog op een factuur moeten (invoicing.unbilled) of geld dat naar chefs gaat (chefs.uitbetalingen). Read-only: versturen en afboeken gaat via de facturatiepagina.",
+    "Klantfacturen die verstuurd en nog niet helemaal betaald zijn, met nummer, klant, wat er nog openstaat na deelbetalingen en creditfacturen en dagen sinds verzending, plus de ouderdom over al die facturen (nog niet vervallen, 1-30, 31-60, 61-90, 90+ dagen) en welke het langst TE LAAT zijn. Facturen in overleg (de klant is het er niet mee eens) staan apart: die tellen niet mee als te laat. Ook concepten die nog weg moeten. Voor 'welke facturen staan open / hoeveel geld staat er uit / wie moet ik bellen over een factuur'. Betaalde facturen staan niet in de lijst. Niet voor uren die nog op een factuur moeten (invoicing.unbilled) of geld dat naar chefs gaat (chefs.uitbetalingen). Met invoice krijg je één factuur met al zijn regels en betalingen, ook als die al betaald is.",
   risk: "read",
   permission: { resource: "invoices", action: "read" },
   input: z.object({
+    invoice: z.string().max(60).optional().describe("Alleen deze factuur, met regels en betalingen: het nummer of het invoiceId"),
     includeDrafts: z.boolean().optional().describe("Ook concepten tonen. Standaard ja"),
     limit: limitField(50, 25),
   }),
   run: async (input) => {
+    if (input.invoice) {
+      const invoice = await invoiceDetail(input.invoice);
+      if (!invoice) return { data: null, summary: "Er is geen factuur met dit nummer." };
+      const { number, client, status, totalCents, next } = invoice;
+      return { data: invoice, summary: `${number === "Concept" ? "Concept" : `Factuur ${number}`} voor ${client}, ${formatEuro(totalCents)} incl. btw: ${status}. ${next}` };
+    }
     const rows = await db
       .select({
         id: invoices.id,
@@ -106,7 +115,7 @@ export const chefsUitbetalingen = defineTool({
   name: "chefs.uitbetalingen",
   title: "Wachtende chef-uitbetalingen",
   description:
-    "Wat er richting chefs op goedkeuring of betaling wacht: ingediende facturen van zzp-chefs, verzoeken om vakantiegeld en declaraties. Voor 'wie van de chefs wacht nog op geld / welke chef-facturen moet ik goedkeuren'. Niet voor de payroll-batches (payroll.read) of facturen aan klanten (invoicing.open). Read-only: beslissen gaat via de pagina's van kantoor.",
+    "Wat er richting chefs op goedkeuring of betaling wacht: ingediende facturen van zzp-chefs, verzoeken om vakantiegeld en declaraties. Voor 'wie van de chefs wacht nog op geld / welke chef-facturen moet ik goedkeuren'. Niet voor de payroll-batches (payroll.read) of facturen aan klanten (invoicing.open).",
   risk: "read",
   permission: { resource: "payroll", action: "read" },
   input: z.object({}),
@@ -134,9 +143,9 @@ export const chefsUitbetalingen = defineTool({
 
 export const clientsStil = defineTool({
   name: "clients.stil",
-  title: "Stille klanten",
+  title: "Klanten die al een tijd niet meer boekten",
   description:
-    "Klanten die eerder boekten maar al een tijd geen dienst meer hebben gehad of gepland: laatste dienst, dagen geleden en aantal diensten. Wie het langst niet boekte staat bovenaan. Voor 'welke klant boekt niet meer / wie moet ik weer eens bellen'. Niet om een klant op te zoeken (clients.find), voor chefs (chefs.at_risk) of voor klanten die alleen in het oude systeem staan (ops.history). Read-only.",
+    "Klanten die eerder boekten maar al een tijd geen dienst meer hebben gehad of gepland: laatste dienst, dagen geleden en aantal diensten. Wie het langst niet boekte staat bovenaan. Voor 'welke klant boekt niet meer / wie moet ik weer eens bellen'. Niet om een klant op te zoeken (clients.find), voor chefs (chefs.at_risk) of voor klanten die alleen in het oude systeem staan (ops.history).",
   risk: "read",
   permission: { resource: "clients", action: "read" },
   input: z.object({

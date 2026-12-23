@@ -22,27 +22,10 @@ import { timingSafeEqual } from "node:crypto";
 
 import { NextResponse } from "next/server";
 
-import { OwnerMessageEmail } from "@/emails/OwnerMessageEmail";
 import { recipientsForClient } from "@/lib/domain/client-recipients";
-import {
-  aanmaningToon,
-  claimAanmaning,
-  euro,
-  getAanmaningKandidaten,
-  meldAanKantoor,
-  nogOpen,
-  telAanmaningNiet,
-  type AanmaningKandidaat,
-} from "@/lib/domain/invoice-reminders";
+import { chase, euro, getAanmaningKandidaten, meldAanKantoor, type AanmaningKandidaat } from "@/lib/domain/invoice-reminders";
 import { runReminders } from "@/lib/domain/reminder-run";
-import { formatDutchDay } from "@/lib/dutch-time";
-import { sendEmail } from "@/lib/email";
 import { env } from "@/lib/env";
-import { recordEmailMessage } from "@/lib/integrations";
-import { createNotification } from "@/lib/integrations/notifications";
-import { db } from "@/lib/db/client";
-import { clients } from "@/lib/db/schema";
-import { eq } from "drizzle-orm";
 
 export const dynamic = "force-dynamic";
 export const maxDuration = 60;
@@ -84,80 +67,9 @@ export async function GET(req: Request) {
       dagenTeLaat: k.dagenTeLaat,
       eerdere: k.eerdereAanmaningen,
     }),
-    send: maanAan,
+    send: (k) => chase(k),
   });
   const gemeld = "skipped" in answer ? 0 : await meldAanKantoor(kandidaten, MAX_PER_RUN);
   // Three times without an answer: they stay in the answer until somebody does something about them.
   return NextResponse.json({ ...answer, handmatigOppakken: kandidaten.filter((k) => k.handmatig).map((k) => k.nummer), gemeld });
-}
-
-/** The invoice itself, for with the mail. Without one the reminder still goes. */
-async function pdfVan(invoiceId: string) {
-  try {
-    const { invoicePdf } = await import("@/lib/domain/invoice-pdf"); // Heavy.
-    const pdf = await invoicePdf(invoiceId);
-    return pdf && { filename: pdf.filename, content: Buffer.from(pdf.bytes).toString("base64"), contentType: "application/pdf" };
-  } catch (err) {
-    console.error("[invoice-reminders] no PDF:", err instanceof Error ? err.message : "unknown");
-    return null;
-  }
-}
-
-async function maanAan(k: AanmaningKandidaat): Promise<"sent" | "already" | "failed"> {
-  // Claim FIRST. If a mail then fails we have chased once too few, never once too many —
-  // the safe side of the trade when the other side is a klant getting two demands.
-  if (!(await claimAanmaning(k.invoiceId))) return "already";
-
-  // recipientsForClient, never client.email: billing mail has its own address and its
-  // own role, and that is a hard rule in this codebase.
-  const aan = await recipientsForClient(k.clientId, "invoice_sent");
-  const pdf = await pdfVan(k.invoiceId);
-  const nu = await nogOpen(k.invoiceId);
-  if (!nu) {
-    await telAanmaningNiet(k.invoiceId);
-    return "already";
-  }
-
-  const nummer = k.eerdereAanmaningen + 1;
-  const toon = aanmaningToon(nummer);
-  const onderwerp = toon.onderwerp(k.nummer);
-  const vervaldatum = formatDutchDay(k.vervaldatum, { day: "numeric", month: "long", year: "numeric" });
-  const bedrag =
-    nu.openCents === nu.totalCents
-      ? `Factuur ${k.nummer} van ${euro(nu.openCents)} verviel op ${vervaldatum}`
-      : `Van factuur ${k.nummer} staat nog ${euro(nu.openCents)} open, van het totaal van ${euro(nu.totalCents)}. Hij verviel op ${vervaldatum}`;
-  const tekst =
-    `${toon.opening}\n\n` +
-    `${bedrag} — dat is ${k.dagenTeLaat} dagen geleden.${pdf ? " Je vindt de factuur als PDF bij deze mail." : ""}\n\n${toon.slot}`;
-
-  const about = { template: "OwnerMessageEmail", eventKey: "invoice_reminder", entityType: "invoices", entityId: k.invoiceId };
-  const mail =
-    aan.length > 0 &&
-    (await sendEmail({
-      to: aan,
-      subject: onderwerp,
-      react: OwnerMessageEmail({ title: onderwerp, body: tekst }),
-      ...(pdf ? { attachments: [pdf] } : {}),
-      idempotencyKey: `invoice-reminder-${k.invoiceId}-${nummer}`,
-      about,
-    }));
-  if (!mail || !mail.ok) {
-    await telAanmaningNiet(k.invoiceId);
-    return "failed";
-  }
-  for (const toEmail of aan) await recordEmailMessage({ ...about, providerMessageId: mail.id, toEmail });
-
-  const [klant] = await db.select({ userId: clients.userId }).from(clients).where(eq(clients.id, k.clientId)).limit(1);
-  if (klant?.userId) {
-    await createNotification({
-      userId: klant.userId,
-      type: "invoice.reminder",
-      title: onderwerp,
-      body: `${euro(nu.openCents)} — ${k.dagenTeLaat} dagen over de vervaldatum.`,
-      actionUrl: `/client/invoices/${k.invoiceId}`,
-      entityType: "invoices",
-      entityId: k.invoiceId,
-    });
-  }
-  return "sent";
 }

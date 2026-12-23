@@ -103,8 +103,8 @@ export function missingInvoiceDetails(of: {
   return missing;
 }
 
-/** What goes on this draft when somebody issues it now, and what is still missing for that. */
-export async function detailsForIssue(invoice: Pick<Invoice, "id" | "clientId" | "creditsInvoiceId">, conn: Conn = db) {
+/** The client as it would stand on an invoice of today, and in how many days it pays. */
+export async function billToOf(clientId: string, conn: Conn = db): Promise<{ billTo: BillTo; termDays: number }> {
   const [client] = await conn
     .select({
       companyName: clients.companyName,
@@ -118,20 +118,28 @@ export async function detailsForIssue(invoice: Pick<Invoice, "id" | "clientId" |
       paymentTermsDays: clients.paymentTermsDays,
     })
     .from(clients)
-    .where(eq(clients.id, invoice.clientId));
+    .where(eq(clients.id, clientId));
+  return {
+    billTo: {
+      billToName: client!.companyName.trim(),
+      billToEmail: filled(client!.billingEmail) ?? filled(client!.email),
+      billToAddress: addressOf(client!),
+      billToKvk: filled(client!.kvk),
+      billToBtw: filled(client!.btw),
+    },
+    termDays: client!.paymentTermsDays ?? DEFAULT_TERM_DAYS,
+  };
+}
+
+/** What goes on this draft when somebody issues it now, and what is still missing for that. */
+export async function detailsForIssue(invoice: Pick<Invoice, "id" | "clientId" | "creditsInvoiceId">, conn: Conn = db) {
+  const { billTo, termDays } = await billToOf(invoice.clientId, conn);
   const company = await getCompanyDetails(conn);
   const lines = await listInvoiceLines(invoice.id, conn);
-  const billTo: BillTo = {
-    billToName: client!.companyName.trim(),
-    billToEmail: filled(client!.billingEmail) ?? filled(client!.email),
-    billToAddress: addressOf(client!),
-    billToKvk: filled(client!.kvk),
-    billToBtw: filled(client!.btw),
-  };
   return {
     billTo,
     company,
-    termDays: client!.paymentTermsDays ?? DEFAULT_TERM_DAYS,
+    termDays,
     lines,
     missing: missingInvoiceDetails({ company, billTo, lines, isCredit: Boolean(invoice.creditsInvoiceId) }),
   };

@@ -24,6 +24,7 @@ import { correctedSince, correctionsElsewhere, creditableLines, creditsOf, mayBe
 import { detailsForIssue, missingToSendAgain, originalOf, viewOfInvoice, type MissingDetail } from "@/lib/domain/invoice-issue";
 import { BTW_TARIEVEN, HANDMATIGE_SOORTEN, MAX_ORDER_NUMBER, SOORT_LABEL, listInvoiceLines } from "@/lib/domain/invoice-lines";
 import { listPayments } from "@/lib/domain/invoice-payments";
+import { nextReminder } from "@/lib/domain/invoice-reminders";
 
 import { AnswerNote } from "../../AnswerNote";
 import {
@@ -253,7 +254,7 @@ export default async function InvoiceDetailPage({
       ) : null}
 
       {withClient ? <MoneySection invoice={inv} balance={balance} payments={await listPayments(inv.id)} mayWrite={mayWrite} /> : null}
-      {isOpen || (withClient && inv.disputedAt) ? <FollowUpSection invoice={inv} mayWrite={mayWrite} /> : null}
+      {isOpen || (withClient && inv.disputedAt) ? <FollowUpSection invoice={inv} mayWrite={mayWrite} reminder={mayWrite ? await nextReminder(inv.id) : null} /> : null}
       {creditable.length > 0 ? <CreditSection invoiceId={inv.id} lines={creditable} corrected={await correctedSince(creditable)} /> : null}
     </div>
   );

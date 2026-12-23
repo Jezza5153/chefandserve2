@@ -225,7 +225,7 @@ test("an invoice that was paid before payments were kept shows nothing open", as
 
   // The money of then gets its own line with the first payment that is added.
   const back = await registerPayment({ invoiceId: id, amountCents: -5_000, receivedOn: "2026-11-20", note: "Coulance", actorUserId: owner.id });
-  assert.deepEqual(back, { ok: true, paid: false, openCents: 5_000 });
+  assert.deepEqual(back.ok && [back.paid, back.openCents], [false, 5_000]);
   assert.deepEqual((await payments()).map((p) => [p.amountCents, p.receivedOn]).sort(), [[-5_000, "2026-11-20"], [45_965, "2026-11-10"]]);
 });
 

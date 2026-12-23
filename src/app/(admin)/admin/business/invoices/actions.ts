@@ -19,6 +19,7 @@ import { closeDispute, openDispute, pauseReminders, type FollowUpResult } from "
 import { markInvoiceSentByHand, sendInvoice, type SendInvoiceResult } from "@/lib/domain/invoice-issue";
 import { addInvoiceLine, BTW_TARIEVEN, deleteInvoiceLine, HANDMATIGE_SOORTEN, setOrderNumber } from "@/lib/domain/invoice-lines";
 import { markInvoicePaid, registerPayment, reversePayment, type PaymentRefusal } from "@/lib/domain/invoice-payments";
+import { sendReminder } from "@/lib/domain/invoice-reminders";
 import { generateInvoiceForPeriod, voidInvoice } from "@/lib/domain/invoicing";
 import { requirePermission } from "@/lib/permissions";
 import { answerUrl } from "@/lib/portal-answers";
@@ -167,7 +168,14 @@ export async function creditAction(_previous: string | null, formData: FormData)
   return backTo(res.invoiceId, res.status === "created" ? "credit-made" : "credit-exists");
 }
 
-/* ----- holding back reminders ------------------------------------------------- */
+/* ----- reminders, and holding them back ---------------------------------------- */
+
+/** The next reminder, now. */
+export async function sendReminderAction(formData: FormData): Promise<void> {
+  const on = await onInvoice(formData);
+  const res = await sendReminder(on);
+  backTo(on.invoiceId, res.ok ? "reminder-sent" : res.error === "failed" ? "reminder-failed" : "reminder-not-sent");
+}
 
 const NOT_HELD: Record<Extract<FollowUpResult, { ok: false }>["error"], string> = {
   no_text: "Vul dit eerst in.",

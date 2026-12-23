@@ -102,6 +102,21 @@ export async function recomputeInvoiceTotals(
   return written.length > 0 ? { ok: true, totals } : { ok: false, error: NIET_CONCEPT };
 }
 
+type NewLine = { kind: InvoiceLineKind; description: string; amountCents: number; vatRateBps: number; vatNote: VatNote | null };
+
+/** What is wrong with a line that somebody typed, or null. Pure. */
+export function whyNoLine({ kind, description, amountCents, vatRateBps, vatNote }: NewLine): string | null {
+  if (!HANDMATIGE_SOORTEN.includes(kind)) return "Kies een soort uit de lijst.";
+  if (!description.trim()) return "Geef de regel een omschrijving.";
+  if (!Number.isInteger(amountCents) || amountCents === 0) return "Vul een bedrag in dat niet nul is.";
+  // A discount is the only kind that may be negative — anything else going below zero is a
+  // typo, and a negative fee quietly reduces an invoice nobody meant to reduce.
+  if (amountCents < 0 && kind !== "discount") return "Een negatief bedrag hoort bij een korting. Kies 'korting' als soort.";
+  if (amountCents > 0 && kind === "discount") return "Een korting is een negatief bedrag.";
+  if (BTW_TARIEVEN.some((t) => t.bps === vatRateBps && t.note === vatNote)) return null;
+  return vatRateBps === 0 ? "Kies waarom er geen btw is: verlegd of vrijgesteld." : "Onbekend btw-tarief.";
+}
+
 export async function addInvoiceLine(args: {
   invoiceId: string;
   kind: InvoiceLineKind;
@@ -113,26 +128,9 @@ export async function addInvoiceLine(args: {
   userId: string;
 }): Promise<LijnResultaat> {
   const { invoiceId, kind, amountCents, vatRateBps = 2100, vatNote = null, userId } = args;
-  if (!HANDMATIGE_SOORTEN.includes(kind)) return { ok: false, error: "Kies een soort uit de lijst." };
   const description = args.description.trim();
-  if (!description) return { ok: false, error: "Geef de regel een omschrijving." };
-  if (!Number.isInteger(amountCents) || amountCents === 0) {
-    return { ok: false, error: "Vul een bedrag in dat niet nul is." };
-  }
-  // A discount is the only kind that may be negative — anything else going below zero is a
-  // typo, and a negative fee quietly reduces an invoice nobody meant to reduce.
-  if (amountCents < 0 && kind !== "discount") {
-    return { ok: false, error: "Een negatief bedrag hoort bij een korting. Kies 'korting' als soort." };
-  }
-  if (amountCents > 0 && kind === "discount") {
-    return { ok: false, error: "Een korting is een negatief bedrag." };
-  }
-  if (!BTW_TARIEVEN.some((t) => t.bps === vatRateBps && t.note === vatNote)) {
-    return {
-      ok: false,
-      error: vatRateBps === 0 ? "Kies waarom er geen btw is: verlegd of vrijgesteld." : "Onbekend btw-tarief.",
-    };
-  }
+  const problem = whyNoLine({ kind, description, amountCents, vatRateBps, vatNote });
+  if (problem) return { ok: false, error: problem };
 
   const line = { invoiceId, kind, amountCents, vatRateBps, vatNote };
   const stamp = await stampFromRequest({ userId, action: "invoices.line_added", resource: "invoice_lines", after: line });
@@ -184,6 +182,11 @@ export async function setOrderNumber(args: { invoiceId: string; typed: string; u
 const mayRemove = (line: Pick<typeof invoiceLines.$inferSelect, "kind" | "correctionId" | "creditsLineId">) =>
   HANDMATIGE_SOORTEN.includes(line.kind) && !line.correctionId && !line.creditsLineId;
 
+export const NOT_REMOVABLE = (kind: InvoiceLineKind): string =>
+  kind === "hours"
+    ? "Een urenregel verwijder je niet hier. Corrigeer de urenregistratie."
+    : "Deze regel hoort bij de uren en kun je hier niet verwijderen.";
+
 /**
  * Takes a line off a draft. A cost that was passed on is free again after it and comes back on the
  * next invoice: `freedCost` says so.
@@ -205,13 +208,7 @@ export async function deleteInvoiceLine(args: {
     const refused = await lockDraft(line.invoiceId, tx);
     if (refused) return { ok: false as const, error: refused };
     if (!mayRemove(line)) {
-      return {
-        ok: false as const,
-        error:
-          line.kind === "hours"
-            ? "Een urenregel verwijder je niet hier. Corrigeer de urenregistratie."
-            : "Deze regel hoort bij de uren en kun je hier niet verwijderen.",
-      };
+      return { ok: false as const, error: NOT_REMOVABLE(line.kind) };
     }
 
     const [cost] = await tx

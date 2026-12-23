@@ -25,12 +25,17 @@
  */
 import { and, asc, eq, gt, inArray, isNull, lt, lte, or, sql } from "drizzle-orm";
 
+import { OwnerMessageEmail } from "@/emails/OwnerMessageEmail";
+import { recordAuditFromRequest } from "@/lib/audit";
 import { db } from "@/lib/db/client";
 import { clients, invoices, notifications } from "@/lib/db/schema";
+import { recipientsForClient } from "@/lib/domain/client-recipients";
 import { dagenTeLaat } from "@/lib/domain/invoice-aging";
 import { balance, isOutstanding } from "@/lib/domain/invoice-balance";
-import { addDaysToKey, amsterdamDayKey, amsterdamMidnightUtc } from "@/lib/dutch-time";
-import { createNotificationsFanOut } from "@/lib/integrations/notifications";
+import { addDaysToKey, amsterdamDayKey, amsterdamMidnightUtc, formatDutchDay } from "@/lib/dutch-time";
+import { sendEmail } from "@/lib/email";
+import { recordEmailMessage } from "@/lib/integrations";
+import { createNotification, createNotificationsFanOut } from "@/lib/integrations/notifications";
 import { officeUserIds } from "@/lib/notifications";
 
 /** Days past the due date before the first reminder. Not the same day — that reads as distrust. */
@@ -79,6 +84,21 @@ const teInnen = (nu: Date) =>
     or(isNull(invoices.remindersPausedUntil), lt(invoices.remindersPausedUntil, amsterdamDayKey(nu))),
   );
 
+const KOLOMMEN = {
+  invoiceId: invoices.id,
+  nummer: invoices.number,
+  clientId: invoices.clientId,
+  klant: clients.companyName,
+  openCents: balance.openCents,
+  totalCents: invoices.totalCents,
+  vervaldatum: invoices.dueDate,
+  eerdereAanmaningen: invoices.reminderCount,
+};
+function alsKandidaat(rij: Omit<AanmaningKandidaat, "dagenTeLaat" | "handmatig" | "teOud">, nu: Date): AanmaningKandidaat {
+  const dagen = dagenTeLaat(rij.vervaldatum, nu);
+  return { ...rij, dagenTeLaat: dagen, handmatig: rij.eerdereAanmaningen >= MAX_AANMANINGEN, teOud: dagen > AANMANEN_TOT_DAGEN };
+}
+
 /**
  * Which invoices are due a reminder right now.
  *
@@ -90,25 +110,13 @@ export async function getAanmaningKandidaten(nu: Date = new Date()): Promise<Aan
   const vervallenTot = new Date(addDaysToKey(amsterdamDayKey(nu), -EERSTE_AANMANING_NA_DAGEN));
 
   const rows = await db
-    .select({
-      invoiceId: invoices.id,
-      nummer: invoices.number,
-      clientId: invoices.clientId,
-      klant: clients.companyName,
-      openCents: balance.openCents,
-      totalCents: invoices.totalCents,
-      vervaldatum: invoices.dueDate,
-      eerdereAanmaningen: invoices.reminderCount,
-    })
+    .select(KOLOMMEN)
     .from(invoices)
     .innerJoin(clients, eq(clients.id, invoices.clientId))
     .where(and(teInnen(nu), lte(invoices.dueDate, vervallenTot), magWeer(nu)))
     .orderBy(asc(invoices.dueDate), asc(invoices.number));
 
-  return rows.map((r) => {
-    const dagen = dagenTeLaat(r.vervaldatum, nu);
-    return { ...r, dagenTeLaat: dagen, handmatig: r.eerdereAanmaningen >= MAX_AANMANINGEN, teOud: dagen > AANMANEN_TOT_DAGEN };
-  });
+  return rows.map((rij) => alsKandidaat(rij, nu));
 }
 
 /**
@@ -150,7 +158,7 @@ export async function nogOpen(invoiceId: string, nu: Date = new Date()): Promise
   return row ?? null;
 }
 
-/** No mail got out: this one does not count as a reminder. The next try is after the usual gap. */
+/** No mail got out: this one does not count as a reminder. The next try of the job is after the usual gap. */
 export async function telAanmaningNiet(invoiceId: string): Promise<void> {
   await db
     .update(invoices)
@@ -222,6 +230,165 @@ export function aanmaningToon(nummer: number): { onderwerp: (nr: string) => stri
     opening: "Deze factuur staat al geruime tijd open en eerdere herinneringen bleven onbeantwoord.",
     slot: "We nemen binnenkort persoonlijk contact op om dit samen op te lossen.",
   };
+}
+
+/* ----- one reminder ----------------------------------------------------------- */
+
+/** The mail as it is with what is open at this moment. */
+function herinnering(k: AanmaningKandidaat, nu: { openCents: number; totalCents: number }, metPdf: boolean) {
+  const toon = aanmaningToon(k.eerdereAanmaningen + 1);
+  const vervaldatum = formatDutchDay(k.vervaldatum, { day: "numeric", month: "long", year: "numeric" });
+  const bedrag =
+    nu.openCents === nu.totalCents
+      ? `Factuur ${k.nummer} van ${euro(nu.openCents)} verviel op ${vervaldatum}`
+      : `Van factuur ${k.nummer} staat nog ${euro(nu.openCents)} open, van het totaal van ${euro(nu.totalCents)}. Hij verviel op ${vervaldatum}`;
+  const geleden = k.dagenTeLaat === 1 ? "1 dag" : `${k.dagenTeLaat} dagen`;
+  return {
+    onderwerp: toon.onderwerp(k.nummer),
+    tekst:
+      `${toon.opening}\n\n` +
+      `${bedrag} — dat is ${geleden} geleden.${metPdf ? " Je vindt de factuur als PDF bij deze mail." : ""}\n\n${toon.slot}`,
+  };
+}
+
+/** The invoice itself, for with the mail. Without one the reminder still goes. */
+async function pdfVan(invoiceId: string) {
+  try {
+    const { invoicePdf } = await import("@/lib/domain/invoice-pdf"); // Heavy.
+    const pdf = await invoicePdf(invoiceId);
+    return pdf && { filename: pdf.filename, content: Buffer.from(pdf.bytes).toString("base64"), contentType: "application/pdf" };
+  } catch (err) {
+    console.error("[invoice-reminders] no PDF:", err instanceof Error ? err.message : "unknown");
+    return null;
+  }
+}
+
+/** Claims the invoice, and sends its next reminder: for the job and for the button, so one of the two sends it. */
+export async function chase(k: AanmaningKandidaat, moment?: Date): Promise<"sent" | "already" | "failed"> {
+  // Claim FIRST. If a mail then fails we have chased once too few, never once too many —
+  // the safe side of the trade when the other side is a klant getting two demands.
+  if (!(await claimAanmaning(k.invoiceId, moment))) return "already";
+
+  // recipientsForClient, never client.email: billing mail has its own address and its
+  // own role, and that is a hard rule in this codebase.
+  const aan = await recipientsForClient(k.clientId, "invoice_sent");
+  const pdf = await pdfVan(k.invoiceId);
+  const nu = await nogOpen(k.invoiceId);
+  if (!nu) {
+    await telAanmaningNiet(k.invoiceId);
+    return "already";
+  }
+
+  const { onderwerp, tekst } = herinnering(k, nu, pdf !== null);
+  const about = { template: "OwnerMessageEmail", eventKey: "invoice_reminder", entityType: "invoices", entityId: k.invoiceId };
+  const mail =
+    aan.length > 0 &&
+    (await sendEmail({
+      to: aan,
+      subject: onderwerp,
+      react: OwnerMessageEmail({ title: onderwerp, body: tekst }),
+      ...(pdf ? { attachments: [pdf] } : {}),
+      idempotencyKey: `invoice-reminder-${k.invoiceId}-${k.eerdereAanmaningen + 1}`,
+      about,
+    }));
+  if (!mail || !mail.ok) {
+    await telAanmaningNiet(k.invoiceId);
+    return "failed";
+  }
+  for (const toEmail of aan) await recordEmailMessage({ ...about, providerMessageId: mail.id, toEmail });
+
+  const [klant] = await db.select({ userId: clients.userId }).from(clients).where(eq(clients.id, k.clientId)).limit(1);
+  if (klant?.userId) {
+    await createNotification({
+      userId: klant.userId,
+      type: "invoice.reminder",
+      title: onderwerp,
+      body: `${euro(nu.openCents)} — ${k.dagenTeLaat} dagen over de vervaldatum.`,
+      actionUrl: `/client/invoices/${k.invoiceId}`,
+      entityType: "invoices",
+      entityId: k.invoiceId,
+    });
+  }
+  return "sent";
+}
+
+/* ----- the button of the office ----------------------------------------------- */
+
+export type ReminderRefusal =
+  | { error: "not_open" | "not_late" | "disputed" | "paused" | "enough" | "no_recipient" }
+  /** The first day on which the next one can go, as "2026-12-10". */
+  | { error: "too_soon"; from: string };
+
+export type NextReminder = { nummer: number; aan: string[]; dagenTeLaat: number; openCents: number; onderwerp: string; tekst: string };
+
+type Look = ({ ok: false } & ReminderRefusal) | { ok: true; next: NextReminder; kandidaat: AanmaningKandidaat; lastReminderAt: Date | null };
+
+/**
+ * The next reminder of one invoice, or why there is none now. A person may send it from the first day after
+ * the due date, and for an invoice the job leaves alone because it is late for months. The rest is as for the job.
+ */
+export async function nextReminder(invoiceId: string, nu: Date = new Date()): Promise<Look> {
+  const [row] = await db
+    .select({
+      rij: KOLOMMEN,
+      open: sql<boolean>`${isOutstanding}`,
+      hasPdf: sql<boolean>`${invoices.seller} is not null`,
+      lastReminderAt: invoices.lastReminderAt,
+      disputedAt: invoices.disputedAt,
+      pausedUntil: invoices.remindersPausedUntil,
+    })
+    .from(invoices)
+    .innerJoin(clients, eq(clients.id, invoices.clientId))
+    .where(eq(invoices.id, invoiceId));
+  if (!row?.open) return { ok: false, error: "not_open" };
+  const kandidaat = alsKandidaat(row.rij, nu);
+  const today = amsterdamDayKey(nu);
+  if (row.disputedAt) return { ok: false, error: "disputed" };
+  if (row.pausedUntil && row.pausedUntil >= today) return { ok: false, error: "paused" };
+  if (kandidaat.dagenTeLaat < 1) return { ok: false, error: "not_late" };
+  if (kandidaat.handmatig) return { ok: false, error: "enough" };
+  const from = row.lastReminderAt && addDaysToKey(amsterdamDayKey(row.lastReminderAt), HERHAAL_NA_DAGEN);
+  if (from && from > today) return { ok: false, error: "too_soon", from };
+  const aan = await recipientsForClient(kandidaat.clientId, "invoice_sent");
+  if (aan.length === 0) return { ok: false, error: "no_recipient" };
+  const { nummer: _, dagenTeLaat: dagen, openCents, eerdereAanmaningen } = kandidaat;
+  return {
+    ok: true,
+    next: { nummer: eerdereAanmaningen + 1, aan, dagenTeLaat: dagen, openCents, ...herinnering(kandidaat, kandidaat, row.hasPdf) },
+    kandidaat,
+    lastReminderAt: row.lastReminderAt,
+  };
+}
+
+/** Sends the next reminder now, because a person asked for it. */
+export async function sendReminder(args: { invoiceId: string; actorUserId: string }): Promise<{ ok: true } | ({ ok: false } & (ReminderRefusal | { error: "failed" }))> {
+  const { invoiceId, actorUserId } = args;
+  const nu = new Date();
+  const look = await nextReminder(invoiceId, nu);
+  if (!look.ok) return look;
+  const outcome = await chase(look.kandidaat, nu);
+  if (outcome === "already") {
+    // The job or a colleague was first, or it was paid in the meantime.
+    const now = await nextReminder(invoiceId);
+    return now.ok ? { ok: false, error: "not_open" } : now;
+  }
+  if (outcome === "failed") {
+    // A person can try again at once.
+    await db
+      .update(invoices)
+      .set({ lastReminderAt: look.lastReminderAt })
+      .where(and(eq(invoices.id, invoiceId), eq(invoices.lastReminderAt, nu)));
+    return { ok: false, error: "failed" };
+  }
+  const { nummer, aan } = look.next;
+  await recordAuditFromRequest({
+    userId: actorUserId,
+    action: "invoices.reminder_sent",
+    resource: "invoices",
+    resourceId: invoiceId,
+    after: { reminder: nummer, recipientCount: aan.length },
+  });
+  return { ok: true };
 }
 
 export const euro = (c: number) =>

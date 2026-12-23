@@ -13,6 +13,7 @@ import type { Recipients } from "@/lib/domain/client-recipients";
 import type { InvoiceBalance } from "@/lib/domain/invoice-balance";
 import type { correctionsElsewhere, creditsOf } from "@/lib/domain/invoice-credit";
 import type { listPayments } from "@/lib/domain/invoice-payments";
+import { MAX_AANMANINGEN, type nextReminder } from "@/lib/domain/invoice-reminders";
 import { amsterdamDayKey, formatDutchDay } from "@/lib/dutch-time";
 import { formatEuro } from "@/lib/hours-labels";
 import { shownInvoiceNumber } from "@/lib/invoice-labels";
@@ -25,6 +26,7 @@ import {
   openDisputeAction,
   pauseRemindersAction,
   reversePaymentAction,
+  sendReminderAction,
 } from "../actions";
 
 type Invoice = typeof invoices.$inferSelect;
@@ -239,8 +241,18 @@ export function MoneySection({
   );
 }
 
+type Reminder = Awaited<ReturnType<typeof nextReminder>>;
+
+/** Why there is no button, for as far as the page does not say it already. */
+function whyNoReminder(reminder: Exclude<Reminder, { ok: true }>): string | null {
+  if (reminder.error === "too_soon") return `De volgende herinnering kan vanaf ${fmtDate(reminder.from)}.`;
+  if (reminder.error === "not_late") return "De factuur is nog niet te laat. Een herinnering kan vanaf de dag na de vervaldatum.";
+  if (reminder.error === "enough") return `Na ${MAX_AANMANINGEN} herinneringen gaat er geen meer uit. Neem zelf contact op met de klant.`;
+  return null;
+}
+
 /** Reminders, and what holds them back. */
-export function FollowUpSection({ invoice, mayWrite }: { invoice: Invoice; mayWrite: boolean }) {
+export function FollowUpSection({ invoice, mayWrite, reminder }: { invoice: Invoice; mayWrite: boolean; reminder: Reminder | null }) {
   const today = amsterdamDayKey(new Date());
   const { reminderCount, lastReminderAt, remindersPausedUntil, disputedAt, disputeReason } = invoice;
   const paused = remindersPausedUntil !== null && remindersPausedUntil >= today;
@@ -260,7 +272,26 @@ export function FollowUpSection({ invoice, mayWrite }: { invoice: Invoice; mayWr
           </p>
         ) : null}
         {paused ? <p>Er gaan geen herinneringen uit tot en met {fmtDate(remindersPausedUntil)}.</p> : null}
+        {reminder && !reminder.ok && whyNoReminder(reminder) ? <p>{whyNoReminder(reminder)}</p> : null}
       </div>
+
+      {reminder?.ok ? (
+        <details className="mt-4 border-t border-ink-200 pt-4">
+          <summary className={summaryClass}>Stuur nu een herinnering</summary>
+          <form action={sendReminderAction} className="mt-3 space-y-3">
+            {onThisInvoice}
+            <p className="text-sm text-ink-700">
+              Herinnering {reminder.next.nummer} van {MAX_AANMANINGEN}, naar {new Intl.ListFormat("nl-NL").format(reminder.next.aan)}. De factuur is{" "}
+              {reminder.next.dagenTeLaat === 1 ? "1 dag" : `${reminder.next.dagenTeLaat} dagen`} te laat en er staat {formatEuro(reminder.next.openCents)} open.
+            </p>
+            <div className="rounded-lg border border-ink-200 bg-bg-gray px-4 py-3 text-sm text-ink-700">
+              <p className="font-medium text-ink-900">{reminder.next.onderwerp}</p>
+              <p className="mt-2 whitespace-pre-line">{reminder.next.tekst}</p>
+            </div>
+            <button type="submit" className={btnSecondaryClass}>Verstuur herinnering</button>
+          </form>
+        </details>
+      ) : null}
 
       {mayWrite && disputedAt ? (
         <AnswerForm action={closeDisputeAction} className="mt-4 space-y-3 border-t border-ink-200 pt-4">

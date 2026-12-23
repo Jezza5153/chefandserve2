@@ -37,7 +37,7 @@ export type PaymentRefusal =
   /** More would go back than ever came in. */
   | "too_much_back";
 
-export type PaymentResult = { ok: true; paid: boolean; openCents: number } | { ok: false; error: PaymentRefusal };
+export type PaymentResult = { ok: true; paymentId: string; paid: boolean; openCents: number } | { ok: false; error: PaymentRefusal };
 
 /**
  * Puts the status of an invoice in line with what is open: paid as soon as money came in and nothing is
@@ -100,7 +100,7 @@ async function book(args: Received, amountOf: (now: InvoiceBalance) => number | 
     const now = await settle(invoiceId, tx);
     const after = { paymentId: payment!.id, amountCents, receivedOn, openCents: now.openCents };
     await recordAuditCore({ ...stamp, after: { ...(stamp.after as object), ...after } }, tx);
-    return { ok: true, paid: now.paid, openCents: now.openCents };
+    return { ok: true, paymentId: payment!.id, paid: now.paid, openCents: now.openCents };
   });
 }
 

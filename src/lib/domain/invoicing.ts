@@ -470,7 +470,7 @@ export async function generateInvoiceForPeriod(
 }
 
 /** The newest live invoice for exactly this (client, period), an open draft first. */
-async function findLiveInvoice(clientId: string, periodStart: Date, periodEnd: Date) {
+export async function findLiveInvoice(clientId: string, periodStart: Date, periodEnd: Date) {
   const [row] = await db
     .select({ id: invoices.id, number: invoices.number })
     .from(invoices)
@@ -492,7 +492,7 @@ async function findLiveInvoice(clientId: string, periodStart: Date, periodEnd: D
  * The open draft that new work of these days belongs on: the one for exactly these days, or else one
  * for a longer period around them. The list of what waits asks for the days that are left.
  */
-async function findOpenDraft(clientId: string, periodStart: Date, periodEnd: Date): Promise<string | undefined> {
+export async function findOpenDraft(clientId: string, periodStart: Date, periodEnd: Date): Promise<string | undefined> {
   const [row] = await db
     .select({ id: invoices.id })
     .from(invoices)
@@ -685,6 +685,8 @@ export async function voidInvoice(args: {
   invoiceId: string;
   actorUserId: string;
   reason?: string;
+  /** Only when it still adds up to this. */
+  seenTotalCents?: number;
 }): Promise<{ ok: true; wasCredit: boolean } | { ok: false; error: string }> {
   const auditBase = await stampFromRequest({
     userId: args.actorUserId,
@@ -701,7 +703,7 @@ export async function voidInvoice(args: {
         notes: args.reason ?? null,
         updatedAt: new Date(),
       })
-      .where(and(eq(invoices.id, args.invoiceId), isOpenDraft))
+      .where(and(eq(invoices.id, args.invoiceId), isOpenDraft, args.seenTotalCents === undefined ? undefined : eq(invoices.totalCents, args.seenTotalCents)))
       .returning({ creditsInvoiceId: invoices.creditsInvoiceId });
     if (!u) return null;
     await releaseLines(eq(invoiceLines.invoiceId, args.invoiceId), tx);
