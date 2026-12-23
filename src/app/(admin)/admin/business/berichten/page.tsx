@@ -9,17 +9,17 @@
  * SECURITY: bodyPreview is untrusted sender text — rendered as escaped plain text only
  * (React default), never as HTML.
  */
-import type { Session } from "next-auth";
 import Link from "next/link";
 import { redirect } from "next/navigation";
 
 import { listInboundAdmin, setInboundHandled, type InboundCategory } from "@/lib/domain/inbound";
-import { inboxLabelFor, listInboxesWithMembers, viewerInboxFilter } from "@/lib/domain/inboxes";
+import { inboxLabelFor, listInboxesWithMembers } from "@/lib/domain/inboxes";
 import { formatDutchDateTime } from "@/lib/dutch-time";
-import { hasRole, requirePermission } from "@/lib/permissions";
+import { hasPermission, requirePermission } from "@/lib/permissions";
 import { answerUrl, shownAnswer, type Answer } from "@/lib/portal-answers";
 
 import { AnswerNote } from "../AnswerNote";
+import { mailboxesOf } from "./mailboxes";
 
 export const metadata = { title: "Berichten" };
 export const dynamic = "force-dynamic";
@@ -49,16 +49,6 @@ const ANSWERS = {
   },
 } satisfies Record<string, Answer>;
 
-/**
- * Inbox access (roles ≠ inboxes): super_admin sees all; otherwise only the viewer's inboxes
- * (owners also see mail matching no configured inbox — the stray-mail safety net).
- */
-const mailboxesOf = (session: Session) =>
-  viewerInboxFilter(session.user.id, {
-    superAdmin: hasRole(session, "super_admin"),
-    owner: hasRole(session, "owner", "super_admin"),
-  });
-
 export default async function BerichtenPage({
   searchParams,
 }: {
@@ -69,7 +59,11 @@ export default async function BerichtenPage({
   const showAll = sp.filter === "alles";
   const kat = CATEGORIES.some((c) => c.value === sp.kat) && sp.kat !== "all" ? (sp.kat as InboundCategory) : undefined;
 
-  const [viewer, allInboxes] = await Promise.all([mailboxesOf(session), listInboxesWithMembers()]);
+  const [viewer, allInboxes, mayPlan] = await Promise.all([
+    mailboxesOf(session),
+    listInboxesWithMembers(),
+    hasPermission(session, "shifts", "write"),
+  ]);
   const found = await listInboundAdmin({
     unhandledOnly: !showAll, category: kat, viewer, olderThan: sp.ouder, limit: SHOWN + 1,
   });
@@ -219,7 +213,7 @@ export default async function BerichtenPage({
                   </p>
                 )}
 
-                <form action={toggleHandled} className="mt-3">
+                <form action={toggleHandled} className="mt-3 flex flex-wrap items-center gap-x-4 gap-y-2">
                   <input type="hidden" name="id" value={m.id} />
                   <input type="hidden" name="handled" value={m.handledAt ? "false" : "true"} />
                   <input type="hidden" name="f" value={showAll ? "alles" : ""} />
@@ -235,6 +229,14 @@ export default async function BerichtenPage({
                   >
                     {m.handledAt ? "Heropen" : "Markeer afgehandeld"}
                   </button>
+                  {mayPlan && !m.matchedChefId && !m.matchedUserId ? (
+                    <Link
+                      href={`/admin/business/shifts/new?bericht=${m.id}`}
+                      className="inline-flex min-h-11 items-center text-sm text-burgundy underline-offset-4 hover:underline"
+                    >
+                      Maak dienst van dit bericht
+                    </Link>
+                  ) : null}
                 </form>
               </li>
             );

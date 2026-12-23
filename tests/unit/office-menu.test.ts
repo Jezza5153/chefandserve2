@@ -18,6 +18,7 @@ const NOT_IN_MENU: Record<string, string> = {
   "/admin/account/setup/2fa": "first steps of a new colleague",
   "/admin/account/setup/codes": "first steps of a new colleague",
   "/admin/account/2fa/disable": "button on the 2FA page",
+  "/admin/assistant/acties": "link on Assistent",
   "/admin/assistant/geheugen": "link on Assistent",
   "/admin/business/chefs/new": "button on Chefs",
   "/admin/business/clients/new": "button on Klanten, and in the form for a new shift",

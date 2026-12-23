@@ -25,7 +25,7 @@ const pageLocale = (): Locale =>
   location.pathname.startsWith("/chef") && document.cookie.split("; ").includes(`${LOCALE_COOKIE}=en`) ? "en" : "nl";
 
 /** No connection, or an error on the server. The way to another page (a redirect) goes on. */
-function noAnswer(e: unknown): string {
+export function noAnswer(e: unknown): string {
   unstable_rethrow(e);
   return NO_ANSWER[pageLocale()][unstable_isUnrecognizedActionError(e) ? "old" : "failed"];
 }

@@ -10,7 +10,16 @@ import { Select } from "@/components/forms/Fields";
  * and contact stand in the form. A field somebody typed in keeps its text. Without scripts, saving
  * fills in the same.
  */
-export function ClientChoice({ clients, chosen }: { clients: { id: string; companyName: string }[]; chosen: string }) {
+export function ClientChoice({
+  clients,
+  chosen,
+  mailId,
+}: {
+  clients: { id: string; companyName: string }[];
+  chosen: string;
+  /** The mail that stands above the form, so it stays there. */
+  mailId?: string;
+}) {
   const [picked, setPicked] = useState<string | null>(null);
   return (
     <>
@@ -22,15 +31,16 @@ export function ClientChoice({ clients, chosen }: { clients: { id: string; compa
           </option>
         ))}
       </Select>
-      {picked === null ? null : <OpenFor clientId={picked} />}
+      {picked === null ? null : <OpenFor clientId={picked} mailId={mailId} />}
     </>
   );
 }
 
-function OpenFor({ clientId }: { clientId: string }) {
+function OpenFor({ clientId, mailId }: { clientId: string; mailId?: string }) {
   const router = useRouter();
   useEffect(() => {
-    router.replace(`/admin/business/shifts/new?clientId=${encodeURIComponent(clientId)}`, { scroll: false });
-  }, [router, clientId]);
+    const query = new URLSearchParams({ clientId, ...(mailId && { bericht: mailId }) });
+    router.replace(`/admin/business/shifts/new?${query}`, { scroll: false });
+  }, [router, clientId, mailId]);
   return null;
 }

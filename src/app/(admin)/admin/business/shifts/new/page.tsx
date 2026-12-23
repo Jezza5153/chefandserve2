@@ -1,39 +1,23 @@
-import { asc, isNull } from "drizzle-orm";
 import Link from "next/link";
-import { redirect } from "next/navigation";
 
-import { SHIFT_ANSWERS } from "../../answers";
-import { withNews } from "../[id]/shift-page-answers";
-import { readShiftForm } from "../_components/read-shift-form";
-import { Field, ShiftFields } from "../_components/ShiftFields";
-import { readTypedContact, sameContact } from "../_components/typed-contact";
-import { ClientChoice } from "./ClientChoice";
-import { AnswerForm } from "@/components/forms/AnswerForm";
-import { btnClass } from "@/components/forms/Fields";
-import { SubmitButton } from "@/components/forms/SubmitButton";
-import { db } from "@/lib/db/client";
-import { clients } from "@/lib/db/schema";
-import { isImpersonating } from "@/lib/domain/impersonation";
+import { mailFor } from "../../berichten/mailboxes";
+import { PasteMessage } from "../_components/PasteMessage";
+import { readIntoForm } from "../_read-actions";
+import { NEW_CLIENT, newShiftForm } from "./NewShiftForm";
+import { clientsToChoose, NO_MAIL, NOBODY } from "./start";
+import { readerOn } from "@/lib/ai/read-model/message-reader";
 import { requestForShift, type RequestForShift } from "@/lib/domain/request-to-shift";
-import { clientDefaults, type Contact } from "@/lib/domain/shift-defaults";
-import { createShift as createShiftDomain } from "@/lib/domain/shifts";
+import { clientDefaults } from "@/lib/domain/shift-defaults";
+import { formatDutchDateTime } from "@/lib/dutch-time";
 import { hasPermission, requirePermission } from "@/lib/permissions";
-import { answerUrl } from "@/lib/portal-answers";
-import { typedFields } from "@/lib/typed-fields";
 
 export const metadata = { title: "Nieuwe shift" };
-
-/** Comes back here with the new client chosen. */
-const NEW_CLIENT = "/admin/business/clients/new?terug=dienst";
-const NOBODY: Contact = { name: null, phone: null };
-/** A browser sends its own line ends. */
-const asSent = (text: string | null | undefined) => text?.replace(/\r\n?/g, "\n") ?? null;
 
 export default async function NewShiftPage({
   searchParams,
 }: {
-  /** `aanvraag`: the request of a client this shift is for. */
-  searchParams: Promise<{ clientId?: string; aanvraag?: string }>;
+  /** `aanvraag`: the request of a client this shift is for. `bericht`: the mail it comes from. */
+  searchParams: Promise<{ clientId?: string; aanvraag?: string; bericht?: string }>;
 }) {
   const session = await requirePermission("shifts", "write");
   const mayAddClient = await hasPermission(session, "clients", "write");
@@ -44,67 +28,25 @@ export default async function NewShiftPage({
       : { ok: false as const, error: "Je hebt geen rechten om aanvragen te behandelen. Vraag een collega." }
     : null;
   if (requested && !requested.ok) return <NoForm {...requested} />;
+  const mail = !requested && params.bericht ? await mailFor(session, params.bericht) : null;
+  if (!requested && params.bericht && !mail) return <NoForm error={NO_MAIL} />;
 
-  const clientList = await db
-    .select({
-      id: clients.id,
-      companyName: clients.companyName,
-    })
-    .from(clients)
-    .where(isNull(clients.deletedAt))
-    .orderBy(asc(clients.companyName));
-
-  const requestId = requested?.id ?? null;
-  const chosen = clientList.find((c) => c.id === (requested?.clientId ?? params.clientId)) ?? null;
+  const clientList = await clientsToChoose();
+  const wanted = requested?.clientId ?? params.clientId ?? mail?.matchedClientId;
+  const chosen = clientList.find((c) => c.id === wanted) ?? null;
   const usual = chosen ? await clientDefaults(chosen.id) : null;
-  // What stands in the form when it opens: what the client asked goes before what is usual there.
-  const shown = {
-    clientId: chosen?.id ?? "",
+  const form = newShiftForm({
+    clients: clientList,
+    client: chosen,
+    usual,
+    said: requested?.fields,
+    // What the client asked goes before what is usual there.
     fields: { ...(usual && { location: usual.location, city: usual.city, dressCode: usual.dressCode }), ...requested?.fields },
     contact: requested?.contact ?? usual?.contact ?? NOBODY,
-  };
-
-  async function createShift(_previous: string | null, formData: FormData): Promise<string | null> {
-    "use server";
-    const session = await requirePermission("shifts", "write");
-    if (requestId) {
-      await requirePermission("inbox", "triage");
-      if (await isImpersonating()) {
-        return "Er is niets opgeslagen: een aanvraag verwerken kan niet terwijl je met iemand meekijkt. Stop daar eerst mee.";
-      }
-    }
-    const typed = typedFields(formData);
-    const clientId = typed.required("clientId", "Klant");
-    const contact = readTypedContact(typed, shown.contact);
-    const read = readShiftForm(typed);
-    if (!read.ok) return read.error;
-
-    const fields = { ...read.fields };
-    let onsiteContact = contact;
-    if (shown.clientId && shown.clientId !== clientId) {
-      // Another client was picked afterwards: what stood there of the first one was not typed.
-      const { location, city, dressCode } = shown.fields;
-      if (fields.location === location && fields.city === city) fields.location = fields.city = null;
-      if (asSent(fields.dressCode) === asSent(dressCode)) fields.dressCode = null;
-      if (sameContact(contact, shown.contact)) onsiteContact = NOBODY;
-    } else if (usual?.location && fields.location === usual.location && shown.fields.city && fields.city !== shown.fields.city) {
-      // The street that stood there is in the town that stood there.
-      fields.location = null;
-    }
-    const result = await createShiftDomain({
-      clientId,
-      ...fields,
-      onsiteContact,
-      fromSubmissionId: requestId,
-      createdBy: session.user.id,
-    });
-    if (!result.ok) {
-      // This page then leads to the shift that was made of the request before.
-      if (result.shiftId) redirect(`/admin/business/shifts/new?aanvraag=${requestId}`);
-      return result.error;
-    }
-    redirect(withNews(answerUrl(`/admin/business/shifts/${result.shiftId}`, SHIFT_ANSWERS, "created"), result.news));
-  }
+    requestId: requested?.id,
+    mail: mail ? { id: mail.id, tick: mayAddClient && !mail.handledAt ? true : null } : undefined,
+    mayAddClient,
+  });
 
   return (
     <div className="mx-auto max-w-3xl">
@@ -145,45 +87,24 @@ export default async function NewShiftPage({
         </div>
       )}
 
-      <AnswerForm
-        action={createShift}
-        className="mt-8 grid gap-4 rounded-lg border border-ink-200 bg-white p-6 md:grid-cols-2"
-      >
-        <div className="md:col-span-2">
-          {requested ? (
-            <>
-              <input type="hidden" name="clientId" value={shown.clientId} />
-              <p className="text-sm text-ink-900">
-                Klant: <strong>{chosen?.companyName}</strong>
-              </p>
-            </>
-          ) : (
-            <Field
-              label="Klant"
-              hint="Het adres, de contactpersoon en de kledingeis komen van de klant. Per dienst kun je ze hieronder aanpassen."
-            >
-              <ClientChoice clients={clientList} chosen={shown.clientId} />
-            </Field>
-          )}
-          {mayAddClient && !requested ? (
-            <p className="mt-1 text-xs text-ink-500">
-              Staat de klant er niet bij?{" "}
-              <Link href={NEW_CLIENT} className="text-burgundy underline-offset-4 hover:underline">
-                Nieuwe klant
-              </Link>
-              . Doe dit eerst: wat je hieronder invult, blijft dan niet staan.
-            </p>
-          ) : null}
-        </div>
-        <ShiftFields
-          shift={shown.fields}
-          contact={shown.contact}
-          ratesHint="Laat je een tarief leeg, dan vullen we het standaardtarief van deze rol in, als dat er is."
-        />
-        <div className="md:col-span-2 flex justify-end">
-          <SubmitButton className={btnClass}>Shift opslaan</SubmitButton>
-        </div>
-      </AnswerForm>
+      {requested || !(mail || readerOn()) ? (
+        form
+      ) : (
+        <PasteMessage
+          read={readerOn() ? readIntoForm : undefined}
+          mail={
+            mail
+              ? {
+                  id: mail.id,
+                  about: `${mail.subject || "(geen onderwerp)"}, van ${mail.fromName ?? mail.fromEmail} op ${formatDutchDateTime(mail.createdAt)}`,
+                  text: mail.bodyPreview,
+                }
+              : undefined
+          }
+        >
+          {form}
+        </PasteMessage>
+      )}
     </div>
   );
 }

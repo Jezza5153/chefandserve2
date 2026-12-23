@@ -9,21 +9,37 @@ import { SHIFT_ROLE_VALUES } from "@/lib/domain/shifts";
 import { dutchInputValue } from "@/lib/dutch-time";
 import { formatSegment, formatShiftRole } from "@/lib/labels";
 
+/** A line at a field that was filled in for somebody. `look`: yellow, because they have to check it. */
+export type FieldNote = { text: string; look?: boolean };
+export type FieldNotes = {
+  [field in "startsAt" | "endsAt" | "roleNeeded" | "headcount" | "city" | "location" | "dressCode"]?: FieldNote;
+};
+
 /**
  * Every field of a shift, for a new one and for one that is being changed. `readShiftForm` reads
  * them, and `readTypedContact` who the chef asks for. For a new one `shift` holds what is known.
  * Two columns on a wide screen: put it in a form with `grid gap-4 md:grid-cols-2`.
  */
-export function ShiftFields({ shift, contact, ratesHint }: { shift?: Partial<Shift>; contact?: Contact; ratesHint: string }) {
+export function ShiftFields({
+  shift,
+  contact,
+  ratesHint,
+  notes = {},
+}: {
+  shift?: Partial<Shift>;
+  contact?: Contact;
+  ratesHint: string;
+  notes?: FieldNotes;
+}) {
   return (
     <>
-      <Field label="Starttijd">
+      <Field label="Starttijd" note={notes.startsAt}>
         <Input name="startsAt" type="datetime-local" required defaultValue={shift?.startsAt && dutchInputValue(shift.startsAt)} />
       </Field>
-      <Field label="Eindtijd">
+      <Field label="Eindtijd" note={notes.endsAt}>
         <Input name="endsAt" type="datetime-local" required defaultValue={shift?.endsAt && dutchInputValue(shift.endsAt)} />
       </Field>
-      <Field label="Rol nodig">
+      <Field label="Rol nodig" note={notes.roleNeeded}>
         <Select name="roleNeeded" required defaultValue={shift?.roleNeeded ?? ""}>
           {shift?.roleNeeded ? null : <option value="">— Kies rol —</option>}
           {SHIFT_ROLE_VALUES.map((role) => (
@@ -43,16 +59,16 @@ export function ShiftFields({ shift, contact, ratesHint }: { shift?: Partial<Shi
           ))}
         </Select>
       </Field>
-      <Field label="Aantal personen">
+      <Field label="Aantal personen" note={notes.headcount}>
         <Input name="headcount" inputMode="numeric" required defaultValue={shift && "headcount" in shift ? shift.headcount : 1} />
       </Field>
       <Field label="Ordernummer klant" hint="Komt op de factuur.">
         <Input name="clientReference" maxLength={MAX_ORDER_NUMBER} defaultValue={shift?.clientReference ?? ""} />
       </Field>
-      <Field label="Stad">
+      <Field label="Stad" note={notes.city}>
         <Input name="city" defaultValue={shift?.city ?? ""} />
       </Field>
-      <Field label="Locatie / adres" hint="Leeg: het adres van de klant, als de dienst in dezelfde stad is.">
+      <Field label="Locatie / adres" hint="Leeg: het adres van de klant, als de dienst in dezelfde stad is." note={notes.location}>
         <Input name="location" defaultValue={shift?.location ?? ""} />
       </Field>
       <Field label="Melden bij" hint="Leeg: de contactpersoon van de klant. Een chef leest dit na een ja.">
@@ -75,7 +91,7 @@ export function ShiftFields({ shift, contact, ratesHint }: { shift?: Partial<Shi
         </legend>
         <p className="mb-3 text-xs text-ink-500">Wat een chef vooraf wil weten. Laat leeg wat niet van toepassing is.</p>
         <div className="grid gap-4 md:grid-cols-2">
-          <Field label="Kledingeis" hint="Leeg: wat deze klant altijd vraagt.">
+          <Field label="Kledingeis" hint="Leeg: wat deze klant altijd vraagt." note={notes.dressCode}>
             <Textarea name="dressCode" rows={2} placeholder="zwart uniform, eigen messen" defaultValue={shift?.dressCode ?? ""} />
           </Field>
           <Field label="Taal vereist">
@@ -107,11 +123,12 @@ export function ShiftFields({ shift, contact, ratesHint }: { shift?: Partial<Shi
   );
 }
 
-export function Field({ label, hint, children }: { label: string; hint?: string; children: ReactNode }) {
+export function Field({ label, hint, note, children }: { label: string; hint?: string; note?: FieldNote; children: ReactNode }) {
   return (
-    <label className="block">
+    <label className={note?.look ? "block rounded bg-amber-100 p-2 ring-1 ring-amber-400" : "block"}>
       <span className="mb-1 block font-ui text-[10px] uppercase tracking-[0.2em] text-ink-500">{label}</span>
       {children}
+      {note ? <span className="mt-1 block text-xs text-ink-900 [overflow-wrap:anywhere]">{note.text}</span> : null}
       {hint ? <span className="mt-1 block text-xs text-ink-500">{hint}</span> : null}
     </label>
   );

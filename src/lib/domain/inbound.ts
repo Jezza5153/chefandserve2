@@ -300,6 +300,10 @@ export async function inboundForViewer(args: {
   return row && matchesViewer(row.toEmail, args.viewer) ? row : null;
 }
 
+/** A mail as one text, the way somebody would forward it: for a reader that looks up who sent it. */
+export const inboundAsText = ({ fromName, fromEmail, subject, bodyPreview }: InboundAdminRow): string =>
+  [`Van: ${fromName ? `${fromName} ` : ""}<${fromEmail}>`, subject && `Onderwerp: ${subject}`, bodyPreview].filter(Boolean).join("\n");
+
 /**
  * Mark a message afgehandeld (or reopen it), only in a mailbox this person may see. Audited; no
  * message content in the audit.
@@ -356,8 +360,8 @@ export async function listRecentInbound(opts: {
     })
     .from(inboundMessages)
     .where(and(opts.unhandledOnly ? isNull(inboundMessages.handledAt) : undefined, viewerInboxWhere(opts.viewer)))
-    .orderBy(desc(inboundMessages.createdAt))
-    .limit(Math.min(opts.limit ?? 20, 50));
+    .orderBy(desc(inboundMessages.createdAt), inboundMessages.id)
+    .limit(opts.limit ?? 20);
   return rows.map((r) => ({
     id: r.id,
     from: r.fromName ? `${r.fromName} <${r.fromEmail}>` : r.fromEmail,
