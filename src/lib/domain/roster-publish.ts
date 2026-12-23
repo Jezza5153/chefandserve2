@@ -14,17 +14,18 @@
  * planbord can surface "2 concepten conflicteren — fix eerst". One transaction
  * per draft, so one stale draft never holds back the rest.
  */
-import { and, asc, eq, gte, inArray, lt } from "drizzle-orm";
+import { and, asc, eq, gte, inArray, lt, type SQL } from "drizzle-orm";
 
 import { ChefWeekPlanningEmail } from "@/emails/ChefWeekPlanningEmail";
 import { KlantWeekPlanningEmail } from "@/emails/KlantWeekPlanningEmail";
-import { recordAuditCore } from "@/lib/audit";
+import { recordAuditCore, stampFromRequest } from "@/lib/audit";
 import { buildIcs, placementUid } from "@/lib/calendar/ics";
 import { db } from "@/lib/db/client";
 import { withTx } from "@/lib/db/tx";
 import { chefs, clients, placements, shifts } from "@/lib/db/schema";
 import { clientAddress, shiftAddress } from "@/lib/domain/chef-today";
 import { recipientsForClient } from "@/lib/domain/client-recipients";
+import { takeConceptsOff, type TakenConcept } from "@/lib/domain/concept-rows";
 import {
   checkPlacement,
   lockForPlacement,
@@ -131,6 +132,7 @@ export async function publishDraftsForPeriod(args: {
           expiresAt: null,
           seenAt: null,
           changedFrom: null,
+          beforeDraft: null,
           updatedAt: now,
         })
         .where(and(eq(placements.id, d.placementId), eq(placements.status, "draft")))
@@ -175,46 +177,36 @@ export async function publishDraftsForPeriod(args: {
 }
 
 /**
- * Remove a single concept from the planbord. Atomic guard (`status = 'draft'`)
- * so it can NEVER delete an already-published (proposed/accepted/confirmed)
- * placement — that path is the change/cancel REQUEST flow, never a silent delete.
- * Returns whether a draft row was actually removed.
+ * Take a single concept off the planbord. It can NEVER touch a published (proposed/accepted/
+ * confirmed) placement: that path is the change/cancel REQUEST flow, never a silent delete.
+ * An older answer of this chef comes back. Gives the concept that was there, or nothing.
  */
-export async function removeDraftPlacement(placementId: string): Promise<{ removed: boolean }> {
-  const deleted = await db
-    .delete(placements)
-    .where(and(eq(placements.id, placementId), eq(placements.status, "draft")))
-    .returning({ id: placements.id });
-  return { removed: deleted.length > 0 };
-}
+export const removeDraftPlacement = (args: { placementId: string; actorUserId: string; by?: string }): Promise<TakenConcept[]> =>
+  takeOff(args.actorUserId, "placements.draft_removed", and(
+    eq(placements.id, args.placementId),
+    // Only the one that this person put there.
+    args.by ? eq(placements.proposedBy, args.by) : undefined,
+  )!);
 
-/** Wis alle concepten (drafts) in een periode — voor "opnieuw" na een autofill. */
-export async function clearDraftsForPeriod(args: {
-  startUtc: Date;
-  endUtc: Date;
-}): Promise<{ removed: number }> {
-  const ids = await db
-    .select({ id: placements.id })
-    .from(placements)
-    .innerJoin(shifts, eq(shifts.id, placements.shiftId))
-    .where(
-      and(
-        eq(placements.status, "draft"),
-        gte(shifts.startsAt, args.startUtc),
-        lt(shifts.startsAt, args.endUtc),
-      ),
-    );
-  if (ids.length === 0) return { removed: 0 };
-  await db.delete(placements).where(
-    and(
-      inArray(
-        placements.id,
-        ids.map((r) => r.id),
-      ),
-      eq(placements.status, "draft"),
-    ),
-  );
-  return { removed: ids.length };
+/** "Wis concepten": the same for every concept in a period. */
+export const clearDraftsForPeriod = (args: { startUtc: Date; endUtc: Date; actorUserId: string }): Promise<TakenConcept[]> =>
+  takeOff(args.actorUserId, "placements.drafts_cleared", inArray(
+    placements.shiftId,
+    db
+      .select({ id: shifts.id })
+      .from(shifts)
+      .where(and(gte(shifts.startsAt, args.startUtc), lt(shifts.startsAt, args.endUtc))),
+  ));
+
+async function takeOff(userId: string, action: string, which: SQL): Promise<TakenConcept[]> {
+  const stamped = await stampFromRequest({ userId, action, resource: "placements" });
+  return withTx(async (tx) => {
+    const taken = await takeConceptsOff(tx, which);
+    if (taken.length === 0) return taken;
+    const concepts = taken.map(({ placementId, shiftId, chefId }) => ({ placementId, shiftId, chefId }));
+    await recordAuditCore({ ...stamped, resourceId: taken.length === 1 ? taken[0]!.placementId : null, before: { concepts } }, tx);
+    return taken;
+  });
 }
 
 /**

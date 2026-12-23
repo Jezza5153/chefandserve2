@@ -27,6 +27,7 @@ import { getReliabilityForChefs, type ChefReliabilitySignal } from "@/lib/chef-e
 import { recordAuditCore } from "@/lib/audit";
 import { BEDIENING_LADDER, VAKNIVEAU_LADDER } from "@/lib/domain/chef-level";
 import { recipientsForClient } from "@/lib/domain/client-recipients";
+import { keptAnswer } from "@/lib/domain/concept-rows";
 import {
   checkPlacement,
   lockForPlacement,
@@ -978,6 +979,7 @@ export async function proposePlacement(
           seenAt: null,
           expiresAt,
           changedFrom: null,
+          beforeDraft: null,
           updatedAt: now,
         },
         setWhere: or(
@@ -1171,7 +1173,9 @@ export async function sendProposalNotifications(placementId: string): Promise<vo
  * publishing asks again. A program may not: `pickedByProgram` keeps out every chef
  * somebody should look at first. It also leaves a concept that is there alone, and adds
  * nobody to a shift that has a chef for every place (`no_place`), also when two people
- * fill the same week at the same moment.
+ * fill the same week at the same moment. `onlyIfFree` is that last part for a person.
+ *
+ * An older refusal or cancellation in the same row is kept: see `concept-rows.ts`.
  */
 export type DraftResult =
   | { placementId: string; status: "draft"; findings: Finding[] }
@@ -1182,8 +1186,9 @@ export type DraftResult =
 export async function draftPlacement(
   shiftId: string,
   chefId: string,
-  options: { proposedBy: string; matchScore?: number; notes?: string; pickedByProgram?: boolean },
+  options: { proposedBy: string; matchScore?: number; notes?: string; pickedByProgram?: boolean; onlyIfFree?: boolean },
 ): Promise<DraftResult> {
+  const onlyIfFree = options.onlyIfFree || options.pickedByProgram;
   return withTx(async (tx): Promise<DraftResult> => {
     const current = () =>
       tx
@@ -1199,10 +1204,10 @@ export async function draftPlacement(
     if (shift?.status === "cancelled") return { placementId: null, status: "shift_cancelled" };
 
     const [existing] = await current();
-    if (existing && (!REOPENABLE.includes(existing.status) || (options.pickedByProgram && existing.status === "draft"))) {
+    if (existing && (!REOPENABLE.includes(existing.status) || (onlyIfFree && existing.status === "draft"))) {
       return { placementId: existing.id, status: "already_active" };
     }
-    if (options.pickedByProgram && shift) {
+    if (onlyIfFree && shift) {
       const taken = await tx.$count(
         placements,
         and(eq(placements.shiftId, shiftId), inArray(placements.status, ["draft", "proposed", "accepted", "confirmed"])),
@@ -1239,6 +1244,7 @@ export async function draftPlacement(
           cancelledAt: null,
           completedAt: null,
           changedFrom: null,
+          beforeDraft: keptAnswer,
           updatedAt: now,
         },
         setWhere: inArray(placements.status, REOPENABLE),

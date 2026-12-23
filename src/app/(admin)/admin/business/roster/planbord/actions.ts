@@ -51,10 +51,10 @@ export async function draftChefAction(input: {
 
 /** Pull a concept back off the board. Atomic — can never touch a published row. */
 export async function removeDraftAction(placementId: string): Promise<{ removed: boolean }> {
-  await requirePermission("shifts", "write");
-  const res = await removeDraftPlacement(placementId);
+  const session = await requirePermission("shifts", "write");
+  const taken = await removeDraftPlacement({ placementId, actorUserId: session.user.id });
   revalidatePath(PLANBORD_PATH);
-  return res;
+  return { removed: taken.length > 0 };
 }
 
 /** Publiceer — commit the week's concepts → proposed. THIS is when everyone hears. */
@@ -141,11 +141,11 @@ export async function matchesForShiftAction(shiftId: string): Promise<{
 
 /** "Wis concepten" — remove all the week's draft placements (redo after an autofill). */
 export async function clearDraftsAction(anchorDateKey: string): Promise<{ removed: number }> {
-  await requirePermission("shifts", "write");
+  const session = await requirePermission("shifts", "write");
   const week = getAmsterdamWeekRange(anchorDateKey);
-  const res = await clearDraftsForPeriod({ startUtc: week.startUtc, endUtc: week.endUtc });
+  const taken = await clearDraftsForPeriod({ startUtc: week.startUtc, endUtc: week.endUtc, actorUserId: session.user.id });
   revalidatePath(PLANBORD_PATH);
-  return res;
+  return { removed: taken.length };
 }
 
 /** "Vul de week" — auto-draft the best available chef onto every open slot. */

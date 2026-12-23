@@ -32,6 +32,7 @@ import { and, eq, inArray, ne } from "drizzle-orm";
 import { db } from "@/lib/db/client";
 import type { TxConn } from "@/lib/db/tx";
 import { placements, shifts } from "@/lib/db/schema";
+import { putAnswersBack } from "@/lib/domain/concept-rows";
 
 /** Either the shared HTTP `db` or an interactive `withTx` transaction handle. */
 type Conn = typeof db | TxConn;
@@ -68,6 +69,8 @@ export async function cancelShiftAndPlacements(
     .returning({ id: shifts.id });
   if (flipped.length === 0) return { changed: false };
 
+  // A chef who had refused did not cancel anything: under a concept that answer still stands.
+  await putAnswersBack(conn, eq(placements.shiftId, shiftId));
   await conn
     .update(placements)
     .set({ status: "cancelled", cancelledAt: now, updatedAt: now })

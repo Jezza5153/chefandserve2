@@ -60,6 +60,9 @@ import { actor, ask } from "./_tools";
 
 useDatabase();
 
+/** A reader without a single right. */
+const NOBODY = { userId: "", rights: new Set<string>() };
+
 const HOUR = 3600_000;
 const START = new Date("2099-07-01T08:00:00Z"); // Wednesday, 10:00 in Amsterdam
 const at = (h: number) => new Date(START.getTime() + h * HOUR);
@@ -180,7 +183,7 @@ async function everything() {
     "the list for the shift": async () =>
       (await rankChefsForShift(shift.id)).matches.map((m) => [m.score, m.reasons, m.findings.map((f) => f.kind)]),
     "the drawer of the shift": async () => words(await show(await OpenShiftDrawer({ shiftId: shift.id }), "/admin/business")),
-    "the advice of the assistant": async () => (await suggestChefsForShift(shift.id, 5))!.map((m) => [m.score, m.reasons, m.warnings]),
+    "the advice of the assistant": async () => (await suggestChefsForShift(shift.id, 5, NOBODY))!.matches.map((m) => [m.score, m.reasons, m.warnings]),
     "a search without a shift": async () => {
       const found = await matchChefsToRequirement({ roleNeeded: "sous_chef", clientId: client.id, date: "2099-07-01" });
       return [found.matches.map((m) => [m.score, m.reasons, m.warnings]), found.nearMisses.map((m) => m.blockedBy)];
@@ -303,7 +306,7 @@ test("a rule of a colleague without a name still says when it was agreed", async
   const [chef, client] = [await sousChef("Chef Weg"), await makeClient()];
   const shift = await makeShift({ clientId: client.id, startsAt: START });
   const { id, by } = await agree({ chefId: chef.id, clientId: client.id }, "block", { by: await planner(null) });
-  const says = async () => (await suggestChefsForShift(shift.id, 5))![0]!.warnings[0];
+  const says = async () => (await suggestChefsForShift(shift.id, 5, NOBODY))!.matches[0]!.warnings[0];
   const WHEN = "Staat in de weg: kantoor: niet meer bij deze klant (afgesproken op 29 juni 2099)";
   assert.equal(await says(), WHEN);
   // The account is gone.
@@ -438,7 +441,7 @@ test("'liever niet' and 'graag' move a chef in the list and say why, and stop no
   await agree({ chefId: rather.id, clientId: client.id }, "penalty");
   await agree({ chefId: gladly.id, clientId: client.id }, "boost");
   assert.deepEqual(await list(), [[gladly.id, score + 10], [plain.id, score], [rather.id, score - 20]]);
-  const [first, , last] = (await suggestChefsForShift(shift.id, 5))!;
+  const [first, , last] = (await suggestChefsForShift(shift.id, 5, NOBODY))!.matches;
   assert.equal(first!.reasons[0], "kantoor: graag bij deze klant (afgesproken door Anna Planner op 29 juni 2099)");
   assert.deepEqual(last!.warnings, ["kantoor: liever niet bij deze klant (afgesproken door Anna Planner op 29 juni 2099)"]);
   const search = await matchChefsToRequirement({ roleNeeded: "sous_chef", clientId: client.id });
@@ -529,6 +532,10 @@ test("a chef the office does not want there stands last, also as a favourite of 
     assert.deepEqual([matches.map((m) => m.chef.id), keptOut.map((c) => c.id)], [others.map((c) => c.id), [best.id]]);
     assert.deepEqual((await rankChefsForShift(shift.id, { limit: 3 })).keptOut, [], "he is in the list himself");
   }
+  // The assistant says who is missing, and why.
+  const { data, summary } = await ask<{ matches: { chefId: string }[]; nietMeerBijDezeKlant?: { chefId: string }[] }>("shifts.suggest_chefs", { shiftId: shift.id, limit: 2 }, await actor());
+  assert.deepEqual([data.matches.map((m) => m.chefId), data.nietMeerBijDezeKlant?.map((c) => c.chefId)], [others.map((c) => c.id), [best.id]]);
+  assert.match(summary, /niet meer bij deze klant \(afspraak van kantoor\): Chef Best\.$/);
 });
 
 test("the drawer of a shift names who fell off the list by an agreement, and says nothing without one", async () => {

@@ -14,6 +14,7 @@ import { withTx } from "@/lib/db/tx";
 import { recordAuditCore, stampFromRequest } from "@/lib/audit";
 import { placements } from "@/lib/db/schema";
 import { stopArrivalMonitoring } from "@/lib/domain/arrival";
+import { putAnswersBack } from "@/lib/domain/concept-rows";
 import { recordAgreement, sendChefConfirmation, sendClientConfirmation } from "@/lib/domain/placement-confirmation";
 import { checkPlacement, lockForPlacement, officeVerdict, overrideReason } from "@/lib/domain/placement-guard";
 import { takenOffNews, tellShiftNews, type ShiftNewsReport } from "@/lib/domain/shift-news";
@@ -85,7 +86,9 @@ export async function transitionPlacement(args: {
     const { refused, blockers, warnings } = officeVerdict(found?.get(target.chefId) ?? [], reason);
     if (refused) return { blockers };
 
-    const updated = await tx
+    // Taking a concept off: an older answer of this chef comes back.
+    const answered = before.status === "draft" && goesOff(args.newStatus) ? await putAnswersBack(tx, eq(placements.id, args.placementId)) : [];
+    const updated = answered.length > 0 ? answered : await tx
       .update(placements)
       .set({
         status: args.newStatus,
@@ -93,6 +96,7 @@ export async function transitionPlacement(args: {
         confirmedAt: args.newStatus === "confirmed" ? now : undefined,
         cancelledAt: args.newStatus === "cancelled" ? now : undefined,
         changedFrom: null,
+        beforeDraft: null,
         updatedAt: now,
       })
       .where(and(eq(placements.id, args.placementId), eq(placements.status, before.status)))

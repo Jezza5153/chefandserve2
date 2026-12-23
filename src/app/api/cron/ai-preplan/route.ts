@@ -71,5 +71,7 @@ export async function GET(req: Request): Promise<Response> {
     notified = n.ok;
   }
 
-  return NextResponse.json({ ok: true, ...res, notified }, { status: 200 });
+  const { filled, openSlotsBefore, shiftsTouched, passedOver } = res;
+  // Counts only: this answer ends up in the log of the worker.
+  return NextResponse.json({ ok: true, filled, openSlotsBefore, shiftsTouched, passedOver, notified }, { status: 200 });
 }

@@ -47,7 +47,7 @@ export const rosterOverview = defineTool({
 });
 
 /** Period → Amsterdam UTC range, mirroring loadRosterAiSummary so publish + overview agree. */
-function periodRange(
+export function periodRange(
   period: "this_week" | "next_week" | "this_month",
   now: Date,
 ): { startUtc: Date; endUtc: Date; label: string } {

@@ -2,6 +2,7 @@
 import { and, count, eq, gte, lt } from "drizzle-orm";
 
 import {
+  AFTER_READING,
   chefHears,
   clientHears,
   clientMail,
@@ -16,9 +17,11 @@ import {
   NOTHING_SENT,
   noUndo,
   perHour,
+  UNDO,
   when,
   whoHears,
 } from "@/lib/ai/runtime/cards/find";
+import { BY_WEEK, conceptAt, type ConceptInput, conceptsIn, NO_CONCEPT, SHIFT_OVER } from "@/lib/ai/tools/acting/planning";
 import { mustReadTime } from "@/lib/ai/tools/fields";
 import { namesOf, readShiftChange } from "@/lib/ai/tools/shift-update";
 import { db } from "@/lib/db/client";
@@ -98,7 +101,7 @@ function rosterPeriod(period: "this_week" | "next_week" | "this_month" = "this_w
   };
 }
 
-async function rosterConcept(period: ReturnType<typeof rosterPeriod>, title: string): Promise<Draft> {
+async function rosterConcept(period: ReturnType<typeof rosterPeriod>, title: string, undo = noUndo("haal de concepten weg op het planbord")): Promise<Draft> {
   const [open] = await db
     .select({ n: count() })
     .from(shifts)
@@ -106,7 +109,7 @@ async function rosterConcept(period: ReturnType<typeof rosterPeriod>, title: str
   if (!open?.n) throw new NoCard(`Er zijn ${period.label} geen open diensten.`);
   return {
     title,
-    undo: noUndo("haal de concepten weg op het planbord"),
+    undo,
     lines: [
       ["Periode", period.dates],
       ["Open diensten", String(open.n)],
@@ -290,5 +293,33 @@ export const planningCards = {
   "roster.copy_last_week": (i: { period?: "this_week" | "next_week" }) => {
     const period = rosterPeriod(i.period);
     return rosterConcept(period, `Chefs van een week eerder overnemen in ${period.label}`);
+  },
+  "roster.concept": async (i: ConceptInput): Promise<Draft> => {
+    if (i.action === "put" || i.action === "remove") {
+      const { chef, place, over, conceptId } = await conceptAt(i).catch((err: Error) => {
+        throw new NoCard(err.message);
+      });
+      if (i.action === "remove" && !conceptId) throw new NoCard(NO_CONCEPT);
+      if (i.action === "put" && over) throw new NoCard(SHIFT_OVER);
+      const title = i.action === "put" ? "Chef als concept neerzetten" : "Concept weghalen";
+      return { title, undo: UNDO, lines: [["Chef", chef], ["Dienst", place]], warning: `${NOTHING_SENT} ${AFTER_READING}` };
+    }
+    if (i.action === "copy_last_week" && i.period === "this_month") throw new NoCard(BY_WEEK);
+    const period = rosterPeriod(i.period);
+    if (i.action === "fill") return rosterConcept(period, `Open plekken van ${period.label} vullen`, UNDO);
+    if (i.action === "copy_last_week") return rosterConcept(period, `Chefs van een week eerder overnemen in ${period.label}`, UNDO);
+    const concepts = await conceptsIn(period);
+    if (concepts.length === 0) throw new NoCard(`Er staan ${period.label} geen concepten.`);
+    return {
+      title: `Concepten van ${period.label} weghalen`,
+      undo: UNDO,
+      lines: [
+        ["Periode", period.dates],
+        ["Aantal", String(concepts.length)],
+        ["Chefs", listed(concepts.map((c) => c.chef))],
+        ["Klanten", listed(concepts.map((c) => c.client))],
+      ],
+      warning: `${NOTHING_SENT} Wat al is voorgesteld of bevestigd blijft staan.`,
+    };
   },
 };

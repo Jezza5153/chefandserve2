@@ -40,6 +40,9 @@ import { show, words } from "./_chef-portal";
 
 useDatabase();
 
+/** A reader without a single right. */
+const NOBODY = { userId: "", rights: new Set<string>() };
+
 const dutch = (day: string, time: string) => parseDutchDateTime(day, time)!;
 const html = (part: ReactNode) => show(part, "/admin/business");
 const buttons = (page: string) => [...page.matchAll(/<button[^>]*>(.*?)<\/button>/gs)].map((m) => words(m[1]!).trim());
@@ -242,7 +245,7 @@ for (const [is, gate] of [
       }
       const { matches: [match] } = await matchesForShiftAction(shift.id);
       assert.deepEqual(match!.check[gate ? "blockers" : "warnings"], [WORDS]);
-      const [advice] = (await suggestChefsForShift(shift.id, 5))!;
+      const [advice] = (await suggestChefsForShift(shift.id, 5, NOBODY))!.matches;
       assert.deepEqual(advice!.warnings, [gate ? `Staat in de weg: ${WORDS}` : WORDS]);
     }
   });
@@ -352,7 +355,7 @@ test("the plan board: a chef with two concepts at one time is no problem yet, an
 test("the assistant names what stands in the way first, in the words of the screens and each thing once", async (t) => {
   hardLimits(t);
   const { shift } = await tired(null);
-  const [match] = (await suggestChefsForShift(shift.id, 5))!;
+  const [match] = (await suggestChefsForShift(shift.id, 5, NOBODY))!.matches;
   assert.match(match!.warnings[0]!, /^Staat in de weg: .*rust.*Dit kan ook niet met een reden$/);
   assert.equal(match!.warnings.filter((w) => /rust/.test(w)).length, 1);
 });

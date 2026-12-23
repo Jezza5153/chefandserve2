@@ -19,7 +19,7 @@
 import { and, asc, eq, gte, inArray, lt, sql } from "drizzle-orm";
 
 import { db } from "@/lib/db/client";
-import { placements, shifts } from "@/lib/db/schema";
+import { chefs, clients, placements, shifts } from "@/lib/db/schema";
 import { draftPlacement, findMatchesForShift } from "@/lib/domain/matching";
 import { programPassesOver, type Finding, type FindingKind } from "@/lib/domain/placement-guard";
 import { addDaysToKey, amsterdamDayKey, amsterdamMidnightUtc, weekdayOfKey } from "@/lib/dutch-time";
@@ -60,6 +60,24 @@ function passOver(out: Map<string, FindingKind>, chefId: string, findings: Findi
   if (why && why.kind !== "full" && !out.has(chefId)) out.set(chefId, why.kind);
 }
 
+export type Place = { shiftId: string; client: string; startsAt: Date; role: string };
+/** A concept that was made. `why`: what speaks for this chef. */
+export type Pick = Place & { placementId: string; chefId: string; chefName: string; why: string[] };
+/** A shift that still misses `open` chefs, with who came closest and what is in the way. */
+export type EmptyPlace = Place & { open: number; closest: { chefName: string; why: string }[] };
+
+const PLACE = { shiftId: shifts.id, client: clients.companyName, startsAt: shifts.startsAt, role: shifts.roleNeeded };
+
+/** At most two, the best first. That a shift is full says nothing about the chef. */
+function cameClose(ranked: { chefName: string; findings: Finding[] }[]): EmptyPlace["closest"] {
+  return ranked
+    .flatMap(({ chefName, findings }) => {
+      const why = findings.find((f) => programPassesOver(f) && f.kind !== "full");
+      return why ? [{ chefName, why: why.label }] : [];
+    })
+    .slice(0, 2);
+}
+
 export type AutofillResult = {
   /** Concepts created this pass. */
   filled: number;
@@ -69,6 +87,8 @@ export type AutofillResult = {
   shiftsTouched: number;
   /** Chefs who fitted better than the one that was picked, or the only ones who fitted. */
   passedOver: PassedOver;
+  picks: Pick[];
+  empty: EmptyPlace[];
 };
 
 export async function autofillWeek(args: {
@@ -77,8 +97,9 @@ export async function autofillWeek(args: {
   actorUserId: string;
 }): Promise<AutofillResult> {
   const rows = await db
-    .select({ id: shifts.id, headcount: shifts.headcount })
+    .select({ ...PLACE, headcount: shifts.headcount })
     .from(shifts)
+    .innerJoin(clients, eq(clients.id, shifts.clientId))
     .where(
       and(
         gte(shifts.startsAt, args.startUtc),
@@ -86,20 +107,20 @@ export async function autofillWeek(args: {
         sql`${shifts.status} not in ('cancelled','completed')`,
       ),
     )
-    .orderBy(asc(shifts.startsAt));
+    .orderBy(asc(shifts.startsAt), asc(shifts.id));
 
   // ⚠ Live counts via grouped query + Map — a correlated subquery in the PROJECTION renders
   // uncorrelated (always 0) under drizzle+neon-http, which made autofill non-idempotent and
   // over-fill already-full shifts (found in the W3 idempotency E2E).
-  const liveByShift = await liveCounts(rows.map((r) => r.id));
+  const liveByShift = await liveCounts(rows.map((r) => r.shiftId));
 
   const openShifts = rows
-    .map((s) => ({ id: s.id, open: Math.max(0, s.headcount - (liveByShift.get(s.id) ?? 0)) }))
+    .map(({ headcount, ...place }) => ({ place, id: place.shiftId, open: Math.max(0, headcount - (liveByShift.get(place.shiftId) ?? 0)) }))
     .filter((s) => s.open > 0);
   const openSlotsBefore = openShifts.reduce((a, s) => a + s.open, 0);
 
-  let filled = 0;
-  const touched = new Set<string>();
+  const picks: Pick[] = [];
+  const empty: EmptyPlace[] = [];
   const assigned = new Map<string, number>(); // chefId → # assigned this pass
   const passed = new Map<string, FindingKind>();
 
@@ -115,7 +136,11 @@ export async function autofillWeek(args: {
         const sentBack = matches[0] && m.score >= matches[0].score && m.findings.some((f) => f.kind === "office_rule");
         if (i < ahead || sentBack) passOver(passed, m.chef.id, m.findings);
       });
-      if (matches.length === 0) break; // nobody fits this shift right now
+      if (matches.length === 0) {
+        const closest = cameClose(ranked.map((m) => ({ chefName: m.chef.fullName, findings: m.findings })));
+        empty.push({ ...shift.place, open: shift.open - slot, closest });
+        break; // nobody fits this shift right now
+      }
 
       // Fairness: within 12 pts of the best, prefer the least-loaded chef.
       const best = matches[0].score;
@@ -129,13 +154,13 @@ export async function autofillWeek(args: {
         pickedByProgram: true,
       });
       if (res.status !== "draft") break; // somebody else was planning too (defensive) — next shift
-      filled++;
-      touched.add(shift.id);
+      picks.push({ ...shift.place, placementId: res.placementId, chefId: pick.chef.id, chefName: pick.chef.fullName, why: pick.reasons });
       assigned.set(pick.chef.id, (assigned.get(pick.chef.id) ?? 0) + 1);
     }
   }
 
-  return { filled, openSlotsBefore, shiftsTouched: touched.size, passedOver: countPassedOver(passed) };
+  const shiftsTouched = new Set(picks.map((p) => p.shiftId)).size;
+  return { filled: picks.length, openSlotsBefore, shiftsTouched, passedOver: countPassedOver(passed), picks, empty };
 }
 
 /* ----- "Kopieer vorige week" (PR-PLANBORD-9) ------------------------------- */
@@ -155,6 +180,9 @@ export type CopyResult = {
   openSlotsBefore: number;
   /** Chefs of last week who cannot come back this week. */
   passedOver: PassedOver;
+  picks: Pick[];
+  /** `closest`: only out of the chefs of last week. */
+  empty: EmptyPlace[];
 };
 
 /**
@@ -174,14 +202,9 @@ export async function copyLastWeek(args: {
 
   // This week's shifts that still have open slots.
   const thisRows = await db
-    .select({
-      id: shifts.id,
-      clientId: shifts.clientId,
-      startsAt: shifts.startsAt,
-      roleNeeded: shifts.roleNeeded,
-      headcount: shifts.headcount,
-    })
+    .select({ ...PLACE, clientId: shifts.clientId, headcount: shifts.headcount })
     .from(shifts)
+    .innerJoin(clients, eq(clients.id, shifts.clientId))
     .where(
       and(
         gte(shifts.startsAt, args.startUtc),
@@ -189,31 +212,34 @@ export async function copyLastWeek(args: {
         sql`${shifts.status} not in ('cancelled','completed')`,
       ),
     )
-    .orderBy(asc(shifts.startsAt));
+    .orderBy(asc(shifts.startsAt), asc(shifts.id));
 
   // Same projection-subquery fix as autofillWeek — grouped counts via liveCounts().
-  const liveByShift = await liveCounts(thisRows.map((r) => r.id));
+  const liveByShift = await liveCounts(thisRows.map((r) => r.shiftId));
 
   const openShifts = thisRows
-    .map((s) => ({
-      id: s.id,
-      key: `${s.clientId}|${amsWeekday(s.startsAt)}|${s.roleNeeded}`,
-      open: Math.max(0, s.headcount - (liveByShift.get(s.id) ?? 0)),
+    .map(({ clientId, headcount, ...place }) => ({
+      place,
+      id: place.shiftId,
+      key: `${clientId}|${amsWeekday(place.startsAt)}|${place.role}`,
+      open: Math.max(0, headcount - (liveByShift.get(place.shiftId) ?? 0)),
     }))
     .filter((s) => s.open > 0);
   const openSlotsBefore = openShifts.reduce((a, s) => a + s.open, 0);
-  if (openShifts.length === 0) return { filled: 0, matchedShifts: 0, openSlotsBefore: 0, passedOver: {} };
+  if (openShifts.length === 0) return { filled: 0, matchedShifts: 0, openSlotsBefore: 0, passedOver: {}, picks: [], empty: [] };
 
   // Last week: who worked what (klant, weekday, rol) → ordered chef list.
   const prevRows = await db
     .select({
       chefId: placements.chefId,
+      chefName: chefs.fullName,
       clientId: shifts.clientId,
       startsAt: shifts.startsAt,
       roleNeeded: shifts.roleNeeded,
     })
     .from(placements)
     .innerJoin(shifts, eq(shifts.id, placements.shiftId))
+    .innerJoin(chefs, eq(chefs.id, placements.chefId))
     .where(
       and(
         gte(shifts.startsAt, prevStart),
@@ -223,6 +249,7 @@ export async function copyLastWeek(args: {
     )
     .orderBy(asc(shifts.startsAt), asc(placements.proposedAt));
 
+  const nameOf = new Map(prevRows.map((r) => [r.chefId, r.chefName]));
   const byKey = new Map<string, string[]>();
   for (const r of prevRows) {
     const key = `${r.clientId}|${amsWeekday(r.startsAt)}|${r.roleNeeded}`;
@@ -231,28 +258,31 @@ export async function copyLastWeek(args: {
     byKey.set(key, arr);
   }
 
-  let filled = 0;
-  const matched = new Set<string>();
+  const picks: Pick[] = [];
+  const empty: EmptyPlace[] = [];
   const passed = new Map<string, FindingKind>();
   const cameBack = new Set<string>();
   for (const s of openShifts) {
     let slotsLeft = s.open;
+    const refused: { chefName: string; findings: Finding[] }[] = [];
     for (const chefId of byKey.get(s.key) ?? []) {
       if (slotsLeft <= 0) break;
       const place = `${s.key}|${chefId}`;
       const res = await draftPlacement(s.id, chefId, { proposedBy: args.actorUserId, pickedByProgram: true });
       if (res.status === "draft") {
-        filled++;
         slotsLeft--;
-        matched.add(s.id);
+        picks.push({ ...s.place, placementId: res.placementId, chefId, chefName: nameOf.get(chefId)!, why: ["stond er een week eerder ook"] });
         cameBack.add(place);
       } else if (res.status === "no_place") {
-        break; // somebody else filled it meanwhile
+        slotsLeft = 0; // somebody else filled it meanwhile
       } else if (res.status === "refused" && !cameBack.has(place)) {
         // The early and the late shift of one day share a key: nobody missed a chef who has the other one.
         passOver(passed, chefId, res.findings);
+        refused.push({ chefName: nameOf.get(chefId)!, findings: res.findings });
       }
     }
+    if (slotsLeft > 0) empty.push({ ...s.place, open: slotsLeft, closest: cameClose(refused) });
   }
-  return { filled, matchedShifts: matched.size, openSlotsBefore, passedOver: countPassedOver(passed) };
+  const matchedShifts = new Set(picks.map((p) => p.shiftId)).size;
+  return { filled: picks.length, matchedShifts, openSlotsBefore, passedOver: countPassedOver(passed), picks, empty };
 }

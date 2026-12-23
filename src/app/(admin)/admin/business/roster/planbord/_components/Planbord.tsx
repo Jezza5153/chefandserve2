@@ -30,7 +30,7 @@ import { Icon } from "@/components/admin/icons";
 import { KeptOut } from "@/components/KeptOut";
 import type { MatchVerdict } from "@/lib/domain/match-verdict";
 import { formatDutchDay, formatDutchTime } from "@/lib/dutch-time";
-import { namedRows, passedOverText } from "@/lib/publish-skip-label";
+import { emptyPlacesText, namedRows, passedOverText } from "@/lib/publish-skip-label";
 import {
   autofillWeekAction,
   clearDraftsAction,
@@ -300,7 +300,8 @@ export function Planbord({
         (res.filled === 0
           ? "Geen open plekken gevuld (alles vol, of geen passende chefs beschikbaar)."
           : `${res.filled} concept${res.filled === 1 ? "" : "en"} toegevoegd op ${res.shiftsTouched} dienst${res.shiftsTouched === 1 ? "" : "en"} — controleer en publiceer.`) +
-          passedOverText(res.passedOver),
+          passedOverText(res.passedOver) +
+          emptyPlacesText(res.empty),
       );
       router.refresh();
     });
@@ -319,7 +320,8 @@ export function Planbord({
         (res.filled === 0
           ? "Niets gekopieerd — geen open plekken, of niemand van vorige week past."
           : `${res.filled} concept${res.filled === 1 ? "" : "en"} gekopieerd van vorige week op ${res.matchedShifts} dienst${res.matchedShifts === 1 ? "" : "en"} — controleer en publiceer.`) +
-          passedOverText(res.passedOver),
+          passedOverText(res.passedOver) +
+          emptyPlacesText(res.empty),
       );
       router.refresh();
     });

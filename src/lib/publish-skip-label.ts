@@ -1,6 +1,8 @@
 /** What the office reads after a week was published, confirmed or planned by a program. */
 import type { Finding } from "@/lib/domain/placement-guard";
-import type { PassedOver } from "@/lib/domain/roster-autofill";
+import type { EmptyPlace, PassedOver } from "@/lib/domain/roster-autofill";
+import { formatDutchDay, formatDutchTime } from "@/lib/dutch-time";
+import { formatChefRole } from "@/lib/labels";
 
 /** " 3 overgeslagen (Naam, Naam: reden; Naam: reden)." Each reason once. Empty without rows. */
 export function namedRows(rows: { chefName: string; label: string }[], what: string): string {
@@ -55,4 +57,18 @@ export function passedOverText(passedOver: PassedOver): string {
   const reasons = [...counts].sort((a, b) => b[1] - a[1]);
   const why = reasons.length === 1 ? reasons[0]![0] : reasons.map(([text, n]) => `${n} ${text}`).join(", ");
   return ` ${all} ${all === 1 ? "chef" : "chefs"} overgeslagen: ${why}.`;
+}
+
+/** "vrijdag 8 januari om 18:00 bij Hotel A". */
+export const placeInWords = ({ client, startsAt }: { client: string; startsAt: Date }): string =>
+  `${formatDutchDay(startsAt, { weekday: "long", day: "numeric", month: "long" })} om ${formatDutchTime(startsAt)} bij ${client}`;
+
+/** " Leeg: vrijdag 8 januari om 18:00 bij Hotel A, 2 x Sous-chef. Dichtstbij: Sofie (te weinig rust)." Empty without any. */
+export function emptyPlacesText(empty: EmptyPlace[], most = 3): string {
+  const lines = empty.slice(0, most).map((place) => {
+    const closest = place.closest.map(({ chefName, why }) => `${chefName} (${why})`).join(" en ");
+    return ` Leeg: ${placeInWords(place)}, ${place.open} x ${formatChefRole(place.role)}.${closest && ` Dichtstbij: ${closest}.`}`;
+  });
+  const rest = empty.length - lines.length;
+  return lines.join("") + (rest > 0 ? ` En nog ${rest} ${rest === 1 ? "dienst" : "diensten"} met een lege plek.` : "");
 }
