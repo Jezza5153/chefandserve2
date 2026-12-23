@@ -9,7 +9,7 @@
  * those; this stays generic so new sections need no migration.
  */
 
-import { eq } from "drizzle-orm";
+import { eq, sql } from "drizzle-orm";
 
 import { db } from "@/lib/db/client";
 import { recordAuditFromRequest } from "@/lib/audit";
@@ -53,22 +53,19 @@ export async function getRosterSettings(userId: string): Promise<ResolvedRosterS
   };
 }
 
-/** Merge a patch into the employee's roster settings + audit. */
+/** Merge a patch into the employee's roster settings + audit. One statement: what another tab saves stays. */
 export async function saveRosterSettings(args: {
   userId: string;
   patch: StoredRosterSettings;
 }): Promise<void> {
-  const prefs = await loadPrefs(args.userId);
-  const next: PrefsShape = {
-    ...prefs,
-    roster: { ...(prefs.roster ?? {}), ...args.patch },
-  };
+  const saved = sql`${userSettings.prefs}`;
+  const roster = sql`coalesce(${saved}->'roster', '{}') || (excluded.prefs->'roster')`;
   await db
     .insert(userSettings)
-    .values({ userId: args.userId, prefs: next as never })
+    .values({ userId: args.userId, prefs: { roster: args.patch } satisfies PrefsShape })
     .onConflictDoUpdate({
       target: userSettings.userId,
-      set: { prefs: next as never, updatedAt: new Date() },
+      set: { prefs: sql`${saved} || jsonb_build_object('roster', ${roster})`, updatedAt: new Date() },
     });
   await recordAuditFromRequest({
     userId: args.userId,

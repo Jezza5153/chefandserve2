@@ -65,6 +65,9 @@ export async function logError(args: {
   `;
 }
 
+/** Nobody can switch these off for themselves. */
+const CANNOT_BE_OFF = ["privacy_request", "error_critical"];
+
 /**
  * Who at the office gets the mail about an event: recipientsFor() of src/lib/notifications.ts in
  * SQL, for the events that workers mail about. Change both. Empty: switched off on
@@ -76,27 +79,42 @@ export async function officeRecipients(event: string): Promise<string[]> {
 
   const chosen = cleanAddresses(route?.recipients ?? []);
   const left = await sql`SELECT lower(email) AS email FROM users WHERE status = 'disabled' AND lower(email) = ANY(${chosen})`;
-  const working = chosen.filter((address) => !left.some((user) => user.email === address));
-  if (working.length > 0) return working;
+  const list = chosen.filter((address) => !left.some((user) => user.email === address));
 
   const technical = event === "error_critical";
-  for (const role of technical ? ["super_admin", "owner"] : ["owner"]) {
-    const people = await sql`
-      SELECT email FROM users u
-      WHERE status = 'active' AND EXISTS (
-        SELECT 1 FROM user_roles ur JOIN roles r ON r.id = ur.role_id WHERE ur.user_id = u.id AND r.key = ${role}
-      )
-      ORDER BY created_at, id
-    `;
-    if (people.length > 0) return cleanAddresses(people.map((person) => person.email));
-  }
+  const legal = event === "privacy_request";
+  let owners = await activeWithRole(technical ? ["super_admin"] : legal ? ["owner", "super_admin"] : ["owner"]);
+  if (owners.length === 0) owners = await activeWithRole(["owner"]);
+
+  // Who has it on, and otherwise the owners, who has it on first: somebody always gets it.
+  const off = CANNOT_BE_OFF.includes(event)
+    ? []
+    : await sql`
+        SELECT lower(u.email) AS email FROM notification_prefs p JOIN users u ON u.id = p.user_id
+        WHERE p.prefs @> jsonb_build_object(${event}::text, false)
+      `;
+  const on = (people: string[]) => people.filter((address) => !off.some((user) => user.email === address));
+  const people = [on(list), on(owners), owners, list].find((some) => some.length > 0);
+  if (people) return people;
 
   const { MAARTEN_EMAIL, JEZZA_EMAIL } = process.env;
-  const fromSettings = cleanAddresses([technical ? JEZZA_EMAIL : MAARTEN_EMAIL]);
+  const fromSettings = cleanAddresses(technical ? [JEZZA_EMAIL] : legal ? [MAARTEN_EMAIL, JEZZA_EMAIL] : [MAARTEN_EMAIL]);
   if (fromSettings.length === 0) {
     await logError({ message: `Niemand op kantoor krijgt de mail "${event}": er is geen ontvanger en geen actieve eigenaar` });
   }
   return fromSettings;
+}
+
+/** Addresses of the active accounts with one of these roles, longest known first. */
+async function activeWithRole(roles: string[]): Promise<string[]> {
+  const people = await sql`
+    SELECT email FROM users u
+    WHERE status = 'active' AND EXISTS (
+      SELECT 1 FROM user_roles ur JOIN roles r ON r.id = ur.role_id WHERE ur.user_id = u.id AND r.key = ANY(${roles})
+    )
+    ORDER BY created_at, id
+  `;
+  return cleanAddresses(people.map((person) => person.email));
 }
 
 function cleanAddresses(addresses: (string | undefined)[]): string[] {

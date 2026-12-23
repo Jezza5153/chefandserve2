@@ -3,6 +3,7 @@
  *
  *   recipientsFor(event)  mail addresses
  *   officeUserIds(event)  the same people as accounts, for the bell
+ *   whoWants(event, ids)  for a list that comes from somewhere else
  *   firstOwner()          one person, for work done in somebody's name
  *
  * Admin sets the people per event on /admin/system/notifications. Nobody set: every active owner
@@ -10,13 +11,16 @@
  * from the settings are used. Never look an owner up by MAARTEN_EMAIL: the login address can be
  * changed in the app, and the setting does not change with it.
  *
+ * Everybody can switch an event off for themselves on /admin/account/instellingen. `whoHears` says
+ * what that does. Only admin can switch an event off for everybody.
+ *
  * The workers have the same rule in SQL: officeRecipients() in workers/_lib.ts. Change both.
  */
 
 import { and, asc, eq, inArray, sql } from "drizzle-orm";
 
 import { db } from "@/lib/db/client";
-import { errorLog, notificationRoutes, roles, userRoles, users } from "@/lib/db/schema";
+import { errorLog, notificationPrefs, notificationRoutes, roles, userRoles, users } from "@/lib/db/schema";
 import { isValidEmail } from "@/lib/forms/validation";
 import { createNotification, type CreateNotificationArgs } from "@/lib/integrations/notifications";
 
@@ -41,6 +45,31 @@ export type NotificationEvent =
 type Route = {
   recipients: string[];
   enabled: boolean;
+};
+
+/** Nobody can switch these off for themselves. The settings page gives the reason. */
+export const CANNOT_BE_OFF: Partial<Record<NotificationEvent, string>> = {
+  privacy_request: "Dit kun je niet uitzetten: een privacyverzoek moet volgens de wet binnen een maand beantwoord zijn.",
+  error_critical: "Dit kun je niet uitzetten: door een storing kunnen ook andere berichten wegblijven.",
+};
+
+type Way = "mail" | "bell";
+
+/** How the office hears it. Follows the code that sends: change it along with that. */
+const WAYS: Record<NotificationEvent, Way[]> = {
+  chef_submission_received: ["mail"],
+  client_submission_received: ["mail"],
+  client_portal_request: ["mail", "bell"],
+  weekly_digest: ["mail"],
+  error_critical: ["mail", "bell"],
+  hours_signed: ["mail"],
+  hours_admin_force_approve_needed: ["mail"],
+  privacy_request: ["mail"],
+  chef_request: ["bell"],
+  shift_alert: ["bell"],
+  client_signal: ["bell"],
+  inbound_message: ["bell"],
+  assistant_alert: ["bell"],
 };
 
 const CACHE_TTL_MS = 60 * 1000;
@@ -124,8 +153,38 @@ async function logNobody(event: NotificationEvent): Promise<void> {
     .catch(() => {});
 }
 
-/** Who gets the mail about an event right now, and whether admin has it switched on. */
-export async function routeFor(event: NotificationEvent): Promise<Route> {
+/** Everybody an event can go to, before their own switches count: addresses for a mail, account ids for the bell. */
+type Audience = {
+  /** False: admin switched it off for everybody. */
+  enabled: boolean;
+  /** The people somebody chose. Empty: it goes to the owners. */
+  list: string[];
+  /** The owners, or the super admins for a technical event. */
+  owners: string[];
+};
+
+/**
+ * Who of them hears it: who has it on, and otherwise the owners, who has it on first. A switch never
+ * leaves a message without a reader.
+ */
+function whoHears({ list, owners }: Omit<Audience, "enabled">, off: Set<string>): string[] {
+  const on = (people: string[]) => people.filter((person) => !off.has(person));
+  return [on(list), on(owners), owners, list].find((people) => people.length > 0) ?? [];
+}
+
+/** The ids and addresses of everybody who switched this event off. */
+async function switchedOff(event: NotificationEvent): Promise<Set<string>> {
+  if (CANNOT_BE_OFF[event]) return new Set();
+  const rows = await db
+    .select({ id: users.id, email: users.email })
+    .from(notificationPrefs)
+    .innerJoin(users, eq(users.id, notificationPrefs.userId))
+    .where(sql`${notificationPrefs.prefs} @> ${JSON.stringify({ [event]: false })}::jsonb`);
+  return new Set(rows.flatMap((user) => [user.id, user.email.toLowerCase()]));
+}
+
+/** What admin saved for an event, from memory for a minute. */
+async function savedRoute(event: NotificationEvent): Promise<Route | null> {
   let known = cache.get(event);
   if (!known || Date.now() - known.cachedAt >= CACHE_TTL_MS) {
     const [row] = await db
@@ -139,11 +198,35 @@ export async function routeFor(event: NotificationEvent): Promise<Route> {
     known = { row: row ?? null, cachedAt: Date.now() };
     cache.set(event, known);
   }
-  const enabled = known.row?.enabled ?? true;
-  const chosen = await chosenAddresses(known.row?.recipients ?? []);
-  if (chosen.length > 0) return { recipients: chosen, enabled };
-  const people = cleanAddresses((await fallbackPeople(event)).map((p) => p.email));
-  return { recipients: people.length > 0 ? people : settingsFallback(event), enabled };
+  return known.row;
+}
+
+/** A chosen address without an active account at the office cannot have a bell. */
+async function accountIds(addresses: string[]): Promise<string[]> {
+  if (addresses.length === 0) return [];
+  const accounts = await db
+    .select({ id: users.id })
+    .from(users)
+    .where(and(eq(users.status, "active"), eq(users.kind, "internal"), inArray(sql`lower(${users.email})`, addresses)))
+    .orderBy(asc(users.createdAt), asc(users.id));
+  return accounts.map((user) => user.id);
+}
+
+async function audience(event: NotificationEvent, way: Way): Promise<Audience> {
+  const [route, people] = await Promise.all([savedRoute(event), fallbackPeople(event)]);
+  const enabled = route?.enabled ?? true;
+  const chosen = await chosenAddresses(route?.recipients ?? []);
+  const owners = cleanAddresses(people.map((p) => p.email));
+  const list = chosen.length > 0 || owners.length > 0 ? chosen : settingsFallback(event);
+  return way === "mail"
+    ? { enabled, list, owners }
+    : { enabled, list: await accountIds(list), owners: people.map((p) => p.id) };
+}
+
+/** Who gets the mail about an event right now, and whether admin has it switched on. */
+export async function routeFor(event: NotificationEvent): Promise<Route> {
+  const [to, off] = await Promise.all([audience(event, "mail"), switchedOff(event)]);
+  return { recipients: whoHears(to, off), enabled: to.enabled };
 }
 
 /** Invalidate the cache for a specific event (or all). Used by the admin UI. */
@@ -152,12 +235,17 @@ export function invalidateCache(event?: NotificationEvent): void {
   else cache.clear();
 }
 
+/** Nobody when admin switched it off: then the caller sends nothing. */
+async function peopleOf(event: NotificationEvent, to: Audience): Promise<string[]> {
+  if (!to.enabled) return [];
+  const people = whoHears(to, await switchedOff(event));
+  if (people.length === 0) await logNobody(event);
+  return people;
+}
+
 /** Mail addresses for an event. Empty when admin switched it off: then the caller sends nothing. */
 export async function recipientsFor(event: NotificationEvent): Promise<string[]> {
-  const { enabled, recipients } = await routeFor(event);
-  if (!enabled) return [];
-  if (recipients.length === 0) await logNobody(event);
-  return recipients;
+  return peopleOf(event, await audience(event, "mail"));
 }
 
 /**
@@ -165,21 +253,16 @@ export async function recipientsFor(event: NotificationEvent): Promise<string[]>
  * account cannot have a bell: when that leaves nobody, the owners get it.
  */
 export async function officeUserIds(event: NotificationEvent): Promise<string[]> {
-  const { enabled, recipients } = await routeFor(event);
-  if (!enabled) return [];
-  const chosen =
-    recipients.length > 0
-      ? await db
-          .select({ id: users.id })
-          .from(users)
-          .where(
-            and(eq(users.status, "active"), eq(users.kind, "internal"), inArray(sql`lower(${users.email})`, recipients)),
-          )
-          .orderBy(asc(users.createdAt), asc(users.id))
-      : [];
-  const people = chosen.length > 0 ? chosen : await fallbackPeople(event);
-  if (people.length === 0) await logNobody(event);
-  return people.map((p) => p.id);
+  return peopleOf(event, await audience(event, "bell"));
+}
+
+/**
+ * For accounts that are not chosen per event, such as everybody who may plan or the members of a
+ * mailbox: who of them has the event on. Nobody: the owners.
+ */
+export async function whoWants(event: NotificationEvent, userIds: string[]): Promise<string[]> {
+  const [people, off] = await Promise.all([fallbackPeople(event), switchedOff(event)]);
+  return whoHears({ list: userIds, owners: people.map((p) => p.id) }, off);
 }
 
 /** A message in the app for everybody on the route. True when at least one person has it. */
@@ -223,14 +306,7 @@ export const FORM_ROUTES: ReadonlyArray<{
   },
 ];
 
-/**
- * Recipients for a specific form's submissions. A `form:<slug>` route row wins
- * (respecting its enabled flag); otherwise fall back to the generic event.
- */
-export async function recipientsForForm(
-  slug: string,
-  fallbackEvent: NotificationEvent,
-): Promise<string[]> {
+async function formAudience(slug: string, fallbackEvent: NotificationEvent): Promise<Audience> {
   const [row] = await db
     .select({
       recipients: notificationRoutes.recipients,
@@ -239,13 +315,71 @@ export async function recipientsForForm(
     .from(notificationRoutes)
     .where(eq(notificationRoutes.event, `form:${slug}`))
     .limit(1);
-  if (row) {
-    if (!row.enabled) return []; // explicitly muted for this form
-    const chosen = await chosenAddresses(row.recipients);
-    if (chosen.length > 0) return chosen; // per-form override
-    // enabled but empty → no real override; use the generic route below.
-  }
-  return recipientsFor(fallbackEvent);
+  const general = await audience(fallbackEvent, "mail");
+  if (!row) return general;
+  if (!row.enabled) return { ...general, enabled: false }; // explicitly muted for this form
+  const chosen = await chosenAddresses(row.recipients);
+  // enabled but empty → no real override; use the generic route.
+  return chosen.length > 0 ? { ...general, enabled: true, list: chosen } : general;
+}
+
+/**
+ * Recipients for a specific form's submissions. A `form:<slug>` route row wins
+ * (respecting its enabled flag); otherwise fall back to the generic event. The
+ * switch somebody has for that event counts for the form too.
+ */
+export async function recipientsForForm(
+  slug: string,
+  fallbackEvent: NotificationEvent,
+): Promise<string[]> {
+  return peopleOf(fallbackEvent, await formAudience(slug, fallbackEvent));
+}
+
+export type OwnEvent = {
+  event: NotificationEvent;
+  /** On the list of the event itself: everything about it goes to them as long as they leave it on. */
+  listed: boolean;
+  /** Not on that list, but chosen for these forms: only those go to them. */
+  forms: string[];
+  /** Their own switch. */
+  on: boolean;
+  /** Goes to them with the switch off too: nobody else has it on. */
+  evenWhenOff: boolean;
+};
+
+/**
+ * What one person hears, for the page with their own switches. The answer comes from the lists that
+ * are used for sending. What reaches somebody through `whoWants` is not in it.
+ */
+export async function eventsOf(userId: string): Promise<OwnEvent[]> {
+  const [user] = await db.select({ email: users.email }).from(users).where(eq(users.id, userId));
+  const me = [userId, ...(user ? [user.email.toLowerCase()] : [])];
+  return Promise.all(
+    ALL_EVENTS.map(async (event) => {
+      const off = await switchedOff(event);
+      const [lists, forms] = await Promise.all([
+        Promise.all(WAYS[event].map((way) => audience(event, way))),
+        Promise.all(
+          FORM_ROUTES.filter((form) => form.fallback === event).map(async ({ slug, label }) => ({
+            label,
+            to: await formAudience(slug, event),
+          })),
+        ),
+      ]);
+      const reaches = (to: Audience, whoIsOff: Set<string>) =>
+        to.enabled && whoHears(to, whoIsOff).some((person) => me.includes(person));
+      const withMeOn = new Set([...off].filter((person) => !me.includes(person)));
+      const withMeOff = new Set([...off, ...me]);
+      const listed = lists.some((to) => reaches(to, withMeOn));
+      return {
+        event,
+        listed,
+        forms: listed ? [] : forms.filter(({ to }) => reaches(to, withMeOn)).map(({ label }) => label),
+        on: !off.has(userId),
+        evenWhenOff: [...lists, ...forms.map(({ to }) => to)].some((to) => reaches(to, withMeOff)),
+      };
+    }),
+  );
 }
 
 export const ALL_EVENTS: NotificationEvent[] = [
@@ -274,7 +408,7 @@ export const EVENT_LABELS: Record<NotificationEvent, string> = {
   hours_admin_force_approve_needed: "Klant 10 dagen overtijd — admin actie nodig",
   privacy_request: "Privacyverzoek ontvangen (AVG)",
   chef_request: "In de app: chef vraagt vrij, declareert of stuurt een factuur",
-  shift_alert: "In de app: bericht van een chef rond een dienst, verlopen voorstel, dienst blijft open of chef lang stil",
+  shift_alert: "In de app: vraag, interesse of melding van een chef bij een dienst, verlopen voorstel, dienst blijft open of chef lang stil",
   client_signal: "In de app: gegevens van klant of chef klaar of onvolledig, lage beoordeling, opvallende uren",
   inbound_message: "In de app: mail van een chef of klant, als niemand de inbox beheert",
   assistant_alert: "In de app: assistent gepauzeerd of budget bijna op",

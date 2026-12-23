@@ -27,7 +27,16 @@ import { createLowRatingFollowUp } from "@/lib/domain/rating-follow-up";
 import { askAboutOpenShift, claimEmergencyShift, expressInterest } from "@/lib/domain/shift-interests";
 import { recordShiftSignal } from "@/lib/domain/shift-signals";
 import { env } from "@/lib/env";
-import { invalidateCache, officeUserIds, recipientsFor, recipientsForForm } from "@/lib/notifications";
+import { setPref } from "@/lib/integrations/prefs";
+import {
+  ALL_EVENTS,
+  invalidateCache,
+  officeUserIds,
+  recipientsFor,
+  recipientsForForm,
+  whoWants,
+  type NotificationEvent,
+} from "@/lib/notifications";
 
 import { useDatabase } from "../_support/db";
 import { makeJob, makeShift, makeUser } from "../_support/factories";
@@ -55,6 +64,10 @@ async function withRole(key: string, ...people: Partial<typeof users.$inferInser
 const route = (event: string, recipients: string[], enabled = true) =>
   db.insert(notificationRoutes).values({ event, recipients, enabled });
 const problems = () => db.select().from(errorLog);
+/** These people switch the events off for themselves. */
+async function off(events: string | string[], ...people: { id: string }[]) {
+  for (const { id } of people) for (const eventKey of [events].flat()) await setPref({ userId: id, eventKey, enabled: false });
+}
 const quiet = (t: TestContext) => t.mock.method(console, "error", () => {});
 
 /* ----- who ------------------------------------------------------------------- */
@@ -146,6 +159,97 @@ test("no accounts at all: the address from the settings; not that either: a logg
   assert.match(logged[0]!.message, /Niemand op kantoor.*Klant dient verzoek in/);
 });
 
+/* ----- somebody does not want to hear it --------------------------------------- */
+
+test("switched off by one owner: the mail and the bell go to the other, and back on again to both", async () => {
+  const [a, b] = await withRole("owner", {}, {});
+  await off("client_portal_request", a!);
+  assert.deepEqual(await recipientsFor("client_portal_request"), [b!.email]);
+  assert.deepEqual(await officeUserIds("client_portal_request"), [b!.id]);
+  assert.deepEqual(await recipientsFor("hours_signed"), [a!.email, b!.email], "another event stays as it was");
+
+  await setPref({ userId: a!.id, eventKey: "client_portal_request", enabled: true });
+  assert.deepEqual(await officeUserIds("client_portal_request"), [a!.id, b!.id]);
+});
+
+test("switched off by every owner: all of them hear it", async () => {
+  const [a, b] = await withRole("owner", {}, {});
+  await off(["client_portal_request", "shift_alert"], a!, b!);
+  assert.deepEqual(await recipientsFor("client_portal_request"), [a!.email, b!.email]);
+  assert.deepEqual(await officeUserIds("shift_alert"), [a!.id, b!.id]);
+  assert.equal((await problems()).length, 0);
+});
+
+test("the only owner who had it on leaves: the other one hears it again", async () => {
+  const [a, b] = await withRole("owner", {}, {});
+  await off(["client_portal_request", "shift_alert"], a!);
+  await db.update(users).set({ status: "disabled" }).where(eq(users.id, b!.id));
+  assert.deepEqual(await recipientsFor("client_portal_request"), [a!.email]);
+  assert.deepEqual(await officeUserIds("shift_alert"), [a!.id]);
+});
+
+test("switched off by everybody who was chosen: the owners hear it, who has it on first", async () => {
+  const [a, b] = await withRole("owner", {}, {});
+  const planner = await makeUser({ status: "active", email: "planner@test.invalid" });
+  await route("client_portal_request", ["planner@test.invalid"]);
+  await off("client_portal_request", planner);
+  assert.deepEqual(await recipientsFor("client_portal_request"), [a!.email, b!.email]);
+  assert.deepEqual(await officeUserIds("client_portal_request"), [a!.id, b!.id]);
+
+  await off("client_portal_request", a!);
+  assert.deepEqual(await recipientsFor("client_portal_request"), [b!.email]);
+  assert.deepEqual(await officeUserIds("client_portal_request"), [b!.id]);
+});
+
+test("switched off by the only person there is, without an owner: that person hears it", async () => {
+  const planner = await makeUser({ status: "active", email: "planner@test.invalid" });
+  await route("client_portal_request", ["planner@test.invalid"]);
+  await off("client_portal_request", planner);
+  assert.deepEqual(await recipientsFor("client_portal_request"), ["planner@test.invalid"]);
+  assert.deepEqual(await officeUserIds("client_portal_request"), [planner.id]);
+});
+
+test("an address without an account has no switch: the mail goes there, the bell to an owner who has it on", async () => {
+  const [a, b] = await withRole("owner", {}, {});
+  await makeUser({ status: "active", email: "planner@test.invalid" }).then((planner) => off("client_portal_request", planner, a!));
+  await route("client_portal_request", ["Planner@test.invalid", "extern@test.invalid"]);
+  assert.deepEqual(await recipientsFor("client_portal_request"), ["extern@test.invalid"]);
+  assert.deepEqual(await officeUserIds("client_portal_request"), [b!.id]);
+});
+
+test("a privacy request and a serious fault cannot be switched off", async () => {
+  const [owner] = await withRole("owner", {});
+  const [a, b] = await withRole("super_admin", {}, {});
+  await off(["privacy_request", "error_critical"], owner!, a!);
+  assert.deepEqual(await recipientsFor("privacy_request"), [owner!.email, a!.email, b!.email]);
+  assert.deepEqual(await recipientsFor("error_critical"), [a!.email, b!.email]);
+  assert.deepEqual(await officeUserIds("error_critical"), [a!.id, b!.id]);
+});
+
+test("the switch for an event counts for the form that goes with it", async () => {
+  const [a, b] = await withRole("owner", {}, {});
+  const planner = await makeUser({ status: "active", email: "planner@test.invalid" });
+  const contact = () => recipientsForForm("contact", "client_submission_received");
+  await route("form:contact", ["planner@test.invalid"]);
+  await route("client_submission_received", [], false);
+  await off("client_submission_received", a!);
+  assert.deepEqual(await contact(), ["planner@test.invalid"]);
+  await off("client_submission_received", planner);
+  assert.deepEqual(await contact(), [b!.email], "also when the event itself is off for everybody");
+  await db.update(notificationRoutes).set({ enabled: false }).where(eq(notificationRoutes.event, "form:contact"));
+  assert.deepEqual(await contact(), []);
+});
+
+test("people who are not chosen per event: who has it on, and otherwise the owners", async () => {
+  const [owner] = await withRole("owner", {});
+  const [a, b] = await withRole("planner", {}, {});
+  assert.deepEqual(await whoWants("shift_alert", [a!.id, b!.id]), [a!.id, b!.id]);
+  await off("shift_alert", a!);
+  assert.deepEqual(await whoWants("shift_alert", [a!.id, b!.id]), [b!.id]);
+  await off("shift_alert", b!);
+  assert.deepEqual(await whoWants("shift_alert", [a!.id, b!.id]), [owner!.id]);
+});
+
 /* ----- the workers ------------------------------------------------------------ */
 
 const inactive = [{ status: "disabled" }, { status: "invited" }] as const;
@@ -172,12 +276,34 @@ const situations: Record<string, () => Promise<unknown>> = {
     await withRole("owner", {});
     for (const event of ["weekly_digest", "error_critical"]) await route(event, ["extern@test.invalid"], false);
   },
+  "one of two owners and one of two super admins do not want it": async () => {
+    for (const role of ["owner", "super_admin"]) await off(ALL_EVENTS, (await withRole(role, {}, {}))[0]!);
+  },
+  "one of two owners does not want one of the events, and once switched off something that is gone now": async () =>
+    off(["weekly_digest", "long_gone"], (await withRole("owner", {}, {}))[0]!),
+  "the owner who had it on has left": async () => off(ALL_EVENTS, (await withRole("owner", {}, { status: "disabled" }))[0]!),
+  "no owner wants it": async () => off(ALL_EVENTS, ...(await withRole("owner", {}, {}))),
+  "nobody who was chosen wants it, and one owner neither": async () => {
+    const [a] = await withRole("owner", {}, {});
+    await off(ALL_EVENTS, a!, await makeUser({ status: "active", email: "planner@test.invalid" }));
+    for (const event of ALL_EVENTS) await route(event, ["Planner@test.invalid"]);
+  },
+  "one of the chosen people does not want it": async () => {
+    await withRole("owner", {});
+    await off(ALL_EVENTS, await makeUser({ status: "active", email: "planner@test.invalid" }));
+    for (const event of ALL_EVENTS) await route(event, ["planner@test.invalid", "extern@test.invalid"]);
+  },
+  "the only person does not want it, and there is no owner": async () => {
+    await off(ALL_EVENTS, await makeUser({ status: "active", email: "planner@test.invalid" }));
+    for (const event of ALL_EVENTS) await route(event, ["planner@test.invalid"]);
+  },
 };
 
 for (const [what, happens] of Object.entries(situations)) {
   test(`${what}: a mail from a worker goes to the same people as a mail from the app`, async () => {
     await happens();
-    for (const event of ["weekly_digest", "error_critical", "hours_admin_force_approve_needed"] as const) {
+    // The last one is an event that was added on one side only.
+    for (const event of [...ALL_EVENTS, "brand_new" as NotificationEvent]) {
       assert.deepEqual(await officeRecipients(event), await recipientsFor(event), event);
     }
   });
@@ -202,14 +328,19 @@ const READY = {
   bsnEncrypted: "x", ibanEncrypted: "x", bankAccountHolderName: "Test",
   idType: "passport", idNumberEncrypted: "x", idExpiresAt: "2099-01-01",
 } satisfies Partial<typeof chefs.$inferInsert>;
+/** Only such a chef sends invoices. */
+const worksAsZzp = (chef: { id: string }) => db.update(chefs).set({ employmentType: "zzp" }).where(eq(chefs.id, chef.id));
 const news: Record<string, (job: Job) => Promise<unknown>> = {
   "a chef asks for time off": ({ chef, userId }) =>
     createVacationRequest({ chefId: chef.id, requestedBy: userId, kind: "time_off", startDate: DAY }),
   "a chef claims a cost": ({ chef, userId }) =>
     createExpenseClaim({ chefId: chef.id, requestedBy: userId, category: "parkeren", amountCents: 500 }),
-  "a chef sends an invoice": ({ chef, userId }) =>
-    createChefInvoice({ chefId: chef.id, actorUserId: userId, amountCents: 50_000, submit: true }),
+  "a chef sends an invoice": async ({ chef, userId }) => {
+    await worksAsZzp(chef);
+    return createChefInvoice({ chefId: chef.id, actorUserId: userId, amountCents: 50_000, submit: true });
+  },
   "a chef sends a saved invoice": async ({ chef, userId }) => {
+    await worksAsZzp(chef);
     const saved = await createChefInvoice({ chefId: chef.id, actorUserId: userId, amountCents: 50_000, submit: false });
     return submitChefInvoice({ id: saved.id!, chefId: chef.id, actorUserId: userId });
   },
@@ -280,6 +411,19 @@ test("a chef who cannot start also reaches the phone of every owner", async (t) 
   const owners = await when(t, "a chef cannot start");
   const phones = (await db.select().from(integrationOutbox)).map((o) => (o.payloadJson as { userId: string }).userId);
   assert.deepEqual(phones.sort(), owners.sort());
+});
+
+test("a chef who cannot start does not reach the owner who switched that off", async (t) => {
+  const { SHIFT_SIGNALS_ENABLED } = env;
+  env.SHIFT_SIGNALS_ENABLED = "true";
+  t.after(() => void (env.SHIFT_SIGNALS_ENABLED = SHIFT_SIGNALS_ENABLED));
+  const [a, b] = await withRole("owner", {}, {});
+  await off("shift_alert", a!);
+  const { chef, placement } = await makeJob();
+  await recordShiftSignal({ chefId: chef.id, placementId: placement.id, kind: "kan_niet_starten" });
+  const phones = (await db.select().from(integrationOutbox)).map((o) => (o.payloadJson as { userId: string }).userId);
+  const bells = (await db.select().from(notifications)).map((n) => n.userId);
+  assert.deepEqual([phones, bells], [[b!.id], [b!.id]]);
 });
 
 test("with the bell for low ratings switched off the call still has to be made", async (t) => {
