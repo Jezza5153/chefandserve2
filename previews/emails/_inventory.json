@@ -32,7 +32,7 @@
   },
   {
     "name": "ChefWeekPlanningEmail",
-    "purpose": "Mail naar een chef wanneer de planner een week publiceert: alle diensten waarvoor kantoor een antwoord vraagt, met adres, contactpersoon en telefoon, plus een .ics-agendabijlage.",
+    "purpose": "Mail naar een chef wanneer de planner een week publiceert: alle diensten waarvoor kantoor een antwoord vraagt, met adres, plus een .ics-agendabijlage.",
     "audience": "chef",
     "trigger": "Planner publiceert een week (PR-PLANBORD-2) — publishDraftsForPeriod() in src/lib/domain/roster-publish.ts",
     "recipients": "chef.email",
@@ -46,8 +46,6 @@
           "klant": "Hotel Voorbeeld",
           "role": "Souschef",
           "location": "Voorbeeldstraat 12, 1000 AA Amsterdam",
-          "contactName": "Eva van Dijk",
-          "contactPhone": "020 000 0001",
           "details": "Witte koksbuis meenemen, melden bij de personeelsingang"
         },
         {
@@ -55,8 +53,6 @@
           "klant": "Restaurant De Voorbeeld",
           "role": "Chef de partie",
           "location": "Voorbeeldkade 3, 1000 AA Amsterdam",
-          "contactName": "Thomas Visser",
-          "contactPhone": "020 000 0002",
           "details": "Tasting menu van 7 gangen, mise en place vanaf 16:00"
         }
       ],

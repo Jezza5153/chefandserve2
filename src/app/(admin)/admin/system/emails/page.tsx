@@ -65,6 +65,13 @@ const TEMPLATES: Array<{
       "Verstuurd naar de chef als kantoor een document afkeurt, met het soort document en de reden. Alleen als berichten over documenten aan staan.",
   },
   {
+    key: "hours-corrected",
+    label: "Uren gecorrigeerd → chef en klant",
+    subject: "Je uren zijn gecorrigeerd: zondag 14 juni 2026",
+    description:
+      "Verstuurd als kantoor goedgekeurde uren corrigeert: naar de chef met zijn eigen vergoeding, naar de klant met zijn eigen bedrag. Dit is de mail aan de chef.",
+  },
+  {
     key: "invoice",
     label: "Factuur → klant",
     subject: "Factuur 2026-0012, ordernummer PO-4711 — te voldoen vóór 15 juli 2026",

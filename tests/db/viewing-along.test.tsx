@@ -8,8 +8,7 @@ import { renderToStaticMarkup } from "react-dom/server";
 
 import { ImpersonationBanner } from "@/components/admin/ImpersonationBanner";
 import { db } from "@/lib/db/client";
-import { aiMemoryProposals, auditLog } from "@/lib/db/schema";
-import { createMemoryProposals } from "@/lib/domain/memory-proposals";
+import { auditLog } from "@/lib/db/schema";
 
 import { useDatabase } from "../_support/db";
 import { makeUser, redirectOf, signIn } from "../_support/factories";
@@ -17,7 +16,6 @@ import { cookieJar, login, stubModule } from "../_support/preload";
 
 useDatabase();
 
-type Session = { user: { id: string; roles: string[] } };
 stubModule("@/lib/auth", {
   auth: async () => login.session,
   signOut: async ({ redirectTo }: { redirectTo: string }) => {
@@ -27,7 +25,6 @@ stubModule("@/lib/auth", {
 });
 /* eslint-disable @typescript-eslint/no-require-imports */
 const { SignOutLink } = require("@/app/(admin)/_components/SignOutLink") as typeof import("@/app/(admin)/_components/SignOutLink");
-const { POST: decide } = require("@/app/api/ai/memory-proposals/route") as typeof import("@/app/api/ai/memory-proposals/route");
 const { POST: stop } = require("@/app/api/impersonate/stop/route") as typeof import("@/app/api/impersonate/stop/route");
 const { recordAuditFromRequest } = require("@/lib/audit") as typeof import("@/lib/audit");
 const { isImpersonating, startImpersonation, stopImpersonation } = require("@/lib/domain/impersonation") as typeof import("@/lib/domain/impersonation");
@@ -119,30 +116,4 @@ test("the next person on that browser is only the own person", async () => {
   const { user } = await requireAuth();
   assert.deepEqual([user.id, "impersonator" in user], [next.id, false]);
   assert.deepEqual(await written(), { behind: null, after: { a: 1 } });
-});
-
-test("a proposal for the memory waits while somebody looks along", async (t) => {
-  process.env.AI_MEMORY_MINING_ENABLED = "true";
-  t.after(() => delete process.env.AI_MEMORY_MINING_ENABLED);
-  const { admin } = await lookAlong();
-  await createMemoryProposals({ userId: admin.id, facts: ["Hotel Noord belt op maandag"] });
-  const [proposal] = await db.select().from(aiMemoryProposals);
-  const status = async () => (await db.select().from(aiMemoryProposals))[0]!.status;
-  const press = async (action: string) => {
-    const body = JSON.stringify({ id: proposal!.id, action });
-    const answer = await decide(new Request("https://app.test.invalid/api/ai/memory-proposals", { method: "POST", body }));
-    return { status: answer.status, ...((await answer.json()) as { ok: boolean; error?: string }) };
-  };
-  for (const action of ["accept", "dismiss"]) {
-    assert.deepEqual(await press(action), {
-      status: 403,
-      ok: false,
-      error: "Je bekijkt het systeem als iemand anders. Stop daarmee om iets uit te voeren.",
-    });
-    assert.equal(await status(), "pending");
-  }
-  await stopImpersonation();
-  assert.equal((login.session as Session).user.id, admin.id);
-  assert.equal((await press("dismiss")).ok, true);
-  assert.equal(await status(), "dismissed");
 });

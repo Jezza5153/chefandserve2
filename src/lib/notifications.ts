@@ -64,7 +64,7 @@ const WAYS: Record<NotificationEvent, Way[]> = {
   error_critical: ["mail", "bell"],
   hours_signed: ["mail"],
   hours_admin_force_approve_needed: ["mail"],
-  privacy_request: ["mail"],
+  privacy_request: ["mail", "bell"],
   chef_request: ["bell"],
   shift_alert: ["bell"],
   client_signal: ["bell"],
@@ -409,7 +409,7 @@ export const EVENT_LABELS: Record<NotificationEvent, string> = {
   privacy_request: "Privacyverzoek ontvangen (AVG)",
   chef_request: "In de app: chef vraagt vrij, declareert of stuurt een factuur",
   shift_alert: "In de app: vraag, interesse of melding van een chef bij een dienst, verlopen voorstel, dienst blijft open of chef lang stil",
-  client_signal: "In de app: gegevens van klant of chef klaar of onvolledig, lage beoordeling, opvallende uren, onbetaalde factuur waarover je zelf moet bellen",
+  client_signal: "In de app: gegevens van klant of chef klaar of onvolledig, lage beoordeling, opvallende uren, onbetaalde factuur waarover je zelf moet bellen, en de nachtcontrole van het geld (alleen voor wie facturen mag zien)",
   inbound_message: "In de app: mail van een chef of klant, als niemand de inbox beheert",
   assistant_alert: "In de app: assistent gepauzeerd of budget bijna op",
 };

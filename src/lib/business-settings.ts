@@ -109,13 +109,12 @@ export type DailyBriefingConfig = {
   channels: { app: boolean; email: boolean; whatsapp: boolean };
   /** Optional WhatsApp recipient (E.164) — used once the template is approved. */
   whatsappTo?: string;
-  /** Amsterdam day-key of the last successful send — the once-per-day dedup marker. */
+  /** Amsterdam day-key of the last send. Only the job writes it: that is what keeps it at one a day. */
   lastSentDate?: string;
 };
 
-/** Normalised daily-briefing config (defaults applied). Read by the cron + the settings UI. */
-export async function getDailyBriefingConfig(): Promise<DailyBriefingConfig> {
-  const v = await getSetting(SETTING_KEYS.dailyBriefing);
+/** The stored value with the defaults applied. */
+export function readDailyBriefing(v: Record<string, unknown>): DailyBriefingConfig {
   const ch = (v.channels as Record<string, unknown> | undefined) ?? {};
   return {
     enabled: v.enabled === true,
@@ -124,6 +123,46 @@ export async function getDailyBriefingConfig(): Promise<DailyBriefingConfig> {
     whatsappTo: typeof v.whatsappTo === "string" ? v.whatsappTo : undefined,
     lastSentDate: typeof v.lastSentDate === "string" ? v.lastSentDate : undefined,
   };
+}
+
+/** Normalised daily-briefing config. Read by the cron + the settings UI. */
+export async function getDailyBriefingConfig(): Promise<DailyBriefingConfig> {
+  return readDailyBriefing(await getSetting(SETTING_KEYS.dailyBriefing));
+}
+
+/** What the settings page holds of it: "aan" or "uit" for every box, and the hour. */
+export type DailyBriefingForm = Record<"enabled" | "app" | "email" | "whatsapp", "aan" | "uit"> & { hour: number };
+
+const onOff = (on: boolean) => (on ? "aan" : "uit");
+export const dailyBriefingForm = ({ enabled, hour, channels }: DailyBriefingConfig): DailyBriefingForm => ({
+  enabled: onOff(enabled),
+  hour,
+  app: onOff(channels.app),
+  email: onOff(channels.email),
+  whatsapp: onOff(channels.whatsapp),
+});
+
+/** Saves only what differs from `opened`, the form as the page showed it. */
+export async function setDailyBriefing(form: DailyBriefingForm, userId: string, opened: DailyBriefingForm): Promise<FormSaved> {
+  const res = await saveSettingsForm({
+    key: SETTING_KEYS.dailyBriefing,
+    action: "business_settings.updated",
+    userId,
+    typed: form,
+    opened,
+    read: (stored) => dailyBriefingForm(readDailyBriefing(stored)),
+    write: (stored, { enabled, hour, ...boxes }) => ({
+      ...stored,
+      ...(enabled === undefined ? {} : { enabled: enabled === "aan" }),
+      ...(hour === undefined ? {} : { hour }),
+      channels: {
+        ...(stored.channels as object | undefined),
+        ...Object.fromEntries(Object.entries(boxes).map(([channel, box]) => [channel, box === "aan"])),
+      },
+    }),
+  });
+  invalidateSettingCache(SETTING_KEYS.dailyBriefing);
+  return res;
 }
 
 /* ---------- Money assumptions (CHEF-PR8 — owner-editable tax/wage table) ---- */

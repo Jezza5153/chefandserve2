@@ -14,6 +14,7 @@ import { clientChangeRequests, clients, integrationOutbox, shiftTemplates, users
 import { useDatabase } from "../_support/db";
 import { makeClient, makeUser, redirectOf, signIn } from "../_support/factories";
 import { mails } from "../_support/preload";
+import { show } from "./_chef-portal";
 
 useDatabase();
 
@@ -117,7 +118,7 @@ test("a login address that is in use is refused, and the office reads why", asyn
   assert.equal(mails.length, 0);
   assert.equal((await db.select().from(clientChangeRequests))[0]!.status, "pending");
   const query = Object.fromEntries(new URL(to, "https://x.test").searchParams);
-  assert.match(words(renderToStaticMarkup(await s.page(query))), /al in gebruik/);
+  assert.match(words(await show(await s.page(query))), /al in gebruik/);
 });
 
 test("a recurring shift: approving is a promise, in words the client knows", async () => {
@@ -137,7 +138,7 @@ test("a recurring shift: approving is a promise, in words the client knows", asy
   assert.match(mail, /We starten volgende week/);
 
   const query = Object.fromEntries(new URL(to, "https://x.test").searchParams);
-  const page = words(renderToStaticMarkup(await s.page(query)));
+  const page = words(await show(await s.page(query)));
   assert.match(page, /Er is nog niets veranderd/);
   assert.doesNotMatch(page, /Doorgevoerd|template:/);
 });

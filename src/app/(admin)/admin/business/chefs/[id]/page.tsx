@@ -23,6 +23,7 @@ import {
 import type { REFUSALS } from "@/lib/domain/chef-papers";
 import { bookedShifts, PERIOD_PROBLEMS, setChefDays, setPeriods } from "@/lib/domain/chef-availability";
 import { chefBasics, updateChefBasics } from "@/lib/domain/chef-edit";
+import { copyWhatWasTyped, readDossier } from "@/lib/domain/dossier-notes";
 import { isImpersonating } from "@/lib/domain/impersonation";
 import { originText } from "@/lib/domain/origin-label";
 import {
@@ -38,6 +39,7 @@ import {
 } from "@/lib/domain/chef-history";
 import { getChefDailySeries } from "@/lib/domain/metrics-history";
 import { buildChefTrends } from "@/lib/domain/chef-trends";
+import { countFailedCv, cvKeepsFailing, extractChefProfileFromCv } from "@/lib/ai/read-model/chef-cv-extract";
 import { chefPapers, missingFromChef, readinessFor } from "@/lib/ai/read-model/onboarding";
 import { getProfileCompleteness } from "@/lib/domain/profile-completeness";
 import { computeChefInzetbaarheid } from "@/lib/domain/chef-inzetbaarheid";
@@ -56,6 +58,7 @@ import {
   acceptSuggestion,
   dismissSuggestion,
   listPendingSuggestions,
+  writeCvSuggestions,
 } from "@/lib/domain/profile-suggestions";
 import { getChefAverageForAdmin, submitInternalRating } from "@/lib/domain/ratings";
 import { entityAuditTrail } from "@/lib/domain/audit-trail";
@@ -70,6 +73,11 @@ import {
   type Answer,
 } from "@/lib/portal-answers";
 import { r2IsConfigured } from "@/lib/r2";
+import { DossierNotes } from "@/components/dashboard/DossierNotes";
+import { OfficeFacts } from "@/components/dashboard/OfficeFacts";
+import { AnswerForm } from "@/components/forms/AnswerForm";
+import { btnSecondaryClass } from "@/components/forms/Fields";
+import { SubmitButton } from "@/components/forms/SubmitButton";
 import { DetailShell } from "@/components/ui/DetailShell";
 
 import { AnswerNote } from "../../AnswerNote";
@@ -103,6 +111,8 @@ const CHEF_ANSWERS = {
   days_blocked: { tone: "done", text: "Opgeslagen: de chef kan deze dagen niet werken." },
   days_freed: { tone: "done", text: "Opgeslagen: deze dagen zijn weer vrijgegeven." },
   days_same: { tone: "attention", text: "Er is niets veranderd: deze dagen stonden al zo." },
+  cv_read: { tone: "done", text: "Het cv is gelezen. Wat eruit kwam, staat onder 'AI-voorstellen uit CV'." },
+  cv_read_nothing: { tone: "attention", text: "Het cv is gelezen. Er stond niets nieuws in voor dit profiel." },
 } as const satisfies Record<string, Answer>;
 
 const chefUrl = (id: string, code: keyof typeof CHEF_ANSWERS) =>
@@ -121,6 +131,8 @@ export default async function ChefDetailPage({
 
   const chef = await db.query.chefs.findFirst({ where: eq(chefs.id, id) });
   if (!chef) notFound();
+  const by = { userId: session.user.id, rights: await effectivePermissionKeys(session) };
+  const dossier = await readDossier({ chefId: id }, chef.notes, by.rights);
 
   // PR-KLANT-5: rating summary (admin always sees full picture).
   const rating = await getChefAverageForAdmin(id);
@@ -153,7 +165,7 @@ export default async function ChefDetailPage({
     : null;
   const takenBy =
     sp.err === "login_taken" && chef.email && !chef.userId
-      ? await loginHolder(chef.email, await effectivePermissionKeys(session))
+      ? await loginHolder(chef.email, by.rights)
       : null;
 
   // PR-1.6: Chef 360 read model (hours from FINAL hours only · feedback from
@@ -222,6 +234,7 @@ export default async function ChefDetailPage({
     ...completeness.missingNiceToHave,
   ];
   const r2Ready = r2IsConfigured();
+  const cvFails = await cvKeepsFailing(id);
 
   // Inzetbaarheid (deployability) verdict — the top-of-page "kan deze chef de vloer
   // op?" answer. Pure re-presentation of the onboarding/completeness/reliability
@@ -311,6 +324,21 @@ export default async function ChefDetailPage({
     const res = await reopenChefDocument({ chefId: id, documentId, actorUserId: session.user.id });
     if (!res.ok) return res.error;
     redirect(chefUrl(id, "document_reopened"));
+  }
+
+  /** Reading by itself stopped after a few tries. Somebody who asks for it gets another one. */
+  async function readCvAgain(_previous: string | null): Promise<string> {
+    "use server";
+    const session = await requirePermission("chefs", "write");
+    if (await isImpersonating()) return CHEF_ANSWERS.viewing_as.text;
+    const extract = await extractChefProfileFromCv(id, { again: true });
+    if (!extract.ok) return extract.message;
+    const { written } = await writeCvSuggestions(id, extract, session.user.id).catch(async (err: unknown) => {
+      // The answer was paid for and is lost, so this was a try too.
+      await countFailedCv(id, extract.documentId);
+      throw err;
+    });
+    redirect(chefUrl(id, written > 0 ? "cv_read" : "cv_read_nothing"));
   }
 
   /* ---------- availability ------------------------------------ */
@@ -451,6 +479,7 @@ export default async function ChefDetailPage({
     const res = await updateChefBasics({ chefId: id, form: formData, opened, editorUserId: session.user.id });
     if (!res.ok) return res.error;
     await settleDataRequests(id);
+    await copyWhatWasTyped({ chefId: id }, session.user.id);
     redirect(chefUrl(id, "saved"));
   }
 
@@ -567,9 +596,11 @@ export default async function ChefDetailPage({
           about a chef whose notes are filled. */}
       <ChefSnapshotCard snapshot={snapshot} legacyHeadline={latestLegacyNoteLine(chef.notes)} />
 
-      {/* Kennis & notities — the injected ShiftManager cards + eigen notities,
-          read-first and high on the page (the edit-textarea stays in Bewerken). */}
-      <KnowledgeNotesCard notes={chef.notes} editHref="#bewerken" />
+      {/* Kennis & notities — what the field says and no note does yet: all of it until the old block
+          was copied. Read-first and high on the page (the edit-textarea stays in Bewerken). */}
+      <KnowledgeNotesCard notes={dossier.field} editHref="#bewerken" />
+      <DossierNotes page="chef" id={id} notes={dossier.notes} />
+      <OfficeFacts page="chef" id={id} by={by} />
 
       {/* PR-INTEL: patterns & relationships — when/what/who-with + earnings. */}
       <ChefPatronenCard patterns={snapshot.patterns} legacy={legacyProfile} />
@@ -673,6 +704,14 @@ export default async function ChefDetailPage({
 
       {/* Documents: the list of papers to check links to this spot. */}
       <div id="documenten" className="scroll-mt-6">
+        {cvFails ? (
+          <section role="status" className="mt-6 rounded-lg border border-amber-300 bg-amber-50 p-5 text-sm text-ink-900">
+            <p>Dit cv lukt niet. Open het zelf, of vraag om een ander bestand.</p>
+            <AnswerForm action={readCvAgain} className="mt-3 grid justify-items-start gap-3">
+              <SubmitButton className={btnSecondaryClass}>Probeer opnieuw</SubmitButton>
+            </AnswerForm>
+          </section>
+        ) : null}
         <DocumentsSection
           chef={chef}
           documents={documents}

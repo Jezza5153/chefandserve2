@@ -19,6 +19,7 @@ export type TemplateKey =
   | "shift-confirmed-client-proposal"
   | "portal-invite"
   | "document-refused"
+  | "hours-corrected"
   | "invoice";
 
 const APP = process.env.NEXT_PUBLIC_APP_URL ?? "https://app.chefandserve.nl";
@@ -41,6 +42,8 @@ const invoiceLines: LineToShow[] = [
   { ...line, id: "2", kind: "surcharge", description: surchargeText({ label: "Nachttoeslag", clientPctBps: 5000 }, "Sander Bakker", "14 juni"), shiftDate, workedMinutes: 113, rateCents: 4500, amountCents: 4_238 },
   { ...line, id: "3", kind: "expense", description: "Parkeren (Sander Bakker)", amountCents: 1_250 },
 ];
+
+const fromSix = { startedAt: new Date("2026-06-14T16:00:00Z"), breakMinutes: 30 };
 
 export const sampleProps = {
   "magic-link": {
@@ -79,6 +82,15 @@ export const sampleProps = {
     kind: "Certificaat",
     reason: "Niet goed leesbaar. De onderste regel staat er niet op.",
     pageUrl: `${APP}/chef/documenten`,
+  },
+  "hours-corrected": {
+    reader: "chef" as const,
+    recipientName: "Sander Bakker",
+    otherName: "Restaurant De Voorbeeld",
+    shiftDay: "zondag 14 juni 2026",
+    was: { ...fromSix, endedAt: new Date("2026-06-14T21:30:00Z"), workedMinutes: 300, amountCents: 16_250 },
+    now: { ...fromSix, endedAt: new Date("2026-06-14T22:30:00Z"), workedMinutes: 360, amountCents: 19_500 },
+    pageUrl: `${APP}/chef/hours/preview-placement-id`,
   },
   invoice: {
     view: invoiceView(

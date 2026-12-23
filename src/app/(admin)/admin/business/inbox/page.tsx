@@ -411,7 +411,7 @@ export default async function InboxPage({
           <FilterPill label="Chefs" active={kind === "chef"} href={qs({ kind: "chef", status })} />
           <FilterPill label="Klanten" active={kind === "client"} href={qs({ kind: "client", status })} />
           <span className="mx-2 h-4 w-px bg-ink-200" aria-hidden />
-          {(["new", "triaged", "converted", "rejected", "cancelled_by_client", "all"] as FilterStatus[]).map((s) => (
+          {(["new", "triaged", "converted", "rejected", "duplicate", "cancelled_by_client", "all"] as FilterStatus[]).map((s) => (
             <FilterPill
               key={s}
               label={statusLabel(s)}

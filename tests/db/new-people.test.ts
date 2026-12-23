@@ -144,6 +144,19 @@ test("a client is also found through a contact, the invoice address and the logi
   }
 });
 
+test("two addresses in one field are two addresses, on either side", async () => {
+  const one = await makeClient({ email: "Info@test.invalid; plan@test.invalid" });
+  const two = await makeClient({ email: "Balie <balie@test.invalid>" });
+  for (const [email, ids] of [
+    ["plan@test.invalid", [one.id]],
+    ["nieuw@test.invalid, balie@test.invalid", [two.id]],
+    ["balie@test.invalid info@test.invalid", [one.id, two.id]],
+    ["nfo@test.invalid", []],
+  ] as const) {
+    assert.deepEqual((await idsOf("client", { email }, ALL)).sort(), [...ids].sort(), email);
+  }
+});
+
 test("a login of somebody else is said without a name, and nothing can be linked", async () => {
   await makeUser({ kind: "internal", email: "kantoor@test.invalid", name: "Collega" });
   const [match] = await findSame("chef", { email: "kantoor@test.invalid" }, ALL);

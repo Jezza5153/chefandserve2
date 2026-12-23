@@ -17,6 +17,7 @@ import { buildClientTrends, getClientRecentShifts, getClientSummary } from "@/li
 import { clientDocTypes, listClientDocuments } from "@/lib/domain/client-documents";
 import { clientBasics, updateClientBasics } from "@/lib/domain/client-edit";
 import { computeClientHealth } from "@/lib/domain/client-health";
+import { copyWhatWasTyped, readDossier } from "@/lib/domain/dossier-notes";
 import { isImpersonating } from "@/lib/domain/impersonation";
 import { getClientIntelSnapshot } from "@/lib/domain/intel";
 import { getLegacyForClient } from "@/lib/domain/legacy-ops";
@@ -45,6 +46,8 @@ import {
   type Answer,
   type PortalAnswerCode,
 } from "@/lib/portal-answers";
+import { DossierNotes } from "@/components/dashboard/DossierNotes";
+import { OfficeFacts } from "@/components/dashboard/OfficeFacts";
 import { DetailShell } from "@/components/ui/DetailShell";
 import { AnswerNote } from "../../AnswerNote";
 import { GiveAccessBack } from "../../GiveAccessBack";
@@ -93,6 +96,8 @@ export default async function ClientDetailPage({
 
   const client = await db.query.clients.findFirst({ where: eq(clients.id, id) });
   if (!client) notFound();
+  const by = { userId: session.user.id, rights: await effectivePermissionKeys(session) };
+  const dossier = await readDossier({ clientId: id }, client.notes, by.rights);
 
   const sourceSubmission = client.sourceSubmissionId
     ? await db.query.clientSubmissions.findFirst({
@@ -105,7 +110,7 @@ export default async function ClientDetailPage({
     : null;
   const takenBy =
     sp.err === "login_taken" && client.email && !client.userId
-      ? await loginHolder(client.email, await effectivePermissionKeys(session))
+      ? await loginHolder(client.email, by.rights)
       : null;
 
   // PR-KLANT-1: change requests (pending first, then recent decisions).
@@ -288,6 +293,7 @@ export default async function ClientDetailPage({
     const session = await requirePermission("clients", "write");
     const res = await updateClientBasics({ clientId: id, form: formData, opened, editorUserId: session.user.id });
     if (!res.ok) return res.error;
+    await copyWhatWasTyped({ clientId: id }, session.user.id);
     redirect(clientUrl(id, "saved"));
   }
 
@@ -383,9 +389,11 @@ export default async function ClientDetailPage({
           notes are filled. */}
       <KlantSnapshotCard snapshot={snapshot} legacyHeadline={latestLegacyNoteLine(client.notes)} />
 
-      {/* Kennis & notities — favorieten/blacklist met redenen, briefings en
-          relatie-historie uit het oude systeem, read-first. */}
-      <KnowledgeNotesCard notes={client.notes} />
+      {/* Kennis & notities — what the field says and no note does yet: favorieten/blacklist met
+          redenen, briefings en relatie-historie, until the old block was copied. Read-first. */}
+      <KnowledgeNotesCard notes={dossier.field} />
+      <DossierNotes page="client" id={id} notes={dossier.notes} />
+      <OfficeFacts page="client" id={id} by={by} />
 
       {/* PR-INTEL: Patronen & relaties — booking patterns + vaste chefs */}
       <BriefingSection

@@ -12,7 +12,7 @@ import { env } from "@/lib/env";
 import { nl } from "@/lib/i18n/dictionaries/nl";
 
 import { useDatabase } from "../_support/db";
-import { makeClient, makePlacement, makeShift } from "../_support/factories";
+import { makeClient, makePlacement, makeShift, redirectOf } from "../_support/factories";
 import { mails, mailService, onFetch } from "../_support/preload";
 import { actionOf, chefLogin } from "./_chef-portal";
 
@@ -32,7 +32,8 @@ const AHEAD = new Date("2099-03-02T09:00:00Z");
 async function pick(type: Type | "") {
   const data = new FormData();
   data.set("employmentType", type);
-  await actionOf(await ChefAvailabilityPage({ searchParams: Promise.resolve({}) }), { button: nl.availability.savePrefs })(data);
+  const save = actionOf(await ChefAvailabilityPage({ searchParams: Promise.resolve({}) }), { button: nl.availability.savePrefs });
+  assert.match(await redirectOf(save(data)), /ok=prefs/);
 }
 async function booked(chefId: string, on: Partial<typeof shifts.$inferInsert> = {}, as: Partial<typeof placements.$inferInsert> = {}) {
   const client = await makeClient();

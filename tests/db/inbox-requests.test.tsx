@@ -8,6 +8,7 @@ import InboxDetailPage from "@/app/(admin)/admin/business/inbox/[kind]/[id]/page
 import InboxPage from "@/app/(admin)/admin/business/inbox/page";
 import { db } from "@/lib/db/client";
 import {
+  auditLog,
   chefs,
   chefSubmissions,
   clients,
@@ -265,6 +266,7 @@ test("who may not decide about the inbox adds, links and refuses nobody", async 
     [actionOf(await detail("chef", double.id), { prop: "convert" }), [["linkTo", chef.id]]],
     [actionOf(await detail("client", fresh.id), { prop: "convert" }), []],
     [actionOf(await detail("client", fresh.id), { button: "Afwijzen" }), []],
+    [actionOf(await detail("client", fresh.id), { button: "Dubbel" }), []],
     [actionOf(await detail("client", fresh.id), { button: "Markeer opgepakt" }), []],
   ];
   // The page is still open when the right is gone.
@@ -342,4 +344,49 @@ test("an open request can still be picked up and refused", async () => {
   await redirectOf(actionOf(await detail("client", row.id), { button: "Afwijzen" })(data));
   const after = await readRequest(row.id);
   assert.deepEqual([after.status, after.rejectedReason], ["rejected", "Te ver weg"]);
+});
+
+/* ----- a double ------------------------------------------------------------- */
+
+test("a request that was sent twice is set to double: it leaves the list, stands under its own filter, and nobody gets a message", async () => {
+  const user = await signIn({ role: "owner" });
+  const login = await makeUser({ kind: "client", status: "active" });
+  const row = await fromPortal(await makeClient({ companyName: "Hotel Noord", userId: login.id }));
+  const open = await detail("client", row.id);
+  assert.match(words(await show(open)), /De klant leest in het portaal: &quot;We hebben deze aanvraag samengevoegd met een bestaande\.&quot;/);
+  const double = actionOf(open, { button: "Dubbel" });
+  const to = await redirectOf(double(new FormData()));
+
+  const after = await read("client", row.id, query(to));
+  assert.match(after, /Op dubbel gezet\. Er is geen bericht verstuurd\./);
+  assert.match(after, /afgehandeld op/);
+  assert.doesNotMatch(after, /in behandeling sinds/);
+  assert.doesNotMatch(after, /Staat deze aanvraag er al een keer|Afwijzen/);
+  const now = await readRequest(row.id);
+  assert.deepEqual([now.status, now.triagedBy, now.rejectedReason], ["duplicate", user.id, null]);
+  const [log] = await db.select().from(auditLog).where(eq(auditLog.action, "intake.duplicate"));
+  assert.deepEqual([log!.userId, log!.resource, log!.resourceId], [user.id, "client_submission", row.id]);
+  assert.deepEqual([mails.length, await db.$count(notifications)], [0, 0]);
+
+  const links = await show(await InboxPage({ searchParams: Promise.resolve({ status: "all" }) }));
+  assert.match(links, /href="[^"]*status=duplicate"[^>]*>Dubbel</);
+  assert.match(await inbox({ status: "duplicate" }), /Hotel Noord/);
+  for (const status of ["new", "triaged"]) assert.doesNotMatch(await inbox({ status }), /Hotel Noord/);
+});
+
+test("an application that a colleague finished in the meantime is not set to double", async () => {
+  await signIn({ role: "owner" });
+  const row = await application({ fullName: "Sanne Voorbeeld", rejectedReason: "stond er al" });
+  const open = await detail("chef", row.id);
+  assert.match(words(await show(open)), /Staat deze aanmelding er al een keer\? .*verwerk alleen de andere\./);
+  assert.doesNotMatch(words(await show(open)), /leest in het portaal/);
+  const press = () => redirectOf(actionOf(open, { button: "Dubbel" })(new FormData()));
+  await db.update(chefSubmissions).set({ status: "converted" });
+  assert.match(await press(), /err=stale/);
+  assert.equal((await db.select().from(chefSubmissions))[0]!.status, "converted");
+
+  await db.update(chefSubmissions).set({ status: "new" });
+  assert.match(await press(), /ok=duplicate/);
+  const [now] = await db.select().from(chefSubmissions);
+  assert.deepEqual([now!.status, now!.rejectedReason], ["duplicate", "stond er al"]);
 });

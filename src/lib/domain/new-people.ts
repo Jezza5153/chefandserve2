@@ -8,12 +8,13 @@
  *
  * Adding sends no mail, gives no login and rings no bell. Inviting is a step of its own.
  */
-import { eq, isNull, sql } from "drizzle-orm";
+import { asc, eq, inArray, isNull, sql } from "drizzle-orm";
 
 import { recordAuditCore, stampFromRequest, type AuditValues } from "@/lib/audit";
 import { db } from "@/lib/db/client";
 import { chefs, clientContacts, clients, privacyErasureTombstones, users } from "@/lib/db/schema";
 import { withTx, type TxConn } from "@/lib/db/tx";
+import { addresses } from "@/lib/domain/client-recipients";
 import { kenmerkendeWoorden } from "@/lib/domain/legacy-match";
 import { tombstoneHash } from "@/lib/domain/privacy-subject";
 import { isValidEmail } from "@/lib/forms/validation";
@@ -137,11 +138,12 @@ async function everybody(kind: PersonKind, conn: Conn): Promise<Known[]> {
  * never an answer. `rights` are those of the reader: without them a name or a link stays away.
  */
 export async function findSame(kind: PersonKind, who: Who, rights: Rights, conn: Conn = db): Promise<Match[]> {
-  const email = plainEmail(who.email);
+  // One field can hold two addresses.
+  const mine = [...new Set([plainEmail(who.email), ...addresses(who.email)].filter((one): one is string => one !== null))];
   const phone = who.phone ? internationalNumber(who.phone) : null;
   const name = who.name === NO_NAME ? "" : (who.name?.trim() ?? "");
   const isPhone = (other: string | null) => phone !== null && other !== null && internationalNumber(other) === phone;
-  const isEmail = (other: string | null) => email !== null && plainEmail(other) === email;
+  const isEmail = (other: string | null) => [plainEmail(other), ...addresses(other)].some((one) => one !== null && mine.includes(one));
 
   const known = await everybody(kind, conn);
   const contacts =
@@ -150,8 +152,8 @@ export async function findSame(kind: PersonKind, who: Who, rights: Rights, conn:
           .select({ clientId: clientContacts.clientId, email: clientContacts.email, phone: clientContacts.phone })
           .from(clientContacts)
       : [];
-  const [login] = email
-    ? await conn.select({ id: users.id, kind: users.kind }).from(users).where(eq(users.email, email)).limit(1)
+  const [login] = mine.length
+    ? await conn.select({ id: users.id, kind: users.kind }).from(users).where(inArray(users.email, mine)).orderBy(asc(users.email)).limit(1)
     : [];
 
   const sure: Match[] = [];
@@ -186,12 +188,12 @@ export async function findSame(kind: PersonKind, who: Who, rights: Rights, conn:
     const why = `Dit e-mailadres is al de login van ${LOGIN_OF[login.kind]}. Uitnodigen voor het portaal kan er niet mee.`;
     others.push({ id: login.id, record: false, name: null, why, href: null });
   }
-  const hash = tombstoneHash(email);
-  const [erased] = hash
+  const hashes = mine.map(tombstoneHash).filter((hash): hash is string => hash !== null);
+  const [erased] = hashes.length
     ? await conn
         .select({ id: privacyErasureTombstones.id })
         .from(privacyErasureTombstones)
-        .where(eq(privacyErasureTombstones.hashedEmail, hash))
+        .where(inArray(privacyErasureTombstones.hashedEmail, hashes))
         .limit(1)
     : [];
   if (erased) {

@@ -234,7 +234,7 @@ test("the page with the mails says when each goes out, and that there are more",
   // Every mail on the page can be opened.
   const mailsOnPage = [...html.matchAll(/<iframe src="\/api\/admin\/emails\/([^"]+)"/g)].map((m) => m[1]!);
   assert.equal(new Set(mailsOnPage).size, mailsOnPage.length, "each of them once");
-  assert.ok(mailsOnPage.includes("document-refused"));
+  for (const mail of ["document-refused", "hours-corrected"]) assert.ok(mailsOnPage.includes(mail), mail);
   for (const template of mailsOnPage) {
     const response = await previewMail(new NextRequest(`${APP}/api/admin/emails/${template}`), { params: Promise.resolve({ template }) });
     assert.equal(response.status, 200, template);

@@ -15,6 +15,7 @@ import { render } from "@react-email/render";
 
 import { requireRole } from "@/lib/permissions";
 import { DocumentRefusedEmail } from "@/emails/DocumentRefusedEmail";
+import { HoursCorrectedEmail } from "@/emails/HoursCorrectedEmail";
 import { InvoiceKlantEmail } from "@/emails/InvoiceKlantEmail";
 import { MagicLinkEmail } from "@/emails/MagicLinkEmail";
 import { ShiftProposedEmail } from "@/emails/ShiftProposedEmail";
@@ -36,6 +37,7 @@ const VALID: TemplateKey[] = [
   "shift-confirmed-client-proposal",
   "portal-invite",
   "document-refused",
+  "hours-corrected",
   "invoice",
 ];
 
@@ -75,6 +77,9 @@ export async function GET(
       break;
     case "document-refused":
       html = await render(DocumentRefusedEmail(sampleProps["document-refused"]));
+      break;
+    case "hours-corrected":
+      html = await render(HoursCorrectedEmail(sampleProps["hours-corrected"]));
       break;
     case "invoice":
       html = await render(InvoiceKlantEmail(sampleProps.invoice));

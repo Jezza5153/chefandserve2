@@ -40,7 +40,8 @@ export default async function ChefsListPage({
   }>;
 }) {
   const session = await requirePermission("chefs", "read");
-  const mayAdd = await hasPermission(session, "chefs", "write");
+  // Also the right to read the notes: they stand on the page of a chef, which asks the same.
+  const mayWrite = await hasPermission(session, "chefs", "write");
   const params = await searchParams;
   const status: FilterStatus = params.status ?? "active";
   const q = params.q?.trim() ?? "";
@@ -96,7 +97,7 @@ export default async function ChefsListPage({
         // The notes blob carries the oude-systeem kennis (venues, tarieven, talen,
         // vervoer, wie-via-wie) — without this, "Okura" of "geen auto" vindt niets
         // zolang de gestructureerde kolommen nog leeg zijn.
-        ilike(chefs.notes, like_),
+        mayWrite ? ilike(chefs.notes, like_) : undefined,
         sql`array_to_string(coalesce(${chefs.segments}, '{}'), ' ') ilike ${like_}`,
         sql`array_to_string(coalesce(${chefs.skillTags}, '{}'), ' ') ilike ${like_}`,
         sql`array_to_string(coalesce(${chefs.ownerTags}, '{}'), ' ') ilike ${like_}`,
@@ -182,7 +183,7 @@ export default async function ChefsListPage({
           <span className="rounded-full bg-burgundy/10 px-3 py-1 font-ui text-[11px] font-medium text-burgundy">
             {countByStatus("all")} totaal
           </span>
-          {mayAdd ? (
+          {mayWrite ? (
             <Link href="/admin/business/chefs/new" className={btnClass}>
               Chef toevoegen
             </Link>
@@ -355,7 +356,7 @@ export default async function ChefsListPage({
             <Link href="/admin/business/inbox" className="text-burgundy hover:underline">
               inbox
             </Link>
-            {mayAdd ? <> of met de knop &lsquo;Chef toevoegen&rsquo;</> : null}.
+            {mayWrite ? <> of met de knop &lsquo;Chef toevoegen&rsquo;</> : null}.
           </p>
         </div>
       ) : (

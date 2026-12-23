@@ -5,13 +5,25 @@ import { test, type TestContext } from "node:test";
 import { eq, sql } from "drizzle-orm";
 import { isValidElement, type ReactElement, type ReactNode } from "react";
 
+import AdminNotificationsPage from "@/app/(admin)/admin/notifications/page";
+import { SubmitButton } from "@/components/forms/SubmitButton";
 import { NotificationsPage } from "@/components/NotificationsPage";
 import { db } from "@/lib/db/client";
-import { notifications } from "@/lib/db/schema";
-import { getUnreadCount, listRecent, markRead } from "@/lib/integrations";
+import { notifications, users } from "@/lib/db/schema";
+import { startImpersonation, stopImpersonation } from "@/lib/domain/impersonation";
+import {
+  createNotification,
+  createNotificationsFanOut,
+  getUnreadCount,
+  listRecent,
+  markAllRead,
+  markRead,
+  notifyUser,
+} from "@/lib/integrations";
 
 import { useDatabase } from "../_support/db";
-import { makeUser } from "../_support/factories";
+import { makeUser, signIn } from "../_support/factories";
+import { show, words } from "./_chef-portal";
 
 useDatabase();
 
@@ -26,6 +38,8 @@ function press(node: ReactNode, href: string): boolean {
     node.props.onClick();
     return true;
   }
+  // A button of a form, which only renders for real.
+  if (node.type === SubmitButton) return false;
   if (typeof node.type === "function") return press((node.type as (p: unknown) => ReactElement)(node.props), href);
   return press(node.props.children, href);
 }
@@ -95,4 +109,61 @@ test("a page still opens when marking as read fails", async () => {
   );
   assert.ok(press(page, "/admin/business/hours"));
   await new Promise((resolve) => setImmediate(resolve));
+});
+
+/* ----- what is private to one person ------------------------------------------------------ */
+
+const ASIDE = /Je kijkt met iemand mee\. Herinneringen aan de eigen taken en afspraken van die persoon staan hier niet bij\./;
+const page = async () => words(await show(await AdminNotificationsPage(), "/admin/notifications"));
+
+test("whoever looks along as somebody does not read, count or tick off the reminders of that person", async () => {
+  const owner = await signIn({ role: "owner" });
+  await add(owner.id, "Herinnering: Tandarts bellen", { type: "office_reminder" });
+  await add(owner.id, "Nieuwe aanvraag", { type: "client_portal_request" });
+  assert.match(await page(), /Tandarts bellen/);
+  assert.doesNotMatch(await page(), ASIDE);
+
+  const admin = await signIn({ role: "super_admin", grants: [] });
+  await startImpersonation(owner.id, admin.id);
+  const text = await page();
+  assert.match(text, ASIDE);
+  assert.match(text, /Nieuwe aanvraag/);
+  assert.doesNotMatch(text, /Tandarts/);
+  assert.equal(await getUnreadCount(owner.id), 1);
+  assert.deepEqual((await listRecent(owner.id)).map((n) => n.title), ["Nieuwe aanvraag"]);
+
+  const [reminder] = await db.select().from(notifications).where(eq(notifications.type, "office_reminder"));
+  await markRead({ notificationId: reminder!.id, userId: owner.id });
+  assert.equal(await markAllRead(owner.id), 1);
+  await stopImpersonation();
+  assert.deepEqual([await getUnreadCount(owner.id), (await listRecent(owner.id)).length], [1, 2], "still waiting for the owner");
+});
+
+test("looking along with an account that is closed meanwhile: the own reminders are there, and the page says nothing about looking along", async () => {
+  const owner = await signIn({ role: "owner" });
+  const admin = await signIn({ role: "super_admin", grants: [] });
+  await add(admin.id, "Herinnering: Back-up nakijken", { type: "office_reminder" });
+  await startImpersonation(owner.id, admin.id);
+  assert.match(await page(), ASIDE);
+  await db.update(users).set({ status: "disabled" }).where(eq(users.id, owner.id));
+  const text = await page();
+  assert.match(text, /Back-up nakijken/);
+  assert.doesNotMatch(text, ASIDE);
+  assert.equal(await getUnreadCount(admin.id), 1);
+});
+
+test("a message that cannot be stored is in the log with its kind and the person, without what it says", async (t) => {
+  const { id: userId } = await makeUser();
+  const said: unknown[] = [];
+  t.mock.method(console, "error", (...parts: unknown[]) => void said.push(...parts));
+  const message = { type: "office_reminder", title: "Herinnering: Tandarts bellen", body: "Op je lijstje gezet" };
+  await db.execute(sql`alter table notifications rename to notifications_away`);
+  try {
+    assert.deepEqual(await createNotification({ ...message, userId }), { ok: false });
+    await notifyUser({ ...message, userId, push: true });
+    await createNotificationsFanOut([userId], message);
+  } finally {
+    await db.execute(sql`alter table notifications_away rename to notifications`);
+  }
+  assert.deepEqual(said, ["create", "create", "fan-out"].map((what) => `[notifications] ${what} failed: office_reminder for ${userId}`));
 });

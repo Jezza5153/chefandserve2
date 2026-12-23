@@ -20,14 +20,14 @@ import {
   users,
 } from "@/lib/db/schema";
 import { recordArrivalEvent } from "@/lib/domain/arrival";
-import { createChefInvoice, submitChefInvoice } from "@/lib/domain/chef-invoices";
+import { createChefInvoice } from "@/lib/domain/chef-invoices";
 import { createExpenseClaim, createVacationRequest } from "@/lib/domain/chef-requests";
 import { submitClockOutReview } from "@/lib/domain/clock-out-review";
 import { createLowRatingFollowUp } from "@/lib/domain/rating-follow-up";
 import { askAboutOpenShift, claimEmergencyShift, expressInterest } from "@/lib/domain/shift-interests";
 import { recordShiftSignal } from "@/lib/domain/shift-signals";
 import { env } from "@/lib/env";
-import { setPref } from "@/lib/integrations/prefs";
+import { setPrefs } from "@/lib/integrations/prefs";
 import {
   ALL_EVENTS,
   invalidateCache,
@@ -66,7 +66,7 @@ const route = (event: string, recipients: string[], enabled = true) =>
 const problems = () => db.select().from(errorLog);
 /** These people switch the events off for themselves. */
 async function off(events: string | string[], ...people: { id: string }[]) {
-  for (const { id } of people) for (const eventKey of [events].flat()) await setPref({ userId: id, eventKey, enabled: false });
+  for (const { id } of people) for (const eventKey of [events].flat()) await setPrefs(id, { [eventKey]: false });
 }
 const quiet = (t: TestContext) => t.mock.method(console, "error", () => {});
 
@@ -168,7 +168,7 @@ test("switched off by one owner: the mail and the bell go to the other, and back
   assert.deepEqual(await officeUserIds("client_portal_request"), [b!.id]);
   assert.deepEqual(await recipientsFor("hours_signed"), [a!.email, b!.email], "another event stays as it was");
 
-  await setPref({ userId: a!.id, eventKey: "client_portal_request", enabled: true });
+  await setPrefs(a!.id, { client_portal_request: true });
   assert.deepEqual(await officeUserIds("client_portal_request"), [a!.id, b!.id]);
 });
 
@@ -337,12 +337,7 @@ const news: Record<string, (job: Job) => Promise<unknown>> = {
     createExpenseClaim({ chefId: chef.id, requestedBy: userId, category: "parkeren", amountCents: 500 }),
   "a chef sends an invoice": async ({ chef, userId }) => {
     await worksAsZzp(chef);
-    return createChefInvoice({ chefId: chef.id, actorUserId: userId, amountCents: 50_000, submit: true });
-  },
-  "a chef sends a saved invoice": async ({ chef, userId }) => {
-    await worksAsZzp(chef);
-    const saved = await createChefInvoice({ chefId: chef.id, actorUserId: userId, amountCents: 50_000, submit: false });
-    return submitChefInvoice({ id: saved.id!, chefId: chef.id, actorUserId: userId });
+    return createChefInvoice({ chefId: chef.id, actorUserId: userId, amountCents: 50_000 });
   },
   "a chef cannot start": ({ chef, placement }) =>
     recordShiftSignal({ chefId: chef.id, placementId: placement.id, kind: "kan_niet_starten" }),

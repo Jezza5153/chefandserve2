@@ -87,24 +87,43 @@ export async function createAgendaEvent(input: CreateAgendaEventInput): Promise<
 
 /**
  * Atomic status transition — rejects (returns null) if the event is already in that
- * state or gone, so a double-submit can't re-fire side effects.
+ * state or gone, so a double-submit can't re-fire side effects. With `asOf`: also when somebody changed
+ * the item after that moment.
  */
 export async function setAgendaEventStatus(
   id: string,
   status: "open" | "done" | "cancelled",
+  asOf?: Date,
 ): Promise<AgendaEventRow | null> {
   const [row] = await db
     .update(agendaEvents)
     .set({ status, updatedAt: new Date() })
-    .where(and(eq(agendaEvents.id, id), ne(agendaEvents.status, status)))
+    .where(
+      and(
+        eq(agendaEvents.id, id),
+        ne(agendaEvents.status, status),
+        // The database keeps more digits of a second than a Date.
+        asOf && sql`date_trunc('milliseconds', ${agendaEvents.updatedAt}) = ${asOf.toISOString()}::timestamptz`,
+      ),
+    )
     .returning();
   return row ?? null;
 }
 
+/**
+ * Gives the item to somebody else. The bell of the job belongs to one person and one moment, so for the
+ * new person it has not rung yet. A function that moves an item to another time has to empty
+ * `remindedAt` too.
+ */
 export async function reassignAgendaEvent(id: string, assignedTo: string | null): Promise<boolean> {
+  const to = assignedTo || null;
   const [row] = await db
     .update(agendaEvents)
-    .set({ assignedTo: assignedTo || null, updatedAt: new Date() })
+    .set({
+      assignedTo: to,
+      remindedAt: sql`case when ${agendaEvents.assignedTo} is distinct from ${to}::text then null else ${agendaEvents.remindedAt} end`,
+      updatedAt: new Date(),
+    })
     .where(eq(agendaEvents.id, id))
     .returning({ id: agendaEvents.id });
   return Boolean(row);

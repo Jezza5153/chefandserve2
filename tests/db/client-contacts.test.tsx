@@ -18,7 +18,7 @@ import {
   users,
 } from "@/lib/db/schema";
 import { decideClientChange } from "@/lib/domain/client-changes";
-import { allContacts, listContacts, mailRoutes, saveContact, versionOf } from "@/lib/domain/client-contacts";
+import { allContacts, alsoElsewhere, listContacts, mailRoutes, saveContact, versionOf } from "@/lib/domain/client-contacts";
 import { EVENT_ROLE_MAP, recipientsForClient, type ClientEmailEvent } from "@/lib/domain/client-recipients";
 import { sendInvoice } from "@/lib/domain/invoice-issue";
 import { generateInvoiceForPeriod } from "@/lib/domain/invoicing";
@@ -336,6 +336,29 @@ test("an address that another client has is saved, and the page names that clien
   assert.match(await save("Zuid@Test.invalid"), /opgeslagen\. .*Let op: dit e-mailadres staat ook bij Hotel Zuid \(zelfde e-mailadres\)\. Klopt dat, dan hoef je niets te doen\./);
   assert.match(await save("plan@test.invalid"), /staat ook bij Hotel West \(een contactpersoon heeft dit e-mailadres\)/);
   assert.doesNotMatch(await save("fien@test.invalid"), /staat ook bij/);
+});
+
+test("two addresses in one field: another client that has one of them is named, once", async () => {
+  await signIn({ role: "owner" });
+  const warning = async (email: string) => {
+    const client = await makeClient({ email: `${email}, main@test.invalid` });
+    await addContact(client.id, "finance", { email });
+    const said = await alsoElsewhere((await listContacts(client.id))[0], new Set(["clients.read"]));
+    await db.delete(clients).where(eq(clients.id, client.id));
+    return said;
+  };
+  await makeClient({ companyName: "Hotel Zuid", email: "Zuid@test.invalid; info@test.invalid", billingEmail: "zuid@test.invalid" });
+  const west = await makeClient({ companyName: "Hotel West", email: "west@test.invalid" });
+  await addContact(west.id, "planning", { email: "plan@test.invalid, chef@test.invalid" });
+  await makeClient({ companyName: "Hotel Weg", email: "weg@test.invalid, x@test.invalid", deletedAt: new Date() });
+
+  // The field of the other client holds two of them.
+  assert.match((await warning("info@test.invalid"))!, /^Let op: dit e-mailadres staat ook bij Hotel Zuid \([^)]*\)\. Klopt dat/);
+  assert.match((await warning("chef@test.invalid"))!, /staat ook bij Hotel West \([^)]*\)\. Klopt dat/);
+  // The field of this contact holds two, or a name in front, and both.
+  assert.match((await warning("nieuw@test.invalid, west@test.invalid"))!, /staat ook bij Hotel West \([^)]*\)\. Klopt dat/);
+  assert.match((await warning("Fien <info@test.invalid>; plan@test.invalid"))!, /Hotel Zuid \([^)]*\) en Hotel West|Hotel West \([^)]*\) en Hotel Zuid/);
+  for (const nobody of ["weg@test.invalid", "nfo@test.invalid"]) assert.equal(await warning(nobody), null, nobody);
 });
 
 test("a mistake is named and saves nothing", async () => {

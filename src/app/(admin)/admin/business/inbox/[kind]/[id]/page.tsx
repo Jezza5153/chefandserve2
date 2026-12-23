@@ -2,7 +2,9 @@ import { and, eq, inArray } from "drizzle-orm";
 import Link from "next/link";
 import { notFound, redirect } from "next/navigation";
 
-import { btnClass } from "@/components/forms/Fields";
+import { requestStatusNextStep } from "@/app/(client)/client/_components/RequestStatusBadge";
+import { btnClass, btnSecondaryClass } from "@/components/forms/Fields";
+import { SubmitButton } from "@/components/forms/SubmitButton";
 import { db } from "@/lib/db/client";
 import { recordAuditFromRequest } from "@/lib/audit";
 import {
@@ -49,6 +51,7 @@ const FLASH: Record<string, { tone: "ok" | "todo" | "err"; msg: string }> = {
   "added-client": { tone: "ok", msg: "Klant toegevoegd. Er is geen bericht verstuurd en inloggen kan nog niet." },
   linked: { tone: "ok", msg: "Gekoppeld. In het profiel is niets veranderd en er is geen bericht verstuurd." },
   already: { tone: "ok", msg: "Dit was al verwerkt. Er is niets veranderd. Hieronder staat het profiel." },
+  duplicate: { tone: "ok", msg: "Op dubbel gezet. Er is geen bericht verstuurd." },
   "bad-shift": { tone: "err", msg: "Die dienst bestaat niet of hoort niet bij deze klant." },
   stale: { tone: "err", msg: REFUSED.handled },
   known_client: { tone: "err", msg: REFUSED.known_client },
@@ -210,6 +213,27 @@ export default async function InboxDetailPage({
     redirect("/admin/business/inbox");
   }
 
+  // The same request or application as another one. What stands in `rejectedReason` stays: it can say
+  // that this person was erased and came back.
+  async function markDuplicate() {
+    "use server";
+    const session = await requirePermission("inbox", "triage");
+    const table = kind === "chef" ? chefSubmissions : clientSubmissions;
+    const [moved] = await db
+      .update(table)
+      .set({ status: "duplicate", triagedAt: new Date(), triagedBy: session.user.id, updatedAt: new Date() })
+      .where(and(eq(table.id, id), inArray(table.status, OPEN)))
+      .returning({ id: table.id });
+    if (!moved) redirect(`/admin/business/inbox/${kind}/${id}?err=stale`);
+    await recordAuditFromRequest({
+      userId: session.user.id,
+      action: "intake.duplicate",
+      resource: `${kind}_submission`,
+      resourceId: id,
+    });
+    redirect(`/admin/business/inbox/${kind}/${id}?ok=duplicate`);
+  }
+
   async function convert(formData: FormData) {
     "use server";
     const session = await requirePermission("inbox", "triage");
@@ -332,7 +356,8 @@ export default async function InboxDetailPage({
             {formatDutchDateTime(row.createdAt, { dateStyle: "short" })}{" "}
             · via {sourceText(row.source)}
             {row.triagedAt &&
-              ` · in behandeling sinds ${formatDutchStamp(row.triagedAt)}`}
+              row.status !== "cancelled_by_client" &&
+              ` · ${isOpen(row) ? "in behandeling sinds" : "afgehandeld op"} ${formatDutchStamp(row.triagedAt)}`}
           </p>
         </div>
         <StatusBadge status={row.status} />
@@ -440,6 +465,18 @@ export default async function InboxDetailPage({
                 Afwijzen
               </button>
             </div>
+          </form>
+
+          <form
+            action={markDuplicate}
+            className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-ink-200 bg-white p-5 md:col-span-2"
+          >
+            <p className="min-w-0 flex-1 text-sm text-ink-700">
+              Staat deze {kind === "chef" ? "aanmelding" : "aanvraag"} er al een keer? Zet deze dan op dubbel. Er gaat
+              geen bericht uit en er wordt niets samengevoegd: verwerk alleen de andere.
+              {known ? ` De klant leest in het portaal: "${requestStatusNextStep("duplicate")}"` : null}
+            </p>
+            <SubmitButton className={btnSecondaryClass}>Dubbel</SubmitButton>
           </form>
         </section>
       )}

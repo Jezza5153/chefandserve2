@@ -12,23 +12,70 @@
 
 import { redirect } from "next/navigation";
 
+import { AnswerForm } from "@/components/forms/AnswerForm";
 import { recordAuditFromRequest } from "@/lib/audit";
-import { getDailyBriefingConfig, getFlag, setFlag, setSettingValue, SETTING_KEYS } from "@/lib/business-settings";
-import { requirePermission } from "@/lib/permissions";
+import {
+  dailyBriefingForm,
+  getDailyBriefingConfig,
+  getFlag,
+  invalidateSettingCache,
+  setDailyBriefing,
+  setFlag,
+  SETTING_KEYS,
+  type DailyBriefingForm,
+} from "@/lib/business-settings";
+import { firstOwner } from "@/lib/notifications";
+import { hasPermission, requirePermission } from "@/lib/permissions";
+import { shownAnswer, type Answer } from "@/lib/portal-answers";
+import { alsoChanged, refusedBecause } from "@/lib/settings-form";
+import { typedFields } from "@/lib/typed-fields";
+
+import { AnswerNote } from "../AnswerNote";
 
 export const metadata = { title: "Bedrijfsinstellingen" };
 export const dynamic = "force-dynamic";
 
+const PAGE = "/admin/business/instellingen";
+const SAVED: Answer = { tone: "done", text: "Instelling opgeslagen." };
+const ANSWERS = {
+  hours_reminders: SAVED,
+  availability_reminders: SAVED,
+  daily_briefing: SAVED,
+  same: { tone: "done", text: "Er is niets gewijzigd: zo stond het al." },
+} as const satisfies Record<string, Answer>;
+
+/** The fields of the dagstart, as the screen calls them. */
+const DAGSTART = new Map<string, string>([
+  ["enabled", "Ochtendbriefing"],
+  ["hour", "Tijdstip"],
+  ["app", "Melding in dashboard"],
+  ["email", "E-mail"],
+  ["whatsapp", "WhatsApp"],
+]);
+const atHour = (hour: number) => `${String(hour).padStart(2, "0")}:00`;
+const shown = (value: unknown) => (typeof value === "number" ? atHour(value) : String(value));
+
 export default async function BedrijfsinstellingenPage({
   searchParams,
 }: {
-  searchParams: Promise<{ ok?: string }>;
+  searchParams: Promise<{ ok?: string; ook?: string }>;
 }) {
-  await requirePermission("settings", "write");
+  const session = await requirePermission("settings", "write");
   const sp = await searchParams;
+  // Another server may have saved something since this one last looked.
+  invalidateSettingCache();
   const hoursRemindersOn = await getFlag(SETTING_KEYS.hoursReminders);
   const availabilityRemindersOn = await getFlag(SETTING_KEYS.availabilityReminders);
   const briefing = await getDailyBriefingConfig();
+  const opened = dailyBriefingForm(briefing);
+  const reader = await firstOwner();
+  const mayAsk = (await hasPermission(session, "assistant", "use")) && (await hasPermission(session, "cockpit", "read"));
+  // Changed by somebody else in the meantime: the address names the fields, the values are those of now.
+  const others = String(sp.ook ?? "").split(",").flatMap((field) => {
+    const label = DAGSTART.get(field);
+    return label ? [`${label} (nu ${shown(opened[field as keyof DailyBriefingForm])})`] : [];
+  });
+  const answer = shownAnswer(ANSWERS, { ok: sp.ok });
 
   async function saveHoursReminders(formData: FormData) {
     "use server";
@@ -60,31 +107,28 @@ export default async function BedrijfsinstellingenPage({
     redirect("/admin/business/instellingen?ok=availability_reminders");
   }
 
-  async function saveDailyBriefing(formData: FormData) {
+  async function saveDailyBriefing(_previous: string | null, formData: FormData): Promise<string> {
     "use server";
     const s = await requirePermission("settings", "write");
-    const enabled = formData.get("enabled") === "on";
-    const hourRaw = Number(formData.get("hour"));
-    const hour = Number.isFinite(hourRaw) ? Math.min(23, Math.max(0, Math.trunc(hourRaw))) : 7;
-    const channels = {
-      app: formData.get("ch_app") === "on",
-      email: formData.get("ch_email") === "on",
-      whatsapp: formData.get("ch_whatsapp") === "on",
+    const typed = typedFields(formData);
+    const hour = typed.whole("hour", "Tijdstip", 0, 23, true);
+    if (hour === null) return typed.problem()!;
+    const box = (field: string) => (formData.get(field) === "on" ? "aan" : "uit");
+    const form: DailyBriefingForm = {
+      enabled: box("enabled"),
+      hour,
+      app: box("ch_app"),
+      email: box("ch_email"),
+      whatsapp: box("ch_whatsapp"),
     };
-    const current = await getDailyBriefingConfig();
-    await setSettingValue(
-      SETTING_KEYS.dailyBriefing,
-      { enabled, hour, channels, whatsappTo: current.whatsappTo, lastSentDate: current.lastSentDate },
-      s.user.id,
-    );
-    await recordAuditFromRequest({
-      userId: s.user.id,
-      action: "business_settings.updated",
-      resource: "business_settings",
-      resourceId: SETTING_KEYS.dailyBriefing,
-      after: { key: SETTING_KEYS.dailyBriefing, enabled, hour, channels },
-    });
-    redirect("/admin/business/instellingen?ok=daily_briefing");
+    const res = await setDailyBriefing(form, s.user.id, opened);
+    if (!res.ok) {
+      return refusedBecause(
+        res.clash.map(({ field, was, now }) => `${DAGSTART.get(field)} (was ${shown(was)}, nu ${shown(now)})`),
+      );
+    }
+    const changed = res.meanwhile.map(({ field }) => field).join(",");
+    redirect(`${PAGE}?ok=${res.saved ? "daily_briefing" : "same"}${changed ? `&ook=${changed}` : ""}`);
   }
 
   return (
@@ -95,11 +139,10 @@ export default async function BedrijfsinstellingenPage({
         Deze instellingen gelden voor het hele bedrijf — niet alleen voor jouw account.
       </p>
 
-      {sp.ok ? (
-        <p className="mt-4 rounded border border-emerald-300 bg-emerald-50 px-3 py-2 text-sm text-emerald-800">
-          Instelling opgeslagen.
-        </p>
-      ) : null}
+      <AnswerNote
+        answer={answer && others.length > 0 ? { ...answer, tone: "attention" } : answer}
+        more={others.length > 0 ? alsoChanged(others) : null}
+      />
 
       {/* ───── Automatisering: uren-herinneringen ───── */}
       <section className="mt-6 rounded-lg border border-ink-200 bg-white p-5">
@@ -175,7 +218,8 @@ export default async function BedrijfsinstellingenPage({
       {/* ───── Dagstart: proactieve ochtendbriefing ───── */}
       <section className="mt-6 rounded-lg border border-ink-200 bg-white p-5">
         <h2 className="font-ui text-[11px] uppercase tracking-[0.18em] text-burgundy">Dagstart</h2>
-        <form action={saveDailyBriefing} className="mt-3 space-y-4">
+        {/* Fresh after every save: a field that still held an older value would put it back the next time. */}
+        <AnswerForm key={JSON.stringify(opened)} action={saveDailyBriefing} className="mt-3 space-y-4">
           <label className="flex items-start gap-3">
             <input
               type="checkbox"
@@ -205,7 +249,7 @@ export default async function BedrijfsinstellingenPage({
               >
                 {Array.from({ length: 24 }, (_, h) => (
                   <option key={h} value={h}>
-                    {String(h).padStart(2, "0")}:00
+                    {atHour(h)}
                   </option>
                 ))}
               </select>
@@ -229,8 +273,14 @@ export default async function BedrijfsinstellingenPage({
           </div>
 
           <p className="pl-7 font-ui text-[11px] text-ink-400">
-            Status nu: {briefing.enabled ? `aan · ${String(briefing.hour).padStart(2, "0")}:00` : "uit"}. De
-            briefing gaat alleen naar jou. Je kunt 'm ook altijd opvragen bij de assistent ("geef me mijn dagstart").
+            Status nu: {briefing.enabled ? `aan · ${atHour(briefing.hour)}` : "uit"}.{" "}
+            {briefing.enabled && !briefing.channels.app && !briefing.channels.email
+              ? "Er staat geen kanaal aan dat werkt, dus er gaat niets uit. "
+              : null}
+            {!reader
+              ? "Er is geen actieve eigenaar, dus er is niemand die hem krijgt."
+              : `De briefing gaat naar één persoon: ${reader.id === session.user.id ? "jij" : reader.email}. Dat is de eigenaar met het oudste account.`}
+            {mayAsk ? ` Je kunt 'm ook altijd opvragen bij de assistent ("geef me mijn dagstart").` : null}
           </p>
 
           <div className="pl-7">
@@ -241,7 +291,7 @@ export default async function BedrijfsinstellingenPage({
               Opslaan
             </button>
           </div>
-        </form>
+        </AnswerForm>
       </section>
     </div>
   );

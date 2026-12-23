@@ -26,14 +26,6 @@ export async function shouldSendToUser(
   return prefs[eventKey] !== false;
 }
 
-export async function setPref(args: {
-  userId: string;
-  eventKey: string;
-  enabled: boolean;
-}): Promise<void> {
-  await setPrefs(args.userId, { [args.eventKey]: args.enabled });
-}
-
 /** One statement, and only these switches: whatever else is saved at the same moment stays. */
 export async function setPrefs(userId: string, switches: Record<string, boolean>): Promise<void> {
   await db

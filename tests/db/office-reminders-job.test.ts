@@ -9,7 +9,7 @@ import { eq, sql } from "drizzle-orm";
 import { GET } from "@/app/api/cron/office-reminders/route";
 import { db } from "@/lib/db/client";
 import { agendaEvents, notifications, officeReminders, users } from "@/lib/db/schema";
-import { createAgendaEvent } from "@/lib/domain/agenda-events";
+import { createAgendaEvent, reassignAgendaEvent } from "@/lib/domain/agenda-events";
 import { addReminder, finishReminder, postponeReminder } from "@/lib/domain/office-reminders";
 import { parseDutchDateTime } from "@/lib/dutch-time";
 
@@ -87,6 +87,33 @@ test("an item on the agenda rings at the name on it, and at nobody without a nam
   assert.deepEqual((await bells()).sort((a, b) => String(a[1]).localeCompare(String(b[1]))), [
     [owner.id, "Herinnering: Kennismaken", about, "/admin/business/agenda"],
     [other.id, "Herinnering: Proefdraaien", about, null],
+  ]);
+});
+
+test("an item that goes to somebody else rings for that person too, and not again for whoever keeps it", async (t) => {
+  switches(t, "ENABLED", "SEND");
+  at(t, "2026-12-22", "10:00");
+  const owner = await signIn({ role: "owner" });
+  const other = await makeUser({ status: "active" });
+  const { id } = await createAgendaEvent({
+    type: "intake_call",
+    title: "Kennismaken",
+    startsAt: dutch("2026-12-23", "14:00"),
+    createdBy: owner.id,
+    assignedTo: owner.id,
+  });
+  at(t, "2026-12-23", "14:05");
+  await run();
+  await reassignAgendaEvent(id, owner.id);
+  await run();
+  assert.deepEqual((await bells()).map(([to]) => to), [owner.id]);
+
+  await reassignAgendaEvent(id, other.id);
+  await run();
+  await run();
+  assert.deepEqual((await bells()).map(([to, title]) => [to, title]), [
+    [owner.id, "Herinnering: Kennismaken"],
+    [other.id, "Herinnering: Kennismaken"],
   ]);
 });
 

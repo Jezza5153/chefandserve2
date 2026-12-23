@@ -8,6 +8,7 @@
  * server actions live with their pages.
  */
 
+import { SubmitButton } from "@/components/forms/SubmitButton";
 import { NotificationLink } from "@/components/NotificationLink";
 import type { Notification } from "@/lib/db/schema";
 import { formatDutchDay } from "@/lib/dutch-time";
@@ -40,12 +41,9 @@ export function NotificationsPage({
         </h1>
         {unreadCount > 0 ? (
           <form action={markAllReadAction}>
-            <button
-              type="submit"
-              className="min-h-11 shrink-0 rounded-full border border-burgundy/40 bg-white px-4 font-ui text-xs font-medium uppercase tracking-[0.15em] text-burgundy hover:bg-burgundy/5"
-            >
+            <SubmitButton className="shrink-0 rounded-full border border-burgundy/40 bg-white px-4 font-ui text-xs font-medium uppercase tracking-[0.15em] text-burgundy hover:bg-burgundy/5">
               Markeer alles gelezen
-            </button>
+            </SubmitButton>
           </form>
         ) : null}
       </div>
@@ -145,12 +143,9 @@ function NotificationRow({
       {!muted ? (
         <form action={markReadAction}>
           <input type="hidden" name="notificationId" value={n.id} />
-          <button
-            type="submit"
-            className="min-h-11 shrink-0 rounded-full border border-burgundy/40 bg-white px-4 font-ui text-xs font-medium uppercase tracking-[0.15em] text-burgundy hover:bg-burgundy/5"
-          >
+          <SubmitButton className="shrink-0 rounded-full border border-burgundy/40 bg-white px-4 font-ui text-xs font-medium uppercase tracking-[0.15em] text-burgundy hover:bg-burgundy/5">
             Gelezen
-          </button>
+          </SubmitButton>
         </form>
       ) : null}
     </li>
