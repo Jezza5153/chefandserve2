@@ -582,6 +582,85 @@ export async function withdrawFact({ id }: { id: string }, by: By): Promise<{ ok
   return done ? { ok: true } : { ok: false, error: GONE };
 }
 
+/** Which of the two is put back. */
+export type FactDone = { id: string; did: "saved" | "withdrawn" };
+
+/** Does something else stand in the place that this line had? */
+async function placeTaken(tx: TxConn, line: AiFact): Promise<boolean> {
+  const { id, kind, chefId, clientId, personalTo, statementNorm } = line;
+  const same = and(
+    isOrNull(aiFacts.chefId, chefId),
+    isOrNull(aiFacts.clientId, clientId),
+    isOrNull(aiFacts.personalTo, personalTo),
+    eq(aiFacts.statementNorm, statementNorm),
+    inArray(aiFacts.status, ["proposed", "active", "dismissed"]),
+  );
+  const rows = await tx
+    .select({ id: aiFacts.id })
+    .from(aiFacts)
+    .where(and(ne(aiFacts.id, id), kind === "rule" ? or(same, standingRule(chefId!, clientId!)) : same))
+    .limit(1);
+  return rows.length > 0;
+}
+
+/** Is it still as `saveFact` or `withdrawFact` left it? Saying it once more counts as a change. */
+const asLeft = ({ id, did }: FactDone, by: By) =>
+  and(
+    thisFact(id),
+    or(isNull(aiFacts.personalTo), eq(aiFacts.personalTo, by.userId)),
+    did === "withdrawn" ? eq(aiFacts.status, "withdrawn") : and(eq(aiFacts.status, "active"), eq(aiFacts.updatedAt, aiFacts.decidedAt)),
+  );
+
+/** With the same right as making it. */
+export async function canUndoFact(which: FactDone, by: By): Promise<boolean> {
+  const [fact] = await db.select().from(aiFacts).where(asLeft(which, by));
+  return !!fact && missingRight(fact, by.rights) === null;
+}
+
+/**
+ * Takes back what was saved or taken away, all of it or nothing. What a new line took the place of
+ * stands again. False: it changed since then, or something else has its place.
+ */
+export async function undoFact(which: FactDone, by: By): Promise<boolean> {
+  const [fact] = await db.select().from(aiFacts).where(asLeft(which, by));
+  if (!fact || missingRight(fact, by.rights)) return false;
+  const { kind, effect, chefId, clientId } = fact;
+  const audit = await stampFromRequest({
+    userId: by.userId,
+    action: "facts.undone",
+    resource: "ai_facts",
+    resourceId: fact.id,
+    after: { kind, effect, chefId, clientId, did: which.did },
+  });
+  try {
+    await withTx(async (tx) => {
+      await lockSubject(tx, fact);
+      if ((await namesOf(tx, fact)).gone) throw new No(GONE);
+      const now = new Date();
+      const saved = which.did === "saved";
+      if (!saved && (await placeTaken(tx, fact))) throw new No(GONE);
+      const rows = await tx
+        .update(aiFacts)
+        .set({ status: saved ? "withdrawn" : "active", updatedAt: now })
+        .where(asLeft(which, by))
+        .returning({ id: aiFacts.id });
+      if (rows.length === 0) throw new No(GONE);
+      const before = saved ? await tx.select().from(aiFacts).where(and(eq(aiFacts.replacedBy, fact.id), eq(aiFacts.status, "replaced"))) : [];
+      for (const old of before) {
+        if (await placeTaken(tx, old)) throw new No(GONE);
+        // A question that was answered with the new line is a question again.
+        const status = old.decidedAt ? "active" : "proposed";
+        await tx.update(aiFacts).set({ status, replacedBy: null, updatedAt: now }).where(eq(aiFacts.id, old.id));
+      }
+      await recordAuditCore(audit, tx);
+    });
+    return true;
+  } catch (err) {
+    if (err instanceof No) return false;
+    throw err;
+  }
+}
+
 /* ----- reading ------------------------------------------------------------------ */
 
 const hasEnded = (fact: Pick<AiFact, "validUntil">, on = new Date()) => !!fact.validUntil && fact.validUntil < amsterdamDayKey(on);
@@ -693,6 +772,23 @@ export const listFacts = ({ chefId, clientId, kind, status = "active", withEnded
     ),
     reader,
   );
+
+/** How many facts stand about each of these chefs and about this client. A rule is told elsewhere. */
+export async function countFacts(chefIds: string[], clientId: string, { rights }: By): Promise<{ chefs: Map<string, number>; client: number }> {
+  const aboutChefs = rights.has("chefs.read") && chefIds.length > 0 ? inArray(aiFacts.chefId, chefIds) : undefined;
+  const aboutClient = rights.has("clients.read") ? and(eq(aiFacts.clientId, clientId), isNull(aiFacts.chefId)) : undefined;
+  const which = or(aboutChefs, aboutClient);
+  if (!which) return { chefs: new Map(), client: 0 };
+  const rows = await db
+    .select({ chefId: aiFacts.chefId, n: count() })
+    .from(aiFacts)
+    .where(and(eq(aiFacts.kind, "fact"), eq(aiFacts.status, "active"), or(isNull(aiFacts.clientId), eq(aiFacts.clientId, clientId)), notEnded(), which))
+    .groupBy(aiFacts.chefId);
+  return {
+    chefs: new Map(rows.flatMap(({ chefId, n }) => (chefId ? [[chefId, n] as const] : []))),
+    client: rows.find(({ chefId }) => chefId === null)?.n ?? 0,
+  };
+}
 
 /** For the planning. Without the sentence: a label goes into the audit log and to the assistant. */
 export type OfficeRule = { id: string; chefId: string; clientId: string; effect: FactEffect; decidedAt: Date; validUntil: string | null };

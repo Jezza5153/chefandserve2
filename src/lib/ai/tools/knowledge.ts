@@ -36,17 +36,18 @@ export const knowledgeSearch = defineTool({
     const rights = ctx.actor.effectivePerms;
     const { hits, more } = await searchNotes({ queries, about: { chefId, clientId }, limit: limit ?? 10 }, rights);
     const left = `${rights.has("chefs.write") ? "" : NOT_CHEFS}${rights.has("clients.read") ? "" : NOT_CLIENTS}`;
+    const lists = [{ field: "hits", total: more ? ("meer" as const) : hits.length }];
     const data = {
       count: hits.length,
       more,
       hits: hits.map((hit) => ({ ...hit, datum: hit.datum ? inWords(hit.datum) : "datum onbekend" })),
     };
     if (hits.length === 0) {
-      return { data, summary: `Niets gevonden in de notities. Dat betekent niet dat het er niet is: probeer een ander woord.${left}` };
+      return { data, lists, summary: `Niets gevonden in de notities. Dat betekent niet dat het er niet is: probeer een ander woord.${left}` };
     }
     const newest = hits.flatMap((hit) => hit.datum ?? []).sort().at(-1);
     const found = `${hits.length} ${hits.length === 1 ? "notitie" : "notities"} gevonden`;
     const when = !newest ? ", zonder datum" : hits.length === 1 ? ` van ${inWords(newest)}` : `, de nieuwste van ${inWords(newest)}`;
-    return { data, summary: `${found}${when}.${more ? " Er zijn er meer, dit zijn de best passende." : ""}${left}` };
+    return { data, lists, summary: `${found}${when}.${more ? " Er zijn er meer, dit zijn de best passende." : ""}${left}` };
   },
 });

@@ -20,6 +20,7 @@ import { readDossier, stoodUnderANote, type DossierNote } from "@/lib/domain/dos
 import { getLegacyForClient } from "@/lib/domain/legacy-ops";
 import { splitOldDossier, type OldPart } from "@/lib/domain/old-dossier";
 import { formatDutchDay } from "@/lib/dutch-time";
+import { agreedAbout, fromChat } from "@/lib/ai/read-model/facts-in-words";
 import { chefIdField, clientIdField } from "@/lib/ai/tools/fields";
 import { kopieVan, maandNl } from "@/lib/ai/tools/legacy-ops";
 import { defineTool } from "@/lib/ai/tools/registry";
@@ -78,7 +79,13 @@ const fromRow = ({ notedOn, author, body }: DossierNote): Part => ({
 const onlyUnderANote = ({ body, below }: Part) => below !== null || stoodUnderANote(body);
 
 /** What the model gets of the notes, and the sentence that says how much there is and how old. */
-function shape(name: string, { field, notes }: { field: string; notes: DossierNote[] }, page: "chefpagina" | "klantpagina") {
+function shape(
+  name: string,
+  { field, notes }: { field: string; notes: DossierNote[] },
+  page: "chefpagina" | "klantpagina",
+  agreed: { lines: string[]; total: number },
+) {
+  const budget = ROOM - lengthOf(agreed.lines);
   // The whole text first: a phone number may stand right where a note is cut.
   const { own, parts: old } = splitOldDossier(redact(field).text);
   const parts: Part[] = [...notes.map(fromRow), ...old];
@@ -88,10 +95,10 @@ function shape(name: string, { field, notes }: { field: string; notes: DossierNo
 
   const datedLines = dated.map(lineOf);
   const undatedLines = undated.map(lineOf);
-  const spare = ROOM - lengthOf([...datedLines, ...undatedLines]) - 1;
+  const spare = budget - lengthOf([...datedLines, ...undatedLines]) - 1;
   const general = own ? cut(`Algemene notitie, datum niet bekend: ${own}`, Math.max(MOST_OF_ONE, spare)) : "";
   // One less for each of the two line breaks between the three.
-  const room = ROOM - general.length - 2;
+  const room = budget - general.length - 2;
   // Half for each, and what one does not need goes to the other: a long history may not push out the briefing.
   const withoutDay = shareOf(undatedLines, Math.max(room / 2, room - lengthOf(datedLines)));
   const free = room - lengthOf(withoutDay);
@@ -104,7 +111,7 @@ function shape(name: string, { field, notes }: { field: string; notes: DossierNo
   const left = parts.length - shown.length;
   const newestNoteDate = dated[0]?.notedOn ?? null;
 
-  const sentences: string[] = [];
+  const sentences: string[] = agreed.total > 0 ? [`Kantoor legde ${agreed.total === 1 ? "één afspraak" : `${agreed.total} afspraken`} vast over ${name}.`] : [];
   if (parts.length === 1) {
     sentences.push(`Dossier van ${name}: 1 notitie, ${newestNoteDate ? `van ${dayOf(newestNoteDate)}` : "zonder datum"}.`);
   } else if (parts.length > 1) {
@@ -123,7 +130,9 @@ function shape(name: string, { field, notes }: { field: string; notes: DossierNo
 
   return {
     summary: sentences.join(" "),
+    ...(agreed.total > 0 && { lists: [{ field: "afspraken", total: agreed.total }] }),
     data: {
+      ...(agreed.total > 0 && { afspraken: agreed.lines }),
       notes: lines.join("\n"),
       noteCount: parts.length,
       shownCount: shown.length,
@@ -151,8 +160,10 @@ export const chefsDossier = defineTool({
       .limit(1);
     if (!row) throw new Error("deze chef bestaat niet (meer)");
     const dossier = await readDossier({ chefId: input.chefId }, row.notes, ctx.actor.effectivePerms);
-    const { summary, data } = shape(row.name, dossier, "chefpagina");
+    const agreed = await agreedAbout({ chefId: input.chefId }, fromChat(ctx));
+    const { summary, data, lists } = shape(row.name, dossier, "chefpagina", agreed);
     return {
+      lists,
       data: { name: row.name, vakniveau: row.vakniveau, city: row.city, ...data },
       summary: summary || `Over ${row.name} is nog niets genoteerd. Zeg dat eerlijk in plaats van te gokken.`,
     };
@@ -175,7 +186,8 @@ export const clientsDossier = defineTool({
       .limit(1);
     if (!row) throw new Error("deze klant bestaat niet (meer)");
     const dossier = await readDossier({ clientId: input.clientId }, row.notes, ctx.actor.effectivePerms);
-    const { summary, data } = shape(row.name, dossier, "klantpagina");
+    const agreed = await agreedAbout({ clientId: input.clientId }, fromChat(ctx));
+    const { summary, data, lists } = shape(row.name, dossier, "klantpagina", agreed);
     // The archive line belongs in the dossier, not only on the admin page: without it
     // "vertel me over Hotel X" answers with nothing for a klant we served for four years.
     const oud = await getLegacyForClient(input.clientId);
@@ -186,6 +198,7 @@ export const clientsDossier = defineTool({
           : `van ${maandNl(oud.eersteMaand)} t/m ${maandNl(oud.laatsteMaand)}. Of ze na de kopie weer boekten, is hier niet bekend.`)
       : "";
     return {
+      lists,
       data: {
         name: row.name,
         city: row.city,

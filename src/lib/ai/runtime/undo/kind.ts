@@ -11,6 +11,8 @@ export type UndoKind<T> = {
    * looked. False: it was not put back.
    */
   back: (data: T, userId: string) => Promise<boolean>;
+  /** One name for many of them, as in "14 concepten": nobody reads fourteen names. */
+  together?: (n: number) => string;
 };
 export type AnyUndoKind = UndoKind<unknown>;
 

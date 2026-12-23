@@ -174,7 +174,8 @@ everybody("the assistant sends a reminder about hours and hears how many got it,
 
   // The mail service names the address when it refuses one.
   t.mock.method(console, "error", () => {});
-  for (const [hoursId, email] of [[ofChef.hoursId, ofChef.chef.email], [ofClient.hoursId, ofClient.client.email]] as const) {
+  const [chefAgain, clientAgain] = [await job("draft"), await job("submitted")];
+  for (const [hoursId, email] of [[chefAgain.hoursId, chefAgain.chef.email], [clientAgain.hoursId, clientAgain.client.email]] as const) {
     mailService.refuse = `${email} is not a valid address`;
     const why = await refusal("hours.send_reminder", { hoursId }, ctx);
     assert.match(why, /De mail is niet verstuurd\. Controleer het e-mailadres en probeer het opnieuw\./);

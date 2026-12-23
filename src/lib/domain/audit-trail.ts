@@ -34,6 +34,7 @@ const ACTION_LABELS: Record<string, string> = {
   "facts.accepted": "Voorstel om te onthouden overgenomen",
   "facts.refused": "Voorstel om te onthouden afgewezen",
   "facts.withdrawn": "Hoeft niet meer onthouden te worden",
+  "facts.undone": "Onthouden of weghalen teruggedraaid",
   "placements.client_confirmation_resent": "Bevestiging opnieuw naar de klant gestuurd",
   "placements.compliance_override": "Toch doorgezet (met reden)",
   "placements.emergency_claimed": "Spoeddienst gepakt door de chef",

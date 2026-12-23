@@ -10,7 +10,7 @@
  * Returns plain data (AI-ready: a tool can read these directly). Day-of-week is
  * computed in Europe/Amsterdam so "werkt meestal op zaterdag" is true locally.
  */
-import { and, desc, eq, inArray, isNotNull, lte, ne, sql } from "drizzle-orm";
+import { and, asc, desc, eq, inArray, isNotNull, lte, ne, notInArray, sql } from "drizzle-orm";
 
 import { db } from "@/lib/db/client";
 import {
@@ -27,6 +27,7 @@ import { getChefClientHistory, type ChefClientHistory } from "@/lib/domain/chef-
 import { officeRules, ruleCountsOn } from "@/lib/domain/facts";
 import { approvedAmountsOf, correctedHoursOf, currentHoursOf } from "@/lib/domain/hours-corrections";
 import { daysAgoISO } from "@/lib/domain/metrics-history";
+import { countAll } from "@/lib/domain/part-of-list";
 import { amsterdamDayKey, amsterdamMidnightUtc, daysBetweenKeys } from "@/lib/dutch-time";
 import { nl } from "@/lib/i18n/dictionaries/nl";
 import { rejectReason } from "@/lib/reject-reasons";
@@ -390,69 +391,55 @@ export type ReactivationChef = {
   completedShifts: number;
 };
 
-/**
- * Good chefs gone quiet — a completed track record (≥ minShifts) but idle for
- * ≥ thresholdDays AND nothing live on the horizon. "Wie kan ik bellen voor een
- * shift?" Warmest (most-recently-active) first.
- */
-export async function getReactivationChefs(opts?: {
+export type SilentOptions = {
   thresholdDays?: number;
   minShifts?: number;
   limit?: number;
-}): Promise<ReactivationChef[]> {
-  const threshold = opts?.thresholdDays ?? 21;
-  const minShifts = opts?.minShifts ?? 2;
-  const limit = opts?.limit ?? 8;
+  /** Who comes first: active not long ago (easy to win back), or silent the longest. */
+  sort?: "recent" | "longest";
+};
 
-  const candidates = await db
+const lastShift = sql<string>`max(${shifts.startsAt})`;
+const bySilence = (sort: SilentOptions["sort"]) => (sort === "longest" ? asc(lastShift) : desc(lastShift));
+
+/**
+ * Good chefs gone quiet: a completed track record (at least minShifts), idle for thresholdDays or
+ * more, AND nothing live on the horizon. "Wie kan ik bellen voor een shift?"
+ */
+export async function getReactivationChefs(opts: SilentOptions = {}): Promise<{ rows: ReactivationChef[]; total: number }> {
+  const { thresholdDays = 21, minShifts = 2, limit = 8, sort = "recent" } = opts;
+  const booked = db
+    .select({ chefId: placements.chefId })
+    .from(placements)
+    .innerJoin(shifts, eq(shifts.id, placements.shiftId))
+    .where(and(inArray(placements.status, ["proposed", "accepted", "confirmed"]), sql`${shifts.startsAt} > now()`));
+  const rows = await db
     .select({
       chefId: chefs.id,
       fullName: chefs.fullName,
-      lastWorkedAt: sql<string | null>`max(${shifts.startsAt})`,
+      lastWorkedAt: lastShift,
       completedShifts: sql<number>`count(*)::int`,
+      total: countAll,
     })
     .from(placements)
     .innerJoin(shifts, eq(shifts.id, placements.shiftId))
     .innerJoin(chefs, eq(chefs.id, placements.chefId))
-    .where(and(eq(placements.status, "completed"), eq(chefs.status, "active")))
+    .where(and(eq(placements.status, "completed"), eq(chefs.status, "active"), notInArray(chefs.id, booked)))
     .groupBy(chefs.id, chefs.fullName)
-    .having(
-      and(
-        sql`max(${shifts.startsAt}) < ${dayStart(threshold - 1)}`,
-        sql`count(*) >= ${minShifts}`,
-      ),
-    )
-    .orderBy(desc(sql`max(${shifts.startsAt})`))
-    .limit(limit + 6); // buffer for the upcoming-booking filter below
+    .having(and(sql`${lastShift} < ${dayStart(thresholdDays - 1)}`, sql`count(*) >= ${minShifts}`))
+    .orderBy(bySilence(sort), chefs.id)
+    .limit(limit);
 
-  // Drop anyone already re-engaged (a future proposed/accepted/confirmed shift).
-  const ids = candidates.map((c) => c.chefId);
-  const busy = new Set<string>();
-  if (ids.length > 0) {
-    const upcoming = await db
-      .selectDistinct({ chefId: placements.chefId })
-      .from(placements)
-      .innerJoin(shifts, eq(shifts.id, placements.shiftId))
-      .where(
-        and(
-          inArray(placements.chefId, ids),
-          inArray(placements.status, ["proposed", "accepted", "confirmed"]),
-          sql`${shifts.startsAt} > now()`,
-        ),
-      );
-    for (const u of upcoming) busy.add(u.chefId);
-  }
-
-  return candidates
-    .filter((c) => !busy.has(c.chefId))
-    .slice(0, limit)
-    .map((c) => ({
-      chefId: c.chefId,
-      fullName: c.fullName,
-      lastWorkedAt: c.lastWorkedAt ? new Date(c.lastWorkedAt) : null,
-      daysSince: c.lastWorkedAt ? daysSince(c.lastWorkedAt) : 0,
-      completedShifts: Number(c.completedShifts),
-    }));
+  return {
+    total: rows[0]?.total ?? 0,
+    rows: rows.map(({ chefId, fullName, lastWorkedAt, completedShifts }) => ({
+      chefId,
+      fullName,
+      lastWorkedAt: new Date(lastWorkedAt),
+      daysSince: daysSince(lastWorkedAt),
+      completedShifts,
+    })),
+  };
 }
 
 export type QuietClient = {
@@ -464,47 +451,38 @@ export type QuietClient = {
 };
 
 /**
- * Klanten gone quiet — booked before (≥ minShifts non-cancelled shifts) but
- * nothing since ≥ thresholdDays. Because we aggregate ALL non-cancelled shifts,
- * a max start-date in the past also means nothing is upcoming. "Tijd om weer
- * eens te bellen." Most-recently-active first.
+ * Klanten gone quiet: booked before (at least minShifts shifts that were not cancelled) and nothing
+ * since thresholdDays. ALL of those shifts count, so a last one in the past also means that nothing is
+ * upcoming. "Tijd om weer eens te bellen."
  */
-export async function getQuietClients(opts?: {
-  thresholdDays?: number;
-  minShifts?: number;
-  limit?: number;
-}): Promise<QuietClient[]> {
-  const threshold = opts?.thresholdDays ?? 30;
-  const minShifts = opts?.minShifts ?? 1;
-  const limit = opts?.limit ?? 8;
-
+export async function getQuietClients(opts: SilentOptions = {}): Promise<{ rows: QuietClient[]; total: number }> {
+  const { thresholdDays = 30, minShifts = 1, limit = 8, sort = "recent" } = opts;
   const rows = await db
     .select({
       clientId: clients.id,
       companyName: clients.companyName,
-      lastShiftAt: sql<string | null>`max(${shifts.startsAt})`,
+      lastShiftAt: lastShift,
       totalShifts: sql<number>`count(*)::int`,
+      total: countAll,
     })
     .from(shifts)
     .innerJoin(clients, eq(clients.id, shifts.clientId))
     .where(ne(shifts.status, "cancelled"))
     .groupBy(clients.id, clients.companyName)
-    .having(
-      and(
-        sql`max(${shifts.startsAt}) < ${dayStart(threshold - 1)}`,
-        sql`count(*) >= ${minShifts}`,
-      ),
-    )
-    .orderBy(desc(sql`max(${shifts.startsAt})`))
+    .having(and(sql`${lastShift} < ${dayStart(thresholdDays - 1)}`, sql`count(*) >= ${minShifts}`))
+    .orderBy(bySilence(sort), clients.id)
     .limit(limit);
 
-  return rows.map((r) => ({
-    clientId: r.clientId,
-    companyName: r.companyName,
-    lastShiftAt: r.lastShiftAt ? new Date(r.lastShiftAt) : null,
-    daysSince: r.lastShiftAt ? daysSince(r.lastShiftAt) : 0,
-    totalShifts: Number(r.totalShifts),
-  }));
+  return {
+    total: rows[0]?.total ?? 0,
+    rows: rows.map(({ clientId, companyName, lastShiftAt, totalShifts }) => ({
+      clientId,
+      companyName,
+      lastShiftAt: new Date(lastShiftAt),
+      daysSince: daysSince(lastShiftAt),
+      totalShifts,
+    })),
+  };
 }
 
 export type MatchHealthKpis = {

@@ -54,6 +54,10 @@ export default async function AssistantPage() {
           Wat ik weet
         </Link>
         {waiting > 0 ? <span className="text-ink-700"> · {waiting === 1 ? "1 voorstel wacht" : `${waiting} voorstellen wachten`} op je antwoord</span> : null}
+        <span className="text-ink-700"> · </span>
+        <Link href="/admin/assistant/acties" className="text-burgundy underline-offset-4 hover:underline">
+          Wat deed de assistent
+        </Link>
       </p>
       {isOff || !hasAssistant("owner") ? null : <AssistantChat />}
     </div>

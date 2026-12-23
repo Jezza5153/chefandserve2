@@ -1,7 +1,7 @@
 /** The cards about messages, applications, the agenda and what somebody keeps for himself. */
 import { eq } from "drizzle-orm";
 
-import { listOwnerMemory } from "@/lib/ai/read-model/owner-memory";
+import { factDay, howLong, ruleInWords } from "@/lib/ai/read-model/facts-in-words";
 import { resolveAiActor } from "@/lib/ai/runtime/actor";
 import {
   AFTER_READING,
@@ -21,6 +21,7 @@ import { db } from "@/lib/db/client";
 import { chefs, clients, users } from "@/lib/db/schema";
 import { recipientsForClient } from "@/lib/domain/client-recipients";
 import { convertProblem, loadSubmission, REFUSED, refusalText, submissionName } from "@/lib/domain/conversions";
+import { listFacts, previewFact, RULE_TEXT, type By, type FactEffect, type FactInput } from "@/lib/domain/facts";
 import { listReminders } from "@/lib/domain/office-reminders";
 import { amsterdamDayKey } from "@/lib/dutch-time";
 
@@ -43,6 +44,14 @@ const CONTACT_OUTCOME = {
   no_answer: "geen gehoor",
   callback_requested: "terugbellen gevraagd",
   note_only: "alleen een notitie",
+};
+
+const speaker = async (userId: string): Promise<By> => ({ userId, rights: (await resolveAiActor(userId)).effectivePerms, source: "chat" });
+/** What the planning does with each of them. */
+const COUNTS_FOR: Record<FactEffect, string> = {
+  block: "voorstellen, bevestigen, automatisch vullen en open diensten",
+  penalty: "het zoeken naar een chef: deze chef staat lager, met een waarschuwing",
+  boost: "het zoeken naar een chef: deze chef staat hoger",
 };
 
 export const officeCards = {
@@ -144,7 +153,7 @@ export const officeCards = {
   }),
   "reminders.create": (i: { body: string; dueAt?: string }): Draft => ({
     title: "Op je takenlijst zetten",
-    undo: noUndo("vink het af op je takenlijst"),
+    undo: UNDO,
     lines: [["Wanneer", i.dueAt && showTime(i.dueAt)]],
     text: i.body,
     warning: AFTER_READING,
@@ -154,25 +163,48 @@ export const officeCards = {
     if (!task) throw new NoCard("Die taak staat niet (meer) op je lijst.");
     return {
       title: "Afvinken op je takenlijst",
-      undo: noUndo("zet het opnieuw op je takenlijst"),
+      undo: UNDO,
       text: task.body,
       warning: AFTER_READING,
     };
   },
-  "memory.remember": (i: { text: string }): Draft => ({
-    title: "Onthouden",
-    undo: noUndo("laat het mij vergeten"),
-    text: i.text,
-    warning: AFTER_READING,
-  }),
-  "memory.forget": async (i: { id: string }, userId: string): Promise<Draft> => {
-    const fact = (await listOwnerMemory(userId)).find(({ id }) => id === i.id);
-    if (!fact) throw new NoCard("Dat stond niet (meer) bij wat ik voor je onthoud.");
+  // With a rule always, and otherwise after text by others was read.
+  "memory.remember": async (i: FactInput, userId: string): Promise<Draft> => {
+    const seen = await previewFact(i, await speaker(userId));
+    if (!seen.ok) throw new NoCard(seen.error);
+    const { effect, statement, chefName, clientName, known, replaces, planned } = seen;
+    const from = replaces && [replaces.saidBy, replaces.decidedAt && factDay(replaces.decidedAt)].filter(Boolean).join(", ");
+    const lines: Draft["lines"] = [
+      ["Chef", chefName],
+      ["Klant", clientName],
+      ["Geldt voor", effect ? COUNTS_FOR[effect] : seen.kind === "fact" ? "heel kantoor, om te lezen" : "alleen jouw vragen"],
+      ["Tot en met", howLong(seen)],
+      ["Staat er al", known ? "ja, de termijn begint opnieuw" : null],
+      ["Vervangt", replaces && `"${replaces.statement}"${from && ` (${from})`}`],
+      ["Staat nu nog gepland", planned.map((p) => p.line).join("; ")],
+    ];
     return {
-      title: "Niet meer onthouden",
-      undo: noUndo("laat het mij opnieuw onthouden"),
-      text: fact.text,
-      warning: AFTER_READING,
+      title: effect ? `Vastleggen: ${ruleInWords(effect, chefName!, clientName!)}` : "Onthouden",
+      undo: known ? noUndo() : UNDO,
+      lines,
+      text: effect && statement === RULE_TEXT[effect] ? undefined : statement,
+      warning: effect ? `${NOTHING_SENT}${planned.length > 0 ? " Wat al gepland staat, blijft staan." : ""}` : AFTER_READING,
+    };
+  },
+  "memory.forget": async (i: { id: string }, userId: string): Promise<Draft> => {
+    const fact = (await listFacts({ withEnded: true }, await speaker(userId))).find(({ id }) => id === i.id);
+    if (!fact) throw new NoCard("Dat staat niet (meer) bij wat onthouden is.");
+    const { effect, chef, client, saidBy, decidedAt, statement } = fact;
+    return {
+      title: effect ? `Weghalen: ${ruleInWords(effect, chef!.name, client!.name)}` : "Niet meer onthouden",
+      undo: UNDO,
+      lines: [
+        ["Chef", chef?.name],
+        ["Klant", client?.name],
+        ["Vastgelegd", [saidBy, decidedAt && factDay(decidedAt)].filter(Boolean).join(", ")],
+      ],
+      text: statement,
+      warning: effect ? "De planning houdt hier dan geen rekening meer mee." : AFTER_READING,
     };
   },
 };

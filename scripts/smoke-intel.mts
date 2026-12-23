@@ -246,7 +246,7 @@ try {
     const [s] = await db.insert(shifts).values({ clientId, startsAt: PAST, endsAt: PAST_END, roleNeeded: "chef_de_partie", headcount: 1, status: "completed", notes: MARK }).returning({ id: shifts.id });
     await db.insert(placements).values({ shiftId: s.id, chefId: idleChefId, status: "completed" });
   }
-  const react = await getReactivationChefs({ limit: 1000 });
+  const { rows: react } = await getReactivationChefs({ limit: 1000 });
   const idleRow = react.find((r) => r.chefId === idleChefId);
   assert("reactivation: idle chef present", idleRow != null, JSON.stringify(react.slice(0, 2)));
   assert("reactivation: idle chef 2 shifts, daysSince≥21", (idleRow?.completedShifts ?? 0) === 2 && (idleRow?.daysSince ?? 0) >= 21, JSON.stringify(idleRow));
@@ -258,7 +258,7 @@ try {
   quietClientId = qc.id;
   const [qs] = await db.insert(shifts).values({ clientId: quietClientId, startsAt: PAST, endsAt: PAST_END, roleNeeded: "chef_de_partie", headcount: 1, status: "completed", notes: MARK }).returning({ id: shifts.id });
   await db.insert(placements).values({ shiftId: qs.id, chefId, status: "completed" });
-  const quiet = await getQuietClients({ limit: 1000 });
+  const { rows: quiet } = await getQuietClients({ limit: 1000 });
   assert("quiet: past-only klant present", quiet.some((r) => r.clientId === quietClientId), JSON.stringify(quiet.slice(0, 2)));
   assert("quiet: future-active klant excluded", !quiet.some((r) => r.clientId === clientId));
 } finally {
