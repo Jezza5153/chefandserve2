@@ -28,38 +28,40 @@ _Last verified against production: 2026-07-26 (flags re-verified after the eveni
 | Klanten in prod | **47 actief** (41 geïmporteerd uit export_debiteur_contacten.csv — Baut ×4 / Park Plaza ×2 als aparte venues; 61 contactrollen; 6 bedrijven hadden alleen interne C&S-contacten — echte namen+telefoons staan inmiddels in de notes via de ShiftManager-extract) · **alle 41 verrijkt** met favorieten/blacklists (met redenen), briefings, tarieven, betaaltermijnen en relatie-historie uit het oude systeem |
 | Oud systeem (ShiftManager) | **Draait nog parallel** — boekte 381 diensten in juli 2026. Het archief in `legacy_ops_months`/`legacy_client_totals` loopt 2022-01 t/m 2026-08 (de laatste maand is nog niet afgerond — daar staat alleen wat al geboekt is). Een klant die daar boekt maar hier ontbreekt is **niet overgezet**, geen verloren klant: `ops.history` (view per_klant) geeft de status. Naam-koppeling loopt via `domain/legacy-match.ts` op **insluiting**, nooit op gelijkenis — losser matchen koppelde het Amstel Hotel aan Van der Valk. Tel de twee systemen nooit bij elkaar op. |
 | Nieuwe vlaggen (allemaal UIT) | `BULK_MESSAGE_ENABLED` (groepsbericht aan chefs) · `INVOICE_REMINDERS_ENABLED` (aanmaningen; `?dryRun=1` op `/api/cron/invoice-reminders` toont wie er aangemaand zou worden zonder te versturen). Toeslagen hebben géén vlag maar zijn leeg: `/admin/business/toeslagen` rekent niets tot er een regel aanstaat. |
-| AI model | `gpt-5.4`, fallback `gpt-4.1-mini`, budget 25/day |
+| Assistant | Runs on OpenAI there (`gpt-5.4`, second choice `gpt-4.1-mini`) and gives no answers: no credit. See "The assistant" below |
 | 2FA | `TOTP_ENFORCE=true` |
 
 **Waiting on a person, not on code:**
 
-0. **⚠️ OpenAI quota exhausted (2026-07-27)** — the shared account hit its billing limit.
-   The PRODUCTION assistant errors (circuit breaker serves the friendly fallback) and the
-   CI eval gate fails with "exceeded quota".
-   **Decision 2026-12-22: move to Claude, do not top up OpenAI.** A Claude key alone does not
-   revive it: every model call is written for OpenAI. Plan: `docs/ai/claude-build-spec.md`,
-   scope and order: `AI-FUTURE.md`. Until then a red eval says nothing about the code.
+0. **The assistant is waiting for a supplier.** It has given no answers since 27 July 2026: the
+   OpenAI account has no credit. Decided on 22 December 2026: move to Claude, do not top up OpenAI.
+   The code can run on Claude. What a person has to do, in this order:
+   - decide where data about chefs and clients may be processed, and sign the agreement with the
+     supplier. The API of Anthropic has no EU setting (`docs/ai/claude-build-spec.md`, §1);
+   - put the assistant and its supplier in the public privacy texts: `/privacybeleid`, `/privacy-chef`
+     and `/privacy-klant` do not name them;
+   - open an account in the name of the company, with credit and a monthly limit;
+   - before the deploy with the new assistant: migration `0086_ai_threads` on production, checked in
+     `information_schema`;
+   - in Vercel: `ANTHROPIC_API_KEY`, `AI_PROVIDER=anthropic`, `AI_AUDIENCE` and
+     `AI_DAILY_BUDGET_USD`. A key in the field of the other supplier stops the whole site;
+   - in GitHub: a separate key as the secret `ANTHROPIC_API_KEY`, so pull requests are tested again.
+   The steps after that are under "Switching on" in `docs/ai/claude-build-spec.md`.
 
 1. **`RESEND_INBOUND_SECRET`** — needs setting on the Resend dashboard webhook. The whole
    inbound-mail pipeline (svix webhook → `inbound_messages` → inbox UI → AI tool) is built
    and dark behind it.
-2. **OpenAI key rotation** — a test key was once exposed in chat. After rotating, update
-   Vercel + Railway + local `.env.local`.
-3. **`OPENAI_API_KEY` staat NIET op Railway** — bewezen, niet vermoed: de audit-rij van
-   28-07-2026 zegt nog steeds `worker.embedding_refresh {"mode":"observe", chefs:{scanned:215,
-   stale:212, updated:0}}`. Observe = geen sleutel op de Railway-service (hij staat wél op
-   Vercel). Twee losse blokkades dus: (a) het OpenAI-account heeft geen quota, (b) Railway
-   mist de sleutel. Pas als BEIDE opgelost zijn krijgen de chefs hun profielvector; de
-   kennisbank (ai_embeddings) hangt alleen op (a) via de Vercel-cron `/api/cron/rag-ingest`.
-   Daarna heelt het zichzelf 's nachts — handmatig forceren kan met `npm run embeddings:backfill`.
-   **Niet meer doen (22-12-2026):** we gaan naar Claude, dat geen vectoren levert; het voorstel is
-   zoeken zonder vectoren. Zet deze sleutel dus niet op Railway; `workers/embedding-refresh.ts` stuurt namen en notities door en
-   vervalt in de Claude-overstap.
+2. **Replace the OpenAI key.** Make a new one and update Vercel and the local `.env.local`, or withdraw
+   the key when nothing uses OpenAI any more.
+3. **Leave `OPENAI_API_KEY` off Railway.** `workers/embedding-refresh.ts` would then send names and notes
+   of chefs and clients to OpenAI to make vectors. The plan is to search without vectors. Until that is
+   built, `chefs.semantic_search` and `clients.semantic_search` find nothing, and `knowledge.search`
+   looks for the literal words.
 
-_Resolved 2026-07-26: migration `0076` applied to prod (verified via information_schema) and
-`AI_MEMORY_MINING_ENABLED=true` set + redeployed — memory mining is live. `I18N_ENABLED`,
-`KPI_FORECAST_ENABLED`, `MATCHING_TAGS_ENABLED`, `MATCHING_RELIABILITY_ENABLED` also flipped
-on (beta, no users). The prod flag table below predates these flips for the four names listed._
+_Resolved 2026-07-26: migration `0076` applied to prod (verified via information_schema).
+`I18N_ENABLED`, `KPI_FORECAST_ENABLED`, `MATCHING_TAGS_ENABLED`, `MATCHING_RELIABILITY_ENABLED`
+flipped on (beta, no users). The prod flag table below predates these flips for the four names
+listed._
 
 ---
 
@@ -71,14 +73,13 @@ flag is off and most of these are `.optional()` with no default.
 
 **ON in prod**
 
-`AI_ENABLED` · `AI_SHORTLIST_ACTIONS_ENABLED` · `AI_WATCHDOG_ENABLED` · `BOARD_ENABLED` ·
-`CHEF_OPEN_SHIFTS_ENABLED` · `CHEF_WHATSAPP_ENABLED` · `CLOCKOUT_DIGEST_ENABLED` ·
-`COMPLIANCE_HARDGATE_ENABLED` · `CV_AI_PROFILING_ENABLED` · `DND_DURING_SHIFT_ENABLED` ·
+`BOARD_ENABLED` · `CHEF_OPEN_SHIFTS_ENABLED` · `CHEF_WHATSAPP_ENABLED` · `CLOCKOUT_DIGEST_ENABLED` ·
+`COMPLIANCE_HARDGATE_ENABLED` · `DND_DURING_SHIFT_ENABLED` ·
 `EMERGENCY_CLAIM_ENABLED` · `EMERGENCY_MODE_ENABLED` · `MATCHING_FAVORITES_ENABLED` ·
 `MATCHING_MARGIN_GUARD_ENABLED` · `MATCHING_PREFS_ENABLED` · `OFFER_EXPIRY_SWEEP_ENABLED` ·
 `KLANT_BLACKLIST_GATE_ENABLED` (env geverifieerd gezet 2026-07-27; het gate-gedrag zelf
 vaart pas mee met de Batch A-deploy) ·
-`ONBOARDING_NUDGE_ENABLED` · `PLANNER_AI_ENABLED` · `SHIFT_REMINDERS_ENABLED` ·
+`ONBOARDING_NUDGE_ENABLED` · `SHIFT_REMINDERS_ENABLED` ·
 `SHIFT_SIGNALS_ENABLED` · `WEB_PUSH_ENABLED`
 
 **DARK in prod** (declared in `src/lib/env.ts`, never set → off)
@@ -89,7 +90,6 @@ vaart pas mee met de Batch A-deploy) ·
 | `MATCHING_TAGS_ENABLED` | skill-tag scoring | moot anyway: no prod chef has skill tags |
 | `MATCHING_RELIABILITY_ENABLED` | no-show / reliability scoring | the data exists; the signal is unused |
 | `KPI_FORECAST_ENABLED` | the 48-hour forecast card | |
-| `CHEF_AI_CHAT_ENABLED` | the chef-portal assistant | |
 | `ARRIVAL_TRUST_ENABLED` | arrival-trust signals | needs an AVG/DPIA call first |
 | `CLOCK_OUT_RECOVERY_ENABLED` · `MONEY_EXPLAINER_ENABLED` · `REMINDERS_ENABLED` · `REPLACEMENT_HANDOVER_ENABLED` | | |
 
@@ -97,14 +97,29 @@ Eight further `*_ENABLED` flags are read straight off `process.env` and are **no
 schema, so a typo in one fails silently — listed in
 [STATE.generated.md](docs/STATE.generated.md#feature-flags).
 
+**The assistant**
+
+What each setting means: [AI.md](AI.md), section 10.
+
+| Setting | In production | Good to know |
+| --- | --- | --- |
+| `AI_ENABLED` | on | |
+| `AI_AUDIENCE` | new, not set yet | Not set means only the owner. It replaces `PLANNER_AI_ENABLED` (was on) and `CHEF_AI_CHAT_ENABLED` (was off), which nothing reads any more. **With the next deploy planners and clients lose the assistant** unless they are in this list |
+| `AI_PROVIDER` | new, not set yet | Not set means OpenAI |
+| `ANTHROPIC_API_KEY` | does not exist yet | |
+| `AI_DAILY_BUDGET` | 25 | Dollars a day. `AI_DAILY_BUDGET_USD` is the new name and wins when both are set |
+| `AI_WATCHDOG_ENABLED` | on | Works without a model |
+| `AI_SHORTLIST_ACTIONS_ENABLED` | on | Buttons under an answer of the assistant, so nothing to see until it answers |
+| `AI_MEMORY_MINING_ENABLED` · `CV_AI_PROFILING_ENABLED` | on | Do nothing until a supplier works |
+| `AI_PREPLAN_ENABLED` | off | |
+
 ---
 
 ## Known broken / drift
 
 | What | Detail | Status |
 | --- | --- | --- |
-| Chef search | `chefs.find` threw on every non-empty query (`text[] ~~* unknown`). Prod audit over 60 days: 11 failures to 2 successes. | **fixed** (#319, merged `e3d8c7f`). Every query shape re-run against prod 2026-07-26: all pass. |
-| Chef embeddings | 0 of 8 prod chefs have one, so `chefs.semantic_search` returns an empty set for every query (`WHERE embedding IS NOT NULL`). | **Root cause found:** `embedding-refresh` has run 61 nights in a row in `mode=observe` — `scanned=11 stale=8 updated=0` every time. Observe mode means no `OPENAI_API_KEY` **on the Railway service** (it is set on Vercel, which is why the chat works). Set it on Railway and semantic chef search starts working. |
+| Search by meaning | `chefs.semantic_search` and `clients.semantic_search` find nothing: the profiles have no vectors, because the worker that makes them has no OpenAI key. | on purpose, see "Waiting on a person" 3 |
 | Availability data | `chef_availability` has **0 rows** in prod. "No row = available", so nothing is ever excluded and "wie kan zaterdag?" cannot be answered. | open — a data/product problem, not a code one |
 | "Filled" means three different things | `platform-rollups.ts` (confirmed+completed, capped) · `metrics-snapshot.ts` (confirmed+completed, **uncapped** → `filled_slots` can exceed `slots_count`) · `demand-forecast.ts` (confirmed only, capped). | open — blocks any fill-rate KPI |
 | Migration bookkeeping ≠ DDL | Dev recorded `0073` as applied but lacked its column; prod is missing `0076`'s table. Record counts prove nothing — verify via `information_schema`. | dev repaired; prod pending |

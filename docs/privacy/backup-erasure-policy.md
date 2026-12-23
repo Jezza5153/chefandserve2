@@ -2,7 +2,7 @@
 
 > How backups interact with the right to erasure (AVG art. 17).
 > Pairs with the nightly job (`workers/backup.ts`), `scripts/restore-backup.ts`,
-> `scripts/replay-erasure-tombstones.mjs`, the `privacy_erasure_tombstones` table, and the
+> `scripts/replay-erasure-tombstones.ts`, the `privacy_erasure_tombstones` table, and the
 > retention worker (`workers/retention.ts`).
 
 ## The problem
@@ -41,44 +41,61 @@ runbook MUST, before traffic is allowed:
 # 1. Restore the encrypted backup into an empty test database
 npx tsx scripts/restore-backup.ts                      # compare only, changes nothing
 npx tsx scripts/restore-backup.ts --execute            # put the data back
-# 2. Copy the newer rows of privacy_erasure_tombstones from the live database: a backup does
-#    not know who was erased after it was made
-# 3. Re-apply every erasure:
-node scripts/replay-erasure-tombstones.mjs --dry-run   # inspect what will be re-erased
-node scripts/replay-erasure-tombstones.mjs             # apply
+# 2. Copy the newer rows of privacy_requests and privacy_erasure_tombstones from the live
+#    database: a backup does not know who was erased after it was made
+# 3. Erase them again:
+npx tsx scripts/replay-erasure-tombstones.ts           # count only, changes nothing
+npx tsx scripts/replay-erasure-tombstones.ts --execute # erase
 ```
 
 The restore script writes only to a database on the list of test databases, never to
 production. All steps, including the preparation, are in `workers/README.md` under "Restoring".
 
-`replay-erasure-tombstones.mjs` reads every row in `privacy_erasure_tombstones`
-and re-anonymises the matching `users` / `chefs` / `clients` identity rows by
-their original id. It is **idempotent** — if the restored DB already reflects the
-erasure, it does nothing. It does **not** touch legal-held financial rows
-(`shift_hours`, payroll), which were retained by design.
+`replay-erasure-tombstones.ts` finds everybody in `privacy_erasure_tombstones` who is in the
+database again, and erases them with the same function and the same list of tables as the
+erasure itself (`erasePersonRows` in `src/lib/domain/privacy-erasure.ts`, and
+`src/lib/domain/privacy-register.ts`). So the same goes and the same stays: hours, payroll and
+invoices are kept. It prints numbers per table, never a name, and it can run again: whoever is
+gone is not counted a second time.
 
-**What the script does not do yet:** erasure itself covers every table (`src/lib/domain/privacy-register.ts`). The
-replay only handles the three above. Messages, notes, applications, mails and documents of somebody who was erased
-after the backup was made come back with a restore. Do not use a restored database for real work before those
-people have been erased from it completely; the tombstones hold their ids.
+Know before you run it:
+
+- **It needs `RATE_LIMIT_HASH_SECRET` of production.** Set it in the terminal, because `.env.local`
+  normally holds another one. With the wrong one it recognises nobody by mail address, and somebody
+  who only filled in a form stays behind. It checks this with the addresses on the requests and
+  says so when none fits. Without the requests it cannot check it.
+- **Copy the requests before the tombstones**, because a tombstone points to its request. When a
+  request cannot be copied, leave `privacy_request_id` empty; the same for `erased_by` when that
+  account is not in the backup. The request also holds the name and the phone number, and those
+  are needed to take the person out of notes and messages.
+- **Run it before anybody can sign up on the restored database.** Who is back and also signed up
+  again is erased with the new sign-up included, because the two cannot be told apart. When only
+  something newer is there, such as a new contact person of a client, it stays. The script counts
+  both: look at those yourself before `--execute`.
+- **Files are not in a backup.** They were deleted from storage at the erasure itself. When some
+  could not be deleted, the request is still open: finish it on the screen of that request.
 
 Because tombstones store an **HMAC of the email** (never the email itself) plus
 the original ids, the replay works without reintroducing any PII of its own.
 
 ## Re-import / re-submission guard
 
-If an erased person applies again with the same email, through the form on the site or through
-Jotform, a lookup on `findTombstoneByEmail()` flags that this subject was previously erased so a human
-reconfirms intent before the record is re-created — preventing silent
-re-importing of just-erased data.
+If an erased person applies again as a chef with the same email, through the form on the site, or
+sends a Jotform (chef or client), `findTombstoneByEmail()` recognises them. The application gets a
+note that this person was erased before, and who is set for `privacy_request` gets a mail, so
+somebody asks first before a new profile is made.
+
+The request form for clients, the contact form and a request from the client portal do **not** look
+for this yet.
 
 ## Checklist (restore runbook)
 
 - [ ] Run `restore-backup.ts` without `--execute`; look at the rows per table.
 - [ ] Run `restore-backup.ts --execute` on the target DB.
-- [ ] Copy the newer rows of `privacy_erasure_tombstones` from the live database.
-- [ ] Run `replay-erasure-tombstones.mjs --dry-run`; sanity-check the counts.
-- [ ] Run `replay-erasure-tombstones.mjs` (apply).
+- [ ] Copy the newer rows of `privacy_requests`, then those of `privacy_erasure_tombstones`, from the
+      live database.
+- [ ] Run `replay-erasure-tombstones.ts` with production's `RATE_LIMIT_HASH_SECRET`; look at the counts.
+- [ ] Run it with `--execute`, and once more without: "Er is niets te doen".
 - [ ] Confirm no `users.email` lacks the `deleted-…@erased.invalid` form for any
       tombstoned id.
 - [ ] Look up the tombstoned chefs and clients: address, date of birth, BSN, IBAN and ID number

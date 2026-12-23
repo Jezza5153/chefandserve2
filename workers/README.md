@@ -105,8 +105,10 @@ the list in `scripts/lib/databases.mjs`, and never to production.
 4. Look first: `npx tsx scripts/restore-backup.ts`. It shows the rows per table and changes nothing.
 5. Put it back: `npx tsx scripts/restore-backup.ts --execute`. It goes through completely or not at all.
 6. **Required (privacy law):** erase again whoever was erased after the backup. The file does not know
-   them, so first copy the newer rows of `privacy_erasure_tombstones` from the live database, if it can
-   still be read. Then run `scripts/replay-erasure-tombstones.mjs`
+   them, so first copy the newer rows of `privacy_requests` and then those of
+   `privacy_erasure_tombstones` from the live database, if it can still be read. Put production's
+   `RATE_LIMIT_HASH_SECRET` in your terminal. Then run `npx tsx scripts/replay-erasure-tombstones.ts`,
+   look at the counts, and run it again with `--execute`, before anybody can sign up
    (`docs/privacy/backup-erasure-policy.md`).
 7. After an exercise: delete the branch and take its name off the list. In a real emergency: point the app
    and this service to the new database, and take its name off the list.

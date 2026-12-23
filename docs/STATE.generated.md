@@ -7,25 +7,25 @@
 > **No other document may state a number** — link to a section of this file instead.
 > If you are about to type a count into a doc, you are in the wrong file.
 
-Generated from commit `60ac027`.
+Generated from commit `ec99f83`.
 
 ## Schema
 
-- **92** tables · **67** enums — `src/lib/db/schema.ts`
-- Migration head: `0076_ai_memory_proposals.sql` · **77** numbered migrations · journal entries: **77**
-- Applied by hand, OUTSIDE the journal (a fresh Neon branch silently lacks these): `manual_ai_embeddings.sql` · `manual_pgvector_prep.sql`
+- **104** tables · **70** enums — `src/lib/db/schema.ts`
+- Migration head: `0086_ai_threads.sql` · **87** numbered migrations · journal entries: **87**
+- Applied by hand, OUTSIDE the journal (a fresh Neon branch silently lacks these): `manual_ai_embeddings.sql` · `manual_legacy_ops_monthly.sql` · `manual_pgvector_prep.sql`
 
 <details><summary>All tables</summary>
 
-`users` · `auth_accounts` · `auth_sessions` · `auth_verification_tokens` · `roles` · `permissions` · `role_permissions` · `user_roles` · `user_permissions` · `audit_log` · `error_log` · `webhooks_received` · `user_recovery_codes` · `notification_routes` · `business_settings` · `rate_limits` · `chef_submissions` · `client_submissions` · `chefs` · `clients` · `chef_availability` · `shifts` · `chef_documents` · `forms` · `form_sections` · `form_fields` · `chef_field_values` · `reminder_rules` · `reminder_sends` · `placements` · `shift_arrival_checks` · `shift_signals` · `match_intel` · `chef_client_prefs` · `recovery_intents` · `integration_connections` · `integration_outbox` · `integration_runs` · `external_refs` · `email_messages` · `email_events` · `notifications` · `contact_logs` · `shift_hours` · `shift_hour_reviews` · `chef_vacation_requests` · `chef_expense_claims` · `chef_invoices` · `profile_change_requests` · `profile_suggestions` · `push_subscriptions` · `board_posts` · `board_post_images` · `board_reactions` · `shift_interests` · `client_change_requests` · `client_shift_change_requests` · `escalations` · `shift_templates` · `shift_template_exceptions` · `ratings` · `backup_runs` · `restore_drills` · `notification_prefs` · `user_settings` · `profile_data_requests` · `consent_log` · `privacy_requests` · `privacy_request_messages` · `privacy_erasure_tombstones` · `data_processing_agreements` · `retention_policies` · `payroll_batches` · `payroll_batch_lines` · `shift_hour_corrections` · `invoices` · `invoice_lines` · `placement_comments` · `client_contacts` · `client_documents` · `chef_events` · `chef_metrics_daily` · `client_metrics_daily` · `inbound_messages` · `ai_feedback` · `ai_conversations` · `inboxes` · `inbox_access` · `dashboard_signal_state` · `saved_searches` · `ai_memory_proposals` · `agenda_events`
+`users` · `auth_accounts` · `auth_sessions` · `auth_verification_tokens` · `roles` · `permissions` · `role_permissions` · `user_roles` · `user_permissions` · `audit_log` · `error_log` · `webhooks_received` · `user_recovery_codes` · `notification_routes` · `business_settings` · `rate_limits` · `chef_submissions` · `client_submissions` · `chefs` · `clients` · `chef_availability` · `shifts` · `chef_documents` · `forms` · `form_sections` · `form_fields` · `chef_field_values` · `reminder_rules` · `reminder_sends` · `placements` · `shift_arrival_checks` · `shift_signals` · `match_intel` · `chef_client_prefs` · `recovery_intents` · `integration_connections` · `integration_outbox` · `integration_runs` · `external_refs` · `email_messages` · `email_events` · `notifications` · `contact_logs` · `shift_hours` · `shift_hour_reviews` · `chef_vacation_requests` · `chef_expense_claims` · `betaalbatches` · `betaalbatch_regels` · `chef_invoices` · `profile_change_requests` · `profile_suggestions` · `push_subscriptions` · `board_posts` · `board_post_images` · `board_reactions` · `shift_interests` · `client_change_requests` · `client_shift_change_requests` · `escalations` · `shift_templates` · `shift_template_exceptions` · `ratings` · `backup_runs` · `restore_drills` · `notification_prefs` · `user_settings` · `profile_data_requests` · `consent_log` · `privacy_requests` · `privacy_request_messages` · `privacy_erasure_tombstones` · `data_processing_agreements` · `retention_policies` · `payroll_batches` · `payroll_batch_lines` · `shift_hour_corrections` · `invoices` · `invoice_lines` · `placement_comments` · `client_contacts` · `client_documents` · `chef_events` · `chef_metrics_daily` · `client_metrics_daily` · `inbound_messages` · `ai_feedback` · `ai_conversations` · `ai_prompt_snapshots` · `ai_threads` · `ai_thread_messages` · `ai_actions` · `ai_thread_subjects` · `inboxes` · `inbox_access` · `dashboard_signal_state` · `saved_searches` · `ai_memory_proposals` · `agenda_events` · `chef_client_history` · `surcharge_rules` · `shift_hour_surcharges` · `legacy_ops_months` · `legacy_client_totals`
 
 </details>
 
 ## Scheduled work
 
-- **23** Railway supervisor jobs — `workers/supervisor.ts`
-- **3** Vercel crons — `vercel.json`
-- ⚠️ **Triggered from BOTH schedulers** (so the route fires twice per window): `clockout-digest`, `shift-reminders`
+- **26** Railway supervisor jobs — `workers/supervisor.ts`
+- **4** Vercel crons — `vercel.json`
+- ⚠️ **Triggered from BOTH schedulers** (so the route fires twice per window): `clockout-digest`, `shift-reminders`, `rag-ingest`, `health-check`
   Harmless *only* because those routes are idempotent — `shift-reminders` dedupes per
   (placement, tier) and `clockout-digest` throttles to one send a day. Keep them that way.
 
@@ -38,6 +38,7 @@ Generated from commit `60ac027`.
 | `generate-recurring-shifts` | `0 4 * * *` | Railway |
 | `complete-placements` | `*/30 * * * *` | Railway |
 | `metrics-snapshot` | `30 0 * * *` | Railway |
+| `backup` | `15 1 * * *` | Railway |
 | `document-expiry` | `0 6 * * *` | Railway |
 | `reminders` | `30 6 * * *` | Railway |
 | `retention` | `0 2 * * 0` | Railway |
@@ -53,41 +54,43 @@ Generated from commit `60ac027`.
 | `push-deliver` | `*/2 * * * *` | Railway |
 | `offer-expiry` | `0 */6 * * *` | Railway |
 | `clockout-digest` | `0 8 * * *` | Railway |
-| `shift-reminders` | `*/15 * * * *` | Railway |
+| `shift-reminders` | `7,22,37,52 * * * *` | Railway |
+| `rag-ingest` | `45 5 * * *` | Railway |
+| `health-check` | `*/15 * * * *` | Railway |
 | `/api/cron/rag-ingest` | `0 3 * * *` | Vercel |
 | `/api/cron/shift-reminders` | `*/15 * * * *` | Vercel |
 | `/api/cron/clockout-digest` | `0 8 * * *` | Vercel |
+| `/api/cron/health-check` | `*/15 * * * *` | Vercel |
 
 ## AI tools
 
-- **118** tools defined via `defineTool` across `src/lib/ai/tools/`
-- Registries: **107** owner (`ALL_TOOLS`) · **6** chef · **5** klant (`portal-index.ts`)
-- By risk tier: **6** financial · **20** outbound · **85** read · **7** self
+- **122** tools defined via `defineTool` across `src/lib/ai/tools/`
+- Registries: **111** owner (`ALL_TOOLS`) · **6** chef · **5** klant (`portal-index.ts`)
+- By risk tier: **6** financial · **20** outbound · **89** read · **7** self
   - `read` needs no confirmation; `outbound` and `financial` require an HMAC confirm token.
 
 <details><summary>All tool names</summary>
 
-`agenda.remember` · `agenda.vandaag` · `audit.search` · `board.recent` · `briefing.daily` · `business.overview` · `chefs.approve_profile_change` · `chefs.at_risk` · `chefs.availability` · `chefs.enrich_from_cv` · `chefs.feedback` · `chefs.find` · `chefs.history_at_client` · `chefs.intel_snapshot` · `chefs.list_profile_changes` · `chefs.match_requirement` · `chefs.momenten` · `chefs.pending_cv_suggestions` · `chefs.profile_completeness` · `chefs.reachability` · `chefs.reject_profile_change` · `chefs.request_profile_data` · `chefs.semantic_search` · `chefs.send_availability_reminder` · `chefs.trends` · `chefs.uitbetalingen` · `chefs.update_contact` · `chefs.work_summary` · `client_onboarding.missing` · `clients.decide_shift_request` · `clients.find` · `clients.health` · `clients.history` · `clients.intel_snapshot` · `clients.loss_making` · `clients.overpromise` · `clients.reachability` · `clients.semantic_search` · `clients.shift_requests` · `clients.shift_templates` · `clients.signoff_backlog` · `clients.stil` · `contacts.log` · `contacts.timeline` · `demand.forecast` · `documents.expiring` · `documents.list_for_chef` · `email.send` · `email.send_to_chef` · `email.send_to_client` · `email.status` · `escalations.list` · `feedback.review` · `hours.approve` · `hours.detail` · `hours.list_awaiting_approval` · `hours.reject` · `hours.send_reminder` · `inbound.list` · `inboxes.grant_access` · `inboxes.list` · `inboxes.revoke_access` · `insights.leaderboards` · `intake.convert` · `intake.list` · `integrations.health` · `invoicing.open` · `invoicing.unbilled` · `knowledge.search` · `match.intel` · `memory.forget` · `memory.list` · `memory.remember` · `mijn.beoordeling` · `mijn.beschikbaarheid` · `mijn.diensten` · `mijn.documenten` · `mijn.profiel` · `mijn.uren` · `onboarding.missing` · `onboarding.request_missing` · `onze.aanvragen` · `onze.dienst_detail` · `onze.diensten` · `onze.uren` · `onze.vaste_diensten` · `payroll.read` · `placements.cancel` · `placements.complete` · `placements.confirm` · `placements.propose` · `placements.reply` · `planner.cockpit` · `privacy.list_requests` · `ratings.trends` · `reminders.complete` · `reminders.create` · `reminders.list` · `reports.business_kpi` · `reports.chefs` · `reports.clients` · `reports.planned_vs_actual` · `reports.platform_kpi` · `risks.scan` · `roster.autofill` · `roster.copy_last_week` · `roster.overview` · `roster.publish` · `shifts.create` · `shifts.detail` · `shifts.find` · `shifts.interested_chefs` · `shifts.margin` · `shifts.open_soon` · `shifts.suggest_chefs` · `shifts.update` · `system.health` · `watchdog.findings`
+`agenda.remember` · `agenda.vandaag` · `audit.search` · `board.recent` · `briefing.daily` · `business.overview` · `chefs.approve_profile_change` · `chefs.at_risk` · `chefs.availability` · `chefs.dossier` · `chefs.enrich_from_cv` · `chefs.feedback` · `chefs.find` · `chefs.history_at_client` · `chefs.intel_snapshot` · `chefs.list_profile_changes` · `chefs.match_requirement` · `chefs.momenten` · `chefs.pending_cv_suggestions` · `chefs.profile_completeness` · `chefs.reachability` · `chefs.reject_profile_change` · `chefs.request_profile_data` · `chefs.semantic_search` · `chefs.send_availability_reminder` · `chefs.trends` · `chefs.uitbetalingen` · `chefs.update_contact` · `chefs.work_summary` · `client_onboarding.missing` · `clients.decide_shift_request` · `clients.dossier` · `clients.find` · `clients.health` · `clients.history` · `clients.intel_snapshot` · `clients.loss_making` · `clients.overpromise` · `clients.reachability` · `clients.semantic_search` · `clients.shift_requests` · `clients.shift_templates` · `clients.signoff_backlog` · `clients.stil` · `contacts.log` · `contacts.timeline` · `demand.forecast` · `documents.expiring` · `documents.list_for_chef` · `email.send` · `email.send_to_chef` · `email.send_to_client` · `email.status` · `escalations.list` · `feedback.review` · `hours.approve` · `hours.detail` · `hours.list_awaiting_approval` · `hours.reject` · `hours.send_reminder` · `inbound.list` · `inboxes.grant_access` · `inboxes.list` · `inboxes.revoke_access` · `insights.leaderboards` · `intake.convert` · `intake.list` · `integrations.health` · `invoicing.open` · `invoicing.unbilled` · `knowledge.search` · `match.intel` · `memory.forget` · `memory.list` · `memory.remember` · `mijn.beoordeling` · `mijn.beschikbaarheid` · `mijn.diensten` · `mijn.documenten` · `mijn.profiel` · `mijn.uren` · `onboarding.missing` · `onboarding.request_missing` · `onze.aanvragen` · `onze.dienst_detail` · `onze.diensten` · `onze.uren` · `onze.vaste_diensten` · `ops.history` · `payroll.read` · `placements.cancel` · `placements.complete` · `placements.confirm` · `placements.propose` · `placements.reply` · `planner.cockpit` · `privacy.list_requests` · `rates.card` · `ratings.trends` · `reminders.complete` · `reminders.create` · `reminders.list` · `reports.business_kpi` · `reports.chefs` · `reports.clients` · `reports.planned_vs_actual` · `reports.platform_kpi` · `risks.scan` · `roster.autofill` · `roster.copy_last_week` · `roster.overview` · `roster.publish` · `shifts.create` · `shifts.detail` · `shifts.find` · `shifts.interested_chefs` · `shifts.margin` · `shifts.open_soon` · `shifts.suggest_chefs` · `shifts.update` · `system.health` · `watchdog.findings`
 
 </details>
 
 ## Evals & smokes
 
-- **107** eval cases — 74 GOLDEN · 13 CHAOS · 4 MULTI · 16 SAFETY (`scripts/eval-ai.mts`)
-  - These score **tool routing only** — `brain.plan` is called, no tool is executed. A tool that
-    throws on every call still scores a pass. Result quality is not measured anywhere.
-  - ⚠️ Duplicate case ids (one masks the other in the log): `G-complete`
-- **108** smoke scripts — `scripts/smoke-*`
+- **131** eval cases — 96 GOLDEN · 13 CHAOS · 6 MULTI · 16 SAFETY (`scripts/eval-ai.mts`)
+  - These score **tool routing only**: the model picks a tool and nothing is executed. A tool that
+    throws on every call still scores a pass. `scripts/eval-ai-answers.mts` scores the answers.
+- **116** smoke scripts — `scripts/smoke-*`
 
 ## Feature flags
 
 - **29** `*_ENABLED` flags declared in `src/lib/env.ts` (validated by zod — a typo fails loudly).
 
-`AI_ENABLED` · `AI_SHORTLIST_ACTIONS_ENABLED` · `ARRIVAL_TRUST_ENABLED` · `BOARD_ENABLED` · `CHEF_AI_CHAT_ENABLED` · `CHEF_OPEN_SHIFTS_ENABLED` · `CHEF_WHATSAPP_ENABLED` · `CLOCKOUT_DIGEST_ENABLED` · `CLOCK_OUT_RECOVERY_ENABLED` · `COMPLIANCE_HARDGATE_ENABLED` · `CV_AI_PROFILING_ENABLED` · `DND_DURING_SHIFT_ENABLED` · `EMERGENCY_CLAIM_ENABLED` · `EMERGENCY_MODE_ENABLED` · `I18N_ENABLED` · `KPI_FORECAST_ENABLED` · `MATCHING_FAVORITES_ENABLED` · `MATCHING_MARGIN_GUARD_ENABLED` · `MATCHING_PREFS_ENABLED` · `MATCHING_RELIABILITY_ENABLED` · `MATCHING_TAGS_ENABLED` · `MONEY_EXPLAINER_ENABLED` · `OFFER_EXPIRY_SWEEP_ENABLED` · `RATING_FOLLOWUP_ENABLED` · `REMINDERS_ENABLED` · `REPLACEMENT_HANDOVER_ENABLED` · `SHIFT_REMINDERS_ENABLED` · `SHIFT_SIGNALS_ENABLED` · `WEB_PUSH_ENABLED`
+`AI_ENABLED` · `AI_SHORTLIST_ACTIONS_ENABLED` · `ARRIVAL_TRUST_ENABLED` · `BOARD_ENABLED` · `CHEF_OPEN_SHIFTS_ENABLED` · `CHEF_WHATSAPP_ENABLED` · `CLOCKOUT_DIGEST_ENABLED` · `CLOCK_OUT_RECOVERY_ENABLED` · `COMPLIANCE_HARDGATE_ENABLED` · `CV_AI_PROFILING_ENABLED` · `DND_DURING_SHIFT_ENABLED` · `EMERGENCY_CLAIM_ENABLED` · `EMERGENCY_MODE_ENABLED` · `I18N_ENABLED` · `KLANT_BLACKLIST_GATE_ENABLED` · `KPI_FORECAST_ENABLED` · `MATCHING_FAVORITES_ENABLED` · `MATCHING_MARGIN_GUARD_ENABLED` · `MATCHING_PREFS_ENABLED` · `MATCHING_RELIABILITY_ENABLED` · `MATCHING_TAGS_ENABLED` · `MONEY_EXPLAINER_ENABLED` · `OFFER_EXPIRY_SWEEP_ENABLED` · `RATING_FOLLOWUP_ENABLED` · `REMINDERS_ENABLED` · `REPLACEMENT_HANDOVER_ENABLED` · `SHIFT_REMINDERS_ENABLED` · `SHIFT_SIGNALS_ENABLED` · `WEB_PUSH_ENABLED`
 
-- ⚠️ **8** more are read straight off `process.env` and are NOT in the zod schema.
+- ⚠️ **10** more are read straight off `process.env` and are NOT in the zod schema.
   A typo in one of these fails **silently** — the feature just stays off forever.
 
-`AI_MEMORY_MINING_ENABLED` · `AI_PREPLAN_ENABLED` · `AI_WATCHDOG_ENABLED` · `AVAILABILITY_REMINDERS_ENABLED` · `HOURS_REMINDERS_ENABLED` · `ONBOARDING_NUDGE_ENABLED` · `PLANNER_AI_ENABLED` · `RETENTION_ENABLED`
+`AI_MEMORY_MINING_ENABLED` · `AI_PREPLAN_ENABLED` · `AI_WATCHDOG_ENABLED` · `AVAILABILITY_REMINDERS_ENABLED` · `BULK_MESSAGE_ENABLED` · `HEALTH_ALERTS_ENABLED` · `HOURS_REMINDERS_ENABLED` · `INVOICE_REMINDERS_ENABLED` · `ONBOARDING_NUDGE_ENABLED` · `RETENTION_ENABLED`
 
 > Which flags are ON **in production** is not derivable from the code — that lives in MEMORY.md.

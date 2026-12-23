@@ -68,8 +68,9 @@ src/
 │   ├── TrustBanner.tsx                     Burgundy compliance banner
 │   ├── FAQAccordion.tsx                    Server component with real <details>
 │   ├── ComparisonTable.tsx                 Payroll vs ZZP vs Uitzendbureau vs Vast
-│   ├── PillarLinkBlock.tsx                 Cross-link blocks
-│   ├── CTAButton.tsx                       Primary/secondary/outline variants
+│   ├── InlineLink.tsx                      A link inside running text
+│   ├── LegalSource.tsx                     Link to an official source, and the day it was last read
+│   ├── ClosingCTA.tsx                      The block that ends a page: form, mail, phone
 │   ├── JsonLd.tsx                          Renders @graph JSON-LD blocks
 │   └── ServicePage.tsx                     Reusable template for service pages
 ├── lib/
@@ -78,14 +79,15 @@ src/
 │   ├── schema.ts                           Other JSON-LD builders (page, breadcrumb, FAQ, graph)
 │   ├── seo-pages.ts                        Every page for the sitemap, with its last-changed date
 │   ├── seo-redirects.ts                    Old and short addresses, and where they lead
-│   └── faqs.ts                             Dutch FAQ data (homepage + pillars)
+│   ├── legal-sources.ts                    The pages behind the explanations of the law
+│   └── faqs.ts                             Questions of the hotel guide and the payroll guide
 └── public/
     └── images/                             Brand media (logo, hero, etc.)
 ```
 
 ## Environment variables
 
-Create a `.env.local` file (optional — sensible defaults built in):
+Copy `.env.example` to `.env.local` and fill it in. `src/lib/env.ts` checks the settings: without the required ones the app does not start. These two are for the public site:
 
 ```bash
 # Production URL — used in metadata + sitemap + schema
@@ -116,9 +118,13 @@ All business facts are in **`src/lib/site.ts`**. Change once, ripples through:
 - JSON-LD schema (organization, services, contact)
 - Footer (address, phone, email)
 - All pricing tables on service pages
-- Contact form recipient
+- The phone number and mail address under every mail (the mails of the workers have their own copy in `workers/_lib.ts`)
 
-FAQ content is in **`src/lib/faqs.ts`** (homepage, hotel pillar, payroll pillar).
+Who at the office gets the mail about a form is not in the code: set it on `/admin/system/notifications`.
+
+The questions of the hotel guide (`/chef-inhuren-hotel-amsterdam`) and the payroll guide (`/payroll-chef-inhuren`) are in **`src/lib/faqs.ts`**. Every other page keeps its questions next to its own text. A question stands on one page only (a test fails otherwise).
+
+Where a page explains the law, it links to the source and says on which day that was last read. Most sources are in **`src/lib/legal-sources.ts`**; some pages hold a link of their own. The date does not move by itself: after reading the sources again, change it on the page and in `src/lib/seo-pages.ts`.
 
 Service pages share the `<ServicePage>` template in `src/components/ServicePage.tsx` — to add a new service, copy `src/app/horeca-personeel-inhuren/page.tsx`, adjust the slug + content, and add the page to `src/lib/seo-pages.ts` (a test fails when you forget).
 
@@ -135,7 +141,7 @@ Next.js will automatically generate WebP/AVIF variants on first request.
 ## SEO / GEO compliance
 
 - ✅ Yoast-equivalent JSON-LD on every page (organization, person, website, webpage, breadcrumb, FAQ, service)
-- ✅ Wet DBA 2026 framing (no ZZP-claims, 100% loondienst)
+- ✅ Explanations of the law link to a source and say when it was last read
 - ✅ AI bot allowlist in `robots.ts` (GPTBot, ClaudeBot, PerplexityBot, Google-Extended, etc.)
 - ✅ Sitemap with a fixed last-changed date per page
 - ✅ Only the real address (chefandserve.nl) may be listed by search engines

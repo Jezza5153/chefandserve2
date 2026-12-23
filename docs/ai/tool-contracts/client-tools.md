@@ -1,234 +1,48 @@
-# Tool contracts: Client profile + comments
-
-> Tools wrapping the klant profile + shift-hub + comment workflows in [`../workflow-playbooks/client-profile-change.md`](../workflow-playbooks/client-profile-change.md), [`../workflow-playbooks/client-shift-hub.md`](../workflow-playbooks/client-shift-hub.md), and [`../workflow-playbooks/chef-preview-comment.md`](../workflow-playbooks/chef-preview-comment.md).
-
----
-
-## Tool: `client.read`
-
-### Purpose
-Read the klant's own profile, shift-hub summary, and klant-visible context, RBAC-filtered.
-
-### Inputs
-- section: enum `profile` | `shift` | `requests` (default `profile`)
-- shiftId: text (when `section='shift'`)
-
-### Required role
-client (own) · owner | super_admin (any)
-
-### Allowed user kinds
-internal · client
-
-### Read scope
-`clients` (own row), `shifts` + `placements` (own shifts), `placement_comments` via `listVisibleComments(placementId, {kind:'client'})` → `client_visible` only, the proposed `ai_client_shift_summary_view`. Chef fields limited to `clientVisible`. NEVER reads `placements.notes`.
-
-### Write scope
-None.
-
-### Preconditions
-Caller authed; owns the entity (session → entity, never trust a form id).
-
-### Side effects
-`ai.tool_invoked` audit with `action='client.read'`.
-
-### Dry-run result shape
-n/a (read-only).
-
-### Confirmation requirement
-`read`.
-
-### Audit events
-`ai.client.read`
-
-### Rollback
-n/a.
-
----
-
-## Tool: `client.draft_profile_change`
-
-### Purpose
-Prepare a request-change payload for a protected field. Does not submit.
-
-### Inputs
-- field: enum `companyName` | `kvk` | `btw` | `email` | `paymentTermsDays` | `billingAddress`
-- proposedValue: text/int (typed per field)
-- reasonHint: text (optional)
-
-### Required role
-client (own)
-
-### Allowed user kinds
-client
-
-### Read scope
-`clients` own row (for `currentValue`).
-
-### Write scope
-None (draft only).
-
-### Preconditions
-Field is a request-change field; no existing `pending` `client_change_requests` row for the same field.
-
-### Side effects
-None.
-
-### Dry-run result shape
-```jsonc
-{ "field": "paymentTermsDays", "currentValue": 14, "proposedValue": 60, "draftReason": "...", "draftId": "uuid" }
-```
-
-### Confirmation requirement
-`draft`.
-
-### Audit events
-`ai.client.draft_profile_change`
-
-### Rollback
-n/a (no mutation).
-
----
-
-## Tool: `client.submit_profile_change`
-
-### Purpose
-Submit a drafted request-change for a protected field (assisted).
-
-### Inputs
-- draftId: uuid OR inline `field` + `proposedValue` + `reason`
-
-### Required role
-client (own)
-
-### Allowed user kinds
-client
-
-### Read scope
-`clients` own row.
-
-### Write scope
-INSERT `client_change_requests` (`status='pending'`, `client_id=<own>`).
-
-### Preconditions
-Protected field; no existing `pending` for the same field; value validates.
-
-### Side effects
-- audit `client.change_requested`
-- notification `client_change_request` to admin recipients
-- email `ClientChangeRequestAdminEmail` (admin routing)
-
-### Dry-run result shape
-```jsonc
-{ "wouldInsert": { "field": "paymentTermsDays", "proposedValue": 60, "status": "pending" }, "wouldEmail": [{ "to": "<admin recipients>", "template": "ClientChangeRequestAdminEmail" }] }
-```
-
-### Confirmation requirement
-`assisted_execute`. Klant clicks "Verzoek versturen".
-
-### Audit events
-- `ai.client.submit_profile_change`
-- `client.change_requested`
-
-### Rollback
-Admin can reject; klant submits a fresh request.
-
----
-
-## Tool: `client.update_direct_field`
-
-### Purpose
-Update a non-protected klant field directly (assisted).
-
-### Inputs
-- field: enum `contactName` | `phone` | `billingEmail` | `shiftAddress` | `shiftArrivalNotes` | `city`
-- newValue: text
-
-### Required role
-client (own) · owner | super_admin (any)
-
-### Allowed user kinds
-internal · client
-
-### Read scope
-`clients` own row.
-
-### Write scope
-`UPDATE clients SET <field>=?, updatedAt=now() WHERE id=? AND <ownership>`.
-
-### Preconditions
-Field in the direct-edit allowlist; value validates.
-
-### Side effects
-- audit `client.profile_updated`
-- outbox `client.updated`
-- on `billingEmail` change: email `BillingEmailChangedKlantEmail` to the **OLD** address (7-day rollback notice)
-
-### Dry-run result shape
-```jsonc
-{ "wouldUpdate": { "field": "phone", "from": "...", "to": "..." }, "wouldEmailOldAddress": false }
-```
-
-### Confirmation requirement
-`assisted_execute`. Klant clicks "Opslaan". (Direct edits still confirm to avoid save-surprise; `billingEmail` confirmation must mention the old-address safeguard.)
-
-### Audit events
-- `ai.client.update_direct_field`
-- `client.profile_updated`
-
-### Rollback
-Another direct update; for `billingEmail`, the 7-day OLD-address rollback path.
-
----
-
-## Tool: `client.add_comment`
-
-### Purpose
-Post a klant comment on a proposed chef into `placement_comments` (assisted).
-
-### Inputs
-- placementId: text (must be on caller's own shift)
-- body: text (1–1000 chars)
-
-### Required role
-client (own)
-
-### Allowed user kinds
-client
-
-### Read scope
-`placements` + `shifts` for ownership.
-
-### Write scope
-`addPlacementComment({ placementId, authorUserId, authorKind:'client', visibility:'client_visible', body })`. The tool FORCES `author_kind='client'` + `visibility='client_visible'` — the AI cannot widen visibility.
-
-### Preconditions
-Placement on caller's shift; body trims to 1–1000 chars.
-
-### Side effects
-- audit `placement_comments.created`
-- notification to admin recipients
-
-### Dry-run result shape
-```jsonc
-{ "wouldInsert": { "placementId": "...", "authorKind": "client", "visibility": "client_visible", "body": "..." } }
-```
-
-### Confirmation requirement
-`assisted_execute`. Klant clicks "Stuur opmerking".
-
-### Audit events
-- `ai.client.add_comment`
-- `placement_comments.created`
-
-### Rollback
-None (comments are append-only); admin can post a follow-up.
-
----
-
-## Forbidden / boundaries
-
-- **`client.approve_change` — DOES NOT EXIST for the klant.** Approving a change request is admin-only; the AI may never approve a klant's own request.
-- **`client.set_payment_term` directly — FORBIDDEN.** `paymentTermsDays` is request-change only.
-- **AI never reads `placements.notes`** for klant answers — use `listVisibleComments` (`client_visible`) or `ai_client_shift_summary_view`.
-- **AI never widens a comment's visibility** beyond `client_visible` for klant callers.
-- **AI never sends hours-signing or chef-approval on the klant's behalf** — those live in other surfaces and require the klant's own click.
+# Tools: clients
+
+Files in `src/lib/ai/tools/`: `clients.ts`, `client-*.ts`, `directory.ts`, `dossier.ts` and `money.ts`.
+
+## The office
+
+All of these read and need `clients.read`, unless the row says otherwise. The planner role does not have
+that right.
+
+| Tool | For |
+| --- | --- |
+| `clients.find` | By company name, contact or city |
+| `clients.semantic_search` | By the meaning of a description. Needs the search index |
+| `clients.dossier` | Everything the office wrote down: agreements, briefings, favourite and blocked chefs with the reason |
+| `clients.intel_snapshot` | The owner's own verdict and measured patterns |
+| `clients.history` | Shifts, hours, revenue and margin of one client |
+| `clients.health` | A short verdict on one client, with the reasons |
+| `clients.reachability` | Which ways lead to a client, yes or no. No addresses |
+| `clients.shift_templates` | Recurring shifts, see [client-template-tools.md](client-template-tools.md) |
+| `client_onboarding.missing` | Which company data is missing. Names of fields only |
+| `clients.signoff_backlog` | Who still has to sign hours, and since when |
+| `clients.loss_making` | Clients that cost more than they pay |
+| `clients.overpromise` | Clients where the work often differs from what was agreed |
+| `clients.stil` | Clients who stopped booking |
+| `invoicing.unbilled`, `invoicing.open` | Hours without an invoice, invoices without payment. Need `invoices.read` |
+
+The assistant changes nothing on a client. Company data, favourites, blocks and rates are changed on the
+page of the client. Deciding about a request: [client-request-tools.md](client-request-tools.md). Writing to a
+client: [message-tools.md](message-tools.md).
+
+## The client portal
+
+A client gets these and nothing else. They only read, and only the data of that company.
+
+| Tool | For |
+| --- | --- |
+| `onze.diensten` | Coming shifts, with the chefs who said yes and the id for the detail |
+| `onze.dienst_detail` | One shift with its status, how many places are filled and the chefs who said yes |
+| `onze.uren` | Hours that wait for a signature, and what was spent in the last 30 days |
+| `onze.vaste_diensten` | Recurring shifts |
+| `onze.aanvragen` | Requests that wait for planning, and chefs who wait for feedback |
+
+A chef who is only proposed is not in these answers. The client sees that chef on the page of the shift.
+
+**Never shown to a client:** what a chef earns, our margin, notes of the office, `placements.notes`, ratings
+by other clients, the contact details or the address of a chef, or anything about another client.
+
+Asking for a chef, signing hours, a rating or a change is done on the page. The assistant names it.

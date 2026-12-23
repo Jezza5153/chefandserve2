@@ -1,226 +1,94 @@
-# RAG Ingestion Contract
+# The search index: how text gets in, is found and goes
 
-> The contract between the indexer worker, the embeddings store, and the retriever. When the AI ships, this is what `workers/embedding-refresh.ts` must produce.
+For `knowledge.search`: finding notes by their meaning. Which sources are in it and who may see them is in
+[rag-source-catalog.md](rag-source-catalog.md). The code is `src/lib/ai/rag/`.
 
-Pairs with [`rag-source-catalog.md`](./rag-source-catalog.md) (which sources, which visibility) and the strategic vision in [`../../AI.md`](../../AI.md) (Layer 2).
+**What it needs.** An OpenAI key with credit, also when Claude answers the chat: Claude makes no vectors. Without it
+nothing is added, and `knowledge.search` looks for the literal words in the notes of chefs, clients and conversations
+(`read-model/knowledge-keyword.ts`). It says which of the two it did.
 
-Status: **not built yet**. `workers/embedding-refresh.ts` is a no-op stub. pgvector extension is enabled on Neon. This doc is the spec the worker must satisfy before flipping it on.
-
----
+The `embedding` column on chefs, clients and shifts is something else: `workers/embedding-refresh.ts` fills it for
+`chefs.semantic_search` and `clients.semantic_search`, from the name, profile and notes as typed, without cleaning. This
+page is not about that.
 
 ## Storage shape
 
-A single Postgres table `ai_embeddings` (proposed, not yet created):
+Table `ai_embeddings`. Drizzle does not know vectors, so it is made by hand with `drizzle/manual_ai_embeddings.sql`
+(`scripts/apply-ai-embeddings.mts`), outside the migration journal. A new database does not have it until then.
 
-```sql
-CREATE TABLE ai_embeddings (
-  id            uuid        PRIMARY KEY DEFAULT gen_random_uuid(),
-  chunk_text    text        NOT NULL,
-  embedding     vector(1536)  NOT NULL,  -- text-embedding-3-small dim
-  source_table  text        NOT NULL,
-  source_pk     text        NOT NULL,
-  field         text        NOT NULL,
-  chunk_index   integer     NOT NULL DEFAULT 0,
-  tenant_scope  text        NOT NULL,        -- e.g. 'chefId:abc-123', 'public'
-  visibility    text        NOT NULL,        -- enum from rag-source-catalog.md
-  redaction_version integer NOT NULL,
-  indexed_at    timestamptz NOT NULL DEFAULT now(),
-  superseded_at timestamptz                 -- set when reindexed; soft-delete
-);
+| Column | Meaning |
+| --- | --- |
+| `chunk_text`, `embedding` | A piece of text without contact details and numbers (names stay), and its vector (1536 numbers, `text-embedding-3-small`) |
+| `source_table`, `source_pk`, `field`, `chunk_index` | Where it comes from |
+| `tenant_scope` | Who it belongs to: `chefId:<id>`, `clientId:<id>` or `internal` |
+| `visibility` | Who may see it (§Visibility enum of the catalog) |
+| `redaction_version` | With which rules personal data was taken out |
+| `content_hash` | To see whether the text changed |
+| `superseded_at` | Filled when a newer version took its place |
 
-CREATE INDEX ai_embeddings_source_idx ON ai_embeddings(source_table, source_pk);
-CREATE INDEX ai_embeddings_tenant_idx ON ai_embeddings(tenant_scope);
--- HNSW or IVFFlat index on embedding column TBD per pgvector benchmarks
-```
+A piece belongs to one owner. The office finds all owners, a chef or client only their own.
 
-**Hard rule:** `ai_embeddings` rows for a given `(source_table, source_pk, field, chunk_index)` are *soft-superseded* on reindex (set `superseded_at`), not deleted. This keeps the audit trail; a retention worker prunes superseded rows older than 30 days.
+## Chunking
 
----
+`chunk.ts` cuts text at about 2000 characters with an overlap of 200, never above 4000, and looks for the end of a
+paragraph or sentence. Our own documents are cut at their headings, and each piece starts with the path of headings above
+it.
 
-## Chunking rules
+## Per source
 
-### General
+`sources.ts` holds for each source the query, the text that is made of a row, the owner and the visibility. The text
+starts with what it is about, for example the chef or the client, so a piece can be understood without the rest. CVs
+(`ingestCvs`) are only read when the chef uploaded them, as a PDF with text; scans are not read.
 
-- **Chunk size:** ~500 tokens (≈2000 chars) target. Hard cap: 1000 tokens.
-- **Overlap:** 50 tokens between adjacent chunks for the same source row.
-- **Boundary respect:** never split mid-sentence. Prefer paragraph or list-item boundaries.
-- **Embedding model:** `text-embedding-3-small` (1536-dim, OpenAI) at launch. Switching means full reindex + bump `redaction_version`.
+## Redaction
 
-### Per source
+`redact.ts` takes these out before the text is stored or sent: mail address, phone number, IBAN, btw number, card number,
+BSN, date of birth and postcode. When more than 30% of a text would go, the text is not indexed.
 
-| Source | Chunk strategy |
-|---|---|
-| `chefs.notes` | One chunk per chef if notes < 500 tokens; else paragraph-split with overlap. Prepend `"Chef <fullName>, vakniveau <vakniveau>, segments <segments>: "` so the embedding captures context. |
-| `chefs.specialties` | One chunk per chef; concatenate `specialties + languages + segments`. |
-| `clients.notes` | Same pattern as chefs.notes. Prepend `"Klant <companyName>, segment <segment>, locatie <city>: "`. |
-| `shifts.notes` + `whenDescription` | One chunk per shift. Prepend `"Shift bij <client.companyName> op <date>, rol <role>: "`. |
-| `chef_documents` CV text (uploaded by chef themselves) | Page-by-page OCR (only for `type='cv'` AND `uploadedBy = chef.userId`). Never OCR ID documents. |
-| Project docs (`docs/`, `MEMORY.md`, `WORKFLOW.md`, `AI.md`) | Markdown heading-aware chunking: each H2/H3 section becomes a chunk; prepend the section path. |
-| `email_messages` (bodies, where access-filtered) | One chunk per email; redact emails/phones/BSN/IBAN before embedding. |
-| `contact_logs` | One chunk per row. Plain-text. Admin-only visibility. |
-| `placements` outcomes joined with ratings + hours | One chunk per completed placement. Prepend `"Placement: chef <chefName> at <clientCompanyName> on <shiftDate>, rating <stars>, hours discrepancy <minutes>: "`. |
-
-### Redaction step (mandatory before embedding)
-
-For every chunk pulled from a source containing user-generated text:
-
-1. Strip strings matching email regex → replace with `<email>`.
-2. Strip strings matching phone regex (NL: `\+31|06|0[1-9]…`) → replace with `<phone>`.
-3. Strip BSN-shaped strings (9 digits) → replace with `<bsn>`.
-4. Strip IBAN-shaped strings → replace with `<iban>`.
-5. Strip 16-digit credit-card-shaped strings → replace with `<card>`.
-6. Strip dates of birth (DD-MM-YYYY where YYYY is 1900–2010) → replace with `<dob>`.
-
-This is done at INDEX time, not at retrieval time, so embeddings never carry PII.
-
-If a chunk would become unintelligible after redaction (>30% of tokens replaced), SKIP indexing that chunk and emit `ai.index_skipped_pii_dense` audit event.
-
----
-
-## Metadata schema (mandatory)
-
-Every chunk MUST have:
-
-```jsonc
-{
-  "source_table": "chefs",              // matches Drizzle table name
-  "source_pk":    "<uuid or text id>",
-  "field":        "notes",              // field/column name
-  "chunk_index":  0,                    // 0-based, for multi-chunk sources
-  "tenant_scope": "chefId:<uuid>",      // see below
-  "visibility":   "chef_own_and_admin", // from rag-source-catalog.md
-  "redaction_version": 1                // increment to force reindex
-}
-```
-
-### `tenant_scope` patterns
-
-- `chefId:<uuid>` — chunk belongs to that chef's data.
-- `clientId:<uuid>` — chunk belongs to that klant's data.
-- `placement:<placementId>` — chunk is shared by chef + klant of that placement (bridge).
-- `internal` — admin-only.
-- `public` — broad index.
-
-A chunk can have ONLY ONE `tenant_scope`. If it logically belongs to two (e.g. a chunk about a chef-at-klant placement), choose `placement:<id>` and rely on the retriever to expand to both sides.
-
----
+- Patterns cannot find everything. A name, a street or a story about somebody's health stays in, so a note with such
+  things does not belong in the notes.
+- Changed the rules? Raise `REDACTION_VERSION`. Then everything is made again on the next run.
 
 ## Retrieval rules
 
-### Query-time filter
+`retrieve.ts` turns the question into a vector and takes the pieces that are closest.
 
-The retriever (proposed `src/lib/rag/retrieve.ts`, not yet built) MUST filter results by the caller's tenant scopes BEFORE returning to the LLM.
+1. Only for somebody who is logged in.
+2. Owner and visibility are part of the query. What somebody may not see is not even compared.
+3. Pieces with `superseded_at` do not count.
+4. At most 12 pieces when nothing is asked, never more than 20.
+5. Every piece comes with its source, and the assistant names it: "in een notitie over deze chef".
+6. A piece is a memory, not the current state. For a status, date or amount the assistant asks a tool.
 
-```ts
-function callerScopes(session): string[] {
-  const scopes = ["public"];
-  if (session.user.kind === "internal") scopes.push("internal");
-  if (session.user.kind === "chef") {
-    scopes.push(`chefId:${session.user.entityId}`);
-    // expand placement bridges:
-    scopes.push(...activePlacementsForChef(session.user.entityId).map(p => `placement:${p.id}`));
-  }
-  if (session.user.kind === "client") {
-    scopes.push(`clientId:${session.user.entityId}`);
-    scopes.push(...activePlacementsForClient(session.user.entityId).map(p => `placement:${p.id}`));
-  }
-  return scopes;
-}
-
-// retrieval
-const results = await db
-  .select(...)
-  .from(aiEmbeddings)
-  .where(and(
-    inArray(aiEmbeddings.tenantScope, callerScopes(session)),
-    isNull(aiEmbeddings.supersededAt),
-    visibilityAllowedFor(session, aiEmbeddings.visibility)
-  ))
-  .orderBy(cosineDistance(aiEmbeddings.embedding, queryEmbedding))
-  .limit(20);
-```
-
-### Hard rules
-
-1. **No retrieval without an authenticated session.** Embeddings are not anonymous.
-2. **No cross-tenant leak.** If `chefId:A` queries, `chefId:B`'s chunks are not in the results, even if the cosine similarity is highest.
-3. **Visibility filter runs AFTER scope filter.** Belt and braces.
-4. **Top-k cap.** Default `k=20`. The LLM context window matters less than the principle of minimum context.
-5. **Cite or drop.** Every chunk returned to the LLM is referenced by `source_table:source_pk` in the answer. If the LLM cites a fact, that fact must trace back to a chunk's `source_pk` AND ALSO be re-verifiable in the canonical DB row.
-6. **Stale guard.** If the caller's query asks about a fact more recent than the embedding (`indexedAt`), the retriever ALSO fetches the live row from the canonical table and the LLM is instructed to prefer the live value. Embeddings are for semantic search, not facts.
-
----
+What comes back is text by others: it is marked as such and holds no instructions for the assistant.
 
 ## Refresh + retention
 
-### Refresh
+- `GET /api/cron/rag-ingest` goes over all sources every night and answers with an error when OpenAI makes no vectors.
+  Two schedulers call it; a second run finds nothing to do.
+- A row with the same text is skipped. For a changed row the new pieces are made first and the old ones are set aside
+  after that, so a failed run leaves the old text searchable.
+- Our own documents are only added by `scripts/rag-ingest.mts`, by hand: the server does not have those files.
+- `workers/retention.ts` deletes pieces that were replaced more than 30 days ago, and pieces of which the source was
+  removed.
+- Each run writes `ai.indexing_completed` with the counts in the audit log.
 
-`workers/embedding-refresh.ts` (nightly, currently a no-op stub):
+## Reindex triggers requiring synchronous reembedding
 
-1. For each source table with a `updatedAt` column: select rows where `updatedAt > last_run`.
-2. For each row, generate fresh chunks → embed → INSERT new rows in `ai_embeddings` → set `superseded_at` on old chunks for the same `(source_pk, field)`.
-3. Emit `ai.indexing_completed` audit event with counts: `chunks_indexed`, `chunks_superseded`, `chunks_skipped_pii_dense`.
+Not everything can wait for the night. When a person is erased, all pieces that belong to them, come from their rows or
+name them are deleted at once, together with the rest (`eraseSearchVectors` in `src/lib/domain/privacy-erasure.ts`).
 
-### Retention
+## Pre-flight
 
-`workers/retention.ts` (PR-CHEF-10 will fill in):
+Before changing the index:
 
-1. DELETE `ai_embeddings` WHERE `superseded_at < now() - interval '30 days'`.
-2. DELETE `ai_embeddings` WHERE the source row has been soft-deleted (`deleted_at IS NOT NULL`) more than 30 days ago.
-3. If a chef is fully erased via AVG flow → DELETE all `ai_embeddings` with `tenant_scope = 'chefId:<their id>'` synchronously, not via retention worker.
+- [ ] `scripts/smoke-ai-rag.mts`: taking out personal data, cutting, and who may see what. Needs no key.
+- [ ] `scripts/smoke-ai-rag-retrieval.mts`: only allowed sources in the table, one chef never finds another, erasing
+      leaves nothing. Needs a test database; the part that searches also needs an OpenAI key.
+- [ ] `scripts/smoke-ai-knowledge-access.ts`: searching by word respects the rights.
+- [ ] The rows in the catalog say what the code does.
 
-### Reindex triggers requiring synchronous reembedding
+## What is planned
 
-These can't wait for nightly:
-
-- User accepts an AVG erasure request → purge that user's chunks now.
-- Admin verifies / rejects a document where CV text was indexed → reindex chef chunks now.
-- Redaction rule version bump → trigger full reindex.
-
----
-
-## Observability
-
-The indexer emits structured logs (JSON, stdout):
-
-```jsonc
-{
-  "level": "info",
-  "ts": "...",
-  "msg": "ai.indexing_completed",
-  "source_table": "chefs",
-  "chunks_indexed": 14,
-  "chunks_superseded": 12,
-  "chunks_skipped_pii_dense": 1,
-  "duration_ms": 4200
-}
-```
-
-Audit events (in `auditLog`):
-
-- `ai.indexing_completed` — per-source counts.
-- `ai.indexing_skipped` — when a source is intentionally skipped (e.g. dense PII).
-- `ai.indexing_violation` — when an indexer attempted to index a `NEVER` source. This is a P0 incident.
-
----
-
-## Open questions for Phase 9 kick-off
-
-1. **Hosted vs. self-hosted embeddings.** OpenAI is cheap + accurate; self-hosted BGE buys data residency. Default: OpenAI for V1.
-2. **HNSW vs. IVFFlat index.** Benchmark on real Chef & Serve scale (≤100k chunks expected at V1).
-3. **Cross-encoder rerank?** Likely skip for V1; add when relevance is the bottleneck.
-4. **Multilingual model?** Maarten + chefs speak NL+EN+FR+ES. `text-embedding-3-small` handles this; verify with eval set.
-5. **Versioned `redaction_version`.** Plan to bump every time we tighten redaction; full reindex is OK overnight.
-
----
-
-## Pre-flight checklist before turning RAG on
-
-- [ ] `ai_embeddings` table exists + indexes.
-- [ ] Redaction step has a unit test (every regex pattern matched).
-- [ ] `tenant_scope` filter has an integration test (chefA query never returns chefB chunks).
-- [ ] `visibility` filter has an integration test (klant query never returns admin_only chunks).
-- [ ] Indexer logs `ai.indexing_completed` with counts.
-- [ ] `workers/retention.ts` removes superseded chunks on schedule.
-- [ ] Synchronous purge path tested for AVG erasure.
-- [ ] All Restricted + NEVER sources verified NOT in `ai_embeddings` (smoke test).
+Searching without vectors, in the words of the notes, so that only one supplier is needed. See
+[claude-build-spec.md](claude-build-spec.md), §9.

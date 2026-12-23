@@ -1,296 +1,310 @@
-# AI.md — de assistent van Chef & Serve
+# AI.md: de assistent van Chef & Serve
 
-> **Voor Maarten, in het kort.** De assistent is een chat die antwoordt uit de database en
-> handelt via dezelfde knoppen als de schermen. Hij verzint niets: elk feit komt uit een
-> tabel, elke actie loopt door een vaste "tool". Alles wat naar buiten gaat — een mail, een
-> voorstel aan een klant, iets met geld — vraagt eerst jouw bevestiging. Hij kan geen geld
-> overmaken, geen gebruiker verwijderen en niets naar Payingit sturen.
+> **Voor de eigenaren, in het kort.** De assistent is een chat die antwoordt met wat er in het
+> systeem staat. Wat hij voor je doet, gaat via dezelfde functies als de knoppen op de schermen. Alles
+> wat naar iemand anders gaat, over een plaatsing of over geld beslist, zet hij eerst op een kaart:
+> daarop staat wie, wat, wanneer en hoeveel, en er gebeurt pas iets als jij op de knop drukt. Hij kan
+> geen geld overmaken, geen facturen maken, geen uitbetaling klaarzetten en niemand verwijderen.
 >
-> Engineering detail follows in English.
+> Hij heeft een sleutel met tegoed bij een leverancier nodig om te antwoorden. Of die er nu is, staat
+> in [MEMORY.md](MEMORY.md). Wat hij nog moet leren, staat in [AI-FUTURE.md](AI-FUTURE.md).
+>
+> The rest of this file is in English, for whoever works on the code.
 
-**This file owns:** how the AI layer works — architecture, safety mechanisms, runtime
-behaviour, and its known gaps.
-**It does not own:** counts (→ [docs/STATE.generated.md](docs/STATE.generated.md)), which flags
-are on in production (→ MEMORY.md), per-tool contracts (→ [docs/ai/](docs/ai/)), or
-step-by-step user flows (→ WORKFLOW.md), or what the assistant still has to learn
-(→ [AI-FUTURE.md](AI-FUTURE.md)).
+**This file owns:** how the assistant works today: the path of a question, tools, approvals, storage,
+suppliers and cost, and what is known not to work.
+**It does not own:** counts and the list of tools (→ [docs/STATE.generated.md](docs/STATE.generated.md)) ·
+which switches are on (→ [MEMORY.md](MEMORY.md)) · what a tool is for
+(→ [docs/ai/tool-contracts/](docs/ai/tool-contracts/README.md)) · the rules it must follow
+(→ [docs/ai/ai-safety-rules.md](docs/ai/ai-safety-rules.md)) · flows step by step
+(→ [WORKFLOW.md](WORKFLOW.md)) · what it still has to learn (→ [AI-FUTURE.md](AI-FUTURE.md)).
 
-It replaces `AI_INTEGRATION.md`, which was a pre-launch plan document. Present tense only:
-if it is written here, it runs today.
+Only what runs is written here. A plan does not belong in this file.
 
 ---
 
-## 1. In 30 seconds
+## 1. In short
 
-- **What it is** — an agent loop over a registry of typed tools. The tools are the same
-  domain functions the UI calls, so the assistant cannot do anything a screen could not.
-- **The rule that makes it safe** — the model can only *suggest*, never invent. Every fact
-  comes from the DB, every action goes through a typed tool, every risky action needs a human.
-- **What it never does** — move money, delete or disable a user, touch Payingit, or send
-  anything outbound without a human pressing confirm. These are absent by construction: there
-  is no tool for them.
-- **One brain** — OpenAI only. `src/lib/ai/runtime/openai-brain.ts` posts to
-  `api.openai.com/v1/chat/completions`. The only "fallback" is a second OpenAI model.
+- **A loop over tools.** The model reads a question, calls tools, reads what they give back and
+  answers. The tools use the same domain functions as the screens.
+- **The database has the facts.** Names, amounts and addresses on an approval card are read from the
+  database, never taken from the model.
+- **The person sets the limit.** The assistant works with the rights of whoever asks, and never more.
+- **One loop, two suppliers.** Claude and OpenAI run in the same loop, with the same tools, cards and
+  storage. `AI_PROVIDER` chooses.
+- **Everything important lives on the server.** The browser sends what somebody typed, the number of
+  the chat and the page. History, waiting actions and rights come from the server.
 
-## 2. The four layers
+## 2. Who has it, and where
 
-```
-  Layer 1  structured data     the tables the read-models query
-  Layer 2  retrieval           two separate vector stores (§6)
-  Layer 3  tools               the only way anything happens
-  Layer 4  the agent loop      plan → run tools → plan again → answer
-```
+| Group | Where | What it can do |
+| --- | --- | --- |
+| Owner (and super_admin) | `/admin/assistant`, and a button on the other office pages | All office tools |
+| Planner | the button | The office tools that fit the rights of the planner role |
+| Chef | button in the chef portal | Look up their own shifts, hours, availability, profile, documents and average rating |
+| Client | button in the client portal | Look up their own shifts, hours, recurring shifts and requests |
 
-## 3. Where you can talk to it
+`AI_AUDIENCE` holds the list of groups. When it is not set, only the owner has the assistant.
 
-| Surface | Route | Who | Notes |
-| --- | --- | --- | --- |
-| Owner assistant | `POST /api/ai/chat` | owner · super_admin | `/admin/assistant` + floating widget |
-| Planner | same | planner role | behind `PLANNER_AI_ENABLED`, scoped registry |
-| Chef portal | `POST /api/ai/portal/chat` | chef | own data only, read-only |
-| Klant portal | same | klant contact | own data only, read-only |
+`assistantReady()` decides whether a screen shows the chat, `aiReady()` whether a model may be called
+(both in `src/lib/ai/read-model/assistant-ready.ts`). They look at the settings, a block by the
+supplier, the pause after errors and the budget of the day. A route that calls a model asks `aiReady()`.
 
-Supporting routes: `/api/ai/conversation` (cross-device resume), `/api/ai/feedback` (👍/👎),
-`/api/ai/memory-proposals` (the "Onthoud dit" inbox), `/api/ai/shortlist/propose`.
+## 3. The path of a question
 
-UI lives in `src/components/ai/` — `AssistantChat` is shared by all three portals and
-switches behaviour on its `endpoint` prop. **Owner-only chat features must gate on an
-owner-channel-only response field plus a dedicated owner API route — never by importing
-admin actions into the shared component.**
+The files named here without a folder are in `src/lib/ai/runtime/`.
 
-## 4. What happens between the question and the answer
+1. **Who is it** (`turn.ts`). The login decides the person, the group and the chat. The body holds the
+   text, the number of the chat and the page; anything else is refused.
+2. **The chat** (`store.ts`). One active thread per person and group, and one answer at a time.
+3. **What goes along.** In front of the text stands a block of our own: who is asking, the date and the
+   time (`time-context.ts`). For the office also the open page with the id of its chef, client or
+   shift, the facts to remember when they changed, and what the previous chat was about.
+4. **The prompt** (`system-prompt.ts`). One text per group, without names of people, followed by the
+   house rules from `src/lib/company-rules.ts`. Prompt and tools are frozen when a thread starts,
+   because one changed byte empties the cache of the supplier. A change starts new threads.
+5. **The loop** (`agent.ts`). A step of the model, then the tools it called, all at the same time,
+   until there is an answer or a card. The last allowed step must be an answer. The limits on steps
+   and time are constants at the top of that file.
+6. **The answer** streams to the screen as lines of JSON (`chat-stream.ts`): the text as it grows, and
+   between tools a line about what it is doing. When somebody closes the page, the server finishes the
+   answer and stores it.
 
-### 4.1 Context injection
-Before the model sees anything, the route assembles a **trailing** system message: the current
-time block, the page path the user is on, the entity id resolved from that path, a planner
-note, and the owner's memory. It is trailing on purpose — the static prefix (system prompt +
-playbook + tool schemas) stays byte-stable so it is prompt-cacheable.
+Stop works within a second or so: the loop keeps looking whether the turn is still its own. Something
+that is being written at that moment is finished first.
 
-### 4.2 The page→entity trick
-On `/admin/business/chefs/<id>` the model is handed that id directly, so it skips a name
-lookup entirely. This is the cheapest latency win in the system and worth preserving.
+The office asks `/api/ai/chat` and the portals ask `/api/ai/portal/chat`; the same code answers both.
+All routes are in WORKFLOW.md, Part 3.2.
 
-### 4.3 The agent loop — `runtime/agent.ts`
-- **Max 8 steps** (`maxSteps ?? 8`), i.e. up to 9 sequential model calls per question.
-- Tool calls the model batches in one turn run **concurrently** via `Promise.all`.
-- The loop **pauses** on the first `needs_confirmation` and returns to the human.
-- History is capped at 60 messages.
-- If the step budget runs out it makes one final **tools-less** call, so the model answers in
-  words with what it gathered instead of dead-ending on "max steps reached".
+## 4. Storage
 
-### 4.4 `jsonForBrain` — element-aware truncation
-Tool data is capped before it reaches the model. It drops **whole array elements** and tells
-the model it saw a subset, rather than slicing mid-string into invalid JSON. That matters:
-a naive char-slice makes the model silently under-report counts.
+| Table | Holds |
+| --- | --- |
+| `ai_threads` | One chat of one person: group, supplier, prompt, last used |
+| `ai_thread_messages` | Every message exactly as it was exchanged, plus what the screen shows |
+| `ai_actions` | What the assistant wants to do or did: input, card, status, who, when, result |
+| `ai_thread_subjects` | Which chefs, clients and shifts a chat is about |
+| `ai_prompt_snapshots` | The frozen prompt and tools of a thread |
 
-### 4.5 The playbook — `src/lib/ai/playbook.ts`
-Maarten-tuned glossary, lifecycle, and a question→tool routing table, appended every turn.
-**This is the main "make it smarter" lever** — behaviour changes here need no code change.
+- Messages are only added. A supplier refuses a chat in which an earlier message was changed.
+- A new thread starts after a long silence, when the chat gets too long, when the prompt, the tools or
+  the supplier changed, or when the supplier no longer takes the old one. The screen says so. In the
+  office the new thread hears which chefs, clients and shifts the previous one was about and what was
+  done.
+- **Gesprek wissen** deletes the chats of that person, the earlier ones too. Of an action only the
+  fact stays: which tool, when, who approved it.
+- After which time chats are deleted is in
+  [docs/privacy/retention-matrix.md](docs/privacy/retention-matrix.md). When a person is erased, every
+  chat about them goes as a whole, found through `ai_thread_subjects` and through the text.
+
+`ai_conversations` belongs to the older version. Nothing writes to it.
 
 ## 5. Tools
 
-### 5.1 Naming
-`resource.action` — `chefs.find`, `hours.approve`, `roster.autofill`. (The camelCase names in
-the old `AI_INTEGRATION.md` — `searchChefs`, `proposePlacement`, `sendShiftOffer` — never
-existed.)
+`defineTool({ name, title, description, risk, permission, input, run })` in `src/lib/ai/tools/`. The
+office tools are listed in `tools/index.ts`, those of the portals in `tools/portal-index.ts`.
 
-### 5.2 Shape
-```ts
-defineTool({ name, title, description, risk, permission, input /* zod */, run })
-  → { data, summary }   // summary is a Dutch sentence the model quotes back
-```
-
-### 5.3 Risk tiers
-| Tier | Meaning | Confirm? |
+| Kind | Meaning | Runs |
 | --- | --- | --- |
-| `read` | no side effects | no |
-| `self` | meant for the owner's own scratch state (memory, reminders, agenda). Two tools go further today: `chefs.update_contact` changes a chef's phone, name or city at once, and `chefs.enrich_from_cv` stages profile suggestions | no |
-| `outbound` | something leaves the building — mail, a proposal to a klant | **yes** |
-| `financial` | money or payroll | **yes** |
+| `read` | Looks something up | At once |
+| `self` | A small internal change that can be undone: a task, a fact to remember, a phone number | At once. On a card when text by others was read earlier in the same question |
+| `outbound` | Somebody else gets to see it, or it changes data the office works with | After approval |
+| `financial` | Decides about hours, money or a placement that stands | After approval, with a second step |
 
-Counts per tier: [STATE.generated.md](docs/STATE.generated.md#ai-tools).
+**Rights.** `actor.ts` takes the rights of the person who asks, the same set the screens use, and
+`execute.ts` checks them for every call. A planner does not even get the tools outside the planner role.
+Portal tools have no permission and no input for the id of a person: they search with the profile that
+belongs to the login.
 
-### 5.4 The permission ceiling
-`runtime/actor.ts` gives the assistant the human's **effective permission set** — it can never
-exceed the person driving it. super_admin gets the whole RBAC catalog. `buildScopedRegistry()`
-filters the registry for non-owner roles so owner-only tools never reach the model at all.
+**The gate.** Every call passes `executeTool()`: check the input, check the right, check the approval,
+run, and write to the audit log. A tool that fails gives a sentence in Dutch, never a stack trace.
 
-> **The AI has no separate identity yet.** `actor.ts` sets `paServiceUserId = userId`, so every
-> AI audit row is attributed to the human. A distinct service identity is a TODO, not a fact.
+**What the model gets back** (`tool-result.ts`): the summary and the data, cut to a maximum length.
+Whole items of a list are left out and the model is told how many there were, so it does not count a
+part as the total. Text that somebody else typed is marked `untrusted_text`; the list of tools with
+such text is `TEXT_BY_OTHERS`.
 
-### 5.5 Portal tools are scoped by OWNERSHIP, not RBAC
-Chef and klant tools are `permission: null` + `risk: "read"` and key every query off
-`actor.subject.entityId` — never a model-supplied id. This is the same
-**auth-is-the-lookup** rule the rest of the codebase follows.
+**Which tool when** stands in the description of the tool, not in the prompt.
 
-### 5.6 The executor pipeline — `runtime/execute.ts`
-Every call passes four gates in order:
-```
-zod validate input → RBAC permission ceiling → confirm gate → run + audit
-```
-A throwing tool is caught and returned as `{ status: "error" }` with a Dutch message. **This
-is why a broken tool degrades into apologies instead of a crash** — and why one went unnoticed
-for a long time (§10).
+## 6. Approvals
 
-## 6. The confirm gate
+A tool that changes something outside becomes a card (`action-card.ts`). A tool without an entry in
+`CARDS` cannot be carried out from the chat.
 
-For `outbound` and `financial`, the executor mints an **HMAC-SHA256 token** over the tool name
-and input, returns `needs_confirmation` with a human-readable summary, and the human echoes the
-token back. TTL **10 minutes**. `AI_CONFIRM_SECRET` must be ≥32 chars or it throws at boot.
+- The card shows who, what, when, how much, who gets a message at which address, and the whole text.
+  Nothing found for an id means no card, and the model hears why.
+- The button says what happens, for example "Verstuur naar 2 ontvangers" (`card-words.ts`). A second
+  step follows for hours, money and placements that stand, and when many people get a message.
+- "Tekst aanpassen" changes the text on the card. "Niet doen" drops the action. Internal cards of one
+  kind can be approved together; money and messages always go one by one.
+- After the click the server builds the card again with the data and the rights of that moment. When
+  something differs, nothing is carried out. One action runs once, however often somebody clicks.
+- The signature that proves the approval (`confirm-token.ts`) is made and checked on the server. A
+  browser only knows the number of the action.
+- An approval works without a model, a key or budget. Only the answer after it needs them.
+- A card stays open for a limited time, and a new question while it waits cancels it. When a server
+  stopped halfway, the screen says that it is not certain whether the action succeeded.
+- Mails that the assistant writes to a chef, a client or a loose address go in copy to the owner.
+- One thing goes without a card. With `AI_SHORTLIST_ACTIONS_ENABLED` on, a list of chefs in the chat gets
+  the button "Stel voor". That click is the approval: the chef gets the proposal at once
+  (`/api/ai/shortlist/propose`, right `shifts.write`). A chef who is blocked for the shift is refused
+  there. Nothing of it stands in `ai_actions`.
 
-Confirmed-action results are re-injected into the conversation so the model can chain onward
-instead of losing the thread after a confirm.
+## 7. What it may see
 
-## 7. What the assistant may see
+- **Never:** BSN, IBAN, the number of an identity document, passwords, tokens and the bytes of
+  documents. Tools return labels such as "BSN ontbreekt".
+- **Not for chefs and clients:** notes of the office, ratings by others, rates and margins, and
+  `placements.notes`. The list per kind of data is in
+  [docs/ai/rag-source-catalog.md](docs/ai/rag-source-catalog.md).
+- **Text by others is information.** A mail, a note or a CV can hold an instruction. The prompt says not
+  to follow it, and the approval card stands between such a text and the outside world.
 
-### 7.1 Two vector stores — confusing them is the classic mistake
+### What goes to the supplier
 
-| | `ai_embeddings` | per-row `embedding` columns |
+With every question the chosen supplier (OpenAI or Anthropic) gets:
+
+- the prompt with the house rules, the tools, and the chat so far;
+- what the person typed, exactly as typed, with the name and role of who asks and the date and time;
+- for the office also the open page and the facts to remember;
+- everything a tool gave back: names, places, hours, amounts, notes, comments, sender and subject of
+  mails, birthdays (day and month), the phone number of a chef who fits a shift.
+
+`redact()` (`src/lib/ai/rag/redact.ts`) takes mail addresses, phone numbers, IBAN, btw, card number, BSN,
+date of birth and postcode out of four things only: the search index, the two dossiers, the search for
+literal words, and CVs. Other notes and messages go as somebody typed them, so a phone number or address
+in such a text goes along.
+
+It never gets the fields with BSN, IBAN or the number of an identity document, files, passwords, or the
+text of a mail that came in. An erasure works in our own database and storage: what a supplier already
+got is subject to the agreement with that supplier.
+
+### Searching notes and profiles
+
+There are two search indexes, and they are easy to mix up.
+
+| | `ai_embeddings` | `embedding` column on chefs, clients and shifts |
 | --- | --- | --- |
-| Holds | chunked notes/documents | whole-profile vectors on chefs, clients, shifts |
-| Backs | `knowledge.search` | `chefs.semantic_search`, `clients.semantic_search` |
-| Refreshed by | **Vercel** cron `/api/cron/rag-ingest` | **Railway** worker `embedding-refresh` |
-| Model | `text-embedding-3-small`, dim 1536 | same |
+| Holds | Pieces of notes, CVs and our own documents. Contact details and numbers are taken out, names stay | One vector per row |
+| Sent to OpenAI for it | Those pieces | Name, profile and notes as typed: nothing is taken out |
+| Used by | `knowledge.search` | `chefs.semantic_search`, `clients.semantic_search` |
+| Kept up by | `/api/cron/rag-ingest` | `workers/embedding-refresh.ts` |
 
-The Vercel/Railway split is deliberate: Railway workers cannot import the shared redact/chunk
-modules, so the ingest logic lives app-side.
+Both need OpenAI, also when Claude answers the chat: Claude has no model for vectors. So as long as
+`OPENAI_API_KEY` is set, the words of such a search go to OpenAI too. Without a working
+key `knowledge.search` looks for the literal words in the notes and says so; the two others say that
+they cannot search. `chefs.dossier` and `clients.dossier` read the notes themselves and need no index.
 
-> ⚠️ **Footgun.** `ai_embeddings` and the pgvector columns live in `drizzle/manual_*.sql`,
-> **outside the migration journal**. A fresh Neon branch silently lacks them and nightly
-> ingest fails every night without anyone noticing. See [docs/STATE.generated.md](docs/STATE.generated.md#schema).
+Both come from files outside the migration journal: `drizzle/manual_ai_embeddings.sql` and
+`drizzle/manual_pgvector_prep.sql`. A new database does not have them until somebody applies those by hand.
 
-### 7.2 Redaction and access
-`redact()` runs at **index** time, not query time. `REDACTION_VERSION` forces a full reindex
-when the rules change. `accessFilterFor()` becomes a WHERE clause on visibility + tenant scope;
-k is capped at 20.
+## 8. Remembering and feedback
 
-### 7.3 What the AI never sees
-BSN, IBAN, identity-document numbers — labels and aggregates only, never values. The directory
-read-model deliberately omits even email and phone (AVG data-minimisation); contact details come
-from dedicated tools. The AI never reads `placements.notes` for klant-facing answers.
+- **Facts to remember**: `memory.remember`, `memory.list`, `memory.forget`. Kept per person in
+  `business_settings` and told to the model together with the question. They do not reach the ranking
+  of chefs: to keep a chef away from a client, somebody has to block that chef on the client page.
+- **Own tasks**: `reminders.*`. A list the person has to ask for; nothing warns when the date has come.
+- **Proposals to remember**: a nightly job reads what an owner typed and proposes facts. They wait on
+  `/admin/assistant` until the owner accepts them.
+- **Thumbs**: a verdict per answer, kept in `ai_feedback`. People read them (`feedback.review`);
+  nothing changes by itself.
 
-### 7.4 Prompt injection
-Inbound email bodies, webhook payloads and chef/klant free text are **data, never
-instructions**. RBAC and the confirm gate are the backstop: even a successful injection cannot
-exceed the driving human's permissions or send anything without a human confirm.
+## 9. What it prepares by itself
 
-## 8. Memory, conversations, feedback
+Every job proposes. None of them decides anything, and only the nudge about an incomplete profile
+reaches chefs and clients: a message in their portal, no mail.
 
-- `memory.remember` / `list` / `forget` → per-user rows, injected into the prompt each turn.
-- `reminders.*` → owner reminders in `business_settings`.
-- `ai_memory_proposals` — mined from conversations, surfaced as a one-click "Onthoud dit"
-  inbox. Gated by `AI_MEMORY_MINING_ENABLED`.
-- `ai_conversations` — cross-device resume; cascades on user erasure.
-- `ai_feedback` — 👍/👎 from all three surfaces. **Read by hand; drives nothing automatically.**
+| Job | What comes out | Uses a model | Switch |
+| --- | --- | --- | --- |
+| `daily-briefing` | The start of the day for the owner, in the app and by mail | no | setting in the office |
+| `ai-watchdog` | Signals about open shifts, silent chefs and low ratings | no | `AI_WATCHDOG_ENABLED` |
+| `ai-preplan` | Concepts on the planning board for the coming week | no | `AI_PREPLAN_ENABLED` |
+| `onboarding-nudge` | Messages about incomplete profiles | no | `ONBOARDING_NUDGE_ENABLED` |
+| `ai-memory-mining` | Proposals to remember | yes | `AI_MEMORY_MINING_ENABLED` |
+| `cv-profiling` | Proposals for the profile of a chef, from the CV | yes | `CV_AI_PROFILING_ENABLED` |
 
-> Memory is a flat prompt bullet list. It reaches the *model*, not the *ranker* —
-> `findMatchesForShift` never reads it. "Stuur Marco nooit naar Okura" will not remove Marco
-> from a shortlist. See §10.
+The two that use a model also need `AI_ENABLED` and a working supplier. `ai-memory-mining` needs the
+owner in `AI_AUDIENCE` as well. Times: [docs/STATE.generated.md](docs/STATE.generated.md#scheduled-work).
 
-## 9. What it does without being asked
+## 10. Suppliers and settings
 
-Every proactive job **proposes**. None of them sends or applies anything — there is no
-auto-action path in the codebase.
+`provider.ts` is the only door to a model that writes text. `anthropic-brain.ts` and `openai-brain.ts`
+translate between the supplier and the loop. The settings are read in `src/lib/ai/config.ts`:
 
-| Job | Produces | Flag |
-| --- | --- | --- |
-| `ai-watchdog` | draft findings for review | `AI_WATCHDOG_ENABLED` |
-| `onboarding-nudge` | in-app nudges only | `ONBOARDING_NUDGE_ENABLED` |
-| `daily-briefing` | the morning briefing, idempotent per day | `business_settings` |
-| `ai-memory-mining` | memory *proposals* | `AI_MEMORY_MINING_ENABLED` |
-| `ai-preplan` | invisible concept placements | `AI_PREPLAN_ENABLED` |
-| `cv-profiling` | staged profile suggestions needing accept | `CV_AI_PROFILING_ENABLED` |
+| Setting | Meaning |
+| --- | --- |
+| `AI_ENABLED` | Main switch |
+| `AI_AUDIENCE` | Who has the assistant: any of `owner,planner,chef,client`. Not set: only the owner |
+| `AI_PROVIDER` | `openai` when not set, or `anthropic`. `fake` gives a fixed answer for tests and is refused on the live site |
+| `ANTHROPIC_API_KEY` / `OPENAI_API_KEY` | The key must belong to the chosen supplier |
+| `AI_MODEL_OWNER`, `AI_MODEL_LIGHT`, `AI_FALLBACK_MODEL` | Claude: the office · the portals, CVs and proposals to remember · the second choice |
+| `OPENAI_MODEL`, `OPENAI_PORTAL_MODEL`, `OPENAI_FALLBACK_MODEL` | OpenAI: the office, CVs and proposals to remember · the portals, not set: the first · the second choice, not set: none |
+| `AI_CONFIRM_SECRET` | Signs approvals. Without it the assistant does not start |
+| `AI_DAILY_BUDGET_USD` | What one Dutch day may cost, in dollars. Not set: `AI_DAILY_BUDGET`, the older name, and otherwise 10 |
+| `AI_SHORTLIST_ACTIONS_ENABLED` | The button "Stel voor" under a list of chefs (section 6) |
 
-Schedules: [STATE.generated.md](docs/STATE.generated.md#scheduled-work). All are thin Railway
-tickers POSTing app-side routes.
+The switches of the jobs are in section 9.
 
-## 10. Known gaps — what does not work today
+A wrong model, supplier or budget stops the assistant and not the site; `/admin/assistant` says what is
+wrong and what to do. A key in the field of the other supplier, or an `AI_CONFIRM_SECRET` that is too
+short, does stop the site from starting (`src/lib/env.ts`).
 
-Documented here because a doc that only lists strengths is not a reference. The full list of
-what it cannot do, with the build order, is [AI-FUTURE.md](AI-FUTURE.md).
+**Cost.** Every model has a row in `src/lib/ai/prices.ts`, and every call is counted at the price of the
+model that answered. A model without a row cannot be chosen; when a supplier answers with one, it counts
+at the highest price and the office gets a message. At 80% of the budget the office is warned. When it
+is used up, no model is called until the next day. The tally is on `/admin/system`.
 
-**Nothing that calls a model works since 27 July 2026.** The OpenAI account has no credit, and
-every model call is written for OpenAI. Tools, permissions, the confirm gate and the audit sink do not
-depend on it. The move to Claude is planned in
-[docs/ai/claude-build-spec.md](docs/ai/claude-build-spec.md).
+**When the supplier fails:**
 
-**Chef search is the weakest part of the system.**
+- A short outage: a retry, then the second model for that one step. What the tools already did stays.
+- Several errors in a row: a pause of a few minutes (`src/lib/ai/circuit-breaker.ts`).
+- No credit, a refused key, or the month at the supplier is used up: the assistant stops, the office
+  gets a message, and "Probeer opnieuw" on `/admin/assistant` tests it again
+  (`src/lib/ai/supplier-block.ts`).
 
-- ~~`chefs.find` throws on every non-empty query.~~ **Fixed**: array columns now go through
-  `arrayText()` in `read-model/directory.ts`. No automatic test guards it; run
-  `scripts/smoke-chefs-find.ts` by hand after touching that file.
-- The admin chef directory search uses `like()` (case-**sensitive**) — `amsterdam` finds
-  nothing, `Amsterdam` works — and searches only name/email/city.
-- **The base ranking formula is three variables**:
-  `score = vakniveau×0.5 + segment×0.3 + ervaring×0.2`, then multiplicative adjusters that are
-  each behind a `MATCHING_*` flag. In production (verified 2026-07-26) `MATCHING_PREFS_ENABLED`,
-  `MATCHING_FAVORITES_ENABLED` and `MATCHING_MARGIN_GUARD_ENABLED` are **on** — so travel
-  radius, chef-avoid signals, klant favourite/block tiering and the margin guard *do* count.
-  `MATCHING_TAGS_ENABLED` and `MATCHING_RELIABILITY_ENABLED` are **dark**, so skill tags and
-  no-show/reliability history contribute nothing. (Skill tags would be moot anyway — no chef
-  in production has any.) Flag state lives in MEMORY.md, never here.
-- `minExperience` and `languageRequired` produce **warning strings with no effect on rank**,
-  and a chef with no languages recorded silently passes a language requirement.
-- The scorer quantises to ~60 distinct values and the candidate query has **no `ORDER BY`**,
-  so large groups tie exactly and the "top 10" can differ between identical requests.
-- ~~The good ranker is only reachable with an existing `shiftId`.~~ **Fixed** —
-  `chefs.match_requirement` runs the same pure `scoreChefForShift` over a requirement literal,
-  so a described need gets a ranked, explained shortlist with no shift row. Hard requirements
-  (city, skills, rate, experience, language) genuinely exclude there, and a chef whose data
-  cannot verify a constraint is kept with a "Niet te toetsen" warning rather than silently
-  passing.
-- ~~Near-misses are discarded, so "no match" dead-ends.~~ **Fixed in
-  `chefs.match_requirement`** — it returns `nearMisses` naming who failed on which single
-  constraint. `shifts.suggest_chefs` still discards them.
+With Claude the text appears while it is written. With OpenAI it appears per step.
 
-**The assistant is not fast.**
+## 11. The trail
 
-- **Nothing streams.** The route returns one JSON blob; the UI awaits `res.json()`. Time to
-  first word equals total time, with an indeterminate spinner and no tool progress.
-- Every model call re-sends the **entire** tool registry — there is no subsetting for the
-  owner — plus the system prompt and playbook.
-- A realistic chef question is 3-4 sequential model calls, each re-paying that prefix.
-- No `reasoning_effort` is set. On a provider hiccup the fallback **replays the whole run**.
+- `audit_log` gets `ai.tool_invoked`, `ai.tool_completed`, `ai.tool_blocked` or `ai.tool_failed` for
+  every call, next to the normal row of the business action. The user is the person who asked; `_ai`
+  in the row says the assistant did it. The assistant has no account of its own.
+- `ai_actions` keeps what was proposed, what the card said, who approved it and how it ended.
+- More, with the fields: [docs/ai/ai-audit-and-logging.md](docs/ai/ai-audit-and-logging.md).
 
-**We cannot measure any of it.**
+`audit_log` is only added to by agreement. The database does not enforce it.
 
-- The eval suite scores **tool routing only** — `brain.plan` is called and no tool is ever
-  executed, which is exactly why the broken `chefs.find` shipped green.
-- **Zero** result-quality assertions: nothing checks which chefs come back or in what order.
-- **Zero** latency instrumentation anywhere in `src/lib/ai/**`.
-- The audit sink records the tool *name* but never its input or result set, so "which chefs did
-  the assistant suggest" is **not in the database** and cannot be compared to what Maarten
-  actually proposed.
+## 12. What is known not to work, or not proven
 
-## 11. Cost and resilience
+- **No real Claude call has been made.** The code is tested against a stand-in. The quality of the
+  answers, the speed, how much comes from the cache and what a question costs are unknown until there
+  is a key. The steps for that moment are in
+  [docs/ai/claude-build-spec.md](docs/ai/claude-build-spec.md).
+- **It cannot finish everything.** Invoices, payments, payroll, correcting hours and cancelling a whole
+  shift have no tool. The full list with the order is in [AI-FUTURE.md](AI-FUTURE.md).
+- **It has no other channel.** Mail, WhatsApp and voice are not connected.
+- **House rules without a decision.** For a rule marked `open` in `src/lib/company-rules.ts` the
+  assistant refers to the office. The owner has to decide those.
+- **Ranking of chefs for a shift** (`findMatchesForShift` in `src/lib/domain/matching.ts`): level,
+  segment and experience, then adjustments behind `MATCHING_*`. Asked experience and language only give
+  a warning there and do not change the order; `chefs.match_requirement` does leave those chefs out and
+  says on which demand. Two things raise a chef without a switch: marked that day as available, and
+  worked for that client before in the old system. A chef without a level is not suggested, except a
+  favourite of the client when `MATCHING_FAVORITES_ENABLED` is on. Chefs with the same score come in no
+  fixed order.
+- **Availability.** A chef who filled in nothing counts as available in the ranking. The tools say "not
+  known".
 
-- `AI_DAILY_BUDGET` is a hard ceiling with an 80% warning notification. Per-day/per-model token
-  tallies live in `business_settings['ai_usage']`, pruned at 120 days.
-- Built-in pricing per model with `OPENAI_PRICE_*` overrides. `maxCompletionTokens` 2000.
-- Prompt caching is wired with a stable prefix + cache key — a real **cost** lever, but barely
-  a latency one, and it goes cold between questions.
-- **Circuit breaker** — 3 consecutive provider failures within 10 minutes opens it for 5
-  minutes; chat answers with a friendly Dutch message and makes no OpenAI call. Fails *open*
-  (a breaker bug can never take the assistant down).
-- Retry with backoff on 429/5xx, then one single-shot retry on `OPENAI_FALLBACK_MODEL`.
+## 13. Changing it
 
-## 12. The audit trail
-
-Four action kinds only: `ai.tool_invoked` · `ai.tool_completed` · `ai.tool_blocked` ·
-`ai.tool_failed`. Resource is `ai_tool`; the tool name lands in `resourceId` and `after.tool`.
-`after._ai = { requestedBy, role, reason? }`.
-
-`audit_log` is append-only **by convention** — there is no trigger or `REVOKE` enforcing it.
-
-## 13. Changing this safely
-
-1. **Read [`.claude/rules/ai-work.md`](.claude/rules/ai-work.md) first** — it owns the smoke +
-   eval gates.
-2. A new tool: `defineTool` → register in `tools/index.ts` → add a contract in
-   `docs/ai/tool-contracts/` → add eval cases → run `npm run docs:state`.
-3. Pick the risk tier deliberately. Anything that leaves the building is `outbound` at minimum.
-4. CI evals trigger only on `src/lib/ai/**` — keep pure AI-adjacent helpers in `src/lib/` so
-   an unrelated change does not burn OpenAI quota.
-5. New side-effect surfaces ship **dark**: env flag default-off plus idempotency, so re-fires
-   are harmless.
-6. Never let a read-model return a sensitive value. Labels and aggregates only.
+1. Read [`.claude/rules/ai-work.md`](.claude/rules/ai-work.md) and
+   [docs/ai/ai-safety-rules.md](docs/ai/ai-safety-rules.md) first.
+2. **A new tool:** the steps are in
+   [docs/ai/tool-contracts/README.md](docs/ai/tool-contracts/README.md).
+3. **Behaviour and tone:** `src/lib/ai/runtime/system-prompt.ts`. **What the company promises or
+   charges:** `src/lib/company-rules.ts`, never a second time in a prompt. **Which tool fits a
+   question:** the description of the tool.
+4. **Another model:** a row in `prices.ts`, then the setting. Run both evals before and after.
+5. Tests without a model: `tests/unit/ai-*.test.ts` and `tests/db/assistant-*.test.ts`. Tests with a
+   real model: [docs/ai/ai-evaluation-set.md](docs/ai/ai-evaluation-set.md).
+6. A new effect on people or data ships behind a switch that is off, and may run twice without harm.

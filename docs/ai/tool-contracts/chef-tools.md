@@ -1,0 +1,71 @@
+# Tools: chefs
+
+Files in `src/lib/ai/tools/`: `chef-*.ts`, `directory.ts`, `dossier.ts`, `intel.ts`, `onboarding.ts`,
+`contacts.ts` and `profile-changes.ts`.
+
+## Looking up
+
+All of these need `chefs.read`, unless the row says otherwise.
+
+| Tool | For |
+| --- | --- |
+| `chefs.find` | By name or by hard demands. Says which demand it could not filter on |
+| `chefs.semantic_search` | By the meaning of a description. Needs the search index |
+| `chefs.dossier` | Everything the office wrote down about one chef. "Wie is X" starts here |
+| `chefs.intel_snapshot` | The owner's own verdict and measured patterns of one chef |
+| `chefs.work_summary` | Hours, shifts and reliability of one chef |
+| `chefs.trends` | How one chef develops over the last weeks |
+| `chefs.history_at_client` | One chef at one client: how often, how it went |
+| `match.intel` | Whether one chef and one client fit, from both sides |
+| `chefs.availability` | Days a chef blocked or marked as free. Nothing filled in is "not known" |
+| `chefs.reachability` | Which ways lead to a chef, yes or no. No number, no address |
+| `contacts.timeline` | When and how somebody spoke to a chef or client |
+| `knowledge.search` | All notes at once |
+| `chefs.profile_completeness` | What is missing to propose a chef well |
+| `onboarding.missing` | Which required data is missing to work and get paid. Names of fields only |
+| `documents.list_for_chef`, `documents.expiring` | Documents and when they expire. Never the file |
+| `chefs.pending_cv_suggestions` | Proposals from a CV that nobody decided about yet |
+| `chefs.list_profile_changes` | Changes that chefs asked for |
+| `chefs.at_risk` | Good chefs who fell silent |
+| `chefs.momenten` | Birthdays, anniversaries, milestones |
+| `chefs.uitbetalingen` | Invoices of zzp chefs, holiday pay and expenses that wait. Needs `payroll.read` |
+
+Ratings: [rating-tools.md](rating-tools.md).
+
+## Doing
+
+| Tool | What it does | Kind | Right |
+| --- | --- | --- | --- |
+| `chefs.update_contact` | Corrects phone number, name or city | `self` | `chefs.write` |
+| `chefs.enrich_from_cv` | Reads the CV and makes proposals. The office decides on the page of the chef, or the chef in the portal | `self` | `chefs.write` |
+| `contacts.log` | Writes down a conversation that took place | `outbound` | `chefs.write` |
+| `chefs.request_profile_data` | Asks a chef for chosen data. By mail, or as a note that somebody will send a WhatsApp | `outbound` | `chefs.write` |
+| `onboarding.request_missing` | Mails chefs which required data they still have to fill in | `outbound` | `chefs.write` |
+| `chefs.approve_profile_change`, `chefs.reject_profile_change` | Decides about a change a chef asked for. The chef gets a mail | `outbound` | `chefs.write` |
+| `chefs.send_availability_reminder` | Reminds one chef, or all active chefs, to fill in availability | `outbound` | `reminders.write` |
+
+**Worth knowing**
+
+- When no chef is named, `onboarding.request_missing` goes to every active chef who still misses something, and
+  `chefs.send_availability_reminder` to every active chef with a login and a mail address. The card shows all
+  receivers and asks a second time when there are more than five.
+- With WhatsApp nothing leaves the system. The card says so.
+
+**Never:** BSN, IBAN or the number of an identity document, also not in part. The chef fills in BSN and IBAN on
+`/chef/onboarding`; the office only sees whether they are there. A level or rate changes on the page of the chef, or
+by approving a request of the chef. The assistant cannot archive or remove a chef.
+
+## The chef portal
+
+A chef gets these and nothing else. They only read, and only the data of that chef.
+
+| Tool | For |
+| --- | --- |
+| `mijn.diensten` | Proposals that wait for an answer, and coming shifts |
+| `mijn.uren` | Hours to fill in, hours sent back, and money on its way |
+| `mijn.beschikbaarheid` | What the chef filled in |
+| `mijn.profiel` | What is missing. Labels only |
+| `mijn.documenten` | Own documents and when they expire |
+| `mijn.beoordeling` | Own average, from `CHEF_AVERAGE_MIN_COUNT` ratings |
+
+Accepting, declining, submitting hours or changing something is done on the page. The assistant names it.
