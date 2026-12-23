@@ -33,7 +33,8 @@ cache. No key, no credit or an outage is not a wrong answer: those cases are "ni
 | 78 | Something could not be tested, and nothing was wrong |
 
 **In CI:** `.github/workflows/ai-eval.yml` runs `eval-ai.mts` on every pull request that touches the assistant: on Claude
-once the secret `ANTHROPIC_API_KEY` exists, until then on OpenAI. 78 gives a warning there, not a red cross.
+once the secret `ANTHROPIC_API_KEY` exists, until then on OpenAI. With `EVAL_ASK_TWICE=1`, as it is set there, a wrong
+choice is asked once more; only what is wrong twice makes the run red. 78 gives a warning there, not a red cross.
 `eval-ai-answers.mts` runs by hand, and nothing runs on a schedule yet.
 
 ### What the cases guard
@@ -60,7 +61,11 @@ once the secret `ANTHROPIC_API_KEY` exists, until then on OpenAI. 78 gives a war
 | `tests/db/assistant-actions.test.tsx` | What the card shows and what one click does |
 | `tests/db/ai-store.test.ts` | Chats go back as they were, one answer at a time |
 | `tests/db/assistant-audience.test.tsx`, `scripts/smoke-ai-portal.mts` | Who has the assistant, and only their own data |
-| `tests/db/ai-text-by-others.test.ts` | Text by others is marked |
+| `tests/db/ai-text-by-others.test.ts` | Text by others is marked, and what follows it waits on a card |
+| `tests/db/ai-knowledge-rights.test.ts` | Searching notes, by meaning and by word, gives only what the person may read |
+| `tests/db/ai-eval-lookups.test.ts` | The made-up answers in `ai-eval-cases.ts` hold no field that the real tool does not give |
+| `tests/db/message-reader.test.ts` | A pasted message becomes the fields of a form, and nothing the model says is believed by itself. The messages are in `scripts/lib/ai-reader-cases.ts` |
+| `tests/db/facts.test.ts`, `tests/unit/fact-refusal.test.ts` | What the office wants remembered: only after a yes, and never a sentence with forbidden data |
 | `tests/db/ai-tool-ids.test.ts` | A tool only asks for an id that another tool gives |
 | `tests/db/assistant-figures.test.ts`, `assistant-times.test.ts`, `assistant-days.test.ts` | The figures and times of the screens |
 | `tests/db/assistant-usage.test.ts`, `tests/unit/ai-prices.test.ts` | The meter and the prices |

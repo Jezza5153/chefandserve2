@@ -21,7 +21,7 @@ an answer from a chef. For each point the next step.
 2. A person looks at the drafts on the board and changes what is not right.
 3. `roster.publish` sends the invitations. The card shows the period, the number of drafts and everybody who gets a mail;
    with more than five receivers it asks a second time. A draft that cannot go out, for example because the chef
-   blocked that day, is skipped and named with the reason.
+   blocked that day, is skipped and named with the reason. One that goes out with a remark is named as well.
 
 **Words**
 

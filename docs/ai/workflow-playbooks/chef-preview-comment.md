@@ -8,7 +8,10 @@ is not a veto: the office decides.
 **For the office**
 
 - `shifts.detail` gives the placement. `placements.reply` answers in the conversation, on a card that says who reads
-  it: the client, the chef, or only the office. Nobody gets a mail or a bell of it, so call when it is urgent.
+  it: the client, the chef, or only the office.
+- With `SHIFT_NEWS_CLIENT_ENABLED` the client gets a mail with the text and a bell. With `SHIFT_NEWS_CHEF_ENABLED` the
+  chef gets a bell and a push that do not hold the text. When nobody gets a message the card says so: call when it is
+  urgent. The same text again within two minutes is refused.
 - Does the client have doubts, then the assistant names them and looks for somebody else with
   `shifts.suggest_chefs` when asked.
 

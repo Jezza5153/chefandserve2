@@ -1,8 +1,8 @@
 # Tools: clients
 
-Files in `src/lib/ai/tools/`: `clients.ts`, `client-*.ts`, `directory.ts`, `dossier.ts` and `money.ts`.
+Files in `src/lib/ai/tools/`: `clients.ts`, `client-*.ts`, `add-people.ts`, `directory.ts`, `dossier.ts` and `money.ts`.
 
-## The office
+## Looking up
 
 All of these read and need `clients.read`, unless the row says otherwise. The planner role does not have
 that right.
@@ -11,22 +11,46 @@ that right.
 | --- | --- |
 | `clients.find` | By company name, contact or city |
 | `clients.semantic_search` | By the meaning of a description. Needs the search index |
-| `clients.dossier` | Everything the office wrote down: agreements, briefings, favourite and blocked chefs with the reason |
+| `clients.dossier` | Everything the office wrote down: agreements, briefings, favourite and blocked chefs with the reason. Says how many notes there are, how many of them it shows and how old the newest is. A long text ends with "(ingekort)"; the rest stands on the page of the client |
+| `clients.contacts` | Who the contacts are, what each is for (planning, work floor, hours, invoices, emergency) and which mail each gets. For one client also where every kind of mail goes now |
 | `clients.intel_snapshot` | The owner's own verdict and measured patterns |
 | `clients.history` | Shifts, hours, revenue and margin of one client |
 | `clients.health` | A short verdict on one client, with the reasons |
-| `clients.reachability` | Which ways lead to a client, yes or no. No addresses |
+| `clients.reachability` | Which ways lead to a client, yes or no |
 | `clients.shift_templates` | Recurring shifts, see [client-template-tools.md](client-template-tools.md) |
 | `client_onboarding.missing` | Which company data is missing. Names of fields only |
 | `clients.signoff_backlog` | Who still has to sign hours, and since when |
 | `clients.loss_making` | Clients that cost more than they pay |
 | `clients.overpromise` | Clients where the work often differs from what was agreed |
 | `clients.stil` | Clients who stopped booking |
-| `invoicing.unbilled`, `invoicing.open` | Hours without an invoice, invoices without payment. Need `invoices.read` |
+| `invoicing.unbilled` | What still has to go on an invoice: approved hours with their surcharges, costs to pass on, and corrections of hours. Needs `invoices.read` |
+| `invoicing.open` | Invoices that were sent and not paid in full: what is still open after part payments and credit invoices, and how late. Needs `invoices.read` |
 
-The assistant changes nothing on a client. Company data, favourites, blocks and rates are changed on the
-page of the client. Deciding about a request: [client-request-tools.md](client-request-tools.md). Writing to a
-client: [message-tools.md](message-tools.md).
+In `invoicing.open` an invoice the client does not agree with stands apart as "in overleg" and does not count as late.
+A credit invoice is marked as one, and an invoice that has its number but was not sent yet is called that.
+
+`clients.contacts` and `clients.reachability` give no mail address or phone number. Those stand on the page of the
+client.
+
+## Doing
+
+| Tool | What it does | Kind | Right |
+| --- | --- | --- | --- |
+| `clients.create` | Adds a client who called, with status prospect | `outbound` | `clients.write` |
+| `clients.save_contact` | Adds or changes a contact, one per role. That person gets the mail of the role from then on | `outbound` | `clients.write` |
+
+**Worth knowing**
+
+- `clients.create` sends nothing and makes no login: inviting is the next step, on the page of the client. When a client
+  looks like one we have, nothing is added and the answer says which one. Adding it all the same is done on
+  `/admin/business/clients/new`, with the two next to each other.
+- The card of `clients.save_contact` shows the old and the new address, where that mail goes now, and other clients with
+  the same address. The address comes from the person who asks, never from a mail that came in.
+
+**Never:** taking a contact away, and company data, favourites, blocks and rates: that is done on the page of the client.
+
+Deciding about a request: [client-request-tools.md](client-request-tools.md). Writing to a client:
+[message-tools.md](message-tools.md).
 
 ## The client portal
 
@@ -35,8 +59,8 @@ A client gets these and nothing else. They only read, and only the data of that 
 | Tool | For |
 | --- | --- |
 | `onze.diensten` | Coming shifts, with the chefs who said yes and the id for the detail |
-| `onze.dienst_detail` | One shift with its status, how many places are filled and the chefs who said yes |
-| `onze.uren` | Hours that wait for a signature, and what was spent in the last 30 days |
+| `onze.dienst_detail` | One shift with its status, how many places are filled and the chefs who said yes. Also the agreed rate, the version of the terms and what cancelling costs now, when the client may see those on the page |
+| `onze.uren` | Hours that wait for a signature, and what was spent in the last 30 days, surcharges included |
 | `onze.vaste_diensten` | Recurring shifts |
 | `onze.aanvragen` | Requests that wait for planning, and chefs who wait for feedback |
 

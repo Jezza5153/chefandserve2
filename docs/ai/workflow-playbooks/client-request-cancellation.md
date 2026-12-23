@@ -9,7 +9,7 @@ The flow: [WORKFLOW.md](../../../WORKFLOW.md), §1.11. Code: `cancelClientSubmis
 - This works as long as the office did not make a shift of the request. A reason is not needed.
 - It counts at once. Nobody has to approve it, and no chef was asked yet.
 
-**For the office.** The office gets a mail with the role, the date and the reason. There is no tool to withdraw a request
-for a client.
+**For the office.** The office gets a mail with the role, the date and the reason, and a bell that opens the request. There
+is no tool to withdraw a request for a client.
 
 **Never:** say that a request was withdrawn when the client only said so in the chat.

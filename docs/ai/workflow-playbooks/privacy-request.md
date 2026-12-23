@@ -46,7 +46,7 @@ planner cannot open them. The assistant can say which requests there are, and no
 | `access` / `export` | Inzage / Export | The same package: a readable summary and a machine-readable file. |
 | `correction` | Correctie | One field of the profile, with the old and the new value in the audit log. A chef: name, mail, phone, city or specialities. A client: company name, contact person, mail, phone, mail for invoices, KvK or btw number. It closes the request, so two fields are two requests. |
 | `deletion` | Verwijdering | Everything goes or is emptied, except what the law makes us keep. |
-| `other` | Overig | By hand, with correspondence and a decision. |
+| `other` | Overig | By hand, with correspondence and a decision. Somebody who takes back the agreement on the page Privacy makes one of these by itself. |
 
 ## Human status labels
 
@@ -82,6 +82,12 @@ planner cannot open them. The assistant can say which requests there are, and no
 4. **Decide** — `decidePrivacyRequest` (fulfilled / partially_fulfilled / rejected) and a mail to the person.
    `extendSla` (reason and a mail, never silent) and `withdrawRequest` are here too. Once an erasure has started,
    only the erasure itself can close the request.
+
+### Somebody takes back the agreement
+
+On `/chef/privacy` or `/client/privacy`, and only the person. The agreement ends at once and a request of type `other`
+comes in, so the office looks at what has to stop. Shifts, hours and invoices stay as they are. With
+`AVG_CONSENT_ENFORCED` the portal stays closed until the person agrees again. Code: `src/lib/domain/consent-withdrawal.ts`.
 
 ### What the law makes us keep
 
@@ -132,7 +138,7 @@ Nothing. There is no tool to file, claim, decide, correct, export or erase. The 
 `privacy.request_extended` · `privacy.request_withdrawn` · `privacy.export_generated` ·
 `privacy.export_download_link_created` · `privacy.correction_applied` · `privacy.erasure_executed` ·
 `privacy.erasure_partial` · `privacy.erasure_replayed` (after a restored backup) · `privacy.fulfilled` ·
-`privacy.rejected`
+`privacy.rejected` · `privacy.consent_withdrawn`
 
 What the AI reads is logged as `ai.tool_invoked` / `ai.tool_completed` with the name of the tool.
 
@@ -143,6 +149,7 @@ What the AI reads is logged as `ai.tool_invoked` / `ai.tool_completed` with the 
 | Request comes in | who is set for `privacy_request` on `/admin/system/notifications` | `PrivacyRequestReceivedAdminEmail` |
 | Decision or correction | the person | `PrivacyRequestOutcomeEmail` |
 | Extension | the person | `PrivacyRequestExtensionEmail` |
+| Somebody who was erased sends in a form again | who is set for `privacy_request`; in the app when that mail does not leave | `ErasedResubmissionAdminNotice` |
 | Files left after an erasure | the super_admin who ran it, in the app | — |
 | Over time | on the list with requests, and on the system dashboard | — |
 
@@ -157,6 +164,8 @@ What the AI reads is logged as `ai.tool_invoked` / `ai.tool_completed` with the 
   the payment first: afterwards there is no name, bank account or BSN any more.
 - **The contact person of a klant**: the company stays a klant, without that person. Fill in a new contact person.
 - **A name that others have too**: it stays in notes and messages, and the preview says so. Look those up by hand.
+- **Somebody who was erased signs up again**: the submission stands apart in the inbox. Look first whether it is a new chef
+  or klant before anybody stores data.
 - **NL/EU only.**
 
 ---

@@ -99,6 +99,8 @@ GOOGLE_SITE_VERIFICATION=your-token-here
 
 Set the same variables in Vercel project settings.
 
+Mail only reaches people in production. On your own computer and on a test site every mail goes to the address in `MAIL_REDIRECT_TO`; without that setting no mail leaves, also not the link to log in. How to make a test site: [`docs/ops/staging.md`](./docs/ops/staging.md).
+
 ## Deploy to Vercel
 
 1. Push the repo to GitHub (or any Git provider Vercel supports).
@@ -120,7 +122,7 @@ All business facts are in **`src/lib/site.ts`**. Change once, ripples through:
 - All pricing tables on service pages
 - The phone number and mail address under every mail (the mails of the workers have their own copy in `workers/_lib.ts`)
 
-Who at the office gets the mail about a form is not in the code: set it on `/admin/system/notifications`.
+Who at the office gets the mail about a form is not in the code: set it on `/admin/system/notifications`. What stands on an invoice as our own company (name, KvK, btw number, account) is not in the code either: fill it in on `/admin/business/bedrijfsgegevens`.
 
 The questions of the hotel guide (`/chef-inhuren-hotel-amsterdam`) and the payroll guide (`/payroll-chef-inhuren`) are in **`src/lib/faqs.ts`**. Every other page keeps its questions next to its own text. A question stands on one page only (a test fails otherwise).
 

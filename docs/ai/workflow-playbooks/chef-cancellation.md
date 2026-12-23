@@ -13,8 +13,12 @@ When the shift starts within a day, also call the office. It asks for no medical
 4. Did a chef call instead of using the portal? `placements.cancel` takes the chef off the shift. The card has a
    second step and says that it cannot be undone. The place opens again. The button "Chef valt uit" on the page of the
    shift does the same and also keeps the reason, such as ill or not shown up.
-5. Tell the client yourself after `placements.cancel`: the system does not, and the card says whether the chef gets a
-   message. When the chef cancels in the portal, client and office get a mail by themselves.
+5. When the chef cancels in the portal, client and office get a mail and a bell by themselves. When the office takes the
+   chef off, the chef gets a mail with `SHIFT_NEWS_CHEF_ENABLED` and a bell with `REPLACEMENT_HANDOVER_ENABLED`, and the
+   client gets both with `SHIFT_NEWS_CLIENT_ENABLED`. After "not shown up" the chef gets nothing. The card names who gets
+   a message. Is somebody not on it, or does the page say afterwards that somebody was not told, then call.
+6. Is the chef away for more days? `chefs.set_availability` blocks them, without a reason. It takes the chef off no other
+   shift: the answer names the shifts that are left.
 
 **What a client hears**
 

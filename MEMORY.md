@@ -25,9 +25,9 @@ _Last verified against production: 2026-07-26 (flags re-verified after the eveni
 | Hosting | Vercel (web) · Railway (`workers/supervisor.ts`) |
 | Migration head on `main` | see [STATE.generated.md](docs/STATE.generated.md#schema) |
 | Roster in prod | **215 chefs** (204 uit Medewerkers.csv #335; 24 zonder vakniveau) · **189 dragen de oud-systeem-kennis** (communicatie-notes + gewerkte uren, ShiftManager-extract 2026-07-27) · 3 archived |
-| Klanten in prod | **47 actief** (41 geïmporteerd uit export_debiteur_contacten.csv — Baut ×4 / Park Plaza ×2 als aparte venues; 61 contactrollen; 6 bedrijven hadden alleen interne C&S-contacten — echte namen+telefoons staan inmiddels in de notes via de ShiftManager-extract) · **alle 41 verrijkt** met favorieten/blacklists (met redenen), briefings, tarieven, betaaltermijnen en relatie-historie uit het oude systeem |
-| Oud systeem (ShiftManager) | **Draait nog parallel** — boekte 381 diensten in juli 2026. Het archief in `legacy_ops_months`/`legacy_client_totals` loopt 2022-01 t/m 2026-08 (de laatste maand is nog niet afgerond — daar staat alleen wat al geboekt is). Een klant die daar boekt maar hier ontbreekt is **niet overgezet**, geen verloren klant: `ops.history` (view per_klant) geeft de status. Naam-koppeling loopt via `domain/legacy-match.ts` op **insluiting**, nooit op gelijkenis — losser matchen koppelde het Amstel Hotel aan Van der Valk. Tel de twee systemen nooit bij elkaar op. |
-| Nieuwe vlaggen (allemaal UIT) | `BULK_MESSAGE_ENABLED` (groepsbericht aan chefs) · `INVOICE_REMINDERS_ENABLED` (aanmaningen; `?dryRun=1` op `/api/cron/invoice-reminders` toont wie er aangemaand zou worden zonder te versturen). Toeslagen hebben géén vlag maar zijn leeg: `/admin/business/toeslagen` rekent niets tot er een regel aanstaat. |
+| Klanten in prod | **47 actief** (41 geïmporteerd uit export_debiteur_contacten.csv — elke vestiging van een keten apart; 61 contactrollen) · **alle 41 verrijkt** met favorieten/blacklists (met redenen), briefings, tarieven, betaaltermijnen en relatie-historie uit het oude systeem |
+| Oud systeem (ShiftManager) | **Draait nog parallel** — boekte 381 diensten in juli 2026. Het archief in `legacy_ops_months`/`legacy_client_totals` loopt 2022-01 t/m 2026-08 (de laatste maand is nog niet afgerond — daar staat alleen wat al geboekt is). Een klant die daar boekt maar hier ontbreekt is **niet overgezet**, geen verloren klant: `ops.history` (view per_klant) geeft de status. Naam-koppeling loopt via `domain/legacy-match.ts` op **insluiting**, nooit op gelijkenis — losser matchen koppelde twee verschillende hotels aan elkaar. Tel de twee systemen nooit bij elkaar op. |
+| Toeslagen | Hebben géén vlag maar zijn leeg: `/admin/business/toeslagen` rekent niets tot er een regel aanstaat. |
 | Assistant | Runs on OpenAI there (`gpt-5.4`, second choice `gpt-4.1-mini`) and gives no answers: no credit. See "The assistant" below |
 | 2FA | `TOTP_ENFORCE=true` |
 
@@ -41,8 +41,7 @@ _Last verified against production: 2026-07-26 (flags re-verified after the eveni
    - put the assistant and its supplier in the public privacy texts: `/privacybeleid`, `/privacy-chef`
      and `/privacy-klant` do not name them;
    - open an account in the name of the company, with credit and a monthly limit;
-   - before the deploy with the new assistant: migration `0086_ai_threads` on production, checked in
-     `information_schema`;
+   - before the deploy with the new assistant: the migrations under "The next release" below;
    - in Vercel: `ANTHROPIC_API_KEY`, `AI_PROVIDER=anthropic`, `AI_AUDIENCE` and
      `AI_DAILY_BUDGET_USD`. A key in the field of the other supplier stops the whole site;
    - in GitHub: a separate key as the secret `ANTHROPIC_API_KEY`, so pull requests are tested again.
@@ -58,10 +57,60 @@ _Last verified against production: 2026-07-26 (flags re-verified after the eveni
    built, `chefs.semantic_search` and `clients.semantic_search` find nothing, and `knowledge.search`
    looks for the literal words.
 
-_Resolved 2026-07-26: migration `0076` applied to prod (verified via information_schema).
-`I18N_ENABLED`, `KPI_FORECAST_ENABLED`, `MATCHING_TAGS_ENABLED`, `MATCHING_RELIABILITY_ENABLED`
-flipped on (beta, no users). The prod flag table below predates these flips for the four names
-listed._
+---
+
+## The next release
+
+The code for this is finished and not live. Nothing below runs in production until somebody has done these steps.
+
+**Migrations**, by hand and each checked in `information_schema`. All of them can be run twice. `npm run db:migrate`
+would take 0088 along, so do not use it before the release.
+
+| When | File | What it brings |
+| --- | --- | --- |
+| Before | `0085_one_live_line_per_hour` | An hour can be on one invoice and in one payroll batch only. First the checks at the top of the file |
+| Before | `0086_ai_threads` | The chats of the assistant |
+| Before | `0087_invoices_corrections_agreements` | Invoices that are final, credit invoices and payments (`invoice_payments`), corrections of hours, what a chef invoice is for (`chef_invoice_items`), what a client agreed to. First the checks at the top |
+| Before | `0089_round6` | `ai_facts`, `dossier_notes` and `office_reminders`, and columns to put something back as it was, for a reminder about the agenda and for the reason why hours have no signature. First the checks at the top. No screen or tool uses any of this yet |
+| After | `0089_round6`, once more from "THE MOVE" on | What people let the assistant remember or put on their own list in the meantime comes along |
+| After | `0088_invoice_period_index` | A client can get more than one invoice for a period. Run too early, it stops the making of invoices |
+
+**Settings and data that cannot wait**
+
+- `APP_ENV=production` on Railway. Without it no mail leaves a background job.
+- `SHIFT_REMINDERS_SEND=true` and `OFFER_EXPIRY_SWEEP_SEND=true`. Both jobs are on, but with only `_ENABLED` a run is a
+  trial from this release on: it says who would get what and sends nothing.
+- `JOTFORM_WEBHOOK_SECRET` when somebody still uses an old Jotform form: without it those forms are closed.
+- `AI_AUDIENCE`, see "The assistant" below.
+- Our own company data on `/admin/business/bedrijfsgegevens`. As long as something is missing there, no invoice can be
+  issued; the page of the invoice says what.
+
+**New switches.** None of them is set yet. A value the site cannot use counts as not set, with a line in the log.
+
+| Switch | What it does when it is on |
+| --- | --- |
+| `CLIENT_PORTAL_NEW_ENABLED` | The new client portal: its menu, the page to sign hours, more fields when asking for a chef |
+| `CLIENT_INVOICE_DETAILS_ENABLED` | A client sees the PDF, the open amount and the order number of an invoice |
+| `CLIENT_TERMS_ENABLED` | The agreed rate and the version of the terms in the confirmation mail and on the shift page of a client |
+| `WAADI_NOTICE_ENABLED` | The sentence in that mail about chefs on loan, for shifts from 1 January 2027 |
+| `CLIENT_CANCEL_FEE_ENABLED` | A client who cancels sees what that costs before sending it |
+| `SHIFT_NEWS_CHEF_ENABLED` | Chefs hear what changes about their shift, and can be asked again when it became another shift than they said yes to |
+| `SHIFT_NEWS_CLIENT_ENABLED` | Clients hear what changes about their shift |
+| `HOURS_CORRECTION_NOTICE_ENABLED` | Chef and client see and hear a correction of approved hours. So far only the amount on the page "Facturen" of the chef follows it |
+| `WORKING_TIME_HARDGATE_ENABLED` | Too long a day or too little rest stops a plan, and too little rest in a week needs a reason. Off, and always for a zzp'er: a warning |
+| `DOCUMENT_REVIEW_REQUIRED` | Only a copy of an ID that the office checked counts |
+| `DOCUMENT_CHEF_MESSAGES_ENABLED` | A chef hears that a document is refused or runs out. Vercel and Railway |
+| `INVOICE_REMINDERS_SEND` | With `INVOICE_REMINDERS_ENABLED`: reminders about late invoices really go out |
+| `HEALTH_ALERTS_ENABLED` | A mail and a bell for the super admin when a job, the mail or the backup stops. Vercel only |
+| `BACKUP_ENABLED` | The nightly backup. Railway only, with its own key and bucket ([workers/README.md](workers/README.md)) |
+| `MAIL_REDIRECT_TO` | Not for production: the one mailbox that gets all mail of a test site ([staging.md](docs/ops/staging.md)) |
+| `AI_READER_ENABLED` | Reading a pasted message into the fields of a form. No screen uses it yet |
+
+These are in the settings already, and nothing reads them yet: `AI_ACTS` (in which areas the assistant may act),
+`AI_PREPARED_ENABLED` (the list "Klaar voor jou"), `AI_TOOL_SEARCH_ENABLED` (Claude looks up tools it seldom needs),
+`PORTAL_QUESTIONS_ENABLED` (buttons with a fixed question in the portals), `OFFICE_REMINDERS_ENABLED` and
+`OFFICE_REMINDERS_SEND` (somebody at the office hears about their own list), `NIGHTLY_CHECKS_ENABLED` (looks every night
+whether hours, rates and invoices add up). A wrong word in `AI_ACTS` does stop the site from starting.
 
 ---
 
@@ -69,33 +118,43 @@ listed._
 
 Verified by pulling the production environment on 2026-07-26. This table is the *only*
 authoritative statement of prod flag state — code defaults tell you nothing, because an unset
-flag is off and most of these are `.optional()` with no default.
+flag is off and most of these are `.optional()` with no default. What is new and not set yet stands in
+"The next release" above.
 
 **ON in prod**
 
 `BOARD_ENABLED` · `CHEF_OPEN_SHIFTS_ENABLED` · `CHEF_WHATSAPP_ENABLED` · `CLOCKOUT_DIGEST_ENABLED` ·
 `COMPLIANCE_HARDGATE_ENABLED` · `DND_DURING_SHIFT_ENABLED` ·
-`EMERGENCY_CLAIM_ENABLED` · `EMERGENCY_MODE_ENABLED` · `MATCHING_FAVORITES_ENABLED` ·
-`MATCHING_MARGIN_GUARD_ENABLED` · `MATCHING_PREFS_ENABLED` · `OFFER_EXPIRY_SWEEP_ENABLED` ·
+`EMERGENCY_CLAIM_ENABLED` · `EMERGENCY_MODE_ENABLED` · `I18N_ENABLED` · `KPI_FORECAST_ENABLED` ·
+`MATCHING_FAVORITES_ENABLED` · `MATCHING_MARGIN_GUARD_ENABLED` · `MATCHING_PREFS_ENABLED` ·
+`MATCHING_RELIABILITY_ENABLED` · `MATCHING_TAGS_ENABLED` (no chef has skill tags, so it changes nothing) ·
+`OFFER_EXPIRY_SWEEP_ENABLED` ·
 `KLANT_BLACKLIST_GATE_ENABLED` (env geverifieerd gezet 2026-07-27; het gate-gedrag zelf
 vaart pas mee met de Batch A-deploy) ·
 `ONBOARDING_NUDGE_ENABLED` · `SHIFT_REMINDERS_ENABLED` ·
 `SHIFT_SIGNALS_ENABLED` · `WEB_PUSH_ENABLED`
 
-**DARK in prod** (declared in `src/lib/env.ts`, never set → off)
+**DARK in prod** (never set → off)
 
 | Flag | What stays off | Notable? |
 | --- | --- | --- |
-| `I18N_ENABLED` | the whole NL/EN layer | **yes** — the newest large surface in the repo is not live |
-| `MATCHING_TAGS_ENABLED` | skill-tag scoring | moot anyway: no prod chef has skill tags |
-| `MATCHING_RELIABILITY_ENABLED` | no-show / reliability scoring | the data exists; the signal is unused |
-| `KPI_FORECAST_ENABLED` | the 48-hour forecast card | |
-| `ARRIVAL_TRUST_ENABLED` | arrival-trust signals | needs an AVG/DPIA call first |
-| `CLOCK_OUT_RECOVERY_ENABLED` · `MONEY_EXPLAINER_ENABLED` · `REMINDERS_ENABLED` · `REPLACEMENT_HANDOVER_ENABLED` | | |
+| `ARRIVAL_TRUST_ENABLED` | the phone of a chef checks whether they arrived | needs an AVG/DPIA call first |
+| `BULK_MESSAGE_ENABLED` | one message to many chefs at once | the page shows who would get it |
+| `CLOCK_OUT_RECOVERY_ENABLED` | asking a chef for the hours as soon as the shift is over | |
+| `INVOICE_REMINDERS_ENABLED` | reminders to clients about late invoices | `?dryRun=1` on `/api/cron/invoice-reminders` shows who would get one |
+| `MONEY_EXPLAINER_ENABLED` | the page that explains gross, net and freelance pay | |
+| `REMINDERS_ENABLED` | the reminder rules of the office: birthdays, documents | |
+| `REPLACEMENT_HANDOVER_ENABLED` | telling a chef who is taken off a shift not to come | |
 
-Eight further `*_ENABLED` flags are read straight off `process.env` and are **not** in the zod
-schema, so a typo in one fails silently — listed in
-[STATE.generated.md](docs/STATE.generated.md#feature-flags).
+**State not looked up**, so check it before you count on it: `RATING_FOLLOWUP_ENABLED` (a rating of three stars or lower
+puts a call on the agenda of the owner) · `RETENTION_ENABLED` with `RETENTION_DRY_RUN` (cleaning up old data) ·
+`AVG_CONSENT_ENFORCED` (no portal without agreeing to the use of data) · `JOTFORM_WEBHOOK_SECRET` · the reminders about
+hours that wait (to chef, client and office) and to chefs about their availability: the owner turns those on or off on
+`/admin/business/instellingen`, and `HOURS_REMINDERS_ENABLED=false` or `AVAILABILITY_REMINDERS_ENABLED=false` on Railway
+stops them all the same.
+
+A few flags are read straight off `process.env` and are **not** in the zod schema, so a typo in one fails silently —
+listed in [STATE.generated.md](docs/STATE.generated.md#feature-flags).
 
 **The assistant**
 
@@ -111,7 +170,8 @@ What each setting means: [AI.md](AI.md), section 10.
 | `AI_WATCHDOG_ENABLED` | on | Works without a model |
 | `AI_SHORTLIST_ACTIONS_ENABLED` | on | Buttons under an answer of the assistant, so nothing to see until it answers |
 | `AI_MEMORY_MINING_ENABLED` · `CV_AI_PROFILING_ENABLED` | on | Do nothing until a supplier works |
-| `AI_PREPLAN_ENABLED` | off | |
+| `AI_PREPLAN_ENABLED` | off | Drafts on the planning board for the coming week |
+| `AI_ACTS` · `AI_READER_ENABLED` · `AI_PREPARED_ENABLED` · `AI_TOOL_SEARCH_ENABLED` | new, not set yet | See "The next release" |
 
 ---
 
@@ -121,11 +181,9 @@ What each setting means: [AI.md](AI.md), section 10.
 | --- | --- | --- |
 | Search by meaning | `chefs.semantic_search` and `clients.semantic_search` find nothing: the profiles have no vectors, because the worker that makes them has no OpenAI key. | on purpose, see "Waiting on a person" 3 |
 | Availability data | `chef_availability` has **0 rows** in prod. "No row = available", so nothing is ever excluded and "wie kan zaterdag?" cannot be answered. | open — a data/product problem, not a code one |
-| "Filled" means three different things | `platform-rollups.ts` (confirmed+completed, capped) · `metrics-snapshot.ts` (confirmed+completed, **uncapped** → `filled_slots` can exceed `slots_count`) · `demand-forecast.ts` (confirmed only, capped). | open — blocks any fill-rate KPI |
-| Migration bookkeeping ≠ DDL | Dev recorded `0073` as applied but lacked its column; prod is missing `0076`'s table. Record counts prove nothing — verify via `information_schema`. | dev repaired; prod pending |
-| Worker liveness is checkable | Railway workers audit under DOMAIN action names (`metrics_snapshot.run`, `integration.outbox_delivered`), **not** a `worker.` prefix — filtering on `worker.%` finds three of them and looks like an outage. Several also audit only when they actually do work, so zero rows ≠ not running. Verified 2026-07-26: metrics-snapshot 53× (last 21h), embedding-refresh 61× (last 18h), RAG ingest daily. | healthy |
-| Cron double-trigger | `clockout-digest` and `shift-reminders` fire from Railway *and* Vercel. Harmless only because both routes are idempotent. | accepted — keep them idempotent |
-| `CLAUDE.md` rating rule | says `ratingCount≥5`; code says `3` (`src/lib/rating-tags.ts`). | fix CLAUDE.md |
+| Migration bookkeeping ≠ DDL | A migration can be recorded as applied while its column or table is not there (dev with `0073`, prod with `0076`). Record counts prove nothing — verify via `information_schema`. | both repaired; keep checking |
+| Worker liveness is checkable | Railway workers audit under DOMAIN action names (`metrics_snapshot.run`, `integration.outbox_delivered`), **not** a `worker.` prefix — filtering on `worker.%` finds three of them and looks like an outage. Several also audit only when they actually do work, so zero rows ≠ not running. From the next release on every job also writes its last outcome, shown on `/admin/system/health`. Verified 2026-07-26: metrics-snapshot 53× (last 21h), embedding-refresh 61× (last 18h), RAG ingest daily. | healthy |
+| Cron double-trigger | Some routes fire from Railway *and* Vercel ([which ones](docs/STATE.generated.md#scheduled-work)). Harmless only because those routes are idempotent. | accepted — keep them idempotent |
 
 ---
 
@@ -152,11 +210,24 @@ What each setting means: [AI.md](AI.md), section 10.
    enqueue; a worker delivers.
 2. Idempotency key on every outbox row: same `(eventType, entityId, action)` → same key, so
    re-enqueueing is a no-op.
-3. Append-only after export. Once `shift_hours.status = 'exported'`, only
-   `shift_hour_corrections` may change it.
+3. Approved hours are not rewritten. From approval on, a change is a row in
+   `shift_hour_corrections`, and the difference goes into the next payroll batch and the next invoice.
+   Read such hours with `currentHoursOf()` (`src/lib/domain/hours-corrections.ts`).
 4. External system ids live in `external_refs`, never on entity tables.
 5. Every email send creates an `email_messages` row; the Resend webhook updates its status.
 6. No raw backend statuses in the UI — pipe through `humanStatus()` / `getClientShiftLabel()`.
+7. An issued invoice is final. What is wrong is taken back with a credit invoice, and a payment is a
+   row in `invoice_payments`.
+8. Read an amount from a form with `parseEuroCents` and a percentage with `parsePercentBps`
+   (`src/lib/euro.ts`), never with `parseFloat`.
+9. Every route that puts a chef on a shift asks `checkPlacement()` after `lockForPlacement()`, inside
+   its own `withTx` (`src/lib/domain/placement-guard.ts`). A program or a chef never passes a finding
+   that needs a reason. Only the import from the old system looks at less: whether the chef is free then
+   and whether the shift is full.
+10. Who hears about a change to a shift is decided in one place: `tellShiftNews()`
+    (`src/lib/domain/shift-news.tsx`), called after the commit.
+11. A new automatic reminder goes through `runReminders()` (`src/lib/domain/reminder-run.ts`): `_ENABLED`
+    is a trial, `_SEND` sends.
 
 ---
 
@@ -167,26 +238,22 @@ Decisions that need a person. Resolved ones move to the PR ledger.
 1. **Payingit API spec** — not publicly documented. CSV export first; live API when they give
    us docs.
 2. **Accounting platform** — Exact / Moneybird / AFAS? The adapter pattern supports any.
-3. **Legal text for the AVG modals** — placeholders + TODO; a lawyer fills these in.
+3. **Legal text for the AVG modals** — placeholders + TODO; a lawyer fills these in. The owner also
+   decides, with a lawyer, on the texts a client gets with `CLIENT_TERMS_ENABLED` (`src/lib/terms.ts`),
+   `WAADI_NOTICE_ENABLED` (`src/lib/lending-notice.ts`) and `CLIENT_CANCEL_FEE_ENABLED`, before those go on.
 4. **Cancellation severity thresholds** — 48h/24h/same-day in
    `src/lib/cancellation-severity.ts`; tune after a month of real use.
 5. **iOS/Android calendar-subscription UX** — needs a manual test on a real device.
-6. **How do matching attributes get filled?** No intake path writes `vakniveau`, `skillTags`,
-   rate, radius or geo. Chef self-declares, admin sets at intake, or CV extraction
-   auto-applies? This blocks any richer matching.
+6. **How do matching attributes get filled?** An application brings no `vakniveau`, `skillTags`, rate,
+   radius or place on the map along. The office can fill them in on the page of the chef, the chef can
+   give skills and radius, and a CV gives proposals. Is that enough, or does the intake have to ask? This
+   blocks any richer matching.
 7. **Does a hard requirement exclude or only demote — on the SHIFT path?** In
    `shifts.suggest_chefs` / `findMatchesForShift`, `minExperience` and `languageRequired` do
    neither: they append a warning with no effect on rank, and a chef with no languages
    recorded passes a language requirement without even that. `chefs.match_requirement` (#320)
    settles it the other way — hard requirements exclude, into a reported near-miss tier.
    Worth aligning the shift path once that has been used in anger.
-
-### Low-priority follow-ups
-
-- `/client/templates` over-fetches `shift_template_exceptions` with no where-clause to build a
-  lookup map. Only the caller's own templates render, so there is no cross-tenant exposure.
-- `client_submissions` has no `clientId` FK on older rows; portal scoping falls back to
-  matching `companyName`. Not an IDOR, but two clients with the same name would collide.
 
 ---
 

@@ -8,15 +8,20 @@ the office decides.
 
 | Tool | For | Kind | Right |
 | --- | --- | --- | --- |
-| `clients.shift_requests` | Requests that wait: which client, which shift, change or cancel, why, since when | `read` | `shifts.read` |
-| `clients.decide_shift_request` | Approves or rejects one request. The client gets a message | `financial` | `shifts.write` |
+| `clients.shift_requests` | Requests that wait: which client, which shift, change or cancel, why, since when. With a cancellation also the costs the client saw | `read` | `shifts.read` |
+| `clients.decide_shift_request` | Approves a cancellation, or refuses a request of either kind. The client gets a message | `financial` | `shifts.write` |
 
-**What approving does**
+**What it does**
 
-- **A cancellation** cancels the shift, also for the chefs who are on it. The card names them. After the
+- **Approving a cancellation** cancels the shift, also for the chefs who are on it. The card names them. After the
   start of the shift it is no longer possible.
-- **A change** changes nothing on the shift yet. The office agrees it with the chef and arranges it by hand.
-  `shifts.update` does not work once a chef is confirmed: then the shift is cancelled and a new one made.
+- **Approving a change** is not done here. Somebody at the office opens the request from the inbox and changes the shift
+  itself on "Dienst wijzigen" (`/admin/business/shifts/<id>/bewerken`). Saving it approves the request, and the client
+  reads what changed.
+- **`shifts.update` is no answer to a request.** It can change the shift while no chef counts on it, but the request
+  stays open and the client gets no answer.
+
+The answer says who got a message.
 
 A note with the decision is read by the client. With an approved cancellation the chefs who had said yes read it
 too, so it holds nothing that is meant for the office only.

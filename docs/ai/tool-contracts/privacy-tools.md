@@ -17,13 +17,14 @@ Which privacy requests there are and how much time is left.
 
 | What | Who | Where |
 |---|---|---|
-| Agree with the use of data | The person themself | The window over the portal, or `/chef/privacy` and `/client/privacy`. There is no button to withdraw it: that is a privacy request |
+| Agree with the use of data | The person themself | The window over the portal, or `/chef/privacy` and `/client/privacy` |
+| Withdraw that | The person themself, and nobody who is looking along as them | The button on `/chef/privacy` and `/client/privacy`. The office gets a message. With `AVG_CONSENT_ENFORCED` on, the portal and the assistant stay closed until the person agrees again |
 | Make a privacy request | The person themself, or the office for somebody without an account | `/chef/privacy`, `/client/privacy`, `/admin/system/privacy-requests` |
 | Pick up, answer, reject, export, erase | super_admin | `/admin/system/privacy-requests` |
 
 ## Rules
 
-1. The assistant never accepts consent, for nobody, also not when somebody asks for it. Consent is only valid when the person gives it knowingly, so no tool for it may be added.
+1. The assistant never accepts or withdraws consent, for nobody, also not when somebody asks for it. Consent is only valid when the person gives it knowingly, so no tool for it may be added.
 2. It never says that a request was made, answered or carried out unless `privacy.list_requests` shows that.
 3. It names the legal term as it is and does not make it sound longer.
 4. It may explain in general words what a request does, and where to make one.

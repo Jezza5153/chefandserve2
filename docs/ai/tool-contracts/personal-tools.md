@@ -21,8 +21,8 @@
 
 **Rules**
 
-- Only what the person says is remembered, never something from a mail or a document. After reading text by
-  others, these tools wait on a card.
+- Only what the person says is remembered, never something from a mail or a document. After text by others was read in
+  the chat, these tools wait on a card. What may never be remembered: [ai-safety-rules.md](../ai-safety-rules.md), rule 9.
 - Facts and tasks belong to one person. A colleague does not see them.
 - The number of facts per person has a limit (`MEMORY_CAP` in `read-model/owner-memory.ts`). Above it the oldest fact
   goes, and the assistant says which one. The same fact is not kept twice.

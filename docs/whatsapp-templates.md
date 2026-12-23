@@ -22,14 +22,14 @@
 |---|---|---|---|
 | `chef_nieuwe_dienst` | voornaam, klant, datum | Hoi {voornaam}, er staat een nieuwe dienst voor je klaar bij {klant} op {datum}. Bekijk 'm en reageer in je Chef & Serve portaal. 👨‍🍳 | ShiftProposedEmail |
 | `chef_dienst_bevestigd` | voornaam, klant, datum | Top {voornaam}! Je dienst bij {klant} op {datum} is bevestigd. Tot dan! — Chef & Serve | ShiftConfirmedChefEmail |
-| `chef_dienst_geannuleerd` | voornaam, klant, datum | Hoi {voornaam}, de dienst bij {klant} op {datum} is helaas geannuleerd. Details in je portaal. — Chef & Serve | The mail to the chefs of a cancelled shift |
+| `chef_dienst_geannuleerd` | voornaam, klant, datum | Hoi {voornaam}, de dienst bij {klant} op {datum} is helaas geannuleerd. Details in je portaal. — Chef & Serve | ShiftNewsEmail (shift cancelled) |
 | `chef_beschikbaarheid_herinnering` | voornaam | Hoi {voornaam}, geef je je beschikbaarheid voor de komende weken even door in je Chef & Serve portaal? Dan kunnen we je inplannen. 👨‍🍳 | availability-reminder worker |
 | `chef_uren_herinnering` | voornaam, klant | Hoi {voornaam}, je dienst bij {klant} zit erop! Vul je gewerkte uren even in je portaal in, dan verwerken we ze. — Chef & Serve | HoursReminderChefEmail |
 | `chef_uren_ondertekend` | voornaam, klant | Goed nieuws {voornaam}: {klant} heeft je uren ondertekend. Wij controleren ze nu. — Chef & Serve | HoursSignedChefEmail |
 | `chef_uren_goedgekeurd` | voornaam | Top {voornaam}, je uren zijn goedgekeurd. In je portaal zie je hoe je betaald wordt. 🎉 — Chef & Serve | HoursApprovedChefEmail |
 | `chef_uren_teruggezet` | voornaam | Hoi {voornaam}, we hebben je uren teruggezet voor een correctie. Pas ze even aan in je portaal. — Chef & Serve | HoursRejectedByAdminEmail |
 | `chef_uren_afgekeurd` | voornaam, klant | Hoi {voornaam}, {klant} heeft je ingevulde uren afgekeurd. Bekijk en corrigeer ze in je portaal. — Chef & Serve | HoursRejectedByKlantChefEmail |
-| `chef_weekplanning` | voornaam, week | Hoi {voornaam}, je planning voor {week} staat klaar in je Chef & Serve portaal. 📅 | ChefWeekPlanningEmail |
+| `chef_weekplanning` | voornaam, week | Hoi {voornaam}, je diensten voor {week} staan klaar. Laat in je Chef & Serve portaal weten of je kunt. 📅 | ChefWeekPlanningEmail |
 | `chef_gegevens_aanvullen` | voornaam | Hoi {voornaam}, er ontbreken nog wat gegevens in je profiel. Vul ze aan in je portaal zodat we je kunnen inplannen en uitbetalen. — Chef & Serve | ProfileDataRequestEmail |
 | `chef_portaal_uitnodiging` | voornaam | Welkom bij Chef & Serve, {voornaam}! Je toegang tot het medewerker-portaal staat klaar — open de link om in te loggen. 👨‍🍳 | PortalInviteEmail (chef) |
 
@@ -42,7 +42,7 @@
 | `klant_uren_tekenen` | contact, chef | Hallo {contact}, de uren van {chef} staan klaar om te bevestigen in je Chef & Serve portaal. Even tekenen en we ronden af. Bedankt! | HoursSubmittedKlantEmail + HoursReminderKlantEmail |
 | `klant_uren_afgerond` | contact, chef, datum | Hallo {contact}, de uren van {chef} op {datum} zijn afgerond. Je hoeft nu niets te doen. Bedankt! — Chef & Serve | HoursApprovedKlantEmail |
 | `klant_feedback_gevraagd` | contact, chef | Hallo {contact}, hoe was {chef}? Geef even je feedback in je Chef & Serve portaal — dat helpt ons de juiste match te maken. | RatingPendingKlantEmail |
-| `klant_weekplanning` | contact, week | Hallo {contact}, jullie planning voor {week} staat klaar in je Chef & Serve portaal. 📅 | KlantWeekPlanningEmail |
+| `klant_weekplanning` | contact, week | Hallo {contact}, voor {week} hebben we chefs voorgesteld. Bekijk ze in je Chef & Serve portaal. 📅 | KlantWeekPlanningEmail |
 | `klant_wijziging_uitkomst` | contact, uitkomst | Hallo {contact}, je wijzigingsverzoek is {uitkomst}. Details in je Chef & Serve portaal. | ClientChangeRequestOutcomeKlantEmail |
 | `klant_portaal_uitnodiging` | contact | Welkom bij Chef & Serve, {contact}! Je toegang tot het klant-portaal staat klaar — open de link om in te loggen. | PortalInviteEmail (klant) |
 

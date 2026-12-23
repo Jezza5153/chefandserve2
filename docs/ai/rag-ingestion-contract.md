@@ -53,8 +53,11 @@ BSN, date of birth and postcode. When more than 30% of a text would go, the text
 
 `retrieve.ts` turns the question into a vector and takes the pieces that are closest.
 
-1. Only for somebody who is logged in.
-2. Owner and visibility are part of the query. What somebody may not see is not even compared.
+1. Only for somebody who is logged in. Without the right to read about chefs or clients there is no answer, and the
+   question does not go to OpenAI either.
+2. Owner, visibility and the rights of the colleague are part of the query. What somebody may not see is not even
+   compared, and nothing comes back from the file of a chef or client who was removed. What was written with a client
+   about a shift stays with that client. The search for literal words keeps to the same rules.
 3. Pieces with `superseded_at` do not count.
 4. At most 12 pieces when nothing is asked, never more than 20.
 5. Every piece comes with its source, and the assistant names it: "in een notitie over deze chef".
@@ -68,7 +71,9 @@ What comes back is text by others: it is marked as such and holds no instruction
   Two schedulers call it; a second run finds nothing to do.
 - A row with the same text is skipped. For a changed row the new pieces are made first and the old ones are set aside
   after that, so a failed run leaves the old text searchable.
-- Our own documents are only added by `scripts/rag-ingest.mts`, by hand: the server does not have those files.
+- Our own documents are only added by `scripts/rag-ingest.mts`, by hand: the server does not have those files. It takes
+  the list in that script and the pages under `docs/ai/`. A page there that says in its title or first lines that it is a
+  plan, a design or not built is left out (`scripts/lib/rag-pages.ts`). A page that is gone leaves the index.
 - `workers/retention.ts` deletes pieces that were replaced more than 30 days ago, and pieces of which the source was
   removed.
 - Each run writes `ai.indexing_completed` with the counts in the audit log.

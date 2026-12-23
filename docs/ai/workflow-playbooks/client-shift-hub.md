@@ -6,8 +6,9 @@ there: status, chefs, hours, feedback, requests and messages.
 **What the assistant of the client does**
 
 - `onze.diensten` for the list, then `onze.dienst_detail` for one shift.
-- It answers with the status in Dutch, how many places are filled and which chefs said yes. The page itself takes its
-  words from `src/lib/client-shift-labels.ts`.
+- It answers with the status in Dutch, how many places are filled and which chefs said yes. When it is known also the rate
+  that was agreed, since when it is confirmed, and what cancelling costs now. The page itself takes its words from
+  `src/lib/client-shift-labels.ts`.
 - It names the page for everything that has to be done: signing hours, a rating, a comment, a request to change or
   cancel.
 

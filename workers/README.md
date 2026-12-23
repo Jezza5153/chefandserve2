@@ -1,8 +1,8 @@
 # Chef & Serve — Background workers (Railway)
 
 One service on Railway runs `supervisor.ts`, which starts every job on its schedule (Dutch time).
-The list of jobs, with schedule and switch, is `JOBS` in `supervisor.ts`. What each job last did is on
-`/admin/system/health` in the app.
+The list of jobs, with schedule and switch, is `JOBS` in `supervisor.ts`; "The jobs" below says the same
+for people. What each job last did is on `/admin/system/health` in the app.
 
 A job is one of two things:
 
@@ -15,8 +15,46 @@ A job is one of two things:
 | Outcome | When |
 |---|---|
 | ok | the script stopped with code 0, or the route answered `ok: true` |
-| skipped | switched off (`flag`, `offSwitch`, `setting`), or a key is missing and there is no switch |
+| skipped | switched off (`flag`, `offSwitch`, `setting`, or on Vercel), or a script without a switch misses a key |
 | failed | any other exit code, HTTP status or missing key. The first failure in a row goes to `error_log` |
+
+## The jobs
+
+A switch is off until it is `true`, unless the table says otherwise. A setting is not in Railway but in the app
+(`business_settings`, `/admin/business/instellingen`). "Route" means that the work is in the app.
+
+| Job | When | Switch | What it does |
+|---|---|---|---|
+| `push-deliver` (route) | every 2 minutes | none here; per channel on Vercel: `WEB_PUSH_ENABLED`, `CHEF_WHATSAPP_ENABLED` | sends push and WhatsApp messages; with a channel off it ends the waiting ones |
+| `deliver-outbox` | every 5 minutes | none | handles internal messages |
+| `health-check` (route) | every 15 minutes | none here; the alerts: `HEALTH_ALERTS_ENABLED` on Vercel | looks whether something is broken |
+| `shift-reminders` (route) | 7, 22, 37 and 52 past the hour | `SHIFT_REMINDERS_ENABLED` | reminds chefs of their shift |
+| `complete-placements` | every 30 minutes | none | closes shifts that were worked and prepares the hours |
+| `daily-briefing` (route) | every hour | setting `daily_briefing` | the start of the day for the owner, sent at the hour the owner chose |
+| `offer-expiry` (route) | every 6 hours | `OFFER_EXPIRY_SWEEP_ENABLED` | says that a proposal without an answer has run out |
+| `metrics-snapshot` | 00:30 | none | writes down the figures of the day |
+| `backup` | 01:15 | `BACKUP_ENABLED` | see "Backup" |
+| `retention` | Sunday 02:00 | `RETENTION_ENABLED`; it only counts until `RETENTION_DRY_RUN` is `false` | deletes what is past its term, see `docs/privacy/retention-matrix.md` |
+| `embedding-refresh` | 03:00 | none; needs `OPENAI_API_KEY` | search by meaning: chefs, clients and shifts |
+| `ai-memory-mining` (route) | 03:30 | `AI_MEMORY_MINING_ENABLED` | assistant: what it could remember, as a question |
+| `generate-recurring-shifts` | 04:00 | none | prepares the fixed shifts |
+| `cv-profiling` (route) | 04:30 | `CV_AI_PROFILING_ENABLED` | assistant: suggestions for a profile from a CV |
+| `ai-preplan` (route) | 05:30 | `AI_PREPLAN_ENABLED` | assistant: a concept roster for the next week |
+| `rag-ingest` (route) | 05:45 | none | search in notes and CVs |
+| `document-expiry` | 06:00 | none | warns about papers that run out |
+| `reminders` | 06:30 | `REMINDERS_ENABLED` | reminders by the rules of the office |
+| `error-digest` | 07:00 | none; needs the `RESEND_` keys | mail with new errors |
+| `clockout-digest` (route) | 08:00 | `CLOCKOUT_DIGEST_ENABLED` | hours that stand out |
+| `weekly-digest` | Monday 08:00 | none; needs the `RESEND_` keys | the week by mail |
+| `ai-watchdog` (route) | 08:15 | `AI_WATCHDOG_ENABLED` | signals for the office: open shifts, silent chefs, low marks |
+| `hours-reminders` | 09:00 | setting `hours_reminders`; `HOURS_REMINDERS_ENABLED=false` stops it | reminds of hours that are still open |
+| `onboarding-nudge` (route) | Monday 09:00 | `ONBOARDING_NUDGE_ENABLED` | reminds of a profile that is not complete |
+| `availability-reminder` | Thursday 09:00 | setting `availability_reminders`; `AVAILABILITY_REMINDERS_ENABLED=false` stops it | asks chefs when they can work |
+| `invoice-reminders` (route) | working days 10:00 | `INVOICE_REMINDERS_ENABLED` | reminds clients of invoices that are late |
+| `payingit-sync` | Friday 17:00 | none | mail with the hours that wait for payment (trial) |
+
+Vercel starts four of these routes itself (`vercel.json`): `rag-ingest`, `shift-reminders`, `clockout-digest` and
+`health-check`. `shift-reminders` has other minutes here, so that two never run at the same moment.
 
 ## Settings on Railway
 
@@ -35,8 +73,10 @@ Service → Settings → Root Directory: `workers`. Start command: see `railway.
 ## Mail
 
 A script sends with `sendPlainEmail()` and asks `officeRecipients()` who at the office gets it: the people
-set on `/admin/system/notifications`, otherwise the active owners (errors: the super admins). That is
-`recipientsFor()` of `src/lib/notifications.ts` in SQL.
+set on `/admin/system/notifications`, otherwise the active owners (errors: the super admins). Somebody whose
+account is off gets nothing, and neither does somebody who switched that mail off for themselves; errors
+and privacy requests cannot be switched off that way. When nobody is left it goes to the owners. An event
+that is off on that page gets no mail at all. This is `recipientsFor()` of `src/lib/notifications.ts` in SQL.
 
 `_mailer.ts` is an exact copy of `src/lib/mailer.ts`. After a change there:
 `cp src/lib/mailer.ts workers/_mailer.ts`. A test compares the two.
@@ -100,15 +140,16 @@ the list in `scripts/lib/databases.mjs`, and never to production.
 1. In Neon, make a new empty branch or project. Add its endpoint name (`ep-…`) to `TEST_ENDPOINTS`.
 2. Put its two addresses in `DATABASE_URL` and `DATABASE_URL_UNPOOLED` in your terminal, with
    `BACKUP_ENCRYPTION_KEY` and the `BACKUP_R2_*` settings.
-3. Build the structure with the code from the day of the backup: all migrations in `drizzle/`, and the
-   `manual_*.sql` files by hand.
+3. Build the structure with the code from the day of the backup: the migrations in `drizzle/` until that day, and
+   the `manual_*.sql` files by hand.
 4. Look first: `npx tsx scripts/restore-backup.ts`. It shows the rows per table and changes nothing.
 5. Put it back: `npx tsx scripts/restore-backup.ts --execute`. It goes through completely or not at all.
-6. **Required (privacy law):** erase again whoever was erased after the backup. The file does not know
+6. Run the migrations from after that day. The next step needs the tables of today.
+7. **Required (privacy law):** erase again whoever was erased after the backup. The file does not know
    them, so first copy the newer rows of `privacy_requests` and then those of
    `privacy_erasure_tombstones` from the live database, if it can still be read. Put production's
    `RATE_LIMIT_HASH_SECRET` in your terminal. Then run `npx tsx scripts/replay-erasure-tombstones.ts`,
    look at the counts, and run it again with `--execute`, before anybody can sign up
    (`docs/privacy/backup-erasure-policy.md`).
-7. After an exercise: delete the branch and take its name off the list. In a real emergency: point the app
+8. After an exercise: delete the branch and take its name off the list. In a real emergency: point the app
    and this service to the new database, and take its name off the list.

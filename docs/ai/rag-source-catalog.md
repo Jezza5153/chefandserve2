@@ -23,7 +23,9 @@ stay in, because without them a note says nothing.
 | Messages about a placement | the client | `admin_only` |
 | Our own documents about the system | nobody | `admin_only`, and only put in by hand (`scripts/rag-ingest.mts`) |
 
-Only the assistant of the office searches the index. The chef and client portal have no tool for it.
+Only the assistant of the office searches the index. The chef and client portal have no tool for it. A colleague finds
+only what fits their rights: notes and CVs of chefs with `chefs.read`, notes of clients, conversations and shifts with
+`clients.read`, and placements and what was said about them with both.
 
 ## Restricted
 
@@ -31,15 +33,16 @@ Never in the index. Only a tool with the right of the page gives it, and only in
 
 | Data | What a tool gives |
 | --- | --- |
-| Phone number and mail address of chefs and clients | Whether there is one. The address stands on the approval card. With chefs who fit a shift the phone number comes along, so the office can call. A note or message in which somebody typed one goes as it is; only the index, the dossiers, the search for literal words and CVs are cleaned |
+| Phone number and mail address of chefs, clients and their contacts, and of somebody who looks like a double | Whether there is one. The address stands on the approval card and on the page. With chefs who fit a shift the phone number comes along, so the office can call. A note or message in which somebody typed one goes as it is; only the index, the dossiers, the search for literal words and CVs are cleaned |
 | Hours, rates, margin, invoices, payroll | Amounts for who has the right. A chef sees their own pay, a client their own costs |
-| Documents | Kind, name, status and expiry. Never the file |
-| Mail that came in | Sender, subject and kind. Never the text |
+| Documents | Kind, name, status and expiry. Never the file, and of an identity paper not the name of the file either |
+| Mail that came in | Sender, subject, kind and which chef or client it is from. Never the text |
 | Mail we sent | To which address and whether it arrived, only for super_admin. Never the text |
 | Log of changes | Who, what and when. Never the values |
 | Privacy requests | Who asks, kind, status, term and whether the identity was checked. Never the text |
 | Errors and links to other systems | Counts and the message. No content of a payload |
 | Chats with the assistant | Nothing. There is no tool to read a chat of somebody else |
+| What somebody asked the assistant to remember | Only that person's own list |
 
 ## NEVER
 
@@ -68,8 +71,9 @@ Did something from this list get into the index? Delete the rows, change the rul
 
 ## Visibility enum
 
-`src/lib/ai/rag/access.ts` checks two things before a piece of text reaches the model: does it belong to somebody the
-asker may see, and does the visibility allow it.
+`src/lib/ai/rag/access.ts` checks three things before a piece of text reaches the model: does it belong to somebody the
+asker may see, does the visibility allow it, and does a colleague have the rights for that source. A source that is not
+in its list is shown to nobody.
 
 | Value | Who |
 | --- | --- |
@@ -90,5 +94,6 @@ describe how the system works, and `docs/history/` is not in the index at all.
 - [ ] Is a tool enough? That is the default. An index is for searching long text by meaning.
 - [ ] Who may see it? Choose the visibility, and the chef or client it belongs to.
 - [ ] Which personal data is in it, and does `redact.ts` take that out?
-- [ ] A row in `sources.ts` and on this page. `scripts/smoke-ai-rag-retrieval.mts` checks that nothing else gets in.
+- [ ] A row in `sources.ts` and on this page, and in `access.ts` which rights it takes. `scripts/smoke-ai-rag-retrieval.mts`
+      checks that nothing else gets in.
 - [ ] Does it disappear when a person is erased? Add it to the check on erasure as well.

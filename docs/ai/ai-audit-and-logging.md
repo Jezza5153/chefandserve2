@@ -22,7 +22,7 @@ change writes are in [WORKFLOW.md](../../WORKFLOW.md), Part 6.
 | --- | --- |
 | `ai.tool_invoked` | A call passed the checks and starts |
 | `ai.tool_completed` | It succeeded |
-| `ai.tool_blocked` | It did not start. The reason is `perm_denied`, `bad_confirmation`, or `needs_confirmation` when a card is waiting |
+| `ai.tool_blocked` | It did not start. The reason is `perm_denied`, `bad_confirmation`, `viewing_as` when somebody was looking along as another person, or `needs_confirmation` when a card is waiting |
 | `ai.tool_failed` | It went wrong. The reason is `invalid_input` or `exception` |
 
 The row holds:
@@ -37,8 +37,15 @@ The row holds:
 A change gives two rows: `ai.tool_completed` and the row of the business action, written by the same domain function
 the screen uses.
 
-Other rows: `ai.indexing_completed` after a run of the search index, and `retention.ai_threads_pruned` and
-`retention.ai_embeddings_pruned` when old data was deleted.
+Other rows that belong to the assistant:
+
+| Action | When |
+| --- | --- |
+| `ai.indexing_completed` | After a run of the search index |
+| `ai.cv_suggestions_written` | A CV was read. The row says how many proposals for the profile came out of it, which can be none |
+| `ai.cv_unreadable` | A CV holds no text that can be read |
+| `ai.cv_failed` | Reading a CV failed. The row holds only the ids of the chef and the document. After a few times nobody tries again by itself and a person has to look |
+| `retention.ai_threads_pruned`, `retention.ai_embeddings_pruned`, `retention.ai_undo_emptied`, `retention.ai_facts_pruned` | Old data of that kind was deleted or emptied |
 
 **Everything somebody did through the assistant today:**
 
@@ -67,8 +74,10 @@ owner role: the right is `audit.read`.
 One row per action the assistant prepared. The button "Stel voor" under a list of chefs is not one of them: it leaves
 only the normal row of the proposal in `audit_log`.
 
-A row holds the tool, the input, what the card showed, whether text by others was read before it, until when it could be
-approved, and the result. The status is one of `pending`, `running`, `done`, `failed`, `cancelled`, `expired` and
+A row holds the tool, the input, what the card showed, whether text by others was read before it in that chat, until when
+it could be approved, and the result.
+
+The status is one of `pending`, `running`, `done`, `failed`, `cancelled`, `expired` and
 `unknown`. `unknown` means that the server stopped halfway: look in the business rows whether it happened.
 
 When a chat is deleted, the row stays with only the tool, the status, the person and the times.
@@ -79,6 +88,9 @@ A super_admin who works as somebody else has `impersonator_user_id` filled on ev
 `user_id` of that person. The rows `ai.tool_*` do not have it: the assistant works for the super_admin, so their own id
 is the `user_id`. `after._imp` holds the number of the session, so everything of one session can be found together, from
 `impersonation.start` to `impersonation.stop`. Writer: `recordAuditFromRequest()` in `src/lib/audit.ts`.
+
+From the chat nothing is carried out in the meantime. A tool that would change something gives `ai.tool_blocked` with
+`viewing_as`.
 
 ## A change and its row belong together
 

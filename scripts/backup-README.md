@@ -130,11 +130,12 @@ First choice: the nightly backup, with `scripts/restore-backup.ts`. All steps ar
 3. `gunzip` → SQL.
 4. Run a fresh Neon DB (or spin up a temporary one).
 5. `psql ... < dump.sql` to restore.
-6. **Required (privacy law):** erase again whoever was erased after this copy was made. Copy the newer
+6. Run the migrations from after the day of the copy. The next step needs the tables of today.
+7. **Required (privacy law):** erase again whoever was erased after this copy was made. Copy the newer
    rows of `privacy_requests` and `privacy_erasure_tombstones` first, then run
    `npx tsx scripts/replay-erasure-tombstones.ts` (counts only) and again with `--execute`. What it
    needs is in `docs/privacy/backup-erasure-policy.md`.
-7. Reconnect the app to the new connection string in Vercel env.
+8. Reconnect the app to the new connection string in Vercel env.
 
 ## Out of scope (future work)
 

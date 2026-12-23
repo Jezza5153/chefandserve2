@@ -11,11 +11,12 @@ The assistant can do what the person who asks may do on the screens. The rights 
 | Subject | super_admin | owner | planner |
 | --- | --- | --- | --- |
 | Shifts, planning board, proposing, confirming and cancelling a chef | yes | yes | yes |
-| Chefs: find, file, profile, documents, requests | yes | yes | yes |
-| Searching all notes (`knowledge.search`) | yes | yes | yes, see below |
+| Chefs: find, add, file, profile, documents, availability, requests | yes | yes | yes |
+| Searching all notes (`knowledge.search`) | yes | yes | yes, only what is about chefs |
 | Applications and agenda | yes | yes | yes |
 | Mail, reactions on a placement, reminders | yes | yes | yes |
-| Clients: find, file, figures, incoming mail | yes | yes | no |
+| Clients: find, add, file, contacts, figures, incoming mail | yes | yes | no |
+| Standard rates (`rates.card`) | yes | yes | no |
 | Hours: look up, approve, send back | yes | yes | no |
 | Figures, reports, risks, start of the day (`cockpit.read`) | yes | yes | no |
 | Invoices, payroll, what chefs still get | yes | yes | no |
@@ -27,13 +28,14 @@ The assistant can do what the person who asks may do on the screens. The rights 
 - A tool that is not allowed is not offered to the model for a planner, and refused in the check for everybody.
 - A right that was taken from one user counts for the assistant too. An extra right for one planner does not: a planner
   gets the tools of the planner role.
-- `knowledge.search` for a planner: the search for literal words leaves out notes about clients, because those need
-  `clients.read`. The search index does not look at that right, so there a planner finds them. The same goes for
-  `contacts.timeline`, which also shows conversations with clients.
+- `knowledge.search` only finds what the person may read, by meaning and by literal words alike. A note about a client, a
+  conversation and a shift need `clients.read`; a placement and what was said about it need `chefs.read` too. So a
+  planner finds notes about chefs there. `contacts.timeline` has the right `chefs.read`, also for conversations with a
+  client.
 - The work list of a planner is `planner.cockpit`. Emergencies (`escalations.list`) need `cockpit.read`; a planner sees
   those on the screen.
-- Amounts and the value of a client are not the work of a planner: the prompt sends those questions to the owner.
-  `shifts.margin` and `rates.card` do use `shifts.read`, the right of a planner.
+- A planner does get the rate and the margin of one shift, because `shifts.margin` needs `shifts.read`. Standard rates,
+  revenue, the value of a client, invoices and approving hours belong to the owner, and the prompt says so.
 
 ## Chef and client
 
@@ -44,7 +46,10 @@ belongs to that client.
 ## Looking along as somebody else
 
 A super_admin who looks along in a portal sees no assistant there. In the office the assistant keeps working for the
-super_admin: with their own rights and their own chat, not those of the other person. See [act-as-user-to-fix-setting.md](workflow-playbooks/act-as-user-to-fix-setting.md).
+super_admin: with their own rights and their own chat, not those of the other person. It only looks things up then.
+Nothing is carried out, not from a card and not with "Stel voor", and a proposal to remember can be neither accepted nor
+turned down. See
+[act-as-user-to-fix-setting.md](workflow-playbooks/act-as-user-to-fix-setting.md).
 
 ## A new tool
 

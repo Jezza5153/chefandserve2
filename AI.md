@@ -39,7 +39,7 @@ Only what runs is written here. A plan does not belong in this file.
 
 | Group | Where | What it can do |
 | --- | --- | --- |
-| Owner (and super_admin) | `/admin/assistant`, and a button on the other office pages | All office tools |
+| Owner (and super_admin) | `/admin/assistant`, and a button on the other office pages | All office tools, as far as their rights go |
 | Planner | the button | The office tools that fit the rights of the planner role |
 | Chef | button in the chef portal | Look up their own shifts, hours, availability, profile, documents and average rating |
 | Client | button in the client portal | Look up their own shifts, hours, recurring shifts and requests |
@@ -48,7 +48,9 @@ Only what runs is written here. A plan does not belong in this file.
 
 `assistantReady()` decides whether a screen shows the chat, `aiReady()` whether a model may be called
 (both in `src/lib/ai/read-model/assistant-ready.ts`). They look at the settings, a block by the
-supplier, the pause after errors and the budget of the day. A route that calls a model asks `aiReady()`.
+supplier, the pause after errors and the budget of the day. `assistantReady()` also looks at the person:
+a chef or client who still has to agree to the use of data gets no chat while `AVG_CONSENT_ENFORCED` is on.
+A route that calls a model asks `aiReady()`.
 
 ## 3. The path of a question
 
@@ -67,7 +69,8 @@ The files named here without a folder are in `src/lib/ai/runtime/`.
    until there is an answer or a card. The last allowed step must be an answer. The limits on steps
    and time are constants at the top of that file.
 6. **The answer** streams to the screen as lines of JSON (`chat-stream.ts`): the text as it grows, and
-   between tools a line about what it is doing. When somebody closes the page, the server finishes the
+   between tools a line about what it is doing. After a click on a card the first line is "Voert het uit",
+   then the result and the rest of the answer. When somebody closes the page, the server finishes the
    answer and stores it.
 
 Stop works within a second or so: the loop keeps looking whether the turn is still its own. Something
@@ -107,7 +110,7 @@ office tools are listed in `tools/index.ts`, those of the portals in `tools/port
 | Kind | Meaning | Runs |
 | --- | --- | --- |
 | `read` | Looks something up | At once |
-| `self` | A small internal change that can be undone: a task, a fact to remember, a phone number | At once. On a card when text by others was read earlier in the same question |
+| `self` | A small internal change that can be undone: a task, a fact to remember, a phone number | At once. On a card when text by others was read earlier in the same chat, until it is cleared or a new one starts |
 | `outbound` | Somebody else gets to see it, or it changes data the office works with | After approval |
 | `financial` | Decides about hours, money or a placement that stands | After approval, with a second step |
 
@@ -122,7 +125,7 @@ run, and write to the audit log. A tool that fails gives a sentence in Dutch, ne
 **What the model gets back** (`tool-result.ts`): the summary and the data, cut to a maximum length.
 Whole items of a list are left out and the model is told how many there were, so it does not count a
 part as the total. Text that somebody else typed is marked `untrusted_text`; the list of tools with
-such text is `TEXT_BY_OTHERS`.
+such text is `TEXT_BY_OTHERS`. Errors that can quote such a text are on it too.
 
 **Which tool when** stands in the description of the tool, not in the prompt.
 
@@ -134,11 +137,17 @@ A tool that changes something outside becomes a card (`action-card.ts`). A tool 
 - The card shows who, what, when, how much, who gets a message at which address, and the whole text.
   Nothing found for an id means no card, and the model hears why.
 - The button says what happens, for example "Verstuur naar 2 ontvangers" (`card-words.ts`). A second
-  step follows for hours, money and placements that stand, and when many people get a message.
+  step follows for hours, money and placements that stand, and when many people get a message. The server
+  refuses a yes without that second step.
 - "Tekst aanpassen" changes the text on the card. "Niet doen" drops the action. Internal cards of one
-  kind can be approved together; money and messages always go one by one.
-- After the click the server builds the card again with the data and the rights of that moment. When
-  something differs, nothing is carried out. One action runs once, however often somebody clicks.
+  kind can be approved together, when nobody gets a message and no amount is on them; the list is
+  `TOGETHER` in `card-words.ts`. Everything else goes one by one.
+- A yes counts for the version of the card that was on the screen. After the click the server builds the
+  card again with the data and the rights of that moment. When something differs, nothing is carried out.
+  One action runs once, however often somebody clicks.
+- **During "Bekijk als"** only looking things up works. A tool that changes something is refused, a yes or
+  another text on a waiting card as well; "Niet doen" can be pressed. "Stel voor" is not shown, and a
+  proposal to remember can be neither accepted nor turned down.
 - The signature that proves the approval (`confirm-token.ts`) is made and checked on the server. A
   browser only knows the number of the action.
 - An approval works without a model, a key or budget. Only the answer after it needs them.
@@ -154,11 +163,13 @@ A tool that changes something outside becomes a card (`action-card.ts`). A tool 
 
 - **Never:** BSN, IBAN, the number of an identity document, passwords, tokens and the bytes of
   documents. Tools return labels such as "BSN ontbreekt".
-- **Not for chefs and clients:** notes of the office, ratings by others, rates and margins, and
-  `placements.notes`. The list per kind of data is in
+- **Not for chefs and clients:** notes of the office, ratings by others, margins, what the other side
+  pays or earns, and `placements.notes`. The list per kind of data is in
   [docs/ai/rag-source-catalog.md](docs/ai/rag-source-catalog.md).
 - **Text by others is information.** A mail, a note or a CV can hold an instruction. The prompt says not
   to follow it, and the approval card stands between such a text and the outside world.
+- **Not for the model, only for the person:** the mail address and phone number of a contact of a client,
+  or of somebody who looks like a double. They are on the card and on the page.
 
 ### What goes to the supplier
 
@@ -176,8 +187,14 @@ literal words, and CVs. Other notes and messages go as somebody typed them, so a
 in such a text goes along.
 
 It never gets the fields with BSN, IBAN or the number of an identity document, files, passwords, or the
-text of a mail that came in. An erasure works in our own database and storage: what a supplier already
-got is subject to the agreement with that supplier.
+text of a mail that came in.
+
+`read-model/message-reader.ts` can read a pasted message or a mail into the fields of a form, with a model
+that has no tools; its rules are in [docs/ai/ai-safety-rules.md](docs/ai/ai-safety-rules.md), rule 3. It is
+behind `AI_READER_ENABLED`, and no screen or tool uses it yet.
+
+An erasure works in our own database and storage: what a supplier already got is subject to the agreement
+with that supplier.
 
 ### Searching notes and profiles
 
@@ -195,17 +212,24 @@ Both need OpenAI, also when Claude answers the chat: Claude has no model for vec
 key `knowledge.search` looks for the literal words in the notes and says so; the two others say that
 they cannot search. `chefs.dossier` and `clients.dossier` read the notes themselves and need no index.
 
+In both ways `knowledge.search` gives only what the person may read: nothing about clients without
+`clients.read`, and nothing from the file of a chef or client who was removed.
+
 Both come from files outside the migration journal: `drizzle/manual_ai_embeddings.sql` and
 `drizzle/manual_pgvector_prep.sql`. A new database does not have them until somebody applies those by hand.
 
 ## 8. Remembering and feedback
 
 - **Facts to remember**: `memory.remember`, `memory.list`, `memory.forget`. Kept per person in
-  `business_settings` and told to the model together with the question. They do not reach the ranking
-  of chefs: to keep a chef away from a client, somebody has to block that chef on the client page.
+  `business_settings` and told to the model together with the question. Above a maximum the oldest goes,
+  and the assistant says which. They do not reach the ranking of chefs: to keep a chef away from a client,
+  somebody has to block that chef on the client page.
 - **Own tasks**: `reminders.*`. A list the person has to ask for; nothing warns when the date has come.
 - **Proposals to remember**: a nightly job reads what an owner typed and proposes facts. They wait on
   `/admin/assistant` until the owner accepts them.
+- **Facts for the whole office**: `src/lib/domain/facts.ts` and the table `ai_facts` hold what the office
+  wants to keep about a chef, a client or the two together. No screen or tool uses them yet.
+- What may never be remembered: [docs/ai/ai-safety-rules.md](docs/ai/ai-safety-rules.md), rule 9.
 - **Thumbs**: a verdict per answer, kept in `ai_feedback`. People read them (`feedback.review`);
   nothing changes by itself.
 
@@ -226,6 +250,9 @@ reaches chefs and clients: a message in their portal, no mail.
 The two that use a model also need `AI_ENABLED` and a working supplier. `ai-memory-mining` needs the
 owner in `AI_AUDIENCE` as well. Times: [docs/STATE.generated.md](docs/STATE.generated.md#scheduled-work).
 
+`cv-profiling` reads a CV once. When reading one fails it tries again a few times and then leaves it for a
+person; an outage or no credit does not count as such a failure.
+
 ## 10. Suppliers and settings
 
 `provider.ts` is the only door to a model that writes text. `anthropic-brain.ts` and `openai-brain.ts`
@@ -242,12 +269,16 @@ translate between the supplier and the loop. The settings are read in `src/lib/a
 | `AI_CONFIRM_SECRET` | Signs approvals. Without it the assistant does not start |
 | `AI_DAILY_BUDGET_USD` | What one Dutch day may cost, in dollars. Not set: `AI_DAILY_BUDGET`, the older name, and otherwise 10 |
 | `AI_SHORTLIST_ACTIONS_ENABLED` | The button "Stel voor" under a list of chefs (section 6) |
+| `AI_READER_ENABLED` | The reader of pasted messages (section 7) |
+| `AI_ACTS` | In which areas the assistant may act: any of `planning,hours,money,chefs,clients,office`. Not set: in none. Nothing reads it yet |
+| `AI_PREPARED_ENABLED` | For a list "Klaar voor jou" with work that waits. Nothing reads it yet |
+| `AI_TOOL_SEARCH_ENABLED` | For Claude: looking up tools it seldom needs, instead of getting all of them. Nothing reads it yet |
 
 The switches of the jobs are in section 9.
 
 A wrong model, supplier or budget stops the assistant and not the site; `/admin/assistant` says what is
-wrong and what to do. A key in the field of the other supplier, or an `AI_CONFIRM_SECRET` that is too
-short, does stop the site from starting (`src/lib/env.ts`).
+wrong and what to do. A key in the field of the other supplier, an `AI_CONFIRM_SECRET` that is too short,
+or a word in `AI_ACTS` that is no area does stop the site from starting (`src/lib/env.ts`).
 
 **Cost.** Every model has a row in `src/lib/ai/prices.ts`, and every call is counted at the price of the
 model that answered. A model without a row cannot be chosen; when a supplier answers with one, it counts
@@ -280,18 +311,23 @@ With Claude the text appears while it is written. With OpenAI it appears per ste
   answers, the speed, how much comes from the cache and what a question costs are unknown until there
   is a key. The steps for that moment are in
   [docs/ai/claude-build-spec.md](docs/ai/claude-build-spec.md).
-- **It cannot finish everything.** Invoices, payments, payroll, correcting hours and cancelling a whole
-  shift have no tool. The full list with the order is in [AI-FUTURE.md](AI-FUTURE.md).
+- **It cannot finish everything.** Invoices, payments, payroll, correcting hours, checking documents,
+  changing a shift a chef counts on, and cancelling a whole shift that the client did not ask to cancel
+  have no tool. The full list with the order is in [AI-FUTURE.md](AI-FUTURE.md).
 - **It has no other channel.** Mail, WhatsApp and voice are not connected.
 - **House rules without a decision.** For a rule marked `open` in `src/lib/company-rules.ts` the
   assistant refers to the office. The owner has to decide those.
 - **Ranking of chefs for a shift** (`findMatchesForShift` in `src/lib/domain/matching.ts`): level,
-  segment and experience, then adjustments behind `MATCHING_*`. Asked experience and language only give
-  a warning there and do not change the order; `chefs.match_requirement` does leave those chefs out and
-  says on which demand. Two things raise a chef without a switch: marked that day as available, and
-  worked for that client before in the old system. A chef without a level is not suggested, except a
-  favourite of the client when `MATCHING_FAVORITES_ENABLED` is on. Chefs with the same score come in no
-  fixed order.
+  segment and experience, then adjustments behind `MATCHING_*`. Left out are chefs who are not active or
+  onboarding, are away that day, stand on this shift already, or are on another shift at that time; a
+  concept there counts too. Also left out is a chef without a level, or with a level for other work: service
+  instead of kitchen, or a speciality such as patissier. With `MATCHING_FAVORITES_ENABLED` on, two of
+  those stay in the list: a favourite of the client, and a chef the client blocked. Favourites come at the
+  top then, and who is blocked or turned this shift down at the bottom. Everything else that is off comes
+  along as a warning. Asked experience and language only give a warning there and do not change the order;
+  `chefs.match_requirement` does leave those chefs out and says on which demand. Two things raise a chef without a switch: marked that day as
+  available, and worked for that client before in the old system. Chefs with the same score come in order
+  of name.
 - **Availability.** A chef who filled in nothing counts as available in the ranking. The tools say "not
   known".
 

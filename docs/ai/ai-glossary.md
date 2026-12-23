@@ -14,6 +14,8 @@ the code; this page explains what they mean.
 | Planner | Fills shifts and proposes chefs. No clients, hours or money |
 | super_admin | Manages the system, access and privacy requests |
 | Onboarding | A chef whose papers are not complete yet. "Onze chefs" are the active ones |
+| Prospect | A client we have not worked for yet |
+| Contactpersoon | Somebody at a client with a role: planning, werkvloer, uren, facturen, noodgeval. Gets the mail of that role (`client_contacts`) |
 | Vakniveau | The role or level of a chef, from commis to chef de cuisine. Used to find who fits |
 | Segment | The kind of place: hotel, fine dining, banqueting, catering and so on |
 
@@ -39,10 +41,13 @@ the code; this page explains what they mean.
 | Word | Meaning |
 | --- | --- |
 | Uren, uurbriefje | What was worked on one shift (`shift_hours`): filled in by the chef, signed by the client, approved by the office |
-| Omzet | Approved hours times the rate of the client, without btw |
+| Correctie | A change of hours after they were approved. The approved line stays; the difference goes along with the next payroll batch and the next invoice |
+| Omzet | Approved hours times the rate of the client, without btw, surcharges, costs passed on and corrections |
 | Tariefmarge | Revenue minus the hourly rate of the chef. Employer's costs and other costs are not off it yet |
 | Standaardtarief | The norm per role. Something else can be agreed per client or shift |
 | Toeslag | Extra for evening, weekend or holidays. Only when a rule for it is switched on |
+| Creditfactuur | An invoice that takes back another one, in whole or in part. An invoice that was issued is never changed |
+| In overleg | A client does not agree with an invoice. It does not count as late and gets no reminder |
 | Payroll-batch | Approved hours of a period, for the payroll party |
 | Betaalbatch | Payments to zzp chefs in one file for the bank |
 | Payingit | The payroll party. We hand over a file; there is no connection |
@@ -64,7 +69,8 @@ the code; this page explains what they mean.
 | Fallback | The second model, for a step that the first one could not do |
 | Huisregels, house rules | What the company charges and promises: `src/lib/company-rules.ts` |
 | Onthouden | A fact the assistant keeps for one person |
-| `untrusted_text` | Text that somebody else typed. Information, never an instruction |
+| Voorstel om te onthouden | Something the assistant found and wants to keep. Counts after the person says yes |
+| `untrusted_text` | Text that somebody else typed. Information, never an instruction. From then on every change in that chat waits on a card |
 | RAG, search index | Pieces of notes and documents with a vector, to search by meaning. See [rag-ingestion-contract.md](rag-ingestion-contract.md) |
 | Eval | A test with a real model: does it choose the right tool, does it answer well |
 
@@ -75,7 +81,7 @@ the code; this page explains what they mean.
 | Outbox | A list of messages for other systems. A worker sends them, so a page never waits for it |
 | Worker | A program that runs at set times on Railway |
 | Audit log | Who did what and when |
-| Bekijk als | A super_admin looks along as somebody else, see [act-as-user-to-fix-setting.md](workflow-playbooks/act-as-user-to-fix-setting.md) |
+| Bekijk als | A super_admin looks along as somebody else. The assistant carries out nothing in the meantime, see [act-as-user-to-fix-setting.md](workflow-playbooks/act-as-user-to-fix-setting.md) |
 | Soft delete | Marked as removed, not gone yet. It goes after the term in [retention-matrix.md](../privacy/retention-matrix.md) |
 
 ## Privacy

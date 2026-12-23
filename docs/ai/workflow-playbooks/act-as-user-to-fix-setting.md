@@ -7,7 +7,8 @@ is not active.
 **How it works**
 
 - The super_admin starts it at the account of the person, on `/admin/system/users`. A bar on every page says as whom
-  they work, with a button to stop. It ends by itself after an hour.
+  they work, with a button to stop. It ends by itself after an hour, and when the super_admin logs out. When it cannot
+  start, the page of that person says why.
 - The rights are those of the other person, not of the super_admin.
 - Everything that is changed stands in the audit log with the name of the super_admin.
 - What cannot be undone or gives data away is closed while looking along: payments, invoices, payroll, privacy
@@ -18,8 +19,9 @@ is not active.
 
 - It explains to a super_admin how to do this and where.
 - It never starts or stops it, and has no tool for it.
-- While looking along in a portal the button of the assistant is not there, so nobody chats in the name of somebody
-  else.
+- In a portal the button of the assistant is not there while looking along, so nobody chats in the name of somebody else.
+- In the office it only looks things up while looking along. A card can be cancelled, not approved or changed, and the
+  button to propose a chef is not there. Stop looking along first.
 
 **Never:** suggest this as a way around a missing right, or agree with something in the name of the other person.
 Consent is not stored while looking along.

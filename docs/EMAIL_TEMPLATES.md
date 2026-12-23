@@ -18,7 +18,7 @@ Na het aanpassen van een tekst regenereer je de previews met:
 npx tsx scripts/render-emails.mts
 ```
 
-(De previews gebruiken nep-voorbeelddata — echte namen/bedragen vult het systeem live in.)
+(De previews gebruiken nep-voorbeelddata — echte namen/bedragen vult het systeem live in. Is een template veranderd en het voorbeeld nog niet opnieuw gemaakt, dan geldt het bronbestand.)
 
 ---
 
@@ -60,14 +60,14 @@ Per mail: **wanneer** hij afgaat (+ de functie die hem stuurt), **naar wie**, ee
 
 #### ShiftProposedEmail
 - **Wat:** Aanbieding dat we de chef voor een shift hebben voorgesteld — met klant, rol, tijd, locatie, tarief, notitie en tot wanneer hij kan antwoorden, plus een knop om te accepteren/afwijzen.
-- **Wanneer:** Kantoor stelt een chef voor (of een concept wordt gepubliceerd) — `sendProposalNotifications()` in `src/lib/domain/matching.ts`.
+- **Wanneer:** Kantoor stelt een chef voor, ook als een verlopen voorstel opnieuw uitgaat — `sendProposalNotifications()` in `src/lib/domain/matching.ts`.
 - **Naar:** `chef.email` · **Onderwerp:** *Nieuwe shift bij Hotel Voorbeeld — Souschef*
 - **Variabelen:** chefName, clientName, shiftWhen, shiftRole, shiftCity, shiftRateEur, shiftNotes, answerBefore, placementUrl
 - [Preview](../previews/emails/ShiftProposedEmail.html) · [Bron](../src/emails/ShiftProposedEmail.tsx)
 
 #### ShiftConfirmedChefEmail
 - **Wat:** Bevestiging dat de shift definitief is ingepland — klant, rol, tijd, locatie, contactpersoon + instructie bij verhindering.
-- **Wanneer:** Kantoor bevestigt een plaatsing — `sendPlacementConfirmedEmails()` in `src/lib/domain/placement-transition.ts`.
+- **Wanneer:** Kantoor bevestigt een plaatsing — `sendChefConfirmation()` in `src/lib/domain/placement-confirmation.ts`. Neemt een chef zelf een spoeddienst aan, dan krijgt hij alleen een bericht in de app.
 - **Naar:** `chef.email` · **Onderwerp:** *Shift bevestigd: Souschef bij Hotel Voorbeeld*
 - **Variabelen:** chefName, clientName, shiftWhen, shiftLocation, shiftRole, clientContactName, clientContactPhone, placementUrl
 - [Preview](../previews/emails/ShiftConfirmedChefEmail.html) · [Bron](../src/emails/ShiftConfirmedChefEmail.tsx)
@@ -94,10 +94,10 @@ Per mail: **wanneer** hij afgaat (+ de functie die hem stuurt), **naar wie**, ee
 - [Preview](../previews/emails/HoursSignedChefEmail.html) · [Bron](../src/emails/HoursSignedChefEmail.tsx)
 
 #### HoursApprovedChefEmail
-- **Wat:** Uren definitief goedgekeurd, met hoe de chef betaald wordt: via de loonrun, met een eigen factuur, of allebei als hij op beide manieren werkt.
+- **Wat:** Uren definitief goedgekeurd, met de vergoeding (en apart de toeslagen, als die er zijn) en hoe de chef betaald wordt: via de loonrun, met een eigen factuur, of allebei als hij op beide manieren werkt.
 - **Wanneer:** Kantoor keurt uren goed — `approveHoursRow()` in `src/lib/domain/hours.ts`.
 - **Naar:** `chef.email` · **Onderwerp:** *Uren goedgekeurd — wordt uitbetaald*, *Uren goedgekeurd: stuur je factuur* of alleen *Uren goedgekeurd* (werkt op beide manieren)
-- **Variabelen:** recipientName, clientName, shiftDate, workedHoursLabel, expectedAmountEur, nextStep (uit `chefPaymentStep()` in `src/lib/hours-labels.ts`)
+- **Variabelen:** recipientName, clientName, shiftDate, workedHoursLabel, expectedAmountEur (toeslagen inbegrepen), surcharges[] (label, amountEur), nextStep (uit `chefPaymentStep()` in `src/lib/hours-labels.ts`)
 - [Preview](../previews/emails/HoursApprovedChefEmail.html) · [Bron](../src/emails/HoursApprovedChefEmail.tsx)
 
 #### HoursRejectedByKlantChefEmail
@@ -108,13 +108,49 @@ Per mail: **wanneer** hij afgaat (+ de functie die hem stuurt), **naar wie**, ee
 - [Preview](../previews/emails/HoursRejectedByKlantChefEmail.html) · [Bron](../src/emails/HoursRejectedByKlantChefEmail.tsx)
 
 #### ProfileDataRequestEmail
-- **Wat:** Verzoek aan een chef om ontbrekende profielgegevens aan te vullen via het formulier.
-- **Wanneer:** Kantoor vraagt ontbrekende gegevens op — `createProfileDataRequest()` in `src/lib/domain/profile-data-requests.ts`.
+- **Wat:** Verzoek aan een chef om ontbrekende gegevens aan te vullen op zijn eigen pagina, achter de inlog. Noemt alleen het soort gegevens en vraagt niets per mail.
+- **Wanneer:** Kantoor vraagt ontbrekende gegevens op, bij een chef die kan inloggen — `createProfileDataRequest()` in `src/lib/domain/profile-data-requests.ts`.
 - **Naar:** `chef.email` · **Onderwerp:** *Vul je gegevens aan — Chef & Serve*
-- **Variabelen:** chefName, missingLabels[], formUrl
+- **Variabelen:** chefName, missingLabels[], pageUrl
 - [Preview](../previews/emails/ProfileDataRequestEmail.html) · [Bron](../src/emails/ProfileDataRequestEmail.tsx)
 
+#### DocumentRefusedEmail
+- **Wat:** Kantoor kan een document niet goedkeuren: het soort document, de reden, en een knop naar Mijn documenten om een nieuw exemplaar klaar te zetten. Noemt nooit de bestandsnaam.
+- **Wanneer:** Kantoor keurt een document af, met `DOCUMENT_CHEF_MESSAGES_ENABLED` en bij een chef die kan inloggen — `refuseDocument` op de chefpagina, `src/lib/domain/chef-documents.ts`.
+- **Naar:** `chef.email` · **Onderwerp:** *Een document is niet goedgekeurd — Chef & Serve*
+- **Variabelen:** chefName, kind, reason, pageUrl
+- [Bron](../src/emails/DocumentRefusedEmail.tsx)
+
+#### ShiftNewsEmail
+- **Wat:** Kort bericht over één dienst. **Eén template voor chef en klant.** De titel, de regels en de knop staan niet in de template maar in de tabel `TEXT` in `src/lib/domain/shift-news.tsx`; daar staan ook de bel en het onderwerp.
+- **Wanneer:** `tellShiftNews()` in dat bestand, als kantoor iets aan een dienst verandert.
+- **Naar de chef** (`chef.email`). De mail over een geannuleerde dienst gaat altijd, de andere met `SHIFT_NEWS_CHEF_ENABLED`:
+
+  | Moment | Voorbeeld-onderwerp |
+  |---|---|
+  | Dienst geannuleerd, chef had ja gezegd | *Shift geannuleerd: Souschef bij Hotel Voorbeeld* |
+  | Dienst geannuleerd, chef was gevraagd | *Deze dienst gaat niet door: Souschef bij Hotel Voorbeeld* |
+  | Kantoor haalt de chef van de dienst (niet na een no-show) | *Je staat niet meer op deze dienst: Souschef bij Hotel Voorbeeld* |
+  | Kantoor trekt een open voorstel in | *Voorstel vervallen: Souschef bij Hotel Voorbeeld* |
+  | Dienst gewijzigd, voorstel staat nog open | *Voorstel gewijzigd: Souschef bij Hotel Voorbeeld* |
+  | Dienst gewijzigd zoals besproken | *Je dienst is gewijzigd: Souschef bij Hotel Voorbeeld* |
+  | Dienst gewijzigd, chef moet opnieuw ja zeggen | *Dienst gewijzigd, kun je nog? Souschef bij Hotel Voorbeeld* |
+
+- **Naar de klant** (`recipientsForClient(klant, 'generic')`), met `SHIFT_NEWS_CLIENT_ENABLED`:
+
+  | Moment | Voorbeeld-onderwerp |
+  |---|---|
+  | Een chef valt uit; nooit waarom | *Chef niet meer beschikbaar: maandag 15 juni 2026, 18:00–23:00* |
+  | Kantoor annuleert de dienst | *Uw dienst gaat niet door: Souschef, maandag 15 juni 2026, 18:00–23:00* |
+  | Kantoor wijzigt de dienst zonder verzoek van de klant | *Uw dienst is gewijzigd: Souschef, maandag 15 juni 2026, 18:00–23:00* |
+  | Kantoor schrijft een bericht bij de dienst | *Bericht over uw dienst op maandag 15 juni 2026, 18:00–23:00* |
+
+- **Variabelen:** title, greeting, lines[], button (label, href)
+- [Bron](../src/emails/ShiftNewsEmail.tsx)
+
 ### 🏨 Naar de klant
+
+Ook naar de klant: `ShiftNewsEmail`, hierboven bij de chef, en `HoursRejectedByAdminEmail`, hieronder bij kantoor.
 
 #### ChefProposedKlantEmail
 - **Wat:** Melding dat we een chef hebben voorgesteld; klant kan reageren met een opmerking (geen vetorecht).
@@ -124,29 +160,29 @@ Per mail: **wanneer** hij afgaat (+ de functie die hem stuurt), **naar wie**, ee
 - [Preview](../previews/emails/ChefProposedKlantEmail.html) · [Bron](../src/emails/ChefProposedKlantEmail.tsx)
 
 #### ShiftConfirmedClientEmail
-- **Wat:** Bevestiging dat de chef definitief is ingepland, met vakniveau + ervaring.
-- **Wanneer:** Kantoor bevestigt een plaatsing — `sendPlacementConfirmedEmails()` in `src/lib/domain/placement-transition.ts`.
+- **Wat:** Bevestiging dat de chef definitief is ingepland, met vakniveau + ervaring. Met `CLIENT_TERMS_ENABLED` ook het afgesproken tarief, de versie van de voorwaarden met een link en de regel over annuleren; met `WAADI_NOTICE_ENABLED` de mededeling over uitlenen, bij een chef die wordt uitgeleend. Nooit het tarief van de chef.
+- **Wanneer:** Kantoor bevestigt een plaatsing of stuurt de bevestiging opnieuw, of een chef neemt een spoeddienst aan — `sendClientConfirmation()` in `src/lib/domain/placement-confirmation.ts`.
 - **Naar:** `recipientsForClient(klant, 'shift_confirmed')` · **Onderwerp:** *Chef bevestigd voor Hotel Voorbeeld — Souschef*
-- **Variabelen:** clientContactName, companyName, chefName, chefVakniveau, chefYears, shiftWhen, shiftLocation, shiftRole, hubUrl
+- **Variabelen:** clientContactName, companyName, chefName, chefVakniveau, chefYears, shiftWhen, shiftLocation, shiftRole, hubUrl; achter de schakelaars rateText, termsVersion, termsUrl, lendingNotice
 - [Preview](../previews/emails/ShiftConfirmedClientEmail.html) · [Bron](../src/emails/ShiftConfirmedClientEmail.tsx)
 
 #### KlantWeekPlanningEmail
-- **Wat:** Wekelijkse planning na publicatie — de diensten met de voorgestelde chef + telefoonnummer + `.ics`-bijlage. (AVG: alleen klant-veilige velden.)
+- **Wat:** Na publicatie van een week: de diensten met de chefs die we voorstellen + `.ics`-bijlage. Nog niets staat vast; dat zegt de mail ook. Voor vragen staat het nummer van kantoor erin, nooit dat van een chef. (AVG: alleen klant-veilige velden.)
 - **Wanneer:** Planner publiceert een week — `publishDraftsForPeriod()` in `src/lib/domain/roster-publish.ts`.
-- **Naar:** `recipientsForClient(klant, 'chef_proposed')` · **Onderwerp:** *Jullie planning — week van 15 juni*
-- **Variabelen:** contactName, companyName, weekLabel, shifts[] (when, role, chefName, chefPhone), hubUrl
+- **Naar:** `recipientsForClient(klant, 'chef_proposed')` · **Onderwerp:** *Voorgestelde chefs voor week van 15 juni*
+- **Variabelen:** contactName, companyName, weekLabel, shifts[] (when, role, chefName), officePhone, hubUrl
 - [Preview](../previews/emails/KlantWeekPlanningEmail.html) · [Bron](../src/emails/KlantWeekPlanningEmail.tsx)
 
 #### ShiftCancelledByChefClientEmail
 - **Wat:** Een chef is verhinderd voor een dienst: over hoeveel uur die begint en wat we over vervanging zeggen (`COMPANY_RULES.replacement` in `src/lib/company-rules.ts`). De reden staat er niet in; die is tussen de chef en kantoor.
-- **Wanneer:** Chef annuleert — `cancelPlacementByChef()` in `src/lib/domain/chef-response.ts`.
-- **Naar:** `recipientsForClient(klant, 'generic')` · **Onderwerp:** *Chef verhinderd: maandag 15 juni 2026, 18:00–23:00*
+- **Wanneer:** Chef annuleert — `cancelPlacementByChef()` in `src/lib/domain/chef-response.ts`; onderwerp en verzending in `src/lib/domain/shift-news.tsx`.
+- **Naar:** `recipientsForClient(klant, 'generic')` · **Onderwerp:** *Chef verhinderd: maandag 15 juni, 18:00–23:00*
 - **Variabelen:** clientContactName, companyName, chefName, shiftWhen, hoursUntilShift, hubUrl
 - [Preview](../previews/emails/ShiftCancelledByChefClientEmail.html) · [Bron](../src/emails/ShiftCancelledByChefClientEmail.tsx)
 
 #### HoursSubmittedKlantEmail
 - **Wat:** Een chef diende uren in — geplande vs. ingevulde tijden; klant kan akkoord/afkeuren.
-- **Wanneer:** Chef dient uren in — `announceHoursToSign()` in `src/lib/domain/hours.ts`.
+- **Wanneer:** Chef dient uren in, of kantoor wijzigt uren die de klant al had ondertekend — `announceHoursToSign()` in `src/lib/domain/hours.ts`.
 - **Naar:** `recipientsForClient(klant, 'hours_ready_to_sign')` · **Onderwerp:** *Uren te ondertekenen — Chef Voorbeeld op maandag 15 juni*
 - **Variabelen:** recipientName, chefName, shiftDate, scheduledStart/End, actualStart/End, breakMinutes, workedHoursLabel, amountExVatEur (klantprijs), signUrl
 - [Preview](../previews/emails/HoursSubmittedKlantEmail.html) · [Bron](../src/emails/HoursSubmittedKlantEmail.tsx)
@@ -159,10 +195,10 @@ Per mail: **wanneer** hij afgaat (+ de functie die hem stuurt), **naar wie**, ee
 - [Preview](../previews/emails/HoursReminderKlantEmail.html) · [Bron](../src/emails/HoursReminderKlantEmail.tsx)
 
 #### HoursApprovedKlantEmail
-- **Wat:** Uren afgerond, met het bedrag exclusief btw. We factureren de goedgekeurde uren; wanneer, belooft de mail niet.
+- **Wat:** Uren afgerond, met het bedrag exclusief btw en apart de toeslagen, als die er zijn. We factureren de goedgekeurde uren; wanneer, belooft de mail niet.
 - **Wanneer:** Kantoor keurt uren goed — `approveHoursRow()` in `src/lib/domain/hours.ts`.
 - **Naar:** `recipientsForClient(klant, 'hours_approved')` · **Onderwerp:** *Uren afgerond voor maandag 15 juni*
-- **Variabelen:** recipientName, chefName, shiftDate, workedHoursLabel, amountExVatEur
+- **Variabelen:** recipientName, chefName, shiftDate, workedHoursLabel, amountExVatEur (toeslagen inbegrepen), surcharges[] (label, amountEur)
 - [Preview](../previews/emails/HoursApprovedKlantEmail.html) · [Bron](../src/emails/HoursApprovedKlantEmail.tsx)
 
 #### RatingPendingKlantEmail
@@ -173,17 +209,17 @@ Per mail: **wanneer** hij afgaat (+ de functie die hem stuurt), **naar wie**, ee
 - [Preview](../previews/emails/RatingPendingKlantEmail.html) · [Bron](../src/emails/RatingPendingKlantEmail.tsx)
 
 #### InvoiceKlantEmail
-- **Wat:** De factuur over een periode: regels, subtotaal, btw, totaal en de vervaldatum, met een knop naar de factuur in het portaal.
-- **Wanneer:** Kantoor verstuurt een factuur — `sendInvoice()` in `src/lib/domain/invoicing.ts`.
-- **Naar:** `recipientsForClient(klant, 'invoice_sent')` · **Onderwerp:** *Factuur 2026-0001 — te voldoen vóór 22 juni 2026*
-- **Variabelen:** recipientName, billToName, invoiceNumber, periodLabel, issueDateLabel, dueDateLabel, lines[] (description, amountCents), subtotalCents, vatCents, vatRateLabel, totalCents, invoiceUrl
+- **Wat:** De factuur, met de factuur zelf als PDF erbij: regels, btw per tarief, totaal, vervaldatum, onze gegevens en het rekeningnummer, en een knop naar de factuur in het portaal. Ook voor een creditfactuur. Elk bedrag en elke tekst van de factuur komt uit `invoiceView()` in `src/lib/invoice-view.ts`, net als op de pagina en de PDF; in de template staan alleen de zinnen eromheen.
+- **Wanneer:** Kantoor verstuurt een factuur — `sendInvoice()` in `src/lib/domain/invoice-issue.ts`. De factuur krijgt eerst haar nummer; de mail wordt gemaakt van wat dan vaststaat.
+- **Naar:** `recipientsForClient(klant, 'invoice_sent')` · **Onderwerp:** *Factuur 2026-0001 — te voldoen vóór 22 juni 2026*, met *, ordernummer …* achter het nummer als de klant er een heeft, of *Creditfactuur 2026-0002*
+- **Variabelen:** view (de hele factuur, uit `invoiceView()`), invoiceUrl
 - [Preview](../previews/emails/InvoiceKlantEmail.html) · [Bron](../src/emails/InvoiceKlantEmail.tsx)
 
 #### ClientChangeRequestOutcomeKlantEmail
-- **Wat:** Uitkomst van een wijzigings-/annuleringsverzoek van de klant: annulering doorgevoerd, akkoord met de wijziging (kantoor past de dienst nog aan), of niet doorgevoerd.
-- **Wanneer:** Chef & Serve beslist — `decideShiftChangeRequest()` in `src/lib/domain/shift-change-requests.tsx`.
+- **Wat:** Uitkomst van een wijzigings-/annuleringsverzoek van de klant: doorgevoerd of niet doorgevoerd. Bij een wijziging staat erin wat er anders is, oud en nieuw. Nooit een tarief.
+- **Wanneer:** Kantoor beslist over een annulering of wijst een verzoek af — `decideShiftChangeRequest()` in `src/lib/domain/shift-change-requests.tsx`. Een wijziging is doorgevoerd als kantoor de dienst bij het verzoek opslaat.
 - **Naar:** `recipientsForClient(klant, 'client_shift_change_requested')` · **Onderwerp:** *Annulering doorgevoerd*
-- **Variabelen:** contactName, companyName, kind, outcome, shiftWhen, shiftRole, decisionNotes, shiftUrl
+- **Variabelen:** contactName, companyName, kind, outcome, shiftWhen, shiftRole, changes[], decisionNotes, shiftUrl
 - [Preview](../previews/emails/ClientChangeRequestOutcomeKlantEmail.html) · [Bron](../src/emails/ClientChangeRequestOutcomeKlantEmail.tsx)
 
 #### BillingEmailChangedKlantEmail
@@ -203,16 +239,16 @@ Per mail: **wanneer** hij afgaat (+ de functie die hem stuurt), **naar wie**, ee
 - [Preview](../previews/emails/HoursSignedAdminEmail.html) · [Bron](../src/emails/HoursSignedAdminEmail.tsx)
 
 #### ClientChangeRequestAdminEmail
-- **Wat:** Interne melding dat een klant een wijzigings-/annuleringsverzoek heeft ingediend.
+- **Wat:** Interne melding dat een klant een wijzigings-/annuleringsverzoek heeft ingediend. Bij een annulering met `CLIENT_CANCEL_FEE_ENABLED` ook de kosten die de klant heeft gezien.
 - **Wanneer:** `createShiftChangeRequest()` in `src/lib/domain/shift-change-requests.tsx`.
 - **Naar:** `recipientsFor('client_portal_request')` · **Onderwerp:** *Annuleringsverzoek van Hotel Voorbeeld*
-- **Variabelen:** companyName, kind, shiftWhen, shiftRole, reason, adminUrl
+- **Variabelen:** companyName, kind, shiftWhen, shiftRole, reason, shownCost, adminUrl
 - [Preview](../previews/emails/ClientChangeRequestAdminEmail.html) · [Bron](../src/emails/ClientChangeRequestAdminEmail.tsx)
 
 #### ShiftCancelledByChefAdminEmail
 - **Wat:** Een chef zegt een dienst af: de reden, over hoeveel tijd de dienst begint, of hij weer openstaat en of de klant het al weet.
-- **Wanneer:** Chef annuleert — `cancelPlacementByChef()` in `src/lib/domain/chef-response.ts`.
-- **Naar:** `recipientsFor('chef_submission_received')` · **Onderwerp:** *Chef Voorbeeld annuleert bij Hotel Voorbeeld (maandag 15 juni 2026, 18:00–23:00)*, met *SPOED:* ervoor als de dienst binnen een dag begint
+- **Wanneer:** Chef annuleert — `cancelPlacementByChef()` in `src/lib/domain/chef-response.ts`; onderwerp en verzending in `src/lib/domain/shift-news.tsx`.
+- **Naar:** `recipientsFor('chef_submission_received')` · **Onderwerp:** *Chef Voorbeeld annuleert bij Hotel Voorbeeld (maandag 15 juni, 18:00–23:00)*, met *SPOED:* ervoor als de dienst binnen een dag begint
 - **Variabelen:** chefName, clientName, shiftWhen, shiftRole, untilStart, reason, isOpen, clientMailed, shiftUrl
 - [Bron](../src/emails/ShiftCancelledByChefAdminEmail.tsx)
 
@@ -225,7 +261,7 @@ Per mail: **wanneer** hij afgaat (+ de functie die hem stuurt), **naar wie**, ee
 
 #### OwnerMessageEmail
 - **Wat:** Omslag voor een vrije tekst, weergegeven als alinea's. De tekst zelf staat niet in de template.
-- **Wanneer:** De bevestiging aan wie op de site personeel aanvraagt of zich aanmeldt (`src/lib/domain/lead-mail.ts`), een mail via de assistent (`src/lib/ai/actions/send-owner-email.ts`), een groepsbericht aan chefs (`src/lib/domain/bulk-message.ts`), een aanmaning (`src/lib/domain/invoice-reminders.ts`), de dagstart (`src/app/api/cron/daily-briefing/route.ts`) en een storingsmelding (`src/lib/integrations/health-alerts.ts`).
+- **Wanneer:** De bevestiging aan wie op de site personeel aanvraagt of zich aanmeldt (`src/lib/domain/lead-mail.ts`), een mail via de assistent (`src/lib/ai/actions/send-owner-email.ts`), een groepsbericht aan chefs (`src/lib/domain/bulk-message.ts`), een betalingsherinnering (`src/app/api/cron/invoice-reminders/route.ts`), de dagstart (`src/app/api/cron/daily-briefing/route.ts`) en een storingsmelding (`src/lib/integrations/health-alerts.ts`).
 - **Naar:** verschilt per gebruik · **Onderwerp:** komt mee met de tekst
 - **Via de assistent:** de assistent schrijft onderwerp en tekst. Op de kaart in de chat kan degene die verstuurt beide nog aanpassen; pas na diens akkoord gaat de mail weg. De eigenaar krijgt een kopie, en antwoorden komen bij de eigenaar aan in plaats van bij kantoor.
 - **Variabelen:** title, body
@@ -243,7 +279,7 @@ Per mail: **wanneer** hij afgaat (+ de functie die hem stuurt), **naar wie**, ee
 #### PortalInviteEmail
 - **Wat:** Welkomstmail bij toegang tot het portaal (chef/klant/medewerker, geschakeld via `recipientKind`).
 - **Wanneer:** Gebruiker geactiveerd/uitgenodigd — `src/lib/domain/portal-invites.ts`.
-- **Naar:** `user.email` · **Onderwerp:** *Welkom bij Chef & Serve — toegang tot je chef-portaal*
+- **Naar:** `user.email` · **Onderwerp:** *Welkom bij Chef & Serve — toegang tot je chefportaal*
 - **Variabelen:** recipientName, recipientKind ("chef"/"client"/"internal"), loginUrl
 - [Preview](../previews/emails/PortalInviteEmail.html) · [Bron](../src/emails/PortalInviteEmail.tsx)
 
@@ -281,4 +317,9 @@ Per mail: **wanneer** hij afgaat (+ de functie die hem stuurt), **naar wie**, ee
 
 Het script maakt de voorbeelden uit **`previews/emails/_inventory.json`**: per template de voorbeeldgegevens en
 een voorbeeld-onderwerp. Dat bestand wordt met de hand bijgehouden. Zet een nieuwe template erin, anders krijgt hij
-geen voorbeeld. Wijkt een onderwerp daar af van deze gids, dan geldt deze gids.
+geen voorbeeld, en pas de voorbeeldgegevens aan als de variabelen van een template veranderen. Wijkt een onderwerp
+daar af van deze gids, dan geldt deze gids.
+
+Wie super_admin is, ziet een deel van de mails ook in het portaal, op `/admin/system/emails`. De bevestiging aan de
+klant staat er twee keer: zoals hij nu is, en met de teksten achter `CLIENT_TERMS_ENABLED` en `WAADI_NOTICE_ENABLED`.
+De voorbeeldgegevens daarvoor staan in `src/app/(admin)/admin/system/emails/_samples.ts`.

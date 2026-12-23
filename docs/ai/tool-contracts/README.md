@@ -12,8 +12,8 @@ what a person sees and what it never does.
 | --- | --- |
 | [hours-tools.md](hours-tools.md) | Hours: look up, approve, send back, remind |
 | [shift-tools.md](shift-tools.md) | Shifts, placements, planning board, finding a chef for a shift |
-| [chef-tools.md](chef-tools.md) | Chefs: find, file, profile, documents, contact. Also the chef portal |
-| [client-tools.md](client-tools.md) | Clients: find, file, figures. Also the client portal |
+| [chef-tools.md](chef-tools.md) | Chefs: find, add, file, profile, documents, availability, contact. Also the chef portal |
+| [client-tools.md](client-tools.md) | Clients: find, add, file, contacts, figures. Also the client portal |
 | [client-request-tools.md](client-request-tools.md) | A client asks to change or cancel a shift |
 | [client-template-tools.md](client-template-tools.md) | Recurring shifts |
 | [rating-tools.md](rating-tools.md) | Ratings and feedback |
@@ -28,9 +28,11 @@ what a person sees and what it never does.
 | Kind | What happens |
 | --- | --- |
 | `read` | Runs at once |
-| `self` | Runs at once. On a card when text by others was read earlier in the same question |
+| `self` | Runs at once. On a card when text by others was read earlier in the same chat |
 | `outbound` | On a card, after approval. With more than five receivers there is a second step |
 | `financial` | On a card, after approval with a second step |
+
+While somebody looks along as another person ("Bekijk als") only `read` runs.
 
 The right behind each tool is a key from `src/lib/rbac/catalog.ts`. "None" means that everybody with the
 assistant has it, for their own data only.
@@ -52,11 +54,12 @@ assistant has it, for their own data only.
 3. **In the list:** the import and the entry in `tools/index.ts`, or in `tools/portal-index.ts` for a
    portal. A portal tool only reads, has `permission: null`, asks for no id of a person and searches with
    `ctx.actor.subject.entityId`.
-4. **Does it return text that somebody else typed?** Add its name to `TEXT_BY_OTHERS` in
-   `runtime/tool-result.ts`.
+4. **Does it return text that somebody else typed**, also inside an error of another system? Add its name to
+   `TEXT_BY_OTHERS` in `runtime/tool-result.ts`.
 5. **Does it change something?** It needs a `describeAction` and an entry in `CARDS` in
    `runtime/action-card.ts` that reads names, amounts and addresses from the database. Without an entry it
-   cannot be used from the chat. A tool that only sends goes in `ONLY_SENDS` in `runtime/card-words.ts`.
+   cannot be used from the chat. A tool that only sends goes in `ONLY_SENDS` in `runtime/card-words.ts`. A new
+   tool is approved one by one, unless it stands in `TOGETHER` there: internal work that can be undone.
    Consider a place in `STRICT_TOOLS` in `runtime/tool-definitions.ts`; the number of places is limited.
 6. **Does it work with an id of a new kind of record?** Then `runtime/subjects.ts` has to find the chef,
    client or shift behind it. Otherwise a chat about a person is not found when that person is erased.
