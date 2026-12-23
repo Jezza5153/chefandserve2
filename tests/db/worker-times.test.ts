@@ -279,24 +279,3 @@ test("the mail about hours nobody signed counts days on the calendar", async (t)
   await run(t, "hours-reminders");
   assert.match(mails[0]!.subject, / 12 dagen niet getekend/);
 });
-
-test("the search data of a shift just after midnight has the Dutch date", async (t) => {
-  // On the servers these come from drizzle/manual_pgvector_prep.sql.
-  for (const table of ["chefs", "clients", "shifts"]) {
-    await db.execute(sql.raw(`ALTER TABLE ${table} ADD COLUMN IF NOT EXISTS embedded_text_hash text`));
-  }
-  process.env.OPENAI_API_KEY = "test-openai-key";
-  t.after(() => delete process.env.OPENAI_API_KEY);
-  const asked: string[] = [];
-  t.after(
-    onFetch((url, init) => {
-      if (!url.includes("api.openai.com")) return undefined;
-      asked.push(String(init?.body));
-      return Promise.resolve(Response.json({}));
-    }),
-  );
-  await makeShift({ clientId: (await makeClient()).id, startsAt: at(3, "00:30") });
-  await run(t, "embedding-refresh");
-  const [, month, date] = day(3).split("-").map(Number);
-  assert.match(asked.join("\n"), new RegExp(`Wanneer: ${date}-${month}-`));
-});

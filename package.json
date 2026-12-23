@@ -18,9 +18,7 @@
     "db:seed:demo": "tsx src/lib/db/seed-demo.ts",
     "db:seed:forms": "tsx src/lib/db/seed-forms.ts",
     "docs:state": "tsx scripts/gen-docs-state.ts",
-    "docs:state:check": "tsx scripts/gen-docs-state.ts --check",
-    "embeddings:check": "scripts/with-prod-env.sh scripts/backfill-embeddings.ts",
-    "embeddings:backfill": "scripts/with-prod-env.sh scripts/backfill-embeddings.ts --execute"
+    "docs:state:check": "tsx scripts/gen-docs-state.ts --check"
   },
   "dependencies": {
     "@anthropic-ai/sdk": "^1.24.0",

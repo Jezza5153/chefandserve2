@@ -105,7 +105,7 @@ test("no redirect touches a page, a portal or a file that exists", async () => {
     ...["/robots.txt", "/sitemap.xml", "/manifest.webmanifest", "/opengraph-image.jpg"],
     "/_next/static/chunks/app/feed",
   ];
-  for (const known of ["/", "/chef/hours/1", "/client/week", "/api/cron/rag-ingest", "/sw.js"]) {
+  for (const known of ["/", "/chef/hours/1", "/client/week", "/api/cron/health-check", "/sw.js"]) {
     assert.ok(inUse.includes(known), known);
   }
   for (const path of inUse) assert.deepEqual(await visit(path), { path, steps: [] }, path);

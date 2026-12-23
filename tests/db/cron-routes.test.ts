@@ -13,7 +13,6 @@ import { GET as dailyBriefing } from "@/app/api/cron/daily-briefing/route";
 import { GET as nightlyChecks } from "@/app/api/cron/nightly-checks/route";
 import { GET as offerExpiry } from "@/app/api/cron/offer-expiry/route";
 import { GET as onboardingNudge } from "@/app/api/cron/onboarding-nudge/route";
-import { GET as ragIngest } from "@/app/api/cron/rag-ingest/route";
 import { GET as shiftReminders } from "@/app/api/cron/shift-reminders/route";
 import { invalidateSettingCache } from "@/lib/business-settings";
 import { db } from "@/lib/db/client";
@@ -112,15 +111,6 @@ function openAiRefuses(t: TestContext) {
     delete settings.OPENAI_API_KEY;
   });
 }
-
-test("indexing without credit is a failure, not 'nothing found'", async (t) => {
-  openAiRefuses(t);
-  assert.equal((await ragIngest(cronRequest())).status, 502);
-});
-
-test("indexing without a key says it did nothing", async () => {
-  assert.match((await (await ragIngest(cronRequest())).json()).skipped, /OPENAI_API_KEY/);
-});
 
 /* ----- who hears it --------------------------------------------------------- */
 

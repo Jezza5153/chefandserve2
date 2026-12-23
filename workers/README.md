@@ -35,12 +35,10 @@ A switch is off until it is `true`, unless the table says otherwise. A setting i
 | `metrics-snapshot` | 00:30 | none | writes down the figures of the day |
 | `backup` | 01:15 | `BACKUP_ENABLED` | see "Backup" |
 | `retention` | Sunday 02:00 | `RETENTION_ENABLED`; it only counts until `RETENTION_DRY_RUN` is `false` | deletes what is past its term, see `docs/privacy/retention-matrix.md` |
-| `embedding-refresh` | 03:00 | none; needs `OPENAI_API_KEY` | search by meaning: chefs, clients and shifts |
 | `ai-memory-mining` (route) | 03:30 | `AI_MEMORY_MINING_ENABLED` | assistant: what it could remember, as a question |
 | `generate-recurring-shifts` | 04:00 | none | prepares the fixed shifts |
 | `cv-profiling` (route) | 04:30 | `CV_AI_PROFILING_ENABLED` | assistant: suggestions for a profile from a CV |
 | `ai-preplan` (route) | 05:30 | `AI_PREPLAN_ENABLED` | assistant: a concept roster for the next week |
-| `rag-ingest` (route) | 05:45 | none | search in notes and CVs |
 | `document-expiry` | 06:00 | none | warns about papers that run out |
 | `reminders` | 06:30 | `REMINDERS_ENABLED` | reminders by the rules of the office |
 | `error-digest` | 07:00 | none; needs the `RESEND_` keys | mail with new errors |
@@ -53,7 +51,7 @@ A switch is off until it is `true`, unless the table says otherwise. A setting i
 | `invoice-reminders` (route) | working days 10:00 | `INVOICE_REMINDERS_ENABLED` | reminds clients of invoices that are late |
 | `payingit-sync` | Friday 17:00 | none | mail with the hours that wait for payment (trial) |
 
-Vercel starts four of these routes itself (`vercel.json`): `rag-ingest`, `shift-reminders`, `clockout-digest` and
+Vercel starts three of these routes itself (`vercel.json`): `shift-reminders`, `clockout-digest` and
 `health-check`. `shift-reminders` has other minutes here, so that two never run at the same moment.
 
 ## Settings on Railway
@@ -64,7 +62,6 @@ Service → Settings → Root Directory: `workers`. Start command: see `railway.
 - `APP_ENV=production`, see "Mail" below. Without it no mail leaves
 - `JEZZA_EMAIL`, `MAARTEN_EMAIL`: only used when the database has no active super admin or owner
 - `CRON_SECRET` (the same as on Vercel) and `NEXT_PUBLIC_APP_URL`, for every job that is a route
-- `OPENAI_API_KEY` for `embedding-refresh`
 - the switches named in `JOBS`; a job that is a route needs its switch on Vercel too
 - `BACKUP_*`, see below
 
@@ -114,8 +111,8 @@ tell: point one at `/api/health`.
 file in a bucket of its own, fetches that file again, opens it and counts the rows. Then it deletes
 files older than 30 days and writes a row in `backup_runs`.
 
-Not in the file: the structure of the database (that is in `drizzle/`), search data (made again by
-`embedding-refresh` and `rag-ingest`), and the documents in R2. Tables are read in one go up to about
+Not in the file: the structure of the database (that is in `drizzle/`), the search data that nothing
+reads any more, and the documents in R2. Tables are read in one go up to about
 10 MB; a larger database is read in a few steps, seconds apart. One table that is larger than 64 MB as
 text does not fit in one answer from Neon: the job then fails and says so.
 

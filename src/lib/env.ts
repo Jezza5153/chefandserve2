@@ -154,7 +154,7 @@ const serverSchema = z.object({
   // Claude looks up the tools it seldom needs instead of getting all of them with every question.
   AI_TOOL_SEARCH_ENABLED: onOff(),
   //   CRON_SECRET — bearer secret Vercel Cron sends as `Authorization: Bearer <secret>`.
-  //   Gates /api/cron/* (e.g. the nightly RAG re-index). Missing → the cron routes
+  //   Gates /api/cron/* (the nightly jobs). Missing → the cron routes
   //   refuse to run (so they can't be triggered publicly).
   CRON_SECRET: z.string().min(16, "CRON_SECRET must be ≥16 chars").optional(),
 

@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Run a script against PRODUCTION with the right env, without hand-assembling files.
 #
-#   scripts/with-prod-env.sh scripts/backfill-embeddings.ts --execute
+#   scripts/with-prod-env.sh scripts/compare-old-system.ts
 #
 # Why this exists: `vercel env pull` returns the production env but BLANKS the sensitive
 # values (OPENAI_API_KEY, AI_CONFIRM_SECRET), so a naive pull fails zod validation on

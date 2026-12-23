@@ -23,7 +23,6 @@ const TIMEZONE = "Europe/Amsterdam";
 const JOBS: Job[] = [
   { name: "weekly-digest", schedule: "0 8 * * 1", label: "Weekoverzicht per mail", needs: ["RESEND_API_KEY", "RESEND_FROM_EMAIL"], script: "weekly-digest.ts" },
   { name: "error-digest", schedule: "0 7 * * *", label: "Dagelijkse mail met foutmeldingen", needs: ["RESEND_API_KEY", "RESEND_FROM_EMAIL"], script: "error-digest.ts" },
-  { name: "embedding-refresh", schedule: "0 3 * * *", label: "Zoeken op betekenis: chefs, klanten en diensten bijwerken", needs: ["OPENAI_API_KEY"], script: "embedding-refresh.ts" },
   { name: "payingit-sync", schedule: "0 17 * * 5", label: "Wekelijkse mail met uren die op uitbetaling wachten (Payingit, proef)", script: "payingit-sync.ts" },
   { name: "generate-recurring-shifts", schedule: "0 4 * * *", label: "Vaste diensten klaarzetten", script: "generate-recurring-shifts.ts" },
   // The hours trust chain: confirmed → completed (endsAt+1h) + draft shift_hours.
@@ -59,9 +58,6 @@ const JOBS: Job[] = [
   { name: "office-reminders", schedule: "*/5 * * * *", label: "Kantoor herinneren aan het eigen lijstje en de agenda", flag: "OFFICE_REMINDERS_ENABLED", route: "/api/cron/office-reminders" },
   // Not at the quarter hours: Vercel calls the same route then, and two at once would both remind.
   { name: "shift-reminders", schedule: "7,22,37,52 * * * *", label: "Chefs herinneren aan hun dienst", flag: "SHIFT_REMINDERS_ENABLED", route: "/api/cron/shift-reminders" },
-  // Vercel starts it at 03:00 UTC. This second start costs nothing (unchanged texts are skipped)
-  // and writes down whether it works.
-  { name: "rag-ingest", schedule: "45 5 * * *", label: "Zoeken in notities en cv's bijwerken", route: "/api/cron/rag-ingest" },
   { name: "health-check", schedule: "*/15 * * * *", label: "Bewaking: waarschuwen als er iets stuk is", route: "/api/cron/health-check" },
 ];
 

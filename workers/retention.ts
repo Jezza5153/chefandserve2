@@ -231,8 +231,8 @@ async function main() {
   }
 
   // ===== strategy 5: ai_embeddings (superseded chunks + chunks of erased sources) =====
-  // Pure housekeeping/privacy — embeddings are DERIVED (never the system of record), so no
-  // legal hold attaches. Contract: docs/ai/rag-ingestion-contract.md §Refresh + retention.
+  // What is left of a search that is gone. Nothing adds rows or reads them any more, but the rows hold
+  // texts about people until the table is dropped. They are copies, so no legal hold attaches.
   //   (a) superseded chunks (replaced on reindex) older than 30 days.
   //   (b) chunks whose chef/client SOURCE row was soft-deleted >30 days ago — an erasure
   //       takes them at once (src/lib/domain/privacy-erasure.ts); this is the backstop for

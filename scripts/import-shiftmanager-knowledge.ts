@@ -15,9 +15,9 @@
  *
  * WHERE IT LANDS (all AI-reachable):
  * - chefs.notes    ← dated communicatie notes + oud-systeem stats line. `chefs.notes` is
- *                    a RAG source (admin-scoped), so this feeds semantic search directly.
+ *                    a place where the assistant looks for notes (knowledge.search).
  * - clients.notes  ← voorwaarden, vestigingen, tarieven, briefings, favorieten/blacklist
- *                    (met redenen), relatie-historie. Also a RAG source.
+ *                    (met redenen), relatie-historie. The assistant looks here too.
  * - clients.paymentTermsDays ← oud-systeem betaaltermijn (only when currently NULL).
  * - clients.favoriteChefIds / blockedChefIds ← old favorieten/blacklist rows whose chef
  *   name matches a prod chef (merged, deduped). Unmatched names stay in the notes text.

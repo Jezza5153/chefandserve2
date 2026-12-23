@@ -187,23 +187,6 @@ test("chasing unpaid invoices is a job with a switch: off it does nothing, on it
   assert.equal((await saved("invoice-reminders"))!.status, "ok");
 });
 
-test("search data: three refusals in a row end the job as failed", async (t) => {
-  // On the servers these come from drizzle/manual_pgvector_prep.sql.
-  await db.execute(sql`ALTER TABLE chefs ADD COLUMN IF NOT EXISTS embedded_text_hash text`);
-  for (let i = 0; i < 6; i++) await makeChef();
-  let asked = 0;
-  t.after(
-    onFetch((url) => {
-      if (!url.includes("api.openai.com")) return undefined;
-      asked++;
-      return Promise.resolve(Response.json({ error: { code: "insufficient_quota" } }, { status: 429 }));
-    }),
-  );
-  process.env.OPENAI_API_KEY = "test-openai-key";
-  assert.equal(await start(t, "embedding-refresh"), 1);
-  assert.equal(asked, 3);
-});
-
 test("the daily error mail counts every error and leaves browser reports out", async (t) => {
   const row = (severity: "info" | "error" | "critical", n: number) =>
     Array.from({ length: n }, () => ({ message: `soort ${severity}`, severity }));

@@ -3,8 +3,8 @@
  * `backup.ts` runs it every night, `scripts/restore-backup.ts` puts a file back.
  *
  * Why not pg_dump: it is not on Railway, and it must match the server's version. This reads the
- * tables through the driver instead. NOT in the file: the structure (drizzle/ has it), the
- * search data (the jobs embedding-refresh and rag-ingest rebuild it) and the documents in R2.
+ * tables through the driver instead. NOT in the file: the structure (drizzle/ has it), the old
+ * search data (texts about people that nothing reads any more) and the documents in R2.
  *
  * File, before gzip and encryption: a line about the backup, then two lines per table: name and
  * row count, and the rows as one JSON array.
@@ -33,7 +33,7 @@ export type BackupFile = {
 export const PREFIX = "db/";
 /** docs/privacy/backup-erasure-policy.md: a small number of weeks. */
 const KEEP_DAYS = 30;
-/** Search data, rebuilt from the texts. */
+/** Search data of a search that is gone. */
 const SKIP = ["ai_embeddings"];
 /** Neon answers at most 64 MB per call, and text is larger than what it takes up on disk. */
 const BYTES_PER_CALL = 10_000_000;
@@ -108,7 +108,6 @@ async function dump(sql: Sql, takenAt: string): Promise<string> {
     // One moment in time per call. A small database fits in one call.
     const answers = await sql.transaction(
       call.map(({ name, vectors }) =>
-        // Without its hash the embedding-refresh job makes a dropped vector again.
         sql(
           `SELECT count(*)::int AS rows, coalesce(jsonb_agg(to_jsonb(t) - $1::text[]), '[]')::text AS data FROM ${quoted(name)} t`,
           [vectors.length > 0 ? [...vectors, "embedded_text_hash"] : []],

@@ -961,7 +961,7 @@ export const chefs = pgTable("chefs", {
   /** The forms.version the chef last answered against (re-base on republish). */
   onboardingFormVersion: integer("onboarding_form_version"),
 
-  /** Maarten's tribal-knowledge notes. RAG-indexable in Phase 9. */
+  /** Maarten's tribal-knowledge notes. `knowledge.search` finds them. */
   notes: text("notes"),
 
   /** C1: owner-defined free labels (e.g. "VIP-vertrouwd", "eigen messen"). Internal-only,
@@ -4540,7 +4540,7 @@ export type SavedSearch = typeof savedSearches.$inferSelect;
 /**
  * AI memory proposals (audit gap #4) — the nightly conversation-mining worker proposes durable
  * facts ("Okura wil alleen sous-chefs") it overheard mid-chat; the owner accepts with ONE click
- * → the fact lands in owner-memory via rememberFact. Human-approved memory stays the rule; this
+ * → the fact landed in the old list of that person. Human-approved memory stays the rule; this
  * is the structured backing the notification nudge used to lack (it only carried truncated body
  * text, unparseable back into the exact fact). `factNorm` + a partial unique keep re-runs from
  * re-proposing the same pending fact. Dark until AI_MEMORY_MINING_ENABLED.
@@ -4558,7 +4558,7 @@ export const aiMemoryProposals = pgTable(
       .notNull()
       .references(() => users.id, { onDelete: "cascade" }),
     fact: text("fact").notNull(),
-    /** normalizeFactText(fact) — for the pending dedup unique index (matches owner-memory's dedup). */
+    /** The fact in small letters without a full stop — for the pending dedup unique index. */
     factNorm: text("fact_norm").notNull(),
     status: aiMemoryProposalStatusEnum("status").notNull().default("pending"),
     /** Provenance — "mining" today; leaves room for other proposal sources later. */
