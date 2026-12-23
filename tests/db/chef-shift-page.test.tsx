@@ -7,12 +7,17 @@ import { renderToStaticMarkup } from "react-dom/server";
 
 import ChefShiftDetailPage from "@/app/(chef)/chef/shifts/[placementId]/page";
 import { db } from "@/lib/db/client";
-import { placements, shiftSignals } from "@/lib/db/schema";
+import { placements, shiftHours, shiftSignals } from "@/lib/db/schema";
+import { completePlacement } from "@/lib/domain/hours-admin";
+import { BRIEFING_CHEF_LABEL } from "@/lib/domain/klant-briefing";
 import { env } from "@/lib/env";
+import { nl } from "@/lib/i18n/dictionaries/nl";
+import { site } from "@/lib/site";
 
 import { useDatabase } from "../_support/db";
 import { makeChef, makeClient, makeJob, makePlacement, makeShift, redirectOf, signIn } from "../_support/factories";
-import { actionOf, chefLogin } from "./_chef-portal";
+import { cookieJar } from "../_support/preload";
+import { actionOf, chefLogin, words } from "./_chef-portal";
 
 useDatabase();
 
@@ -86,10 +91,64 @@ test("a message that could not be passed on is not called sent", async (t) => {
   };
   const read = async (address: string) =>
     renderToStaticMarkup(await open(Object.fromEntries(new URL(address, "https://x.test").searchParams)));
-  const REFUSED = /Status is in de tussentijd veranderd/;
+  const REFUSED = new RegExp(`Je bericht is niet aangekomen\\..*href="tel:\\${site.phone}"`);
   assert.doesNotMatch(await read(await late()), REFUSED);
   // The office cancels while the page is still open.
   await db.update(placements).set({ status: "cancelled" }).where(eq(placements.id, placement.id));
   assert.match(await read(await late()), REFUSED);
   assert.equal(await db.$count(shiftSignals), 1);
+
+  t.after(() => void (settings.I18N_ENABLED = undefined));
+  settings.I18N_ENABLED = "true";
+  cookieJar.set("cs_locale", "en");
+  assert.match(await read(await late()), /Your message did not arrive\..*>Call /);
+});
+
+/** The page of a confirmed shift of the chef who is logged in. */
+async function confirmed(more: { client?: object; shift?: object; placement?: object }) {
+  const { chef } = await chefLogin();
+  const client = await makeClient(more.client);
+  const shift = await makeShift({ clientId: client.id, status: "filled", chefRateCents: 2800, clientRateCents: 4500, ...more.shift });
+  const placement = await makePlacement({ shiftId: shift.id, chefId: chef.id, ...more.placement });
+  const html = renderToStaticMarkup(
+    await ChefShiftDetailPage({ params: Promise.resolve({ placementId: placement.id }), searchParams: Promise.resolve({}) }),
+  );
+  return { html, text: words(html), placement, shift };
+}
+
+test("what the office released about the place is there, also when it is the only thing", async () => {
+  const { text } = await confirmed({ client: { parkingInfo: "Parkeren kan in de garage", notes: "Alleen voor kantoor" } });
+  assert.match(text, /Praktisch Parkeren Parkeren kan in de garage/);
+  assert.doesNotMatch(text, /Waar meld je je|Wat draag je|Alleen voor kantoor/);
+  assert.doesNotMatch((await confirmed({})).text, /Praktisch/);
+});
+
+test("what to wear stands there once, and the shift goes before the client", async () => {
+  const client = { dressCodeDefault: "Zwarte broek", arrivalInstructions: "Meld je bij de receptie", bringAlong: "Eigen messen" };
+  const { text } = await confirmed({ client, shift: { dressCode: "Volledig wit", languageRequired: "Engels" } });
+  assert.match(text, /Waar meld je je Meld je bij de receptie Wat draag je Volledig wit Wat neem je mee Eigen messen/);
+  assert.equal(text.match(/Volledig wit/g)!.length, 1);
+  assert.doesNotMatch(text, /Zwarte broek/);
+  assert.match((await confirmed({ client })).text, /Wat draag je Zwarte broek/);
+});
+
+test("the office sees the same headings as the chef", () => {
+  assert.deepEqual(nl.shiftDetail.practicalLines, BRIEFING_CHEF_LABEL);
+});
+
+test("a chef with a rate of his own reads that rate, and gets it on the hours", async () => {
+  const own = await confirmed({ placement: { chefRateCents: 3150 }, shift: { startsAt: new Date(Date.now() - 10 * 3600_000) } });
+  assert.match(own.text, /Vergoeding € 31,50 per uur/);
+  assert.doesNotMatch(own.text, /28,00|45,00/);
+  const actorUserId = (await signIn({ role: "owner" })).id;
+  assert.equal((await completePlacement({ placementId: own.placement.id, actorUserId })).ok, true);
+  assert.equal((await db.select().from(shiftHours))[0]!.chefRateCents, 3150);
+  assert.match((await confirmed({})).text, /Vergoeding € 28,00 per uur/);
+});
+
+test("the way to the client can be hit with a thumb", async () => {
+  const { html } = await confirmed({ client: { phone: "06 00000000", shiftAddress: "Achterom 2", city: "Utrecht" } });
+  const buttons = [...html.matchAll(/<a href="(tel:0600000000|https:\/\/wa\.me[^"]*|https:\/\/maps[^"]*)"[^>]*class="([^"]*)"/g)];
+  assert.equal(buttons.length, 3);
+  for (const [, , classes] of buttons) assert.match(classes!, /min-h-11/);
 });

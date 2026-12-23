@@ -7,7 +7,7 @@ import { eq } from "drizzle-orm";
 import { notFound, redirect } from "next/navigation";
 
 import { AnswerForm } from "@/components/forms/AnswerForm";
-import { fieldClass, MoneyInput } from "@/components/forms/Fields";
+import { btnClass, fieldClass, MoneyInput } from "@/components/forms/Fields";
 import { db } from "@/lib/db/client";
 import { chefs } from "@/lib/db/schema";
 import {
@@ -17,13 +17,15 @@ import {
   listChefVacationRequests,
 } from "@/lib/domain/chef-requests";
 import { getChefVacationEstimate } from "@/lib/domain/chef-payments";
+import { formatDutchDay } from "@/lib/dutch-time";
 import { parseEuroCents } from "@/lib/euro";
 import { formatEuro } from "@/lib/hours-labels";
 import { getI18n } from "@/lib/i18n/server";
-import { fill } from "@/lib/i18n/locales";
+import { fill, INTL_TAG } from "@/lib/i18n/locales";
 import { type Dict } from "@/lib/i18n/get-dict";
 import { requireAuth } from "@/lib/permissions";
-import { chefExpenseReceiptKey, getUploadUrl, isAllowedFile, r2IsConfigured } from "@/lib/r2";
+import { chefExpenseReceiptKey, getUploadUrl, r2IsConfigured } from "@/lib/r2";
+import { uploadProblem } from "@/lib/upload-problem";
 
 import { ReceiptUploadField } from "./ReceiptUploadField";
 
@@ -55,6 +57,13 @@ async function resolveChefId(): Promise<string> {
   return chef.id;
 }
 
+/** Why the domain refused a request, in the chef's language. */
+function refused(reason: string | undefined, t: Dict): string {
+  if (reason === "bad-amount") return t.common.amountZero;
+  if (reason === "amount-too-large") return t.common.amountTooHigh;
+  return t.common.amountError;
+}
+
 async function submitVacation(_previous: string | null, formData: FormData): Promise<string | null> {
   "use server";
   const session = await requireAuth();
@@ -70,7 +79,7 @@ async function submitVacation(_previous: string | null, formData: FormData): Pro
     amountCents: amount.cents ?? 0,
     note: String(formData.get("note") ?? ""),
   });
-  if (!res.ok) return t.common.amountError;
+  if (!res.ok) return refused(res.reason, t);
   redirect("/chef/declaraties?ok=vacation");
 }
 
@@ -96,7 +105,7 @@ async function submitExpense(_previous: string | null, formData: FormData): Prom
     description: String(formData.get("description") ?? ""),
     receiptR2Key,
   });
-  if (!res.ok) return t.common.amountError;
+  if (!res.ok) return refused(res.reason, t);
   redirect("/chef/declaraties?ok=expense");
 }
 
@@ -108,11 +117,12 @@ async function requestReceiptUpload(args: {
 }): Promise<{ ok: true; uploadUrl: string; documentId: string } | { ok: false; error: string }> {
   "use server";
   const session = await requireAuth();
+  const { dict: t } = await getI18n();
   const chef = await db.query.chefs.findFirst({ where: eq(chefs.userId, session.user.id) });
-  if (!chef) return { ok: false, error: "Geen chef-profiel." };
-  if (!r2IsConfigured()) return { ok: false, error: "Uploads zijn nog niet beschikbaar." };
-  const allowed = isAllowedFile(args.mimeType, args.sizeBytes);
-  if (!allowed.ok) return { ok: false, error: allowed.reason };
+  if (!chef) return { ok: false, error: t.common.noChefProfile };
+  if (!r2IsConfigured()) return { ok: false, error: t.upload.unavailable };
+  const problem = uploadProblem(args, t);
+  if (problem) return { ok: false, error: problem };
   const receiptId = crypto.randomUUID();
   const r2Key = chefExpenseReceiptKey(chef.id, receiptId, args.filename);
   const { url } = await getUploadUrl(r2Key, args.mimeType);
@@ -128,7 +138,7 @@ export default async function ChefDeclaratiesPage({
   searchParams: Promise<{ ok?: string }>;
 }) {
   const sp = await searchParams;
-  const { dict: t } = await getI18n();
+  const { locale, dict: t } = await getI18n();
   const chefId = await resolveChefId();
   const [estimate, vacReqs, expClaims] = await Promise.all([
     getChefVacationEstimate(chefId),
@@ -136,29 +146,40 @@ export default async function ChefDeclaratiesPage({
     listChefExpenseClaims(chefId),
   ]);
 
-  const inputCls = `${fieldClass} mt-1 min-h-11`;
-  const btnCls =
-    "rounded-full bg-burgundy px-5 py-2.5 font-ui text-[11px] font-medium uppercase tracking-[0.15em] text-white hover:bg-burgundy/90";
+  const inputCls = `${fieldClass} mt-1`;
+  const btnCls = `${btnClass} min-h-11 max-w-full`;
+  const day = (key: string) => formatDutchDay(key, undefined, INTL_TAG[locale]);
+  const requests = [
+    ...vacReqs.map((r) => ({
+      ...r,
+      what: r.kind === "time_off" ? t.expenses.timeOffItem : t.expenses.vacationItem,
+      detail:
+        r.kind === "time_off"
+          ? [...new Set([r.startDate, r.endDate])].flatMap((d) => (d ? [day(d)] : [])).join(" – ")
+          : formatEuro(r.amountCents ?? 0),
+    })),
+    ...expClaims.map((c) => ({ ...c, what: categoryLabel(t, c.category), detail: formatEuro(c.amountCents) })),
+  ];
 
   return (
     <div className="pb-24">
       <p className={LABEL}>{t.expenses.eyebrow}</p>
-      <h1 className="mt-2 font-serif text-3xl text-ink-900 md:text-4xl">{t.expenses.title}</h1>
+      <h1 className="mt-2 hyphens-auto font-serif text-2xl text-ink-900 sm:text-3xl md:text-4xl">{t.expenses.title}</h1>
       <p className="mt-3 max-w-prose text-sm text-ink-700">{t.expenses.intro}</p>
 
       {sp.ok === "vacation" ? (
-        <p className="mt-4 rounded-lg border border-emerald-200 bg-emerald-50 p-3 text-sm text-emerald-800">
+        <p role="status" className="mt-4 rounded-lg border border-emerald-200 bg-emerald-50 p-3 text-sm text-emerald-800">
           {t.expenses.okVacation}
         </p>
       ) : sp.ok === "expense" ? (
-        <p className="mt-4 rounded-lg border border-emerald-200 bg-emerald-50 p-3 text-sm text-emerald-800">
+        <p role="status" className="mt-4 rounded-lg border border-emerald-200 bg-emerald-50 p-3 text-sm text-emerald-800">
           {t.expenses.okExpense}
         </p>
       ) : null}
 
       <div className="mt-6 grid grid-cols-1 gap-4 md:grid-cols-2">
         {/* Vacation payout */}
-        <section className="rounded-lg border border-ink-200 bg-white p-5">
+        <section className="min-w-0 rounded-lg border border-ink-200 bg-white p-4 sm:p-5">
           <p className={LABEL}>{t.expenses.vacationPayout}</p>
           <p className="mt-2 text-sm text-ink-700">
             {t.expenses.vacationEstimateA}
@@ -168,7 +189,7 @@ export default async function ChefDeclaratiesPage({
           <AnswerForm action={submitVacation} className="mt-4 space-y-3">
             <label className="block">
               <span className="text-sm text-ink-800">{t.expenses.amountField}</span>
-              <MoneyInput name="amountEuro" required placeholder="bijv. 150,00" className="mt-1 min-h-11" />
+              <MoneyInput name="amountEuro" required placeholder={t.expenses.vacationExample} className="mt-1" />
             </label>
             <label className="block">
               <span className="text-sm text-ink-800">{t.common.noteOptional}</span>
@@ -179,7 +200,7 @@ export default async function ChefDeclaratiesPage({
         </section>
 
         {/* Expense claim */}
-        <section className="rounded-lg border border-ink-200 bg-white p-5">
+        <section className="min-w-0 rounded-lg border border-ink-200 bg-white p-4 sm:p-5">
           <p className={LABEL}>{t.expenses.declareCosts}</p>
           <p className="mt-2 text-sm text-ink-700">{t.expenses.declareIntro}</p>
           <AnswerForm action={submitExpense} className="mt-4 space-y-3">
@@ -195,7 +216,7 @@ export default async function ChefDeclaratiesPage({
             </label>
             <label className="block">
               <span className="text-sm text-ink-800">{t.expenses.amountField}</span>
-              <MoneyInput name="amountEuro" required placeholder="bijv. 12,50" className="mt-1 min-h-11" />
+              <MoneyInput name="amountEuro" required placeholder={t.expenses.claimExample} className="mt-1" />
             </label>
             <label className="block">
               <span className="text-sm text-ink-800">{t.expenses.descriptionOptional}</span>
@@ -208,37 +229,25 @@ export default async function ChefDeclaratiesPage({
       </div>
 
       {/* Own requests */}
-      {vacReqs.length > 0 || expClaims.length > 0 ? (
-        <section className="mt-6 rounded-lg border border-ink-200 bg-white p-5">
+      {requests.length > 0 ? (
+        <section className="mt-6 rounded-lg border border-ink-200 bg-white p-4 sm:p-5">
           <p className={LABEL}>{t.expenses.yourRequests}</p>
           <ul className="mt-3 divide-y divide-ink-100">
-            {vacReqs.map((r) => {
+            {requests.map((r) => {
               const chip = statusChip(r.status, t);
               return (
-                <li key={r.id} className="flex items-center justify-between gap-3 py-2 text-sm">
-                  <span className="min-w-0 text-ink-700">
-                    {t.expenses.vacationItem}{" "}
-                    <span className="text-ink-400">
-                      · {r.amountCents != null ? formatEuro(r.amountCents) : "—"}
+                <li key={r.id} className="py-3 text-sm">
+                  <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1">
+                    <span className="min-w-0 text-ink-700">
+                      {r.what} <span className="text-ink-500">· {r.detail}</span>
                     </span>
-                  </span>
-                  <span className={`shrink-0 rounded-full border px-2.5 py-0.5 text-xs ${chip.cls}`}>
-                    {chip.label}
-                  </span>
-                </li>
-              );
-            })}
-            {expClaims.map((c) => {
-              const chip = statusChip(c.status, t);
-              return (
-                <li key={c.id} className="flex items-center justify-between gap-3 py-2 text-sm">
-                  <span className="min-w-0 truncate text-ink-700">
-                    {categoryLabel(t, c.category)}{" "}
-                    <span className="text-ink-400">· {formatEuro(c.amountCents)}</span>
-                  </span>
-                  <span className={`shrink-0 rounded-full border px-2.5 py-0.5 text-xs ${chip.cls}`}>
-                    {chip.label}
-                  </span>
+                    <span className={`rounded-full border px-2.5 py-0.5 text-xs ${chip.cls}`}>{chip.label}</span>
+                  </div>
+                  {r.status === "rejected" && r.decisionNote ? (
+                    <p className="mt-1 whitespace-pre-wrap break-words text-ink-900">
+                      {fill(t.expenses.reason, { note: r.decisionNote })}
+                    </p>
+                  ) : null}
                 </li>
               );
             })}

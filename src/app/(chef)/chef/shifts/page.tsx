@@ -58,7 +58,7 @@ export default async function ChefShiftsPage() {
                 href={`/chef/shifts/${placement.id}`}
                 className="block rounded-lg border border-ink-200 bg-white p-4 hover:border-burgundy/40 hover:shadow-sm"
               >
-                <div className="flex items-start justify-between gap-3">
+                <div className="flex flex-wrap items-start justify-between gap-3">
                   <div className="min-w-0">
                     <h3 className="font-serif text-base text-ink-900">
                       {formatShiftRole(shift.roleNeeded)} · {clientName}

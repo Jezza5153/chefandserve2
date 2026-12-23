@@ -5,12 +5,13 @@ import { test } from "node:test";
 import { eq } from "drizzle-orm";
 
 import ChefHoursFormPage from "@/app/(chef)/chef/hours/[placementId]/page";
+import ClientDashboardPage from "@/app/(client)/client/page";
 import ClientHoursPage from "@/app/(client)/client/shifts/[shiftId]/hours/page";
 import { sendHoursReminder } from "@/lib/ai/actions/send-hours-reminder";
 import { CLIENT_TOOLS } from "@/lib/ai/tools/portal-index";
 import type { ToolContext } from "@/lib/ai/types";
 import { db } from "@/lib/db/client";
-import { clientContacts, emailMessages, notificationPrefs, notifications } from "@/lib/db/schema";
+import { clientContacts, emailMessages, notificationPrefs, notifications, shiftHourSurcharges } from "@/lib/db/schema";
 
 import { useDatabase } from "../_support/db";
 import { redirectOf } from "../_support/factories";
@@ -41,6 +42,23 @@ test("the sign page shows the client price without VAT and nothing about the che
   const page = read(await signPage(job.shift.id));
   assert.match(page, /Bedrag excl\. btw € 360,00/);
   assert.doesNotMatch(page, CHEF_PAY);
+});
+
+test("a client reads the surcharge he pays, not the one the chef gets", async () => {
+  const yesterday = new Date(Date.now() - 24 * 3600_000);
+  const job = await makeWorkedJob({ status: "admin_approved", adminApprovedAt: yesterday, startedAt: yesterday });
+  await db.insert(shiftHourSurcharges).values({
+    shiftHoursId: job.hours.id, ruleCode: "night", label: "Nachttoeslag", minutes: 113,
+    clientPctBps: 5000, chefPctBps: 5000, baseClientRateCents: 4500, baseChefRateCents: 2800,
+    clientAmountCents: 4238, chefAmountCents: 2637,
+  });
+  await job.asClient();
+  const page = read(await signPage(job.shift.id));
+  assert.match(page, /Bedrag excl\. btw € 402,38/);
+  assert.match(page, /Waarvan toeslag € 42,38/);
+  assert.doesNotMatch(page, /26,37|250,37/);
+  assert.doesNotMatch(page, CHEF_PAY);
+  assert.match(read(await ClientDashboardPage()), /€ ?402(,38)?/);
 });
 
 test("the sign page says so when the client rate is still missing", async () => {

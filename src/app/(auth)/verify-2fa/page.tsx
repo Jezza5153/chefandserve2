@@ -19,6 +19,7 @@ import { cookies, headers } from "next/headers";
 import { redirect } from "next/navigation";
 import { eq } from "drizzle-orm";
 
+import { CallOffice } from "@/components/CallOffice";
 import { auth } from "@/lib/auth";
 import { checkLoginLimit } from "@/lib/auth-guard";
 import { db } from "@/lib/db/client";
@@ -159,12 +160,12 @@ export default async function Verify2FAPage({
           : null;
 
   return (
-    <div className="mx-auto w-full max-w-md rounded-lg border border-burgundy/15 bg-white p-8 md:p-10">
+    <div className="mx-auto w-full max-w-md rounded-lg border border-burgundy/15 bg-white p-6 sm:p-8 md:p-10">
       <p className="font-ui text-[11px] uppercase tracking-[0.18em] text-burgundy">
         Bevestig je code
       </p>
-      <h1 className="mt-3 font-serif text-3xl text-ink-900 md:text-4xl">
-        Twee-factor authenticatie
+      <h1 className="mt-3 hyphens-auto break-words font-serif text-2xl text-ink-900 sm:text-3xl md:text-4xl">
+        Twee-factor authen&shy;ticatie
       </h1>
       <p className="mt-4 text-sm leading-relaxed text-ink-700">
         Je bent ingelogd — dit is de laatste stap. Voer de 6-cijferige code uit je
@@ -199,11 +200,15 @@ export default async function Verify2FAPage({
 
         <button
           type="submit"
-          className="w-full rounded-full bg-burgundy px-6 py-3 font-ui text-[11px] font-medium uppercase tracking-[0.18em] text-white transition-colors hover:bg-burgundy-900"
+          className="min-h-11 w-full rounded-full bg-burgundy px-6 py-3 font-ui text-[11px] font-medium uppercase tracking-[0.18em] text-white transition-colors hover:bg-burgundy-900"
         >
           Bevestig
         </button>
       </form>
+
+      <p className="mt-6 text-sm text-ink-700">
+        Lukt het niet? <CallOffice />
+      </p>
     </div>
   );
 }

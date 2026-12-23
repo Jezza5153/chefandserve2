@@ -32,6 +32,7 @@ import {
   shiftHours,
   shifts,
 } from "@/lib/db/schema";
+import { clientSurchargeCents } from "@/lib/domain/surcharges";
 import { formatDutchDay, formatDutchTime } from "@/lib/dutch-time";
 import { sendEmail } from "@/lib/email";
 import {
@@ -372,6 +373,7 @@ export default async function ClientHoursPage({
         adminRejectedAt: shiftHours.adminRejectedAt,
         payingitExportedAt: shiftHours.payingitExportedAt,
       },
+      surchargeCents: clientSurchargeCents,
       chefName: chefs.fullName,
     })
     .from(shiftHours)
@@ -406,7 +408,7 @@ export default async function ClientHoursPage({
         : null;
 
   return (
-    <div>
+    <div className="break-words">
       <div className="mb-4">
         <Link
           href="/client/shifts"
@@ -450,10 +452,10 @@ export default async function ClientHoursPage({
         </div>
       ) : (
         <ul className="mt-10 space-y-6">
-          {rows.map(({ h, chefName }) => {
+          {rows.map(({ h, chefName, surchargeCents }) => {
             const isPending = h.status === "submitted";
             const amount = h.clientRateCents
-              ? formatEuro(computeChefAmountCents(h.workedMinutes, h.clientRateCents))
+              ? formatEuro(computeChefAmountCents(h.workedMinutes, h.clientRateCents) + surchargeCents)
               : "Nog niet bekend";
             const focusReject = sp.row === h.id && sp.error === "reason-required";
             return (
@@ -461,14 +463,14 @@ export default async function ClientHoursPage({
                 key={h.id}
                 className="rounded-lg border border-ink-200 bg-white p-6"
               >
-                <div className="flex items-start justify-between gap-3">
-                  <div>
+                <div className="flex flex-wrap items-start justify-between gap-3">
+                  <div className="min-w-0 break-words">
                     <h2 className="font-serif text-xl text-ink-900">{chefName}</h2>
                     <p className="mt-1 text-sm text-ink-700">
                       {humanNextAction(h.status, "klant")}
                     </p>
                   </div>
-                  <HumanStatusBadge status={h.status} />
+                  <HumanStatusBadge status={h.status} viewer="klant" />
                 </div>
 
                 {/* Receipt */}
@@ -477,6 +479,7 @@ export default async function ClientHoursPage({
                   <Row label="Pauze" value={`${h.breakMinutes} minuten`} />
                   <Row label="Totaal" value={formatWorkedMinutes(h.workedMinutes)} bold />
                   <Row label="Bedrag excl. btw" value={amount} />
+                  {surchargeCents ? <Row label="Waarvan toeslag" value={formatEuro(surchargeCents)} /> : null}
                   {h.chefNotes ? (
                     <p className="mt-3 rounded border border-ink-200 bg-white px-3 py-2 text-xs italic text-ink-700">
                       Chef-notitie: {h.chefNotes}
@@ -497,7 +500,7 @@ export default async function ClientHoursPage({
                       <input type="hidden" name="shiftId" value={shiftId} />
                       <button
                         type="submit"
-                        className="rounded-full bg-emerald-600 px-6 py-3 font-ui text-[11px] font-medium uppercase tracking-[0.18em] text-white hover:bg-emerald-700"
+                        className="min-h-11 rounded-full bg-emerald-600 px-6 py-3 font-ui text-[11px] font-medium uppercase tracking-[0.18em] text-white hover:bg-emerald-700"
                       >
                         ✓ Akkoord
                       </button>

@@ -17,7 +17,7 @@ export type ClientAllowedAction =
   | "sign_hours" // approve submitted hours
   | "reject_hours" // dispute submitted hours
   | "rate_chef" // leave feedback after approval
-  | "contact"; // contact card available
+  | "contact"; // the page gives the number of the office with it
 
 export type ClientShiftLabel = {
   humanStatus: string;
@@ -141,7 +141,7 @@ export function getClientShiftLabel(args: {
       case "void":
         return {
           humanStatus: "Uren vervallen",
-          nextStep: "Je hoeft voor deze shift niets te tekenen. Vragen? Bel het kantoor.",
+          nextStep: "Je hoeft voor deze shift niets te tekenen.",
           allowedActions: ["contact"],
         };
     }

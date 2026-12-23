@@ -14,7 +14,7 @@ import { and, count, desc, eq, gte, inArray, isNull, lt, sql } from "drizzle-orm
 import Link from "next/link";
 
 import { ActionCard, ActionRow } from "@/components/dashboard/ActionCard";
-import { requestStatusNextStep } from "./_components/RequestStatusBadge";
+import { requestDayWords, requestRoleWords, requestStatusNextStep } from "./_components/RequestStatusBadge";
 import { clientShiftStatus } from "@/lib/client-shift-labels";
 import { db } from "@/lib/db/client";
 import {
@@ -34,6 +34,7 @@ import {
   formatDutchTime,
   getDutchPeriod,
 } from "@/lib/dutch-time";
+import { clientSurchargeCents } from "@/lib/domain/surcharges";
 import { formatChefRole } from "@/lib/labels";
 import { requireAuth } from "@/lib/permissions";
 import { site } from "@/lib/site";
@@ -189,11 +190,11 @@ export default async function ClientDashboardPage() {
       and(eq(shifts.clientId, client.id), eq(placements.status, "completed")),
     );
 
-  // Spend last 30 days = Σ(worked_minutes × client_rate_cents) / 6000 → euros.
-  // Rates are snapshotted on the hours row at submit; only approved/exported count.
+  // Spend last 30 days = Σ(worked_minutes × client_rate_cents) / 6000 → euros, and the surcharges.
+  // Both stand on the hours row since the approval; only approved/exported count.
   const [spendRow] = await db
     .select({
-      raw: sql<string>`coalesce(sum(${shiftHours.workedMinutes}::bigint * ${shiftHours.clientRateCents}), 0)`,
+      raw: sql<string>`coalesce(sum(${shiftHours.workedMinutes}::bigint * ${shiftHours.clientRateCents} + 60 * ${clientSurchargeCents}), 0)`,
     })
     .from(shiftHours)
     .where(
@@ -228,7 +229,8 @@ export default async function ClientDashboardPage() {
     0;
 
   return (
-    <div>
+    // A long word in the name of a company is wider than a small phone: it breaks.
+    <div className="break-words">
       <p className="font-ui text-[11px] uppercase tracking-[0.18em] text-burgundy">
         Welkom terug
       </p>
@@ -241,7 +243,7 @@ export default async function ClientDashboardPage() {
           href="/client/onboarding"
           className="mt-5 flex items-center justify-between gap-4 rounded-lg border border-burgundy/30 bg-burgundy/5 p-4 transition hover:border-burgundy/50"
         >
-          <div>
+          <div className="min-w-0">
             <p className="font-ui text-[11px] uppercase tracking-[0.18em] text-burgundy">Actie</p>
             <p className="mt-1 text-sm font-medium text-ink-900">Rond je bedrijfsgegevens af</p>
             <p className="mt-0.5 text-sm text-ink-600">
@@ -291,7 +293,7 @@ export default async function ClientDashboardPage() {
         <h2 className="font-ui text-[11px] uppercase tracking-[0.18em] text-burgundy">
           Actie nodig
         </h2>
-        <div className="mt-3 grid gap-3 md:grid-cols-2">
+        <div className="mt-3 grid grid-cols-1 gap-3 md:grid-cols-2">
           {hoursToSign.length > 0 && (
             <ActionCard
               icon="✅"
@@ -344,8 +346,8 @@ export default async function ClientDashboardPage() {
               {myPending.slice(0, 4).map((s) => (
                 <ActionRow
                   key={s.id}
-                  label={s.roleRequested ?? "Personeel aanvraag"}
-                  meta={s.dateNeeded ?? ""}
+                  label={requestRoleWords(s.roleRequested)}
+                  meta={requestDayWords(s.dateNeeded)}
                 />
               ))}
             </ActionCard>
@@ -405,8 +407,8 @@ export default async function ClientDashboardPage() {
                   href={`/client/shifts/${s.id}`}
                   className="block rounded border border-ink-200 bg-white p-4 hover:border-burgundy/40"
                 >
-                  <div className="flex items-start justify-between gap-3">
-                    <div>
+                  <div className="flex flex-wrap items-start justify-between gap-3">
+                    <div className="min-w-0">
                       <p className="font-serif text-base text-ink-900">
                         {chef.fullName} · {formatChefRole(s.roleNeeded)}
                       </p>

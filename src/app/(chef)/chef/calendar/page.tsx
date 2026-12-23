@@ -9,6 +9,7 @@ import { revalidatePath } from "next/cache";
 import { eq } from "drizzle-orm";
 
 import { CopyUrlBlock } from "@/components/CopyUrlBlock";
+import { btnClass, btnSecondaryClass } from "@/components/forms/Fields";
 import { db } from "@/lib/db/client";
 import { users } from "@/lib/db/schema";
 import { deriveCalendarToken, newCalendarSecret } from "@/lib/calendar/ics";
@@ -63,6 +64,17 @@ export default async function ChefCalendarPage() {
 
       <CopyUrlBlock url={icsUrl} />
 
+      {/* A phone and a Mac open this address in their own calendar and ask to subscribe. */}
+      <p className="mt-4">
+        <a
+          href={icsUrl.replace(/^https?:/, "webcal:")}
+          className={`${btnSecondaryClass} inline-flex min-h-11 items-center border-burgundy/40 text-burgundy`}
+        >
+          {t.calendar.open}
+        </a>
+      </p>
+      <p className="mt-2 max-w-prose text-sm text-ink-700">{t.calendar.openHint}</p>
+
       <section className="mt-8 rounded-lg border border-ink-200 bg-white p-5">
         <h2 className="font-serif text-lg text-ink-900">{t.calendar.howTo}</h2>
         <ol className="mt-3 list-decimal space-y-2 pl-5 text-sm text-ink-700">
@@ -97,7 +109,7 @@ export default async function ChefCalendarPage() {
         <form action={rotateSecret} className="mt-3">
           <button
             type="submit"
-            className="rounded-full bg-burgundy px-5 py-2 font-ui text-[11px] font-medium uppercase tracking-[0.18em] text-white hover:bg-burgundy-900"
+            className={`${btnClass} min-h-11`}
           >
             {t.calendar.regenerate}
           </button>

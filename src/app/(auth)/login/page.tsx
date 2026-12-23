@@ -9,6 +9,7 @@ import { loginMessage } from "./messages";
 import { PasswordLogin } from "./PasswordLogin";
 import { CallOffice } from "@/components/CallOffice";
 import { TurnstileWidget } from "@/components/auth/TurnstileWidget";
+import { ForgetKeptPages } from "@/components/chef/OfflineCopy";
 import { auth, signIn } from "@/lib/auth";
 import { checkLoginLimit } from "@/lib/auth-guard";
 import { db } from "@/lib/db/client";
@@ -40,7 +41,7 @@ import { verifyTurnstileToken } from "@/lib/turnstile";
  */
 export const metadata: Metadata = {
   title: "Inloggen",
-  description: "Toegang voor interne gebruikers van Chef & Serve.",
+  description: "Inloggen voor chefs, klanten en kantoor van Chef & Serve.",
 };
 
 /* -------- gates ------------------------------------------------------ */
@@ -212,7 +213,9 @@ export default async function LoginPage({
         : null;
 
   return (
-    <div className="mx-auto w-full max-w-md rounded-lg border border-burgundy/15 bg-white p-8 md:p-10">
+    <div className="mx-auto w-full max-w-md rounded-lg border border-burgundy/15 bg-white p-6 sm:p-8 md:p-10">
+      {/* A login can also run out by itself: then this page is the first one after it. */}
+      <ForgetKeptPages />
       <p className="font-ui text-[11px] uppercase tracking-[0.18em] text-burgundy">
         Inloggen
       </p>
@@ -284,7 +287,7 @@ export default async function LoginPage({
         <button
           type="submit"
           formAction={sendMagicLink}
-          className="w-full rounded-full bg-burgundy px-6 py-3 font-ui text-[11px] font-medium uppercase tracking-[0.18em] text-white transition-colors hover:bg-burgundy-900"
+          className="min-h-11 w-full rounded-full bg-burgundy px-6 py-3 font-ui text-[11px] font-medium uppercase tracking-[0.18em] text-white transition-colors hover:bg-burgundy-900"
         >
           {linkExpired ? "Stuur een nieuwe inloglink" : "Stuur eenmalige inloglink"}
         </button>

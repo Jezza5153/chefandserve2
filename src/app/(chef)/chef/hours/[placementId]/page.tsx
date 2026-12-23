@@ -34,7 +34,6 @@ import { announceHoursToSign } from "@/lib/domain/hours";
 import { dutchInputValue, formatDutchDay, formatDutchTime } from "@/lib/dutch-time";
 import { recordAuditFromRequest } from "@/lib/audit";
 import { enqueueIntegrationEvent } from "@/lib/integrations";
-import { humanNextAction, humanStatus } from "@/lib/hours-labels";
 import { recordChefEvent, diffMinutes } from "@/lib/chef-events";
 import { getI18n } from "@/lib/i18n/server";
 import { INTL_TAG } from "@/lib/i18n/locales";
@@ -245,7 +244,7 @@ export default async function ChefHoursFormPage({
       <div className="mb-4">
         <Link
           href="/chef/hours"
-          className="font-ui text-[11px] uppercase tracking-[0.18em] text-burgundy hover:underline"
+          className="inline-flex min-h-11 items-center font-ui text-[11px] uppercase tracking-[0.18em] text-burgundy hover:underline"
         >
           {t.hours.backLink}
         </Link>
@@ -297,9 +296,9 @@ export default async function ChefHoursFormPage({
           <p className="font-ui text-[10px] uppercase tracking-[0.18em] text-burgundy">
             {t.hours.statusHeading}
           </p>
-          <p className="mt-2 text-sm text-ink-900">{humanStatus(row.h.status)}</p>
+          <p className="mt-2 text-sm text-ink-900">{t.hours.statusWords[row.h.status]}</p>
           <p className="mt-2 text-sm text-ink-700">
-            {humanNextAction(row.h.status, "chef")}
+            {t.hours.nextStep[row.h.status]}
           </p>
         </div>
       ) : (
@@ -345,7 +344,7 @@ export default async function ChefHoursFormPage({
                     {["ja", "nee"].map((v) => (
                       <label
                         key={v}
-                        className="cursor-pointer rounded-full border border-ink-200 px-3 py-1 text-xs text-ink-700 has-[:checked]:border-burgundy has-[:checked]:bg-burgundy has-[:checked]:text-white"
+                        className="inline-flex min-h-11 min-w-11 cursor-pointer items-center justify-center rounded-full border border-ink-200 px-4 text-sm text-ink-700 has-[:checked]:border-burgundy has-[:checked]:bg-burgundy has-[:checked]:text-white"
                       >
                         <input type="radio" name={key} value={v} className="sr-only" />
                         {v === "ja" ? t.hours.reviewYes : t.hours.reviewNo}
@@ -361,10 +360,10 @@ export default async function ChefHoursFormPage({
                   rows={2}
                   maxLength={1000}
                   placeholder={t.hours.reviewIssuePlaceholder}
-                  className={`${fieldClass} mt-1 min-h-11`}
+                  className={`${fieldClass} mt-1`}
                 />
               </label>
-              <button className="rounded-full bg-burgundy px-5 py-2.5 font-ui text-[11px] font-medium uppercase tracking-[0.15em] text-white hover:bg-burgundy/90">
+              <button className="min-h-11 rounded-full bg-burgundy px-5 py-2.5 font-ui text-[11px] font-medium uppercase tracking-[0.15em] text-white hover:bg-burgundy/90">
                 {t.hours.reviewSubmit}
               </button>
             </form>

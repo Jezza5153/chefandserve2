@@ -4,8 +4,12 @@ import { afterEach, test } from "node:test";
 
 import { renderToStaticMarkup } from "react-dom/server";
 
+import AuthLayout from "@/app/(auth)/layout";
 import LoginPage from "@/app/(auth)/login/page";
+import Verify2FAPage from "@/app/(auth)/verify-2fa/page";
+import { PortalInviteEmail } from "@/emails/PortalInviteEmail";
 import { safeNextPath } from "@/lib/safe-next";
+import { site } from "@/lib/site";
 
 import { redirectOf } from "../_support/factories";
 import { login } from "../_support/preload";
@@ -63,4 +67,26 @@ test("only a path on this site is accepted", () => {
     assert.equal(safeNextPath(bad, "/start"), "/start", String(bad));
   }
   assert.equal(safeNextPath("/admin/business?week=2026-W52", "/start"), "/admin/business?week=2026-W52");
+});
+
+test("around the login stand no words of the office", () => {
+  const html = renderToStaticMarkup(AuthLayout({ children: null }));
+  assert.match(html, new RegExp(site.name.replace("&", "&amp;")));
+  assert.doesNotMatch(html, /Operations|Closed system/);
+});
+
+test("whoever gets stuck at the code can call the office", async () => {
+  login.session = { user: { id: "u", kind: "internal", roles: ["owner"] } };
+  for (const params of [{}, { error: "wrong-code" }]) {
+    const html = renderToStaticMarkup(await Verify2FAPage({ searchParams: Promise.resolve(params) }));
+    assert.equal(html.split(`href="tel:${site.phone}"`).length - 1, 1);
+  }
+});
+
+test("the invitation names the portal as the site does", () => {
+  const mail = (recipientKind: "chef" | "client") =>
+    renderToStaticMarkup(PortalInviteEmail({ recipientName: "Iemand", recipientKind, loginUrl: "https://app.test.invalid/login" }));
+  assert.match(mail("chef"), /chefportaal/);
+  assert.match(mail("client"), /klantportaal/);
+  assert.doesNotMatch(mail("chef") + mail("client"), /(chef|klant)-portaal/);
 });

@@ -22,13 +22,14 @@ import {
   clients,
   shiftHours,
   shifts,
+  type ShiftHours,
 } from "@/lib/db/schema";
+import { chefSurchargeCents } from "@/lib/domain/surcharges";
 import { formatDutchDay, getDutchMonthRange } from "@/lib/dutch-time";
 import { formatShiftRole } from "@/lib/labels";
 import {
   formatEuro,
   formatWorkedMinutes,
-  humanNextAction,
   timelineDots,
   computeChefAmountCents,
 } from "@/lib/hours-labels";
@@ -77,6 +78,7 @@ export default async function ChefHoursPage() {
   const wachtend = await db
     .select({
       h: shiftHours,
+      surchargeCents: chefSurchargeCents,
       shift: shifts,
       clientName: clients.companyName,
     })
@@ -94,6 +96,7 @@ export default async function ChefHoursPage() {
   const afgerond = await db
     .select({
       h: shiftHours,
+      surchargeCents: chefSurchargeCents,
       shift: shifts,
       clientName: clients.companyName,
     })
@@ -108,6 +111,12 @@ export default async function ChefHoursPage() {
       ),
     )
     .orderBy(desc(shifts.startsAt));
+
+  // A rate of 0 means that nobody filled it in yet, not that the chef works for nothing.
+  const pay = (h: ShiftHours, surchargeCents: number) =>
+    h.chefRateCents
+      ? formatEuro(computeChefAmountCents(h.workedMinutes, h.chefRateCents) + surchargeCents)
+      : t.hours.rateUnknown;
 
   return (
     <div>
@@ -133,7 +142,7 @@ export default async function ChefHoursPage() {
                 key={h.id}
                 className="rounded-lg border-2 border-burgundy/40 bg-burgundy/5 p-5"
               >
-                <div className="flex items-start justify-between gap-3">
+                <div className="flex flex-wrap items-start justify-between gap-3">
                   <div className="min-w-0">
                     <h3 className="font-serif text-lg text-ink-900">
                       {clientName} ·{" "}
@@ -143,15 +152,15 @@ export default async function ChefHoursPage() {
                       {formatShiftDate(shift.startsAt, locale)}
                     </p>
                     <p className="mt-2 text-sm text-ink-900">
-                      {humanNextAction(h.status, "chef")}
+                      {t.hours.nextStep[h.status]}
                     </p>
                   </div>
-                  <HumanStatusBadge status={h.status} />
+                  <HumanStatusBadge status={h.status} label={t.hours.statusWords[h.status]} />
                 </div>
                 <div className="mt-4">
                   <Link
                     href={`/chef/hours/${h.placementId}`}
-                    className="inline-block rounded-full bg-burgundy px-5 py-2 font-ui text-[11px] font-medium uppercase tracking-[0.18em] text-white hover:bg-burgundy-900"
+                    className="inline-flex min-h-11 items-center rounded-full bg-burgundy px-5 py-2 font-ui text-[11px] font-medium uppercase tracking-[0.18em] text-white hover:bg-burgundy-900"
                   >
                     {h.status === "draft" ? t.hours.buttonFill : t.hours.buttonEdit}
                   </Link>
@@ -169,13 +178,13 @@ export default async function ChefHoursPage() {
             {t.hours.waitingOnOthers} ({wachtend.length})
           </h2>
           <ul className="mt-4 space-y-4">
-            {wachtend.map(({ h, shift, clientName }) => (
+            {wachtend.map(({ h, shift, clientName, surchargeCents }) => (
               <li
                 key={h.id}
                 className="rounded-lg border border-ink-200 bg-white p-5"
               >
-                <div className="flex items-start justify-between gap-3">
-                  <div>
+                <div className="flex flex-wrap items-start justify-between gap-3">
+                  <div className="min-w-0">
                     <h3 className="font-serif text-base text-ink-900">
                       {clientName} ·{" "}
                       <span className="text-ink-500">{formatShiftRole(shift.roleNeeded)}</span>
@@ -183,10 +192,10 @@ export default async function ChefHoursPage() {
                     <p className="mt-0.5 text-xs text-ink-500">
                       {formatShiftDate(shift.startsAt, locale)} ·{" "}
                       {formatWorkedMinutes(h.workedMinutes)} ·{" "}
-                      {formatEuro(computeChefAmountCents(h.workedMinutes, h.chefRateCents))}
+                      {pay(h, surchargeCents)}
                     </p>
                   </div>
-                  <HumanStatusBadge status={h.status} />
+                  <HumanStatusBadge status={h.status} label={t.hours.statusWords[h.status]} />
                 </div>
                 <div className="mt-4">
                   <TrustTimeline steps={timelineDots(h)} locale={INTL_TAG[locale]} words={t.hours.timeline} />
@@ -204,12 +213,12 @@ export default async function ChefHoursPage() {
             {t.hours.completedThisMonth} ({afgerond.length})
           </h2>
           <ul className="mt-4 space-y-2">
-            {afgerond.map(({ h, shift, clientName }) => (
+            {afgerond.map(({ h, shift, clientName, surchargeCents }) => (
               <li
                 key={h.id}
-                className="flex items-center justify-between rounded border border-ink-200 bg-white px-4 py-3"
+                className="flex flex-wrap items-center justify-between gap-2 rounded border border-ink-200 bg-white px-4 py-3"
               >
-                <div>
+                <div className="min-w-0">
                   <p className="font-serif text-sm text-ink-900">
                     {clientName} ·{" "}
                     <span className="text-ink-500">{formatShiftRole(shift.roleNeeded)}</span>
@@ -217,10 +226,10 @@ export default async function ChefHoursPage() {
                   <p className="text-xs text-ink-500">
                     {formatShiftDate(shift.startsAt, locale)} ·{" "}
                     {formatWorkedMinutes(h.workedMinutes)} ·{" "}
-                    {formatEuro(computeChefAmountCents(h.workedMinutes, h.chefRateCents))}
+                    {pay(h, surchargeCents)}
                   </p>
                 </div>
-                <HumanStatusBadge status={h.status} />
+                <HumanStatusBadge status={h.status} label={t.hours.statusWords[h.status]} />
               </li>
             ))}
           </ul>

@@ -8,6 +8,7 @@ import { and, desc, eq, gte, inArray } from "drizzle-orm";
 
 import { db } from "@/lib/db/client";
 import { chefAvailability, chefs, clients, placements, shiftHours, shifts } from "@/lib/db/schema";
+import { chefSurchargeCents } from "@/lib/domain/surcharges";
 import { computeChefAmountCents, formatEuro, humanStatus } from "@/lib/hours-labels";
 import { addDaysToKey, amsterdamDayKey, amsterdamMidnightUtc, formatDutchDateTime, formatDutchDay } from "@/lib/dutch-time";
 import { formatShiftRole } from "@/lib/labels";
@@ -43,14 +44,15 @@ export async function chefMyShifts(chefId: string) {
 /** Hours buckets: to log, rejected (action needed), and the money picture. */
 export async function chefMyHours(chefId: string) {
   const rows = await db
-    .select({ h: shiftHours, s: shifts, client: clients.companyName })
+    .select({ h: shiftHours, s: shifts, client: clients.companyName, surchargeCents: chefSurchargeCents })
     .from(shiftHours)
     .innerJoin(shifts, eq(shifts.id, shiftHours.shiftId))
     .innerJoin(clients, eq(clients.id, shiftHours.clientId))
     .where(eq(shiftHours.chefId, chefId))
     .orderBy(desc(shifts.startsAt));
 
-  const eur = (rs: typeof rows) => formatEuro(rs.reduce((s, { h }) => s + computeChefAmountCents(h.workedMinutes, h.chefRateCents), 0));
+  const eur = (rs: typeof rows) =>
+    formatEuro(rs.reduce((sum, { h, surchargeCents }) => sum + computeChefAmountCents(h.workedMinutes, h.chefRateCents) + surchargeCents, 0));
   const toLog = rows.filter((r) => r.h.status === "draft");
   const rejected = rows.filter((r) => r.h.status === "client_rejected" || r.h.status === "admin_rejected");
   const inControle = rows.filter((r) => r.h.status === "submitted" || r.h.status === "client_signed");
@@ -60,7 +62,7 @@ export async function chefMyHours(chefId: string) {
     client: r.client,
     role: formatShiftRole(r.s.roleNeeded),
     when: formatDutchDateTime(r.s.startsAt),
-    status: humanStatus(r.h.status),
+    status: humanStatus(r.h.status, "chef"),
   });
   return {
     toLog: toLog.map(shape),

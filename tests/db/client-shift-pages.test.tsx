@@ -7,12 +7,15 @@ import { renderToStaticMarkup } from "react-dom/server";
 
 import ChefShiftsPage from "@/app/(chef)/chef/shifts/page";
 import ClientDashboardPage from "@/app/(client)/client/page";
+import ClientRequestsPage from "@/app/(client)/client/requests/page";
+import ClientHoursPage from "@/app/(client)/client/shifts/[shiftId]/hours/page";
 import ClientShiftHubPage from "@/app/(client)/client/shifts/[shiftId]/page";
 import ClientShiftsPage from "@/app/(client)/client/shifts/page";
 import ClientWeekPage from "@/app/(client)/client/week/page";
 import { db } from "@/lib/db/client";
-import { clientShiftChangeRequests, shifts } from "@/lib/db/schema";
+import { clientShiftChangeRequests, clientSubmissions, shifts } from "@/lib/db/schema";
 import { env } from "@/lib/env";
+import { site } from "@/lib/site";
 
 import { useDatabase } from "../_support/db";
 import { makeChef, makeClient, makeHours, makePlacement, makeShift, redirectOf, signIn } from "../_support/factories";
@@ -44,6 +47,8 @@ const list = () => read(ClientShiftsPage());
 const dashboard = () => read(ClientDashboardPage());
 const week = (startsAt: Date) =>
   read(ClientWeekPage({ searchParams: Promise.resolve({ week: startsAt.toISOString().slice(0, 10) }) }));
+const requests = (query: { ok?: string; err?: string } = {}) =>
+  read(ClientRequestsPage({ searchParams: Promise.resolve(query) }));
 const hub = (shiftId: string, query: { ok?: string; err?: string } = {}) =>
   read(ClientShiftHubPage({ params: Promise.resolve({ shiftId }), searchParams: Promise.resolve(query) }));
 
@@ -152,6 +157,71 @@ test("the role is written in words", async () => {
     assert.match(text, /Sous-chef/);
     assert.doesNotMatch(text, /sous_chef|fine_dining/);
   }
+});
+
+test("a request reads in words on the first page and in the list, with the day written out", async () => {
+  const client = await clientLogin();
+  const shift = await makeShift({ clientId: client.id, roleNeeded: "chef_de_partie" });
+  const ask = (roleRequested: string | null, dateNeeded: string | null, status: "triaged" | "rejected" = "triaged") => ({
+    source: "client_portal", externalId: crypto.randomUUID(), rawPayload: {}, clientId: client.id,
+    companyName: client.companyName, roleRequested, dateNeeded, status,
+  });
+  await db.insert(clientSubmissions).values([
+    ask("sous_chef", "2027-03-01 t/m 2027-03-04"),
+    ask("anders", "zodra het kan"),
+    ask(null, null, "rejected"),
+  ]);
+  await db.insert(clientShiftChangeRequests).values({ shiftId: shift.id, clientId: client.id, kind: "cancel", reason: "Gesloten" });
+
+  const first = await dashboard();
+  const all = await requests();
+  assert.match(first, /Sous-chef 1 maart 2027 t\/m 4 maart 2027/);
+  assert.match(all, /Sous-chef .*1 maart 2027 t\/m 4 maart 2027/);
+  assert.match(all, /Weet ik nog niet .*zodra het kan/);
+  assert.match(all, /Personeelsaanvraag .*Datum n\.t\.b\./);
+  assert.match(all, /Chef de partie/i);
+  for (const text of [first, all]) assert.doesNotMatch(text, /[a-z]_[a-z]|2027-03|\banders\b/);
+});
+
+test("a long name does not make the first page wider than a phone", async () => {
+  const client = await clientLogin();
+  const shift = await makeShift({ clientId: client.id, startsAt: new Date(Date.now() + 24 * HOUR) });
+  await makePlacement({ shiftId: shift.id, chefId: (await makeChef()).id, status: "confirmed", confirmedAt: new Date() });
+  const html = renderToStaticMarkup(await ClientDashboardPage());
+  assert.match(html, /nieuwe chef bevestigd/);
+  // A grid without columns of its own is as wide as the longest name in it.
+  for (const [, grid] of html.matchAll(/class="((?:[^" ]+ )*grid(?: [^"]*)?)"/g)) assert.match(grid!, /(^| )grid-cols-/);
+});
+
+test("where a client gets stuck, the number of the office is there to tap", async () => {
+  const client = await clientLogin();
+  await db.insert(clientSubmissions).values({
+    source: "client_portal", externalId: "1", rawPayload: {}, clientId: client.id, companyName: client.companyName, status: "rejected",
+  });
+  const call = new RegExp(`Bel ${site.phoneDisplay.replace("+", "\\+")}`);
+  const line = (text: string, from: string) => text.slice(text.indexOf(from)).slice(0, 120);
+  assert.match(line(await requests(), "Wil je weten waarom?"), call);
+  assert.match(line(await requests({ err: "wrong_status" }), "kan niet meer worden ingetrokken. Toch stoppen?"), call);
+
+  const shift = await makeShift({ clientId: client.id, startsAt: new Date(Date.now() - HOUR) });
+  assert.match(line(await hub(shift.id, { err: "closed" }), "Moet er toch iets gebeuren?"), call);
+  assert.doesNotMatch(await hub(shift.id), /Bel het kantoor|Bel ons gerust/);
+});
+
+test("a client reads what the hours ask of him, not the words of the office", async () => {
+  const client = await clientLogin();
+  const chef = await makeChef();
+  const page = async (status: "submitted" | "exported") => {
+    const startsAt = new Date(Date.now() - 10 * HOUR);
+    const shift = await makeShift({ clientId: client.id, status: "filled", startsAt });
+    const placement = await makePlacement({ shiftId: shift.id, chefId: chef.id, status: "completed" });
+    await makeHours({ placementId: placement.id, shiftId: shift.id, chefId: chef.id, clientId: client.id, status });
+    return read(ClientHoursPage({ params: Promise.resolve({ shiftId: shift.id }), searchParams: Promise.resolve({}) }));
+  };
+  assert.match(await page("submitted"), /Wacht op je akkoord/);
+  const done = await page("exported");
+  assert.match(done, /Afgerond/);
+  assert.doesNotMatch(done, /payroll|xporteerd/i);
 });
 
 test("a concept is invisible to the client", async () => {

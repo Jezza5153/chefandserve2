@@ -25,6 +25,7 @@ import { ChangeRequestModal } from "./ChangeRequestModal";
 import { CancelRequestModal } from "./CancelRequestModal";
 import { ChefAvatar } from "./ChefAvatar";
 import { ChefFeedbackForm } from "./ChefFeedbackForm";
+import { CallOffice } from "@/components/CallOffice";
 import { WhatHappensNext } from "@/components/client/WhatHappensNext";
 import { db } from "@/lib/db/client";
 import { recordAuditFromRequest } from "@/lib/audit";
@@ -328,7 +329,7 @@ export default async function ClientShiftHubPage({
   const closed = cancelled
     ? "Deze shift is geannuleerd, dus er valt niets meer te wijzigen."
     : shift.startsAt.getTime() <= Date.now()
-      ? "Deze shift is al begonnen of voorbij. Wijzigen of annuleren kan niet meer via het portaal. Bel het kantoor als er iets moet gebeuren."
+      ? "Deze shift is al begonnen of voorbij. Wijzigen of annuleren kan niet meer via het portaal. Moet er toch iets gebeuren?"
       : null;
 
   const cancelCost =
@@ -343,7 +344,7 @@ export default async function ClientShiftHubPage({
   const clientComments = commentBlocks.flat();
 
   return (
-    <div>
+    <div className="break-words">
       <div className="mb-4">
         <Link
           href="/client/shifts"
@@ -391,7 +392,7 @@ export default async function ClientShiftHubPage({
             <form action={setFavoriteChefAction} className="mt-2">
               <button
                 type="submit"
-                className="rounded-full border border-emerald-600 bg-white px-3.5 py-1.5 font-ui text-[11px] font-medium uppercase tracking-[0.12em] text-emerald-800 hover:bg-emerald-100"
+                className="min-h-11 rounded-full border border-emerald-600 bg-white px-3.5 py-1.5 font-ui text-[11px] font-medium uppercase tracking-[0.12em] text-emerald-800 hover:bg-emerald-100"
               >
                 ★ Zet deze chef als vaste favoriet
               </button>
@@ -415,13 +416,12 @@ export default async function ClientShiftHubPage({
       ) : null}
       {sp.err === "closed" && closed ? (
         <p className="mt-4 rounded border border-amber-300 bg-amber-50 px-4 py-2 text-sm text-amber-800">
-          Je verzoek is niet verstuurd. {closed}
+          Je verzoek is niet verstuurd. {closed} {cancelled ? null : <CallOffice />}
         </p>
       ) : null}
       {sp.err && sp.err !== "duplicate" && !(sp.err === "closed" && closed) ? (
         <p className="mt-4 rounded border border-burgundy/30 bg-burgundy/5 px-4 py-2 text-sm text-burgundy">
-          Er ging iets mis bij het versturen. Probeer het opnieuw of bel het
-          kantoor.
+          Er ging iets mis bij het versturen. Probeer het opnieuw. Lukt het niet? <CallOffice />
         </p>
       ) : null}
 
@@ -439,6 +439,11 @@ export default async function ClientShiftHubPage({
                 : "neutral"
           }
         />
+        {actionAllowed(label, "contact") ? (
+          <p className="mt-3 text-sm text-ink-700">
+            Vragen? <CallOffice />
+          </p>
+        ) : null}
       </div>
 
       {/* 3. Chefs */}
@@ -463,13 +468,13 @@ export default async function ClientShiftHubPage({
                     : "border-ink-200 bg-white"
                 }`}
               >
-                <div className="flex items-start justify-between gap-3">
-                  <div className="flex items-start gap-3">
+                <div className="flex flex-wrap items-start justify-between gap-3">
+                  <div className="flex min-w-0 items-start gap-3">
                     <ChefAvatar
                       photoId={photoByChef.get(p.chefId) ?? null}
                       name={chefName}
                     />
-                    <div>
+                    <div className="min-w-0 break-words">
                       <h3 className="font-serif text-lg text-ink-900">{chefName}</h3>
                       <p className="mt-0.5 text-sm text-ink-500">
                         {formatChefRole(chefVakniveau)}
@@ -572,7 +577,9 @@ export default async function ClientShiftHubPage({
           Acties
         </h2>
         {closed ? (
-          <p className="mt-3 text-sm text-ink-500">{closed}</p>
+          <p className="mt-3 text-sm text-ink-500">
+            {closed} {cancelled ? null : <CallOffice />}
+          </p>
         ) : (
           <div className="mt-3 flex flex-wrap items-start gap-2">
             <ChangeRequestModal

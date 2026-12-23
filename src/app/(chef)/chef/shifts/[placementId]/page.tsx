@@ -18,8 +18,10 @@ import { ArrivalTrust } from "./ArrivalTrust";
 import { CancelShiftSection } from "./CancelShiftSection";
 import { RejectWithReason } from "./RejectWithReason";
 import { ShiftSignals } from "./ShiftSignals";
+import { CallOffice } from "@/components/CallOffice";
+import { OfflineCopy, OfflineNotice } from "@/components/chef/OfflineCopy";
 import { arrivalTrustEnabled } from "@/lib/domain/arrival";
-import { briefingRegels } from "@/lib/domain/klant-briefing";
+import { shiftAddress } from "@/lib/domain/chef-today";
 import {
   asShiftSignalKind,
   recordShiftSignal,
@@ -39,8 +41,9 @@ import {
   shifts,
 } from "@/lib/db/schema";
 import { recordAuditFromRequest } from "@/lib/audit";
-import { MAARTEN_PHONE, tierForShift, asCancelReason } from "@/lib/cancellation-severity";
-import { formatDutchDay, formatDutchRange, formatDutchStamp } from "@/lib/dutch-time";
+import { tierForShift, asCancelReason } from "@/lib/cancellation-severity";
+import { formatDutchDateTime, formatDutchDay, formatDutchRange, formatDutchStamp } from "@/lib/dutch-time";
+import { formatEuro } from "@/lib/hours-labels";
 import { formatShiftRole, formatSegment } from "@/lib/labels";
 import { answerOffer, cancelPlacementByChef, type ChefCancelResult, type OfferResult } from "@/lib/domain/chef-response";
 import { listVisibleComments } from "@/lib/domain/comments";
@@ -150,7 +153,7 @@ async function recordSignal(formData: FormData) {
   if (!chef) redirect("/chef");
 
   const sent = await recordShiftSignal({ chefId: chef.id, placementId, kind: kind!, detail });
-  redirect(`/chef/shifts/${placementId}?${sent.ok ? "ok=signal" : "error=stale"}`);
+  redirect(`/chef/shifts/${placementId}?${sent.ok ? "ok=signal" : "error=signal"}`);
 }
 
 /* -------- server action: chef→klant preference (CHEF-PR1) ------------ */
@@ -174,12 +177,17 @@ async function setClientPref(formData: FormData) {
 
 /* -------- page ------------------------------------------------------- */
 
+/** A pill that a thumb can hit. Its own colours come on top. */
+const PILL =
+  "inline-flex min-h-11 max-w-full items-center rounded-full px-5 py-2 text-left font-ui text-[11px] font-medium uppercase tracking-[0.12em]";
+
+/** With `?offline=1` this is the copy that public/sw.js keeps on the phone: without pay and without buttons. */
 export default async function ChefShiftDetailPage({
   params,
   searchParams,
 }: {
   params: Promise<{ placementId: string }>;
-  searchParams: Promise<{ error?: string; ok?: string }>;
+  searchParams: Promise<{ error?: string; ok?: string; offline?: string }>;
 }) {
   const session = await requireAuth();
   const { locale, dict: t } = await getI18n();
@@ -253,6 +261,19 @@ export default async function ChefShiftDetailPage({
   const errorMsg = sp.error && Object.hasOwn(errors, sp.error) ? errors[sp.error as Refusal] : null;
 
   const now = new Date();
+  const live = sp.offline !== "1";
+  // Only on the phone of the chef himself, also not when somebody looks along.
+  const ownPhone = chef?.userId === session.user.id && !session.user.impersonator;
+  const offlineNotice = fill(t.shiftDetail.offline, { time: formatDutchDateTime(now, undefined, INTL_TAG[locale]) });
+  const when = formatRange(shift.startsAt, shift.endsAt, locale);
+  const address = shiftAddress(shift, client ?? { shiftAddress: null, address: null, city: null });
+  const rateCents = placement.chefRateCents ?? shift.chefRateCents;
+  const practicalLabels = t.shiftDetail.practicalLines;
+  const practical = (Object.keys(practicalLabels) as (keyof typeof practicalLabels)[]).flatMap((field) => {
+    // What this shift asks somebody to wear goes before what the client asks for in general.
+    const text = (field === "dressCodeDefault" && shift.dressCode?.trim()) || client?.[field]?.trim();
+    return text ? [{ label: practicalLabels[field], text }] : [];
+  });
   // Saying yes is no longer possible: say why, and leave only "niet beschikbaar".
   const offerClosed =
     placement.status !== "proposed"
@@ -279,10 +300,17 @@ export default async function ChefShiftDetailPage({
 
   return (
     <div>
-      <div className="mb-6">
+      {!ownPhone ? null : live ? (
+        <OfflineCopy placementId={placement.id} userId={session.user.id} seenAt={now.toISOString()} notice={offlineNotice} />
+      ) : (
+        <div data-offline-copy={session.user.id} data-label={offlineLabel(`${when} · ${client?.companyName ?? ""}`)}>
+          <OfflineNotice>{offlineNotice}</OfflineNotice>
+        </div>
+      )}
+      <div className="mb-4">
         <Link
           href="/chef"
-          className="font-ui text-[11px] uppercase tracking-[0.18em] text-burgundy hover:underline"
+          className="-my-1 inline-flex min-h-11 items-center font-ui text-[11px] uppercase tracking-[0.18em] text-burgundy hover:underline"
         >
           {t.shiftDetail.backDashboard}
         </Link>
@@ -310,6 +338,11 @@ export default async function ChefShiftDetailPage({
       </h1>
       <p className="mt-2 text-sm text-ink-700">{client?.companyName ?? "—"}</p>
 
+      {sp.error === "signal" ? (
+        <p role="alert" className="mt-4 rounded border border-burgundy/30 bg-burgundy/5 px-4 py-3 text-sm text-burgundy">
+          {t.shiftDetail.errSignal} <CallOffice locale={locale} />
+        </p>
+      ) : null}
       {errorMsg && errorMsg !== offerClosed ? (
         <p className="mt-4 rounded border border-burgundy/30 bg-burgundy/5 px-4 py-2 text-sm text-burgundy">
           {errorMsg}
@@ -318,25 +351,38 @@ export default async function ChefShiftDetailPage({
 
       {/* Shift details */}
       <div className="mt-8 grid gap-3 rounded-lg border border-ink-200 bg-white p-6">
-        <Row label={t.shiftDetail.rowWhen} value={formatRange(shift.startsAt, shift.endsAt, locale)} />
-        <Row label={t.shiftDetail.rowLocation} value={shift.location ?? shift.city ?? "—"} />
-        <Row
-          label={t.shiftDetail.rowCompensation}
-          value={
-            shift.chefRateCents
-              ? fill(t.shiftDetail.ratePerHour, { rate: (shift.chefRateCents / 100).toFixed(2) })
-              : t.shiftDetail.ratePending
-          }
-        />
+        <Row label={t.shiftDetail.rowWhen} value={when} />
+        <Row label={t.shiftDetail.rowLocation} value={address ?? "—"} />
+        {live ? (
+          <Row
+            label={t.shiftDetail.rowCompensation}
+            value={
+              rateCents
+                ? fill(t.shiftDetail.ratePerHour, { rate: formatEuro(rateCents) })
+                : t.shiftDetail.ratePending
+            }
+          />
+        ) : null}
         {/* PR-CHEF-2b: only the chef-visible channel is shown — never shift.notes. */}
         {shift.chefVisibleNotes ? (
           <Row label={t.shiftDetail.infoFromStaff} value={shift.chefVisibleNotes} />
         ) : null}
       </div>
 
-      {/* CHEF-PR3: shift brief — requirements + per-hotel non-negotiables + Bel Maarten */}
-      {(shift.dressCode ||
-        shift.languageRequired ||
+      {/* Only what the office released for chefs: the notes about a client stay in the office. */}
+      {practical.length > 0 ? (
+        <section className="mt-6 rounded-lg border border-ink-200 bg-white p-6">
+          <h2 className="font-ui text-[11px] uppercase tracking-[0.18em] text-burgundy">{t.shiftDetail.practical}</h2>
+          <div className="mt-3 grid gap-3">
+            {practical.map((line) => (
+              <Row key={line.label} label={line.label} value={line.text} />
+            ))}
+          </div>
+        </section>
+      ) : null}
+
+      {/* CHEF-PR3: shift brief — requirements + per-hotel non-negotiables */}
+      {(shift.languageRequired ||
         shift.minExperience != null ||
         shift.kitchenType ||
         shift.soloOrTeam ||
@@ -348,7 +394,6 @@ export default async function ChefShiftDetailPage({
         <section className="mt-6 rounded-lg border border-ink-200 bg-white p-6">
           <p className="font-ui text-[11px] uppercase tracking-[0.18em] text-burgundy">{t.shiftDetail.briefLabel}</p>
           <div className="mt-3 grid gap-3">
-            {shift.dressCode ? <Row label={t.shiftDetail.dressCode} value={shift.dressCode} /> : null}
             {shift.languageRequired ? <Row label={t.shiftDetail.language} value={shift.languageRequired} /> : null}
             {shift.minExperience != null ? (
               <Row label={t.shiftDetail.minExperience} value={fill(t.shiftDetail.yearsValue, { years: shift.minExperience })} />
@@ -389,38 +434,6 @@ export default async function ChefShiftDetailPage({
             </div>
           )}
 
-          {/* Praktisch — waar meld je je, waar parkeer je, wat draag je, wat neem je mee.
-              Dit stond tot nu toe alleen in de interne klantnotities: 28 van de 47 klanten
-              hadden parkeerinfo die geen enkele chef ooit zag. Alleen wat een mens
-              bewust heeft vrijgegeven komt hier terecht. */}
-          {briefingRegels({
-            arrivalInstructions: client?.arrivalInstructions ?? null,
-            parkingInfo: client?.parkingInfo ?? null,
-            dressCodeDefault: shift.dressCode ?? client?.dressCodeDefault ?? null,
-            bringAlong: client?.bringAlong ?? null,
-          }).length > 0 ? (
-            <div className="mt-4 rounded-lg border border-ink-200 bg-bg-gray/40 p-4">
-              <p className="font-ui text-[10px] uppercase tracking-[0.18em] text-burgundy">
-                Praktisch
-              </p>
-              <dl className="mt-2 space-y-2 text-sm">
-                {briefingRegels({
-                  arrivalInstructions: client?.arrivalInstructions ?? null,
-                  parkingInfo: client?.parkingInfo ?? null,
-                  // De dienst wint van de klantstandaard: een gala kan een andere kledingeis
-                  // hebben dan de gewone dienst bij dezelfde klant.
-                  dressCodeDefault: shift.dressCode ?? client?.dressCodeDefault ?? null,
-                  bringAlong: client?.bringAlong ?? null,
-                }).map((r) => (
-                  <div key={r.label}>
-                    <dt className="font-ui text-[10px] uppercase tracking-wider text-ink-500">{r.label}</dt>
-                    <dd className="text-ink-800">{r.tekst}</dd>
-                  </div>
-                ))}
-              </dl>
-            </div>
-          ) : null}
-
           {client?.nonNegotiables && client.nonNegotiables.length > 0 ? (
             <div className="mt-4">
               <p className="font-ui text-[10px] uppercase tracking-[0.18em] text-burgundy">
@@ -440,9 +453,7 @@ export default async function ChefShiftDetailPage({
 
           <p className="mt-4 text-xs text-ink-600">
             {t.shiftDetail.questionBeforeShift}{" "}
-            <a href={`tel:${MAARTEN_PHONE}`} className="font-medium text-burgundy hover:underline">
-              {fill(t.shiftDetail.cancel.callMaarten, { phone: MAARTEN_PHONE })}
-            </a>
+            <CallOffice locale={locale} />
           </p>
         </section>
       )}
@@ -452,13 +463,14 @@ export default async function ChefShiftDetailPage({
         <ContactCard
           name={client.contactName ?? client.companyName}
           phone={client.phone}
-          address={shift.location ?? `${client.address ?? ""} ${client.city ?? ""}`.trim()}
+          address={address}
           t={t}
         />
       )}
 
       {/* CHEF-PR3: Arrival Trust — on-device 1 km check in the 20 min pre-shift (dark behind flag) */}
-      {arrivalTrustEnabled() &&
+      {live &&
+        arrivalTrustEnabled() &&
         ["accepted", "confirmed"].includes(placement.status) &&
         shift.latitude != null &&
         shift.longitude != null && (
@@ -471,7 +483,8 @@ export default async function ChefShiftDetailPage({
         )}
 
       {/* CHEF-PR3: in-shift one-tap status signals — accepted/confirmed + shift not over yet */}
-      {shiftSignalsEnabled() &&
+      {live &&
+        shiftSignalsEnabled() &&
         ["accepted", "confirmed"].includes(placement.status) &&
         new Date(shift.endsAt).getTime() > Date.now() && (
           <>
@@ -485,7 +498,7 @@ export default async function ChefShiftDetailPage({
         )}
 
       {/* Decision form (proposed only) */}
-      {placement.status === "proposed" ? (
+      {live && placement.status === "proposed" ? (
         <section className="mt-8">
           <h2 className="font-serif text-xl text-ink-900">{t.shiftDetail.decisionHeading}</h2>
           <p className="mt-1 text-sm text-ink-700">{offerClosed ?? t.shiftDetail.decisionSubtext}</p>
@@ -496,7 +509,7 @@ export default async function ChefShiftDetailPage({
                 <input type="hidden" name="decision" value="accepted" />
                 <button
                   type="submit"
-                  className="rounded-full bg-emerald-600 px-5 py-2.5 font-ui text-[11px] font-medium uppercase tracking-[0.18em] text-white hover:bg-emerald-700"
+                  className={`${PILL} bg-emerald-600 text-white hover:bg-emerald-700`}
                 >
                   {t.shiftDetail.acceptYes}
                 </button>
@@ -520,7 +533,7 @@ export default async function ChefShiftDetailPage({
       )}
 
       {/* Cancel section (accepted/confirmed only) */}
-      {canCancel && (
+      {live && canCancel && (
         <CancelShiftSection
           placementId={placement.id}
           tier={tier}
@@ -529,7 +542,7 @@ export default async function ChefShiftDetailPage({
       )}
 
       {/* Post-shift return-thumb (PR-INTEL-P5) — worked-here, now past */}
-      {isPastWorked && (
+      {live && isPastWorked && (
         <ReturnSignalSection
           placementId={placement.id}
           current={placement.chefReturnSignal}
@@ -539,7 +552,7 @@ export default async function ChefShiftDetailPage({
       )}
 
       {/* CHEF-PR1: chef→klant preference (favourite / liever niet meer / alleen ...) */}
-      {canSetClientPref && client ? (
+      {live && canSetClientPref && client ? (
         <ClientPrefSection
           placementId={placement.id}
           clientId={client.id}
@@ -580,10 +593,13 @@ function Row({ label, value }: { label: string; value: string }) {
       <p className="font-ui text-[10px] uppercase tracking-[0.2em] text-ink-500">
         {label}
       </p>
-      <p className="mt-1 text-sm text-ink-900">{value}</p>
+      <p className="mt-1 whitespace-pre-wrap break-words text-sm text-ink-900">{value}</p>
     </div>
   );
 }
+
+/** public/sw.js reads this from the page as text: it holds nothing that HTML writes in another way. */
+const offlineLabel = (label: string) => encodeURIComponent(label).replaceAll("'", "%27");
 
 function formatRange(start: Date, end: Date, locale: Locale): string {
   return formatDutchRange(
@@ -633,7 +649,7 @@ function ClientPrefSection({
               <input type="hidden" name="pref" value={o.key} />
               <button
                 type="submit"
-                className={`rounded-full px-4 py-2 text-xs font-medium ${
+                className={`inline-flex min-h-11 items-center rounded-full px-4 py-2 text-xs font-medium ${
                   active
                     ? danger
                       ? "bg-burgundy text-white"
@@ -672,7 +688,7 @@ function ReturnSignalSection({
           <input type="hidden" name="signal" value="up" />
           <button
             type="submit"
-            className={`rounded-full px-5 py-2.5 font-ui text-[11px] font-medium uppercase tracking-[0.18em] ${
+            className={`${PILL} ${
               current === true
                 ? "bg-emerald-600 text-white"
                 : "border border-emerald-600/40 bg-white text-emerald-700 hover:bg-emerald-50"
@@ -686,7 +702,7 @@ function ReturnSignalSection({
           <input type="hidden" name="signal" value="down" />
           <button
             type="submit"
-            className={`rounded-full px-5 py-2.5 font-ui text-[11px] font-medium uppercase tracking-[0.18em] ${
+            className={`${PILL} ${
               current === false
                 ? "bg-burgundy text-white"
                 : "border border-burgundy/40 bg-white text-burgundy hover:bg-burgundy/5"
@@ -726,7 +742,7 @@ function ContactCard({
           <>
             <a
               href={`tel:${phone.replace(/[^+\d]/g, "")}`}
-              className="rounded-full bg-burgundy px-4 py-2 font-ui text-[10px] font-medium uppercase tracking-[0.15em] text-white hover:bg-burgundy-900"
+              className={`${PILL} bg-burgundy text-white hover:bg-burgundy-900`}
             >
               {fill(t.shiftDetail.contactCall, { phone })}
             </a>
@@ -735,7 +751,7 @@ function ContactCard({
                 href={appHref}
                 target="_blank"
                 rel="noopener noreferrer"
-                className="rounded-full border border-burgundy/40 bg-white px-4 py-2 font-ui text-[10px] font-medium uppercase tracking-[0.15em] text-burgundy hover:bg-burgundy/5"
+                className={`${PILL} border border-burgundy/40 bg-white text-burgundy hover:bg-burgundy/5`}
               >
                 {t.shiftDetail.contactWhatsApp}
               </a>
@@ -747,7 +763,7 @@ function ContactCard({
             href={`https://maps.google.com/?q=${encodeURIComponent(address)}`}
             target="_blank"
             rel="noopener noreferrer"
-            className="rounded-full border border-burgundy/40 bg-white px-4 py-2 font-ui text-[10px] font-medium uppercase tracking-[0.15em] text-burgundy hover:bg-burgundy/5"
+            className={`${PILL} border border-burgundy/40 bg-white text-burgundy hover:bg-burgundy/5`}
           >
             {t.shiftDetail.contactRoute}
           </a>

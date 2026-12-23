@@ -6,6 +6,15 @@ import postcss from "postcss";
 import type { ReactNode } from "react";
 import tailwind from "tailwindcss";
 
+import ChefCalendarPage from "@/app/(chef)/chef/calendar/page";
+import DeclaratiesPage from "@/app/(chef)/chef/declaraties/page";
+import DocumentenPage from "@/app/(chef)/chef/documenten/page";
+import ChefError from "@/app/(chef)/chef/error";
+import ChefHoursFormPage from "@/app/(chef)/chef/hours/[placementId]/page";
+import ChefHoursPage from "@/app/(chef)/chef/hours/page";
+import ChefLoading from "@/app/(chef)/chef/loading";
+import ChefHomePage from "@/app/(chef)/chef/page";
+import ChefShiftDetailPage from "@/app/(chef)/chef/shifts/[placementId]/page";
 import ChefLayout from "@/app/(chef)/layout";
 import { OnboardingWizard as ChefOnboarding } from "@/app/(chef)/chef/onboarding/OnboardingWizard";
 import { OnboardingWizard as ClientOnboarding } from "@/app/(client)/client/onboarding/OnboardingWizard";
@@ -13,13 +22,17 @@ import { AssistantWidget } from "@/components/ai/AssistantWidget";
 import { recordAiFailure } from "@/lib/ai/circuit-breaker";
 import { recordAiUsage } from "@/lib/ai/read-model/ai-usage";
 import { db } from "@/lib/db/client";
-import { businessSettings } from "@/lib/db/schema";
+import { businessSettings, chefDocuments } from "@/lib/db/schema";
 import { env } from "@/lib/env";
+import { LocaleProvider } from "@/lib/i18n/LocaleProvider";
+import { site } from "@/lib/site";
 import type { FormDTO } from "@/lib/forms/types";
 
 import tailwindConfig from "../../tailwind.config";
 import { useDatabase } from "../_support/db";
-import { chefLogin, show } from "./_chef-portal";
+import { makeChef, makeHours, makeJob } from "../_support/factories";
+import { cookieJar } from "../_support/preload";
+import { chefLogin, show, words } from "./_chef-portal";
 
 useDatabase();
 
@@ -180,4 +193,76 @@ test("the 'Meer' menu is a dialog with a name, a close button and a list that sc
   assert.match(top!, /<button[^>]*>Sluiten/);
   assert.match(top!, /max-h-\[\d+dvh\]/);
   assert.equal(list!.match(/<a /g)!.length, 11);
+});
+
+const CALL = `href="tel:${site.phone}"`;
+
+test("under every page of the chef stands the number of the office, and the way out is as high as a thumb", async (t) => {
+  await chefLogin();
+  const dutch = await chefScreen(<p>Pagina</p>, "/chef/hours");
+  assert.equal(dutch.split(CALL).length - 1, 1);
+  assert.match(words(dutch), /Pagina Vragen of haast\? Bel \+31/);
+  assert.match(dutch, /<button type="submit" class="[^"]*min-h-11[^"]*">← (<!-- -->)?Uitloggen/);
+
+  Object.assign(env, { I18N_ENABLED: "true" });
+  t.after(() => void Object.assign(env, { I18N_ENABLED: undefined }));
+  cookieJar.set("cs_locale", "en");
+  const english = words(await chefScreen(<p>Pagina</p>, "/chef/hours"));
+  assert.match(english, /Pagina Questions, or in a hurry\? Call \+31/);
+  assert.match(english, /← Log out/);
+});
+
+test("a page that fails or loads says so in the language of the chef, without the text of the failure", async (t) => {
+  const error = Object.assign(new Error('select "iban" failed for Jansen'), { digest: "2811093547" });
+  const failed = (locale: "nl" | "en", path: string) =>
+    show(<LocaleProvider locale={locale}><ChefError error={error} reset={() => {}} /></LocaleProvider>, path);
+  const dutch = await failed("nl", "/chef/hours");
+  assert.match(words(dutch), /Er ging iets mis aan onze kant .*Probeer opnieuw .*Bel \+31 .*Meldcode voor kantoor: 2811093547/);
+  assert.ok(dutch.includes('href="/chef"') && dutch.includes(CALL));
+  assert.doesNotMatch(dutch, /iban|Jansen/);
+  assert.match(words(await failed("en", "/chef/hours")), /Something went wrong on our side .*Call \+31/);
+
+  assert.match(await show(await ChefLoading()), /role="status".*Even geduld/s);
+  Object.assign(env, { I18N_ENABLED: "true" });
+  t.after(() => void Object.assign(env, { I18N_ENABLED: undefined }));
+  cookieJar.set("cs_locale", "en");
+  assert.match(words(await show(await ChefLoading())), /One moment/);
+});
+
+test("every field and button of the chef's pages is as high as a thumb", async () => {
+  const { user, chef } = await chefLogin();
+  await db.insert(chefDocuments).values({ chefId: chef.id, uploadedBy: user.id, type: "certificate", filename: "a.pdf", r2Key: "a" });
+  const now = Date.now();
+  const running = await makeJob({ shift: { location: "Achterom 2", city: "Utrecht", startsAt: new Date(now - 3600_000) }, placement: { chefId: chef.id, chefReturnSignal: true } });
+  const worked = await makeJob({ shift: { startsAt: new Date(now - 48 * 3600_000) }, placement: { chefId: chef.id, status: "completed" } });
+  const hours = { placementId: worked.placement.id, shiftId: worked.shift.id, chefId: chef.id, clientId: worked.client.id };
+  await makeHours({ ...hours, status: "submitted" });
+  await makeHours({ placementId: running.placement.id, shiftId: running.shift.id, chefId: chef.id, clientId: running.client.id, status: "draft" });
+  await makeChef();
+
+  const query = { searchParams: Promise.resolve({}) };
+  const params = (placementId: string) => ({ params: Promise.resolve({ placementId }), ...query });
+  const pages: Record<string, ReactNode> = {
+    home: await ChefHomePage(query),
+    shift: await ChefShiftDetailPage(params(worked.placement.id)),
+    hours: await ChefHoursPage(),
+    "one row of hours": await ChefHoursFormPage(params(worked.placement.id)),
+    papers: await DocumentenPage(query),
+    claims: await DeclaratiesPage(query),
+    calendar: await ChefCalendarPage(),
+  };
+  // Two blocks that other pages use too: the questions at the foot, and the address to copy.
+  const shared = /marker:hidden|id="ics-url"|Kopieer/;
+  for (const [name, page] of Object.entries(pages)) {
+    const html = await show(page, "/chef/x");
+    const parts = [...html.matchAll(/<(button|select|textarea|summary|input|a)\b([^>]*)>([^<]*)/g)]
+      .filter(([, tag, rest]) => tag !== "a" || /rounded-full/.test(rest!))
+      .filter(([all, , rest]) => !/type="(hidden|radio)"/.test(rest!) && !shared.test(all));
+    assert.ok(parts.length > 0, name);
+    for (const [all, , rest] of parts) assert.match(rest!, /class="[^"]*\b(min-h-11|h-11)\b/, `${name}: ${all}`);
+    for (const [label] of html.matchAll(/<label[^>]*>(?=<input type="radio")/g)) assert.match(label, /min-h-11/, name);
+    // A grid without columns of its own is as wide as the longest name in it, and here names are not broken off.
+    if (name !== "home") continue;
+    for (const [, grid] of html.matchAll(/class="((?:[^" ]+ )*grid(?: [^"]*)?)"/g)) assert.match(grid!, /(^| )grid-cols-/);
+  }
 });

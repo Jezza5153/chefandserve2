@@ -1,42 +1,35 @@
 /**
  * /chef/documenten — CHEF-PR7. The chef's own document area: contract, loonstroken,
  * jaaropgave, ID, certificaten. View + download (short-lived presigned R2 URLs) +
- * upload + delete, reusing the existing chef-documents domain (no new schema, no
- * invoices-lane touch). Expiry is surfaced ("verloopt binnenkort") off the existing
+ * upload + delete of an own document the office has not approved. Expiry is surfaced ("verloopt binnenkort") off the existing
  * document-expiry signals. Auth IS the lookup (session.user.id → chefs.userId).
  */
 import { eq } from "drizzle-orm";
 import { notFound, redirect } from "next/navigation";
 
+import { CallOffice } from "@/components/CallOffice";
+import { btnClass } from "@/components/forms/Fields";
 import { db } from "@/lib/db/client";
 import { chefs } from "@/lib/db/schema";
 import {
   deleteOwnChefDocument,
   listChefDocuments,
   requestChefDocumentUpload,
-  type DocumentType,
 } from "@/lib/domain/chef-documents";
 import { amsterdamDayKey, daysBetweenKeys, formatDutchDay } from "@/lib/dutch-time";
 import { getI18n } from "@/lib/i18n/server";
 import { fill, INTL_TAG } from "@/lib/i18n/locales";
 import { type Dict } from "@/lib/i18n/get-dict";
 import { requireAuth } from "@/lib/permissions";
+import { uploadProblem } from "@/lib/upload-problem";
 
 import { ChefDocUploader } from "./ChefDocUploader";
+import { UPLOAD_KINDS } from "./upload-kinds";
 
 export const metadata = { title: "Mijn documenten", robots: { index: false } };
 export const dynamic = "force-dynamic";
 
 const LABEL = "font-ui text-[11px] uppercase tracking-[0.18em] text-burgundy";
-
-const ALLOWED_UPLOAD = new Set<DocumentType>(["id_document", "certificate", "other"]);
-
-async function resolveChefId(): Promise<string> {
-  const session = await requireAuth("/chef/documenten");
-  const chef = await db.query.chefs.findFirst({ where: eq(chefs.userId, session.user.id) });
-  if (!chef) notFound();
-  return chef.id;
-}
 
 /** Server action passed to the client uploader (binds chef from session). */
 async function requestUpload(
@@ -45,14 +38,14 @@ async function requestUpload(
 ) {
   "use server";
   const session = await requireAuth();
+  const { dict: t } = await getI18n();
   const chef = await db.query.chefs.findFirst({ where: eq(chefs.userId, session.user.id) });
-  if (!chef) return { ok: false as const, error: "Geen chef-profiel." };
-  const safeType: DocumentType = ALLOWED_UPLOAD.has(type as DocumentType)
-    ? (type as DocumentType)
-    : "other";
+  if (!chef) return { ok: false as const, error: t.common.noChefProfile };
+  const problem = uploadProblem(args, t);
+  if (problem) return { ok: false as const, error: problem };
   const res = await requestChefDocumentUpload({
     chefId: chef.id,
-    type: safeType,
+    type: UPLOAD_KINDS.find((kind) => kind === type) ?? "other",
     filename: args.filename,
     mimeType: args.mimeType,
     sizeBytes: args.sizeBytes,
@@ -60,7 +53,7 @@ async function requestUpload(
   });
   return res.ok
     ? { ok: true as const, uploadUrl: res.uploadUrl, documentId: res.documentId }
-    : { ok: false as const, error: res.error };
+    : { ok: false as const, error: t.upload.unavailable };
 }
 
 async function deleteDoc(formData: FormData) {
@@ -69,8 +62,8 @@ async function deleteDoc(formData: FormData) {
   const chef = await db.query.chefs.findFirst({ where: eq(chefs.userId, session.user.id) });
   const documentId = String(formData.get("documentId") ?? "");
   if (!chef || !documentId) return;
-  await deleteOwnChefDocument({ documentId, chefId: chef.id, actingUserId: session.user.id });
-  redirect("/chef/documenten?ok=deleted");
+  const res = await deleteOwnChefDocument({ documentId, chefId: chef.id, actingUserId: session.user.id });
+  redirect(`/chef/documenten?${res.ok ? "ok=deleted" : `error=${res.reason}`}`);
 }
 
 function expiryNote(
@@ -94,12 +87,18 @@ function expiryNote(
 export default async function ChefDocumentenPage({
   searchParams,
 }: {
-  searchParams: Promise<{ ok?: string }>;
+  searchParams: Promise<{ ok?: string; error?: string }>;
 }) {
   const sp = await searchParams;
+  const session = await requireAuth("/chef/documenten");
   const { locale, dict: t } = await getI18n();
-  const chefId = await resolveChefId();
-  const docs = await listChefDocuments(chefId);
+  const chef = await db.query.chefs.findFirst({ where: eq(chefs.userId, session.user.id) });
+  if (!chef) notFound();
+  const docs = await listChefDocuments(chef.id);
+  /** The same rule as `deleteOwnChefDocument`, which decides. */
+  const mayDelete = (d: (typeof docs)[number]) => d.uploadedBy === session.user.id && !d.verifiedAt;
+  const reasons = t.documenten.notDeleted;
+  const notDeleted = sp.error && Object.hasOwn(reasons, sp.error) ? (sp.error as keyof typeof reasons) : null;
   const day = (d: Date) =>
     formatDutchDay(d, { day: "numeric", month: "short", year: "numeric" }, INTL_TAG[locale]);
 
@@ -110,8 +109,13 @@ export default async function ChefDocumentenPage({
       <p className="mt-3 max-w-prose text-sm text-ink-700">{t.documenten.intro}</p>
 
       {sp.ok === "deleted" ? (
-        <p className="mt-4 rounded-lg border border-ink-200 bg-bg-gray/50 p-3 text-sm text-ink-600">
+        <p role="status" className="mt-4 rounded-lg border border-ink-200 bg-bg-gray/50 p-3 text-sm text-ink-900">
           {t.documenten.deleted}
+        </p>
+      ) : null}
+      {notDeleted ? (
+        <p role="alert" className="mt-4 rounded-lg border border-burgundy/30 bg-burgundy/5 p-3 text-sm text-ink-900">
+          {reasons[notDeleted]} {notDeleted === "gone" ? null : <CallOffice locale={locale} />}
         </p>
       ) : null}
 
@@ -133,9 +137,9 @@ export default async function ChefDocumentenPage({
             {docs.map((d) => {
               const exp = expiryNote(d.expiresAt, t);
               return (
-                <li key={d.id} className="flex items-center justify-between gap-3 py-3 text-sm">
-                  <div className="min-w-0">
-                    <p className="truncate font-medium text-ink-900">{d.filename}</p>
+                <li key={d.id} className="py-3 text-sm">
+                  <div>
+                    <p className="break-words font-medium text-ink-900">{d.filename}</p>
                     <p className="text-xs text-ink-500">
                       {t.documenten.types[d.type as keyof Dict["documenten"]["types"]] ?? d.type} · {day(d.createdAt)}
                       {d.verifiedAt ? ` · ${t.documenten.verified}` : ""}
@@ -147,27 +151,40 @@ export default async function ChefDocumentenPage({
                       ) : null}
                     </p>
                   </div>
-                  <div className="flex shrink-0 items-center gap-3">
+                  <div className="flex flex-wrap items-start gap-x-6">
                     {d.downloadUrl ? (
                       <a
                         href={d.downloadUrl}
                         target="_blank"
                         rel="noopener noreferrer"
-                        className="font-ui text-[11px] font-medium uppercase tracking-[0.15em] text-burgundy hover:underline"
+                        className="inline-flex min-h-11 items-center text-burgundy underline underline-offset-4"
                       >
                         {t.documenten.view}
                       </a>
                     ) : null}
-                    <form action={deleteDoc}>
-                      <input type="hidden" name="documentId" value={d.id} />
-                      <button className="text-xs text-ink-400 hover:text-burgundy">{t.documenten.delete}</button>
-                    </form>
+                    {mayDelete(d) ? (
+                      <details>
+                        <summary className="flex min-h-11 cursor-pointer items-center text-ink-700 underline underline-offset-4">
+                          {t.documenten.delete}
+                        </summary>
+                        <form action={deleteDoc} className="pb-2">
+                          <input type="hidden" name="documentId" value={d.id} />
+                          <p className="text-ink-700">{t.documenten.deleteSure}</p>
+                          <button className={`${btnClass} mt-2 min-h-11`}>{t.documenten.deleteYes}</button>
+                        </form>
+                      </details>
+                    ) : null}
                   </div>
                 </li>
               );
             })}
           </ul>
         )}
+        {docs.some((d) => !mayDelete(d)) ? (
+          <p className="mt-3 text-sm text-ink-700">
+            {t.documenten.locked} <CallOffice locale={locale} />
+          </p>
+        ) : null}
       </section>
     </div>
   );

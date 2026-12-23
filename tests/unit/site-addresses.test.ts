@@ -186,11 +186,11 @@ test("a page keeps its last-changed date until somebody changes it", (t) => {
   }
 });
 
-test("the chef app keeps a copy of the portal, not of the public site", () => {
+test("the chef app answers for pages of the portal, not of the public site", () => {
   let onFetch: (event: unknown) => void = () => undefined;
   runInNewContext(readFileSync("public/sw.js", "utf8"), {
     URL,
-    caches: { open: async () => ({ put() {} }), match: async () => undefined },
+    caches: { keys: async () => [], match: async () => undefined },
     fetch: async () => new Response(),
     self: {
       location: { origin: site.url },
@@ -202,8 +202,9 @@ test("the chef app keeps a copy of the portal, not of the public site", () => {
   const handled = (path: string) => {
     let answered = false;
     onFetch({
-      request: { method: "GET", url: site.url + path },
+      request: { method: "GET", mode: "navigate", url: site.url + path },
       respondWith: () => (answered = true),
+      waitUntil() {},
     });
     return answered;
   };

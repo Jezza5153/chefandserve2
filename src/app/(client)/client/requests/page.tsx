@@ -18,9 +18,12 @@ import Link from "next/link";
 import { redirect } from "next/navigation";
 
 import {
+  RequestNextStep,
   RequestStatusBadge,
-  requestStatusNextStep,
+  requestDayWords,
+  requestRoleWords,
 } from "../_components/RequestStatusBadge";
+import { CallOffice } from "@/components/CallOffice";
 import { fieldClass } from "@/components/forms/Fields";
 import { db } from "@/lib/db/client";
 import {
@@ -31,6 +34,7 @@ import {
 } from "@/lib/db/schema";
 import { cancelClientSubmission } from "@/lib/domain/shift-change-requests";
 import { formatDutchDay } from "@/lib/dutch-time";
+import { formatShiftRole } from "@/lib/labels";
 import { requireAuth } from "@/lib/permissions";
 
 export const metadata = { title: "Mijn aanvragen", robots: { index: false } };
@@ -79,7 +83,7 @@ export default async function ClientRequestsPage({
       <div>
         <h1 className="font-serif text-3xl text-ink-900">Geen profiel gevonden</h1>
         <p className="mt-4 text-sm text-ink-700">
-          Er is nog geen klant-profiel aan je account gekoppeld. Mail het kantoor.
+          Er is nog geen klantprofiel aan je account gekoppeld. Wij zetten dat voor je goed. <CallOffice />
         </p>
       </div>
     );
@@ -116,15 +120,15 @@ export default async function ClientRequestsPage({
   const flashOk = sp.ok === "cancelled" ? "✓ Aanvraag ingetrokken." : null;
   const flashErr =
     sp.err === "wrong_status"
-      ? "Deze aanvraag is al in behandeling genomen en kan niet meer worden ingetrokken. Bel ons gerust."
+      ? "Deze aanvraag is al in behandeling genomen en kan niet meer worden ingetrokken. Toch stoppen?"
       : sp.err === "not_owner"
         ? "Deze aanvraag hoort niet bij jouw account."
         : sp.err === "no-profile"
-          ? "Geen klant-profiel gevonden."
+          ? "Geen klantprofiel gevonden."
           : null;
 
   return (
-    <div>
+    <div className="break-words">
       <p className="font-ui text-[11px] uppercase tracking-[0.18em] text-burgundy">
         Mijn aanvragen
       </p>
@@ -143,6 +147,12 @@ export default async function ClientRequestsPage({
       {flashErr ? (
         <p className="mt-4 rounded border border-burgundy/30 bg-burgundy/5 px-4 py-2 text-sm text-burgundy">
           {flashErr}
+          {sp.err === "wrong_status" ? (
+            <>
+              {" "}
+              <CallOffice />
+            </>
+          ) : null}
         </p>
       ) : null}
 
@@ -180,16 +190,16 @@ export default async function ClientRequestsPage({
                   className="rounded-lg border border-ink-200 bg-white p-4"
                 >
                   <div className="flex items-start justify-between gap-3">
-                    <div>
+                    <div className="min-w-0 break-words">
                       <p className="font-serif text-base text-ink-900">
-                        {s.roleRequested ?? "Personeelsaanvraag"}
+                        {requestRoleWords(s.roleRequested)}
                         {s.headcount ? ` · ${s.headcount} pers.` : ""}
                       </p>
                       <p className="mt-0.5 text-xs text-ink-500">
-                        {s.dateNeeded ?? "Datum n.t.b."}
+                        {requestDayWords(s.dateNeeded) || "Datum n.t.b."}
                       </p>
                       <p className="mt-1 text-xs text-ink-700">
-                        {requestStatusNextStep(s.status)}
+                        <RequestNextStep status={s.status} />
                       </p>
                       {s.convertedToShiftId ? (
                         <Link
@@ -205,7 +215,7 @@ export default async function ClientRequestsPage({
 
                   {canCancel ? (
                     <details className="mt-3">
-                      <summary className="cursor-pointer font-ui text-[10px] uppercase tracking-[0.15em] text-burgundy hover:underline">
+                      <summary className="min-h-11 cursor-pointer py-3 font-ui text-[10px] uppercase tracking-[0.15em] text-burgundy hover:underline">
                         Aanvraag intrekken
                       </summary>
                       <form action={cancelSubmission} className="mt-2">
@@ -218,7 +228,7 @@ export default async function ClientRequestsPage({
                         />
                         <button
                           type="submit"
-                          className="mt-2 rounded-full border border-red-300 bg-white px-4 py-1.5 font-ui text-[10px] font-medium uppercase tracking-[0.15em] text-red-700 hover:bg-red-50"
+                          className="mt-2 min-h-11 rounded-full border border-red-300 bg-white px-4 py-1.5 font-ui text-[10px] font-medium uppercase tracking-[0.15em] text-red-700 hover:bg-red-50"
                         >
                           Bevestig intrekken
                         </button>
@@ -245,10 +255,10 @@ export default async function ClientRequestsPage({
                 className="rounded-lg border border-ink-200 bg-white p-4"
               >
                 <div className="flex items-start justify-between gap-3">
-                  <div>
+                  <div className="min-w-0 break-words">
                     <p className="font-serif text-base text-ink-900">
                       {r.kind === "cancel" ? "Annulering" : "Wijziging"} ·{" "}
-                      {shiftRole}
+                      {formatShiftRole(shiftRole)}
                     </p>
                     <p className="mt-0.5 text-xs text-ink-500">
                       {formatDutchDay(shiftStart)}

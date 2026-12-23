@@ -12,7 +12,7 @@
  * Empty states designed (no gray voids).
  */
 
-import { and, eq, gt, gte, inArray, lt, or, sql } from "drizzle-orm";
+import { and, eq, gte, inArray, sql } from "drizzle-orm";
 import Link from "next/link";
 
 import { ActionCard, ActionRow } from "@/components/dashboard/ActionCard";
@@ -36,12 +36,15 @@ import {
   getDutchDayRange,
 } from "@/lib/dutch-time";
 import { getChefForecastEarnings } from "@/lib/domain/chef-forecast";
+import { chefToday } from "@/lib/domain/chef-today";
 import { getProfileCompleteness } from "@/lib/domain/profile-completeness";
 import { chefOpenShiftsEnabled, listOpenShiftsForChef } from "@/lib/domain/shift-interests";
 import { getChefSummaryForChef } from "@/lib/domain/ratings";
+import { chefSurchargeCents } from "@/lib/domain/surcharges";
 import { getChefWarmStatus } from "@/lib/chef-events";
 import { getChefVacationEstimate } from "@/lib/domain/chef-payments";
 import { ChefHelp } from "@/components/chef/ChefHelp";
+import { getI18n } from "@/lib/i18n/server";
 import { formatShiftRole } from "@/lib/labels";
 import { requireAuth } from "@/lib/permissions";
 import { CHEF_AVERAGE_MIN_COUNT } from "@/lib/rating-tags";
@@ -79,22 +82,8 @@ export default async function ChefHomePage({
   const now = new Date();
   const today = getDutchDayRange(now);
 
-  // Today's confirmed shifts
-  const todayShifts = await db
-    .select({ p: placements, s: shifts, clientName: clients.companyName, clientPhone: clients.phone })
-    .from(placements)
-    .innerJoin(shifts, eq(shifts.id, placements.shiftId))
-    .innerJoin(clients, eq(clients.id, shifts.clientId))
-    .where(
-      and(
-        eq(placements.chefId, chef.id),
-        inArray(placements.status, ["confirmed", "accepted"]),
-        // A shift of last night is still on until it ends.
-        or(gte(shifts.startsAt, today.startUtc), gt(shifts.endsAt, now)),
-        lt(shifts.startsAt, today.endUtc),
-      ),
-    )
-    .orderBy(shifts.startsAt);
+  const { dict: t } = await getI18n();
+  const todayShifts = await chefToday(chef.id, now);
 
   // Pending proposals
   const pendingProposals = await db
@@ -116,7 +105,7 @@ export default async function ChefHomePage({
 
   // Hours rejected (need attention)
   const hoursRejected = await db
-    .select({ h: shiftHours, s: shifts, clientName: clients.companyName })
+    .select({ h: shiftHours, s: shifts, clientName: clients.companyName, surchargeCents: chefSurchargeCents })
     .from(shiftHours)
     .innerJoin(shifts, eq(shifts.id, shiftHours.shiftId))
     .innerJoin(clients, eq(clients.id, shiftHours.clientId))
@@ -135,6 +124,7 @@ export default async function ChefHomePage({
     .select({
       workedMinutes: shiftHours.workedMinutes,
       chefRateCents: shiftHours.chefRateCents,
+      surchargeCents: chefSurchargeCents,
     })
     .from(shiftHours)
     .where(
@@ -144,7 +134,7 @@ export default async function ChefHomePage({
       ),
     );
   const approvedCents = approved.reduce(
-    (sum, r) => sum + computeChefAmountCents(r.workedMinutes, r.chefRateCents),
+    (sum, r) => sum + computeChefAmountCents(r.workedMinutes, r.chefRateCents) + r.surchargeCents,
     0,
   );
 
@@ -153,6 +143,7 @@ export default async function ChefHomePage({
     .select({
       workedMinutes: shiftHours.workedMinutes,
       chefRateCents: shiftHours.chefRateCents,
+      surchargeCents: chefSurchargeCents,
     })
     .from(shiftHours)
     .where(
@@ -162,13 +153,14 @@ export default async function ChefHomePage({
       ),
     );
   const inControleCents = inControle.reduce(
-    (sum, r) => sum + computeChefAmountCents(r.workedMinutes, r.chefRateCents),
+    (sum, r) => sum + computeChefAmountCents(r.workedMinutes, r.chefRateCents) + r.surchargeCents,
     0,
   );
 
   // "Afgekeurd" — reuse hoursRejected (client_rejected + admin_rejected).
   const rejectedCents = hoursRejected.reduce(
-    (sum, { h }) => sum + computeChefAmountCents(h.workedMinutes, h.chefRateCents),
+    (sum, { h, surchargeCents }) =>
+      sum + computeChefAmountCents(h.workedMinutes, h.chefRateCents) + surchargeCents,
     0,
   );
 
@@ -264,7 +256,7 @@ export default async function ChefHomePage({
           href="/chef/onboarding"
           className="mt-6 flex items-center justify-between gap-3 rounded-lg border-2 border-burgundy/40 bg-burgundy/5 p-5 hover:bg-burgundy/10"
         >
-          <div>
+          <div className="min-w-0">
             <p className="font-serif text-lg text-ink-900">
               {chef.onboardingStatus === "in_progress"
                 ? "Maak je onboarding af"
@@ -345,38 +337,41 @@ export default async function ChefHomePage({
             Vandaag
           </h2>
           <ul className="mt-3 space-y-3">
-            {todayShifts.map(({ p, s, clientName, clientPhone }) => (
+            {todayShifts.map(({ p, s, clientName, clientPhone, address }) => (
               <li
                 key={p.id}
                 className="rounded-lg border-2 border-burgundy/40 bg-burgundy/5 p-5"
               >
-                <h3 className="font-serif text-xl text-ink-900">
-                  {clientName}
-                </h3>
-                <p className="mt-1 text-sm text-ink-700">
-                  {formatDutchTime(s.startsAt)} – {formatDutchTime(s.endsAt)} ·{" "}
-                  {formatShiftRole(s.roleNeeded)}
-                </p>
-                {s.location ? (
-                  <p className="mt-1 text-xs text-ink-500">{s.location}</p>
+                {/* The buttons stay outside this link: a tap on "bel" must not open the page. */}
+                <Link href={`/chef/shifts/${p.id}`} className="block">
+                  <h3 className="font-serif text-xl text-ink-900 underline decoration-burgundy/40 underline-offset-4">
+                    {clientName}
+                  </h3>
+                  <p className="mt-1 text-sm text-ink-700">
+                    {formatDutchTime(s.startsAt)} – {formatDutchTime(s.endsAt)} · {formatShiftRole(s.roleNeeded)}
+                  </p>
+                  {address ? <p className="mt-1 break-words text-sm text-ink-700">{address}</p> : null}
+                </Link>
+                {p.status === "accepted" ? (
+                  <p className="mt-2 text-sm text-ink-900">{t.today.notConfirmed}</p>
                 ) : null}
                 <div className="mt-3 flex flex-wrap gap-2">
                   {clientPhone ? (
                     <a
                       href={`tel:${clientPhone.replace(/[^+\d]/g, "")}`}
-                      className="rounded-full bg-burgundy px-4 py-2 font-ui text-[10px] font-medium uppercase tracking-[0.15em] text-white hover:bg-burgundy-900"
+                      className="inline-flex min-h-11 items-center rounded-full bg-burgundy px-5 py-2 font-ui text-[11px] font-medium uppercase tracking-[0.12em] text-white hover:bg-burgundy-900"
                     >
-                      Bel klant
+                      {t.today.callClient}
                     </a>
                   ) : null}
-                  {s.location ? (
+                  {address ? (
                     <a
-                      href={`https://maps.google.com/?q=${encodeURIComponent(s.location)}`}
+                      href={`https://maps.google.com/?q=${encodeURIComponent(address)}`}
                       target="_blank"
                       rel="noopener noreferrer"
-                      className="rounded-full border border-burgundy/40 bg-white px-4 py-2 font-ui text-[10px] font-medium uppercase tracking-[0.15em] text-burgundy hover:bg-burgundy/5"
+                      className="inline-flex min-h-11 items-center rounded-full border border-burgundy/40 bg-white px-5 py-2 font-ui text-[11px] font-medium uppercase tracking-[0.12em] text-burgundy hover:bg-burgundy/5"
                     >
-                      Route openen
+                      {t.shiftDetail.contactRoute}
                     </a>
                   ) : null}
                 </div>
@@ -391,7 +386,7 @@ export default async function ChefHomePage({
         <h2 className="font-ui text-[11px] uppercase tracking-[0.18em] text-burgundy">
           Actie nodig
         </h2>
-        <div className="mt-3 grid gap-3 md:grid-cols-2">
+        <div className="mt-3 grid grid-cols-1 gap-3 md:grid-cols-2">
           {pendingProposals.length > 0 ? (
             <ActionCard
               icon="⏰"
@@ -466,7 +461,7 @@ export default async function ChefHomePage({
         <h2 className="font-ui text-[11px] uppercase tracking-[0.18em] text-burgundy">
           Geld
         </h2>
-        <div className="mt-3 grid gap-3 md:grid-cols-3">
+        <div className="mt-3 grid grid-cols-1 gap-3 md:grid-cols-3">
           <MoneyStat
             tone="primary"
             label="Te ontvangen"
@@ -554,12 +549,12 @@ export default async function ChefHomePage({
       <section className="mt-10">
         <h2 className="font-ui text-[11px] uppercase tracking-[0.18em] text-burgundy">Mijn cijfers</h2>
         <div className="mt-3 flex gap-3">
-          <div className="flex-1 rounded-lg border border-ink-200 bg-white p-4">
+          <div className="min-w-0 flex-1 break-words rounded-lg border border-ink-200 bg-white p-4">
             <p className="font-ui text-[10px] uppercase tracking-[0.18em] text-ink-500">Afgerond</p>
             <p className="mt-1 text-2xl font-semibold text-ink-900">{doneCount}</p>
             <p className="text-xs text-ink-500">{doneCount === 1 ? "dienst" : "diensten"}</p>
           </div>
-          <div className="flex-1 rounded-lg border border-ink-200 bg-white p-4">
+          <div className="min-w-0 flex-1 break-words rounded-lg border border-ink-200 bg-white p-4">
             <p className="font-ui text-[10px] uppercase tracking-[0.18em] text-ink-500">Beoordeling</p>
             {rating.hasFeedback && rating.averageRating != null ? (
               <>

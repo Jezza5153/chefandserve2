@@ -30,6 +30,8 @@ const FORMS = {
     action: "submitInvoice",
     fields: { reference: "2026-14" },
     done: "/chef/facturen?ok=submitted",
+    none: /controleer het bedrag/,
+    tooMuch: /controleer het bedrag/,
     stored: async () => (await db.select().from(chefInvoices)).map((r) => r.amountCents),
   },
   expense: {
@@ -37,6 +39,8 @@ const FORMS = {
     action: "submitExpense",
     fields: { category: "parkeren" },
     done: "/chef/declaraties?ok=expense",
+    none: /hoger is dan nul/,
+    tooMuch: /hoger dan je hier kunt aanvragen.*Bel dan kantoor/,
     stored: async () => (await db.select().from(chefExpenseClaims)).map((r) => r.amountCents),
   },
   holiday: {
@@ -44,11 +48,13 @@ const FORMS = {
     action: "submitVacation",
     fields: { note: "Graag deze maand" },
     done: "/chef/declaraties?ok=vacation",
+    none: /hoger is dan nul/,
+    tooMuch: /hoger dan je hier kunt aanvragen.*Bel dan kantoor/,
     stored: async () => (await db.select().from(chefVacationRequests)).map((r) => r.amountCents),
   },
 };
 
-for (const [name, { page, action, fields, done, stored }] of Object.entries(FORMS)) {
+for (const [name, { page, action, fields, done, none, tooMuch, stored }] of Object.entries(FORMS)) {
   const send = async (amountEuro: string) => actionOn(await page(query()), action)(null, form({ ...fields, amountEuro }));
 
   test(`${name}: an amount is stored as it was typed`, async () => {
@@ -66,9 +72,9 @@ for (const [name, { page, action, fields, done, stored }] of Object.entries(FORM
       "1.25.00": /punten en komma's/,
       "42,505": /twee cijfers/,
       "-5": /onder nul/,
-      "0": /controleer het bedrag/,
-      "": /controleer het bedrag/,
-      "900.000": /controleer het bedrag/,
+      "0": none,
+      "": none,
+      "900.000": tooMuch,
     };
     for (const [text, sentence] of Object.entries(refused)) assert.match(String(await send(text)), sentence, text);
     assert.deepEqual(await stored(), []);
