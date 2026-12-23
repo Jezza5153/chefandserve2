@@ -10,7 +10,7 @@
  * Approving names the work the invoice pays, see `./chef-invoice-check`. Only a chef who works as
  * zzp, or both ways, sends invoices: who is on the payroll would get the money twice.
  */
-import { and, desc, eq, gte, inArray, ne, notExists, sql, type SQLWrapper } from "drizzle-orm";
+import { and, desc, eq, gte, inArray, ne, sql, type SQLWrapper } from "drizzle-orm";
 
 import { db } from "@/lib/db/client";
 import { betaalbatches, betaalbatchRegels, chefInvoiceItems, chefInvoices, chefs } from "@/lib/db/schema";
@@ -18,17 +18,16 @@ import { withTx, type TxConn } from "@/lib/db/tx";
 import { recordAuditCore, recordAuditFromRequest, stampFromRequest } from "@/lib/audit";
 import { holdOpenWork, type SeenWork } from "@/lib/domain/chef-invoice-check";
 import { checkInvoice, isReason, vatProblem } from "@/lib/domain/chef-invoice-sums";
+import { sendsInvoices } from "@/lib/domain/payroll";
 import { createNotification, createNotificationsFanOut } from "@/lib/integrations";
 import { officeUserIds } from "@/lib/notifications";
+
+export { sendsInvoices };
 
 export type ChefInvoiceStatus = "concept" | "submitted" | "approved" | "paid" | "rejected";
 
 const clamp = (s: string | null | undefined, n = 500): string | null =>
   (s ?? "").trim().slice(0, n) || null;
-
-/** Who works through payroll is paid by us and sends no invoice. Nor does somebody whose type nobody filled in. */
-export const sendsInvoices = (employmentType: string | null | undefined): boolean =>
-  employmentType === "zzp" || employmentType === "both";
 
 export type CreateChefInvoiceInput = {
   chefId: string;
@@ -293,44 +292,45 @@ async function rejectOrMarkPaid(
 ): Promise<{ chefId: string } | "wrong-state" | "in-payment-batch"> {
   // reject only from 'submitted'; paid only from 'approved'.
   const from: ChefInvoiceStatus = args.decision === "paid" ? "approved" : "submitted";
-  const now = new Date();
-  const liveBatch = db
-    .select({ id: betaalbatches.id })
-    .from(betaalbatchRegels)
-    .innerJoin(betaalbatches, eq(betaalbatches.id, betaalbatchRegels.batchId))
-    .where(and(eq(betaalbatchRegels.chefInvoiceId, args.id), ne(betaalbatches.status, "cancelled")));
-  const updated = await db
-    .update(chefInvoices)
-    .set({
-      status: args.decision,
-      decidedBy: args.decidedBy,
-      decidedAt: now,
-      decisionNote: args.decision === "rejected" ? clamp(args.decisionNote) : undefined,
-      paidAt: args.decision === "paid" ? now : undefined,
-      updatedAt: now,
-    })
-    .where(
-      and(
-        eq(chefInvoices.id, args.id),
-        eq(chefInvoices.status, from),
-        args.decision === "paid" ? notExists(liveBatch) : undefined,
-      ),
-    )
-    .returning({ id: chefInvoices.id, chefId: chefInvoices.chefId });
-  if (updated.length === 0) {
-    const inBatch = args.decision === "paid" && (await liveBatch).length > 0;
-    return inBatch ? "in-payment-batch" : "wrong-state";
-  }
-
-  await recordAuditFromRequest({
+  const stamp = await stampFromRequest({
     userId: args.decidedBy,
     action: `chef_invoice.${args.decision}`,
     resource: "chef_invoices",
     resourceId: args.id,
     after: { decision: args.decision },
-  }).catch(() => {});
+  });
+  return withTx(async (tx): Promise<{ chefId: string } | "wrong-state" | "in-payment-batch"> => {
+    // A payment batch holds the invoice too, so after this lock its line is there or never comes.
+    const [invoice] = await tx
+      .select({ chefId: chefInvoices.chefId, status: chefInvoices.status })
+      .from(chefInvoices)
+      .where(eq(chefInvoices.id, args.id))
+      .for("update");
+    if (args.decision === "paid") {
+      const inBatch = await tx
+        .select({ id: betaalbatches.id })
+        .from(betaalbatchRegels)
+        .innerJoin(betaalbatches, eq(betaalbatches.id, betaalbatchRegels.batchId))
+        .where(and(eq(betaalbatchRegels.chefInvoiceId, args.id), ne(betaalbatches.status, "cancelled")));
+      if (inBatch.length > 0) return "in-payment-batch";
+    }
+    if (invoice?.status !== from) return "wrong-state";
 
-  return { chefId: updated[0]!.chefId };
+    const now = new Date();
+    await tx
+      .update(chefInvoices)
+      .set({
+        status: args.decision,
+        decidedBy: args.decidedBy,
+        decidedAt: now,
+        decisionNote: args.decision === "rejected" ? clamp(args.decisionNote) : undefined,
+        paidAt: args.decision === "paid" ? now : undefined,
+        updatedAt: now,
+      })
+      .where(eq(chefInvoices.id, args.id));
+    await recordAuditCore(stamp, tx);
+    return { chefId: invoice.chefId };
+  });
 }
 
 /** The chef reads what was decided. Never why the office paid more, and never what the client pays. */

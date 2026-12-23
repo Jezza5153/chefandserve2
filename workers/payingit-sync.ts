@@ -7,7 +7,8 @@
  * to be paid out, so:
  *   1. Selects approved hours that are in no live payroll batch. Not those of a chef who
  *      sends their own invoice: they are paid through /admin/business/betalingen. Also the
- *      corrections of hours that already went to payroll, and the approved expense claims
+ *      corrections of hours that already went to payroll, or that stand on an invoice of a
+ *      chef who sends none any more, and the approved expense claims
  *   2. Logs how many there are
  *   3. Sends the office an email summary: who, and how much together
  *   4. Audit-logs the dry-run
@@ -29,28 +30,31 @@ const euro = (cents: number) =>
 async function main() {
   log("payingit-sync start (DRY-RUN)");
 
-  // Corrections that are in no batch and on no invoice of the chef, per hours row.
+  // Corrections that are in no batch and on no invoice of the chef, per hours row. `later`: the hours
+  // themselves were paid before, and what still changes for the chef goes through payroll.
   const corrections = await sql`
     SELECT k.original_shift_hours_id AS hours_id, c.full_name AS chef_name,
            sum(coalesce(k.delta_chef_amount_cents, 0))::int AS cents,
            (array_agg(k.new_chef_surcharge_cents ORDER BY k.created_at DESC, k.id DESC))[1] AS surcharge_cents,
-           (h.status = 'exported' OR EXISTS (
-             SELECT 1 FROM payroll_batch_lines l WHERE l.shift_hours_id = h.id AND l.status <> 'void'
-           )) AS hours_in_payroll
+           (h.status = 'exported'
+             OR EXISTS (SELECT 1 FROM payroll_batch_lines l WHERE l.shift_hours_id = h.id AND l.status <> 'void')
+             OR (EXISTS (SELECT 1 FROM chef_invoice_items i WHERE i.shift_hours_id = h.id)
+                 AND coalesce(c.employment_type::text, '') NOT IN ('zzp', 'both'))
+           ) AS later
     FROM shift_hour_corrections k
     INNER JOIN shift_hours h ON h.id = k.original_shift_hours_id
     INNER JOIN chefs c ON c.id = h.chef_id
     WHERE k.status = 'approved'
       AND NOT EXISTS (SELECT 1 FROM payroll_batch_lines l WHERE l.correction_id = k.id AND l.status <> 'void')
       AND NOT EXISTS (SELECT 1 FROM chef_invoice_items i WHERE i.correction_id = k.id)
-    GROUP BY k.original_shift_hours_id, h.id, h.status, c.full_name
+    GROUP BY k.original_shift_hours_id, h.id, h.status, c.full_name, c.employment_type
     ORDER BY c.full_name, k.original_shift_hours_id
   ` as Array<{
     hours_id: string;
     chef_name: string;
     cents: number;
     surcharge_cents: number | null;
-    hours_in_payroll: boolean;
+    later: boolean;
   }>;
 
   const [claims] = await sql`
@@ -100,8 +104,7 @@ async function main() {
 
   log(`Found ${pending.length} admin-approved hours awaiting payout`);
   const waitingClaims = claims?.count ?? 0;
-  // What still has to be settled for hours that are in a batch already.
-  const later = corrections.filter((k) => k.hours_in_payroll && k.cents !== 0);
+  const later = corrections.filter((k) => k.later && k.cents !== 0);
   if (pending.length + later.length + waitingClaims === 0) {
     log("Nothing to sync — exiting");
     process.exit(0);
@@ -123,7 +126,7 @@ async function main() {
   const moreCents = later.reduce((sum, k) => sum + Math.max(0, k.cents), 0);
   const lessCents = later.reduce((sum, k) => sum + Math.min(0, k.cents), 0);
   const alsoWaiting = [
-    moreCents ? `Correcties op uren die al in een batch zitten: ${euro(moreCents)} erbij voor de chefs, dat gaat vanzelf mee.` : "",
+    moreCents ? `Correcties op uren die al in een batch zitten of op een factuur van de chef staan: ${euro(moreCents)} erbij voor de chefs, dat gaat vanzelf mee.` : "",
     lessCents ? `Te veel betaald volgens een correctie: ${euro(-lessCents)}. Dat wacht tot iemand het aanvinkt.` : "",
     waitingClaims
       ? `${waitingClaims} goedgekeurde ${waitingClaims === 1 ? "declaratie" : "declaraties"}, samen ${euro(claims!.cents)}, ${waitingClaims === 1 ? "wacht" : "wachten"} tot iemand ${waitingClaims === 1 ? "hem" : "ze"} aanvinkt.`

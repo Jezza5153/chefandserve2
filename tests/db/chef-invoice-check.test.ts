@@ -2,7 +2,7 @@
 import assert from "node:assert/strict";
 import { beforeEach, test } from "node:test";
 
-import { and, eq } from "drizzle-orm";
+import { and, eq, sql } from "drizzle-orm";
 import { createElement } from "react";
 
 import { batchAanmaken, batchAnnuleren } from "@/app/(admin)/admin/business/betalingen/actions";
@@ -17,6 +17,7 @@ import { db } from "@/lib/db/client";
 import {
   auditLog,
   betaalbatches,
+  betaalbatchRegels,
   chefExpenseClaims,
   chefInvoiceItems,
   chefInvoices,
@@ -529,6 +530,54 @@ test("rejecting tells the chef why, and keeps the work open", async () => {
   assert.equal((await openWorkOf(chef.id)).length, 1);
   asChef(chef);
   assert.match(read(await facturen()), /Het nummer ontbreekt/);
+});
+
+test("rejecting or marking paid is only done together with its line in the log", async () => {
+  const chef = await zzpChef();
+  const submitted = await sent(chef);
+  const approvedOne = await sent(chef, { status: "approved" });
+  const decide = (id: string, decision: "rejected" | "paid") => decideChefInvoice({ id, decidedBy: office.id, decision });
+  await db.execute(sql`create function no_log() returns trigger language plpgsql as $$ begin raise exception 'connection lost'; end $$`);
+  await db.execute(sql`create trigger no_log before insert on audit_log for each row execute function no_log()`);
+  try {
+    await assert.rejects(decide(submitted.id, "rejected"));
+    await assert.rejects(decide(approvedOne.id, "paid"));
+  } finally {
+    await db.execute(sql`drop function no_log() cascade`);
+  }
+  assert.deepEqual([(await invoiceOf(submitted.id)).status, (await invoiceOf(approvedOne.id)).status], ["submitted", "approved"]);
+  const bells = () => db.select().from(notifications).where(eq(notifications.userId, chef.userId!));
+  assert.deepEqual(await bells(), [], "the chef hears nothing of what did not happen");
+
+  assert.deepEqual(await decide(submitted.id, "rejected"), { ok: true });
+  assert.deepEqual(await decide(approvedOne.id, "paid"), { ok: true });
+  const paid = await invoiceOf(approvedOne.id);
+  assert.ok(paid.paidAt && paid.decidedBy === office.id);
+  assert.deepEqual(await decide(approvedOne.id, "paid"), { ok: false, reason: "wrong-state" });
+  assert.deepEqual(await decide(crypto.randomUUID(), "rejected"), { ok: false, reason: "wrong-state" });
+  const log = await db.select().from(auditLog).where(eq(auditLog.resource, "chef_invoices")).orderBy(auditLog.action);
+  assert.deepEqual(
+    log.map((line) => [line.action, line.resourceId, line.userId, line.after]),
+    [
+      ["chef_invoice.paid", approvedOne.id, office.id, { decision: "paid" }],
+      ["chef_invoice.rejected", submitted.id, office.id, { decision: "rejected" }],
+    ],
+  );
+  assert.equal((await bells()).length, 2);
+});
+
+test("an invoice that just went into a payment batch is not marked paid by hand", async () => {
+  const chef = await zzpChef();
+  const { id } = await sent(chef, { status: "approved" });
+  const [batch] = await db.insert(betaalbatches).values({ nummer: "BET-2026-0001", uitvoerDatum: "2026-11-02", aantalRegels: 1, totaalCents: 22_400 }).returning();
+  const intoBatch = (tx: TxConn) =>
+    tx.insert(betaalbatchRegels).values({
+      batchId: batch!.id, chefId: chef.id, chefInvoiceId: id, bedragCents: 22_400, omschrijving: "Uitbetaling",
+      naamSnapshot: chef.fullName, ibanEncrypted: chef.ibanEncrypted!,
+    });
+  const answer = await whileWaitingFor("chef_invoices", intoBatch, () => decideChefInvoice({ id, decidedBy: office.id, decision: "paid" }));
+  assert.deepEqual(answer, { ok: false, reason: "in-payment-batch" });
+  assert.equal((await invoiceOf(id)).status, "approved");
 });
 
 test("a chef who works through payroll by now still reads what became of an earlier invoice", async () => {

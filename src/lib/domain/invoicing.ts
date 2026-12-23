@@ -24,7 +24,7 @@
  *     indexes and the link on the receipt. Voiding a draft releases its lines (`releasedAt`).
  *   - Header + lines + audit commit ATOMICALLY (`withTx`) — never a half invoice.
  */
-import { and, asc, desc, eq, gt, gte, inArray, isNotNull, isNull, lt, lte, ne, sql, type SQLWrapper } from "drizzle-orm";
+import { and, asc, desc, eq, gt, gte, inArray, isNotNull, isNull, lt, lte, ne, not, sql, type SQLWrapper } from "drizzle-orm";
 
 import { recordAuditCore, stampFromRequest } from "@/lib/audit";
 import { db } from "@/lib/db/client";
@@ -42,12 +42,13 @@ import {
 import { withTx, type TxConn } from "@/lib/db/tx";
 import { CATEGORIE_LABEL, getDoorTeBelastenDeclaraties } from "@/lib/domain/expense-claims";
 import { isOpenDraft, recomputeInvoiceTotals, releaseLines } from "@/lib/domain/invoice-lines";
-import { getToeslagenVoorUren } from "@/lib/domain/surcharges";
+import { getToeslagenVoorUren, type BewaardeToeslag } from "@/lib/domain/surcharges";
 import { amsterdamCalendarDayUTC, amsterdamDayKey, formatDutchDay, getDutchPeriod, type DutchPeriod } from "@/lib/dutch-time";
 import { computeChefAmountCents, formatEuro } from "@/lib/hours-labels";
 import { isDraftNumber, newDraftNumber } from "@/lib/invoice-labels";
 import { clockHours, surchargeText } from "@/lib/invoice-view";
 import { formatChefRole } from "@/lib/labels";
+import { percentTekst } from "@/lib/surcharges";
 
 /** NL standard BTW rate, in basis points (21%). */
 export const VAT_RATE_BPS = 2100;
@@ -99,6 +100,18 @@ const liveInvoiceLine = and(
   isNull(invoiceLines.releasedAt),
 );
 
+/**
+ * A credit invoice took these hours back for good: they stay billed, the klant owes nothing for them,
+ * and what is corrected on them changes nothing for the klant. For a query that selects from `shiftHours`.
+ */
+export const hoursCreditedForGood = sql<boolean>`exists (
+  select 1 from invoice_lines billed
+  join invoice_lines back on back.credits_line_id = billed.id and back.released_at is null
+  join invoices credit on credit.id = back.invoice_id
+  where billed.shift_hours_id = "shift_hours"."id" and billed.kind = 'hours' and billed.released_at is null
+    and (credit.status = 'credit' or credit.issued_at is not null)
+)`;
+
 /** One line an invoice can get, with what it bills. */
 export type Billable = {
   clientId: string;
@@ -129,7 +142,8 @@ const LINE = {
 /**
  * Everything a klant still has to be billed, as the lines it becomes and in their order: final hours
  * that are on no live invoice, each with the surcharges that were stored with its approval, then
- * corrections of hours that are billed or stand in this same list, then costs to pass on.
+ * corrections of hours that are billed or stand in this same list, then costs to pass on. A surcharge
+ * that was credited for good stays away, also when its hours are billed again.
  *
  * `clientId` null: every klant. `period` only chooses the hours: a correction and a receipt go on the
  * first invoice that is made. Hours that are billed already bring nothing, so also not a surcharge
@@ -159,7 +173,7 @@ export async function collectBillable(clientId: string | null, period: DutchPeri
       ),
     )
     .orderBy(shifts.startsAt, chefs.fullName, shiftHours.id);
-  const surcharges = await getToeslagenVoorUren(hours.map((h) => h.id));
+  const surcharges = await openSurcharges(hours.map((h) => h.id));
 
   const work = hours.flatMap((h): Billable[] => {
     const { workedMinutes, rateCents, chefName } = h;
@@ -185,6 +199,28 @@ export async function collectBillable(clientId: string | null, period: DutchPeri
     ];
   });
   return [...work, ...(await openCorrections(clientId, new Set(hours.map((h) => h.id)))), ...(await openCosts(clientId))];
+}
+
+/**
+ * The surcharges that go on an invoice with these hours, which are on none now. A credit invoice that
+ * frees hours frees their surcharges too, so one that still has a live line was taken back before, for good.
+ */
+async function openSurcharges(hoursIds: string[]): Promise<Map<string, BewaardeToeslag[]>> {
+  const stored = await getToeslagenVoorUren(hoursIds);
+  if (stored.size === 0) return stored;
+  const takenBack = await db
+    .select({ hoursId: invoiceLines.shiftHoursId, description: invoiceLines.description, amountCents: invoiceLines.amountCents })
+    .from(invoiceLines)
+    .where(and(inArray(invoiceLines.shiftHoursId, [...stored.keys()]), eq(invoiceLines.kind, "surcharge"), isNull(invoiceLines.releasedAt)));
+  for (const line of takenBack) {
+    const open = stored.get(line.hoursId!)!;
+    // One night can have two surcharges with the same name and amount: a line stands for one of them.
+    const at = open.findIndex(
+      (s) => s.clientAmountCents === line.amountCents && line.description.startsWith(`${s.label} ${percentTekst(s.clientPctBps)} `),
+    );
+    if (at >= 0) open.splice(at, 1);
+  }
+  return stored;
 }
 
 /** Corrections nobody was billed for, of hours that are on a live invoice or in `withHours`. */
@@ -225,12 +261,7 @@ async function openCorrections(clientId: string | null, withHours: Set<string>):
           select 1 from invoice_lines billed
           where billed.correction_id = ${c.id} and billed.released_at is null and billed.credits_line_id is null
         )`,
-        // Hours that are taken back for good cost the klant nothing, so a change of them neither.
-        sql`not exists (
-          select 1 from invoice_lines back join invoices credit on credit.id = back.invoice_id
-          where back.credits_line_id = ${invoiceLines.id} and back.released_at is null
-            and (credit.status = 'credit' or credit.issued_at is not null)
-        )`,
+        not(hoursCreditedForGood),
       ),
     )
     .orderBy(shifts.startsAt, c.createdAt, c.id);

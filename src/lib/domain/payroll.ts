@@ -12,6 +12,8 @@
  * A correction of approved hours is a line of its own, in the same batch as the hours. Did those
  * already go to payroll? Then the difference follows them: more for the chef goes along with the
  * next batch, less waits until a person ticks it, and a chef never ends below zero in a batch.
+ * Hours on an invoice of the chef are corrected on the next one, unless the chef sends none any more:
+ * then that difference comes here too.
  *
  * An approved expense claim goes along only when a person ticks it, whatever the period.
  *
@@ -59,6 +61,12 @@ export function parsePayrollPeriod(start: string, end: string): PayrollPeriod | 
 
 const keyOfDate = (d: Date) => d.toISOString().slice(0, 10);
 
+type EmploymentType = typeof chefs.$inferSelect.employmentType;
+
+/** Who works through payroll is paid by us and sends no invoice. Nor does somebody whose type nobody filled in. */
+export const sendsInvoices = (employmentType: string | null | undefined): boolean =>
+  employmentType === "zzp" || employmentType === "both";
+
 /** One line of a batch: for hours, a correction or a claim. */
 export type PayrollLine = Pick<
   typeof payrollBatchLines.$inferInsert,
@@ -97,6 +105,8 @@ export type PayrollCorrection = {
   clientName: string;
   shiftStart: Date;
   reasons: string[];
+  /** The hours were paid with an invoice of the chef, not by payroll. */
+  onChefInvoice: boolean;
   /** Below zero: the chef got too much. In payroll that waits until a person ticks it. */
   chefCents: number;
   clientCents: number;
@@ -127,8 +137,8 @@ export const hoursInPayroll = sql<boolean>`("shift_hours"."status" = 'exported' 
   where hours_line.shift_hours_id = "shift_hours"."id" and hours_line.status <> 'void'
 ))`;
 
-/** The chef already put these hours on an invoice. For a query that selects from `shiftHours`. */
-const onChefInvoice = sql<boolean>`exists (
+/** An approved invoice of the chef names these hours. For a query that selects from `shiftHours`. */
+export const hoursOnChefInvoice = sql<boolean>`exists (
   select 1 from ${chefInvoiceItems} as invoiced where invoiced.shift_hours_id = "shift_hours"."id"
 )`;
 
@@ -145,10 +155,11 @@ async function openCorrections(conn: Conn, chefId?: string) {
       newClientSurchargeCents: shiftHourCorrections.newClientSurchargeCents,
       chefId: shiftHours.chefId,
       chefName: chefs.fullName,
+      employmentType: chefs.employmentType,
       clientName: clients.companyName,
       shiftStart: shifts.startsAt,
       hoursInPayroll,
-      onChefInvoice,
+      hoursOnChefInvoice,
     })
     .from(shiftHourCorrections)
     .innerJoin(shiftHours, eq(shiftHours.id, shiftHourCorrections.originalShiftHoursId))
@@ -170,20 +181,22 @@ async function openCorrections(conn: Conn, chefId?: string) {
 
 const sumOf = <T>(rows: T[], cents: (row: T) => number) => rows.reduce((sum, row) => sum + cents(row), 0);
 
-type OpenHours = PayrollHours & { employmentType: "payroll" | "zzp" | "both" | null };
+type OpenHours = PayrollHours & { employmentType: EmploymentType };
+type OpenCorrection = PayrollCorrection & { employmentType: EmploymentType };
 
 /**
  * The approved work nobody paid yet, each part once. A payroll batch and the check of a chef's own
  * invoice both take it from here, so they cannot disagree about what is open.
  *
  *  - `hours`: in no live batch and on no invoice, with their corrections in it.
- *  - `afterPayroll` and `afterInvoice`: corrections of hours that were paid that way before. These
- *    follow the hours, and `period` does not count for them.
+ *  - `afterPayroll` and `afterInvoice`: corrections of hours that were paid that way before, and
+ *    `period` does not count for them. The first go to payroll. The second go on the next invoice of
+ *    the chef, or to payroll as long as the chef sends none.
  */
 export async function openHours(
   { period, chefId }: { period?: PayrollPeriod; chefId?: string },
   conn: Conn = db,
-): Promise<{ hours: OpenHours[]; afterPayroll: PayrollCorrection[]; afterInvoice: PayrollCorrection[] }> {
+): Promise<{ hours: OpenHours[]; afterPayroll: OpenCorrection[]; afterInvoice: OpenCorrection[] }> {
   const startsIn = period && getDutchPeriod(keyOfDate(period.start), keyOfDate(period.end));
   const rows = await conn
     .select({
@@ -212,7 +225,7 @@ export async function openHours(
         eq(shiftHours.status, "admin_approved"),
         isNull(shiftHours.payingitExportedAt),
         isNull(payrollBatchLines.id),
-        not(onChefInvoice),
+        not(hoursOnChefInvoice),
         chefId ? eq(shiftHours.chefId, chefId) : undefined,
         startsIn ? gte(shifts.startsAt, startsIn.startUtc) : undefined,
         startsIn ? lt(shifts.startsAt, startsIn.endUtc) : undefined,
@@ -252,19 +265,21 @@ export async function openHours(
     };
   });
 
-  const afterPayroll: PayrollCorrection[] = [];
-  const afterInvoice: PayrollCorrection[] = [];
+  const afterPayroll: OpenCorrection[] = [];
+  const afterInvoice: OpenCorrection[] = [];
   for (const corrections of correctionsOf.values()) {
-    const { hoursId, chefId, chefName, clientName, shiftStart, hoursInPayroll, onChefInvoice } = corrections[0]!;
+    const { hoursId, chefId, chefName, employmentType, clientName, shiftStart, hoursInPayroll, hoursOnChefInvoice } = corrections[0]!;
     const chefCents = sumOf(corrections, (c) => c.chefDelta);
-    const follows = hoursInPayroll ? afterPayroll : onChefInvoice ? afterInvoice : null;
+    const follows = hoursInPayroll ? afterPayroll : hoursOnChefInvoice ? afterInvoice : null;
     if (!follows || chefCents === 0) continue;
     follows.push({
       hoursId,
       chefId,
       chefName,
+      employmentType,
       clientName,
       shiftStart,
+      onChefInvoice: follows === afterInvoice,
       reasons: corrections.map((c) => c.reason),
       chefCents,
       clientCents: sumOf(corrections, (c) => c.clientDelta),
@@ -274,12 +289,16 @@ export async function openHours(
   return { hours, afterPayroll, afterInvoice };
 }
 
-/** Everything that is approved and in no live batch, split by how the chef is paid. */
+/**
+ * Everything that is approved and in no live batch, split by how the chef is paid. The weekly mail of
+ * `workers/payingit-sync.ts` cannot import this and says the same in SQL: change both.
+ */
 export async function getPayrollPreview(period?: PayrollPeriod, conn: Conn = db): Promise<PayrollPreview> {
-  const { hours, afterPayroll } = await openHours({ period }, conn);
-  const preview: PayrollPreview = { included: [], toChoose: [], ownInvoice: [], corrections: afterPayroll, claims: [] };
+  const { hours, afterPayroll, afterInvoice } = await openHours({ period }, conn);
+  const corrections = [...afterPayroll, ...afterInvoice.filter((c) => !sendsInvoices(c.employmentType))];
+  const preview: PayrollPreview = { included: [], toChoose: [], ownInvoice: [], corrections, claims: [] };
   for (const h of hours) {
-    // An unknown type goes along: only `zzp` and `both` can send an invoice in the portal.
+    // An unknown type goes along: that chef sends no invoice.
     const group = h.employmentType === "zzp" ? "ownInvoice" : h.employmentType === "both" ? "toChoose" : "included";
     preview[group].push(h);
   }

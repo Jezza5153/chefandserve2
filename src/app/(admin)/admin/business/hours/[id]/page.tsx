@@ -36,7 +36,8 @@ import {
   type CorrectionSaved,
   type CurrentHours,
 } from "@/lib/domain/hours-corrections";
-import { hoursInPayroll } from "@/lib/domain/payroll";
+import { hoursCreditedForGood } from "@/lib/domain/invoicing";
+import { hoursInPayroll, hoursOnChefInvoice, openHours, sendsInvoices } from "@/lib/domain/payroll";
 import { berekenToeslagenVoorUren, getToeslagenVoorUren } from "@/lib/domain/surcharges";
 import {
   chefInvoiceItems,
@@ -76,6 +77,8 @@ async function loadFull(id: string) {
       chefName: chefs.fullName,
       employmentType: chefs.employmentType,
       inPayroll: hoursInPayroll,
+      onChefInvoice: hoursOnChefInvoice,
+      creditedForGood: hoursCreditedForGood,
       clientName: clients.companyName,
       shiftStart: shifts.startsAt,
       shiftEnd: shifts.endsAt,
@@ -91,9 +94,37 @@ async function loadFull(id: string) {
   return row;
 }
 
-/** The chef bills these hours. Hours that went to payroll stay there, also when the chef sends invoices now. */
-const billedByChef = (row: { employmentType: string | null; inPayroll: boolean }) =>
-  row.employmentType === "zzp" && !row.inPayroll;
+/** What decides where the difference of a correction goes. */
+type PaidSoFar = {
+  employmentType: string | null;
+  inPayroll: boolean;
+  onChefInvoice: boolean;
+  /** The client got these hours back for good, on a credit invoice. */
+  creditedForGood: boolean;
+};
+
+/**
+ * How a change of these hours reaches the chef, as `getPayrollPreview` and the check of a chef's invoice
+ * decide it. Hours that went to payroll stay there, also when the chef sends invoices now.
+ */
+function chefGetsIt({ employmentType, inPayroll, onChefInvoice }: PaidSoFar): "payroll" | "next-invoice" | "own-invoice" | "with-hours" {
+  if (inPayroll) return "payroll";
+  if (onChefInvoice) return sendsInvoices(employmentType) ? "next-invoice" : "payroll";
+  return employmentType === "zzp" ? "own-invoice" : "with-hours";
+}
+
+const NOT_SETTLED = {
+  payroll: "nog niet in een payroll-batch.",
+  "next-invoice": "nog niet verrekend, de chef stuurt zelf een factuur.",
+  "own-invoice": "de chef stuurt zelf een factuur.",
+  "with-hours": "nog niet in een payroll-batch.",
+};
+
+/** What earlier corrections still change for the chef. Payroll settles a new one together with those. */
+async function stillOpenForChef({ id, chefId }: { id: string; chefId: string }): Promise<number> {
+  const { afterPayroll, afterInvoice } = await openHours({ chefId });
+  return [...afterPayroll, ...afterInvoice].find((c) => c.hoursId === id)?.chefCents ?? 0;
+}
 
 /** Which of these corrections stand on an invoice of the chef that is approved. */
 async function approvedOnChefInvoice(correctionIds: string[]): Promise<Set<string | null>> {
@@ -247,7 +278,7 @@ async function correctHours(_previous: CorrectionAnswer, formData: FormData): Pr
 
   const worked = await previewCorrection(change);
   if (!worked.ok) return refuse(CORRECTION_REFUSED[worked.reason]);
-  const shown = previewText(worked.preview, row);
+  const shown = previewText(worked.preview, row, await stillOpenForChef(row.h));
   if (typed.text("step") !== "save") return { error: null, preview: shown };
 
   const result = await correctApprovedHours({
@@ -288,7 +319,8 @@ async function voidHours(_previous: string | null, formData: FormData): Promise<
 
   if (result.reason === "reason-too-short") return "Geef een reden van minimaal 3 tekens waarom de uren vervallen.";
   const claim = await findHoursClaim(id);
-  return claim ? `De uren zijn niet vervallen. ${claimText(claim)}` : approvalRefusedText("stale");
+  const row = await loadFull(id);
+  return claim && row ? `De uren zijn niet vervallen. ${claimText(claim, row)}` : approvalRefusedText("stale");
 }
 
 /* -------- page --------------------------------------------------------- */
@@ -451,16 +483,16 @@ export default async function AdminHoursDetailPage({
                       ? "zit in een payroll-batch."
                       : onChefInvoice.has(c.id)
                         ? "staat op een goedgekeurde factuur van de chef."
-                        : billedByChef(ctx)
-                          ? "de chef stuurt zelf een factuur."
-                          : "nog niet in een payroll-batch."}
+                        : NOT_SETTLED[chefGetsIt(ctx)]}
                 </p>
                 <p className="mt-1">
                   Verschil voor de klant {formatEuro(c.clientDeltaCents)}:{" "}
                   {c.clientDeltaCents === 0
                     ? "niets te verrekenen."
                     : !c.invoiceNumber
-                      ? "nog niet op een factuur."
+                      ? ctx.creditedForGood
+                        ? "komt niet op een factuur, want deze uren zijn definitief gecrediteerd."
+                        : "nog niet op een factuur."
                       : isDraftNumber(c.invoiceNumber)
                         ? "staat op een conceptfactuur."
                         : `staat op factuur ${c.invoiceNumber}.`}
@@ -552,7 +584,7 @@ export default async function AdminHoursDetailPage({
           {/* Void (any status except exported/void). */}
           {claim ? (
             <p className="text-sm text-ink-700">
-              {claimText(claim)}{" "}
+              {claimText(claim, ctx)}{" "}
               {mayOpenInvoice && claim.kind === "invoice" ? (
                 <Link href={`/admin/business/invoices/${claim.invoiceId}`} className="text-burgundy underline">
                   Open de factuur
@@ -592,7 +624,8 @@ async function surchargeText(now: CurrentHours, open: boolean): Promise<string |
 /** What a correction does, for the person who is about to record it. */
 function previewText(
   { before, after, chefDeltaCents, clientDeltaCents, rulesChanged }: CorrectionPreview,
-  hours: { employmentType: string | null; inPayroll: boolean },
+  hours: PaidSoFar,
+  stillOpenCents: number,
 ): NonNullable<NonNullable<CorrectionAnswer>["preview"]> {
   const time = (f: typeof after) =>
     f.workedMinutes === 0 ? "niet gewerkt" : `${formatDutchTime(f.startedAt)} – ${formatDutchTime(f.endedAt)}`;
@@ -606,13 +639,15 @@ function previewText(
     row("Toeslag chef", (f) => formatEuro(f.chefSurchargeCents)),
     row("Toeslag klant", (f) => formatEuro(f.clientSurchargeCents)),
   ].filter((r) => r.was !== r.becomes);
-  const settledHow = billedByChef(hours)
-    ? "Deze chef stuurt zelf een factuur. Spreek af dat het bedrag daarop klopt."
-    : !hours.inPayroll
-      ? "De uren zitten nog in geen payroll-batch. Het verschil gaat vanzelf met de uren mee."
-      : chefDeltaCents > 0
-        ? "Dat gaat mee met de eerstvolgende payroll-batch."
-        : "De uren zitten al in een payroll-batch. Is er te veel betaald, dan wacht dat bij Payroll tot iemand het aanvinkt.";
+  const settledHow = {
+    payroll:
+      chefDeltaCents + stillOpenCents > 0
+        ? `Dat gaat mee met de eerstvolgende payroll-batch${hours.inPayroll ? "" : ", want deze chef stuurt nu geen facturen meer"}.`
+        : `${hours.inPayroll ? "De uren zitten al in een payroll-batch." : "De uren staan op een goedgekeurde factuur, maar deze chef stuurt nu geen facturen meer."} Is er te veel betaald, dan wacht dat bij Payroll tot iemand het aanvinkt.`,
+    "next-invoice": "Het verschil staat klaar bij de volgende factuur van deze chef.",
+    "own-invoice": "Deze chef stuurt zelf een factuur. Spreek af dat het bedrag daarop klopt.",
+    "with-hours": "De uren zitten nog in geen payroll-batch. Het verschil gaat vanzelf met de uren mee.",
+  }[chefGetsIt(hours)];
   const forChef =
     chefDeltaCents === 0
       ? "Voor de chef verandert er niets aan het bedrag."
@@ -627,7 +662,11 @@ function previewText(
       forChef,
       clientDeltaCents === 0
         ? "Voor de klant verandert er niets aan het bedrag."
-        : `Verschil voor de klant: ${formatEuro(clientDeltaCents)}. Dat komt op de eerstvolgende factuur.`,
+        : `Verschil voor de klant: ${formatEuro(clientDeltaCents)}. ${
+            hours.creditedForGood
+              ? "Dat komt niet op een factuur: deze uren zijn definitief gecrediteerd en de klant betaalt ze niet. Moet de klant toch iets betalen, zet dat dan zelf als regel op een conceptfactuur."
+              : "Dat komt op de eerstvolgende factuur."
+          }`,
       ...(rulesChanged
         ? ["De toeslagregels zijn veranderd sinds deze uren zijn goedgekeurd. De nieuwe bedragen zijn met de regels van nu."]
         : []),
@@ -638,9 +677,10 @@ function previewText(
 }
 
 /** Why these hours cannot be voided, and what to do first. */
-function claimText(claim: HoursClaim): string {
+function claimText(claim: HoursClaim, hours: PaidSoFar): string {
   if (claim.kind === "chef-invoice") {
-    return "Deze uren staan op een goedgekeurde factuur van de chef. Corrigeer de uren, dan wordt het verschil met de volgende factuur verrekend.";
+    const how = chefGetsIt(hours).endsWith("-invoice") ? "met de volgende factuur" : "via Payroll";
+    return `Deze uren staan op een goedgekeurde factuur van de chef. Corrigeer de uren, dan wordt het verschil ${how} verrekend.`;
   }
   if (claim.kind === "payroll") {
     return claim.cancellable
@@ -649,7 +689,9 @@ function claimText(claim: HoursClaim): string {
   }
   return claim.cancellable
     ? "Deze uren staan op een conceptfactuur. Annuleer eerst dat concept, daarna kun je de uren laten vervallen."
-    : `Deze uren staan op factuur ${claim.number} en die staat vast. Klopt er iets niet: corrigeer de uren of maak een creditfactuur.`;
+    : hours.creditedForGood
+      ? "Deze uren zijn definitief gecrediteerd: de klant betaalt ze niet. Voor de chef kun je ze nog corrigeren."
+      : `Deze uren staan op factuur ${claim.number} en die staat vast. Klopt er iets niet: corrigeer de uren of maak een creditfactuur.`;
 }
 
 function Row({ label, value, bold }: { label: string; value: string; bold?: boolean }) {

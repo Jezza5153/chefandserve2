@@ -218,7 +218,8 @@ export default async function PayrollPage({
             <div>
               <p>
                 Gaat ook mee: {more.length === 1 ? "een correctie" : `${more.length} correcties`} van uren die al
-                in een batch zitten. Er komt {formatEuro(more.reduce((sum, c) => sum + c.chefCents, 0))} bij.
+                in een batch zitten of op een factuur van de chef staan. Er komt{" "}
+                {formatEuro(more.reduce((sum, c) => sum + c.chefCents, 0))} bij.
               </p>
               <ul className="mt-2 space-y-1">
                 {more.map((c) => (
@@ -232,10 +233,10 @@ export default async function PayrollPage({
             <fieldset className="rounded border border-amber-300 bg-amber-50/60 p-3">
               <legend className="px-1 font-medium text-ink-900">Te veel betaald</legend>
               <p>
-                Deze uren zitten al in een batch en zijn daarna naar beneden gecorrigeerd. Is die batch nog een
-                concept, annuleer hem dan en maak een nieuwe: dan klopt het bedrag meteen. Is er al uitbetaald,
-                spreek het dan eerst af met de chef en vink aan wat er in deze batch af mag. Een chef komt in een
-                batch nooit onder nul.
+                Deze uren zitten al in een batch of staan op een factuur van de chef, en zijn daarna naar beneden
+                gecorrigeerd. Is die batch nog een concept, annuleer hem dan en maak een nieuwe: dan klopt het
+                bedrag meteen. Is er al uitbetaald, spreek het dan eerst af met de chef en vink aan wat er in deze
+                batch af mag. Een chef komt in een batch nooit onder nul.
               </p>
               <ul className="mt-2 space-y-1">
                 {less.map((c) => (
@@ -425,7 +426,16 @@ function describe(h: PayrollHours): string {
 }
 
 const describeCorrection = (c: PayrollCorrection) =>
-  [c.chefName, `dienst van ${formatDate(c.shiftStart)}`, c.clientName, formatEuro(c.chefCents), c.reasons.join(" / ")].join(" · ");
+  [
+    c.chefName,
+    `dienst van ${formatDate(c.shiftStart)}`,
+    c.clientName,
+    formatEuro(c.chefCents),
+    c.onChefInvoice ? "uren staan op een factuur van de chef, die nu geen facturen meer stuurt" : null,
+    c.reasons.join(" / "),
+  ]
+    .filter(Boolean)
+    .join(" · ");
 
 const describeClaim = (c: OpenClaim) =>
   [

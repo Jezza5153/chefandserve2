@@ -4,9 +4,15 @@ import { createRequire } from "node:module";
 import { join } from "node:path";
 import { test, type TestContext } from "node:test";
 
+import { eq } from "drizzle-orm";
+
+import PayrollPage from "@/app/(admin)/admin/business/payroll/page";
 import { db } from "@/lib/db/client";
 import {
   chefExpenseClaims,
+  chefInvoiceItems,
+  chefInvoices,
+  chefs,
   payrollBatches,
   payrollBatchLines,
   shiftHourCorrections,
@@ -17,9 +23,9 @@ import { getPayrollPreview } from "@/lib/domain/payroll";
 import { formatEuro } from "@/lib/hours-labels";
 
 import { useDatabase } from "../_support/db";
-import { makeChef, makeHours, makeJob, makePlacement } from "../_support/factories";
+import { makeChef, makeHours, makeJob, makePlacement, signIn } from "../_support/factories";
 import { mails, stubModule } from "../_support/preload";
-import { textOf } from "./_hours";
+import { read, textOf } from "./_hours";
 
 useDatabase();
 stubModule("dotenv", { config: () => ({}) });
@@ -117,7 +123,7 @@ test("corrections and claims are in the mail as on the payroll page", async (t) 
 
   const mail = await sendTheMail(t);
   assert.match(mail, /Samen € 210,00 voor de chefs\./);
-  assert.match(mail, /al in een batch zitten: € 7,00 erbij voor de chefs/);
+  assert.match(mail, /al in een batch zitten of op een factuur van de chef staan: € 7,00 erbij voor de chefs/);
   assert.match(mail, /Te veel betaald volgens een correctie: € 15,00\. Dat wacht tot iemand het aanvinkt/);
   assert.match(mail, /2 goedgekeurde declaraties, samen € 20,50, wachten tot iemand ze aanvinkt/);
 });
@@ -126,4 +132,41 @@ test("a claim alone is reason enough for the mail", async (t) => {
   process.env.MAARTEN_EMAIL = "owner@test.invalid";
   await claim((await makeChef()).id, 1250);
   assert.match(await sendTheMail(t), /1 goedgekeurde declaratie, samen € 12,50, wacht tot iemand hem aanvinkt/);
+});
+
+test("hours on an invoice of a chef who sends none any more: the page and the mail have the same difference", async (t) => {
+  const hoursOf = await crew();
+  const invoiced = async (name: string, now: EmploymentType | null, ...cents: number[]) => {
+    const hours = await hoursOf(name, "zzp");
+    const [invoice] = await db.insert(chefInvoices).values({ chefId: hours.chefId, amountCents: 22_400, status: "approved" }).returning();
+    await db.insert(chefInvoiceItems).values({ chefInvoiceId: invoice!.id, shiftHoursId: hours.id, amountCents: 22_400 });
+    for (const amount of cents) await correction(hours.id, amount);
+    await db.update(chefs).set({ employmentType: now }).where(eq(chefs.id, hours.chefId));
+    return { hours, invoice: invoice! };
+  };
+  await invoiced("Nu In Loondienst", "payroll", 1_400);
+  await invoiced("Geen Type Meer", null, 250);
+  await invoiced("Kreeg Te Veel", "payroll", -900, 200);
+  await invoiced("Weer Gelijk", "payroll", -100, 100);
+  // These two send invoices, so the difference waits for the next one.
+  await invoiced("Nog Zzp", "zzp", 5_000);
+  await invoiced("Werkt Beide Kanten", "both", 5_000);
+  // Settled on a later invoice already.
+  const settled = await invoiced("Al Verrekend", "payroll", 5_000);
+  const [paid] = await db.select().from(shiftHourCorrections).where(eq(shiftHourCorrections.originalShiftHoursId, settled.hours.id));
+  await db.insert(chefInvoiceItems).values({ chefInvoiceId: settled.invoice.id, correctionId: paid!.id, amountCents: 5_000 });
+  const inBatch = await hoursOf("Al Mee", "payroll", { status: "exported" });
+  await correction(inBatch.id, 300);
+
+  await signIn({ role: "owner" });
+  const page = read(await PayrollPage({ searchParams: Promise.resolve({}) }));
+  assert.match(page, /3 correcties van uren die al in een batch zitten of op een factuur van de chef staan\. Er komt € 19,50 bij\./);
+  assert.match(page, /Nu In Loondienst · .* € 14,00 · uren staan op een factuur van de chef, die nu geen facturen meer stuurt · Eerder klaar/);
+  assert.match(page, /Te veel betaald .*Kreeg Te Veel · .* · € -7,00/);
+  assert.doesNotMatch(page, /Nog Zzp|Werkt Beide Kanten|Al Verrekend|Weer Gelijk/);
+
+  const mail = await sendTheMail(t);
+  assert.match(mail, /op een factuur van de chef staan: € 19,50 erbij voor de chefs/);
+  assert.match(mail, /Te veel betaald volgens een correctie: € 7,00\./);
+  assert.match(mail, /^.* 0 goedgekeurde uren-regels wachten/);
 });

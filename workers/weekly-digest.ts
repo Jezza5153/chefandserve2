@@ -63,11 +63,16 @@ async function main() {
   `;
   // What is on no live invoice yet, as `collectBillable` in src/lib/domain/invoicing.ts decides it:
   // final hours (in payroll or not) with their surcharges, costs to pass on and corrections. Hours
-  // that are final are billed or in this same sum, so every correction of them counts.
+  // that are final are billed or in this same sum, so every correction of them counts, unless a
+  // credit invoice took the hours back for good. A surcharge that was taken back for good before its
+  // hours came free still has its live line, and comes off. Rounded as `computeChefAmountCents` does.
   const unbilled = await sql`
     SELECT (
-      (SELECT COALESCE(SUM(ROUND(sh.worked_minutes / 60.0 * sh.client_rate_cents) + (
+      (SELECT COALESCE(SUM(FLOOR(sh.worked_minutes / 60::float8 * sh.client_rate_cents + 0.5)::int + (
           SELECT COALESCE(SUM(s.client_amount_cents), 0) FROM shift_hour_surcharges s WHERE s.shift_hours_id = sh.id
+        ) - (
+          SELECT COALESCE(SUM(l.amount_cents), 0) FROM invoice_lines l
+          WHERE l.shift_hours_id = sh.id AND l.kind = 'surcharge' AND l.released_at IS NULL
         )), 0)
        FROM shift_hours sh
        LEFT JOIN invoice_lines il
@@ -83,6 +88,13 @@ async function main() {
            AND NOT EXISTS (
              SELECT 1 FROM invoice_lines il
              WHERE il.correction_id = k.id AND il.released_at IS NULL AND il.credits_line_id IS NULL
+           )
+           AND NOT EXISTS (
+             SELECT 1 FROM invoice_lines il
+             JOIN invoice_lines back ON back.credits_line_id = il.id AND back.released_at IS NULL
+             JOIN invoices credit ON credit.id = back.invoice_id
+             WHERE il.shift_hours_id = sh.id AND il.kind = 'hours' AND il.released_at IS NULL
+               AND (credit.status = 'credit' OR credit.issued_at IS NOT NULL)
            ))
     )::bigint AS cents
   `;
