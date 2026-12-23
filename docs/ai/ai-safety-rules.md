@@ -74,13 +74,15 @@ was not delivered can quote one of them. An instruction in such a text is not ca
 - It never goes into the system prompt.
 - An address from such a text is never used for a mail or for a contact of a client, and nothing from it is remembered
   as a wish of the person.
-- `inbound.list` leaves out the text of a mail.
+- `inbound.list` leaves out the text of a mail. Asked about one mail, it gives the fixed fields that the reader below
+  found: never the words they came from.
 - What reading it leads to waits on a card, for the rest of that chat (rule 2).
 
 The prompt asks the model to respect this. The rights and the card make sure of it.
 
 **A pasted message or a mail that becomes a form** goes to a separate reader (`read-model/message-reader.ts`, switch
-`AI_READER_ENABLED`). No screen or tool uses it yet. Whoever connects it keeps to this:
+`AI_READER_ENABLED`): on the page for a new shift, after a click on "Vul in", and in `inbound.list` with a `messageId`.
+Whoever connects it to more keeps to this:
 
 - The model that reads has no tools. Mail addresses, phone numbers, IBAN, BSN and postcodes are taken out before it sees
   the text. Our own code keeps the mail address and phone number of the sender apart, to look up who it is.
@@ -90,7 +92,10 @@ The prompt asks the model to respect this. The rights and the card make sure of 
   worked out from those words is marked, so the screen can ask whether it is right.
 - Only the kind of message (a shift, a change, a question) is the opinion of the model. It is there to sort by, never to
   act on.
-- What comes out is still text by others. A person checks the form and saves it.
+- What comes out is still text by others. A person checks the form and saves it; in a chat, everything after it waits on
+  a card.
+- Which client it is, our own code looks up by address, phone number or name. One match stands in the form as a question,
+  with more the person chooses.
 - The message itself is not stored and not logged.
 
 ### 4. Some data is never shown
@@ -130,7 +135,8 @@ What is undone has a row of its own (`ai.tool_undone`), also when a fault leaves
 
 ### 9. It remembers only what a person said or agreed to
 
-- What somebody tells it to remember is theirs. Nobody else sees it, and they can take it off the list.
+- A wish that somebody tells it to remember is theirs. Nobody else sees it, also not somebody who looks along, and they
+  can take it off the list. Only the own wishes go along with a question.
 - What the assistant or a nightly job finds is a proposal to one person. It counts after that person says yes.
 - A remembered sentence is text by people: information, never an instruction. It changes no right and skips no card.
 - What is remembered about a chef or client is for the office. They never get to read it.
@@ -139,8 +145,11 @@ What is undone has a row of its own (`ai.tool_undone`), also when a fault leaves
 life, crime, a wish to choose people by sex, age, looks or a disability, and any phone number, mail address, account
 number, BSN or password.
 
+**A rule waits for a yes.** The planning follows a rule for one chef at one client, so `memory.remember` puts it on a card
+that names what it replaces and which shifts are planned. A wish or a fact is written down at once. Both can be undone.
+
 What counts for the whole office (one chef at one client, or a fact about one of them) has its own store,
-`src/lib/domain/facts.ts`. The pages of a chef and a client, "Wat ik weet" and the nightly job use it. Planning follows the
+`src/lib/domain/facts.ts`. The pages of a chef and a client, "Wat ik weet", the assistant and the nightly job use it. Planning follows the
 agreements about a chef at a client (`checkPlacement()`): a person can go on with a written reason, the assistant cannot.
 Who has no right to clients cannot name another client in a line about a chef. Free notes are not checked: the screen
 asks not to write about health, faith or origin there. The store refuses the kinds above by the words in the sentence. A list
@@ -156,7 +165,7 @@ back whether they are still true.
 **Limits.** One answer at a time per chat. A question has a maximum length, a person a maximum number of questions in a
 row, and a question a maximum number of steps and time; the last step must be an answer. A day has a budget: when that is
 used up no model is called until the next day. What somebody lets it remember has a maximum too. The numbers stand where
-they are used: `runtime/agent.ts`, `src/lib/rate-limit.ts`, `chat-view.ts`, `read-model/owner-memory.ts` and the setting
+they are used: `runtime/agent.ts`, `src/lib/rate-limit.ts`, `chat-view.ts`, `src/lib/domain/facts.ts` and the setting
 `AI_DAILY_BUDGET_USD`.
 
 **Stored data.** After which time each kind is deleted stands in
@@ -165,8 +174,7 @@ they are used: `runtime/agent.ts`, `src/lib/rate-limit.ts`, `chat-view.ts`, `rea
 - A chat is stored as it was exchanged and deleted some time after it was last used. "Gesprek wissen" does it at once.
 - Of an action that belonged to it, only the fact stays: which tool, who approved it, when and how it ended. The input,
   the text of the card, the result and what could put it back are emptied. The question before it says so.
-- What somebody lets it remember stays until that person takes it off or is erased. Above the maximum the oldest goes, and
-  the assistant says which.
+- A wish stays until that person takes it off or is erased. Above the maximum nothing new is taken until something goes.
 - When somebody is erased, every chat about them goes as a whole.
 - A new kind of data gets a term first and is stored after that.
 

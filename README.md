@@ -6,7 +6,7 @@ Premium horeca uitzendbureau Amsterdam. Marketing site + operations platform on 
 >
 > **Strategic 12-week roadmap:** [`ROADMAP.md`](./ROADMAP.md)
 >
-> **The AI layer:** [`AI.md`](./AI.md) — how the assistant actually works: agent loop, tools, confirm gate, RAG, proactive jobs, known gaps.
+> **The AI layer:** [`AI.md`](./AI.md) — how the assistant actually works: agent loop, tools, confirm gate, search in notes, proactive jobs, known gaps.
 
 **Staging:** https://chefandserve2.vercel.app
 **Production (post-launch):** https://chefandserve.nl (marketing) + https://app.chefandserve.nl (admin/portal)

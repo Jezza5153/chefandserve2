@@ -10,7 +10,6 @@ All of these need `chefs.read`, unless the row says otherwise.
 | Tool | For |
 | --- | --- |
 | `chefs.find` | By name or by hard demands. Says which demand it could not filter on |
-| `chefs.semantic_search` | By the meaning of a description. Needs the search index |
 | `chefs.dossier` | Needs `chefs.write`, as the page of the chef. Everything the office wrote down about one chef. "Wie is X" starts here. Says how many notes there are, how many of them it shows and how old the newest is. A long text ends with "(ingekort)"; the rest stands on the page of the chef |
 | `chefs.intel_snapshot` | The owner's own verdict and measured patterns of one chef |
 | `chefs.work_summary` | Hours, shifts and reliability of one chef |
@@ -51,7 +50,8 @@ Ratings: [rating-tools.md](rating-tools.md).
 
 - When no chef is named, `onboarding.request_missing` goes to every active chef who still misses something, and
   `chefs.send_availability_reminder` to every active chef with a login and a mail address. The card shows all
-  receivers and asks a second time when there are more than five.
+  receivers and asks a second time when there are more than five. `onboarding.request_missing` then skips whoever was
+  asked for data in the past week, and names them. With one chef the card says when that chef was last asked.
 - `chefs.request_profile_data` and `onboarding.request_missing` mail a link to a page behind the login. A chef who cannot
   log in yet gets no mail, and the answer says so. A copy of an ID that waits for a check by the office is not asked for
   again. An ID that has expired counts as missing and is asked for, unless the new one is with the office.

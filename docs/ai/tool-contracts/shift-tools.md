@@ -10,7 +10,6 @@ Files in `src/lib/ai/tools/`: `shift-*.ts`, `placements.ts`, `roster.ts`, `staff
 | Tool | For | Right |
 | --- | --- | --- |
 | `shifts.find` | Shifts by client, role, place, status or date | `shifts.read` |
-| `shifts.open_soon` | Open places in the next 48 hours | `shifts.read` |
 | `shifts.detail` | One shift with its team and the hours. Gives the ids for a next step | `shifts.read` |
 | `shifts.suggest_chefs` | Who fits a shift that is already in the system | `shifts.read` |
 | `chefs.match_requirement` | Who fits work that is not in the system yet. Also names chefs who missed on one demand | `shifts.read` |
@@ -33,6 +32,7 @@ Files in `src/lib/ai/tools/`: `shift-*.ts`, `placements.ts`, `roster.ts`, `staff
 | `placements.complete` | Marks a confirmed shift in the past as worked, with a draft for the hours | `financial` | `shifts.write` |
 | `roster.autofill` | Drafts with the chefs that fit best. Nobody gets a message | `outbound` | `shifts.write` |
 | `roster.copy_last_week` | Drafts with the chefs of last week. Nobody gets a message | `outbound` | `shifts.write` |
+| `roster.concept` | Only with `planning` in `AI_ACTS`, and then in place of the two above: fill, copy last week, put or remove one draft, or clear a period. It runs at once and can be undone. Clearing waits on a card | `self`, clearing `outbound` | `shifts.write` |
 | `roster.publish` | Publishes the drafts of a period: one mail per chef with the invitations, one per client with the proposals. A draft that is no longer possible is skipped and named | `outbound` | `shifts.write` |
 
 Writing about a placement: `placements.reply` ([message-tools.md](message-tools.md)). Under a list of chefs
@@ -52,7 +52,10 @@ the chat can show a button "Stel voor". That click proposes the chef without a m
 - What does not stop a chef is still said: `placements.propose` and `placements.confirm` answer with "Let op", for
   example about a lower level or too little rest. `roster.publish` names those chefs too.
 - `roster.autofill` and `roster.copy_last_week` say how many chefs were passed over and why. They choose by themselves,
-  so they pass over more than a person would have to.
+  so they pass over more than a person would have to. `roster.concept` also names every place that stayed empty, with who
+  came closest and what is in the way.
+- A draft over an older refusal of the same chef does not wipe it: when the draft goes, the refusal is back
+  (`src/lib/domain/concept-rows.ts`).
 - How chefs are ranked, and what the ranking does not look at: [AI.md](../../../AI.md), section 12.
 - With chefs who fit, the phone number comes along, so the office can call at once. Never pass it on to a client.
 - A chef who filled in nothing is "not known", not "free".

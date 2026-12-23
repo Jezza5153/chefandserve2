@@ -8,7 +8,7 @@ For trying changes with a real database, a real login and real mail, without tou
 
 1. **Database.** An empty Neon branch or project. Then:
    - `npm run db:migrate`
-   - by hand, in this order: `drizzle/manual_pgvector_prep.sql`, `drizzle/manual_ai_embeddings.sql`, `drizzle/manual_legacy_ops_monthly.sql`. Without the last one the dashboard of the office breaks.
+   - by hand: `drizzle/manual_legacy_ops_monthly.sql`. Without it the dashboard of the office breaks.
    - Every script refuses a database that is not on the list in `scripts/lib/databases.mjs`. Add the new one there first.
 2. **Fill it:** `npm run db:seed`, `npm run db:seed:forms`, `node scripts/seed-retention-policies.mjs`, then the demo data if you want it. The seed makes three staff accounts from the three mail settings below.
 3. **One fixed branch called `staging`** in GitHub. Note the address Vercel gives it. Links in mails are built from that address, so it must not change per build.

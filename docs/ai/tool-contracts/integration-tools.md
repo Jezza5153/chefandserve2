@@ -2,7 +2,6 @@
 
 | Tool | For | Kind | Right |
 | --- | --- | --- | --- |
-| `integrations.health` | Whether messages leave the queue and mail arrives | `read` | `integrations.read` |
 | `system.health` | Errors in the platform and when the nightly figures were made | `read` | `integrations.read` |
 | `audit.search` | Who did what and when. Never the changed values | `read` | `audit.read` |
 | `email.status` | Whether one mail arrived | `read` | `emails.read` |

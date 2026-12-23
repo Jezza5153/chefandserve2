@@ -19,7 +19,8 @@ something different, the table here wins. The columns are in `src/lib/db/schema.
 | Client: company name, KvK, btw, payment term, billing address, login address | `clients`, `users` | The client asks, the office decides (`client_change_requests`) | `clients.find`, `client_onboarding.missing` |
 | Client: favourite and blocked chefs | `clients` | The office; a client can add a favourite after a good rating | `clients.dossier`, `match.intel` |
 | Who gets which mail at a client | `client_contacts`, `notification_prefs`; worked out by `recipientsForClient()` | The client when filling in the company data, and the office | `clients.contacts`, without addresses; `clients.save_contact` writes |
-| What a person asked the assistant to remember | `business_settings`, a list per person | That person | `memory.list` |
+| What a person wants the assistant to keep in mind | `ai_facts` with `personal_to` | That person | `memory.list`; `memory.remember` and `memory.forget` write |
+| What the office agreed about a chef, a client, or one chef at one client | `ai_facts` | The office | `memory.list`, `chefs.dossier`, `clients.dossier`; `memory.remember` and `memory.forget` write |
 | What the owner thinks of somebody | `clients.intel`, `chefs.intel`, `match_intel` | The owner | `*.intel_snapshot`, `match.intel` |
 
 A new place of work of a client counts for new shifts. A shift keeps the address it was made with.
@@ -71,7 +72,7 @@ What happens at a bank or payroll party after an export is not in our data. The 
 
 | Fact | Table | Tool |
 | --- | --- | --- |
-| Mail we sent and whether it arrived | `email_messages`, `email_events` | `email.status`, `integrations.health` |
+| Mail we sent and whether it arrived | `email_messages`, `email_events` | `email.status`, `system.health` |
 | Mail that came in | `inbound_messages` | `inbound.list`, without the text |
 | Conversations by phone, WhatsApp or in person | `contact_logs` | `contacts.timeline`, `contacts.log` |
 | Agenda and promises | `agenda_events` | `agenda.vandaag`, `agenda.remember` |

@@ -87,9 +87,8 @@ Know before you run it:
   could not be deleted, the request is still open: finish it on the screen of that request. The PDFs
   of invoices were not deleted: those are kept for 7 years.
 - **Search data is not in the nightly backup:** not the index (`ai_embeddings`) and not the vectors on
-  chefs, clients and shifts. The jobs `embedding-refresh` and `rag-ingest` make it again. Run them only
-  after the replay, so that they never read the text of somebody who was erased. A copy from the Mac
-  does have it; there the replay takes out what is about an erased person.
+  chefs, clients and shifts. Nothing uses it any more, so it does not have to come back. A copy from
+  the Mac does have it; there the replay takes out what is about an erased person.
 
 Because tombstones store an **HMAC of the email** (never the email itself) plus
 the original ids, the replay works without reintroducing any PII of its own.
@@ -128,5 +127,4 @@ and confirms on the page. The assistant adds nobody then: it says why and points
       must be empty too.
 - [ ] Look in `ai_facts`, `dossier_notes` and `office_reminders`: nothing is linked to a tombstoned id,
       except a rule that still counts for another chef.
-- [ ] Run `embedding-refresh` and `rag-ingest`, so that searching works again.
 - [ ] Only then route production traffic to the restored DB.

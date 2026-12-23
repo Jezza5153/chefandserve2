@@ -52,10 +52,9 @@ _Last verified against production: 2026-07-26 (flags re-verified after the eveni
    and dark behind it.
 2. **Replace the OpenAI key.** Make a new one and update Vercel and the local `.env.local`, or withdraw
    the key when nothing uses OpenAI any more.
-3. **Leave `OPENAI_API_KEY` off Railway.** `workers/embedding-refresh.ts` would then send names and notes
-   of chefs and clients to OpenAI to make vectors. The plan is to search without vectors. Until that is
-   built, `chefs.semantic_search` and `clients.semantic_search` find nothing, and `knowledge.search`
-   looks for the literal words.
+3. **Drop the old search data.** Nothing fills or reads `ai_embeddings` and the columns `embedding`, `embedded_text_hash`
+   and `embedded_at` on chefs, clients and shifts any more, but they hold texts about people. Dropping them is a release of
+   its own, after this one. No worker needs `OPENAI_API_KEY`: take it off Railway if it is there.
 
 ---
 
@@ -104,12 +103,12 @@ would take 0088 along, so do not use it before the release.
 | `HEALTH_ALERTS_ENABLED` | A mail and a bell for the super admin when a job, the mail or the backup stops. Vercel only |
 | `BACKUP_ENABLED` | The nightly backup. Railway only, with its own key and bucket ([workers/README.md](workers/README.md)) |
 | `MAIL_REDIRECT_TO` | Not for production: the one mailbox that gets all mail of a test site ([staging.md](docs/ops/staging.md)) |
-| `AI_READER_ENABLED` | Reading a pasted message into the fields of a form. No screen uses it yet |
+| `AI_READER_ENABLED` | "Vul in" on the page for a new shift, for a pasted message or a mail, and `inbound.list` with one mail |
 | `PORTAL_QUESTIONS_ENABLED` | Fixed questions with their answer on the start pages of chefs and clients. No assistant needed |
-| `AI_PREPARED_ENABLED` | The list "Klaar voor jou" on the start page of the office |
+| `AI_PREPARED_ENABLED` | The list "Klaar voor jou" on the start page of the office and on Planning, with a button that prepares a reminder |
 | `OFFICE_REMINDERS_ENABLED` · `OFFICE_REMINDERS_SEND` | Somebody at the office hears about their own list and agenda. The second one really sends |
 | `NIGHTLY_CHECKS_ENABLED` | Looks every night whether hours, rates and invoices add up |
-| `AI_ACTS` | In which parts of the work the assistant may act by itself: planning, hours, money, chefs, clients, office. No tool stands in such a part yet. A wrong word stops the site from starting |
+| `AI_ACTS` | In which parts of the work the assistant may act by itself: planning, hours, money, chefs, clients, office. Only planning has a tool so far (`roster.concept`). A wrong word stops the site from starting |
 
 `AI_TOOL_SEARCH_ENABLED` (Claude looks up tools it seldom needs) is in the settings already, and nothing reads it yet.
 
@@ -180,10 +179,9 @@ What each setting means: [AI.md](AI.md), section 10.
 
 | What | Detail | Status |
 | --- | --- | --- |
-| Search by meaning | `chefs.semantic_search` and `clients.semantic_search` find nothing: the profiles have no vectors, because the worker that makes them has no OpenAI key. | on purpose, see "Waiting on a person" 3 |
 | Availability data | `chef_availability` has **0 rows** in prod. "No row = available", so nothing is ever excluded and "wie kan zaterdag?" cannot be answered. | open — a data/product problem, not a code one |
 | Migration bookkeeping ≠ DDL | A migration can be recorded as applied while its column or table is not there (dev with `0073`, prod with `0076`). Record counts prove nothing — verify via `information_schema`. | both repaired; keep checking |
-| Worker liveness is checkable | Railway workers audit under DOMAIN action names (`metrics_snapshot.run`, `integration.outbox_delivered`), **not** a `worker.` prefix — filtering on `worker.%` finds three of them and looks like an outage. Several also audit only when they actually do work, so zero rows ≠ not running. From the next release on every job also writes its last outcome, shown on `/admin/system/health`. Verified 2026-07-26: metrics-snapshot 53× (last 21h), embedding-refresh 61× (last 18h), RAG ingest daily. | healthy |
+| Worker liveness is checkable | Railway workers audit under DOMAIN action names (`metrics_snapshot.run`, `integration.outbox_delivered`), **not** a `worker.` prefix — filtering on `worker.%` finds three of them and looks like an outage. Several also audit only when they actually do work, so zero rows ≠ not running. From the next release on every job also writes its last outcome, shown on `/admin/system/health`. Verified 2026-07-26: metrics-snapshot 53× (last 21h), and the other jobs that ran then. | healthy |
 | Cron double-trigger | Some routes fire from Railway *and* Vercel ([which ones](docs/STATE.generated.md#scheduled-work)). Harmless only because those routes are idempotent. | accepted — keep them idempotent |
 
 ---

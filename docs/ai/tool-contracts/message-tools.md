@@ -9,7 +9,7 @@ Files in `src/lib/ai/tools/`: `comms.ts`, `placement-reply.ts`, `inbound-comms.t
 | `email.send` | Mail to one loose address that the person names | `outbound` | `reminders.write` |
 | `placements.reply` | A message in the conversation of one placement, for the client, for the chef or for the office only | `outbound` | `shifts.write` |
 | `email.status` | Whether our mail arrived. Never the content. An error can quote words of somebody else, so it counts as text by others | `read` | `emails.read` (super_admin) |
-| `inbound.list` | Mail that came in: sender, subject, kind, and which chef or client it is from. Never the text, and only inboxes the person may see | `read` | `clients.read` |
+| `inbound.list` | Mail that came in: sender, subject, kind, and which chef or client it is from. Never the text, and only inboxes the person may see. With `messageId`: the shifts one mail asks for, as fixed fields, with what was worked out and what is missing. Needs `AI_READER_ENABLED` | `read` | `clients.read` |
 | `board.recent` | Notice board | `read` | `board.read` |
 
 Reminders have their own tools: hours ([hours-tools.md](hours-tools.md)), availability and missing data

@@ -10,7 +10,6 @@ that right.
 | Tool | For |
 | --- | --- |
 | `clients.find` | By company name, contact or city |
-| `clients.semantic_search` | By the meaning of a description. Needs the search index |
 | `clients.dossier` | Everything the office wrote down: agreements, briefings, favourite and blocked chefs with the reason. Says how many notes there are, how many of them it shows and how old the newest is. A long text ends with "(ingekort)"; the rest stands on the page of the client |
 | `clients.contacts` | Who the contacts are, what each is for (planning, work floor, hours, invoices, emergency) and which mail each gets. For one client also where every kind of mail goes now |
 | `clients.intel_snapshot` | The owner's own verdict and measured patterns |

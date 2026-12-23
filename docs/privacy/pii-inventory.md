@@ -107,7 +107,7 @@
 | **dossier_notes** | `body`, `authorName`, `notedOn`, `source`: one note about one chef or one client | Yes | Source and dates. **Exclude `body`** (note of the office) | Exclude (internal) | **Erase**: the notes about the person and every note that names them. The name of the person as author is taken out | No | As long as the chef or client; no term yet | **High** — opinion of the office, treat like admin notes |
 | **office_reminders** | `body`, `dueAt`: what somebody at the office wants to be reminded of | Yes | Own reminders in full | Exclude | **Erase**: their own. A name in the reminder of somebody else is taken out | No | 1 year after it was ticked off | Medium — a reminder can name a chef or client |
 | **ai_conversations** | `messages` (older chats) | Yes | Own chats | Exclude | **Erase** | No | Nothing is written to it any more; the table can go when it is empty | As above |
-| **ai_embeddings** (not in `schema.ts`) | `chunk_text` and its vector: notes, profile, CV text. Contact details, BSN, IBAN and dates of birth are taken out first, names stay | Yes | Exclude (a copy; the source is in the package or on the list of what is left out) | Exclude | **Erase**: everything that belongs to, comes from or names the person | No | 30 days after it was replaced | **High** — notes of the office. See `../ai/rag-source-catalog.md` |
+| **ai_embeddings** (not in `schema.ts`; not filled any more) | `chunk_text` and its vector: notes, profile, CV text. Contact details, BSN, IBAN and dates of birth are taken out first, names stay | Yes | Exclude (a copy; the source is in the package or on the list of what is left out) | Exclude | **Erase**: everything that belongs to, comes from or names the person | No | Until the table is dropped; 30 days after it was replaced or the chef or client was deleted | **High** — notes of the office. See `../ai/rag-source-catalog.md` |
 
 `origin` on applications, requests, chefs and clients says how somebody found us: the first page they opened, the site
 before it, the name of the advert, and what they answered to "how did you find us". No visitor address and nothing about
@@ -171,7 +171,7 @@ assistant may show is in [role-permission-matrix.md](../ai/role-permission-matri
 | `placement_comments` | `shifts.write`; in the history of a shift on the dashboard `cockpit.read` | `chef_visible` at their own shifts | `client_visible` at their own shifts |
 | `match_intel`, `contact_logs`, `escalations`, `shift_signals`, `shift_arrival_checks`, `chef_client_prefs`, `shift_hour_reviews` | `shifts.write` for the shift, `chefs.write` for the file of the chef, `cockpit.read` for the dashboard, the reports and a dispute | Own answers and reports, not what the office wrote | — |
 | `ratings` | `chefs.write`; in the figures `cockpit.read` | Own average, from five ratings on | What they gave themselves |
-| `ai_facts` | A rule: `shifts.read` or `shifts.write`. A fact about a chef: `chefs.read`, about a client: `clients.read`. A preference, and a proposal of the assistant: only the person it is for. No screen shows them yet | Never, also not that there is a rule | Never, also not that there is a rule |
+| `ai_facts` | A rule: `shifts.read` or `shifts.write`. A fact about a chef: `chefs.read`, about a client: `clients.read`. A preference, and a proposal of the assistant: only the person it is for. On the pages of a chef and a client and on "Wat ik weet" | Never, also not that there is a rule | Never, also not that there is a rule |
 | `dossier_notes` | On no screen yet: the file of a chef and a client still shows `notes` | Never | Never |
 | `shift_hours`, `shift_hour_corrections`, `shift_hour_surcharges` | List: `hours.read`. The page, with all notes: `hours.approve` | Own hours and rate, with the reason when hours came back | Hours of their own shifts, with the name and the remark of the chef, the amount for the company and their own remark |
 | `payroll_batches`, `payroll_batch_lines`, `betaalbatches`, `betaalbatch_regels` | `payroll.read`; the files for payroll and for the bank: `payroll.export` and `payroll.pay` | What was paid to them | — |
@@ -183,7 +183,7 @@ assistant may show is in [role-permission-matrix.md](../ai/role-permission-matri
 | `agenda_events`, `dashboard_signal_state` | `cockpit.read` | — | — |
 | `chef_metrics_daily`, `client_metrics_daily`, `legacy_client_totals` | `cockpit.read`; the figures of one chef also on their file (`chefs.write`) and in the roster, of one client on theirs (`clients.write`) | Own hours and pay | — |
 | `ai_threads`, `ai_thread_messages`, `ai_thread_subjects`, `ai_actions`, `ai_feedback`, `ai_memory_proposals`, `ai_conversations` | Only the person who has the chat. The super_admin sees how many reactions were good or bad; the assistant can show the last questions and answers with a thumb down (`cockpit.read`) | Own chat | Own chat |
-| `ai_embeddings`, and `owner_memory`, `owner_memory:<user>` and `owner_reminders` in `business_settings` | On no screen: the assistant reads them | — | — |
+| `ai_embeddings` (nothing reads it any more), and `owner_memory`, `owner_memory:<user>` and `owner_reminders` in `business_settings` | On no screen: the assistant reads them | — | — |
 | `notifications`, `notification_prefs`, `user_settings`, `saved_searches`, `push_subscriptions`, `office_reminders` | Only the person themselves. `office_reminders` stands on no screen yet | Own | Own |
 | `board_posts`, `board_reactions` | `board.write` | Messages for chefs | — |
 | `users`, `user_roles`, `user_permissions` | `users.read`; employees also `team.read` | Own account | Own account |
@@ -263,10 +263,10 @@ emptied when the chef logs out, or when the login no longer works.
   ([retention-matrix.md](retention-matrix.md)).
 - **What is saved at the same moment.** The erasure first locks the chef, the client and the login. Whoever is saving
   something about them is done first, and that goes along. Whoever comes after it waits until the person is erased.
-- **Search index.** Rows of `ai_embeddings` about the person, or that mention them, are deleted.
+- **The old search index.** Nothing fills or reads it any more. Rows of `ai_embeddings` about the person, or that mention them, are deleted.
 - **The vectors on the row itself.** `chefs`, `clients` and `shifts` have the columns `embedding`, `embedded_text_hash`
   and `embedded_at`, made by hand and not in `schema.ts`. They are emptied for the person, for the shifts of their
-  company, and for every row that mentions them. The nightly job makes them again from the text that is left.
+  company, and for every row that mentions them. Nothing fills them again.
 - **What the office remembers.** A rule that counts between another chef and a client stays, because without it that chef
   would be sent there again; when its text names the person, the text becomes "Verwijderd op verzoek". From the shared lists
   `owner_memory` and `owner_reminders` the lines of the person themselves go.

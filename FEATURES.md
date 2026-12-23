@@ -40,6 +40,7 @@ bij, dan is de stand niet vastgelegd en moet iemand het nakijken.
 | Wat | Schakelaar |
 | --- | --- |
 | **De assistent** | `AI_ENABLED` + `AI_AUDIENCE`: een lijst van owner, planner, chef en client. Niets ingevuld: alleen de eigenaar |
+| **Onderdelen waarin de assistent zelf iets mag doen** | `AI_ACTS`: een lijst van planning, hours, money, chefs, clients en office. Niets ingevuld: in geen enkel onderdeel |
 | **Met één klik voorstellen vanuit een lijst van de assistent** | `AI_SHORTLIST_ACTIONS_ENABLED` |
 | **Gesprek→geheugen mijnen** | `AI_MEMORY_MINING_ENABLED` |
 | **AI-waakhond** | `AI_WATCHDOG_ENABLED` |
@@ -67,6 +68,7 @@ bij, dan is de stand niet vastgelegd en moet iemand het nakijken.
 | **Bericht aan de chef over een afgekeurd of verlopen document** | `DOCUMENT_CHEF_MESSAGES_ENABLED` |
 | **Verfijning van de matching** | `MATCHING_PREFS_ENABLED` · `MATCHING_FAVORITES_ENABLED` · `MATCHING_MARGIN_GUARD_ENABLED` · `MATCHING_TAGS_ENABLED` · `MATCHING_RELIABILITY_ENABLED` |
 | **48-uurs vooruitblik** | `KPI_FORECAST_ENABLED` |
+| **Vaste vragen met het antwoord op de startpagina van chef en klant** | `PORTAL_QUESTIONS_ENABLED` |
 | **Geld uitgelegd voor chefs** | `MONEY_EXPLAINER_ENABLED` |
 | **Aanmaningen bij te late facturen** | `INVOICE_REMINDERS_ENABLED` (proef) + `INVOICE_REMINDERS_SEND` |
 | **Tarief en voorwaarden in de bevestiging aan de klant** | `CLIENT_TERMS_ENABLED` |
@@ -76,6 +78,7 @@ bij, dan is de stand niet vastgelegd en moet iemand het nakijken.
 | **Pdf, openstaand bedrag en ordernummer van een factuur voor de klant** | `CLIENT_INVOICE_DETAILS_ENABLED` |
 | **Nederlands en Engels in het chefportaal** | `I18N_ENABLED` |
 | **Binnenkomende e-mail** | `RESEND_INBOUND_SECRET` |
+| **Een geplakt bericht of een mail invullen als dienst** | `AI_READER_ENABLED` |
 | **Alarm als een onderdeel stuk is of te laat** | `HEALTH_ALERTS_ENABLED` |
 | **Nachtelijke reservekopie van de database** | `BACKUP_ENABLED` |
 | **Bewaartermijn-opruiming (AVG)** | `RETENTION_ENABLED` · `RETENTION_DRY_RUN` |
@@ -122,6 +125,16 @@ Lijst van maximaal 200 diensten met tabs Komend / Open / Verleden / Alles, elk m
 **Waar:** `/admin/business/shifts` · `/admin/business/shifts?tab=open` · `/admin/business/shifts?clientId=<klantId>`
 **Let op:** Leesrecht volstaat (requirePermission('shifts','read')); de detailpagina eist schrijfrecht. Harde limiet van 200 rijen, geen paginering — bij grote volumes zie je niet alles.
 <sub>`src/app/(admin)/admin/business/shifts/page.tsx` · `src/app/(admin)/admin/business/shifts/new/page.tsx`</sub>
+
+#### Een bericht plakken bij een nieuwe dienst 🟡 live achter vlag `AI_READER_ENABLED`
+
+*ik krijg een appje met "morgen twee koks" en wil dat niet overtypen*
+
+Boven het formulier plak je de tekst van een mail of appje en druk je op 'Vul in'. De assistent leest dag, tijden, functie, aantal en plaats eruit. Wat is afgeleid, zoals de datum bij 'morgen', is geel met de vraag of het klopt. Wat er niet stond, blijft leeg. Noemt het bericht meer diensten, dan krijg je voor elke dienst een formulier. Op Berichten begint 'Maak dienst van dit bericht' op dezelfde pagina, met de mail ernaast.
+
+**Waar:** `/admin/business/shifts/new` · `/admin/business/berichten`
+**Let op:** Er wordt niets opgeslagen of verstuurd tot je zelf opslaat. Uit het bericht komt nooit een tarief. De klant wordt herkend aan e-mailadres, telefoonnummer of naam; lijken er meer op, dan kies je zelf. E-mailadressen, telefoonnummers, postcodes, IBAN en BSN gaan eruit voordat de assistent de tekst leest. Staat de vlag uit, dan is er geen plakveld, en maak je een dienst van een mail met de hand. Het bericht op afgehandeld zetten vraagt het recht clients.write.
+<sub>`src/app/(admin)/admin/business/shifts/_components/PasteMessage.tsx` · `src/app/(admin)/admin/business/shifts/_read-actions.ts` · `src/lib/ai/read-model/message-reader.ts`</sub>
 
 #### Spoed: vandaag nog iemand nodig 🟢 live
 
@@ -356,17 +369,69 @@ Owner home screen: strip met bezetting en uurtarief chefs, Vandaag & morgen tabe
 **Let op:** 'Diensten deze week' gaat over maandag tot en met zondag. 'Bevestigd deze week' telt vanaf maandag en wordt vergeleken met vorige week tot dezelfde dag en tijd. Een plek telt in de bezetting pas als gevuld met een bevestigde of gewerkte chef, net als in de rapportage. De laatste payroll-export is de dag waarop een batch is geëxporteerd; een geannuleerde batch telt niet. Heet in de UI 'Vandaag' maar de route, de permissie (cockpit.read) en de AI-tools heten intern nog 'cockpit'. Noodmodus-drawer hangt achter emergencyModeEnabled().
 <sub>`src/app/(admin)/admin/business/page.tsx` · `src/lib/domain/dashboard-intel.ts` · `src/lib/domain/dashboard-signal-state.ts`</sub>
 
+#### Klaar voor jou 🟡 live achter vlag `AI_PREPARED_ENABLED`
+
+*ik wil zien wat er op mij wacht, en het in één klik kunnen afhandelen*
+
+Bovenaan Vandaag en Planning staan ten hoogste vijf regels met werk dat blijft liggen: een klant die uren niet tekent, een chef die ze niet instuurt, een open dienst die dichtbij komt, een papier dat verloopt voor iemand die ingeroosterd staat, een lage beoordeling, een factuur die niet klopt. Je ziet alleen wat je mag zien, en elke regel gaat naar de goede pagina. Bij uren die wachten en bij een verlopen ID-bewijs staat ook een knop: de assistent zet dan een kaart klaar met wie de mail krijgt en wanneer die persoon voor het laatst iets hoorde. Er gaat niets weg voordat je ja zegt. Met Later of Niet nodig haal je een regel weg.
+
+**Waar:** `/admin/business` · `/admin/planning`
+**Let op:** Er komt geen taalmodel aan te pas: de lijst en de kaart komen uit de database. Wie de afgelopen drie dagen al een herinnering over uren kreeg staat er niet op, en voor één urenbriefje gaat er nooit een tweede op dezelfde dag. Staan de automatische urenherinneringen aan, dan staan er geen uren op de lijst. Om nieuwe gegevens vragen kan weer na een week. De knop staat er alleen als de assistent voor jou beschikbaar is, en als er in het gesprek nog een kaart wacht moet je die eerst beantwoorden.
+<sub>`src/components/dashboard/PreparedWork.tsx` · `src/lib/domain/prepared-work.ts` · `src/lib/domain/chasing.ts` · `src/lib/ai/runtime/prepared.ts`</sub>
+
 #### De assistent 🟡 live achter vlag `AI_ENABLED + AI_AUDIENCE (niets ingevuld: alleen de eigenaar)`
 
 *ik wil gewoon kunnen vragen wat er speelt, en het werk laten klaarzetten*
 
 Chat in gewoon Nederlands. De assistent zoekt op in je eigen gegevens (diensten, chefs, klanten, uren, facturen, notities en de geschiedenis uit het oude systeem) en kan werk voorbereiden: een chef voorstellen, een dienst aanmaken of wijzigen, uren goedkeuren, een mail versturen, de week invullen, een chef of klant toevoegen, een contactpersoon wijzigen. Het antwoord verschijnt terwijl het wordt gemaakt, met een korte regel over wat hij aan het doen is. Met Stop breek je het af. Het werk stopt dan ook op de server; alleen wat op dat moment wordt uitgevoerd, maakt hij nog af. Je gesprek wordt op de server bewaard, voor ieder apart, en komt terug als je de pagina ververst of een ander apparaat pakt.
 
-Alles wat iets verstuurt of over geld gaat, komt eerst op een kaart: wat er gebeurt, wie bericht krijgt en de hele tekst. Op de knop staat wat hij doet, bijvoorbeeld 'Verstuur naar 2 ontvangers'. Een tekst van de assistent kun je op de kaart aanpassen, bij een mail ook het onderwerp. Is er daarna meer veranderd dan je tekst, dan staat dat erbij. Geld, uren goedkeuren, een plaatsing bevestigen of annuleren, en een bericht aan meer dan vijf ontvangers vragen twee keer om je akkoord. Acties van dezelfde soort, zonder geld en zonder bericht aan iemand, keur je samen goed. Na je akkoord zie je meteen dat hij bezig is, en daarna gaat hij zelf verder met je vraag. Dingen die alleen in je eigen administratie landen, zoals een herinnering, iets onthouden, een dag blokkeren of een telefoonnummer van een chef verbeteren, doet hij direct. Las hij voor dezelfde vraag een tekst van iemand anders, zoals een mail of een notitie, dan vraagt hij het ook daarbij eerst.
+Alles wat iets verstuurt of over geld gaat, komt eerst op een kaart: wat er gebeurt, wie bericht krijgt en de hele tekst. Op de knop staat wat hij doet, bijvoorbeeld 'Verstuur naar 2 ontvangers'. Een tekst van de assistent kun je op de kaart aanpassen, bij een mail ook het onderwerp. Is er daarna meer veranderd dan je tekst, dan staat dat erbij. Geld, uren goedkeuren, een plaatsing bevestigen of annuleren, en een bericht aan meer dan vijf ontvangers vragen twee keer om je akkoord. Acties van dezelfde soort, zonder geld en zonder bericht aan iemand, keur je samen goed. Na je akkoord zie je meteen dat hij bezig is, en daarna gaat hij zelf verder met je vraag. Dingen die alleen in je eigen administratie landen, zoals een herinnering, iets onthouden, een dag blokkeren of een telefoonnummer van een chef verbeteren, doet hij direct. Las hij voor dezelfde vraag een tekst van iemand anders, zoals een mail of een notitie, dan vraagt hij het ook daarbij eerst. Een bericht aan een ander gaat pas 20 seconden na je akkoord weg; tot dan kun je op 'Toch niet' klikken.
+
+Onder een actie die terug te draaien is, staat 30 dagen lang 'Ongedaan maken': een agendapunt, een taak, iets dat hij onthield, en het telefoonnummer, de naam of de woonplaats van een chef. Wat intussen door iemand is veranderd, blijft staan.
 
 **Waar:** `/admin/assistant` (eigenaar en super_admin) · chatknop op de andere kantoorpagina's · vraagbalk op `/admin/business`
 **Let op:** Een vraag in de vraagbalk gaat meteen weg; wacht er nog een kaart, dan komt hij in het tekstveld te staan. Een planner heeft alleen de chatknop, en leest de standaardtarieven per functie alleen met het recht op de pagina Tarieven. 'Gesprek wissen' vraagt eerst om een bevestiging. Na uitloggen verdwijnt ook een getypte vraag; verloopt de inlog terwijl de pagina open staat, dan komt hij terug voor wie hem typte. Een mail van de assistent gaat in kopie naar het oudste account van een eigenaar; de kaart noemt wie dat is. Een kaart blijft twee uur geldig; stel je intussen een nieuwe vraag, dan vervalt hij. Na een lange pauze begint vanzelf een nieuw gesprek, en dat staat er dan bij. Met Claude zie je het antwoord ontstaan, met OpenAI komt het in één keer of in een paar stukken. Wat we klanten en chefs beloven, haalt hij uit een vaste lijst in de code (`src/lib/company-rules.ts`); is iets daarvan nog niet besloten, dan zegt hij dat. Hij kan niet betalen, geen gebruiker verwijderen of uitschakelen en niets naar Payingit sturen, en hij mag nooit meer dan de persoon die hem gebruikt. Hij werkt alleen met een sleutel en tegoed bij de gekozen leverancier (`AI_PROVIDER`: OpenAI of Claude); de stand daarvan staat in [MEMORY.md](MEMORY.md). Hoe hij werkt en wat er nog misgaat staat in [AI.md](AI.md).
 <sub>`src/components/ai/AssistantChat.tsx` · `src/lib/ai/runtime/turn.ts` · `src/lib/ai/runtime/card-words.ts` · `src/lib/ai/tools/index.ts`</sub>
+
+#### Wat deed de assistent 🟢 live
+
+*ik wil terugzien wat ik hem liet doen, en het kunnen terugdraaien*
+
+Alles wat jij de assistent in de afgelopen 30 dagen liet doen, per dag, met wat ervan kwam. Ook uit gesprekken die al voorbij zijn. Kan iets nog terug, dan staat er 'Ongedaan maken' bij.
+
+**Waar:** `/admin/assistant/acties` (eigenaar en super_admin; link op de pagina Assistent)
+**Let op:** Je ziet alleen je eigen acties. Een gesprek dat je hebt gewist, staat er niet bij. Wie meekijkt, ziet de lijst niet. De pagina werkt ook als de assistent uit staat, en toont hooguit de laatste 200.
+<sub>`src/app/(admin)/admin/assistant/acties/page.tsx` · `src/lib/ai/runtime/store.ts` · `src/lib/ai/runtime/undo.ts`</sub>
+
+#### Wat ik weet 🟢 live
+
+*ik wil zien wat de assistent en het kantoor onthouden, en het kunnen verbeteren*
+
+Vier lijsten: voorstellen waar je nog op moet antwoorden, vaste regels, feiten over chefs en klanten, en wat alleen voor jou geldt. Per regel staat er wie het zei, wanneer en tot wanneer, met 'Aanpassen' en 'Weghalen'. Je kunt het de assistent ook gewoon zeggen: 'ik wil korte antwoorden' onthoudt hij meteen, en 'chef X niet meer bij hotel Y' zet hij op een kaart.
+
+**Waar:** `/admin/assistant/geheugen` (eigenaar en super_admin; link op de pagina Assistent)
+**Let op:** Je eigen lijst ziet een collega niet, en wie meekijkt ook niet. Op je eigen lijst staan hooguit 50 dingen. Iemands gezondheid, geloof of afkomst wordt geweigerd. De pagina werkt ook als de assistent uit staat.
+<sub>`src/app/(admin)/admin/assistant/geheugen/page.tsx` · `src/lib/domain/facts.ts` · `src/lib/ai/tools/memory.ts`</sub>
+
+#### Afspraken van kantoor 🟢 live
+
+*ik wil dat deze chef niet meer bij dat hotel komt, wie van ons ook plant*
+
+Leg vast dat een chef niet meer, liever niet of juist graag bij een klant werkt, met de reden, of schrijf een feit over een chef of klant op. Voor je opslaat zie je welke afspraak vervalt en welke diensten al staan. De planning houdt zich aan een afspraak over een chef bij een klant.
+
+**Waar:** `/admin/business/chefs/[id]` · `/admin/business/clients/[id]`
+**Let op:** Wat al gepland staat blijft staan, en niemand krijgt bericht. Per chef en klant is er één afspraak; een nieuwe vervangt de oude. 'Liever niet' en 'graag' lopen vanzelf af. Chefs en klanten zien er niets van.
+<sub>`src/components/dashboard/OfficeFacts.tsx` · `src/lib/domain/facts.ts` · `src/lib/domain/placement-guard.ts`</sub>
+
+#### Notities 🟢 live
+
+*ik wil iets over een chef of klant opschrijven zonder een ander zijn tekst te overschrijven*
+
+Losse notities met wie en wanneer, de nieuwste eerst, alleen voor kantoor.
+
+**Waar:** `/admin/business/chefs/[id]` · `/admin/business/clients/[id]`
+**Let op:** Een eigen notitie kun je weghalen, een oude uit het vorige systeem niet.
+<sub>`src/lib/domain/dossier-notes.ts`</sub>
 
 #### Rooster — control tower (Dag/Week/Maand) 🟢 live
 
@@ -415,14 +480,14 @@ Weekpatroon per klant: dag, tijden, functie, aantal personen en beide tarieven. 
 Vandaag, week of maand met alle diensten, openstaande wijzigingsverzoeken van klanten en je eigen afspraken: een intakegesprek, een opvolging, een onboardingtaak, een contractstart of een herinnering. Een eigen afspraak kan een checklist hebben en vink je af of annuleer je. Je kunt filteren op één klant of één chef. Een open dienst opent direct de lade om hem te vullen.
 
 **Waar:** `/admin/business/agenda` · `/admin/business/calendar.ics` (abonnement voor je telefoon)
-**Let op:** Je vult Nederlandse tijd in. Een tijd die niet bestaat, in de nacht dat de klok vooruitgaat, wordt geweigerd met uitleg; wat je had ingevuld blijft staan. Een eindtijd voor of op het begin wordt ook geweigerd. De link van het abonnement is persoonlijk. Je kunt hem op de pagina vernieuwen; de oude link werkt dan niet meer.
+**Let op:** Je vult Nederlandse tijd in. Een tijd die niet bestaat, in de nacht dat de klok vooruitgaat, wordt geweigerd met uitleg; wat je had ingevuld blijft staan. Een eindtijd voor of op het begin wordt ook geweigerd. De link van het abonnement is persoonlijk. Je kunt hem op de pagina vernieuwen; de oude link werkt dan niet meer. Een geannuleerde dienst staat in het abonnement met Geannuleerd in de titel.
 <sub>`src/app/(admin)/admin/business/agenda/page.tsx` · `src/lib/domain/agenda.ts` · `src/app/admin/business/calendar.ics/route.ts`</sub>
 
 #### Berichten — binnengekomen e-mail 🟡 live achter vlag `RESEND_INBOUND_SECRET`
 
 *ik wil zien wat chefs en klanten ons mailen, en afvinken wat klaar is*
 
-Lijst van binnengekomen mail, herkend als klacht, spoed, vraag of overig, en waar mogelijk gekoppeld aan de chef of klant die hem stuurde. Je leest de tekst, opent het dossier en zet een bericht op afgehandeld.
+Lijst van binnengekomen mail, herkend als klacht, spoed, vraag of overig, en waar mogelijk gekoppeld aan de chef of klant die hem stuurde. Je leest de tekst, opent het dossier, maakt er een dienst van en zet een bericht op afgehandeld.
 
 **Waar:** `/admin/business/berichten`
 **Let op:** Beantwoorden doe je in je eigen mailprogramma. De pagina toont 100 berichten, de nieuwste eerst; onderaan ga je verder met 'Oudere berichten'. Wie welke mailbox ziet, stel je in op `/admin/system/inboxen`. Op afgehandeld zetten vraagt het recht clients.write en kan alleen bij mail in een mailbox die je mag zien.
@@ -1062,6 +1127,16 @@ Vier blokken op prioriteit: VANDAAG (de shift(s) van vandaag; een tik op de kaar
 **Let op:** "Te ontvangen" is expres all-time, niet per maand — een maandfilter liet €0 zien voor actieve chefs. Toeslagen zitten in de bedragen. Het open-diensten-blok hangt aan CHEF_OPEN_SHIFTS_ENABLED.
 <sub>`src/app/(chef)/chef/page.tsx`</sub>
 
+#### Snel weten (chef en klant) 🟡 live achter vlag `PORTAL_QUESTIONS_ENABLED`
+
+*ik wil een antwoord zonder te bellen of te typen*
+
+Op de startpagina staan vaste vragen met het antwoord eronder. Chef: waar en hoe laat werk ik, wanneer krijg ik mijn geld, wat mist er nog. Klant: wie komt er en is het rond, welke uren moet ik nog tekenen. Bij elk antwoord staat één link en het nummer van kantoor.
+
+**Waar:** `/chef` · `/client`
+**Let op:** Werkt zonder assistent. Een dag van uitbetaling en de reden dat een chef niet komt, staan er nooit.
+<sub>`src/lib/domain/portal-questions.ts` · `src/components/portal/QuickQuestions.tsx`</sub>
+
 #### Open diensten + spoedclaim 🟡 live achter vlag `CHEF_OPEN_SHIFTS_ENABLED (pagina) · EMERGENCY_CLAIM_ENABLED (direct claimen)`
 
 *ik wil zelf zien welke diensten open staan en mijn hand opsteken*
@@ -1628,7 +1703,7 @@ Voor werk dat gedeelde lees-modellen of domeinlogica nodig heeft staat de logica
 
 **Waar:** `GET /api/cron/*` · `Authorization: Bearer <CRON_SECRET>`
 **Let op:** Elke route controleert zelf het geheime token: geen token ingesteld → 503, verkeerd token → 401. Die controle staat in elke route apart; er is geen gedeelde helper, dus een aanpassing moet overal. Elke route heeft een eigen maxDuration (60–300s).
-<sub>`workers/_run.ts` · `src/app/api/cron/rag-ingest/route.ts` · `.claude/rules/workers.md`</sub>
+<sub>`workers/_run.ts` · `.claude/rules/workers.md`</sub>
 
 #### Uren-ketting automatisch dichtzetten (complete-placements) 🟢 live `CLOCK_OUT_RECOVERY_ENABLED (optioneel: stuurt de chef meteen een in-app prompt i.p.v. pas de +24u-herinnering)`
 
@@ -1739,26 +1814,6 @@ Donderdag 09:00 krijgen actieve chefs met portaaltoegang een mail plus in-app be
 **Waar:** `supervisor job: availability-reminder (0 9 * * 4)`
 **Let op:** Aan of uit te zetten op `/admin/business/instellingen`. Ontdubbelt op 'geen availability_reminder-notificatie in 6 dagen'.
 <sub>`workers/availability-reminder.ts`</sub>
-
-#### Embeddings bijwerken (zoeken op betekenis) 🟢 live `OPENAI_API_KEY (ontbreekt → de taak wordt overgeslagen)`
-
-*ik wil kunnen zoeken op 'die chef die laatst bij Okura zat' in plaats van op exacte naam*
-
-Elke nacht om 03:00 worden chefs, klanten en toekomstige diensten waarvan de inhoud veranderde opnieuw omgezet naar een vector, zodat semantisch zoeken actueel blijft.
-
-**Waar:** `supervisor job: embedding-refresh (0 3 * * *)`
-**Let op:** Onderhoudt de PER-RIJ embedding-kolommen (voor *.semantic_search) — NIET de gehakte notities-RAG (ai_embeddings), dat is de Vercel-cron rag-ingest. Slaat zacht-verwijderde rijen en diensten in het verleden over. Bij het wissen van een persoon worden deze kolommen leeggemaakt, ook bij rijen van anderen die de persoon noemen; deze taak maakt ze opnieuw uit de tekst die overblijft. Model text-embedding-3-small, 1536 dim, ~50ms tussen requests. Weigert OpenAI een paar keer achter elkaar, dan stopt de taak en geldt hij als mislukt.
-<sub>`workers/embedding-refresh.ts`</sub>
-
-#### Notities-RAG nachtelijk herindexeren 🟢 live `CRON_SECRET (verplicht) + OPENAI_API_KEY (ontbreekt → overgeslagen)`
-
-*ik wil dat de assistent weet wat er in notities en feedback staat, zonder dat privacygevoelige gegevens in het model belanden*
-
-Elke nacht worden alle toegestane bronnen opnieuw geïndexeerd: eerst PII wegstrepen, dan in stukken hakken, dan vectoriseren. Slaat over wat inhoudelijk niet veranderde. Vercel start dit om 03:00 UTC en de supervisor om 05:45 nog een keer; die tweede keer legt vast of het werkt.
-
-**Waar:** `GET /api/cron/rag-ingest (vercel.json cron 0 3 * * *, supervisor job: rag-ingest 45 5 * * *)` · `npx tsx scripts/rag-ingest.mts`
-**Let op:** De logica staat in de app, want de redact/chunk-pijplijn mag niet gekopieerd worden (docs/ai/rag-ingestion-contract.md). Geeft OpenAI geen antwoord, dan geldt de taak als mislukt. De onderliggende tabel ai_embeddings komt uit drizzle/manual_ai_embeddings.sql en zit NIET in de drizzle-journaal: een verse Neon-branch mist hem stilzwijgend en de nachtelijke ingest faalt dan elke nacht.
-<sub>`src/app/api/cron/rag-ingest/route.ts` · `vercel.json` · `scripts/rag-ingest.mts`</sub>
 
 #### Dagstart voor de eigenaar 🟡 live achter vlag `business_settings['daily_briefing'].enabled + .hour (aan/uit en uur op /admin/business/instellingen)`
 
@@ -1968,7 +2023,7 @@ Een vast recept: eerst de productie-env ophalen, dan CONTROLEREN dat de database
 
 **Waar:** `npm run db:generate -- --name X` · `npm run db:migrate` · `npx vercel env pull /tmp/cs-prod.env --environment=production`
 **Let op:** De voetangel: drizzle.config.ts laadt hard .env.local, en dotenv OVERSCHRIJFT geen shell-variabelen — alleen DATABASE_URL exporteren migreert stilletjes DEV. Bovendien kan drizzle-kit 'applied successfully' printen zonder de DDL echt aan te maken (zie memory-notitie); altijd via een rauwe verbinding verifiëren. drizzle/manual_*.sql zit NIET in het journaal en moet met de hand per branch worden toegepast.
-<sub>`.claude/rules/db-and-migrations.md` · `drizzle/meta/_journal.json` · `scripts/apply-ai-embeddings.mts`</sub>
+<sub>`.claude/rules/db-and-migrations.md` · `drizzle/meta/_journal.json`</sub>
 
 #### Verificatie vóór elke PR 🟠 half af
 
@@ -2389,7 +2444,7 @@ Eén oordeel per chef in één oogopslag: blocked (mag of kan niet ingezet worde
 
 *ik wil een week in concept plannen, laten vullen door het systeem, en pas publiceren als ik hem goedkeur*
 
-Concepten (drafts) zijn onzichtbaar voor chef en klant. 'Vul de week' loopt de diensten van vroeg naar laat en kiest per open plek de beste beschikbare chef via hetzelfde matchingbrein, met een eerlijkheidstiebreak (binnen 12 punten van de beste wint wie deze ronde het minst is ingedeeld) en herbevraging per plek, zodat een net ingedeelde chef niet dubbel of overlappend belandt. 'Publiceer' HER-VALIDEERT op het moment van committen met checkPlacement() (een concept van dagen geleden kan verlopen zijn), dan atomisch draft → proposed en een statusherberekening. Daarna gaat er één weekmail per chef en per klant uit, met een agendabestand. Concepten waar een reden voor nodig is blijven staan en worden teruggemeld, met naam en waarom. Een chef met de afspraak 'niet meer bij deze klant' wordt overgeslagen en met die reden gemeld.
+Concepten (drafts) zijn onzichtbaar voor chef en klant. 'Vul de week' loopt de diensten van vroeg naar laat en kiest per open plek de beste beschikbare chef via hetzelfde matchingbrein, met een eerlijkheidstiebreak (binnen 12 punten van de beste wint wie deze ronde het minst is ingedeeld) en herbevraging per plek, zodat een net ingedeelde chef niet dubbel of overlappend belandt. 'Publiceer' HER-VALIDEERT op het moment van committen met checkPlacement() (een concept van dagen geleden kan verlopen zijn), dan atomisch draft → proposed en een statusherberekening. Daarna gaat er één weekmail per chef en per klant uit, met een agendabestand. Concepten waar een reden voor nodig is blijven staan en worden teruggemeld, met naam en waarom. Een chef met de afspraak 'niet meer bij deze klant' wordt overgeslagen en met die reden gemeld. Blijft een plek leeg, dan lees je welke, wie er het dichtst bij kwam en wat er in de weg staat. Haal je een concept weg van een chef die de dienst eerder weigerde, dan staat zijn weigering er weer.
 
 **Waar:** `autofillWeek()` · `copyLastWeek()` · `publishDraftsForPeriod()`
 **Let op:** roster-intel.ts bevat de vergrendelde 'active-fill'-regel: voor toekomstige bezetting tellen alleen levende plaatsingen, zodat 'completed' een toekomstige dienst nooit kunstmatig vol laat lijken.
@@ -2902,9 +2957,9 @@ chef_events schrijft achter de schermen mee bij normale chef-acties (voorstel ge
 
 *ik wil dat de assistent mijn gesprek onthoudt, dat ik duim-omhoog/omlaag kan geven, en dat hij feiten voorstelt die ik met één klik kan onthouden*
 
-Een gesprek staat in ai_threads, met één actief gesprek per persoon per groep (eigenaar, planner, chef, klant), en de berichten staan in ai_thread_messages. Berichten komen er alleen bij en worden nooit gewijzigd. Na een refresh of op een ander apparaat gaat het gesprek gewoon verder. ai_actions bewaart wat de assistent opzocht en klaarzette, en wat iemand daarover besliste; ai_thread_subjects over welke chef, klant of dienst een gesprek gaat, zodat het bij het wissen van die persoon meegaat; ai_prompt_snapshots de vaste instructies waarmee een gesprek begon. ai_conversations bevat alleen nog gesprekken van vóór deze opzet. ai_feedback bewaart duim omhoog/omlaag met de vraag en het antwoord. ai_facts bewaart wat kantoor over een chef, een klant of die twee samen wil weten, met wie het zei en tot wanneer het telt; ook de voorstellen van de nachtelijke taak staan daar. ai_memory_proposals houdt alleen oude rijen en krijgt er geen meer bij. ai_embeddings (pgvector, buiten de journal) is de RAG-store: één rij per geredigeerd tekstblok met vector, bron, tenant-scope en zichtbaarheid.
+Een gesprek staat in ai_threads, met één actief gesprek per persoon per groep (eigenaar, planner, chef, klant), en de berichten staan in ai_thread_messages. Berichten komen er alleen bij en worden nooit gewijzigd. Na een refresh of op een ander apparaat gaat het gesprek gewoon verder. ai_actions bewaart wat de assistent opzocht en klaarzette, en wat iemand daarover besliste; ai_thread_subjects over welke chef, klant of dienst een gesprek gaat, zodat het bij het wissen van die persoon meegaat; ai_prompt_snapshots de vaste instructies waarmee een gesprek begon. ai_conversations bevat alleen nog gesprekken van vóór deze opzet. ai_feedback bewaart duim omhoog/omlaag met de vraag en het antwoord. ai_facts bewaart wat kantoor over een chef, een klant of die twee samen wil weten, met wie het zei en tot wanneer het telt; ook de voorstellen van de nachtelijke taak staan daar. ai_memory_proposals houdt alleen oude rijen en krijgt er geen meer bij. ai_embeddings (buiten de journal) is over van het oude zoeken op betekenis: er komt niets meer bij en niets leest het nog, alleen het wissen van een persoon en de opruimtaak halen er rijen uit.
 
-**Waar:** `/api/ai/chat` · `/api/ai/portal/chat` · `/api/ai/stop` · `/api/ai/conversation (GET/DELETE)` · `/api/ai/actions/[id]` · `/api/ai/feedback` · `nachtelijke mining- en RAG-ingest workers`
+**Waar:** `/api/ai/chat` · `/api/ai/portal/chat` · `/api/ai/stop` · `/api/ai/conversation (GET/DELETE)` · `/api/ai/actions/[id]` · `/api/ai/feedback` · `nachtelijke mining-taak`
 **Let op:** PII wordt bij het INDEXEREN geredigeerd, zodat vectoren en tekstblokken nooit e-mail/telefoon/BSN/IBAN bevatten; toegang wordt vóór het model gefilterd op tenant-scope en zichtbaarheid, en voor kantoor ook op de rechten chefs.read en clients.read van wie het vraagt. Herindexeren zet superseded_at (nooit hard verwijderen). Partiële unique houdt één openstaand voorstel per (gebruiker, genormaliseerd feit).
 <sub>`src/lib/db/schema.ts` · `src/lib/ai/runtime/store.ts` · `drizzle/0086_ai_threads.sql` · `drizzle/manual_ai_embeddings.sql`</sub>
 
@@ -2932,8 +2987,8 @@ agenda_events zijn de HANDMATIGE agenda-items die niet uit een andere rij volgen
 > - INDEX-GAT: `chefs` en `clients` hebben buiten de primary key alleen een index op userId. De chef-directory filtert op status, city, vakniveau, ownerTags en rating; de klantlijst op status. Beide doen nu een volledige tabelscan.
 > - INDEX-GAT: `chef_availability` is alleen unique op (chefId, date). De matching-vraag 'wie is vrij op datum X' filtert met datum vooraan en is niet geïndexeerd.
 > - INDEX-GAT: `audit_log` heeft geen index op userId, terwijl de auditlijst daarop filtert.
-> - MANUAL SQL BUITEN DE JOURNAL — `drizzle/manual_pgvector_prep.sql`: zet de pgvector-extensie aan en voegt met ruwe SQL de kolommen embedding vector(1536), embedded_text_hash en embedded_at toe aan chefs, clients én shifts. Die kolommen staan NIET in schema.ts, dus Drizzle weet er niets van.
-> - MANUAL SQL BUITEN DE JOURNAL — `drizzle/manual_ai_embeddings.sql`: maakt de RAG-tabel ai_embeddings (chunk_text, vector(1536), bron, tenant_scope, visibility, content_hash, superseded_at) plus vier indexes waaronder een HNSW-cosine index over alleen de levende chunks. `npm run db:migrate` past deze twee bestanden NOOIT toe — ze moeten met de hand per Neon-branch.
+> - MANUAL SQL BUITEN DE JOURNAL — `drizzle/manual_pgvector_prep.sql`: zet de pgvector-extensie aan en voegt met ruwe SQL de kolommen embedding vector(1536), embedded_text_hash en embedded_at toe aan chefs, clients én shifts. Die kolommen staan NIET in schema.ts. Niets vult of leest ze nog; een nieuwe database heeft ze niet nodig.
+> - MANUAL SQL BUITEN DE JOURNAL — `drizzle/manual_ai_embeddings.sql`: maakt de tabel ai_embeddings van het oude zoeken op betekenis. Ook die is niet meer in gebruik en hoeft niet in een nieuwe database. `npm run db:migrate` past handmatige bestanden NOOIT toe.
 
 ---
 

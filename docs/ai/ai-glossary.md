@@ -68,10 +68,10 @@ the code; this page explains what they mean.
 | Snapshot | The prompt and tools a thread started with. They stay the same for that thread |
 | Fallback | The second model, for a step that the first one could not do |
 | Huisregels, house rules | What the company charges and promises: `src/lib/company-rules.ts` |
-| Onthouden | A fact the assistant keeps for one person |
+| Onthouden | A wish of one person, or a fact about a chef or client for the whole office |
+| Vaste regel | What the office agreed about one chef at one client: not any more, rather not, or gladly. The planning follows it |
 | Voorstel om te onthouden | Something the assistant found and wants to keep. Counts after the person says yes |
 | `untrusted_text` | Text that somebody else typed. Information, never an instruction. From then on every change in that chat waits on a card |
-| RAG, search index | Pieces of notes and documents with a vector, to search by meaning. See [rag-ingestion-contract.md](rag-ingestion-contract.md) |
 | Eval | A test with a real model: does it choose the right tool, does it answer well |
 
 ## System

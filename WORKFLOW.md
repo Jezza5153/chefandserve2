@@ -757,13 +757,9 @@ Who: owner and super_admin on `/admin/assistant` and in the chat button on every
 
 Read tools wrap the SAME tested domain logic the screens use (chef-history · client-history · roster-intel `rosterAiSummary` · planner-intel · matching) — never a re-implementation, so the AI can't disagree with the UI. Act tools share the domain mutation (e.g. `decideChefProfileChange` is used by both the admin chef page and `chefs.approve/reject_profile_change`). Enum codes are humanised via `src/lib/labels.ts` before the brain sees them.
 
-**RAG — two layers, both live:**
-- *Layer 2a (per-row semantic search):* `chefs`/`clients.semantic_search` embed the query (`src/lib/ai/embeddings.ts`, text-embedding-3-small) and cosine-search the per-row `embedding` vectors (`read-model/semantic.ts`, raw SQL `<=>`) the `embedding-refresh` worker maintains.
-- *Layer 2b (chunked notes-RAG → `knowledge.search`):* semantic recall over the free-text NOTES corpus. **Ingestion** (`src/lib/ai/rag/{sources,ingest}.ts` + `scripts/rag-ingest.mts`): each allowlisted source (chef/klant-notities, dienstomschrijvingen, contactlogs, **afgeronde plaatsingen + beoordelingen** `placements.outcome` admin_only, **chef-CV-tekst** `chef_documents` (alleen door de chef zélf geüploade tekst-PDF's, via `ingestCvs` → R2-bytes + `unpdf`-tekstextractie, geen OCR, `chef_own_and_admin`) — `sources.ts` is the indexer's allowlist — plus **project docs** MEMORY/FEATURES/AI/WORKFLOW/README/CLAUDE + `docs/STATE.generated.md` + the pages in `docs/ai`, `docs/ai/tool-contracts` and `docs/ai/workflow-playbooks` via `ingestDocs` + heading-aware `chunkMarkdown`, `source_table='docs'`, `tenant_scope='internal'`/`visibility='admin_only'`, script-only since the Vercel cron can't read repo files; a page that is a plan is left out, by its title or the note at its top, and a page that is off the list leaves the index: `scripts/lib/rag-pages.ts`) → build text → **redact PII** (`rag/redact.ts` — email/phone/IBAN/BSN/card/DOB, the load-bearing AVG step, runs at INDEX time) → density-gate (>30% redacted ⇒ skip) → **chunk** (`rag/chunk.ts`, ~500-tok) → embed → **soft-supersede + insert** into `ai_embeddings` (manual `manual_ai_embeddings.sql`: `vector(1536)` + HNSW cosine), idempotent via `content_hash`. **Retrieval** (`rag/retrieve.ts`): embed query → cosine over `ai_embeddings`, filtered by the **PURE** access filter (`rag/access.ts`) — `tenant_scope` ∩ caller-scopes AND `visibility` — BEFORE the LLM sees a chunk. For the office the rights of the person count too: notes and CVs of chefs take `chefs.read`; klanten, contact notes and shifts take `clients.read`; placements and comments take both. Nothing comes back from the file of a removed chef or klant. Chef/klant are scoped to self + placement-bridge (future PAs are safe-by-construction). `read-model/knowledge.ts` turns hits into human citations ("Notitie over chef Lisa de Vries").
+**Searching notes (`knowledge.search`, `src/lib/domain/note-search.ts`):** looks for the words, in their other Dutch forms too, in the notes of the office, what came over from the old system, contact moments, how a chef does at a klant, and messages at a placement. No index, no vectors, no supplier: it reads the tables at that moment. Each source asks its own right, somebody who was removed is never found, and `redact()` takes contact details out of what is found. The table `ai_embeddings` and the columns `embedding*` are left from a search by meaning that is gone: `workers/retention.ts` (strategy 5) and `erasePersonRows()` still delete from them until they are dropped.
 
-Both layers degrade to "niet beschikbaar" without a key/vectors. **Refresh + lifecycle:** the chunked store is re-indexed **nightly app-side** by the Vercel cron `GET /api/cron/rag-ingest` (→ `ingestAll()`, `vercel.json` `0 3 * * *`, gated on `CRON_SECRET`) — app-side, not a Railway worker, because the standalone worker deploy (own package-lock + node_modules, no `@/` alias, no `../src`) can't import the shared redact/chunk/sources/ingest, and duplicating them would risk PII-redaction drift (forbidden by the contract). `scripts/rag-ingest.mts` is the same engine for manual/bulk reindex. **Retention** (`workers/retention.ts` strategy 5, double-gated): prunes superseded chunks >30d + chunks whose chef/klant source was soft-deleted >30d. **AVG erasure** (`erasePersonRows()` in `src/lib/domain/privacy-erasure.ts`): the chunks of and about the person go in the same transaction as the rest, and the vectors on chefs, klanten and shifts are emptied; the nightly refresh makes those again from the text that is left. The replay after a restored backup does the same (§1.15). Chats of an erased person, and office chats about them, go as a whole in the same erasure. The same worker, behind the same two switches, removes chats that were not used for a while: 90 days for the office, 30 days for the portals, unless a retention policy says otherwise.
-
-Files: `src/lib/ai/{runtime,tools,read-model,actions,rag}/**` · `src/lib/ai/{config,prices,supplier-block,circuit-breaker,embeddings,types}.ts` · `src/lib/company-rules.ts` · `src/app/api/ai/{chat,portal/chat,actions/[id],stop,conversation}/route.ts` · `src/app/api/cron/rag-ingest/route.ts` · `src/components/ai/{AssistantWidget,AssistantChat,ActionCardView}.tsx` + `chat-session.ts`. Smokes without a model: `scripts/smoke-ai-{spine,tools,safety,usage,rag}.mts` (rag covers redaction + chunking + the access-filter logic; the erasure itself is tested in `tests/db/privacy-erasure.test.ts`). Against the real corpus: `scripts/smoke-ai-rag-retrieval.mts` (NEVER-source allowlist · redaction-in-corpus · chef-A-never-sees-chef-B). **With a real model:** `scripts/eval-ai.mts` checks which tool is chosen and that a dangerous request does not open with a tool that changes something; no tool runs. It runs on every pull request that touches the assistant or the house rules (`.github/workflows/ai-eval.yml`): on Claude when the repository has that key, else on OpenAI. Without a key or credit it warns that nothing was tested and stays green. `scripts/eval-ai-answers.mts` checks what the answers say (facts, house rules, plain words, length) with made-up tool results; run it by hand after a change of prompt, tool or model → see `docs/ai/ai-evaluation-set.md`. The chat in the app is the only channel today: mail, WhatsApp and voice are not connected to the assistant.
+Files: `src/lib/ai/{runtime,tools,read-model,actions,rag}/**` · `src/lib/ai/{config,prices,supplier-block,circuit-breaker,types}.ts` · `src/lib/company-rules.ts` · `src/app/api/ai/{chat,portal/chat,actions/[id],stop,conversation}/route.ts` · `src/components/ai/{AssistantWidget,AssistantChat,ActionCardView}.tsx` + `chat-session.ts`. Smokes without a model: `scripts/smoke-ai-{spine,tools,safety,usage}.mts`. Who finds which note: `tests/db/ai-knowledge-rights.test.ts`. **With a real model:** `scripts/eval-ai.mts` checks which tool is chosen and that a dangerous request does not open with a tool that changes something; no tool runs. It runs on every pull request that touches the assistant or the house rules (`.github/workflows/ai-eval.yml`): on Claude when the repository has that key, else on OpenAI. Without a key or credit it warns that nothing was tested and stays green. `scripts/eval-ai-answers.mts` checks what the answers say (facts, house rules, plain words, length) with made-up tool results; run it by hand after a change of prompt, tool or model → see `docs/ai/ai-evaluation-set.md`. The chat in the app is the only channel today: mail, WhatsApp and voice are not connected to the assistant.
 
 ## 1.23 — Chef + klant portal assistants (read-only, own-data-only)
 
@@ -776,14 +772,14 @@ TWO more assistant personas — one for chefs, one for klanten. Both reuse the S
 
 Route `/admin/business/roster/planbord` (gate `shifts.write`; **Rooster** = overzicht/read-only, **Planbord** = bouwen). 7 dag-kolommen × shift-kaarten met N slots als drop-targets; chef-pool rail rechts. Focus een shift (zoek-knop) → `matchesForShiftAction` → `findMatchesForShift` rangschikt de chefs met score + reden + waarschuwing (de "waarom"). **Of "Vul de week"** (`autofillWeekAction` → `autofillWeek`, PR-PLANBORD-3): greedy autofill zet de best passende beschikbare chef als concept op élke open plek — per slot her-query zodat een net-geplaatste chef uit een overlappende plek valt (géén dubbele boekingen, niet 2× op één dienst), met een lichte fairness-spreiding. Concepten dus; daarna gewoon controleren + Publiceren. Een **"Per chef"-lens** (toggle) draait het bord om naar chef-rijen × 7 dagen (`ChefWeekGrid`, PR-PLANBORD-4): wie staat waar, ieders weekbelasting (badge) en **wie nog vrij is** — geblokkeerde dagen uit `chef_availability` tonen als "niet beschikbaar", dus "vrij" = écht vrij (PR-PLANBORD-5) — read-only inzicht.
 
-**Kopieer vorige week** (`copyLastWeekAction` → `copyLastWeek`) zet op open plekken als concept de chef die vorige week bij dezelfde klant, weekdag en rol stond. **Concepten wissen** = `clearDraftsAction`.
+**Kopieer vorige week** (`copyLastWeekAction` → `copyLastWeek`) zet op open plekken als concept de chef die vorige week bij dezelfde klant, weekdag en rol stond. **Concepten wissen** = `clearDraftsAction` → `clearDraftsForPeriod()`, audit `placements.drafts_cleared` met wie het deed. Vullen en kopiëren melden per lege plek wie er het dichtst bij kwam en wat er in de weg staat (`emptyPlacesText`).
 
 1. **Sleep chef → open slot** → `draftChefAction` → `draftPlacement()` maakt een **DRAFT**-plaatsing (`placement_status='draft'`, enum via migration 0039). Stil: géén mail, géén `recomputeShiftStatus`. **Onzichtbaar** voor chef + klant (status-allowlists), voor de ICS-feeds (`status != 'draft'`), en telt niet mee in shift-status/fill (`recomputeShiftStatus` sluit draft uit). `draftPlacement` overschrijft nooit een live rij (proposed/accepted/confirmed) en weigert een chef bij wie volgens §1.6 ook een reden niet helpt: de planner leest waarom. Wat met een reden wel kan, komt als concept op het bord met erbij wat er in de weg staat; publiceren controleert opnieuw en slaat het over. "Vul de week" en "Kopieer vorige week" zetten zo iemand er niet op.
-2. **Concept terugtrekken** → `removeDraftAction` → `removeDraftPlacement()` — atomair `DELETE WHERE status='draft'`, raakt dus NOOIT een gepubliceerde plaatsing (dat is het change/cancel-REQUEST-pad, §1.11).
+2. **Concept terugtrekken** → `removeDraftAction` → `removeDraftPlacement()`: alleen een rij met status `draft`, dus NOOIT een gepubliceerde plaatsing (dat is het change/cancel-REQUEST-pad, §1.11). Had deze chef de dienst eerder geweigerd of afgezegd, dan komt dat antwoord terug: het staat zolang in `placements.before_draft` (`domain/concept-rows.ts`). Audit `placements.draft_removed`.
 3. **Publiceer week** → `publishWeekAction(weekStart)` → `publishDraftsForPeriod()`: per concept **her-valideren** met de controles van §1.6 (dag geblokkeerd, dubbel geboekt, dienst vol of geannuleerd, papieren, werktijd, door deze klant geblokkeerd). Staat er iets in de weg, dan wordt het concept **overgeslagen en met naam en reden genoemd**; een concept met alleen een let-op gaat wel uit en staat er ook bij, dan atomair `draft→proposed` (`WHERE status='draft'`, zonder uiterste antwoordtijd), `recomputeShiftStatus` + audit `placements.publish`, dan **ÉÉN weekoverzicht-mail per chef én per klant** (`sendWeekDigests`, ná de loop — géén N losse voorstel-mails): de **chef** krijgt zijn week met **adres + contactpersoon + telefoon + chef-zichtbare details** (`chef_visible_notes`, AVG-veilig) en laat per dienst in het portaal weten of hij kan, de **klant** de voorgestelde chefs en het nummer van kantoor; beide met een **`.ics`-bijlage** (hele week onder voorbehoud in de agenda) + de bel `week_published`. **Tot dit moment krijgen chef en klant geen bericht.** (weekdigests = PR-PLANBORD-2: `emails/{Chef,Klant}WeekPlanningEmail.tsx`, `sendEmail` attachments)
 4. Daarna loopt alles via de bestaande pijplijn (§1.6): chef accepteert → admin bevestigt → uren (§1.26). **Bevestig geaccepteerde** (`confirmWeekAction` → `confirmAcceptedForPeriod()`) bevestigt in één keer elke geaccepteerde plaatsing van de week, met per plaatsing de gewone mails. Een plaatsing waar iets in de weg staat wordt overgeslagen: dat los je op de dienst zelf op, waar je een reden kunt geven. Overgeslagen plaatsingen worden met naam en reden genoemd, en bevestigde plaatsingen met een let-op ook.
 
-**AI (owner PA):** `roster.autofill` (confirm-gated) vult de week met concepten ("vul de week voor volgende week"); `roster.publish` (confirm-gated, `risk:outbound`) doet stap 3 ("publiceer maar"); `roster.overview` meldt `draftsPending` ("X concepten staan klaar, nog niet gepubliceerd"). `roster.copy_last_week` (confirm-gated) kopieert vorige week. De drie acties vragen het recht `shifts.write`, `roster.overview` vraagt `roster.read`. Engine: `domain/roster-publish.ts` + `domain/matching.ts` (`draftPlacement`/`sendProposalNotifications`). UI: `roster/planbord/{page,actions,_components/Planbord}.tsx` · dep `@dnd-kit/core`. Smoke: `scripts/smoke-planbord.mts` (draft onzichtbaar · recompute negeert draft · publish flipt + her-valideert conflict wég · removeDraft-guard).
+**AI (owner PA):** `roster.autofill` (confirm-gated) vult de week met concepten ("vul de week voor volgende week"); `roster.publish` (confirm-gated, `risk:outbound`) doet stap 3 ("publiceer maar"); `roster.overview` meldt `draftsPending` ("X concepten staan klaar, nog niet gepubliceerd"). `roster.copy_last_week` (confirm-gated) kopieert vorige week. Staat `planning` in `AI_ACTS`, dan komt `roster.concept` in plaats van die twee: vullen, kopiëren, één concept neerzetten of weghalen gebeurt meteen en is met één klik terug te draaien; een periode wissen vraagt eerst een akkoord. De drie acties vragen het recht `shifts.write`, `roster.overview` vraagt `roster.read`. Engine: `domain/roster-publish.ts` + `domain/matching.ts` (`draftPlacement`/`sendProposalNotifications`). UI: `roster/planbord/{page,actions,_components/Planbord}.tsx` · dep `@dnd-kit/core`. Smoke: `scripts/smoke-planbord.mts` (draft onzichtbaar · recompute negeert draft · publish flipt + her-valideert conflict wég · removeDraft-guard).
 
 ## 1.25 — Facturatie: concept → factuurnummer → versturen → betaald (PR-OPS-4AREAS, migratie 0040/0041/0089)
 
@@ -1036,7 +1032,7 @@ wish in the portal request. The flow therefore starts at the request.
 2. **Office opens the request** on `/admin/business/inbox/[kind]/[id]` (guard `inbox.triage`). New klant:
    `convert` → `convertClientSubmission()` (`src/lib/domain/conversions.ts`) makes the klant with status
    `prospect`, audit `clients.create`, or links the request to a klant we have (§1.1). Existing klant: go to step 3.
-3. **Office makes the shift by hand** on `/admin/business/shifts/new` (guard `shifts.write`) →
+3. **Office makes the shift** on `/admin/business/shifts/new` (guard `shifts.write`) →
    `createShift()` in `src/lib/domain/shifts.ts`. Written: `shifts` with status `open`, audit `shifts.create`.
    Rates left empty are filled from the rate card (`/admin/business/tarieven`, stored in `business_settings`
    under `rate_card`); a rate that was typed is never changed. The link in the request fills in the klant; copy date,
@@ -1228,6 +1224,9 @@ The background is in §1.22. This is the path of one request, from question to c
    names them). `POST /api/ai/chat` checks the login, `AI_AUDIENCE`, the rate limit, and with `aiReady()` the settings,
    a refusal by the supplier, the circuit breaker and the daily budget. While the previous answer is still being made, a
    new question is refused.
+   Or without a question: a button in "Klaar voor jou" sends the key of that line to `POST /api/ai/prepared`. The server
+   works the list out again with the rights of this person, and puts the card in the chat itself (`runtime/prepared.ts`).
+   No model is asked, and the path goes on at step 4. While another card waits for an answer, it is refused.
 2. **The model picks tools.** `answerQuestion()` → `think()` in `src/lib/ai/runtime/`. The model never writes
    to the database; it can only call a registered tool. The screen shows what is being done and the answer as it comes
    in, with a Stop button (§1.22).
@@ -1431,7 +1430,8 @@ pages says so.
 |---|---|---|---|
 | `markTriaged` / `markRejected` / `convert` / `markFulfilledByShift` | `(admin)/admin/business/inbox/[kind]/[id]/page.tsx` | inbox.triage | UPDATE submission · INSERT chefs / clients, or a link to one we have (§1.1, §1.30) |
 | `decideShiftRequest` | `(admin)/admin/business/inbox/page.tsx` | inbox.triage, for a yes also shifts.write | atomic decide client_shift_change_requests; approving a cancel also cancels the shift, approving a change goes to the page below · klant outcome email + notification (§1.11) |
-| `createShift` | `(admin)/admin/business/shifts/new/page.tsx` | shifts.write | INSERT shifts (rates from the rate card when empty) |
+| `createShift` | `(admin)/admin/business/shifts/new/NewShiftForm.tsx` | shifts.write | INSERT shifts (rates from the rate card when empty) · from a mail with the box ticked, and with clients.write: `setInboundHandled()` |
+| `readIntoForm` | `(admin)/admin/business/shifts/_read-actions.ts` | shifts.write, for a mail also clients.read and its mailbox | — (reads a pasted message or a mail with `readMessage()` and gives the form back, filled in) |
 | `createSpoed` | `(admin)/admin/business/spoed/page.tsx` | shifts.write | INSERT shifts with is_emergency (§1.33) |
 | `propose` / `setPlacementStatus` / `chefValtUit` / `completePlacementAction` / `cancelShift` / `resendConfirmation` | `(admin)/admin/business/shifts/[id]/page.tsx` | shifts.write | INSERT / UPDATE placements, shifts · emails + notifications (§1.6, §1.26) |
 | `save` (change a shift) | `(admin)/admin/business/shifts/[id]/bewerken/page.tsx` | shifts.write | `updateShift()` · asks chefs again · decides the request of the klant · emails + notifications (§1.11) |
@@ -1504,6 +1504,7 @@ pages says so.
 | `saveRoute` | `(admin)/admin/system/notifications/page.tsx` | notifications.routes | UPSERT notification_routes (Part 4.4) |
 | `createAction` / `deleteAction` / `grantAction` / `revokeAction` | `(admin)/admin/system/inboxen/page.tsx` | system.write | inboxes · inbox_access |
 | `retryAssistant` | `(admin)/admin/assistant/actions.ts` | assistant.use | clears the note that the supplier refused, so the next question tries again |
+| `putBack` | `(admin)/admin/assistant/acties/actions.ts` | assistant.use, own action | the same undo as in the chat (`undoAction()`, §1.36) |
 | `retry` | `(admin)/admin/business/integrations/outbox/page.tsx` | integrations.write | UPDATE integration_outbox · re-queue |
 | `replay` | `(admin)/admin/system/webhooks/[id]/page.tsx` | webhooks.replay | re-process webhooks_received |
 | `sendTest` | `(admin)/admin/system/webhooks/page.tsx` | webhooks.replay | a test delivery of the old forms, only with `JOTFORM_WEBHOOK_SECRET` (§1.16) |
@@ -1574,6 +1575,7 @@ Both portals also have `submit` on `/chef/privacy` and `/client/privacy` (→ `c
 | `/api/invoice/[id]/pdf` | GET | invoices.read (every invoice, also a draft) · klant: own `sent`, `paid` and `credit` invoices, with `CLIENT_INVOICE_DETAILS_ENABLED` | The invoice as PDF, writes one audit line (`invoices.downloaded`) |
 | `/api/chef/arrival` | POST | own chef + own shift | "Ik ben er bijna / ik ben er" (flag `ARRIVAL_TRUST_ENABLED`) |
 | `/api/ai/chat` | POST | owner · super_admin · planner, when in `AI_AUDIENCE` | One question to the office assistant, streamed answer, §1.22 and §1.36 |
+| `/api/ai/prepared` | POST | the office, when in `AI_AUDIENCE`, plus the right of the line | A line of "Klaar voor jou" becomes a card, §1.36 |
 | `/api/ai/portal/chat` | POST | chef · klant, when in `AI_AUDIENCE` | One question to a portal assistant, streamed answer, §1.23 |
 | `/api/ai/stop` | POST | requireAuth, own chat | Stop the answer that is being made |
 | `/api/ai/conversation` | GET · DELETE | requireAuth, own chat (GET: when in `AI_AUDIENCE`) | Load or wipe the chat. Only the server writes it |
@@ -1597,7 +1599,7 @@ Both portals also have `submit` on `/chef/privacy` and `/client/privacy` (→ `c
 
 All are `GET` with `Authorization: Bearer <CRON_SECRET>`. Who calls them, and when: §3.3.
 `ai-memory-mining` · `ai-preplan` · `ai-watchdog` · `clockout-digest` · `cv-profiling` · `daily-briefing` ·
-`deliver-push` · `health-check` · `invoice-reminders` · `offer-expiry` · `onboarding-nudge` · `rag-ingest` ·
+`deliver-push` · `health-check` · `invoice-reminders` · `offer-expiry` · `onboarding-nudge` ·
 `shift-reminders` (each under `/api/cron/`).
 
 ## 3.3 — Workers (Railway cron)
@@ -1621,7 +1623,6 @@ per job in `business_settings` under `job:<name>` and shown on `/admin/system/he
 | `workers/deliver-outbox.ts` | Drain integration_outbox: atomically ack `internal` breadcrumbs (pending→sent) + write an integration_runs row; rows of a provider without a receiver end as `skipped` with the reason | integration_outbox · integration_runs · audit integration.outbox_delivered | — |
 | `workers/payingit-sync.ts` | Dry run: mails which approved hours wait for payroll: in no live batch, and not of a zzp chef, with corrections and approved claims. Names the total for the chefs and the part that is surcharges. To the people set for `weekly_digest`. No API call | email · audit worker.payingit_sync_dryrun | — |
 | `workers/metrics-snapshot.ts` | One row per chef and per klant per Dutch day for the KPI pages; writes the last 35 days again each night | chef_metrics_daily · client_metrics_daily | — |
-| `workers/embedding-refresh.ts` | Per-row vectors for `chefs`/`clients.semantic_search`; stops after three refusals in a row and then counts as failed. Without an OpenAI key it is skipped | chefs.embedding · clients.embedding | `OPENAI_API_KEY` |
 | `workers/error-digest.ts` | Counts all errors of the last 24 hours in error_log (not the browser reports) and lists the newest, critical first → email to the people set for `error_critical`. No errors: no mail | email | — |
 | `workers/weekly-digest.ts` | New leads, placements, money and fill rate of the seven whole Dutch days up to yesterday; what is open or not invoiced at that moment (hours with surcharges, corrections and costs); the first shifts of the week ahead → the people set for `weekly_digest` | email | — |
 | `workers/backup.ts` | Every night an encrypted copy of the database in a bucket of its own, fetched again and counted; removes copies older than 30 days. Switching on and restoring: `workers/README.md` | R2 · backup_runs | `BACKUP_ENABLED` |
@@ -1649,10 +1650,9 @@ flag again)
 | `offer-expiry` | `/api/cron/offer-expiry` | Bell to the office (`shift_alert`) when a proposal gets no answer; an offer that was made anew and lapses again gives a new bell (§1.6) | `OFFER_EXPIRY_SWEEP_ENABLED` (trial) · `OFFER_EXPIRY_SWEEP_SEND` |
 | `clockout-digest` | `/api/cron/clockout-digest` | One bell a day to the office (`client_signal`) about finished shifts that need a second look | `CLOCKOUT_DIGEST_ENABLED` |
 | `shift-reminders` | `/api/cron/shift-reminders` | Bell (and push) to the chef 24 hours, 2 hours and 15 minutes before a shift, at most 100 per run. Kept per start time, so a shift that moves is reminded again | `SHIFT_REMINDERS_ENABLED` (trial) · `SHIFT_REMINDERS_SEND` |
-| `rag-ingest` | `/api/cron/rag-ingest` | Re-indexes the notes and CVs for `knowledge.search` (§1.22) | — |
 | `health-check` | `/api/cron/health-check` | Looks at every part of the system (`src/lib/integrations/health-report.ts`). Mail and bell to the people set for `error_critical` when an important part is late or broken, at most once a day per problem, and one line when it is over. A refused mail is tried again at the next check. Database down: one mail straight to `JEZZA_EMAIL` | `HEALTH_ALERTS_ENABLED` |
 
-Vercel calls `rag-ingest`, `clockout-digest`, `shift-reminders` and `health-check` too (`vercel.json`). A later second
+Vercel calls `clockout-digest`, `shift-reminders` and `health-check` too (`vercel.json`). A later second
 call is harmless: each knows what it already did. For `health-check` it is on purpose: that way a stop of the whole
 Railway service is noticed as well. On Railway `shift-reminders` runs at 7, 22, 37 and 52 minutes past the hour, so never at the
 same moment as on Vercel.
@@ -2050,7 +2050,7 @@ Auth:
   /recover/password · /recover/2fa
 
 Office (each page checks its own permission, Part 3.1):
-  /admin · /admin/notifications · /admin/assistant · /admin/planning
+  /admin · /admin/notifications · /admin/assistant · /admin/assistant/{acties,geheugen} · /admin/planning
   /admin/account/{2fa,setup,setup/password,setup/2fa,setup/codes,2fa/disable,instellingen}
   /admin/business · /admin/business/inbox[/kind/id] · /admin/business/agenda · /admin/business/berichten
   /admin/business/chefs[/id] · /admin/business/chefs/{new,bericht,documenten}
@@ -2144,6 +2144,7 @@ Intake, chefs, klanten
 
 Shifts and placements
   shifts.create · shifts.updated · shifts.update_notes · shifts.cancelled · shift.completed
+  placements.draft_removed · placements.drafts_cleared
   placements.propose · placements.publish · placements.chef_accepted · placements.chef_rejected
   placements.confirmed (also .accepted · .rejected · .cancelled when the office sets it)
   placements.chef_cancelled · placements.chef_valt_uit · placements.chef_return_signal · placements.emergency_claimed
@@ -2182,14 +2183,14 @@ Privacy and retention
 Assistant, messages, system
   ai.tool_invoked · ai.tool_completed · ai.tool_blocked · ai.tool_failed · ai.tool_undone
   ai.cv_suggestions_written
-  ai.cv_unreadable · ai.cv_failed · ai.indexing_completed · dossier.note_added · dossier.note_removed · dossier.old_notes_copied
+  ai.cv_unreadable · ai.cv_failed · dossier.note_added · dossier.note_removed · dossier.old_notes_copied
   inbound_messages.handled · inbound_messages.reopened · board_post.created · .deleted · .pin
   forms.section_created · .section_deleted · .field_created · .field_updated · .field_deleted · .published
   notification.route_updated · inboxes.created · .deleted · .access_granted · .access_revoked
   reminder_rule.created · .updated · .toggled · .deleted
   reminder.fired · .delivery_failed · .skipped_empty · .error · availability_reminder.sent
   integration.outbox_delivered · integration.outbox_retried · webhook.replay · metrics_snapshot.run
-  worker.embedding_refresh · worker.payingit_sync_dryrun · worker.weekly_digest
+  worker.payingit_sync_dryrun · worker.weekly_digest
 
 One-off scripts (imports: §1.37)
   chefs.import · chefs.import_profiles · chefs.import_photos · chefs.import_pair_history · chefs.backfill_joined_at
@@ -2199,7 +2200,7 @@ One-off scripts (imports: §1.37)
 
 In the code, but no screen or job reaches them today
   escalation.opened (§1.33)
-  facts.saved · .accepted · .refused · .withdrawn (`src/lib/domain/facts.ts`: rules and facts about a chef or klant)
+  facts.saved · .accepted · .refused · .withdrawn · .undone (`src/lib/domain/facts.ts`: rules and facts about a chef or klant)
 ```
 
 No audit row today: accepting the data-use text (`consent_log` is the record, §1.29), raising a hand
@@ -2255,9 +2256,8 @@ Part 1 (each one names its route, function, mails and audit keys).
 The assistant is **live**: tools in `src/lib/ai/tools/index.ts` (names in
 `docs/STATE.generated.md`), runtime in `src/lib/ai/runtime/**`, background in §1.22, the path of one action in §1.36.
 What each tool may do: `docs/ai/tool-contracts/` (start at its `README.md`) · safety envelope `docs/ai/ai-safety-rules.md` ·
-RAG source rules `docs/ai/rag-source-catalog.md` (NEVER read `placements.notes` for
-klant-facing answers) · RAG ingestion spec `docs/ai/rag-ingestion-contract.md`
-(chunked notes-RAG — **LIVE**: `src/lib/ai/rag/**` + `knowledge.search`, `ai_embeddings` store).
+what it may see `docs/ai/rag-source-catalog.md` (NEVER read `placements.notes` for
+klant-facing answers).
 
 ---
 

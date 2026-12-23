@@ -2,9 +2,9 @@
 
 | Tool | For | Kind | Right |
 | --- | --- | --- | --- |
-| `memory.remember` | Keeps a fact or wish that the person tells | `self` | none |
-| `memory.list` | What is remembered for this person | `read` | none |
-| `memory.forget` | Forgets one fact | `self` | none |
+| `memory.remember` | Keeps a wish of the person, a fact about a chef or client, or a rule for one chef at one client | `self`; a rule `outbound` | none; `facts.ts` asks the right for what it is about |
+| `memory.list` | The own wishes, the rules, and the facts about chefs and clients | `read` | none; only what the person may see |
+| `memory.forget` | Takes one of them away | `self` | none; the same right as to write it |
 | `reminders.create` | Puts a task on the person's own list | `self` | none |
 | `reminders.list` | The open tasks | `read` | none |
 | `reminders.complete` | Ticks off one task | `self` | none |
@@ -16,16 +16,22 @@
 - A date and somebody else involved: `agenda.remember`. The office sees it, also on the file of the chef or
   client.
 - A task for yourself: `reminders.create`. Nobody else sees it.
-- Something that stays true: `memory.remember`.
+- Something that stays true: `memory.remember`. About a chef or client it takes the id of `chefs.find` or `clients.find`.
 - A conversation that already took place: `contacts.log` ([chef-tools.md](chef-tools.md)).
 
 **Rules**
 
 - Only what the person says is remembered, never something from a mail or a document. After text by others was read in
   the chat, these tools wait on a card. What may never be remembered: [ai-safety-rules.md](../ai-safety-rules.md), rule 9.
-- Facts and tasks belong to one person. A colleague does not see them.
-- The number of facts per person has a limit (`MEMORY_CAP` in `read-model/owner-memory.ts`). Above it the oldest fact
-  goes, and the assistant says which one. The same fact is not kept twice.
+- A wish and a task belong to one person. A colleague does not see them, and neither does somebody who looks along. The
+  wishes go along with every question of that person.
+- A fact about a chef or client is for the whole office. It comes with `chefs.dossier` and `clients.dossier`;
+  `shifts.suggest_chefs` only says how many there are. The program does nothing with it by itself.
+- A rule (`effect`: not any more, rather not, gladly) is what the planning follows, so it always waits on a card. The card
+  says what the rule replaces and which shifts are still planned. Those stay, and nobody gets a message.
+- One rule per chef and client: a new one takes the place of the old one. The same wish or fact is not kept twice.
+- The number of wishes per person has a limit (`MAX_PREFERENCES` in `src/lib/domain/facts.ts`). Above it the tool refuses;
+  nothing goes by itself.
+- What was remembered, forgotten, put on the list or ticked off can be undone with the button. A rule that was replaced
+  stands again then. What somebody changed in the meantime stays as it is.
 - Nothing warns when the date of a task has come.
-- A remembered fact does not change the ranking of chefs. To keep a chef away from a client, block the chef on
-  the page of the client.

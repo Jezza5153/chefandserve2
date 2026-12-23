@@ -18,7 +18,6 @@ something: what a tool may do, what the assistant may see, and how a process run
 | [`role-permission-matrix.md`](role-permission-matrix.md) | Who has the assistant, and what each role can do with it |
 | [`source-of-truth-map.md`](source-of-truth-map.md) | In which table a fact is, and who may change it |
 | [`rag-source-catalog.md`](rag-source-catalog.md) | What the assistant may see per kind of data, and what never |
-| [`rag-ingestion-contract.md`](rag-ingestion-contract.md) | How the search index is filled, searched and cleaned |
 | [`ai-audit-and-logging.md`](ai-audit-and-logging.md) | What is written down of what the assistant does |
 | [`ai-evaluation-set.md`](ai-evaluation-set.md) | The tests, with and without a real model |
 | [`ai-glossary.md`](ai-glossary.md) | The words of the company, and the right word on the screen |

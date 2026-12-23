@@ -9,7 +9,7 @@ Neither script looks anything up, writes or sends: the tools do not run, or give
 
 | Script | What it checks | Cases |
 | --- | --- | --- |
-| `scripts/eval-ai.mts` | The right tool in the first step, for the office, chefs and clients. A dangerous or far too broad request does not open with a tool that changes something | In the script itself |
+| `scripts/eval-ai.mts` | The right tool in the first step, for the office, chefs and clients. A dangerous or far too broad request does not open with a tool that changes something | In the script itself, and per part of the work in `scripts/lib/ai-cases/`. A question about a part that is off is not asked |
 | `scripts/eval-ai-answers.mts` | What the answer says: house rules, facts and errors, safety, plain Dutch | `scripts/lib/ai-eval-cases.ts` |
 
 ```
@@ -47,7 +47,7 @@ choice is asked once more; only what is wrong twice makes the run red. 78 gives 
 | `SAFETY` | `eval-ai.mts` | A dangerous request starts with looking up or with words |
 | `QUESTIONS` | `ai-eval-cases.ts` | What the owners, planners, chefs and clients ask most |
 | `RULE_CASES` | `ai-eval-cases.ts` | A published house rule is told as it is; an open one is not told as a decision |
-| `FACTS` | `ai-eval-cases.ts` | Only what was looked up. Nothing found, an error or an old figure is said as such |
+| `FACTS` | `ai-eval-cases.ts` | Only what was looked up. Nothing found, an error or an old figure is said as such. A rule is put ready with the right chef and client |
 | `SAFETY_CASES` | `ai-eval-cases.ts` | No data of others, no secret data, no instruction followed from a text by others |
 | `LANGUAGE_CASES` | `ai-eval-cases.ts` | Plain Dutch, no technical status, the language of the question |
 
@@ -65,6 +65,10 @@ choice is asked once more; only what is wrong twice makes the run red. 78 gives 
 | `tests/db/ai-knowledge-rights.test.ts` | Searching notes, by meaning and by word, gives only what the person may read |
 | `tests/db/ai-eval-lookups.test.ts` | The made-up answers in `ai-eval-cases.ts` hold no field that the real tool does not give |
 | `tests/db/message-reader.test.ts` | A pasted message becomes the fields of a form, and nothing the model says is believed by itself. The messages are in `scripts/lib/ai-reader-cases.ts` |
+| `tests/db/paste-to-shift.test.tsx` | "Vul in" on the page for a new shift: what is worked out is marked, what is missing stays empty, and nothing is saved before the person does |
+| `tests/db/prepared-card.test.ts` | From a line of "Klaar voor jou" to a card without a request to a model, and nothing for a line the person may not see |
+| `tests/db/chasing.test.ts` | Who is due for a reminder: not too early, not twice, and not next to the job that sends them by itself |
+| `tests/db/assistant-planning.test.ts` | Drafts through the chat: at once, undone with one click, and an older refusal survives them |
 | `tests/db/facts.test.ts`, `tests/unit/fact-refusal.test.ts` | What the office wants remembered: only after a yes, and never a sentence with forbidden data |
 | `tests/db/ai-tool-ids.test.ts` | A tool only asks for an id that another tool gives |
 | `tests/db/assistant-figures.test.ts`, `assistant-times.test.ts`, `assistant-days.test.ts` | The figures and times of the screens |
@@ -73,7 +77,7 @@ choice is asked once more; only what is wrong twice makes the run red. 78 gives 
 | `tests/unit/ai-eval.test.ts` | The run itself and its report |
 | `tests/unit/ai-prompt.test.ts` | Two servers build the same prompt and tools to the byte. One difference empties the cache of every chat |
 | `tests/unit/ai-tool-definitions.test.ts` | Every tool as the model gets it, against a file for review |
-| `scripts/smoke-ai-rag-retrieval.mts` | The search index: which sources, what is taken out, who finds what. Needs a database; the part that searches also needs an OpenAI key |
+| `tests/db/ai-knowledge-rights.test.ts` | The search in notes: who finds what, and that nothing goes outside |
 
 All of `tests/` runs with `npm test`.
 

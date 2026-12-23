@@ -1,39 +1,33 @@
 # What the assistant may see, per source
 
-The assistant gets data in two ways: a tool looks something up, or `knowledge.search` finds a piece of text in the
-search index. This page says for each kind of data which way is allowed, and for whom. The index itself is described in
-[rag-ingestion-contract.md](rag-ingestion-contract.md).
+The assistant gets data through its tools only. One of them, `knowledge.search`, looks through everything the office
+wrote down. This page says for each kind of data in which form it comes, and for whom.
 
-`src/lib/ai/rag/sources.ts` decides what goes into the index. A source that is not in that file does not get in.
+## Found by `knowledge.search`
 
-## In the index
+The search looks for words, in all their Dutch forms, straight in the tables (`src/lib/domain/note-search.ts`). There is
+no index and no copy, and nothing goes to a supplier to search. `redact()` takes contact details and numbers out of what
+is found. Names of chefs and clients stay in, because without them a note says nothing.
 
-Personal data is taken out before anything is stored or sent (§Redaction of the contract). Names of chefs and clients
-stay in, because without them a note says nothing.
+| Source | Right |
+| --- | --- |
+| Conversations with a chef (`contact_logs`) | `chefs.read` |
+| Notes about a chef, and what came over from the old system (`chefs.notes`, `dossier_notes`) | `chefs.read` and `chefs.write`, as the page of the chef |
+| Conversations with a client and notes about a client | `clients.read` |
+| How a chef does at a client (`match_intel`) | `chefs.read` and `clients.read` |
+| Messages about a placement (`placement_comments`) | `chefs.read`, `clients.read` and `shifts.read` |
 
-| Source | Belongs to | Visibility |
-| --- | --- | --- |
-| Notes of the office about a chef (`chefs.notes`) | the chef | `admin_only` |
-| Specialities, languages, segments and city of a chef | the chef | `chef_own_and_admin` |
-| Text of a CV that the chef uploaded, not rejected, a PDF with text | the chef | `chef_own_and_admin` |
-| Notes of the office about a client (`clients.notes`) | the client | `admin_only` |
-| Notes and description of a shift | the client | `admin_only` |
-| Notes of a conversation (`contact_logs`) | the chef or client | `admin_only` |
-| How a finished placement went, with the rating | the client | `admin_only` |
-| Messages about a placement | the client | `admin_only` |
-| Our own documents about the system | nobody | `admin_only`, and only put in by hand (`scripts/rag-ingest.mts`) |
-
-Only the assistant of the office searches the index. The chef and client portal have no tool for it. A colleague finds
-only what fits their rights: notes and CVs of chefs with `chefs.read`, notes of clients, conversations and shifts with
-`clients.read`, and placements and what was said about them with both.
+Only the assistant of the office has this tool. A source without its right is not searched, and the answer says so.
+Somebody who was removed is never found. Not searched: `placements.notes`, the mailbox, CVs, and chats with the
+assistant.
 
 ## Restricted
 
-Never in the index. Only a tool with the right of the page gives it, and only in this form:
+Not found by `knowledge.search`. Only a tool with the right of the page gives it, and only in this form:
 
 | Data | What a tool gives |
 | --- | --- |
-| Phone number and mail address of chefs, clients and their contacts, and of somebody who looks like a double | Whether there is one. The address stands on the approval card and on the page. With chefs who fit a shift the phone number comes along, so the office can call. A note or message in which somebody typed one goes as it is; only the index, the dossiers, the search for literal words and CVs are cleaned |
+| Phone number and mail address of chefs, clients and their contacts, and of somebody who looks like a double | Whether there is one. The address stands on the approval card and on the page. With chefs who fit a shift the phone number comes along, so the office can call. A note or message in which somebody typed one goes as it is; only the dossiers, the search in notes and CVs are cleaned |
 | Hours, rates, margin, invoices, payroll | Amounts for who has the right. A chef sees their own pay, a client their own costs |
 | Documents | Kind, name, status and expiry. Never the file, and of an identity paper not the name of the file either |
 | Mail that came in | Sender, subject, kind and which chef or client it is from. Never the text |
@@ -46,7 +40,7 @@ Never in the index. Only a tool with the right of the page gives it, and only in
 
 ## NEVER
 
-Not in the index, not through a tool, not on a card, not in a log line:
+Not through a tool, not on a card, not in a log line:
 
 - BSN, IBAN, name of the account holder, and the number of an identity document. A tool may say that it is there or
   missing.
@@ -56,8 +50,8 @@ Not in the index, not through a tool, not on a card, not in a log line:
   (`rate_limits`).
 - `placements.notes` in an answer for a client or chef.
 
-Did something from this list get into the index? Delete the rows, change the rule in `redact.ts` or `sources.ts`, raise
-`REDACTION_VERSION`, and tell the super_admin: it can be a data breach that has to be reported.
+Did something from this list reach the assistant? Close the way it came, and tell the super_admin: it can be a data breach
+that has to be reported. Did it stand in a note? Then take it out of the note, and look at the patterns in `redact.ts`.
 
 ## Chefs and clients about each other
 
@@ -69,31 +63,10 @@ Did something from this list get into the index? Delete the rows, change the rul
 | A chef, about messages | Only `visibility = 'chef_visible'` |
 | A chef, about ratings | Own average, from `CHEF_AVERAGE_MIN_COUNT` ratings |
 
-## Visibility enum
-
-`src/lib/ai/rag/access.ts` checks three things before a piece of text reaches the model: does it belong to somebody the
-asker may see, does the visibility allow it, and does a colleague have the rights for that source. A source that is not
-in its list is shown to nobody.
-
-| Value | Who |
-| --- | --- |
-| `public` | Everybody who is logged in |
-| `chef_own_and_admin` | That chef and the office |
-| `klant_own_and_admin` | That client and the office |
-| `placement_bridge` | Both sides of a placement and the office |
-| `admin_only` | The office |
-| `super_admin_only` | super_admin |
-
-## Broad index
-
-A source that everybody may find would get `public`. Nothing has that now. Our own documents are `admin_only`: they
-describe how the system works, and `docs/history/` is not in the index at all.
-
 ## A new source
 
-- [ ] Is a tool enough? That is the default. An index is for searching long text by meaning.
-- [ ] Who may see it? Choose the visibility, and the chef or client it belongs to.
+- [ ] Is a tool of its own enough? That is the default. `knowledge.search` is for what the office writes down in its own words.
+- [ ] Who may see it? The same right as the page it stands on.
 - [ ] Which personal data is in it, and does `redact.ts` take that out?
-- [ ] A row in `sources.ts` and on this page, and in `access.ts` which rights it takes. `scripts/smoke-ai-rag-retrieval.mts`
-      checks that nothing else gets in.
+- [ ] A row on this page, and in `tests/db/ai-knowledge-rights.test.ts` a note of that kind for each right.
 - [ ] Does it disappear when a person is erased? Add it to the check on erasure as well.

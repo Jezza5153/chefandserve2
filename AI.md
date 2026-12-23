@@ -167,6 +167,10 @@ A tool that changes something outside becomes a card (`action-card.ts`, with one
 - A card stays open for a limited time, and a new question while it waits cancels it. When a server
   stopped halfway, the screen says that it is not certain whether the action succeeded.
 - Mails that the assistant writes to a chef, a client or a loose address go in copy to the owner.
+- A card can also come from a button in "Klaar voor jou" (`/api/ai/prepared`). The browser names the
+  line only; the tool and what it is about come from the database. The yes is the same.
+- Nobody is chased twice. A reminder about the same hours goes out once a day at most, and a card says
+  when the last one was (`src/lib/domain/chasing.ts`).
 - One thing goes without a card. With `AI_SHORTLIST_ACTIONS_ENABLED` on, a list of chefs in the chat gets
   the button "Stel voor". That click is the approval: the chef gets the proposal at once
   (`/api/ai/shortlist/propose`, right `shifts.write`). A chef who is blocked for the shift is refused
@@ -195,8 +199,7 @@ With every question the chosen supplier (OpenAI or Anthropic) gets:
   mails, birthdays (day and month), the phone number of a chef who fits a shift.
 
 `redact()` (`src/lib/ai/rag/redact.ts`) takes mail addresses, phone numbers, IBAN, btw, card number, BSN,
-date of birth and postcode out of four things only: the search index, the two dossiers, the search for
-literal words, and CVs. Other notes and messages go as somebody typed them, so a phone number or address
+date of birth and postcode out of three things only: the two dossiers, the search in notes, and CVs. Other notes and messages go as somebody typed them, so a phone number or address
 in such a text goes along.
 
 It never gets the fields with BSN, IBAN or the number of an identity document, files, passwords, or the
@@ -204,40 +207,31 @@ text of a mail that came in.
 
 `read-model/message-reader.ts` can read a pasted message or a mail into the fields of a form, with a model
 that has no tools; its rules are in [docs/ai/ai-safety-rules.md](docs/ai/ai-safety-rules.md), rule 3. It is
-behind `AI_READER_ENABLED`, and no screen or tool uses it yet.
+behind `AI_READER_ENABLED`. Two places use it: "Vul in" on `/admin/business/shifts/new`, for a pasted message or a
+mail from Berichten, and `inbound.list` with one `messageId`, which gives the fixed fields of that mail.
 
 An erasure works in our own database and storage: what a supplier already got is subject to the agreement
 with that supplier.
 
-### Searching notes and profiles
+### Searching notes
 
-There are two search indexes, and they are easy to mix up.
+`knowledge.search` looks for the words themselves, and for their other Dutch forms, in the notes of the office, what
+came over from the old system, conversations and messages at a placement. The model gives other words for the same thing
+along. Nothing goes to a supplier to search, so it works the same with OpenAI and with Claude. A person finds only what
+the own rights allow, and nothing about a chef or client who was removed.
+[docs/ai/rag-source-catalog.md](docs/ai/rag-source-catalog.md) names the places and the right for each.
+`chefs.dossier` and `clients.dossier` read all notes about one chef or client.
 
-| | `ai_embeddings` | `embedding` column on chefs, clients and shifts |
-| --- | --- | --- |
-| Holds | Pieces of notes, CVs and our own documents. Contact details and numbers are taken out, names stay | One vector per row |
-| Sent to OpenAI for it | Those pieces | Name, profile and notes as typed: nothing is taken out |
-| Used by | `knowledge.search` | `chefs.semantic_search`, `clients.semantic_search` |
-| Kept up by | `/api/cron/rag-ingest` | `workers/embedding-refresh.ts` |
-
-Both need OpenAI, also when Claude answers the chat: Claude has no model for vectors. So as long as
-`OPENAI_API_KEY` is set, the words of such a search go to OpenAI too. Without a working
-key `knowledge.search` looks for the literal words in the notes and says so; the two others say that
-they cannot search. `chefs.dossier` and `clients.dossier` read the notes themselves and need no index.
-
-In both ways `knowledge.search` gives only what the person may read: nothing about clients without
-`clients.read`, and nothing from the file of a chef or client who was removed.
-
-Both come from files outside the migration journal: `drizzle/manual_ai_embeddings.sql` and
-`drizzle/manual_pgvector_prep.sql`. A new database does not have them until somebody applies those by hand.
+There used to be a search by meaning, with vectors from OpenAI. The code is gone. The table `ai_embeddings` and three
+columns on chefs, clients and shifts may still hold old rows: an erasure and the nightly clean-up take care of them until
+they are dropped.
 
 ## 8. Remembering and feedback
 
-- **Facts to remember**: `memory.remember`, `memory.list`, `memory.forget`. What rule 9 of the safety rules forbids is
-  refused, with the reason. Kept per person in
-  `business_settings` and told to the model together with the question. Above a maximum the oldest goes,
-  and the assistant says which. They do not reach the ranking of chefs: to keep a chef away from a client,
-  somebody has to block that chef on the client page.
+- **Remembering**: `memory.remember`, `memory.list`, `memory.forget`. A wish of the person ("ik wil korte antwoorden") goes
+  along with every question of that person. A fact about a chef or client is for the whole office and comes with the file.
+  A rule for one chef at one client changes what the planning does, so it waits on a card. All of it can be undone. What
+  rule 9 of the safety rules forbids is refused, with the reason.
 - **Own tasks**: `reminders.*`. A list the person has to ask for; nothing warns when the date has come.
 - **Proposals to remember**: a nightly job reads what an owner typed since the last night that worked, 7 days back at
   most, and proposes at most 3 facts. They wait on `/admin/assistant/geheugen` ("Wat ik weet"). What was refused goes along
@@ -245,7 +239,9 @@ Both come from files outside the migration journal: `drizzle/manual_ai_embedding
 - **Facts for the whole office**: `src/lib/domain/facts.ts` and the table `ai_facts` hold what the office
   wants to keep about a chef, a client or the two together. The office writes them under "Afspraken van kantoor" on the page
   of a chef or client and sees all of them on "Wat ik weet". Planning follows the agreements about a chef at a client
-  (`checkPlacement()`). No tool writes them yet.
+  (`checkPlacement()`). `shifts.suggest_chefs` says per chef how many there are; `memory.list` gives the words.
+- **What it did**: `/admin/assistant/acties` ("Wat deed de assistent") shows a person thirty days of own actions, also from
+  chats that ended, with "Ongedaan maken" where that is still possible. It works while the assistant is off.
 - What may never be remembered: [docs/ai/ai-safety-rules.md](docs/ai/ai-safety-rules.md), rule 9.
 - **Thumbs**: a verdict per answer, kept in `ai_feedback`. People read them (`feedback.review`);
   nothing changes by itself.
@@ -286,9 +282,9 @@ translate between the supplier and the loop. The settings are read in `src/lib/a
 | `AI_CONFIRM_SECRET` | Signs approvals. Without it the assistant does not start |
 | `AI_DAILY_BUDGET_USD` | What one Dutch day may cost, in dollars. Not set: `AI_DAILY_BUDGET`, the older name, and otherwise 10 |
 | `AI_SHORTLIST_ACTIONS_ENABLED` | The button "Stel voor" under a list of chefs (section 6) |
-| `AI_READER_ENABLED` | The reader of pasted messages (section 7) |
-| `AI_ACTS` | In which areas the assistant may act: any of `planning,hours,money,chefs,clients,office`. Not set: in none. Nothing reads it yet |
-| `AI_PREPARED_ENABLED` | For a list "Klaar voor jou" with work that waits. Nothing reads it yet |
+| `AI_READER_ENABLED` | The reader of pasted messages and mails for a new shift (section 7) |
+| `AI_ACTS` | In which areas the assistant may act: any of `planning,hours,money,chefs,clients,office`. Not set: in none. The tools of an area are in `src/lib/ai/tools/acting/`. Only planning has one so far: `roster.concept` |
+| `AI_PREPARED_ENABLED` | The list "Klaar voor jou" on the start page and on Planning, with work that waits. Some lines have a button that puts a card in the chat, without a model |
 | `AI_TOOL_SEARCH_ENABLED` | For Claude: looking up tools it seldom needs, instead of getting all of them. Nothing reads it yet |
 
 The switches of the jobs are in section 9.
