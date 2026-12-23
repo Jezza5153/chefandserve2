@@ -8,15 +8,16 @@ import { renderToStaticMarkup } from "react-dom/server";
 import InboxPage from "@/app/(admin)/admin/business/inbox/page";
 import EditShiftPage from "@/app/(admin)/admin/business/shifts/[id]/bewerken/page";
 import { db } from "@/lib/db/client";
-import { chefs, clientShiftChangeRequests, permissions, placements, rolePermissions, roles, shifts } from "@/lib/db/schema";
+import { auditLog, chefs, clients, clientShiftChangeRequests, permissions, placements, rolePermissions, roles, shifts } from "@/lib/db/schema";
 import { dutchInputValue, parseDutchDateTime } from "@/lib/dutch-time";
 
 import { useDatabase } from "../_support/db";
 import { makeClient, makePlacement, makeShift, makeUser, redirectOf, signIn } from "../_support/factories";
 import { cookieJar, login } from "../_support/preload";
+import { formOn } from "./_browser-form";
 import { actionOf, words } from "./_chef-portal";
 import { crowd, newsSwitches, type Crowd } from "./_shift-crowd";
-import { actor, ask, refusal, run } from "./_tools";
+import { actor, ask, refusal } from "./_tools";
 
 useDatabase();
 afterEach(() => newsSwitches(false));
@@ -29,23 +30,6 @@ const read = async (shiftId: string, query?: Query) => {
   return { html, text: words(html) };
 };
 const queryOf = (url: string) => Object.fromEntries(new URL(url, "https://test.invalid").searchParams);
-const plain = (text: string) => text.replace(/&quot;/g, '"').replace(/&#x27;/g, "'").replace(/&amp;/g, "&");
-
-/** The form the way a browser sends it when nobody touches it. */
-function formOn(html: string): FormData {
-  const form = new FormData();
-  for (const [tag] of html.matchAll(/<input[^>]*>/g)) {
-    const at = (name: string) => tag.match(new RegExp(` ${name}="([^"]*)"`))?.[1];
-    const type = at("type");
-    if ((type === "checkbox" || type === "radio") && !/ checked=/.test(tag)) continue;
-    if (at("name")) form.set(at("name")!, plain(at("value") ?? "on"));
-  }
-  for (const [, name, options] of html.matchAll(/<select name="(\w+)"[^>]*>(.*?)<\/select>/gs)) {
-    form.set(name!, plain(options!.match(/value="([^"]*)" selected/)?.[1] ?? options!.match(/value="([^"]*)"/)![1]!));
-  }
-  for (const [, name, text] of html.matchAll(/<textarea[^>]*name="(\w+)"[^>]*>(.*?)<\/textarea>/gs)) form.set(name!, plain(text!));
-  return form;
-}
 
 /** Open the page, type something, and save: the sentence that says why not, or where it goes. */
 async function save(shiftId: string, typed: Query, query: Query = {}, page?: Awaited<ReturnType<typeof open>>): Promise<string> {
@@ -91,6 +75,44 @@ test("the page opens with the shift as it is, and saving it untouched changes no
   assert.equal(answer, `/admin/business/shifts/${c.shift.id}/bewerken?ok=same`);
   assert.deepEqual(await shiftNow(c), before);
   assert.match((await read(c.shift.id, queryOf(answer))).text, /Er is niets gewijzigd: alles stond al zo/);
+});
+
+test("the contact can be another one for this shift, and is the one of the client until then", async () => {
+  const c = await crowd();
+  await db.update(clients).set({ phone: "030 0000001" }).where(eq(clients.id, c.client.id));
+  const contact = async () => {
+    const { onsiteContactName, onsiteContactPhone } = await shiftNow(c);
+    return [onsiteContactName, onsiteContactPhone];
+  };
+  const page = await open(c.shift.id);
+  const form = formOn(renderToStaticMarkup(page));
+  assert.deepEqual([form.get("onsiteContactName"), form.get("onsiteContactPhone")], ["Contact Persoon", "030 0000001"]);
+
+  // Saving something else does not write the contact down, so a new contact of the client counts here too.
+  await db.update(clients).set({ contactName: "Nieuwe Persoon" }).where(eq(clients.id, c.client.id));
+  await save(c.shift.id, { dressCode: "Wit" }, {}, page);
+  assert.deepEqual(await contact(), [null, null]);
+
+  const saved = await save(c.shift.id, { onsiteContactName: "Chef van de dag", onsiteContactPhone: "06 00000002" });
+  assert.deepEqual(await contact(), ["Chef van de dag", "06 00000002"]);
+  assert.match((await read(c.shift.id, queryOf(saved))).text, /De dienst is gewijzigd.*melden bij: aangepast/);
+  // Nobody said yes to a contact.
+  assert.equal(await c.statusOf(c.chefs.booked.placementId), "confirmed");
+  const log = JSON.stringify(await db.select().from(auditLog));
+  assert.ok(!log.includes("Chef van de dag") && !log.includes("06 00000002"), "the log does not say who it is");
+
+  await save(c.shift.id, { onsiteContactName: "", onsiteContactPhone: "" });
+  assert.deepEqual(await contact(), [null, null]);
+});
+
+test("a contact that the client wrote with spaces to spare is still the client's", async () => {
+  const c = await crowd();
+  await db.update(clients).set({ contactName: "Chef  Keuken", phone: " 030  0000001 " }).where(eq(clients.id, c.client.id));
+  const form = formOn((await read(c.shift.id)).html);
+  assert.deepEqual([form.get("onsiteContactName"), form.get("onsiteContactPhone")], ["Chef Keuken", "030 0000001"]);
+  const before = await shiftNow(c);
+  assert.equal(await save(c.shift.id, {}), `/admin/business/shifts/${c.shift.id}/bewerken?ok=same`);
+  assert.deepEqual(await shiftNow(c), before);
 });
 
 test("after saving the office reads what changed, who heard it and who did not", async () => {
@@ -377,20 +399,59 @@ test("the assistant changes a shift with only an asked chef, and says who does n
   assert.equal((await shiftNow(c)).headcount, 3);
 });
 
-test("the assistant moves no chef who said yes, and names the page where it can be done", async () => {
+test("the assistant asks a chef who said yes again only when their name was on the card", async () => {
   const ctx = await actor();
   const c = await crowd({}, { planner: await makeUser() });
   const page = `/admin/business/shifts/${c.shift.id}/bewerken`;
-  const before = await shiftNow(c);
-  const attempt = async (input: object) => ((await run("shifts.update", { shiftId: c.shift.id, ...input }, ctx)) as { summary: string }).summary;
-  const booked = await attempt({ dressCode: "Wit" });
-  assert.match(booked, /al een chef bevestigd/);
-  assert.ok(booked.includes(page));
+  const attempt = async (input: object) => (await ask<{ ok: boolean }>("shifts.update", { shiftId: c.shift.id, ...input }, ctx));
+  // Nobody said yes to what the chef wears.
+  assert.equal((await attempt({ dressCode: "Wit" })).data.ok, true);
 
-  await db.delete(placements).where(eq(placements.id, c.chefs.booked.placementId));
-  const yes = await attempt({ city: "Leiden" });
-  assert.match(yes, /yes Chef heeft ja gezegd/);
-  assert.ok(yes.includes(page));
+  const before = await shiftNow(c);
+  const off = await attempt({ city: "Leiden", askAgain: "booked Chef, yes Chef" });
+  assert.match(off.summary, /booked Chef, yes Chef hebben ja gezegd.*berichten aan chefs over een gewijzigde dienst staan uit/);
+  assert.ok(off.summary.includes(page));
+
+  newsSwitches(true);
+  for (const askAgain of [undefined, "yes Chef"]) {
+    const { data, summary } = await attempt({ city: "Leiden", askAgain });
+    assert.equal(data.ok, false);
+    assert.match(summary, /er is niets gewijzigd.*booked Chef, yes Chef/);
+  }
+  assert.deepEqual(await shiftNow(c), before);
+  assert.equal(await c.statusOf(c.chefs.yes.placementId), "accepted");
+
+  const done = await attempt({ city: "Leiden", askAgain: "booked Chef, yes Chef" });
+  assert.match(done.summary, /Opnieuw gevraagd: booked Chef, yes Chef\. Tot er een nieuw ja is, staat dat niet vast/);
+  assert.equal((await shiftNow(c)).city, "Leiden");
+  for (const chef of [c.chefs.yes, c.chefs.booked]) assert.equal(await c.statusOf(chef.placementId), "proposed");
+});
+
+test("a planner whose page stood open while the assistant changed the shift reads what changed, and undoes nothing", async () => {
+  newsSwitches(true);
+  const ctx = await actor();
+  const c = await crowd({}, { planner: await makeUser() });
+  const page = await open(c.shift.id);
+  await ask("shifts.update", { shiftId: c.shift.id, city: "Leiden", askAgain: "booked Chef, yes Chef" }, ctx);
+  const after = await shiftNow(c);
+  const answer = await save(c.shift.id, { dressCode: "Wit", ...everyChef(c, "agreed") }, {}, page);
+  assert.match(answer, /niets opgeslagen.*stad: was .* is nu Leiden/i);
+  assert.deepEqual(await shiftNow(c), after);
+  assert.equal(await c.statusOf(c.chefs.booked.placementId), "proposed");
+});
+
+test("the assistant goes on against nothing that stands in the way of a chef", async () => {
+  newsSwitches(true);
+  const ctx = await actor();
+  const c = await crowd({}, { planner: await makeUser() });
+  const at = (hours: number) => new Date(c.shift.startsAt.getTime() + hours * 3600_000);
+  const elsewhere = await makeShift({ clientId: (await makeClient()).id, startsAt: at(12), endsAt: at(18) });
+  await makePlacement({ shiftId: elsewhere.id, chefId: c.chefs.yes.chef.id });
+  const before = await shiftNow(c);
+  const input = { shiftId: c.shift.id, startsAt: at(10).toISOString(), endsAt: at(18).toISOString(), askAgain: "booked Chef, yes Chef" };
+  const { summary } = await ask("shifts.update", input, ctx);
+  assert.match(summary, /Niet opgeslagen\. yes Chef:/);
+  assert.ok(summary.includes(`/admin/business/shifts/${c.shift.id}/bewerken`));
   assert.deepEqual(await shiftNow(c), before);
 });
 

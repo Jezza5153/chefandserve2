@@ -35,6 +35,7 @@ import {
   proposePlacement,
 } from "@/lib/domain/matching";
 import { cancelShift as cancelWholeShift, type CancelShiftRefusal } from "@/lib/domain/shift-cancel";
+import { clientDefaults } from "@/lib/domain/shift-defaults";
 import { newsInWords, type ShiftNewsReport } from "@/lib/domain/shift-news";
 import { recomputeShiftStatus } from "@/lib/domain/shift-status";
 import { getProfileCompleteness } from "@/lib/domain/profile-completeness";
@@ -748,7 +749,7 @@ export default async function ShiftDetailPage({
       )}
 
       {/* Summary card */}
-      <SummaryCard shift={shift} confirmedCount={confirmedCount} />
+      <SummaryCard shift={shift} confirmedCount={confirmedCount} usual={await clientDefaults(shift.clientId)} />
 
       {/* PR-CHEF-2b — three note channels with explicit visibility. */}
       <NotesForm updateShiftNotes={updateShiftNotes} shift={shift} />

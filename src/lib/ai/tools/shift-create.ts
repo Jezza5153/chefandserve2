@@ -5,6 +5,8 @@
  */
 import { z } from "zod";
 
+import { MAX_ORDER_NUMBER } from "@/lib/domain/invoice-lines";
+import { placeInWords } from "@/lib/domain/shift-defaults";
 import { createShift, SHIFT_ROLE_VALUES, type ShiftRole } from "@/lib/domain/shifts";
 import { formatDutchDateTime } from "@/lib/dutch-time";
 import { clientIdField, mustReadTime, showTime, timeField } from "@/lib/ai/tools/fields";
@@ -14,7 +16,7 @@ export const shiftsCreate = defineTool({
   name: "shifts.create",
   title: "Dienst aanmaken",
   description:
-    "Maakt een nieuwe dienst aan voor een klant. De dienst komt als 'open' in de planning; stel daarna chefs voor met shifts.suggest_chefs. Niemand krijgt bericht. Voor 'maak vrijdag een dienst aan bij hotel X'. Niet om een bestaande dienst te veranderen (shifts.update). Bevestiging vereist.",
+    "Maakt een nieuwe dienst aan voor een klant. De dienst komt als 'open' in de planning; stel daarna chefs voor met shifts.suggest_chefs. Adres, contactpersoon op de werkplek en kledingeis komen vanzelf van de klant: geef ze alleen als ze voor deze dienst anders zijn. Niemand krijgt bericht. Voor 'maak vrijdag een dienst aan bij hotel X'. Niet om een bestaande dienst te veranderen (shifts.update). Een aanvraag uit de inbox blijft hierna open staan: die verwerkt iemand van kantoor met 'Maak dienst' op de aanvraag. Bevestiging vereist.",
   risk: "outbound",
   permission: { resource: "shifts", action: "write" },
   input: z.object({
@@ -23,8 +25,11 @@ export const shiftsCreate = defineTool({
     endsAt: timeField("Eindtijd"),
     roleNeeded: z.enum(SHIFT_ROLE_VALUES as [ShiftRole, ...ShiftRole[]]).describe("Welke functie er nodig is"),
     headcount: z.number().int().min(1).max(20).optional().describe("Aantal chefs. Standaard 1"),
-    city: z.string().optional().describe("Plaats van de dienst"),
-    location: z.string().optional().describe("Adres of locatie van de dienst"),
+    city: z.string().optional().describe("Plaats van de dienst. Geef die bij elk adres dat je geeft, en als de plaats anders is dan bij de klant"),
+    location: z.string().optional().describe("Adres van de dienst. Alleen als het anders is dan bij de klant"),
+    onsiteContactName: z.string().max(200).optional().describe("Bij wie de chef zich meldt. Alleen als dat voor deze dienst iemand anders is"),
+    onsiteContactPhone: z.string().max(40).optional().describe("Telefoonnummer van die persoon"),
+    clientReference: z.string().max(MAX_ORDER_NUMBER).optional().describe("Ordernummer van de klant, voor op de factuur"),
     notes: z.string().max(2000).optional().describe("Notitie voor kantoor. Alleen intern."),
     chefVisibleNotes: z
       .string()
@@ -45,6 +50,11 @@ export const shiftsCreate = defineTool({
   }),
   describeAction: (i) =>
     `Nieuwe dienst aanmaken: ${i.roleNeeded}${(i.headcount ?? 1) > 1 ? ` ×${i.headcount}` : ""} van ${showTime(i.startsAt)} tot ${showTime(i.endsAt)} voor klant ${i.clientId}${i.city ? ` (${i.city})` : ""}.` +
+    (i.location ? ` Adres: ${i.location}.` : "") +
+    (i.onsiteContactName || i.onsiteContactPhone
+      ? ` Melden bij: ${[i.onsiteContactName, i.onsiteContactPhone].filter(Boolean).join(", ")}.`
+      : "") +
+    (i.clientReference ? ` Ordernummer: ${i.clientReference}.` : "") +
     (i.chefVisibleNotes ? ` De chef leest: "${i.chefVisibleNotes}".` : "") +
     (i.notes ? ` Voor kantoor: "${i.notes}".` : ""),
   run: async (input, ctx) => {
@@ -57,6 +67,8 @@ export const shiftsCreate = defineTool({
       headcount: input.headcount,
       city: input.city ?? null,
       location: input.location ?? null,
+      onsiteContact: { name: input.onsiteContactName, phone: input.onsiteContactPhone },
+      clientReference: input.clientReference ?? null,
       notes: input.notes ?? null,
       chefVisibleNotes: input.chefVisibleNotes ?? null,
       dressCode: input.dressCode ?? null,
@@ -71,9 +83,10 @@ export const shiftsCreate = defineTool({
       createdBy: ctx.actor.requestedByUserId,
     });
     if (!res.ok) return { data: res, summary: `Niet gelukt: ${res.error}` };
+    const { shiftId, client, location, city, noAddress } = res;
     return {
-      data: res,
-      summary: `Dienst aangemaakt bij ${res.client} (${formatDutchDateTime(startsAt)}). Bekijk: /admin/business/shifts/${res.shiftId} — zal ik chefs voorstellen?`,
+      data: { ok: true, shiftId, client, location, city },
+      summary: `Dienst aangemaakt bij ${client} (${formatDutchDateTime(startsAt)}). ${noAddress ?? `Adres: ${placeInWords({ location, city })}.`} Bekijk: /admin/business/shifts/${shiftId} — zal ik chefs voorstellen?`,
     };
   },
 });

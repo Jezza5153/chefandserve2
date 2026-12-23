@@ -19,7 +19,7 @@ import { env } from "@/lib/env";
 import { useDatabase } from "../_support/db";
 import { makeChef, makeClient, makeHours, makePlacement, makeShift, makeUser } from "../_support/factories";
 import { mails, transaction } from "../_support/preload";
-import { crowd, newsSwitches, type Crowd } from "./_shift-crowd";
+import { CHEF_RATE, crowd, newsSwitches, type Crowd } from "./_shift-crowd";
 import { whileWaitingFor } from "./_while-waiting";
 
 useDatabase();
@@ -592,6 +592,32 @@ test("only a lower rate: the confirmation of the client stays, it is not about w
   await db.update(placements).set({ clientConfirmationSentAt: sentAt });
   saved(await change(c, { chefRateCents: 3000 }, { chefs: both(c, "agreed") }));
   assert.deepEqual((await placementNow(c.chefs.booked.placementId)).clientConfirmationSentAt, sentAt);
+});
+
+test("a lower rate that a confirmed chef still has to agree to: the client hears that this chef is not certain", async () => {
+  newsSwitches(true);
+  const c = await crowd();
+  const rate = { chefRateCents: CHEF_RATE - 100 };
+  const { news } = saved(await change(c, rate, { chefs: both(c, "ask_again") }));
+  assert.ok(news.told.some((p) => p.kind === "client"));
+  const text = await c.textFor("client");
+  assert.match(text, /We vragen nog aan de chef of dit ook past/);
+  assert.doesNotMatch(text, /31,17|30,17|tarief/i, "a client never reads what a chef gets");
+
+  // A chef the client did not know about yet, and a chef who was spoken to: nothing is uncertain for them.
+  for (const choice of ["ask_again", "agreed"] as const) {
+    const other = await crowd({}, c);
+    const booked = other.chefs.booked.placementId;
+    if (choice === "ask_again") await db.update(placements).set({ status: "cancelled" }).where(eq(placements.id, booked));
+    await other.forget();
+    saved(await change(other, rate, { chefs: both(other, choice) }));
+    assert.deepEqual((await other.heard()).filter((line) => line.startsWith("client")), [], choice);
+  }
+  newsSwitches(false);
+  const quiet = await crowd({}, c);
+  await quiet.forget();
+  assert.match(refused(await change(quiet, rate, { chefs: both(quiet, "ask_again") })).error, /staan uit/);
+  assert.deepEqual(await quiet.heard(), []);
 });
 
 test("a shift nobody has started on stays a request when it changes", async () => {

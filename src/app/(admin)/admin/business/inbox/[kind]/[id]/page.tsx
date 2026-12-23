@@ -2,6 +2,7 @@ import { and, eq, inArray } from "drizzle-orm";
 import Link from "next/link";
 import { notFound, redirect } from "next/navigation";
 
+import { btnClass } from "@/components/forms/Fields";
 import { db } from "@/lib/db/client";
 import { recordAuditFromRequest } from "@/lib/audit";
 import {
@@ -10,7 +11,6 @@ import {
   clients,
   clientSubmissions,
   shifts,
-  users,
 } from "@/lib/db/schema";
 import {
   convertChefSubmission,
@@ -24,9 +24,10 @@ import {
 } from "@/lib/domain/conversions";
 import { mayKnow, mayOpen, pageOf } from "@/lib/domain/new-people";
 import { originText, sourceText } from "@/lib/domain/origin-label";
+import { requestDetailRows } from "@/lib/domain/portal-request-details";
 import { requestRoleLabel } from "@/lib/domain/request-role";
+import { asksMoreDays, tellRequestPickedUp, whyNoShift } from "@/lib/domain/request-to-shift";
 import { formatDutchDateTime, formatDutchStamp } from "@/lib/dutch-time";
-import { createNotification } from "@/lib/integrations";
 import { isErasedResubmission } from "@/lib/domain/privacy-subject";
 import { formatSegment } from "@/lib/labels";
 import { effectivePermissionKeys, requirePermission } from "@/lib/permissions";
@@ -87,6 +88,9 @@ export default async function InboxDetailPage({
   const shiftId = submission.kind === "client" ? submission.row.convertedToShiftId : null;
   const makesShift =
     kind === "client" && !shiftId && (isOpen(row) || row.status === "converted") && rights.has("shifts.write");
+  /** With this one the form starts with what the client asked, and saving settles the request. */
+  const fromRequest = submission.kind === "client" && whyNoShift(submission.row) === null;
+  const moreDays = submission.kind === "client" && asksMoreDays(submission.row);
 
   /* ----- structured fields shown in the detail page ----- */
   const fields: Array<{ label: string; value: string | null | undefined }> =
@@ -153,6 +157,7 @@ export default async function InboxDetailPage({
             label: "Locatie",
             value: (row as typeof clientSubmissions.$inferSelect).location,
           },
+          ...requestDetailRows(row.rawPayload),
           { label: "Notities", value: row.notes },
         ];
   const cameFrom = originText(row.origin);
@@ -279,30 +284,7 @@ export default async function InboxDetailPage({
     });
 
     // Tell the klant their request is picked up (best-effort — never blocks the flip).
-    let told = false;
-    if (sub!.clientId) {
-      const [login] = await db
-        .select({ userId: users.id, status: users.status })
-        .from(clients)
-        .innerJoin(users, eq(users.id, clients.userId))
-        .where(eq(clients.id, sub!.clientId))
-        .limit(1);
-      if (login) {
-        const sent = await createNotification({
-          userId: login.userId,
-          type: "request_fulfilled",
-          title: "Je aanvraag is opgepakt",
-          body: linkedShiftId
-            ? "We hebben je personeelsaanvraag omgezet naar een dienst. Bekijk 'm in je overzicht."
-            : "We hebben je personeelsaanvraag opgepakt en nemen contact op.",
-          actionUrl: linkedShiftId ? `/client/shifts/${linkedShiftId}` : "/client/requests",
-          entityType: "client_submission",
-          entityId: id,
-        });
-        // Who cannot log in does not read it.
-        told = sent.ok && login.status === "active";
-      }
-    }
+    const told = sub!.clientId ? (await tellRequestPickedUp(id, sub!.clientId, linkedShiftId)) === null : false;
 
     redirect(`/admin/business/inbox/client/${id}?ok=${told ? "fulfilled" : "fulfilled-untold"}`);
   }
@@ -367,7 +349,7 @@ export default async function InboxDetailPage({
             <strong>{mayKnow(kind, rights) ? profile.name : "(je mag dit profiel niet bekijken)"}</strong>
           )}
           {profile.gone ? " (verwijderd)" : null}.{" "}
-          {makesShift && !profile.gone ? (
+          {makesShift && !profile.gone && !fromRequest ? (
             <Link
               href={`/admin/business/shifts/new?clientId=${profileId}`}
               className="text-burgundy underline-offset-4 hover:underline"
@@ -375,6 +357,9 @@ export default async function InboxDetailPage({
               Maak een dienst voor deze klant
             </Link>
           ) : null}
+          {makesShift && !profile.gone && moreDays
+            ? " De klant vraagt meer dagen. Maak per dag zelf een dienst, en markeer de aanvraag daarna als opgepakt."
+            : null}
           {shiftId ? (
             <Link href={`/admin/business/shifts/${shiftId}`} className="text-burgundy underline-offset-4 hover:underline">
               Open de dienst
@@ -414,6 +399,17 @@ export default async function InboxDetailPage({
       </dl>
 
       {isOpen(row) && !known ? <AddOrLink kind={kind} same={same} unlike={unlike} convert={convert} /> : null}
+
+      {makesShift && fromRequest && !profile?.gone ? (
+        <section className="mt-4 flex flex-wrap items-center justify-between gap-3 rounded-lg border border-ink-200 bg-white p-5">
+          <p className="text-sm text-ink-700">
+            De dienst staat klaar met wat de klant vroeg. Na het opslaan is de aanvraag verwerkt.
+          </p>
+          <Link href={`/admin/business/shifts/new?clientId=${known}&aanvraag=${id}`} className={btnClass}>
+            Maak dienst
+          </Link>
+        </section>
+      ) : null}
 
       {/* Actions */}
       {isOpen(row) && (
@@ -458,9 +454,8 @@ export default async function InboxDetailPage({
             Aanvraag opgepakt?
           </h2>
           <p className="mt-1 text-sm text-ink-700">
-            Markeer deze aanvraag als opgepakt — voor een bestaande klant die alleen een
-            dienst nodig heeft (geen nieuw klant-record). Plak optioneel de dienst-ID zodat
-            de klant in zijn portaal &ldquo;Omgezet naar dienst&rdquo; ziet.
+            Staat de dienst er al? Plak dan het dienst-ID. De klant ziet in het portaal
+            &ldquo;Omgezet naar dienst&rdquo;. Zonder dienst-ID leest de klant alleen dat de aanvraag is opgepakt.
           </p>
           <form action={markFulfilledByShift} className="mt-3 flex flex-wrap gap-2">
             <input

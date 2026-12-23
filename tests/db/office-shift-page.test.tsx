@@ -492,3 +492,21 @@ test("the page names the stage of every chef in words", async () => {
   }
   for (const status of statuses) assert.ok(!text.includes(`|${status}|`), status);
 });
+
+test("what was agreed about a shift stands on the page, with what comes from the client", async () => {
+  await signIn({ role: "owner" });
+  const client = await makeClient({ address: "Kade 1", city: "Utrecht", contactName: "Receptie", phone: "030 0000001", dressCodeDefault: "Witte buis" });
+  const summary = async (v: Partial<typeof shifts.$inferInsert> = {}) => {
+    const shift = await makeShift({ clientId: client.id, clientRateCents: 4250, chefRateCents: 3010, ...v });
+    return (await show(shift.id)).replace(/<[^>]+>/g, " ").replace(/\s+/g, " ");
+  };
+  const usual = await summary({ clientReference: "PO 12" });
+  for (const part of ["Tarief klant €42,50/u", "Tarief chef €30,10/u", "Locatie Kade 1", "Melden bij Receptie, 030 0000001", "Ordernummer klant PO 12", "Kledingeis Witte buis"]) {
+    assert.ok(usual.includes(part), part);
+  }
+  assert.doesNotMatch(usual, /nog geen adres/);
+  const elsewhere = await summary({ city: "Haarlem", onsiteContactName: "Invaller", dressCode: "Zwart" });
+  assert.ok(elsewhere.includes("Kledingeis Zwart"));
+  assert.match(elsewhere, /Locatie — Melden bij Invaller/);
+  assert.match(elsewhere, /Er is nog geen adres: deze dienst is in Haarlem/);
+});

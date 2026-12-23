@@ -13,9 +13,11 @@
  * back, 02:00-03:00 comes twice. Postgres takes the second one; an end there is the first one,
  * as in the forms (`parseDutchDateTime`), hence the LEAST below.
  *
- * LOCATION SNAPSHOT (correction #2): copies clients.shift_address/city into
- * the generated shift at creation. Later edits to the client's address never
- * rewrite already-generated shifts.
+ * FROM THE CLIENT: a shift gets the same as one made by hand (`createShift`, which a worker cannot
+ * call): the address where chefs report or else the address of the client, the city, the dress code,
+ * and the standard rate of the role for a rate the template leaves empty. Later edits never rewrite
+ * shifts that are there. The contact on the work floor stays empty: that is the client's, as it is
+ * on the day. A removed client gets no new shifts.
  *
  * IDEMPOTENT: ON CONFLICT (source_template_id, source_template_date) DO
  * NOTHING — re-running never duplicates. Editing a template does NOT touch
@@ -42,8 +44,26 @@ type TemplateRow = {
   client_rate_cents: number | null;
   generate_horizon_days: number;
   shift_address: string | null;
+  address: string | null;
   city: string | null;
+  dress_code: string | null;
 };
+
+type Rates = { klantCents: number; chefCents: number };
+
+/** A field for an address holds one line. */
+const oneLine = (text: string | null) => text?.replace(/,?\s*[\r\n]+\s*/g, ", ").trim() || null;
+
+/** The standard rates of every role that has both. */
+async function rateCard(): Promise<Map<string, Rates>> {
+  const [row] = (await sql`SELECT value FROM business_settings WHERE key = 'rate_card'`) as { value: unknown }[];
+  const card = new Map<string, Rates>();
+  for (const [role, rates] of Object.entries((row?.value ?? {}) as Record<string, Partial<Rates> | null>)) {
+    const [klantCents, chefCents] = [Math.round(Number(rates?.klantCents)), Math.round(Number(rates?.chefCents))];
+    if (klantCents > 0 && chefCents > 0) card.set(role, { klantCents, chefCents });
+  }
+  return card;
+}
 
 async function main() {
   const startedAt = new Date();
@@ -55,24 +75,27 @@ async function main() {
       t.id, t.client_id, t.role_needed, t.segment, t.day_of_week,
       t.starts_at_time, t.ends_at_time, t.ends_next_day, t.headcount,
       t.chef_rate_cents, t.client_rate_cents, t.generate_horizon_days,
-      c.shift_address, c.city
+      c.shift_address, c.address, c.city, c.dress_code_default AS dress_code
     FROM shift_templates t
     INNER JOIN clients c ON c.id = t.client_id
     WHERE t.active = true
+      AND c.deleted_at IS NULL
       AND (t.last_generated_at IS NULL OR t.last_generated_at < now() - interval '6 hours')
   `) as TemplateRow[];
 
   log(`found ${templates.length} active templates due for generation`);
 
+  const standard = await rateCard();
   let totalCreated = 0;
   for (const t of templates) {
     // Next-day flag: explicit toggle OR end <= start (belt-and-suspenders).
     const nextDayExpr = t.ends_next_day;
+    const rates = standard.get(t.role_needed);
 
     const inserted = (await sql`
       INSERT INTO shifts (
         id, client_id, starts_at, ends_at, role_needed, segment, headcount,
-        location, city, client_rate_cents, chef_rate_cents, status,
+        location, city, dress_code, client_rate_cents, chef_rate_cents, status,
         source_template_id, source_template_date, created_at, updated_at
       )
       SELECT
@@ -86,10 +109,11 @@ async function main() {
         ${t.role_needed}::vakniveau,
         ${t.segment}::segment,
         ${t.headcount},
-        ${t.shift_address},
-        ${t.city},
-        ${t.client_rate_cents},
-        ${t.chef_rate_cents},
+        ${oneLine(t.shift_address) ?? oneLine(t.address)},
+        ${t.city?.trim() || null},
+        ${t.dress_code?.trim() || null},
+        ${t.client_rate_cents ?? rates?.klantCents ?? null},
+        ${t.chef_rate_cents ?? rates?.chefCents ?? null},
         'open',
         ${t.id},
         g.d::date,

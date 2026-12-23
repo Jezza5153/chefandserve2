@@ -4,25 +4,28 @@ import { Checkbox, Input, MoneyInput, Select, Textarea } from "@/components/form
 import { segmentEnum } from "@/lib/db/schema";
 import { MAX_ORDER_NUMBER } from "@/lib/domain/invoice-lines";
 import { SHIFT_CHOICES, type ShiftFields as Shift } from "@/lib/domain/shift-changes";
+import type { Contact } from "@/lib/domain/shift-defaults";
 import { SHIFT_ROLE_VALUES } from "@/lib/domain/shifts";
 import { dutchInputValue } from "@/lib/dutch-time";
 import { formatSegment, formatShiftRole } from "@/lib/labels";
 
 /**
- * Every field of a shift, for a new one and for one that is being changed. `readShiftForm` reads them.
+ * Every field of a shift, for a new one and for one that is being changed. `readShiftForm` reads
+ * them, and `readTypedContact` who the chef asks for. For a new one `shift` holds what is known.
  * Two columns on a wide screen: put it in a form with `grid gap-4 md:grid-cols-2`.
  */
-export function ShiftFields({ shift, ratesHint }: { shift?: Shift; ratesHint: string }) {
+export function ShiftFields({ shift, contact, ratesHint }: { shift?: Partial<Shift>; contact?: Contact; ratesHint: string }) {
   return (
     <>
       <Field label="Starttijd">
-        <Input name="startsAt" type="datetime-local" required defaultValue={shift && dutchInputValue(shift.startsAt)} />
+        <Input name="startsAt" type="datetime-local" required defaultValue={shift?.startsAt && dutchInputValue(shift.startsAt)} />
       </Field>
       <Field label="Eindtijd">
-        <Input name="endsAt" type="datetime-local" required defaultValue={shift && dutchInputValue(shift.endsAt)} />
+        <Input name="endsAt" type="datetime-local" required defaultValue={shift?.endsAt && dutchInputValue(shift.endsAt)} />
       </Field>
       <Field label="Rol nodig">
-        <Select name="roleNeeded" required defaultValue={shift?.roleNeeded}>
+        <Select name="roleNeeded" required defaultValue={shift?.roleNeeded ?? ""}>
+          {shift?.roleNeeded ? null : <option value="">— Kies rol —</option>}
           {SHIFT_ROLE_VALUES.map((role) => (
             <option key={role} value={role}>
               {formatShiftRole(role)}
@@ -41,7 +44,7 @@ export function ShiftFields({ shift, ratesHint }: { shift?: Shift; ratesHint: st
         </Select>
       </Field>
       <Field label="Aantal personen">
-        <Input name="headcount" inputMode="numeric" required defaultValue={shift?.headcount ?? 1} />
+        <Input name="headcount" inputMode="numeric" required defaultValue={shift && "headcount" in shift ? shift.headcount : 1} />
       </Field>
       <Field label="Ordernummer klant" hint="Komt op de factuur.">
         <Input name="clientReference" maxLength={MAX_ORDER_NUMBER} defaultValue={shift?.clientReference ?? ""} />
@@ -49,8 +52,14 @@ export function ShiftFields({ shift, ratesHint }: { shift?: Shift; ratesHint: st
       <Field label="Stad">
         <Input name="city" defaultValue={shift?.city ?? ""} />
       </Field>
-      <Field label="Locatie / adres">
+      <Field label="Locatie / adres" hint="Leeg: het adres van de klant, als de dienst in dezelfde stad is.">
         <Input name="location" defaultValue={shift?.location ?? ""} />
+      </Field>
+      <Field label="Melden bij" hint="Leeg: de contactpersoon van de klant. Een chef leest dit na een ja.">
+        <Input name="onsiteContactName" autoComplete="off" defaultValue={contact?.name ?? ""} />
+      </Field>
+      <Field label="Telefoon op de werkplek">
+        <Input name="onsiteContactPhone" type="tel" autoComplete="off" defaultValue={contact?.phone ?? ""} />
       </Field>
       <Field label="Tarief klant (€/uur)">
         <MoneyInput name="clientRateEur" cents={shift?.clientRateCents || null} placeholder="42,50" />
@@ -66,8 +75,8 @@ export function ShiftFields({ shift, ratesHint }: { shift?: Shift; ratesHint: st
         </legend>
         <p className="mb-3 text-xs text-ink-500">Wat een chef vooraf wil weten. Laat leeg wat niet van toepassing is.</p>
         <div className="grid gap-4 md:grid-cols-2">
-          <Field label="Kledingeis">
-            <Input name="dressCode" placeholder="zwart uniform, eigen messen" defaultValue={shift?.dressCode ?? ""} />
+          <Field label="Kledingeis" hint="Leeg: wat deze klant altijd vraagt.">
+            <Textarea name="dressCode" rows={2} placeholder="zwart uniform, eigen messen" defaultValue={shift?.dressCode ?? ""} />
           </Field>
           <Field label="Taal vereist">
             <Input name="languageRequired" placeholder="Nederlands, Engels" defaultValue={shift?.languageRequired ?? ""} />

@@ -12,7 +12,15 @@ import { isImpersonating } from "@/lib/domain/impersonation";
 import { checkPlacement } from "@/lib/domain/placement-guard";
 import { changesFromLog, changesInWords } from "@/lib/domain/shift-changes";
 import { newsInWords } from "@/lib/domain/shift-news";
-import { aboutTheChange, updateShift, whyNotAskAgain, type ChefChoice } from "@/lib/domain/shifts";
+import { clientDefaults, contactOnShift } from "@/lib/domain/shift-defaults";
+import {
+  aboutTheChange,
+  CONTACT_CHANGED,
+  contactChangedIn,
+  updateShift,
+  whyNotAskAgain,
+  type ChefChoice,
+} from "@/lib/domain/shifts";
 import { formatDutchRange } from "@/lib/dutch-time";
 import { formatShiftRole } from "@/lib/labels";
 import { requirePermission } from "@/lib/permissions";
@@ -23,6 +31,7 @@ import { AnswerNote } from "../../../AnswerNote";
 import { peopleOnShift } from "../../_components/people-on-shift";
 import { readShiftForm } from "../../_components/read-shift-form";
 import { Field, ShiftFields } from "../../_components/ShiftFields";
+import { readTypedContact, sameContact } from "../../_components/typed-contact";
 import { newsFrom, withNews } from "../shift-page-answers";
 
 export const metadata = { title: "Dienst wijzigen" };
@@ -63,6 +72,7 @@ export default async function EditShiftPage({
     .where(eq(shifts.id, id));
   if (!row) notFound();
   const { shift, company } = row;
+  const contact = contactOnShift(shift, (await clientDefaults(shift.clientId))!.contact);
 
   const onShift: Person[] = (
     await db
@@ -108,6 +118,7 @@ export default async function EditShiftPage({
     const seenAt = new Date(String(formData.get("seenAt")));
     if (!was || isNaN(seenAt.getTime())) return "Er is niets opgeslagen. Open deze dienst opnieuw en probeer het nog een keer.";
     const typed = typedFields(formData);
+    const typedContact = readTypedContact(typed, contact);
     const read = readShiftForm(typed, was);
     if (!read.ok) return read.error;
 
@@ -117,6 +128,8 @@ export default async function EditShiftPage({
       actorUserId: session.user.id,
       seenAt,
       set: read.fields,
+      // As it stood there: then nobody chose it, also when the client has another contact by now.
+      onsiteContact: sameContact(typedContact, contact) ? undefined : typedContact,
       chefs: Object.fromEntries(choices.map(([field, choice]) => [field.slice(CHOICE.length), choice as ChefChoice])),
       reason: typed.text("reason"),
       requestId,
@@ -126,14 +139,16 @@ export default async function EditShiftPage({
       const justNow = result.choiceFor?.some((name) => !choiceOnPage.includes(name));
       return justNow ? `${result.error} Dat ja kwam net binnen: open deze pagina opnieuw om te kiezen.` : result.error;
     }
-    const saved = result.changed.length > 0;
+    const saved = result.changed.length > 0 || result.contactChanged;
     const code = requestId ? (saved ? "saved-for-client" : "agreed") : saved ? "saved" : "same";
     redirect(withNews(answerUrl(`/admin/business/shifts/${id}/bewerken`, ANSWERS, code), result.news));
   }
 
   const answer = shownAnswer(ANSWERS, sp);
   const news = newsFrom(sp, await peopleOnShift(id));
-  const saved = sp.ok?.startsWith("saved") ? await lastChange(id) : [];
+  const { changed: saved, contactChanged } = sp.ok?.startsWith("saved")
+    ? await lastChange(id)
+    : { changed: [], contactChanged: false };
   const remarks = await remarksAfter(id, saved, onShift);
   const closed = shift.status === "cancelled" || shift.status === "completed";
   const cannotAsk = whyNotAskAgain(shift.startsAt);
@@ -155,7 +170,9 @@ export default async function EditShiftPage({
         answer={answer && news.notTold.length > 0 ? { ...answer, tone: "attention" } : answer}
         more={newsInWords(news)}
       />
-      {saved.length > 0 ? <AfterSaving changed={saved} onShift={onShift} remarks={remarks} /> : null}
+      {saved.length > 0 || contactChanged ? (
+        <AfterSaving changed={saved} contactChanged={contactChanged} onShift={onShift} remarks={remarks} />
+      ) : null}
       {sp.verzoek && !request && !closed ? (
         <p className="mt-6 rounded-lg border border-amber-300 bg-amber-50 px-4 py-3 text-sm text-ink-900">
           Dit verzoek van de klant is al behandeld of bestaat niet meer. Wat je hieronder opslaat, is geen antwoord aan de klant.
@@ -203,6 +220,7 @@ export default async function EditShiftPage({
           ) : null}
           <ShiftFields
             shift={shift}
+            contact={contact}
             ratesHint="Een chef met een eigen tarief houdt dat. Het tarief van de klant geldt voor alle uren van deze dienst, ook als er al een chef is bevestigd voor een ander tarief. Stem dat dus eerst met de klant af."
           />
 
@@ -292,10 +310,12 @@ const Radio = ({ label, ...props }: { name: string; value: ChefChoice; label: st
 /** What was saved just now, and what only a person can finish. */
 function AfterSaving({
   changed,
+  contactChanged,
   onShift,
   remarks,
 }: {
-  changed: Awaited<ReturnType<typeof lastChange>>;
+  changed: Changed;
+  contactChanged: boolean;
   onShift: Person[];
   remarks: string[];
 }) {
@@ -312,14 +332,16 @@ function AfterSaving({
   ].filter((line): line is string => Boolean(line));
   return (
     <ul className="list-disc space-y-1 pl-5 text-sm text-ink-700">
-      {[...changesInWords(changed), ...todo, ...remarks].map((line) => (
+      {[...changesInWords(changed), ...(contactChanged ? [CONTACT_CHANGED] : []), ...todo, ...remarks].map((line) => (
         <li key={line}>{line}</li>
       ))}
     </ul>
   );
 }
 
-async function lastChange(shiftId: string) {
+type Changed = ReturnType<typeof changesFromLog>;
+
+async function lastChange(shiftId: string): Promise<{ changed: Changed; contactChanged: boolean }> {
   const [row] = await db
     .select({ before: auditLog.before, after: auditLog.after })
     .from(auditLog)
@@ -328,11 +350,11 @@ async function lastChange(shiftId: string) {
     )
     .orderBy(desc(auditLog.createdAt))
     .limit(1);
-  return row ? changesFromLog(row) : [];
+  return row ? { changed: changesFromLog(row), contactChanged: contactChangedIn(row) } : { changed: [], contactChanged: false };
 }
 
 /** What the office should know about the chefs at the new time or in the new role, such as too little rest. */
-async function remarksAfter(shiftId: string, changed: Awaited<ReturnType<typeof lastChange>>, onShift: Person[]) {
+async function remarksAfter(shiftId: string, changed: Changed, onShift: Person[]) {
   const about: string[] = changed.map((c) => c.field);
   if (!["startsAt", "endsAt", "roleNeeded"].some((field) => about.includes(field))) return [];
   const found = await checkPlacement(db, shiftId, onShift.map((p) => p.chefId));

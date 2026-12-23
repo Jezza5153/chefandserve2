@@ -19,6 +19,7 @@ import { chefFields, clientFields, refusedText } from "@/lib/ai/tools/add-people
 import { daysFromToday, daysProblem, timeOffIn } from "@/lib/ai/tools/availability";
 import { contactForm, type ContactInput } from "@/lib/ai/tools/client-contacts";
 import { mustReadTime, showTime } from "@/lib/ai/tools/fields";
+import { namesOf, readShiftChange } from "@/lib/ai/tools/shift-update";
 import type { AnyTool } from "@/lib/ai/types";
 import { chefChangeFieldLabel, formatChefChangeValue } from "@/lib/chef-profile-change-labels";
 import { db } from "@/lib/db/client";
@@ -39,6 +40,16 @@ import { recipientsForClient, type ClientEmailEvent } from "@/lib/domain/client-
 import { findSame, matchText, whyNotNew, type NewFields } from "@/lib/domain/new-people";
 import { FOUND_US } from "@/lib/domain/origin-label";
 import { chefsWhoCanLogIn, FIELD_LABELS } from "@/lib/domain/profile-data-requests";
+import {
+  clientDefaults,
+  contactInWords,
+  contactOnShift,
+  flat,
+  namesTown,
+  ownContact,
+  placeOfShift,
+  whyNoAddress,
+} from "@/lib/domain/shift-defaults";
 import { openWays, takenOffNews, type ShiftNewsEvent } from "@/lib/domain/shift-news";
 import { addDaysToKey, amsterdamDayKey, formatDutchDay, formatDutchTime, getAmsterdamWeekRange } from "@/lib/dutch-time";
 import { formatEuro } from "@/lib/hours-labels";
@@ -132,18 +143,34 @@ async function findPlacement(id: string) {
   return { ...rest, status: placement.status, chef, lines: [["Chef", chef.name], ...lines] as Lines };
 }
 
+type OneShift = Pick<typeof shifts.$inferSelect, "clientId" | "startsAt" | "endsAt">;
+type Reached = { name: string; email: string | null; userId: string | null };
+
+/** How a chef with this status hears about it. Empty: not at all. */
+function chefHears(event: ShiftNewsEvent, status: string, chef: Reached, shift: OneShift): string[] {
+  const ways = openWays(event, { chefWas: status }, shift);
+  return [
+    ...(ways.includes("mail") ? mailTo(chef.name, chef.email) : []),
+    ...(ways.includes("bell") && chef.userId ? [`${chef.name} (melding in de app)`] : []),
+  ];
+}
+
+async function clientHears(event: ShiftNewsEvent, client: string, clientUserId: string | null, shift: OneShift): Promise<string[]> {
+  const ways = openWays(event, "client", shift);
+  return [
+    ...(ways.includes("mail") ? await clientMail(shift.clientId, client, "generic") : []),
+    ...(ways.includes("bell") && clientUserId ? [`${client} (melding in het portaal)`] : []),
+  ];
+}
+
 /** Who gets a message about this placement when it goes through, and how. */
 async function whoHears(
   event: ShiftNewsEvent,
   { status, chef, shift, client, clientUserId }: Awaited<ReturnType<typeof findPlacement>>,
 ): Promise<string[]> {
-  const toChef = openWays(event, { chefWas: status }, shift);
-  const toClient = status === "draft" ? [] : openWays(event, "client", shift);
   return [
-    ...(toChef.includes("mail") ? mailTo(chef.name, chef.email) : []),
-    ...(toChef.includes("bell") && chef.userId ? [`${chef.name} (melding in de app)`] : []),
-    ...(toClient.includes("mail") ? await clientMail(shift.clientId, client, "generic") : []),
-    ...(toClient.includes("bell") && clientUserId ? [`${client} (melding in het portaal)`] : []),
+    ...chefHears(event, status, chef, shift),
+    ...(status === "draft" ? [] : await clientHears(event, client, clientUserId, shift)),
   ];
 }
 
@@ -174,6 +201,7 @@ const SHIFT_FIELDS: [field: keyof typeof shifts.$inferSelect, label: string, sho
   ["headcount", "Aantal chefs", String],
   ["clientRateCents", "Tarief klant", perHour],
   ["chefRateCents", "Tarief chef", perHour],
+  ["clientReference", "Ordernummer klant", String],
   ["city", "Stad", String],
   ["location", "Locatie", String],
   ["dressCode", "Kleding", String],
@@ -189,6 +217,11 @@ const SHIFT_FIELDS: [field: keyof typeof shifts.$inferSelect, label: string, sho
   ["chefVisibleNotes", "De chef leest", String],
 ];
 
+/** What the model can fill in of a shift, as far as a card reads it by name. */
+type ShiftInput = Partial<
+  Record<"city" | "location" | "dressCode" | "clientReference" | "onsiteContactName" | "onsiteContactPhone", string>
+>;
+
 /** Read the way the tool itself reads it, so the card shows the time that is saved. */
 function typedTime(text: string): Date {
   try {
@@ -202,6 +235,10 @@ function validTimes(start: Date, end: Date): string {
   if (!(end.getTime() > start.getTime())) throw new NoCard("De begintijd en eindtijd kloppen niet.");
   return when(start, end);
 }
+
+/** A change a client asked for is approved by saving it, on the page that shows the request next to the shift. */
+const approveOnPage = (shiftId: string, requestId: string) =>
+  `Een wijziging keur je niet hier goed, maar op de pagina 'Dienst wijzigen': /admin/business/shifts/${shiftId}/bewerken?verzoek=${requestId}. Pas de dienst daar aan. Met opslaan is het verzoek akkoord, en de klant leest wat er is gewijzigd.`;
 
 const day = (d: Date) => formatDutchDay(d, { weekday: "long", day: "numeric", month: "long" });
 
@@ -460,6 +497,7 @@ const CARDS = {
       .limit(1);
     if (!request) throw new NoCard("Dit verzoek bestaat niet (meer).");
     if (!["pending", "in_progress"].includes(request.status)) throw new NoCard("Over dit verzoek is al beslist.");
+    if (request.kind === "change" && i.decision === "approved") throw new NoCard(approveOnPage(request.shiftId, request.id));
     const { client, lines } = await findShift(request.shiftId);
     const cancelsShift = request.kind === "cancel" && i.decision === "approved";
     const placed = await db
@@ -634,33 +672,86 @@ const CARDS = {
     title: "Toegang tot een mailbox intrekken",
     lines: await inboxAccess(i.inboxId, i.userEmail),
   }),
-  "shifts.create": async (i: Record<string, unknown> & { clientId: string; startsAt: string; endsAt: string }): Promise<Draft> => {
-    const client = await findClient(i.clientId);
+  "shifts.create": async (i: ShiftInput & { clientId: string; startsAt: string; endsAt: string }): Promise<Draft> => {
+    const usual = await clientDefaults(i.clientId);
+    if (!usual || usual.removed) throw new NoCard("Deze klant bestaat niet (meer).");
+    const place = placeOfShift(i, usual);
+    // The way `createShift` fills in what was left out.
+    const made: Record<string, unknown> = {
+      ...i,
+      ...place,
+      dressCode: i.dressCode?.trim() || usual.dressCode,
+      clientReference: flat(i.clientReference),
+    };
+    const { name: onsiteContactName, phone: onsiteContactPhone } = ownContact(
+      { name: i.onsiteContactName, phone: i.onsiteContactPhone },
+      usual.contact,
+    );
     return {
-      title: `Nieuwe dienst bij ${client.name}`,
+      title: `Nieuwe dienst bij ${usual.companyName}`,
       lines: [
-        ["Klant", client.name],
+        ["Klant", usual.companyName],
         ["Wanneer", validTimes(typedTime(i.startsAt), typedTime(i.endsAt))],
-        ...SHIFT_FIELDS.filter(([field]) => i[field] != null).map(
-          ([field, label, show]): [string, string] => [label, show(i[field])],
+        ...SHIFT_FIELDS.filter(([field]) => made[field] != null).map(
+          ([field, label, show]): [string, string] => [label, show(made[field])],
         ),
+        ["Melden bij", contactInWords(contactOnShift({ onsiteContactName, onsiteContactPhone }, usual.contact))],
       ],
-      warning: NOTHING_SENT,
+      warning: [whyNoAddress(place, usual), NOTHING_SENT].filter(Boolean).join(" "),
     };
   },
-  "shifts.update": async (i: Record<string, unknown> & { shiftId: string; startsAt?: string; endsAt?: string }): Promise<Draft> => {
-    const { shift, lines } = await findShift(i.shiftId);
-    const changes = SHIFT_FIELDS.filter(([field]) => i[field] != null && i[field] !== shift[field]).map(
-      ([field, label, show]): [string, string] => [
-        label,
-        `${shift[field] == null ? "niet ingevuld" : show(shift[field])} wordt ${show(i[field])}`,
+  "shifts.update": async (i: Parameters<typeof readShiftChange>[0]): Promise<Draft> => {
+    for (const time of [i.startsAt, i.endsAt]) if (time) typedTime(time);
+    const { plan } = await readShiftChange(i);
+    if (!plan.ok) throw new NoCard(plan.error);
+    if (plan.changed.length === 0 && !plan.contactChanged) throw new NoCard("Er verandert niets aan deze dienst.");
+    const { before, after, asked, saidYes } = plan;
+    const { client, clientUserId, lines } = await findShift(i.shiftId);
+    const changed = (field: string) => plan.changed.some((c) => c.field === field);
+    const fields = SHIFT_FIELDS.filter(([field]) => changed(field)).map(([field, label, show]): [string, string] => [
+      label,
+      `${before[field] == null ? "niet ingevuld" : show(before[field])} wordt ${after[field] == null ? "leeg" : show(after[field])}`,
+    ]);
+    const oldStreet = changed("city") && !changed("location") && after.location;
+    const oldTown = changed("location") && !changed("city") && !namesTown(after.location, after.city) && after.city;
+    const usual = (await clientDefaults(before.clientId))!;
+    const contact = plan.contactChanged && contactOnShift(after, usual.contact);
+
+    const hears = [
+      ...asked.map((p) => ({ name: p.name, by: chefHears("shift_changed", p.status, p, after) })),
+      ...saidYes.map((p) => ({ name: p.name, by: chefHears("chef_asked_again", p.status, p, after) })),
+      ...(plan.clientHears
+        ? [{ name: client, by: await clientHears("shift_changed_client", client, clientUserId, after) }]
+        : []),
+    ];
+    const silent = hears.filter((who) => who.by.length === 0);
+    const warning = [
+      saidYes.length > 0 &&
+        `${namesOf(saidYes)} ${saidYes.length === 1 ? "zei" : "zeiden"} ja op de dienst van nu, en ${saidYes.length === 1 ? "staat" : "staan"} niet meer vast tot er een nieuw ja is.`,
+      silent.length > 0 && `Geen bericht naar ${namesOf(silent)}: bel zelf.`,
+      hears.length === 0 && NOTHING_SENT,
+      oldStreet && `Het adres blijft ${oldStreet}. Kijk of dat klopt voor ${after.city ?? "deze dienst"}.`,
+      changed("city") && whyNoAddress(placeOfShift(after, usual), usual),
+      oldTown && `De plaats blijft ${oldTown}. Kijk of dat klopt bij het nieuwe adres.`,
+      changed("clientRateCents") &&
+        plan.booked &&
+        "Er is al een chef bevestigd voor het oude tarief van de klant. Stem het nieuwe eerst met de klant af.",
+    ].filter(Boolean);
+    return {
+      title: "Dienst wijzigen",
+      lines: [
+        ...lines,
+        ["Tijd wordt", changed("startsAt") || changed("endsAt") ? when(after.startsAt, after.endsAt) : null],
+        ...fields,
+        ["Melden bij wordt", contact ? contactInWords(contact) : null],
+        ["Vragen we opnieuw", namesOf(saidYes)],
+        ["Krijgt een nieuw voorstel", namesOf(asked)],
       ],
-    );
-    const start = i.startsAt ? typedTime(i.startsAt) : shift.startsAt;
-    const end = i.endsAt ? typedTime(i.endsAt) : shift.endsAt;
-    if (+start !== +shift.startsAt || +end !== +shift.endsAt) changes.unshift(["Tijd wordt", validTimes(start, end)]);
-    if (changes.length === 0) throw new NoCard("Er verandert niets aan deze dienst.");
-    return { title: "Dienst wijzigen", lines: [...lines, ...changes] };
+      recipients: hears.flatMap((who) => who.by),
+      warning: warning.length > 0 ? warning.join(" ") : undefined,
+      // Only who stands on this card is asked again.
+      names: { askAgain: namesOf(saidYes) },
+    };
   },
   "roster.publish": async (i: { period?: "this_week" | "next_week" | "this_month" }): Promise<Draft> => {
     const period = rosterPeriod(i.period);
