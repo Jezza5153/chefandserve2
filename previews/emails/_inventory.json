@@ -5,11 +5,11 @@
     "audience": "klant (oude facturatie-adres)",
     "trigger": "Klant past billingEmail aan in /client/profile — save-action in src/app/(client)/client/profile/page.tsx",
     "recipients": "het OUDE billing-adres rechtstreeks (bewust NIET via recipientsForClient)",
-    "subjectExample": "Facturatie-e-mail gewijzigd — Hotel Okura Amsterdam",
+    "subjectExample": "Facturatie-e-mail gewijzigd — Hotel Voorbeeld",
     "sampleProps": {
-      "companyName": "Hotel Okura Amsterdam",
-      "oldEmail": "facturen@okura-amsterdam.nl",
-      "newEmail": "boekhouding@okura-amsterdam.nl"
+      "companyName": "Hotel Voorbeeld",
+      "oldEmail": "facturen@hotelvoorbeeld.example",
+      "newEmail": "boekhouding@hotelvoorbeeld.example"
     }
   },
   {
@@ -21,7 +21,7 @@
     "subjectExample": "Voorgestelde chef voor Souschef — maandag 15 juni 2026, 18:00–23:00",
     "sampleProps": {
       "contactName": "Eva van Dijk",
-      "companyName": "Hotel Okura Amsterdam",
+      "companyName": "Hotel Voorbeeld",
       "chefName": "Sander Bakker",
       "chefVakniveau": "Zelfstandig werkend kok",
       "chefYears": 8,
@@ -32,31 +32,31 @@
   },
   {
     "name": "ChefWeekPlanningEmail",
-    "purpose": "Wekelijkse planningsmail naar een chef wanneer de planner een week publiceert; één mail met al hun diensten inclusief adres, contactpersoon en telefoon, plus een .ics-agendabijlage.",
+    "purpose": "Mail naar een chef wanneer de planner een week publiceert: alle diensten waarvoor kantoor een antwoord vraagt, met adres, contactpersoon en telefoon, plus een .ics-agendabijlage.",
     "audience": "chef",
     "trigger": "Planner publiceert een week (PR-PLANBORD-2) — publishDraftsForPeriod() in src/lib/domain/roster-publish.ts",
     "recipients": "chef.email",
-    "subjectExample": "Je planning — week 25 (2 diensten)",
+    "subjectExample": "Laat weten of je kunt: je diensten voor week van 15 juni",
     "sampleProps": {
       "chefName": "Sander Bakker",
-      "weekLabel": "week 25 · 15–21 juni 2026",
+      "weekLabel": "week van 15 juni",
       "shifts": [
         {
           "when": "maandag 15 juni 2026, 18:00–23:00",
-          "klant": "Hotel Okura Amsterdam",
+          "klant": "Hotel Voorbeeld",
           "role": "Souschef",
-          "location": "Ferdinand Bolstraat 333, 1072 LH Amsterdam",
+          "location": "Voorbeeldstraat 12, 1000 AA Amsterdam",
           "contactName": "Eva van Dijk",
-          "contactPhone": "020 678 7111",
+          "contactPhone": "020 000 0001",
           "details": "Witte koksbuis meenemen, melden bij de personeelsingang"
         },
         {
           "when": "zaterdag 20 juni 2026, 16:00–23:30",
-          "klant": "Restaurant De Kas",
+          "klant": "Restaurant De Voorbeeld",
           "role": "Chef de partie",
-          "location": "Kamerlingh Onneslaan 3, 1097 DE Amsterdam",
+          "location": "Voorbeeldkade 3, 1000 AA Amsterdam",
           "contactName": "Thomas Visser",
-          "contactPhone": "020 462 4562",
+          "contactPhone": "020 000 0002",
           "details": "Tasting menu van 7 gangen, mise en place vanaf 16:00"
         }
       ],
@@ -69,14 +69,15 @@
     "audience": "admin/owner",
     "trigger": "Klant dient wijzigings-/annuleringsverzoek in (PR-KLANT-2) — createClientShiftChangeRequest() in src/lib/domain/shift-change-requests.tsx",
     "recipients": "recipientsFor('client_portal_request') (admin-groep)",
-    "subjectExample": "Annuleringsverzoek van Restaurant De Kas",
+    "subjectExample": "Annuleringsverzoek van Restaurant De Voorbeeld",
     "sampleProps": {
-      "companyName": "Restaurant De Kas",
+      "companyName": "Restaurant De Voorbeeld",
       "kind": "cancel",
       "shiftWhen": "zaterdag 20 juni 2026, 16:00–23:30",
       "shiftRole": "Chef de partie",
       "reason": "Het besloten diner van 40 gasten is door de gastheer afgezegd, we hebben de chef deze avond niet meer nodig.",
-      "adminUrl": "https://chefandserve2.vercel.app/admin/business/shifts/sh_8f3a21"
+      "adminUrl": "https://chefandserve2.vercel.app/admin/business/shifts/sh_8f3a21",
+      "shownCost": "50%, € 180,00 excl. btw"
     }
   },
   {
@@ -85,46 +86,105 @@
     "audience": "klant",
     "trigger": "Chef & Serve beslist op een klant-verzoek (PR-KLANT-2) — decideClientShiftChangeRequest() in src/lib/domain/shift-change-requests.tsx",
     "recipients": "recipientsForClient(req.clientId, 'client_shift_change_requested')",
-    "subjectExample": "Annulering doorgevoerd",
+    "subjectExample": "Wijziging doorgevoerd",
     "sampleProps": {
       "contactName": "Eva van Dijk",
-      "companyName": "Hotel Okura Amsterdam",
+      "companyName": "Hotel Voorbeeld",
       "kind": "change",
       "outcome": "approved",
       "shiftWhen": "maandag 15 juni 2026, 18:00–23:00",
       "shiftRole": "Souschef",
-      "decisionNotes": "We hebben de starttijd verzet naar 19:00 en dit met de ingeplande chef afgestemd.",
-      "shiftUrl": "https://chefandserve2.vercel.app/client/shifts/sh_8f3a21"
+      "decisionNotes": "We hebben dit met de ingeplande chef afgestemd.",
+      "shiftUrl": "https://chefandserve2.vercel.app/client/shifts/sh_8f3a21",
+      "changes": [
+        "Tijd: was maandag 15 juni 2026, 18:00–23:00, wordt maandag 15 juni 2026, 19:00–23:00."
+      ]
+    }
+  },
+  {
+    "name": "DocumentRefusedEmail",
+    "purpose": "Bericht aan de chef dat kantoor een document niet kon goedkeuren, met de reden en een knop om een nieuw te zetten. Alleen met DOCUMENT_CHEF_MESSAGES_ENABLED.",
+    "audience": "chef",
+    "trigger": "Kantoor keurt een document af op de chefpagina — reviewChefDocument() in src/lib/domain/chef-documents.ts",
+    "recipients": "chef.email",
+    "subjectExample": "Een document is niet goedgekeurd — Chef & Serve",
+    "sampleProps": {
+      "chefName": "Sander Bakker",
+      "kind": "Certificaat",
+      "reason": "Niet goed leesbaar. De onderste regel staat er niet op.",
+      "pageUrl": "https://chefandserve2.vercel.app/chef/documenten"
     }
   },
   {
     "name": "HoursApprovedChefEmail",
-    "purpose": "Bevestiging aan de chef dat Chef & Serve hun uren definitief heeft goedgekeurd en dat het bedrag via de payroll wordt uitbetaald.",
+    "purpose": "Bevestiging aan de chef dat Chef & Serve de uren definitief heeft goedgekeurd, met het bedrag, de toeslagen en wat er nu gebeurt (loonrun of zelf een factuur sturen).",
     "audience": "chef",
     "trigger": "Admin keurt uren definitief goed — approveHours() in src/lib/domain/hours.ts",
     "recipients": "chef.email",
     "subjectExample": "Uren goedgekeurd — wordt uitbetaald",
     "sampleProps": {
       "recipientName": "Sander Bakker",
-      "clientName": "Hotel Okura Amsterdam",
+      "clientName": "Hotel Voorbeeld",
       "shiftDate": "2026-06-15",
       "workedHoursLabel": "4 uur 30 min",
-      "expectedAmountEur": 157.5
+      "expectedAmountEur": 166.25,
+      "surcharges": [
+        {
+          "label": "Avondtoeslag",
+          "amountEur": 8.75
+        }
+      ],
+      "nextStep": "Je uren gaan mee met de volgende loonrun."
     }
   },
   {
     "name": "HoursApprovedKlantEmail",
-    "purpose": "Melding aan de klant dat de uren van de chef definitief zijn afgerond en dat de factuur binnen 5 werkdagen volgt.",
+    "purpose": "Melding aan de klant dat de uren van de chef definitief zijn afgerond en dat de factuur volgt.",
     "audience": "klant",
     "trigger": "Admin keurt uren definitief goed — approveHours() in src/lib/domain/hours.ts",
     "recipients": "klant-contact",
-    "subjectExample": "Uren afgerond voor maandag 15 juni — factuur volgt",
+    "subjectExample": "Uren afgerond voor maandag 15 juni",
     "sampleProps": {
       "recipientName": "Eva van Dijk",
       "chefName": "Sander Bakker",
       "shiftDate": "2026-06-15",
       "workedHoursLabel": "4 uur 30 min",
-      "clientAmountEur": 247.5
+      "amountExVatEur": 260,
+      "surcharges": [
+        {
+          "label": "Avondtoeslag",
+          "amountEur": 12.5
+        }
+      ]
+    }
+  },
+  {
+    "name": "HoursCorrectedEmail",
+    "purpose": "Bericht aan chef of klant wanneer kantoor uren corrigeert die al waren goedgekeurd: wat het was en wat het nu is. Ieder ziet alleen het eigen bedrag.",
+    "audience": "chef én klant",
+    "trigger": "Kantoor corrigeert goedgekeurde uren — src/lib/domain/hours-corrections.ts",
+    "recipients": "chef.email of recipientsForClient(clientId, 'hours_approved')",
+    "subjectExample": "Je uren zijn gecorrigeerd: maandag 15 juni",
+    "sampleProps": {
+      "reader": "chef",
+      "recipientName": "Sander Bakker",
+      "otherName": "Hotel Voorbeeld",
+      "shiftDay": "maandag 15 juni",
+      "was": {
+        "startedAt": "2026-06-15T16:00:00Z",
+        "endedAt": "2026-06-15T21:00:00Z",
+        "breakMinutes": 30,
+        "workedMinutes": 270,
+        "amountCents": 15750
+      },
+      "now": {
+        "startedAt": "2026-06-15T16:00:00Z",
+        "endedAt": "2026-06-15T21:30:00Z",
+        "breakMinutes": 30,
+        "workedMinutes": 300,
+        "amountCents": 17500
+      },
+      "pageUrl": "https://chefandserve2.vercel.app/chef/hours/pl_4d9c12"
     }
   },
   {
@@ -138,7 +198,7 @@
       "recipientName": "Sander Bakker",
       "recipientRole": "chef",
       "chefName": "Sander Bakker",
-      "clientName": "Hotel Okura Amsterdam",
+      "clientName": "Hotel Voorbeeld",
       "shiftDate": "2026-06-15",
       "adminNote": "De pauze van 30 minuten ontbreekt in je opgave — voeg die toe en dien opnieuw in.",
       "editUrl": "https://chefandserve2.vercel.app/chef/hours/pl_4d9c12"
@@ -150,10 +210,10 @@
     "audience": "chef",
     "trigger": "Klant keurt ingediende uren af — reject()-action in src/app/(client)/client/shifts/[shiftId]/hours/page.tsx",
     "recipients": "chef.email",
-    "subjectExample": "Uren-correctie nodig — Hotel Okura Amsterdam",
+    "subjectExample": "Uren-correctie nodig — Hotel Voorbeeld",
     "sampleProps": {
       "recipientName": "Sander Bakker",
-      "clientName": "Hotel Okura Amsterdam",
+      "clientName": "Hotel Voorbeeld",
       "shiftDate": "2026-06-15",
       "klantNote": "Je bent om 18:15 begonnen in plaats van 18:00, kun je de starttijd aanpassen?",
       "editUrl": "https://chefandserve2.vercel.app/chef/hours/pl_4d9c12"
@@ -168,7 +228,7 @@
     "subjectExample": "Herinnering: vul je uren in",
     "sampleProps": {
       "recipientName": "Sander Bakker",
-      "clientName": "Hotel Okura Amsterdam",
+      "clientName": "Hotel Voorbeeld",
       "shiftDate": "2026-06-15",
       "stage": "72h",
       "submitUrl": "https://chefandserve2.vercel.app/chef/hours/pl_4d9c12"
@@ -194,15 +254,15 @@
     "audience": "admin/owner",
     "trigger": "Klant ondertekent uren — sign()-action in src/app/(client)/client/shifts/[shiftId]/hours/page.tsx",
     "recipients": "recipientsFor('hours_signed') (admin-groep)",
-    "subjectExample": "Uren goedgekeurd door Hotel Okura Amsterdam — keuren?",
+    "subjectExample": "Uren goedgekeurd door Hotel Voorbeeld — keuren?",
     "sampleProps": {
       "chefName": "Sander Bakker",
-      "clientName": "Hotel Okura Amsterdam",
+      "clientName": "Hotel Voorbeeld",
       "shiftDate": "2026-06-15",
       "workedHoursLabel": "4 uur 30 min",
       "chefAmountEur": 157.5,
       "clientAmountEur": 247.5,
-      "marginEur": 90.0,
+      "marginEur": 90,
       "approveUrl": "https://chefandserve2.vercel.app/admin/business/hours/h_7b2e44"
     }
   },
@@ -212,10 +272,10 @@
     "audience": "chef",
     "trigger": "Klant ondertekent uren — sign()-action in src/app/(client)/client/shifts/[shiftId]/hours/page.tsx",
     "recipients": "chef.email",
-    "subjectExample": "Je uren zijn ondertekend door Hotel Okura Amsterdam",
+    "subjectExample": "Je uren zijn ondertekend door Hotel Voorbeeld",
     "sampleProps": {
       "recipientName": "Sander Bakker",
-      "clientName": "Hotel Okura Amsterdam",
+      "clientName": "Hotel Voorbeeld",
       "shiftDate": "2026-06-15",
       "workedHoursLabel": "4 uur 30 min",
       "expectedAmountEur": 157.5
@@ -225,7 +285,7 @@
     "name": "HoursSubmittedKlantEmail",
     "purpose": "Bericht aan de klant dat een chef zijn uren heeft ingediend, met geplande versus ingevulde tijden, zodat de klant kan controleren en akkoord geven of afkeuren.",
     "audience": "klant",
-    "trigger": "Chef dient uren in — submit-action in src/app/(chef)/chef/hours/[placementId]/page.tsx",
+    "trigger": "Chef dient uren in — announceHoursToSign() in src/lib/domain/hours.ts",
     "recipients": "klant-contact",
     "subjectExample": "Uren te ondertekenen — Sander Bakker op 15 juni",
     "sampleProps": {
@@ -238,36 +298,35 @@
       "actualEnd": "23:30",
       "breakMinutes": 30,
       "workedHoursLabel": "5 uur 00 min",
-      "expectedAmountEur": 175.0,
-      "signUrl": "https://chefandserve2.vercel.app/client/shifts/sh_8f3a21/hours"
+      "signUrl": "https://chefandserve2.vercel.app/client/shifts/sh_8f3a21/hours",
+      "amountExVatEur": 275
     }
   },
   {
     "name": "KlantWeekPlanningEmail",
-    "purpose": "Wekelijkse planningsmail naar een klant wanneer de planner een week publiceert; de diensten met de voorgestelde chef + telefoonnummer, plus een .ics-agendabijlage (alleen klant-veilige velden, AVG-bewust).",
+    "purpose": "Mail naar een klant wanneer de planner een week publiceert: de voorgestelde chefs per dienst, met het nummer van kantoor en een .ics-agendabijlage. Nooit het nummer of het tarief van een chef.",
     "audience": "klant",
     "trigger": "Planner publiceert een week (PR-PLANBORD-2) — publishDraftsForPeriod() in src/lib/domain/roster-publish.ts",
     "recipients": "recipientsForClient(clientId, 'chef_proposed')",
-    "subjectExample": "Jullie planning — week 25 (2 diensten)",
+    "subjectExample": "Voorgestelde chefs voor week van 15 juni",
     "sampleProps": {
       "contactName": "Eva van Dijk",
-      "companyName": "Hotel Okura Amsterdam",
-      "weekLabel": "week 25 · 15–21 juni 2026",
+      "companyName": "Hotel Voorbeeld",
+      "weekLabel": "week van 15 juni",
       "shifts": [
         {
           "when": "maandag 15 juni 2026, 18:00–23:00",
           "role": "Souschef",
-          "chefName": "Sander Bakker",
-          "chefPhone": "06 24 81 99 03"
+          "chefName": "Sander Bakker"
         },
         {
           "when": "zaterdag 20 juni 2026, 16:00–23:30",
           "role": "Chef de partie",
-          "chefName": "Lotte Jansen",
-          "chefPhone": "06 18 42 55 71"
+          "chefName": "Lotte Jansen"
         }
       ],
-      "hubUrl": "https://chefandserve2.vercel.app/client"
+      "hubUrl": "https://chefandserve2.vercel.app/client",
+      "officePhone": "020 000 0000"
     }
   },
   {
@@ -278,9 +337,9 @@
     "recipients": "het ingevoerde e-mailadres",
     "subjectExample": "Je inloglink voor Chef & Serve",
     "sampleProps": {
-      "url": "https://chefandserve2.vercel.app/api/auth/callback/resend?token=8f3a21b7c9d4e6&email=sander.bakker%40gmail.com",
+      "url": "https://chefandserve2.vercel.app/api/auth/callback/resend?token=8f3a21b7c9d4e6&email=sander%40voorbeeld.example",
       "host": "Chef & Serve",
-      "recipientEmail": "sander.bakker@gmail.com"
+      "recipientEmail": "sander@voorbeeld.example"
     }
   },
   {
@@ -292,7 +351,7 @@
     "subjectExample": "Bedankt voor de fijne samenwerking afgelopen weekend",
     "sampleProps": {
       "title": "Bedankt voor de fijne samenwerking",
-      "body": "Beste Eva,\n\nWat was het weer een topweekend bij Hotel Okura. Sander vertelde dat alles op rolletjes liep en dat het team enthousiast was.\n\nMochten jullie volgende maand opnieuw versterking nodig hebben, laat het gerust weten — we denken graag mee.\n\nHartelijke groet,\nMaarten"
+      "body": "Beste Eva,\n\nWat was het weer een topweekend bij Hotel Voorbeeld. Sander vertelde dat alles op rolletjes liep en dat het team enthousiast was.\n\nMochten jullie volgende maand opnieuw versterking nodig hebben, laat het gerust weten — we denken graag mee.\n\nHartelijke groet,\nChef & Serve"
     }
   },
   {
@@ -301,7 +360,7 @@
     "audience": "chef, klant of medewerker",
     "trigger": "Gebruiker wordt geactiveerd/uitgenodigd — activateUser() / invite in src/lib/domain/portal-invites.ts",
     "recipients": "user.email",
-    "subjectExample": "Welkom bij Chef & Serve — toegang tot je chef-portaal",
+    "subjectExample": "Welkom bij Chef & Serve — toegang tot je chefportaal",
     "sampleProps": {
       "recipientName": "Sander Bakker",
       "recipientKind": "chef",
@@ -353,7 +412,7 @@
   },
   {
     "name": "ProfileDataRequestEmail",
-    "purpose": "Verzoek aan een chef met een onvolledig profiel om de ontbrekende gegevens aan te vullen via het intakeformulier, zodat we hem goed kunnen inplannen.",
+    "purpose": "Verzoek aan een chef om ontbrekende gegevens zelf aan te vullen in het portaal, zodat we de chef goed kunnen inplannen.",
     "audience": "chef",
     "trigger": "Admin vraagt ontbrekende profielgegevens op (Cockpit PR-2.1) — createProfileDataRequest() in src/lib/domain/profile-data-requests.ts",
     "recipients": "chef.email",
@@ -361,11 +420,11 @@
     "sampleProps": {
       "chefName": "Sander Bakker",
       "missingLabels": [
-        "Woonadres",
-        "Telefoonnummer",
-        "Kopie ID-bewijs"
+        "Adres",
+        "Vervoer",
+        "Identiteitsbewijs"
       ],
-      "formUrl": "https://form.jotform.com/chefandserve/chef-intake"
+      "pageUrl": "https://chefandserve2.vercel.app/chef/profile/compleet"
     }
   },
   {
@@ -376,7 +435,7 @@
     "recipients": "recipientsForClient(row.clientId, 'rating_pending')",
     "subjectExample": "Geef feedback over Sander Bakker",
     "sampleProps": {
-      "companyName": "Hotel Okura Amsterdam",
+      "companyName": "Hotel Voorbeeld",
       "chefName": "Sander Bakker",
       "shiftDate": "maandag 15 juni 2026",
       "rateUrl": "https://chefandserve2.vercel.app/client/shifts/sh_8f3a21/rate"
@@ -390,24 +449,42 @@
     "recipients": "user.email",
     "subjectExample": "Herstel je wachtwoord voor Chef & Serve",
     "sampleProps": {
-      "recipientName": "Maarten de Groot",
+      "recipientName": "Anouk Smit",
       "intent": "password",
       "recoveryUrl": "https://chefandserve2.vercel.app/recover/password?token=8f3a21b7c9d4e6a5"
     }
   },
   {
+    "name": "ShiftCancelledByChefAdminEmail",
+    "purpose": "Melding aan kantoor dat een chef een dienst afzegt: hoeveel tijd er nog is, de reden, en of de klant al bericht kreeg.",
+    "audience": "admin/owner",
+    "trigger": "Chef zegt een dienst af — chef_cancels in src/lib/domain/shift-news.tsx",
+    "recipients": "recipientsFor('placement_chef_cancelled') (admin-groep)",
+    "subjectExample": "SPOED: Sander Bakker annuleert bij Hotel Voorbeeld (maandag 15 juni, 18:00–23:00)",
+    "sampleProps": {
+      "chefName": "Sander Bakker",
+      "clientName": "Hotel Voorbeeld",
+      "shiftWhen": "maandag 15 juni, 18:00–23:00",
+      "shiftRole": "Souschef",
+      "untilStart": "Nog 14 uur tot de start.",
+      "reason": "Ik ben vanochtend ziek geworden.",
+      "isOpen": true,
+      "clientMailed": true,
+      "shiftUrl": "https://chefandserve2.vercel.app/admin/business/shifts/sh_8f3a21"
+    }
+  },
+  {
     "name": "ShiftCancelledByChefClientEmail",
-    "purpose": "Bericht aan de klant dat een chef een bevestigde shift heeft moeten annuleren, met de reden en geruststelling dat Chef & Serve vervanging zoekt.",
+    "purpose": "Bericht aan de klant dat een chef een bevestigde dienst heeft afgezegd en dat Chef & Serve vervanging zoekt. Nooit waarom.",
     "audience": "klant",
-    "trigger": "Chef annuleert een geaccepteerde/bevestigde plaatsing — cancel-action in src/app/(chef)/chef/shifts/[placementId]/page.tsx",
+    "trigger": "Chef zegt een dienst af — chef_cancels in src/lib/domain/shift-news.tsx",
     "recipients": "recipientsForClient(ctx.clientId, 'generic')",
-    "subjectExample": "Chef heeft geannuleerd — maandag 15 juni",
+    "subjectExample": "Chef verhinderd: maandag 15 juni, 18:00–23:00",
     "sampleProps": {
       "clientContactName": "Eva van Dijk",
-      "companyName": "Hotel Okura Amsterdam",
+      "companyName": "Hotel Voorbeeld",
       "chefName": "Sander Bakker",
-      "shiftWhen": "maandag 15 juni 2026",
-      "reason": "Ik ben vanochtend ziek geworden en kan vanavond helaas niet werken.",
+      "shiftWhen": "maandag 15 juni, 18:00–23:00",
       "hoursUntilShift": 8,
       "hubUrl": "https://chefandserve2.vercel.app/client/shifts/sh_8f3a21"
     }
@@ -416,17 +493,17 @@
     "name": "ShiftConfirmedChefEmail",
     "purpose": "Bevestiging aan de chef dat Chef & Serve hun shift definitief heeft ingepland, met klant, rol, tijd, locatie en contactpersoon.",
     "audience": "chef",
-    "trigger": "Admin bevestigt een plaatsing — confirm-action + confirmPlacement() in src/lib/domain/placement-transition.ts",
+    "trigger": "Kantoor bevestigt een plaatsing — sendChefConfirmation() in src/lib/domain/placement-confirmation.ts",
     "recipients": "chef.email",
-    "subjectExample": "Shift bevestigd: Souschef bij Hotel Okura Amsterdam",
+    "subjectExample": "Shift bevestigd: Souschef bij Hotel Voorbeeld",
     "sampleProps": {
       "chefName": "Sander Bakker",
-      "clientName": "Hotel Okura Amsterdam",
+      "clientName": "Hotel Voorbeeld",
       "shiftWhen": "maandag 15 juni 2026, 18:00–23:00",
-      "shiftLocation": "Ferdinand Bolstraat 333, 1072 LH Amsterdam",
+      "shiftLocation": "Voorbeeldstraat 12, 1000 AA Amsterdam",
       "shiftRole": "Souschef",
       "clientContactName": "Eva van Dijk",
-      "clientContactPhone": "020 678 7111",
+      "clientContactPhone": "020 000 0001",
       "placementUrl": "https://chefandserve2.vercel.app/chef/shifts/pl_4d9c12"
     }
   },
@@ -434,19 +511,39 @@
     "name": "ShiftConfirmedClientEmail",
     "purpose": "Bevestiging aan de klant dat hun chef definitief is ingepland, met het vakniveau en de ervaring van de chef en de details van de dienst.",
     "audience": "klant",
-    "trigger": "Admin bevestigt een plaatsing — confirm-action + confirmPlacement() in src/lib/domain/placement-transition.ts",
-    "recipients": "recipientsForClient(clientRow.id, 'generic')",
-    "subjectExample": "Chef bevestigd voor Hotel Okura Amsterdam — Souschef",
+    "trigger": "Kantoor bevestigt een plaatsing — sendClientConfirmation() in src/lib/domain/placement-confirmation.ts",
+    "recipients": "recipientsForClient(clientId, 'shift_confirmed')",
+    "subjectExample": "Chef bevestigd voor Hotel Voorbeeld — Souschef",
     "sampleProps": {
       "clientContactName": "Eva van Dijk",
-      "companyName": "Hotel Okura Amsterdam",
+      "companyName": "Hotel Voorbeeld",
       "chefName": "Sander Bakker",
       "chefVakniveau": "Zelfstandig werkend kok",
       "chefYears": 8,
       "shiftWhen": "maandag 15 juni 2026, 18:00–23:00",
-      "shiftLocation": "Ferdinand Bolstraat 333, 1072 LH Amsterdam",
+      "shiftLocation": "Voorbeeldstraat 12, 1000 AA Amsterdam",
       "shiftRole": "Souschef",
       "hubUrl": "https://chefandserve2.vercel.app/client/shifts/sh_8f3a21"
+    }
+  },
+  {
+    "name": "ShiftNewsEmail",
+    "purpose": "Kort bericht over een dienst die verandert of niet doorgaat; één template voor chef en klant.",
+    "audience": "chef of klant",
+    "trigger": "Een dienst wijzigt of vervalt — tellShiftNews() in src/lib/domain/shift-news.tsx",
+    "recipients": "chef.email of recipientsForClient(clientId, …)",
+    "subjectExample": "Chef niet meer beschikbaar: maandag 15 juni 2026, 18:00–23:00",
+    "sampleProps": {
+      "title": "Een chef is niet meer beschikbaar",
+      "greeting": "Beste Eva van Dijk,",
+      "lines": [
+        "Een chef voor uw dienst op maandag 15 juni 2026, 18:00–23:00 is niet meer beschikbaar.",
+        "We zoeken meteen een vervanger. In het portaal ziet u hoe het ervoor staat."
+      ],
+      "button": {
+        "label": "Bekijk dienst",
+        "href": "https://chefandserve2.vercel.app/client/shifts/sh_8f3a21"
+      }
     }
   },
   {
@@ -455,16 +552,17 @@
     "audience": "chef",
     "trigger": "Admin stelt een chef voor (of draft → proposed) — sendProposalNotifications() in src/lib/domain/matching.ts",
     "recipients": "chef.email",
-    "subjectExample": "Nieuwe shift bij Hotel Okura Amsterdam — Souschef",
+    "subjectExample": "Nieuwe shift bij Hotel Voorbeeld — Souschef",
     "sampleProps": {
       "chefName": "Sander Bakker",
-      "clientName": "Hotel Okura Amsterdam",
+      "clientName": "Hotel Voorbeeld",
       "shiftWhen": "maandag 15 juni 2026, 18:00–23:00",
       "shiftRole": "Souschef",
       "shiftCity": "Amsterdam",
-      "shiftRateEur": 35.0,
+      "shiftRateEur": 35,
       "shiftNotes": "Witte koksbuis meenemen en je melden bij de personeelsingang aan de achterzijde.",
-      "placementUrl": "https://chefandserve2.vercel.app/chef/shifts/pl_4d9c12"
+      "placementUrl": "https://chefandserve2.vercel.app/chef/shifts/pl_4d9c12",
+      "answerBefore": "zondag 14 juni 18:00"
     }
   },
   {
@@ -473,28 +571,117 @@
     "audience": "klant",
     "trigger": "Admin verstuurt een factuur — sendInvoice() in src/lib/domain/invoicing.ts (draft → sent)",
     "recipients": "recipientsForClient(clientId, \"invoice_sent\") — finance-contact of billingEmail",
-    "subjectExample": "Factuur 2026-0001 — te voldoen vóór 22 juni 2026",
+    "subjectExample": "Factuur 2026-0012, ordernummer PO-4711 — te voldoen vóór 15 juli 2026",
     "sampleProps": {
-      "recipientName": "Sophie de Wit",
-      "billToName": "Hotel Okura Amsterdam",
-      "invoiceNumber": "2026-0001",
-      "periodLabel": "1 juni 2026 – 7 juni 2026",
-      "issueDateLabel": "8 juni 2026",
-      "dueDateLabel": "22 juni 2026",
-      "lines": [
-        {
-          "description": "Sander Bakker — Souschef op 3 juni 2026",
-          "amountCents": 20000
+      "view": {
+        "heading": "Factuur 2026-0012",
+        "isDraft": false,
+        "isCredit": false,
+        "seller": {
+          "name": "Voorbeeld Koks B.V.",
+          "lines": [
+            "Voorbeeldkade 1",
+            "1000 AA Amsterdam",
+            "KvK-nummer 00000000",
+            "Btw-nummer NL000000000B00"
+          ]
         },
-        {
-          "description": "Lisa Jansen — Chef de partie op 5 juni 2026",
-          "amountCents": 18000
-        }
-      ],
-      "subtotalCents": 38000,
-      "vatCents": 7980,
-      "vatRateLabel": "21%",
-      "totalCents": 45980,
+        "billTo": {
+          "name": "Restaurant De Voorbeeld",
+          "lines": [
+            "Voorbeeldstraat 12, 1000 AA Amsterdam",
+            "KvK-nummer 00000000"
+          ]
+        },
+        "facts": [
+          {
+            "label": "Factuurnummer",
+            "value": "2026-0012"
+          },
+          {
+            "label": "Ordernummer",
+            "value": "PO-4711"
+          },
+          {
+            "label": "Periode",
+            "value": "1 juni 2026 – 30 juni 2026"
+          },
+          {
+            "label": "Factuurdatum",
+            "value": "1 juli 2026"
+          },
+          {
+            "label": "Vervaldatum",
+            "value": "15 juli 2026"
+          }
+        ],
+        "lines": [
+          {
+            "id": "1",
+            "what": "Sander Bakker — Sous-chef",
+            "date": "14 juni 2026",
+            "hours": "7:30",
+            "price": "€ 45,00",
+            "amount": "€ 337,50",
+            "detail": "14 juni 2026 · 7:30 uur × € 45,00",
+            "vat": ""
+          },
+          {
+            "id": "2",
+            "what": "Nachttoeslag 50% – Sander Bakker, 14 juni",
+            "date": "14 juni 2026",
+            "hours": "1:53",
+            "price": "50% van € 45,00",
+            "amount": "€ 42,38",
+            "detail": "14 juni 2026 · 1:53 uur × 50% van € 45,00",
+            "vat": ""
+          },
+          {
+            "id": "3",
+            "what": "Parkeren (Sander Bakker)",
+            "date": "",
+            "hours": "",
+            "price": "",
+            "amount": "€ 12,50",
+            "detail": "",
+            "vat": ""
+          }
+        ],
+        "totals": [
+          {
+            "label": "Subtotaal (excl. btw)",
+            "value": "€ 392,38"
+          },
+          {
+            "label": "Btw 21% over € 392,38",
+            "value": "€ 82,40"
+          }
+        ],
+        "total": {
+          "label": "Totaal",
+          "value": "€ 474,78"
+        },
+        "totalCents": 47478,
+        "payment": [
+          {
+            "label": "Te voldoen vóór",
+            "value": "15 juli 2026"
+          },
+          {
+            "label": "Rekeningnummer (IBAN)",
+            "value": "NL00VOOR0000000000"
+          },
+          {
+            "label": "Ten name van",
+            "value": "Voorbeeld Koks"
+          },
+          {
+            "label": "Onder vermelding van",
+            "value": "factuurnummer 2026-0012"
+          }
+        ],
+        "note": ""
+      },
       "invoiceUrl": "https://chefandserve2.vercel.app/client/invoices/inv_4d9c12"
     }
   }
