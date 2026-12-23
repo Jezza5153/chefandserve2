@@ -147,3 +147,25 @@ test("the client mails say that the amount is without VAT", () => {
     assert.match(renderToStaticMarkup(mail(noon)), /Bedrag excl\. btw<\/span>\s*€\s?360,00/);
   }
 });
+
+test("a surcharge stands on its own row, between the hours and what they come to together", () => {
+  const shiftDate = new Date("2027-07-01T12:00:00Z");
+  const words = (mail: ReactElement) => renderToStaticMarkup(mail).replace(/<[^>]+>/g, " ").replace(/\s+/g, " ");
+  const forChef = words(
+    HoursApprovedChefEmail({
+      recipientName: chef, clientName: client, shiftDate, workedHoursLabel: "8 uur", nextStep: "Klaar.",
+      expectedAmountEur: 271.1,
+      surcharges: [{ label: "Nachttoeslag", amountEur: 26.37 }, { label: "Zondagtoeslag", amountEur: 20.73 }],
+    }),
+  );
+  assert.match(forChef, /Uren €224,00 Toeslag €26,37 \(Nachttoeslag\) Toeslag €20,73 \(Zondagtoeslag\) Vergoeding €271,10/);
+  const forClient = words(
+    HoursApprovedKlantEmail({
+      recipientName: client, chefName: chef, shiftDate, workedHoursLabel: "8 uur",
+      amountExVatEur: 402.38, surcharges: [{ label: "Nachttoeslag", amountEur: 42.38 }],
+    }),
+  );
+  assert.match(forClient, /Bedrag excl\. btw €360,00 Toeslag excl\. btw €42,38 \(Nachttoeslag\) Samen excl\. btw €402,38/);
+
+  for (const mail of [templates.approvedChef!, templates.approvedClient!]) assert.doesNotMatch(words(mail(shiftDate)), /[Tt]oeslag|Samen/);
+});

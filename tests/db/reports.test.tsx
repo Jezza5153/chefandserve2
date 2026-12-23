@@ -9,13 +9,22 @@ import DashboardPage from "@/app/(admin)/admin/business/page";
 import InsightsPage from "@/app/(admin)/admin/business/insights/page";
 import ReportingPage from "@/app/(admin)/admin/business/reporting/page";
 import { db } from "@/lib/db/client";
-import { chefEvents, chefMetricsDaily, clientMetricsDaily, legacyOpsMonths, placements, shiftHours } from "@/lib/db/schema";
+import {
+  chefEvents,
+  chefMetricsDaily,
+  clientMetricsDaily,
+  legacyOpsMonths,
+  placements,
+  shiftHours,
+  shiftHourSurcharges,
+} from "@/lib/db/schema";
 import { getClientHealth, getClientHealthVerdicts, getClientSummary } from "@/lib/domain/client-history";
 import { getForecast } from "@/lib/domain/forecast";
 import { getKpiBaselines } from "@/lib/domain/kpi-baselines";
 import { getLeaderboards } from "@/lib/domain/leaderboards";
 import { daysAgoISO, periodDelta, windowSum } from "@/lib/domain/metrics-history";
 import { countNoShows, getPlatformRollups } from "@/lib/domain/platform-rollups";
+import { DEFINITIONS } from "@/lib/domain/report-definitions";
 import {
   detectSwing,
   getActivityKpis,
@@ -144,6 +153,23 @@ test("filled means a confirmed or completed chef on an agreed place, on every sc
   await runSnapshot(t);
   const { totals } = await getPlatformTimeSeries({ bucket: "week", now });
   assert.deepEqual([totals.filled, totals.slots], [2, 4]);
+});
+
+test("revenue is hours times rate: a surcharge is not in it, and the explanation says so", async (t) => {
+  const job = await makeJob({ placement: { status: "completed" } });
+  const hours = await makeHours({
+    placementId: job.placement.id, shiftId: job.shift.id, chefId: job.chef.id, clientId: job.client.id,
+    adminApprovedAt: dutch(daysAgoISO(1), "12:00"),
+  });
+  await db.insert(shiftHourSurcharges).values({
+    shiftHoursId: hours.id, ruleCode: "nacht", label: "Nachttoeslag", minutes: 480, clientPctBps: 5000, chefPctBps: 5000,
+    baseClientRateCents: 4500, baseChefRateCents: 2800, clientAmountCents: 18_000, chefAmountCents: 11_200,
+  });
+  await runSnapshot(t);
+  const { totals } = await getPlatformTimeSeries({ bucket: "week" });
+  assert.deepEqual([totals.revenueCents, totals.marginCents], [36_000, 13_600]);
+  assert.match(DEFINITIONS.revenue, /zonder toeslagen, doorbelaste kosten, correcties en annuleringskosten/);
+  assert.match(DEFINITIONS.rateMargin, /Toeslagen, .* zijn er nog niet af/);
 });
 
 test("a chef who did not turn up is counted, and the place is not filled", async () => {
@@ -300,7 +326,7 @@ test("the report screens say what each figure is", async () => {
     shown(await InsightsPage()),
   ]) {
     assert.match(page, /Laatste 7 dagen/);
-    assert.match(page, /Tariefmarge = omzet min het uurtarief van de chef\. Werkgeverslasten, onkosten en vaste kosten zijn er nog niet af\./);
+    assert.match(page, /Tariefmarge = omzet min het uurtarief van de chef\. Toeslagen, werkgeverslasten, onkosten en vaste kosten zijn er nog niet af\./);
     assert.match(page, /8 gewerkte uren \(€ 360,00\) die nog niet zijn goedgekeurd\. Urenbriefjes die wachten: 1 bij kantoor\./);
     assert.match(page, /Geannuleerde diensten en open aanvragen tellen niet mee\./);
     assert.doesNotMatch(page, /Loonkost|Deze week|metrics-snapshot|METRICS\.md/);

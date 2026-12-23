@@ -3,6 +3,7 @@ import * as React from "react";
 
 import { formatShiftDay } from "@/lib/hours-labels";
 
+import { mailEuro, SurchargeRows, surchargeTotal, type SurchargeRow } from "./_amounts";
 import { EmailLayout, styles } from "./_layout";
 
 /**
@@ -15,18 +16,20 @@ export function HoursApprovedChefEmail({
   shiftDate,
   workedHoursLabel,
   expectedAmountEur,
+  surcharges = [],
   nextStep,
 }: {
   recipientName: string;
   clientName: string;
   shiftDate: Date | string;
   workedHoursLabel: string;
+  /** Everything together, surcharges included. */
   expectedAmountEur: number;
+  surcharges?: SurchargeRow[];
   nextStep: string;
 }): React.ReactElement {
   const firstName = recipientName.split(" ")[0] || "daar";
   const dateLabel = formatShiftDay(shiftDate);
-  const amountLabel = `€${expectedAmountEur.toFixed(2).replace(".", ",")}`;
 
   return (
     <EmailLayout
@@ -53,8 +56,17 @@ export function HoursApprovedChefEmail({
           <span style={styles.detailLabel}>Gewerkte uren</span>{" "}
           {workedHoursLabel}
         </Text>
+        {surcharges.length > 0 ? (
+          <>
+            <Text style={styles.detailRow}>
+              <span style={styles.detailLabel}>Uren</span>{" "}
+              {mailEuro(expectedAmountEur - surchargeTotal(surcharges))}
+            </Text>
+            <SurchargeRows rows={surcharges} label="Toeslag" />
+          </>
+        ) : null}
         <Text style={styles.detailRow}>
-          <span style={styles.detailLabel}>Vergoeding</span> {amountLabel}
+          <span style={styles.detailLabel}>Vergoeding</span> {mailEuro(expectedAmountEur)}
         </Text>
       </Section>
 

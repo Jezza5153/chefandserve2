@@ -5,27 +5,49 @@
  * (which minute belongs to which rule, in Amsterdam local time, DST included) and this one
  * is everything that touches the database.
  *
- * The amounts are computed ONCE, at approval, and stored. They are never recomputed from
- * the live rules afterwards: an approved hour has been invoiced and paid out, and a rule
- * edited in March must not silently restate what was billed in January. That is the same
- * reason the invoice carries a billing snapshot.
+ * The amounts are computed ONCE, in the transaction that approves the hours, and stored. They are
+ * never recomputed from the live rules afterwards: an approved hour gets paid out, and a rule
+ * edited in March must not silently restate what was paid in January. An amount is hours × rate
+ * plus what is stored.
+ *
+ * Who adds it: the payroll batch, its file and its weekly mail, the payout pages of the chef and
+ * both mails about approved hours. Not yet: the invoice, the lists of hours and the reports. The
+ * page Toeslagen tells the office the same; change both.
  *
  * With no enabled rules — which is how this ships — every function here is a no-op and
  * every amount in the system stays exactly what it is today.
  */
-import { and, asc, eq } from "drizzle-orm";
+import { and, asc, eq, inArray, sql } from "drizzle-orm";
 
 import { db } from "@/lib/db/client";
-import { shiftHourSurcharges, surchargeRules } from "@/lib/db/schema";
+import { externalRefs, shiftHourSurcharges, shifts, surchargeRules, type ShiftHours } from "@/lib/db/schema";
+import type { TxConn } from "@/lib/db/tx";
+import { OLD_SYSTEM } from "@/lib/domain/old-system-match";
 import { berekenToeslagen, type ToeslagRegel } from "@/lib/surcharges";
+
+type Conn = typeof db | TxConn;
+
+/**
+ * What was stored for one hours row, in cents; 0 without a surcharge. For a query that selects from
+ * `shiftHours`. Only add it to an amount of the same side: what the chef gets never goes to a client.
+ */
+export const chefSurchargeCents = storedCents("chef_amount_cents");
+export const clientSurchargeCents = storedCents("client_amount_cents");
+
+function storedCents(column: "chef_amount_cents" | "client_amount_cents") {
+  return sql<number>`(
+    select coalesce(sum(${sql.identifier(column)}), 0)::int from ${shiftHourSurcharges}
+    where shift_hours_id = "shift_hours"."id"
+  )`.mapWith(Number);
+}
 
 export type ToeslagRegelRij = ToeslagRegel & {
   enabled: boolean;
   updatedAt: Date;
 };
 
-export async function listSurchargeRules(alleenActief = false): Promise<ToeslagRegelRij[]> {
-  const rows = (await db
+export async function listSurchargeRules(alleenActief = false, conn: Conn = db): Promise<ToeslagRegelRij[]> {
+  const rows = (await conn
     .select()
     .from(surchargeRules)
     .where(alleenActief ? eq(surchargeRules.enabled, true) : undefined)
@@ -54,63 +76,6 @@ export async function heeftActieveToeslagen(): Promise<boolean> {
   return regels.some((r) => r.clientPctBps > 0 || r.chefPctBps > 0);
 }
 
-export type ToeslagTotaal = { clientCents: number; chefCents: number };
-
-/**
- * Compute and store the surcharges for one hours row.
- *
- * Idempotent by design: the unique index on (shift_hours_id, rule_code) plus
- * `onConflictDoNothing` means re-approving a row cannot double an amount. Returns the
- * totals so the caller can roll them up.
- */
-export async function berekenEnBewaarToeslagen(args: {
-  shiftHoursId: string;
-  van: Date;
-  tot: Date;
-  pauzeMinuten: number;
-  baseClientRateCents: number;
-  baseChefRateCents: number;
-  leadTimeHours: number | null;
-}): Promise<ToeslagTotaal> {
-  const regels = await listSurchargeRules(true);
-  if (regels.length === 0) return { clientCents: 0, chefCents: 0 };
-
-  const uitkomsten = berekenToeslagen({
-    van: args.van,
-    tot: args.tot,
-    pauzeMinuten: args.pauzeMinuten,
-    baseClientRateCents: args.baseClientRateCents,
-    baseChefRateCents: args.baseChefRateCents,
-    leadTimeHours: args.leadTimeHours,
-    regels,
-  });
-  if (uitkomsten.length === 0) return { clientCents: 0, chefCents: 0 };
-
-  for (const u of uitkomsten) {
-    await db
-      .insert(shiftHourSurcharges)
-      .values({
-        shiftHoursId: args.shiftHoursId,
-        ruleId: u.regelId,
-        ruleCode: u.code,
-        label: u.label,
-        minutes: u.minuten,
-        clientPctBps: u.clientPctBps,
-        chefPctBps: u.chefPctBps,
-        baseClientRateCents: args.baseClientRateCents,
-        baseChefRateCents: args.baseChefRateCents,
-        clientAmountCents: u.clientAmountCents,
-        chefAmountCents: u.chefAmountCents,
-      })
-      .onConflictDoNothing({ target: [shiftHourSurcharges.shiftHoursId, shiftHourSurcharges.ruleCode] });
-  }
-
-  return {
-    clientCents: uitkomsten.reduce((s, u) => s + u.clientAmountCents, 0),
-    chefCents: uitkomsten.reduce((s, u) => s + u.chefAmountCents, 0),
-  };
-}
-
 export type BewaardeToeslag = {
   code: string;
   label: string;
@@ -118,23 +83,104 @@ export type BewaardeToeslag = {
   clientAmountCents: number;
   chefAmountCents: number;
   clientPctBps: number;
+  chefPctBps: number;
 };
 
-/** What was frozen onto this hours row — for the invoice, the payout and the UI. */
-export async function getToeslagenVoorUren(shiftHoursId: string): Promise<BewaardeToeslag[]> {
-  const rows = (await db
+/** What was frozen onto these hours, per hours row. Hours without a surcharge are not in the map. */
+export async function getToeslagenVoorUren(hoursIds: string[], conn: Conn = db): Promise<Map<string, BewaardeToeslag[]>> {
+  const perUur = new Map<string, BewaardeToeslag[]>();
+  if (hoursIds.length === 0) return perUur;
+  const rows = await conn
     .select({
+      hoursId: shiftHourSurcharges.shiftHoursId,
       code: shiftHourSurcharges.ruleCode,
       label: shiftHourSurcharges.label,
       minuten: shiftHourSurcharges.minutes,
       clientAmountCents: shiftHourSurcharges.clientAmountCents,
       chefAmountCents: shiftHourSurcharges.chefAmountCents,
       clientPctBps: shiftHourSurcharges.clientPctBps,
+      chefPctBps: shiftHourSurcharges.chefPctBps,
     })
     .from(shiftHourSurcharges)
-    .where(eq(shiftHourSurcharges.shiftHoursId, shiftHoursId))
-    .orderBy(asc(shiftHourSurcharges.ruleCode))) as BewaardeToeslag[];
-  return rows;
+    .where(inArray(shiftHourSurcharges.shiftHoursId, hoursIds))
+    .orderBy(asc(shiftHourSurcharges.ruleCode));
+  for (const { hoursId, ...toeslag } of rows) perUur.set(hoursId, [...(perUur.get(hoursId) ?? []), toeslag]);
+  return perUur;
+}
+
+/** Is there any stored surcharge at all? Until then a screen has nothing to explain. */
+export async function erZijnToeslagen(): Promise<boolean> {
+  return (await db.select({ id: shiftHourSurcharges.id }).from(shiftHourSurcharges).limit(1)).length > 0;
+}
+
+/**
+ * Compute and store the surcharges of hours that are being approved, and return what is stored.
+ *
+ * Runs in the transaction of the approval and throws when it fails: no approval without its
+ * surcharges. The unique index on (shift_hours_id, rule_code) keeps one amount per rule.
+ */
+export async function berekenEnBewaarToeslagen(
+  tx: TxConn,
+  uren: Pick<
+    ShiftHours,
+    "id" | "shiftId" | "startedAt" | "endedAt" | "breakMinutes" | "clientRateCents" | "chefRateCents"
+  >,
+): Promise<BewaardeToeslag[]> {
+  const regels = await listSurchargeRules(true, tx);
+  if (regels.length === 0) return [];
+
+  const uitkomsten = berekenToeslagen({
+    van: uren.startedAt,
+    tot: uren.endedAt,
+    pauzeMinuten: uren.breakMinutes,
+    baseClientRateCents: uren.clientRateCents,
+    baseChefRateCents: uren.chefRateCents,
+    leadTimeHours: await urenVooraf(tx, uren.shiftId),
+    regels,
+  });
+  if (uitkomsten.length === 0) return [];
+
+  await tx
+    .insert(shiftHourSurcharges)
+    .values(
+      uitkomsten.map((u) => ({
+        shiftHoursId: uren.id,
+        ruleId: u.regelId,
+        ruleCode: u.code,
+        label: u.label,
+        minutes: u.minuten,
+        clientPctBps: u.clientPctBps,
+        chefPctBps: u.chefPctBps,
+        baseClientRateCents: uren.clientRateCents,
+        baseChefRateCents: uren.chefRateCents,
+        clientAmountCents: u.clientAmountCents,
+        chefAmountCents: u.chefAmountCents,
+      })),
+    )
+    .onConflictDoNothing({ target: [shiftHourSurcharges.shiftHoursId, shiftHourSurcharges.ruleCode] });
+  return (await getToeslagenVoorUren([uren.id], tx)).get(uren.id) ?? [];
+}
+
+/**
+ * How long before its start a shift was booked. Not rounded: 23:40 is less than 24 hours. Null, so
+ * never "spoed", for a shift from the old system: when that was booked is not known here.
+ */
+async function urenVooraf(tx: TxConn, shiftId: string): Promise<number | null> {
+  const [dienst] = await tx
+    .select({ start: shifts.startsAt, geboekt: shifts.createdAt, overgenomen: externalRefs.id })
+    .from(shifts)
+    .leftJoin(
+      externalRefs,
+      and(
+        eq(externalRefs.provider, OLD_SYSTEM),
+        eq(externalRefs.entityType, "shift"),
+        eq(externalRefs.entityId, shifts.id),
+      ),
+    )
+    .where(eq(shifts.id, shiftId))
+    .limit(1);
+  if (!dienst || dienst.overgenomen) return null;
+  return Math.max(0, dienst.start.getTime() - dienst.geboekt.getTime()) / 3_600_000;
 }
 
 export type RegelInvoer = {
@@ -156,7 +202,7 @@ export type RegelResultaat = { ok: true } | { ok: false; error: string };
 /** Validate what finance typed. Refuses a rule that would silently never match. */
 export function valideerRegel(r: RegelInvoer): RegelResultaat {
   if (!r.code.trim()) return { ok: false, error: "Geef de regel een code." };
-  if (!r.label.trim()) return { ok: false, error: "Geef de regel een naam die op de factuur mag staan." };
+  if (!r.label.trim()) return { ok: false, error: "Geef de regel een naam. De chef en de klant lezen hem." };
   if (r.clientPctBps < 0 || r.chefPctBps < 0) return { ok: false, error: "Een toeslag kan niet negatief zijn." };
   if (r.clientPctBps > 20_000 || r.chefPctBps > 20_000) {
     return { ok: false, error: "Meer dan 200% toeslag is vrijwel zeker een typefout." };

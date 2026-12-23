@@ -3,6 +3,7 @@ import * as React from "react";
 
 import { formatShiftDay } from "@/lib/hours-labels";
 
+import { mailEuro, SurchargeRows, surchargeTotal, type SurchargeRow } from "./_amounts";
 import { EmailLayout, styles } from "./_layout";
 
 /**
@@ -15,16 +16,18 @@ export function HoursApprovedKlantEmail({
   shiftDate,
   workedHoursLabel,
   amountExVatEur,
+  surcharges = [],
 }: {
   recipientName: string;
   chefName: string;
   shiftDate: Date | string;
   workedHoursLabel: string;
+  /** Everything together, surcharges included. */
   amountExVatEur: number;
+  surcharges?: SurchargeRow[];
 }): React.ReactElement {
   const firstName = recipientName.split(" ")[0] || "daar";
   const dateLabel = formatShiftDay(shiftDate);
-  const amountLabel = `€${amountExVatEur.toFixed(2).replace(".", ",")}`;
 
   return (
     <EmailLayout
@@ -51,8 +54,17 @@ export function HoursApprovedKlantEmail({
           {workedHoursLabel}
         </Text>
         <Text style={styles.detailRow}>
-          <span style={styles.detailLabel}>Bedrag excl. btw</span> {amountLabel}
+          <span style={styles.detailLabel}>Bedrag excl. btw</span>{" "}
+          {mailEuro(amountExVatEur - surchargeTotal(surcharges))}
         </Text>
+        {surcharges.length > 0 ? (
+          <>
+            <SurchargeRows rows={surcharges} label="Toeslag excl. btw" />
+            <Text style={styles.detailRow}>
+              <span style={styles.detailLabel}>Samen excl. btw</span> {mailEuro(amountExVatEur)}
+            </Text>
+          </>
+        ) : null}
       </Section>
 
       <Text style={styles.para}>

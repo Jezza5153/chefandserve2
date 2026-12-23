@@ -14,6 +14,7 @@ import Link from "next/link";
 import { db } from "@/lib/db/client";
 import { payrollBatches } from "@/lib/db/schema";
 import { getPayrollPreview, parsePayrollPeriod, type PayrollHours } from "@/lib/domain/payroll";
+import { erZijnToeslagen } from "@/lib/domain/surcharges";
 import { amsterdamDayKey, formatDutchDay, getDutchMonthRange, shiftMonthKey } from "@/lib/dutch-time";
 import { formatEuro } from "@/lib/hours-labels";
 import { hasPermission, requirePermission } from "@/lib/permissions";
@@ -55,6 +56,7 @@ export default async function PayrollPage({
     .from(payrollBatches)
     .orderBy(desc(payrollBatches.createdAt))
     .limit(50);
+  const hasSurcharges = await erZijnToeslagen();
 
   const flashOk =
     sp.ok === "created"
@@ -86,6 +88,17 @@ export default async function PayrollPage({
       <p className="mt-4 max-w-prose text-sm leading-relaxed text-ink-700">
         Goedgekeurde uren klaarzetten voor de loonrun en als CSV-bestand downloaden.
       </p>
+      {hasSurcharges ? (
+        <p className="mt-2 max-w-prose text-sm leading-relaxed text-ink-700">
+          Toeslagen zitten in de bedragen op deze pagina en in het bestand, voor de chef en voor de klant. Op
+          de factuur komt de toeslag nog niet vanzelf: zet het bedrag achter ‘toeslag klant’ zelf als losse
+          regel op het concept. Meer daarover staat bij{" "}
+          <Link href="/admin/business/toeslagen" className="text-burgundy underline underline-offset-2">
+            Toeslagen
+          </Link>
+          .
+        </p>
+      ) : null}
 
       {flashOk ? (
         <p className="mt-4 rounded border border-emerald-200 bg-emerald-50 px-4 py-2 text-sm text-emerald-800">
@@ -142,7 +155,7 @@ export default async function PayrollPage({
             <summary className="cursor-pointer">
               Gaat mee: <strong>{included.length}</strong>{" "}
               {included.length === 1 ? "dienst" : "diensten"}, {formatEuro(chefTotal(included))} voor
-              de chefs
+              de chefs{surchargeNote(included.reduce((sum, h) => sum + h.chefSurchargeCents, 0))}
             </summary>
             <ul className="mt-2 space-y-1">
               {included.map((h) => (
@@ -281,9 +294,18 @@ function chefTotal(rows: PayrollHours[]): number {
   return rows.reduce((sum, h) => sum + h.chefCents, 0);
 }
 
+const surchargeNote = (cents: number) => (cents ? `, waarvan ${formatEuro(cents)} toeslag` : "");
+
 function describe(h: PayrollHours): string {
-  const line = `${h.chefName} · ${formatDate(h.shiftStart)} · ${h.clientName} · ${formatEuro(h.chefCents)}`;
-  return h.typeUnknown ? `${line} · dienstverband niet ingevuld` : line;
+  const parts = [
+    h.chefName,
+    formatDate(h.shiftStart),
+    h.clientName,
+    `${formatEuro(h.chefCents)}${surchargeNote(h.chefSurchargeCents)}`,
+    h.clientSurchargeCents ? `toeslag klant ${formatEuro(h.clientSurchargeCents)}` : null,
+    h.typeUnknown ? "dienstverband niet ingevuld" : null,
+  ];
+  return parts.filter(Boolean).join(" · ");
 }
 
 const STATUS_LABEL: Record<string, string> = {

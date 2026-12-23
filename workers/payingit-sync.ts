@@ -8,17 +8,21 @@
  *   1. Selects approved hours that are in no live payroll batch. Not those of a chef who
  *      sends their own invoice: they are paid through /admin/business/betalingen
  *   2. Logs how many there are
- *   3. Sends the office an email summary
+ *   3. Sends the office an email summary: who, and how much together
  *   4. Audit-logs the dry-run
  *
  * SOURCE OF TRUTH: the `shift_hours` table, with the same conditions as
  * getPayrollPreview() behind /admin/business/payroll. That page asks what to do with a chef
- * who works both ways; this mail counts those hours.
+ * who works both ways; this mail counts those hours. The amount is worked out as on that page:
+ * hours × rate per shift, plus the surcharges stored when the hours were approved. Change both.
  *
  * When the real Payingit integration ships, add the actual push where the
  * "ACTUAL PUSH" comment is below.
  */
 import { sql, sendPlainEmail, officeRecipients, audit, log } from "./_lib";
+
+const euro = (cents: number) =>
+  new Intl.NumberFormat("nl-NL", { style: "currency", currency: "EUR" }).format(cents / 100);
 
 async function main() {
   log("payingit-sync start (DRY-RUN)");
@@ -26,6 +30,8 @@ async function main() {
   // Pull admin-approved, not-yet-exported hours — the real payout backlog.
   const pending = await sql`
     SELECT h.id, h.chef_id, h.shift_id, h.worked_minutes, h.chef_rate_cents,
+           (SELECT coalesce(sum(sc.chef_amount_cents), 0)::int FROM shift_hour_surcharges sc
+            WHERE sc.shift_hours_id = h.id) AS chef_surcharge_cents,
            s.role_needed, s.starts_at, s.ends_at,
            c.full_name AS chef_name, cl.company_name
     FROM shift_hours h
@@ -46,6 +52,7 @@ async function main() {
     shift_id: string;
     worked_minutes: number;
     chef_rate_cents: number;
+    chef_surcharge_cents: number;
     role_needed: string;
     starts_at: Date;
     ends_at: Date;
@@ -59,6 +66,12 @@ async function main() {
     process.exit(0);
   }
 
+  const surchargeCents = pending.reduce((sum, h) => sum + h.chef_surcharge_cents, 0);
+  const totalCents = pending.reduce(
+    (sum, h) => sum + Math.round((h.worked_minutes / 60) * h.chef_rate_cents),
+    surchargeCents,
+  );
+
   // ACTUAL PUSH TO PAYINGIT WOULD HAPPEN HERE (deferred — no real push yet).
   // For now we just email a summary.
   const recipients = await officeRecipients("weekly_digest");
@@ -70,6 +83,7 @@ async function main() {
         <p style="color: #29292A;">
           De Payingit-bridge is nog niet live (geen automatische push).
           ${pending.length} goedgekeurde uren-regels wachten op uitbetaling.
+          Samen ${euro(totalCents)} voor de chefs${surchargeCents ? `, waarvan ${euro(surchargeCents)} toeslag` : ""}.
           Zet ze klaar via een batch op /admin/business/payroll.
         </p>
         <h2 style="font-family: Georgia, serif; color: #29292A; margin-top: 24px;">

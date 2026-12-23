@@ -144,6 +144,9 @@ export type BerekenInvoer = {
   regels: ToeslagRegel[];
 };
 
+/** 1250 is "12,5%". */
+export const percentTekst = (bps: number) => `${String(bps / 100).replace(".", ",")}%`;
+
 /**
  * Which rule wins each minute, and what that is worth.
  *
@@ -152,6 +155,9 @@ export type BerekenInvoer = {
  * at the night rate; taking it off the back does the reverse. Proportional is the only
  * split that does not quietly pick a side, and if the cao says otherwise this is the one
  * place to change it.
+ *
+ * Whole minutes first, then the price, so minutes × rate × percentage gives the stored amount.
+ * The rules together never hold more minutes than were paid: the last one gets what is left.
  */
 export function berekenToeslagen(inv: BerekenInvoer): ToeslagUitkomst[] {
   const actief = inv.regels.filter((r) => r.clientPctBps > 0 || r.chefPctBps > 0);
@@ -187,23 +193,24 @@ export function berekenToeslagen(inv: BerekenInvoer): ToeslagUitkomst[] {
     }
   }
 
-  if (totaalMinuten === 0) return [];
-  const betaaldeFactor = Math.max(0, (totaalMinuten - Math.max(0, inv.pauzeMinuten)) / totaalMinuten);
+  const betaald = Math.max(0, totaalMinuten - Math.max(0, inv.pauzeMinuten));
+  let over = betaald;
 
   return [...perCode.values()]
-    .map(({ regel, minuten }) => {
-      const betaaldeMinuten = minuten * betaaldeFactor;
-      const clientAmountCents = Math.round((betaaldeMinuten / 60) * inv.baseClientRateCents * (regel.clientPctBps / 10_000));
-      const chefAmountCents = Math.round((betaaldeMinuten / 60) * inv.baseChefRateCents * (regel.chefPctBps / 10_000));
+    .map(({ regel, minuten: gewerkt }) => {
+      const minuten = Math.min(Math.round((gewerkt * betaald) / totaalMinuten), over);
+      over -= minuten;
+      // One division, at the end: half a cent stays exactly half a cent and rounds up.
+      const bedrag = (tarief: number, pctBps: number) => Math.round((minuten * tarief * pctBps) / 600_000);
       return {
         regelId: regel.id,
         code: regel.code,
         label: regel.label,
-        minuten: Math.round(betaaldeMinuten),
+        minuten,
         clientPctBps: regel.clientPctBps,
         chefPctBps: regel.chefPctBps,
-        clientAmountCents,
-        chefAmountCents,
+        clientAmountCents: bedrag(inv.baseClientRateCents, regel.clientPctBps),
+        chefAmountCents: bedrag(inv.baseChefRateCents, regel.chefPctBps),
       };
     })
     .filter((u) => u.clientAmountCents !== 0 || u.chefAmountCents !== 0)

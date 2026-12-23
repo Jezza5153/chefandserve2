@@ -7,14 +7,18 @@
  *   batch_id, line_id, shift_hours_id, chef_external_id, chef_name,
  *   client_external_id, client_name, shift_date, started_at, ended_at,
  *   break_minutes, worked_minutes, chef_rate_cents, chef_amount_cents,
- *   client_rate_cents, client_amount_cents
+ *   client_rate_cents, client_amount_cents, regel_soort, omschrijving,
+ *   chef_toeslag_cents, client_toeslag_cents, toeslagen
+ *
+ * The payroll party reads the columns by position: a new one goes at the end. The toeslag columns
+ * say how much of chef_amount_cents and client_amount_cents is a surcharge.
  *
  * External IDs come from external_refs (provider='payingit'). If a chef
  * doesn't have one yet, column is empty — payroll team can fill it in
  * downstream then admin can re-map via PR-CHEF-FUT api_clients.
  */
 
-import { and, eq, sql } from "drizzle-orm";
+import { and, asc, eq, sql } from "drizzle-orm";
 import { NextResponse } from "next/server";
 
 import { db } from "@/lib/db/client";
@@ -27,15 +31,27 @@ import {
   shiftHours,
   shifts, chefExpenseClaims } from "@/lib/db/schema";
 import { csvDownload, type CsvValue } from "@/lib/csv";
+import { getToeslagenVoorUren, type BewaardeToeslag } from "@/lib/domain/surcharges";
 import { logDownload } from "@/lib/download-log";
 import { amsterdamDayKey, dutchInputValue } from "@/lib/dutch-time";
+import { computeChefAmountCents } from "@/lib/hours-labels";
 import { requirePermission } from "@/lib/permissions";
+import { percentTekst } from "@/lib/surcharges";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
 
 /** "2026-07-10 17:00", Dutch time. */
 const moment = (d: Date | undefined) => (d ? dutchInputValue(d).replace("T", " ") : "");
+
+/** How much of the amount on a line is a surcharge. A line that was made without them stays 0. */
+function surchargeIn(lineCents: number, workedMinutes: number, rateCents: number, storedCents: number): number {
+  return lineCents === computeChefAmountCents(workedMinutes, rateCents) + storedCents ? storedCents : 0;
+}
+
+/** "Nachttoeslag, 113 min, chef 50%, klant 50%", for the person who checks the wage. */
+const surchargeText = (t: BewaardeToeslag) =>
+  `${t.label}, ${t.minuten} min, chef ${percentTekst(t.chefPctBps)}, klant ${percentTekst(t.clientPctBps)}`;
 
 export async function GET(
   _req: Request,
@@ -82,7 +98,9 @@ export async function GET(
     .leftJoin(chefs, eq(chefs.id, sql`coalesce(${shiftHours.chefId}, ${chefExpenseClaims.chefId})`))
     .leftJoin(clients, eq(clients.id, sql`coalesce(${shiftHours.clientId}, ${chefExpenseClaims.clientId})`))
     .leftJoin(shifts, eq(shifts.id, shiftHours.shiftId))
-    .where(eq(payrollBatchLines.batchId, id));
+    .where(eq(payrollBatchLines.batchId, id))
+    .orderBy(asc(shifts.startsAt), asc(chefs.fullName), asc(payrollBatchLines.id));
+  const surchargesOf = await getToeslagenVoorUren(rows.flatMap((r) => r.shiftHoursId ?? []));
 
   // Resolve external refs once per chef + client
   const chefIds = [...new Set(rows.map((r) => r.chefId).filter((x): x is string => !!x))];
@@ -136,7 +154,21 @@ export async function GET(
     // kolom zou Payingit twee wezenlijk verschillende regels als hetzelfde lezen.
     "regel_soort",
     "omschrijving",
+    "chef_toeslag_cents",
+    "client_toeslag_cents",
+    "toeslagen",
   ];
+  const surchargeCells = ({ h, amount, clientAmount }: (typeof rows)[number]): CsvValue[] => {
+    if (!h) return ["", "", ""];
+    const stored = surchargesOf.get(h.id) ?? [];
+    const chef = stored.reduce((sum, t) => sum + t.chefAmountCents, 0);
+    const client = stored.reduce((sum, t) => sum + t.clientAmountCents, 0);
+    const inLine = [
+      surchargeIn(amount, h.workedMinutes, h.chefRateCents, chef),
+      surchargeIn(clientAmount, h.workedMinutes, h.clientRateCents, client),
+    ];
+    return [...inLine, inLine.some(Boolean) ? stored.map(surchargeText).join(" / ") : ""];
+  };
   const lines = rows.map((r): CsvValue[] => [
     batch.id,
     r.lineId,
@@ -157,6 +189,7 @@ export async function GET(
     r.clientAmount,
     r.claimId ? "declaratie" : "uren",
     r.claimId ? `${r.claimCategory ?? "declaratie"}${r.claimDescription ? ` — ${r.claimDescription}` : ""}` : "",
+    ...surchargeCells(r),
   ]);
 
   const stop = await logDownload({

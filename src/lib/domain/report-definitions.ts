@@ -16,9 +16,9 @@ export const DEFINITIONS = {
   filled:
     "Bezetting = plekken met een bevestigde of gewerkte chef, gedeeld door alle gevraagde plekken. Geannuleerde diensten en open aanvragen tellen niet mee.",
   revenue:
-    "Omzet = goedgekeurde uren × klanttarief, exclusief btw, geteld op de dag dat de uren zijn goedgekeurd.",
+    "Omzet = goedgekeurde uren × klanttarief, exclusief btw en zonder toeslagen, doorbelaste kosten, correcties en annuleringskosten, geteld op de dag dat de uren zijn goedgekeurd.",
   rateMargin:
-    "Tariefmarge = omzet min het uurtarief van de chef. Werkgeverslasten, onkosten en vaste kosten zijn er nog niet af.",
+    "Tariefmarge = omzet min het uurtarief van de chef. Toeslagen, werkgeverslasten, onkosten en vaste kosten zijn er nog niet af.",
   unapproved:
     "Uren van diensten die voorbij zijn en nog niet zijn goedgekeurd. Ze zitten nog niet in omzet en tariefmarge. Zolang de chef niets heeft ingediend, tellen de geplande uren.",
   noShows:

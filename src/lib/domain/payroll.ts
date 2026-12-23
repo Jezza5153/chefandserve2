@@ -9,6 +9,9 @@
  *   - `both` means payroll for one shift and an invoice for the next. Nothing on a shift
  *     says which, so these hours stay out until a person picks them.
  *
+ * Every amount is hours × rate plus the surcharges stored when the hours were approved. It is
+ * written on the line when the batch is made, and a batch that exists never changes.
+ *
  * Cancelling a draft sets the batch and its lines to 'void', which frees the hours. An
  * exported batch is final: payroll has the file.
  *
@@ -27,6 +30,7 @@ import {
   shifts,
 } from "@/lib/db/schema";
 import { withTx } from "@/lib/db/tx";
+import { chefSurchargeCents, clientSurchargeCents } from "@/lib/domain/surcharges";
 import { getDutchPeriod } from "@/lib/dutch-time";
 import { computeChefAmountCents } from "@/lib/hours-labels";
 
@@ -50,8 +54,13 @@ export type PayrollHours = {
   shiftStart: Date;
   /** Nobody filled in how this chef is paid. */
   typeUnknown: boolean;
+  /** Surcharges included. */
   chefCents: number;
   clientCents: number;
+  /** The part of `chefCents` that is a surcharge. */
+  chefSurchargeCents: number;
+  /** The part of `clientCents` that is a surcharge. */
+  clientSurchargeCents: number;
 };
 
 export type PayrollPreview = {
@@ -74,6 +83,8 @@ export async function getPayrollPreview(period?: PayrollPeriod): Promise<Payroll
       workedMinutes: shiftHours.workedMinutes,
       chefRateCents: shiftHours.chefRateCents,
       clientRateCents: shiftHours.clientRateCents,
+      chefSurchargeCents,
+      clientSurchargeCents,
       employmentType: chefs.employmentType,
       chefName: chefs.fullName,
       clientName: clients.companyName,
@@ -106,8 +117,8 @@ export async function getPayrollPreview(period?: PayrollPeriod): Promise<Payroll
     preview[group].push({
       ...row,
       typeUnknown: employmentType === null,
-      chefCents: computeChefAmountCents(workedMinutes, chefRateCents),
-      clientCents: computeChefAmountCents(workedMinutes, clientRateCents),
+      chefCents: computeChefAmountCents(workedMinutes, chefRateCents) + row.chefSurchargeCents,
+      clientCents: computeChefAmountCents(workedMinutes, clientRateCents) + row.clientSurchargeCents,
     });
   }
   return preview;

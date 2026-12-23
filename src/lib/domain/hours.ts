@@ -163,6 +163,7 @@ export async function announceHoursToSign(hoursId: string): Promise<void> {
 /**
  * Approve a single shift_hours row. Atomic. Idempotent on outbox.
  * Every approve button uses this, so every approval has the same checks and mails.
+ * Throws, with nothing approved, when the audit row or a surcharge cannot be stored.
  */
 export async function approveHoursRow(args: {
   hoursId: string;
@@ -194,15 +195,15 @@ export async function approveHoursRow(args: {
     return { ok: false, reason: "no_rate" };
   }
 
-  // Atomic: the status transition + its audit row commit together (withTx).
+  // Atomic: the status transition, its audit row and the surcharges commit together (withTx).
   // Side effects (outbox/notifications/emails) stay post-commit, below.
   const auditBase = await stampFromRequest({
     userId: args.approverUserId,
     action: "shift_hours.admin_approved",
     resource: "shift_hours",
   });
-  const updated = await withTx(async (tx) => {
-    const u = await tx
+  const approved = await withTx(async (tx) => {
+    const [row] = await tx
       .update(shiftHours)
       .set({
         status: "admin_approved",
@@ -223,28 +224,22 @@ export async function approveHoursRow(args: {
         chefId: shiftHours.chefId,
         clientId: shiftHours.clientId,
         shiftId: shiftHours.shiftId,
+        startedAt: shiftHours.startedAt,
+        endedAt: shiftHours.endedAt,
+        breakMinutes: shiftHours.breakMinutes,
         workedMinutes: shiftHours.workedMinutes,
         chefRateCents: shiftHours.chefRateCents,
         clientRateCents: shiftHours.clientRateCents,
       });
-    if (u.length === 0) return u; // stale — no audit, commit a no-op tx
-    await recordAuditCore({ ...auditBase, resourceId: u[0].id }, tx);
-    return u;
+    if (!row) return null; // stale — no audit, commit a no-op tx
+    await recordAuditCore({ ...auditBase, resourceId: row.id }, tx);
+    return { row, surcharges: await berekenEnBewaarToeslagen(tx, row) };
   });
 
-  if (updated.length === 0) {
+  if (!approved) {
     return { ok: false, reason: "stale" };
   }
-  const row = updated[0];
-
-  // Surcharges are frozen HERE, right after approval, and never recomputed afterwards: an
-  // approved hour gets invoiced and paid out, so a rule edited in March must not restate
-  // what was billed in January. With no rules switched on this is a no-op and every amount
-  // stays exactly what it was. It must not be able to break an approval that already
-  // committed, hence the catch.
-  await bewaarToeslagenVoorGoedgekeurdeUren(row.id).catch((e) => {
-    console.error("toeslagberekening mislukt (goedkeuring staat wel)", row.id, e);
-  });
+  const { row, surcharges } = approved;
 
   // Load contact info + send emails + notifications.
   const [ctx] = await db
@@ -267,10 +262,17 @@ export async function approveHoursRow(args: {
   if (!ctx) return { ok: true };
 
   const payment = chefPaymentStep(ctx.employmentType);
-  const chefAmount =
-    computeChefAmountCents(row.workedMinutes, row.chefRateCents) / 100;
-  const clientAmount =
-    computeChefAmountCents(row.workedMinutes, row.clientRateCents) / 100;
+  /** Hours × rate plus the surcharges of this side. A rule can hold for one side only. */
+  const amountFor = (rateCents: number, side: "chefAmountCents" | "clientAmountCents") => {
+    const own = surcharges.filter((s) => s[side] !== 0);
+    const hoursCents = computeChefAmountCents(row.workedMinutes, rateCents);
+    return {
+      totalEur: own.reduce((sum, s) => sum + s[side], hoursCents) / 100,
+      surcharges: own.map((s) => ({ label: s.label, amountEur: s[side] / 100 })),
+    };
+  };
+  const forChef = amountFor(row.chefRateCents, "chefAmountCents");
+  const forClient = amountFor(row.clientRateCents, "clientAmountCents");
 
   if (ctx.chefUserId) {
     await createNotification({
@@ -292,7 +294,8 @@ export async function approveHoursRow(args: {
         clientName: ctx.clientName,
         shiftDate: ctx.shiftStart,
         workedHoursLabel: formatWorkedMinutes(row.workedMinutes),
-        expectedAmountEur: chefAmount,
+        expectedAmountEur: forChef.totalEur,
+        surcharges: forChef.surcharges,
         nextStep: payment.next,
       }),
     });
@@ -321,7 +324,8 @@ export async function approveHoursRow(args: {
           chefName: ctx.chefName,
           shiftDate: ctx.shiftStart,
           workedHoursLabel: formatWorkedMinutes(row.workedMinutes),
-          amountExVatEur: clientAmount,
+          amountExVatEur: forClient.totalEur,
+          surcharges: forClient.surcharges,
         }),
       });
       if (send.ok) {
@@ -590,46 +594,4 @@ export async function rejectHoursRow(args: {
   }
 
   return { ok: true };
-}
-
-/**
- * Compute and freeze the surcharges for an approved hours row.
- *
- * Reads the times off the SHIFT rather than the hours row, because a surcharge window is
- * about when the work actually happened. `leadTimeHours` comes from when the shift was
- * created versus when it starts — that is what makes a booking "spoed".
- *
- * Separate function so it can be smoked on its own, and so a failure here is visibly a
- * surcharge failure rather than an approval failure.
- */
-export async function bewaarToeslagenVoorGoedgekeurdeUren(hoursId: string): Promise<void> {
-  const [rij] = await db
-    .select({
-      startedAt: shiftHours.startedAt,
-      endedAt: shiftHours.endedAt,
-      breakMinutes: shiftHours.breakMinutes,
-      chefRateCents: shiftHours.chefRateCents,
-      clientRateCents: shiftHours.clientRateCents,
-      shiftStart: shifts.startsAt,
-      shiftCreated: shifts.createdAt,
-    })
-    .from(shiftHours)
-    .innerJoin(shifts, eq(shifts.id, shiftHours.shiftId))
-    .where(eq(shiftHours.id, hoursId))
-    .limit(1);
-  if (!rij?.startedAt || !rij?.endedAt) return;
-
-  const leadTimeHours = rij.shiftCreated
-    ? Math.max(0, Math.round((new Date(rij.shiftStart).getTime() - new Date(rij.shiftCreated).getTime()) / 3_600_000))
-    : null;
-
-  await berekenEnBewaarToeslagen({
-    shiftHoursId: hoursId,
-    van: new Date(rij.startedAt),
-    tot: new Date(rij.endedAt),
-    pauzeMinuten: rij.breakMinutes ?? 0,
-    baseClientRateCents: rij.clientRateCents,
-    baseChefRateCents: rij.chefRateCents,
-    leadTimeHours,
-  });
 }

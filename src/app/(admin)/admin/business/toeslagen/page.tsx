@@ -6,14 +6,15 @@
  * engine computes nothing until someone fills it in. That is also the safe launch — every
  * amount stays exactly what it is today until a rule is switched on.
  *
- * Three public marketing pages promise "een toeslag conform horeca-cao", so leaving this
- * empty is a standing commercial and cao exposure. The banner at the top says so.
+ * The block "Wat er met een toeslag gebeurt" says where the stored amount does and does not go.
+ * Change it together with that: the office decides on it whether to add something by hand.
  *
  * settings:write only.
  */
 import { revalidatePath } from "next/cache";
 import { redirect } from "next/navigation";
 
+import { AnswerForm } from "@/components/forms/AnswerForm";
 import { recordAuditFromRequest } from "@/lib/audit";
 import {
   deleteSurchargeRule,
@@ -22,6 +23,8 @@ import {
   type RegelInvoer,
 } from "@/lib/domain/surcharges";
 import { requirePermission } from "@/lib/permissions";
+import { percentTekst } from "@/lib/surcharges";
+import { typedFields } from "@/lib/typed-fields";
 
 export const metadata = { title: "Toeslagen" };
 export const dynamic = "force-dynamic";
@@ -49,9 +52,15 @@ const naarMinuten = (v: string): number | null => {
   return (u % 24) * 60 + min;
 };
 
-async function opslaan(formData: FormData) {
+async function opslaan(_previous: string | null, formData: FormData): Promise<string> {
   "use server";
   const session = await requirePermission("settings", "write");
+  const typed = typedFields(formData);
+  const clientPctBps = typed.percent("clientPct", "Toeslag klant") ?? 0;
+  const chefPctBps = typed.percent("chefPct", "Toeslag chef") ?? 0;
+  const problem = typed.problem();
+  if (problem) return problem;
+
   const kind = String(formData.get("kind") ?? "time_window") as RegelInvoer["kind"];
   const invoer: RegelInvoer = {
     code: String(formData.get("code") ?? ""),
@@ -61,14 +70,14 @@ async function opslaan(formData: FormData) {
     endMinuteOfDay: kind === "time_window" ? naarMinuten(String(formData.get("eind") ?? "")) : null,
     weekdays: kind === "weekday" ? formData.getAll("weekdays").map((d) => Number(d)).filter(Boolean) : null,
     leadTimeHours: kind === "spoed" ? Number(formData.get("leadTimeHours") ?? 0) || null : null,
-    clientPctBps: Math.round(Number(String(formData.get("clientPct") ?? "0").replace(",", ".")) * 100),
-    chefPctBps: Math.round(Number(String(formData.get("chefPct") ?? "0").replace(",", ".")) * 100),
+    clientPctBps,
+    chefPctBps,
     priority: Number(formData.get("priority") ?? 0),
     enabled: formData.get("enabled") === "on",
   };
 
   const res = await upsertSurchargeRule(invoer, session.user.id);
-  if (!res.ok) redirect(`/admin/business/toeslagen?error=${encodeURIComponent(res.error)}`);
+  if (!res.ok) return res.error;
 
   await recordAuditFromRequest({
     userId: session.user.id,
@@ -78,7 +87,7 @@ async function opslaan(formData: FormData) {
     after: { kind: invoer.kind, clientPctBps: invoer.clientPctBps, chefPctBps: invoer.chefPctBps, enabled: invoer.enabled },
   }).catch(() => {});
   revalidatePath("/admin/business/toeslagen");
-  redirect("/admin/business/toeslagen?ok=1");
+  redirect(`/admin/business/toeslagen?ok=${invoer.enabled ? "1" : "uit"}`);
 }
 
 async function verwijderen(formData: FormData) {
@@ -100,12 +109,13 @@ async function verwijderen(formData: FormData) {
 export default async function ToeslagenPage({
   searchParams,
 }: {
-  searchParams: Promise<{ ok?: string; error?: string }>;
+  searchParams: Promise<{ ok?: string }>;
 }) {
   await requirePermission("settings", "write");
   const sp = await searchParams;
   const regels = await listSurchargeRules();
   const actief = regels.filter((r) => r.enabled && (r.clientPctBps > 0 || r.chefPctBps > 0));
+  const gelijkePrioriteit = new Set(actief.map((r) => r.priority)).size < actief.length;
 
   return (
     <div className="mx-auto max-w-4xl">
@@ -113,26 +123,62 @@ export default async function ToeslagenPage({
         <h1 className="font-serif text-2xl text-ink-900">Toeslagen</h1>
         <p className="mt-1 text-sm text-ink-600">
           Wat er bovenop het kale uurtarief komt bij nacht-, weekend-, feestdag- of spoedwerk. Vul hier de
-          cao-percentages in; het systeem rekent er niets bij zolang er geen regel aanstaat.
+          afgesproken percentages in; het systeem rekent er niets bij zolang er geen regel aanstaat.
         </p>
       </header>
 
-      {sp.error ? (
-        <p className="mt-4 rounded-lg border border-red-300 bg-red-50/60 px-4 py-2.5 text-sm text-red-900">{sp.error}</p>
-      ) : null}
       {sp.ok ? (
         <p className="mt-4 rounded-lg border border-emerald-300 bg-emerald-50/60 px-4 py-2.5 text-sm text-emerald-900">
-          {sp.ok === "verwijderd" ? "Regel verwijderd. Al berekende bedragen blijven ongewijzigd." : "Opgeslagen."}
+          {sp.ok === "verwijderd"
+            ? "Regel verwijderd. Al berekende bedragen blijven ongewijzigd."
+            : sp.ok === "uit"
+              ? "Opgeslagen. De regel staat uit: er komt nu geen toeslag bij."
+              : "Opgeslagen."}
         </p>
       ) : null}
 
       {actief.length === 0 ? (
         <p className="mt-4 rounded-lg border border-amber-300 bg-amber-50/60 px-4 py-3 text-sm text-amber-900">
-          <strong>Er staat nog geen enkele toeslag aan.</strong> Op onze eigen website staat wél dat nacht-, weekend- en
-          spoeddiensten een toeslag conform horeca-cao kennen. Zolang hier niets is ingevuld, wordt die toeslag nergens
-          berekend en verdwijnt hij in het uurtarief — onzichtbaar voor de klant, de chef en in de tariefmarge.
+          <strong>Er staat geen toeslag aan.</strong> Alle uren gaan tegen het kale uurtarief, ook &apos;s nachts, in
+          het weekend en op feestdagen. Volgt uit de cao of een afspraak wel een toeslag, zet hem dan hier aan voordat
+          je die uren goedkeurt.
         </p>
       ) : null}
+
+      {gelijkePrioriteit ? (
+        <p className="mt-4 rounded-lg border border-amber-300 bg-amber-50/60 px-4 py-3 text-sm text-amber-900">
+          <strong>Twee regels hebben dezelfde prioriteit.</strong> Gelden ze op hetzelfde moment, dan telt de regel
+          waarvan de code het eerst in het alfabet staat, ook als die toeslag lager is. Geef elke regel een eigen getal.
+        </p>
+      ) : null}
+
+      <section className="mt-6 rounded-lg border border-ink-200 bg-white p-5 text-sm leading-relaxed text-ink-700">
+        <h2 className="font-serif text-lg text-ink-900">Wat er met een toeslag gebeurt</h2>
+        <p className="mt-2">
+          Het systeem rekent de toeslag één keer uit, op het moment dat je de uren goedkeurt, en bewaart dat bedrag.
+          Een regel die je aanzet of wijzigt, geldt voor uren die je daarna goedkeurt.
+        </p>
+        <p className="mt-3 font-medium text-ink-900">Gaat vanzelf mee</p>
+        <ul className="mt-1 list-disc space-y-1 pl-5">
+          <li>de chef leest het bedrag in de mail over de goedgekeurde uren en op Verdiensten;</li>
+          <li>de klant leest zijn eigen bedrag in de mail over de goedgekeurde uren;</li>
+          <li>de loonrun: op de pagina Payroll, in het CSV-bestand en in de wekelijkse mail.</li>
+        </ul>
+        <p className="mt-3 font-medium text-ink-900">Gaat nog niet vanzelf mee</p>
+        <ul className="mt-1 list-disc space-y-1 pl-5">
+          <li>
+            de factuur aan de klant. Zet het bedrag zelf als losse regel op het concept, of vul bij de klant 0 in. Anders
+            belooft de mail een hoger bedrag dan er op de factuur staat. Het bedrag staat per dienst op de pagina
+            Payroll, achter ‘toeslag klant’, en als de uren in een batch zitten in het CSV-bestand;
+          </li>
+          <li>de factuur van een zzp-chef: de chef zet de toeslag er zelf bij;</li>
+          <li>
+            de urenlijsten van kantoor, chef en klant, de rapportages en de schatting van het vakantiegeld: daar staan
+            uren maal tarief;
+          </li>
+          <li>uren die nog niet zijn goedgekeurd: daar staat nergens dat er een toeslag bij komt.</li>
+        </ul>
+      </section>
 
       {/* Bestaande regels */}
       <section className="mt-8">
@@ -164,8 +210,8 @@ export default async function ToeslagenPage({
                 </span>
                 <span className="flex shrink-0 items-center gap-3 text-ink-600">
                   <span>
-                    klant <strong className="text-ink-900">+{(r.clientPctBps / 100).toFixed(1)}%</strong> · chef{" "}
-                    <strong className="text-ink-900">+{(r.chefPctBps / 100).toFixed(1)}%</strong>
+                    klant <strong className="text-ink-900">+{percentTekst(r.clientPctBps)}</strong> · chef{" "}
+                    <strong className="text-ink-900">+{percentTekst(r.chefPctBps)}</strong>
                   </span>
                   <span className="text-ink-400">prio {r.priority}</span>
                   <form action={verwijderen}>
@@ -193,13 +239,13 @@ export default async function ToeslagenPage({
           goedgekeurd — al berekende bedragen blijven staan.
         </p>
 
-        <form action={opslaan} className="mt-4 grid gap-4 sm:grid-cols-2">
+        <AnswerForm action={opslaan} className="mt-4 grid gap-4 sm:grid-cols-2">
           <label className="flex flex-col gap-1">
             <span className="font-ui text-[10px] uppercase tracking-wider text-ink-500">Code</span>
             <input name="code" required placeholder="nacht" className="rounded border border-ink-300 px-2 py-1.5 text-sm" />
           </label>
           <label className="flex flex-col gap-1">
-            <span className="font-ui text-[10px] uppercase tracking-wider text-ink-500">Naam (komt op de factuur)</span>
+            <span className="font-ui text-[10px] uppercase tracking-wider text-ink-500">Naam (chef en klant lezen hem)</span>
             <input name="label" required placeholder="Nachttoeslag" className="rounded border border-ink-300 px-2 py-1.5 text-sm" />
           </label>
 
@@ -234,6 +280,15 @@ export default async function ToeslagenPage({
                 <input name="leadTimeHours" type="number" min="1" placeholder="24" className="rounded border border-ink-300 px-2 py-1.5 text-sm" />
               </label>
             </div>
+            <p className="mt-2 text-xs text-ink-500">
+              Spoed telt vanaf het moment dat de dienst in dit systeem is gezet. Een dienst die uit het oude systeem is
+              overgenomen, telt nooit als spoed.
+            </p>
+            <p className="mt-2 text-xs text-ink-500">
+              Als feestdag tellen Nieuwjaarsdag, Tweede Paasdag, Koningsdag, Hemelvaartsdag, Tweede Pinksterdag en beide
+              kerstdagen. Eerste Paasdag, Eerste Pinksterdag en Bevrijdingsdag tellen niet mee. De eerste twee vallen
+              altijd op zondag: daarvoor kun je een regel voor zondag maken.
+            </p>
             <div className="mt-3 flex flex-wrap gap-3">
               <span className="text-xs text-ink-600">Weekdagen:</span>
               {DAGEN.map((d) => (
@@ -246,11 +301,11 @@ export default async function ToeslagenPage({
 
           <label className="flex flex-col gap-1">
             <span className="font-ui text-[10px] uppercase tracking-wider text-ink-500">Toeslag klant (%)</span>
-            <input name="clientPct" type="number" step="0.1" min="0" defaultValue="0" className="rounded border border-ink-300 px-2 py-1.5 text-sm" />
+            <input name="clientPct" inputMode="decimal" autoComplete="off" defaultValue="0" placeholder="12,5" className="rounded border border-ink-300 px-2 py-1.5 text-sm" />
           </label>
           <label className="flex flex-col gap-1">
             <span className="font-ui text-[10px] uppercase tracking-wider text-ink-500">Toeslag chef (%)</span>
-            <input name="chefPct" type="number" step="0.1" min="0" defaultValue="0" className="rounded border border-ink-300 px-2 py-1.5 text-sm" />
+            <input name="chefPct" inputMode="decimal" autoComplete="off" defaultValue="0" placeholder="12,5" className="rounded border border-ink-300 px-2 py-1.5 text-sm" />
           </label>
 
           <label className="flex items-center gap-2 text-sm text-ink-700 sm:col-span-2">
@@ -265,7 +320,7 @@ export default async function ToeslagenPage({
               Opslaan
             </button>
           </div>
-        </form>
+        </AnswerForm>
       </section>
 
       <p className="mt-6 text-xs text-ink-500">

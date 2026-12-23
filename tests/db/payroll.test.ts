@@ -12,7 +12,14 @@ import {
 import { GET as downloadCsv } from "@/app/(admin)/admin/business/payroll/[id]/export.csv/route";
 import PayrollPage from "@/app/(admin)/admin/business/payroll/page";
 import { db } from "@/lib/db/client";
-import { chefs, payrollBatches, payrollBatchLines, shiftHours } from "@/lib/db/schema";
+import {
+  chefExpenseClaims,
+  chefs,
+  payrollBatches,
+  payrollBatchLines,
+  shiftHours,
+  shiftHourSurcharges,
+} from "@/lib/db/schema";
 import { createPayrollBatch, parsePayrollPeriod } from "@/lib/domain/payroll";
 
 import { useDatabase } from "../_support/db";
@@ -192,6 +199,18 @@ test("the page counts approved hours outside the chosen period", async () => {
   assert.match(read(await page()), /Buiten deze periode staat nog 1 dienst die in geen batch zit/);
 });
 
+test("only approved hours are paid: not what still waits, was sent back or was struck off", async () => {
+  await signIn({ role: "owner" });
+  const approved = await hoursOf("payroll", 5);
+  for (const status of ["draft", "submitted", "client_signed", "admin_rejected", "void", "exported"] as const) {
+    await hoursOf("payroll", 6, { status });
+  }
+  assert.match(read(await page()), /Gaat mee: 1 dienst, € 224,00/);
+  await make();
+  const [batch] = await batches();
+  assert.deepEqual(await linesOf(batch!.id), [approved.hours.id]);
+});
+
 test("a period needs two dates that exist, in the right order", async () => {
   await signIn({ role: "owner" });
   await hoursOf("payroll");
@@ -208,4 +227,51 @@ test("a period needs two dates that exist, in the right order", async () => {
   assert.doesNotMatch(read(await page()), /Deze periode kan niet/);
   assert.doesNotMatch(read(await PayrollPage({ searchParams: Promise.resolve({}) })), /Deze periode kan niet/);
   assert.deepEqual(await batches(), []);
+});
+
+test("a surcharge counts for its own hours only, and the file adds its columns after the ones payroll knows", async () => {
+  await signIn({ role: "owner" });
+  const later = await hoursOf("payroll", 20);
+  const plain = await hoursOf("payroll", 12);
+  await db.insert(shiftHourSurcharges).values(
+    ([["avond", "Avondtoeslag", 1000, 600], ["zondag", "Zondagtoeslag", 500, 0]] as const).map(
+      ([ruleCode, label, clientAmountCents, chefAmountCents]) => ({
+        shiftHoursId: later.hours.id, ruleCode, label, clientAmountCents, chefAmountCents,
+        minutes: 60, clientPctBps: 1250, chefPctBps: 0, baseClientRateCents: 4500, baseChefRateCents: 2800,
+      }),
+    ),
+  );
+
+  const text = read(await page());
+  assert.match(text, /Gaat mee: 2 diensten, € 454,00 voor de chefs, waarvan € 6,00 toeslag/);
+  assert.match(text, new RegExp(`${later.chef.fullName} · [^€]*€ 230,00, waarvan € 6,00 toeslag · toeslag klant € 15,00`));
+  assert.match(text, new RegExp(`${plain.chef.fullName} · [^€]*€ 224,00(?!, waarvan| · toeslag)`));
+
+  await make();
+  const [batch] = await batches();
+  assert.deepEqual([batch!.totalChefCostCents, batch!.totalClientRevenueCents], [45_400, 73_500]);
+  const [claim] = await db
+    .insert(chefExpenseClaims)
+    .values({ chefId: plain.chef.id, category: "reiskosten", amountCents: 1250, status: "approved" })
+    .returning();
+  await db.insert(payrollBatchLines).values({
+    batchId: batch!.id, expenseClaimId: claim!.id, amountCents: 1250, clientAmountCents: 0,
+  });
+
+  const file = await downloadCsv(new Request("https://app.test.invalid"), { params: Promise.resolve({ id: batch!.id }) });
+  const [header, ...lines] = (await file.text()).replace("\uFEFF", "").trim().split("\r\n");
+  assert.equal(
+    header,
+    "batch_id;line_id;shift_hours_id;chef_external_id;chef_name;client_external_id;client_name;shift_date;" +
+      "started_at;ended_at;break_minutes;worked_minutes;chef_rate_cents;chef_amount_cents;client_rate_cents;" +
+      "client_amount_cents;regel_soort;omschrijving;chef_toeslag_cents;client_toeslag_cents;toeslagen",
+  );
+  // The oldest shift first; a claim has no shift and comes last.
+  assert.deepEqual(lines.map((line) => line.split(";").slice(2, 3)[0]), [plain.hours.id, later.hours.id, ""]);
+  assert.match(lines[0]!, /;22400;4500;36000;uren;;0;0;$/);
+  assert.match(
+    lines[1]!,
+    /;23000;4500;37500;uren;;600;1500;"Avondtoeslag, 60 min, chef 0%, klant 12,5% \/ Zondagtoeslag, 60 min, chef 0%, klant 12,5%"$/,
+  );
+  assert.match(lines[2]!, /;1250;;0;declaratie;reiskosten;;;$/);
 });

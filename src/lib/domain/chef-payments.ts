@@ -8,11 +8,13 @@
  * Payment status walks the same state machine the UI already labels
  * (humanStatus / humanNextAction), collapsed into a payout pipeline so the chef
  * sees where each shift's money is. Amounts are the chef's own snapshot rate ×
- * worked minutes (the same computeChefAmountCents the hours form uses) — an
- * INDICATIE, never a loonstrook (the office + payroll confirm the final number).
+ * worked minutes (the same computeChefAmountCents the hours form uses), plus the
+ * surcharges stored at approval — an INDICATIE, never a loonstrook (the office +
+ * payroll confirm the final number).
  *
  * Vacation is an ESTIMATE: vakantiegeld accrues on the gross of finalised hours
- * (admin_approved + exported) at MONEY_ASSUMPTIONS.vacationPct. We don't track
+ * (admin_approved + exported) at MONEY_ASSUMPTIONS.vacationPct. Without surcharges:
+ * whether those count is up to the payroll party. We don't track
  * payouts yet (no requests table in v1), so it's framed as "opgebouwd, schatting
  * tot payroll bevestigt" — same honesty rule as the Money Explainer.
  */
@@ -20,6 +22,7 @@ import { and, eq, inArray } from "drizzle-orm";
 
 import { db } from "@/lib/db/client";
 import { clients, shiftHours, shifts } from "@/lib/db/schema";
+import { chefSurchargeCents } from "@/lib/domain/surcharges";
 import { computeChefAmountCents } from "@/lib/hours-labels";
 import { getMoneyAssumptions } from "@/lib/business-settings";
 
@@ -125,6 +128,7 @@ export async function getChefPaymentStatus(chefId: string): Promise<ChefPaymentS
       status: shiftHours.status,
       workedMinutes: shiftHours.workedMinutes,
       chefRateCents: shiftHours.chefRateCents,
+      chefSurchargeCents,
       company: clients.companyName,
       startsAt: shifts.startsAt,
     })
@@ -140,7 +144,7 @@ export async function getChefPaymentStatus(chefId: string): Promise<ChefPaymentS
   for (const r of rows) {
     const stage = stageOf(r.status);
     if (!stage) continue;
-    const amountCents = computeChefAmountCents(r.workedMinutes ?? 0, r.chefRateCents ?? 0);
+    const amountCents = computeChefAmountCents(r.workedMinutes ?? 0, r.chefRateCents ?? 0) + r.chefSurchargeCents;
     const line: PaymentLine = {
       placementId: r.placementId,
       shiftId: r.shiftId,
