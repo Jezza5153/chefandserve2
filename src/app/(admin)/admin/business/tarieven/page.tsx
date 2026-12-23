@@ -10,15 +10,18 @@
  * operator stays the one who decides. settings:write only; values live in
  * `business_settings` under key 'rate_card'.
  */
-import { revalidatePath } from "next/cache";
 import { redirect } from "next/navigation";
 
 import { AnswerForm } from "@/components/forms/AnswerForm";
 import { MoneyInput } from "@/components/forms/Fields";
-import { recordAuditFromRequest } from "@/lib/audit";
 import { getTariefkaart, leesTariefkaart, normMarge, setTariefkaart, type Vakniveau } from "@/lib/domain/rate-card";
+import { formatEuro } from "@/lib/hours-labels";
 import { formatChefRole } from "@/lib/labels";
 import { requirePermission } from "@/lib/permissions";
+import { shownAnswer, type Answer } from "@/lib/portal-answers";
+import { alsoChanged, refusedBecause } from "@/lib/settings-form";
+
+import { AnswerNote } from "../AnswerNote";
 
 export const metadata = { title: "Tarieven" };
 export const dynamic = "force-dynamic";
@@ -40,32 +43,52 @@ const ROLLEN: Vakniveau[] = [
   "roomservice",
 ];
 
-async function opslaan(_previous: string | null, formData: FormData): Promise<string> {
-  "use server";
-  const session = await requirePermission("settings", "write");
-  const { kaart, error } = leesTariefkaart(formData, ROLLEN, formatChefRole);
-  if (error !== null) return error;
-  await setTariefkaart(kaart, session.user.id);
-  await recordAuditFromRequest({
-    userId: session.user.id,
-    action: "business_settings.rate_card_updated",
-    resource: "business_settings",
-    resourceId: "rate_card",
-    after: { rollen: Object.keys(kaart).length },
-  }).catch(() => {});
-  revalidatePath("/admin/business/tarieven");
-  redirect("/admin/business/tarieven?ok=1");
-}
+const PAGE = "/admin/business/tarieven";
+const ANSWERS = {
+  1: { tone: "done", text: "Opgeslagen." },
+  same: { tone: "done", text: "Er is niets gewijzigd: wat je invulde, stond er al." },
+} as const satisfies Record<string, Answer>;
+
+/** Every amount on the form, with what the screen calls it. */
+type Veld = { rol: Vakniveau; kant: "klantCents" | "chefCents"; label: string };
+const VELDEN = new Map(
+  ROLLEN.flatMap((rol): [string, Veld][] => [
+    [`${rol}_klant`, { rol, kant: "klantCents", label: `${formatChefRole(rol)}, klant per uur` }],
+    [`${rol}_chef`, { rol, kant: "chefCents", label: `${formatChefRole(rol)}, chef per uur` }],
+  ]),
+);
+const bedrag = (cents: unknown) => (typeof cents === "number" ? formatEuro(cents) : "leeg");
 
 export default async function TarievenPage({
   searchParams,
 }: {
-  searchParams: Promise<{ ok?: string }>;
+  searchParams: Promise<{ ok?: string; ook?: string }>;
 }) {
   await requirePermission("settings", "write");
   const sp = await searchParams;
   const kaart = await getTariefkaart();
   const ingevuld = Object.keys(kaart).length;
+  // Changed by somebody else in the meantime: the address names the fields, the amounts are those of now.
+  const ook = String(sp.ook ?? "").split(",").flatMap((naam) => {
+    const veld = VELDEN.get(naam);
+    return veld ? [`${veld.label} (nu ${bedrag(kaart[veld.rol]?.[veld.kant])})`] : [];
+  });
+  const answer = shownAnswer(ANSWERS, { ok: sp.ok });
+
+  async function opslaan(_previous: string | null, formData: FormData): Promise<string> {
+    "use server";
+    const session = await requirePermission("settings", "write");
+    const typed = leesTariefkaart(formData, ROLLEN, formatChefRole);
+    if (typed.error !== null) return typed.error;
+    const res = await setTariefkaart(typed.kaart, session.user.id, kaart);
+    if (!res.ok) {
+      return refusedBecause(
+        res.clash.map(({ field, was, now }) => `${VELDEN.get(field)!.label} (was ${bedrag(was)}, nu ${bedrag(now)})`),
+      );
+    }
+    const others = res.meanwhile.map(({ field }) => field).join(",");
+    redirect(`${PAGE}?ok=${res.saved ? "1" : "same"}${others ? `&ook=${others}` : ""}`);
+  }
 
   return (
     <div className="mx-auto max-w-3xl">
@@ -82,11 +105,13 @@ export default async function TarievenPage({
         </p>
       </header>
 
-      {sp.ok ? (
-        <p role="status" className="mt-4 rounded-lg border border-emerald-300 bg-emerald-50/60 px-4 py-2.5 text-sm text-emerald-900">
-          Opgeslagen. {ingevuld} {ingevuld === 1 ? "functie heeft" : "functies hebben"} nu een norm.
-        </p>
-      ) : null}
+      <AnswerNote
+        answer={answer && ook.length > 0 ? { ...answer, tone: "attention" } : answer}
+        more={[
+          ...(sp.ok === "1" ? [`${ingevuld} ${ingevuld === 1 ? "functie heeft" : "functies hebben"} nu een norm.`] : []),
+          ...(ook.length > 0 ? [alsoChanged(ook)] : []),
+        ].join(" ")}
+      />
 
       {ingevuld === 0 ? (
         <p className="mt-4 rounded-lg border border-amber-300 bg-amber-50/60 px-4 py-2.5 text-sm text-amber-900">
@@ -95,7 +120,8 @@ export default async function TarievenPage({
         </p>
       ) : null}
 
-      <AnswerForm action={opslaan} className="mt-6 space-y-4">
+      {/* Fresh after every save: a field that still held an older amount would put it back the next time. */}
+      <AnswerForm key={JSON.stringify(kaart)} action={opslaan} className="mt-6 space-y-4">
         <table className="w-full text-sm">
           <thead>
             <tr className="border-b border-ink-200 text-left">

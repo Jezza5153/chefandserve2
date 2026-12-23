@@ -16,6 +16,7 @@ import { formatDutchDay } from "@/lib/dutch-time";
 import { isValidEmail } from "@/lib/forms/validation";
 import {
   ALL_EVENTS,
+  CANNOT_BE_OFF,
   EVENT_LABELS,
   FORM_ROUTES,
   invalidateCache,
@@ -170,6 +171,14 @@ export default async function NotificationsPage({
         de lijst een account, dan krijgen de eigenaren het. En een nieuwe aanmelding of
         aanvraag die niet per mail weg kan, ook als de mail uit staat, melden we altijd
         in de app aan de eigenaren.
+      </p>
+      <p className="mt-2 max-w-2xl text-sm leading-relaxed text-ink-700">
+        Iedereen kan een bericht voor zichzelf uitzetten, bij Mijn instellingen.
+        Diegene staat dan niet bij 'Krijgt het nu', ook niet als je hem of haar hier koos.
+        Heeft niemand in de lijst het nog aan staan, dan krijgen de eigenaren het. Hebben
+        ook die het allemaal uitgezet, dan krijgen ze het toch: er is altijd iemand die het
+        hoort. Dit kan niemand voor zichzelf uitzetten:{" "}
+        {ALL_EVENTS.filter((event) => CANNOT_BE_OFF[event]).map((event) => EVENT_LABELS[event]).join(" · ")}.
       </p>
 
       {params.saved ? (

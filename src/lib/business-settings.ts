@@ -10,11 +10,13 @@
  * they read the same row via raw SQL — see workers/hours-reminders.ts.
  */
 
-import { eq } from "drizzle-orm";
+import { eq, sql } from "drizzle-orm";
 
 import { db } from "@/lib/db/client";
 import { businessSettings } from "@/lib/db/schema";
+import { amsterdamDayKey } from "@/lib/dutch-time";
 import { MONEY_ASSUMPTIONS, type MoneyAssumptions } from "@/lib/money";
+import { saveSettingsForm, type FormSaved, type FormValues } from "@/lib/settings-form";
 
 type CacheEntry = { value: Record<string, unknown>; cachedAt: number };
 const CACHE_TTL_MS = 60 * 1000;
@@ -71,7 +73,10 @@ export async function setFlag(
   cache.delete(key);
 }
 
-/** Upsert an arbitrary jsonb value (richer than a boolean flag) + invalidate the cache. */
+/**
+ * One statement, and only these parts of the setting: whatever else is in it stays, also what is saved
+ * at the same moment. So pass only what changed. For a form that people fill in: `saveSettingsForm`.
+ */
 export async function setSettingValue(
   key: string,
   value: Record<string, unknown>,
@@ -82,7 +87,7 @@ export async function setSettingValue(
     .values({ key, value, updatedBy: userId, updatedAt: new Date() })
     .onConflictDoUpdate({
       target: businessSettings.key,
-      set: { value, updatedBy: userId, updatedAt: new Date() },
+      set: { value: sql`${businessSettings.value} || excluded.value`, updatedBy: userId, updatedAt: new Date() },
     });
   cache.delete(key);
 }
@@ -134,14 +139,11 @@ const MONEY_NUMERIC_KEYS = [
   "employerChargesPct",
 ] as const;
 
-/**
- * The live money assumptions = the owner's business_settings override merged over
- * the MONEY_ASSUMPTIONS code defaults. Server-only (DB). The Money Explainer +
- * vakantiegeld estimate read THIS so the owner can verify/tune against the current
- * loontabellen in-app — the prerequisite for flipping MONEY_EXPLAINER_ENABLED.
- */
-export async function getMoneyAssumptions(): Promise<MoneyAssumptions> {
-  const v = await getSetting(SETTING_KEYS.moneyAssumptions);
+/** What the money page holds. An empty `source` brings ours back. */
+export type MoneyForm = Record<(typeof MONEY_NUMERIC_KEYS)[number], number> & { source: string };
+
+/** What the owner saved, over the defaults in the code. */
+function withDefaults(v: Record<string, unknown>): MoneyAssumptions {
   const out: MoneyAssumptions = { ...MONEY_ASSUMPTIONS };
   for (const k of MONEY_NUMERIC_KEYS) {
     const n = v[k];
@@ -152,10 +154,35 @@ export async function getMoneyAssumptions(): Promise<MoneyAssumptions> {
   return out;
 }
 
-/** Persist owner-edited money assumptions (caller records the audit row). */
-export async function setMoneyAssumptions(
-  value: Partial<MoneyAssumptions>,
-  userId: string,
-): Promise<void> {
-  await setSettingValue(SETTING_KEYS.moneyAssumptions, value as Record<string, unknown>, userId);
+/**
+ * The live money assumptions = the owner's business_settings override merged over
+ * the MONEY_ASSUMPTIONS code defaults. Server-only (DB). The Money Explainer +
+ * vakantiegeld estimate read THIS so the owner can verify/tune against the current
+ * loontabellen in-app — the prerequisite for flipping MONEY_EXPLAINER_ENABLED.
+ */
+export async function getMoneyAssumptions(): Promise<MoneyAssumptions> {
+  return withDefaults(await getSetting(SETTING_KEYS.moneyAssumptions));
+}
+
+/**
+ * Saves only what differs from `opened`, the values as the page showed them. Every save says that
+ * somebody looked at these numbers today.
+ */
+export async function setMoneyAssumptions(value: MoneyForm, userId: string, opened: MoneyForm): Promise<FormSaved> {
+  const res = await saveSettingsForm({
+    key: SETTING_KEYS.moneyAssumptions,
+    action: "business_settings.money_assumptions_updated",
+    userId,
+    typed: { ...value, source: value.source || MONEY_ASSUMPTIONS.source },
+    opened,
+    always: { lastUpdated: amsterdamDayKey(new Date()) },
+    read: (stored): FormValues => ({ ...withDefaults(stored) }),
+    write: (stored, changes) => {
+      const next = { ...stored, ...changes };
+      if (next.source === MONEY_ASSUMPTIONS.source) delete next.source;
+      return next;
+    },
+  });
+  invalidateSettingCache(SETTING_KEYS.moneyAssumptions);
+  return res;
 }

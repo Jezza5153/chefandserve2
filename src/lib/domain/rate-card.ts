@@ -21,6 +21,7 @@ import { eq } from "drizzle-orm";
 import { db } from "@/lib/db/client";
 import { businessSettings } from "@/lib/db/schema";
 import type { vakniveauEnum } from "@/lib/db/schema";
+import { saveSettingsForm, type FormSaved, type FormValues } from "@/lib/settings-form";
 import { typedFields } from "@/lib/typed-fields";
 
 export const RATE_CARD_KEY = "rate_card";
@@ -39,16 +40,11 @@ export type Tariefkaart = Partial<Record<Vakniveau, TariefNorm>>;
 /** How far a rate may sit from the norm before we say something. */
 const AFWIJKING_DREMPEL = 0.15;
 
-export async function getTariefkaart(): Promise<Tariefkaart> {
-  const [row] = (await db
-    .select({ value: businessSettings.value })
-    .from(businessSettings)
-    .where(eq(businessSettings.key, RATE_CARD_KEY))
-    .limit(1)) as { value: unknown }[];
-  if (!row?.value || typeof row.value !== "object") return {};
-  const kaart = row.value as Record<string, unknown>;
+/** The card in a stored value, without what cannot be used. */
+function leesKaart(value: unknown): Tariefkaart {
+  if (!value || typeof value !== "object") return {};
   const uit: Tariefkaart = {};
-  for (const [rol, waarde] of Object.entries(kaart)) {
+  for (const [rol, waarde] of Object.entries(value)) {
     if (!waarde || typeof waarde !== "object") continue;
     const w = waarde as { klantCents?: unknown; chefCents?: unknown };
     const klantCents = Number(w.klantCents);
@@ -62,31 +58,80 @@ export async function getTariefkaart(): Promise<Tariefkaart> {
   return uit;
 }
 
-export async function setTariefkaart(kaart: Tariefkaart, userId: string): Promise<void> {
-  await db
-    .insert(businessSettings)
-    .values({ key: RATE_CARD_KEY, value: kaart, updatedBy: userId, updatedAt: new Date() })
-    .onConflictDoUpdate({
-      target: businessSettings.key,
-      set: { value: kaart, updatedBy: userId, updatedAt: new Date() },
-    });
+export async function getTariefkaart(): Promise<Tariefkaart> {
+  const [row] = (await db
+    .select({ value: businessSettings.value })
+    .from(businessSettings)
+    .where(eq(businessSettings.key, RATE_CARD_KEY))
+    .limit(1)) as { value: unknown }[];
+  return leesKaart(row?.value);
+}
+
+/** Rates to save. Null takes a role off the card; a role that is not in it stays as it is. */
+export type TariefWijziging = Partial<Record<Vakniveau, TariefNorm | null>>;
+
+/** One value per amount, under the name of its field on the page. */
+const alsVelden = (kaart: TariefWijziging, rollen: Vakniveau[]): FormValues =>
+  Object.fromEntries(
+    rollen.flatMap((rol) => [
+      [`${rol}_klant`, kaart[rol]?.klantCents ?? null],
+      [`${rol}_chef`, kaart[rol]?.chefCents ?? null],
+    ]),
+  );
+
+/**
+ * Saves only what differs from `opened`, the card as the page showed it: every amount on its own, so two
+ * people can each change one side of a role. Without `opened` these rates are simply written.
+ */
+export async function setTariefkaart(
+  kaart: TariefWijziging,
+  userId: string,
+  opened?: Tariefkaart,
+): Promise<FormSaved> {
+  const rollen = Object.keys(kaart) as Vakniveau[];
+  return saveSettingsForm({
+    key: RATE_CARD_KEY,
+    action: "business_settings.rate_card_updated",
+    userId,
+    typed: alsVelden(kaart, rollen),
+    opened: opened && alsVelden(opened, rollen),
+    read: (stored) => alsVelden(leesKaart(stored), rollen),
+    write: (stored, changes) => {
+      const next = { ...stored };
+      for (const rol of rollen) {
+        const [klant, chef] = [`${rol}_klant`, `${rol}_chef`];
+        if (!(klant in changes) && !(chef in changes)) continue;
+        if (kaart[rol] === null) delete next[rol];
+        else {
+          next[rol] = {
+            ...(stored[rol] as object | undefined),
+            ...(klant in changes ? { klantCents: changes[klant] } : {}),
+            ...(chef in changes ? { chefCents: changes[chef] } : {}),
+          };
+        }
+      }
+      return next;
+    },
+  });
 }
 
 /**
  * The card as typed on the page: `<rol>_klant` and `<rol>_chef`. Both or neither: one side alone would
- * leave half of a shift without a rate. `naam` is what the screen calls a role.
+ * leave half of a shift without a rate. Both empty is null, and a role that is not on the form is left
+ * out. `naam` is what the screen calls a role.
  */
 export function leesTariefkaart(
   form: FormData,
   rollen: readonly Vakniveau[],
   naam: (rol: Vakniveau) => string,
-): { kaart: Tariefkaart; error: null } | { kaart: null; error: string } {
+): { kaart: TariefWijziging; error: null } | { kaart: null; error: string } {
   const typed = typedFields(form);
-  const kaart: Tariefkaart = {};
+  const kaart: TariefWijziging = {};
   for (const rol of rollen) {
+    if (!form.has(`${rol}_klant`) && !form.has(`${rol}_chef`)) continue;
     const klantCents = typed.rate(`${rol}_klant`, `${naam(rol)}, klant per uur`);
     const chefCents = typed.rate(`${rol}_chef`, `${naam(rol)}, chef per uur`);
-    if (klantCents !== null && chefCents !== null) kaart[rol] = { klantCents, chefCents };
+    kaart[rol] = klantCents !== null && chefCents !== null ? { klantCents, chefCents } : null;
     const [klant, chef] = [typed.text(`${rol}_klant`), typed.text(`${rol}_chef`)];
     if (klant && !chef) typed.refuse(`${naam(rol)}, chef per uur`, "vul dit ook in, of maak allebei leeg.");
     if (chef && !klant) typed.refuse(`${naam(rol)}, klant per uur`, "vul dit ook in, of maak allebei leeg.");

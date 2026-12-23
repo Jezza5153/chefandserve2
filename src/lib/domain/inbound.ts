@@ -4,8 +4,8 @@
  * processInboundEmail(): parse sender → match to a chef/klant → heuristically classify
  * (klacht / spoed / vraag / overig) → store (deduped on providerMessageId) → a message in the app for
  * anything that matters (known sender, or urgent/complaint from anyone), to the people of the inbox it
- * was sent to, or else the office people set for "inbound_message". listRecentInbound() is the
- * AI's read surface (subject-level — never dumps the raw body).
+ * was sent to who have "inbound_message" on, or else the office people set for that event.
+ * listRecentInbound() is the AI's read surface (subject-level — never dumps the raw body).
  *
  * SECURITY: `bodyPreview` is UNTRUSTED sender content. It is stored + shown as DATA, never executed
  * as instructions. The list tool deliberately returns subject + classification only, so untrusted
@@ -26,7 +26,7 @@ import {
 } from "@/lib/domain/inboxes";
 import { isUrgent } from "@/lib/domain/urgent-words";
 import { createNotification } from "@/lib/integrations/notifications";
-import { officeUserIds } from "@/lib/notifications";
+import { officeUserIds, whoWants } from "@/lib/notifications";
 
 export type InboundCategory = "question" | "complaint" | "urgent" | "other";
 
@@ -167,13 +167,14 @@ export async function processInboundEmail(input: ProcessInboundInput): Promise<{
 
   // Notify — only for what matters (a known sender, or urgent/complaint from anyone).
   // Unknown-sender "other" (likely spam/newsletter) is stored but stays quiet.
-  // Recipients: the members of the inbox this mail was addressed to (inbox-access mapping);
-  // nobody there → the office people set for this event, or else every owner. Who of them may not see
-  // the mail itself only hears that there is one.
+  // Recipients: the members of the inbox this mail was addressed to (inbox-access mapping) who did not
+  // switch this off for themselves. All of them did → the owners. No members → the office people set for
+  // this event, or else every owner. Who of them may not see the mail itself only hears that there is one.
   let notified = false;
   if (!deduped && (matched || category === "urgent" || category === "complaint")) {
-    let recipientIds = await inboxRecipients(input.to ?? null).catch(() => [] as string[]);
-    if (recipientIds.length === 0) recipientIds = await officeUserIds("inbound_message");
+    const members = await inboxRecipients(input.to ?? null).catch(() => [] as string[]);
+    const recipientIds =
+      members.length > 0 ? await whoWants("inbound_message", members) : await officeUserIds("inbound_message");
     const who = m.userId ? `${m.label ?? email} (intern)` : (m.label ?? name ?? email);
     const tag = category === "complaint" ? "⚠ Klacht" : category === "urgent" ? "⏱ Spoed" : "Bericht";
     for (const userId of recipientIds) {
