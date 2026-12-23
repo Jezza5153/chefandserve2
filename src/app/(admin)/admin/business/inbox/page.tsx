@@ -1,4 +1,4 @@
-import { and, desc, eq, inArray } from "drizzle-orm";
+import { and, desc, eq, inArray, ne, or } from "drizzle-orm";
 import Link from "next/link";
 import { redirect } from "next/navigation";
 
@@ -13,9 +13,15 @@ import {
 } from "@/lib/db/schema";
 import { SHIFT_CHANGE_TOPICS } from "@/lib/client-shift-labels";
 import { formatDutchDateTime, formatDutchDay } from "@/lib/dutch-time";
-import { decideShiftChangeRequest } from "@/lib/domain/shift-change-requests";
+import { shownCostText } from "@/lib/domain/cancellation-cost";
+import { openPortalRequest } from "@/lib/domain/conversions";
 import { isErasedResubmission } from "@/lib/domain/privacy-subject";
+import { requestRoleLabel } from "@/lib/domain/request-role";
+import { decideShiftChangeRequest } from "@/lib/domain/shift-change-requests";
+import { formatSegment, formatShiftRole } from "@/lib/labels";
 import { requirePermission } from "@/lib/permissions";
+
+import { PortalRequests } from "./PortalRequests";
 
 export const metadata = { title: "Inbox" };
 
@@ -89,6 +95,9 @@ export default async function InboxPage({
     ? (await db.select({ name: clients.companyName }).from(clients).where(eq(clients.id, clientId)).limit(1))[0] ?? null
     : null;
 
+  // On the first screen the requests of clients we have stand on their own, whatever their status.
+  const portalApart = !clientId && kind !== "chef" && status === "new";
+
   /* ----- queries ----------------------------------------------------- */
   const chefRowsPromise =
     kind === "client"
@@ -133,15 +142,35 @@ export default async function InboxPage({
           .from(clientSubmissions)
           .where(
             clientId
-              ? eq(clientSubmissions.clientId, clientId)
+              ? or(eq(clientSubmissions.clientId, clientId), eq(clientSubmissions.convertedToClientId, clientId))
               : status === "all"
                 ? undefined
-                : eq(clientSubmissions.status, status),
+                : and(
+                    eq(clientSubmissions.status, status),
+                    portalApart ? ne(clientSubmissions.source, "client_portal") : undefined,
+                  ),
           )
           .orderBy(desc(clientSubmissions.createdAt))
           .limit(50);
 
-  const [chefRows, clientRows] = await Promise.all([chefRowsPromise, clientRowsPromise]);
+  const portalRowsPromise = portalApart
+    ? db
+        .select({
+          id: clientSubmissions.id,
+          companyName: clientSubmissions.companyName,
+          clientName: clients.companyName,
+          roleRequested: clientSubmissions.roleRequested,
+          segment: clientSubmissions.segment,
+          dateNeeded: clientSubmissions.dateNeeded,
+          headcount: clientSubmissions.headcount,
+        })
+        .from(clientSubmissions)
+        .leftJoin(clients, eq(clients.id, clientSubmissions.clientId))
+        .where(openPortalRequest)
+        .orderBy(clientSubmissions.dateNeeded, clientSubmissions.createdAt, clientSubmissions.id)
+    : Promise.resolve([]);
+
+  const [chefRows, clientRows, portalRows] = await Promise.all([chefRowsPromise, clientRowsPromise, portalRowsPromise]);
 
   // PR-KLANT-2: open klant shift change/cancel requests needing a decision.
   const openShiftRequests = await db
@@ -203,9 +232,9 @@ export default async function InboxPage({
       subtitle: r.email ?? r.phone ?? "—",
       meta:
         [
-          r.roleRequested,
+          r.roleRequested ? requestRoleLabel(r.roleRequested) : null,
           r.headcount ? `${r.headcount}p` : null,
-          r.segment,
+          formatSegment(r.segment),
         ]
           .filter(Boolean)
           .join(" · ") || "Klant-aanvraag",
@@ -281,7 +310,7 @@ export default async function InboxPage({
                     href={`/admin/business/shifts/${shiftId}`}
                     className="font-ui text-[10px] uppercase tracking-[0.15em] text-burgundy hover:underline"
                   >
-                    {shiftRole} ·{" "}
+                    {formatShiftRole(shiftRole)} ·{" "}
                     {formatDutchDay(shiftStart, { day: "numeric", month: "short" })}{" "}
                     →
                   </Link>
@@ -294,6 +323,12 @@ export default async function InboxPage({
                     Onderwerp:{" "}
                     {SHIFT_CHANGE_TOPICS[String((r.proposedChange as Record<string, unknown>).topic)] ??
                       SHIFT_CHANGE_TOPICS.other}
+                  </p>
+                ) : null}
+                {r.kind === "cancel" && r.shownCostPercent !== null ? (
+                  <p className="mt-0.5 text-xs text-ink-500">
+                    Kosten getoond aan de klant:{" "}
+                    {shownCostText({ percent: r.shownCostPercent, cents: r.shownCostCents })}
                   </p>
                 ) : null}
                 <p className="mt-3 rounded bg-bg-gray px-3 py-2 text-xs text-ink-700">
@@ -342,6 +377,8 @@ export default async function InboxPage({
           </ul>
         </section>
       ) : null}
+
+      <PortalRequests rows={portalRows} />
 
       {/* Filters — hidden in per-klant drill-down mode (scoped to one client) */}
       {!scopedClient ? (

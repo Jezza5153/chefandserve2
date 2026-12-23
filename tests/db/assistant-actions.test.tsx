@@ -19,6 +19,7 @@ import {
   chefSubmissions,
   clients,
   clientShiftChangeRequests,
+  clientSubmissions,
   inboxes,
   placements,
   profileChangeRequests,
@@ -200,6 +201,61 @@ test("what has already been decided or cannot be done gets no card", async () =>
   assert.match(await reason("clients.decide_shift_request", { requestId: clientRequest!.id, decision: "approved" }), /al beslist/);
   assert.match(await reason("chefs.approve_profile_change", { requestId: chefRequest!.id }), /al beslist/);
   assert.match(await reason("placements.confirm", { placementId: placement.id }), /als de chef de dienst heeft geaccepteerd/);
+});
+
+test("whether an application is somebody we know is for a person to say, not for the assistant", async () => {
+  const user = await signIn({ role: "owner" });
+  const convert = buildRegistry().get("intake.convert")!;
+  const card = async (kind: "chef" | "client", submissionId: string) => {
+    const prepared = await prepareAction(convert, { kind, submissionId }, user.id);
+    return prepared.ok ? "card" : prepared.error;
+  };
+  const chef = await makeChef({ fullName: "Sanne Voorbeeld", email: "s@test.invalid" });
+  const [double, other] = await db
+    .insert(chefSubmissions)
+    .values([
+      { externalId: "c-1", rawPayload: {}, fullName: "S. Voorbeeld", email: "S@test.invalid" },
+      { externalId: "c-2", rawPayload: {}, fullName: "Iemand Anders", email: "ander@test.invalid" },
+    ])
+    .returning();
+  assert.equal(await card("chef", other!.id), "card");
+  const refused = await card("chef", double!.id);
+  assert.match(refused, /Gevonden: Sanne Voorbeeld \(zelfde e-mailadres/);
+  assert.match(refused, /Open de aanmelding in de inbox/);
+
+  const client = await makeClient();
+  const [known, , done] = await db
+    .insert(clientSubmissions)
+    .values([
+      { externalId: "k-1", rawPayload: {}, source: "client_portal", status: "triaged", clientId: client.id, roleRequested: "sous_chef", segment: "fine_dining" },
+      { externalId: "k-3", rawPayload: {}, companyName: "Brasserie Linde", roleRequested: "chef" },
+      { externalId: "k-2", rawPayload: {}, companyName: "Restaurant Wilg", status: "rejected" },
+    ])
+    .returning();
+  assert.match(await card("client", known!.id), /Een tweede klant is niet nodig/);
+  assert.match(await card("client", done!.id), /al verwerkt/);
+
+  // The same without a card: the tool itself refuses too.
+  const ctx = {
+    channel: "dashboard" as const,
+    actor: {
+      requestedByUserId: user.id, requestedByRole: "owner", paServiceUserId: user.id, effectivePerms: new Set(["inbox.triage"]),
+    },
+  };
+  await assert.rejects(convert.run({ kind: "chef", submissionId: double!.id }, ctx), (e: Error) => {
+    assert.match(e.message, /een chef \(zelfde e-mailadres/);
+    assert.ok(!e.message.includes(chef.fullName), "no name for who may not see chefs");
+    return true;
+  });
+  await assert.rejects(convert.run({ kind: "client", submissionId: known!.id }, ctx), /Een tweede klant is niet nodig/);
+  const list = (await buildRegistry().get("intake.list")!.run({}, ctx)).data as {
+    klanten: { vanBestaandeKlant: boolean; rol: string; segment: string | null }[];
+  };
+  assert.deepEqual(
+    list.klanten.map((k) => [k.vanBestaandeKlant, k.rol, k.segment]).sort(),
+    [[false, "Chef / kok", null], [true, "Sous-chef", "Fine dining"]],
+  );
+  assert.equal((await db.select().from(chefs)).length + (await db.select().from(clients)).length, 2);
 });
 
 test("cancelling a placement says how the chef hears it, or that nobody does", async (t) => {

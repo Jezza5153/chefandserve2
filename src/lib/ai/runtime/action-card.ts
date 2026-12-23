@@ -13,6 +13,7 @@ import { loadHoursReminderTarget, hoursDetailForAi } from "@/lib/ai/read-model/h
 import { chefOnboardingStatus, sweepChefOnboarding } from "@/lib/ai/read-model/onboarding";
 import { listOwnerMemory } from "@/lib/ai/read-model/owner-memory";
 import { listOwnerReminders } from "@/lib/ai/read-model/owner-reminders";
+import { resolveAiActor } from "@/lib/ai/runtime/actor";
 import { hashInput } from "@/lib/ai/runtime/confirm-token";
 import { mustReadTime, showTime } from "@/lib/ai/tools/fields";
 import type { AnyTool } from "@/lib/ai/types";
@@ -20,16 +21,15 @@ import { chefChangeFieldLabel, formatChefChangeValue } from "@/lib/chef-profile-
 import { db } from "@/lib/db/client";
 import {
   chefs,
-  chefSubmissions,
   clients,
   clientShiftChangeRequests,
-  clientSubmissions,
   inboxes,
   placements,
   profileChangeRequests,
   shifts,
   users,
 } from "@/lib/db/schema";
+import { convertProblem, loadSubmission, REFUSED, refusalText, submissionName } from "@/lib/domain/conversions";
 import { recipientsForClient, type ClientEmailEvent } from "@/lib/domain/client-recipients";
 import { FIELD_LABELS } from "@/lib/domain/profile-data-requests";
 import { handoverApplies, replacementHandoverEnabled } from "@/lib/domain/replacement-handover";
@@ -476,25 +476,18 @@ const CARDS = {
       recipients: targets.flatMap((t) => mailTo(t.chef, addresses.get(t.chefId) ?? null)),
     };
   },
-  "intake.convert": async (i: { submissionId: string; kind: "chef" | "client" }): Promise<Draft> => {
-    const [submission] =
-      i.kind === "chef"
-        ? await db
-            .select({ name: chefSubmissions.fullName, email: chefSubmissions.email })
-            .from(chefSubmissions)
-            .where(eq(chefSubmissions.id, i.submissionId))
-            .limit(1)
-        : await db
-            .select({ name: clientSubmissions.companyName, email: clientSubmissions.email })
-            .from(clientSubmissions)
-            .where(eq(clientSubmissions.id, i.submissionId))
-            .limit(1);
-    if (!submission) throw new NoCard("Deze aanmelding bestaat niet (meer).");
+  "intake.convert": async (i: { submissionId: string; kind: "chef" | "client" }, userId: string): Promise<Draft> => {
+    const submission = await loadSubmission(i.kind, i.submissionId);
+    if (!submission) throw new NoCard(REFUSED.gone);
+    const { effectivePerms } = await resolveAiActor(userId);
+    const problem = await convertProblem(submission, effectivePerms);
+    if (problem) throw new NoCard(refusalText(i.kind, problem));
     return {
       title: i.kind === "chef" ? "Profiel voor een chef maken" : "Profiel voor een klant maken",
       lines: [
-        ["Aanmelding van", submission.name ?? "naam ontbreekt"],
-        ["E-mailadres", submission.email],
+        ["Aanmelding van", submissionName(submission)],
+        ["E-mailadres", submission.row.email],
+        ["Telefoon", submission.row.phone],
       ],
       warning: `${NOTHING_SENT} Uitnodigen voor het portaal doe je daarna.`,
     };

@@ -8,7 +8,9 @@ import { desc, inArray } from "drizzle-orm";
 
 import { db } from "@/lib/db/client";
 import { chefSubmissions, clientSubmissions } from "@/lib/db/schema";
+import { requestRoleLabel } from "@/lib/domain/request-role";
 import { formatShiftDay } from "@/lib/hours-labels";
+import { formatSegment } from "@/lib/labels";
 
 const SUB_STATUS_NL: Record<string, string> = {
   new: "nieuw", triaged: "bekeken", converted: "omgezet", rejected: "afgewezen",
@@ -36,6 +38,7 @@ export async function intakeInboxForAi(args: { limit: number }) {
     db
       .select({
         submissionId: clientSubmissions.id,
+        clientId: clientSubmissions.clientId,
         company: clientSubmissions.companyName,
         contact: clientSubmissions.contactName,
         role: clientSubmissions.roleRequested,
@@ -71,8 +74,10 @@ export async function intakeInboxForAi(args: { limit: number }) {
       kind: "client" as const,
       bedrijf: s.company ?? "onbekend",
       contact: s.contact ?? null,
-      rol: s.role ?? null,
-      segment: s.segment ?? null,
+      // One we have already: the office makes a shift for it, intake.convert refuses.
+      vanBestaandeKlant: s.clientId !== null,
+      rol: s.role ? requestRoleLabel(s.role) : null,
+      segment: formatSegment(s.segment) || null,
       plaats: s.place ?? null,
       wanneer: s.when ?? null,
       aantal: s.headcount ?? null,

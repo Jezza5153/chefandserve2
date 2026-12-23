@@ -58,7 +58,7 @@ test("somebody who only sees Vandaag gets no link to a page that sends him away"
   const text = words(html);
   // What is on the screen stays, only without the link.
   assert.ok(text.includes(free.fullName));
-  assert.match(text, /1 nieuwe aanmelding/);
+  assert.match(text, /1 aanmelding of aanvraag in de inbox/);
   assert.match(text, /omzet loopt risico/);
   assert.match(text, /goedgekeurde uren te factureren/);
   assert.ok(links(html).includes(`/admin/business?drawer=open-shift&shiftId=${open.id}`), "a drawer is part of this page");
@@ -91,6 +91,24 @@ test("the owner has every link of Vandaag", async (t) => {
   }
   assert.match(words(html), /Vastleggen/);
   assert.match(words(html), /Omzet & tariefmarge/);
+});
+
+test("a client who asked in the portal waits on Vandaag until the office decides, however long ago", async (t) => {
+  at(t, "2027-07-08", "12:00");
+  await signIn({ role: "owner" });
+  const client = await makeClient();
+  const ask = (externalId: string, status: "new" | "triaged" | "converted", day: string) =>
+    db.insert(clientSubmissions).values({
+      externalId, source: "client_portal", clientId: client.id, rawPayload: {}, status, createdAt: dutch(day, "10:00"),
+    });
+  await ask("p-0", "converted", "2027-07-07");
+  assert.doesNotMatch(words(await vandaag()), /van bestaande klanten/);
+  await ask("p-1", "triaged", "2027-05-01");
+  await ask("p-2", "new", "2027-07-07");
+  await db.insert(clientSubmissions).values({ externalId: "f-1", rawPayload: {}, createdAt: dutch("2027-07-07", "10:00") });
+  const text = words(await vandaag());
+  assert.match(text, /3 aanmeldingen en aanvragen in de inbox/);
+  assert.match(text, /0 chef · 1 nieuwe klant · 2 van bestaande klanten/);
 });
 
 test("a cancelled shift waits for nobody on Vandaag", async (t) => {

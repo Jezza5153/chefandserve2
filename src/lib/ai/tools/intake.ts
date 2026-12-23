@@ -7,7 +7,7 @@ import { z } from "zod";
 import { limitField } from "@/lib/ai/tools/fields";
 import { defineTool } from "@/lib/ai/tools/registry";
 import { intakeInboxForAi } from "@/lib/ai/read-model/intake";
-import { convertChefSubmission, convertClientSubmission } from "@/lib/domain/conversions";
+import { convertChefSubmission, convertClientSubmission, refusalText } from "@/lib/domain/conversions";
 
 export const intakeList = defineTool({
   name: "intake.list",
@@ -42,15 +42,21 @@ export const intakeConvert = defineTool({
   }),
   describeAction: (i) => `Intake-aanmelding ${i.submissionId} omzetten naar een ${i.kind === "chef" ? "chef" : "klant"}-profiel.`,
   run: async (input, ctx) => {
-    try {
-      if (input.kind === "chef") {
-        const { chefId } = await convertChefSubmission(input.submissionId, ctx.actor.requestedByUserId);
-        return { data: { chefId }, summary: "Aanmelding omgezet naar een chef-profiel. (Uitnodigen voor het portaal is de volgende stap.)" };
-      }
-      const { clientId } = await convertClientSubmission(input.submissionId, ctx.actor.requestedByUserId);
-      return { data: { clientId }, summary: "Aanmelding omgezet naar een klant-profiel. (Uitnodigen voor het portaal is de volgende stap.)" };
-    } catch (e) {
-      throw new Error(e instanceof Error && /not found/i.test(e.message) ? "deze aanmelding bestaat niet (meer)" : "kon de aanmelding niet omzetten");
-    }
+    // Whether two records are the same one is for a person to say, so a likely double stops here.
+    const convert = input.kind === "chef" ? convertChefSubmission : convertClientSubmission;
+    const done = await convert(input.submissionId, {
+      userId: ctx.actor.requestedByUserId,
+      rights: ctx.actor.effectivePerms,
+      via: "assistant",
+    });
+    if (!done.ok) throw new Error(refusalText(input.kind, done));
+    const profile = input.kind === "chef" ? "chef-profiel" : "klant-profiel";
+    return {
+      data: input.kind === "chef" ? { chefId: done.id } : { clientId: done.id },
+      summary:
+        done.how === "already"
+          ? `Deze aanmelding hoorde al bij een ${profile}. Er is niets veranderd.`
+          : `Aanmelding omgezet naar een ${profile}. (Uitnodigen voor het portaal is de volgende stap.)`,
+    };
   },
 });
