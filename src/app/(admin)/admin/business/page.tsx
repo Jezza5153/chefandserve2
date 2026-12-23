@@ -58,7 +58,7 @@ import { ChefCard } from "@/components/ChefCard";
 import { getChefCards, type ChefCardData } from "@/lib/domain/chef-cards";
 import { countInbox } from "@/lib/domain/conversions";
 import { documentsRunningOut, documentsToCheck, SOON_DAYS } from "@/lib/domain/documents-to-check";
-import { agendaToday } from "@/lib/ai/read-model/agenda";
+import { listAgenda } from "@/lib/ai/read-model/agenda";
 import { getPeopleMoments } from "@/lib/domain/people-moments";
 import { getLegacySummary } from "@/lib/domain/legacy-ops";
 import { legacyHistory } from "@/lib/legacy-notes";
@@ -428,7 +428,7 @@ export default async function BusinessDashboardPage({
   const chefCards = await getChefCards(cardIds);
   // FLYWHEEL: today's agenda (intakes, opvolgingen, beloftes) — the same read-model the
   // assistant's agenda.vandaag uses, so chat and dashboard can never disagree.
-  const agendaItems = await agendaToday();
+  const agendaItems = await listAgenda();
 
   // Bestand-samenstelling: "hoeveel sous-chefs heb ik eigenlijk" at a glance (Q2).
   const niveauCounts = new Map<string, number>();

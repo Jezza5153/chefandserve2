@@ -1,18 +1,20 @@
 /** Concepts on the planning board: an older answer survives them, and what the assistant did goes back with one click. */
 import assert from "node:assert/strict";
-import { beforeEach, mock, test, type TestContext } from "node:test";
+import { afterEach, beforeEach, mock, test, type TestContext } from "node:test";
 
 import { eq } from "drizzle-orm";
 
 import { db } from "@/lib/db/client";
 import { withTx } from "@/lib/db/tx";
-import { auditLog, placements, users } from "@/lib/db/schema";
+import { auditLog, chefAvailability, chefEvents, escalations, placements, shifts, users } from "@/lib/db/schema";
+import { listOpenEscalations } from "@/lib/domain/emergencies";
 import { draftPlacement, proposePlacement } from "@/lib/domain/matching";
 import { transitionPlacement } from "@/lib/domain/placement-transition";
 import { autofillWeek } from "@/lib/domain/roster-autofill";
 import { clearDraftsForPeriod, publishDraftsForPeriod, removeDraftPlacement } from "@/lib/domain/roster-publish";
 import { cancelShiftAndPlacements } from "@/lib/domain/shift-status";
-import { addDaysToKey, parseDutchDateTime } from "@/lib/dutch-time";
+import { addDaysToKey, amsterdamCalendarDayUTC, parseDutchDateTime } from "@/lib/dutch-time";
+import { env } from "@/lib/env";
 
 import { calls, says, type Step } from "../../scripts/lib/fake-claude";
 import { useDatabase } from "../_support/db";
@@ -209,4 +211,222 @@ test("one chef on one shift, with what to look at when it is published; a full s
   await send({ text: "En Sam op de vroege" });
   assert.match(heard(3), /geen plek vrij/);
   assert.equal((await board()).length, 1);
+});
+
+/* ----- who works on a shift --------------------------------------------------------- */
+
+const flags = env as Record<string, unknown>;
+const NEWS = ["SHIFT_NEWS_CHEF_ENABLED", "SHIFT_NEWS_CLIENT_ENABLED"];
+afterEach(() => {
+  for (const name of NEWS) delete flags[name];
+});
+const act = (name: string, input: object) => calls(name.replace(".", "__"), input);
+/** Asks, and gives the one card that came of it. */
+async function askFor(t: TestContext, name: string, input: object) {
+  const claude = planner(t, [act(name, input), says("Klaar.")]);
+  const reply = await send({ text: "Doe het" });
+  const [action] = reply.actions!;
+  /** What the model read when there was no card. */
+  const refused = () => JSON.stringify(claude.requests[1]!.body.messages.at(-1));
+  return { action, refused };
+}
+const lastWords = (reply: Reply) => reply.messages!.map((m) => m.content).join("\n");
+const statusOf = async (id: string) => (await rowOf(id))!.status;
+
+test("five said yes and one of them cannot: four are confirmed, and the fifth is named on the card and after it", async (t) => {
+  await signIn({ role: "owner" });
+  const client = await makeClient({ companyName: "Hotel Noord" });
+  const shift = await friday(client.id, 5);
+  const yes = [];
+  for (const fullName of ["An", "Bo", "Cem", "Dana", "Eva"]) {
+    const chef = await makeChef({ vakniveau: "sous_chef", fullName });
+    yes.push({ chef, placement: await makePlacement({ shiftId: shift.id, chefId: chef.id, status: "accepted" }) });
+  }
+  const cem = yes[2]!;
+  await db.insert(chefAvailability).values({ chefId: cem.chef.id, date: amsterdamCalendarDayUTC(shift.startsAt), available: false });
+
+  const { action } = await askFor(t, "placements.confirm_accepted", { period: "next_week" });
+  const items = action!.card.items!;
+  assert.equal(items.length, 5);
+  assert.deepEqual(items.filter((i) => i.leftOut).map((i) => i.label), ["Cem op vrijdag 22 januari om 17:00 bij Hotel Noord"]);
+  assert.ok(!action!.card.recipients.some((to) => to.includes(cem.chef.email!)));
+  const done = await decide(action!.id, "approve");
+  assert.match(lastWords(done), /4 van 5 gedaan: .*Overgeslagen: Cem op vrijdag/);
+  assert.deepEqual(await Promise.all(yes.map(({ placement }) => statusOf(placement.id))), ["confirmed", "confirmed", "accepted", "confirmed", "confirmed"]);
+});
+
+test("a yes that comes in after the card is not confirmed along", async (t) => {
+  await signIn({ role: "owner" });
+  const { chefs: [jo, sam], shift } = await week();
+  const first = await makePlacement({ shiftId: shift.id, chefId: jo!.id, status: "accepted" });
+  const later = await makePlacement({ shiftId: shift.id, chefId: sam!.id, status: "proposed" });
+  const { action } = await askFor(t, "placements.confirm_accepted", { period: "next_week" });
+  await db.update(placements).set({ status: "accepted" }).where(eq(placements.id, later.id));
+  await decide(action!.id, "approve");
+  assert.deepEqual([await statusOf(first.id), await statusOf(later.id)], ["confirmed", "accepted"]);
+});
+
+/** Daniel said yes, and Jo and Sam are free. */
+async function daniel(status: "confirmed" | "proposed" = "confirmed") {
+  const made = await week();
+  const chef = await makeChef({ vakniveau: "sous_chef", fullName: "Daniel Pit" });
+  return { ...made, chef, placement: await makePlacement({ shiftId: made.shift.id, chefId: chef.id, status }) };
+}
+const marks = async () => (await db.select().from(chefEvents)).map((e) => [e.chefId, e.eventType, (e.payload as { reason?: string }).reason]);
+
+test("'Daniel is ziek, los het op' is one card: off the shift, counted once, and two others asked", async (t) => {
+  for (const name of NEWS) flags[name] = "true";
+  await signIn({ role: "owner" });
+  const { chef, placement, shift, client, chefs: [jo, sam] } = await daniel();
+  const { action } = await askFor(t, "placements.take_off", { placementId: placement.id, reason: "ziek", proposeInstead: [jo!.id, sam!.id] });
+  const { card } = action!;
+  assert.equal(card.risk, "financial");
+  assert.equal(card.lines.find((l) => l.label === "Daarna voorstellen")!.value, "Jo Kok, Sam Pan");
+  assert.match(card.lines.find((l) => l.label === "Reden")!.value, /^ziek\. Dit telt mee/);
+  for (const to of [chef.email!, jo!.email!, sam!.email!, client.email!]) assert.ok(card.recipients.some((r) => r.includes(to)), to);
+  assert.equal(mails.length, 0);
+
+  const done = await decide(action!.id, "approve");
+  assert.equal(await statusOf(placement.id), "cancelled");
+  assert.deepEqual(await marks(), [[chef.id, "shift_cancelled_by_chef", "ziek"]]);
+  const now = await db.select().from(placements).where(eq(placements.shiftId, shift.id));
+  assert.deepEqual(now.filter((p) => p.status === "proposed").map((p) => p.chefId).sort(), [jo!.id, sam!.id].sort());
+  assert.match(lastWords(done), /De chef is van de dienst\..*Jo Kok: Chef voorgesteld.*Sam Pan: Chef voorgesteld/);
+  for (const m of mails) assert.doesNotMatch(m.html, /ziek/i);
+});
+
+test("another reason does not count for the chef, and who hears nothing has to be called", async (t) => {
+  await signIn({ role: "owner" });
+  const { placement } = await daniel();
+  const { action } = await askFor(t, "placements.take_off", { placementId: placement.id, reason: "anders" });
+  assert.match(action!.card.warning!, /Geen bericht voor Daniel Pit en Hotel Noord: bel zelf\./);
+  await decide(action!.id, "approve");
+  assert.deepEqual([await statusOf(placement.id), await marks(), mails.length], ["cancelled", [], 0]);
+});
+
+test("when the chef is off already by the time somebody approves, nobody is asked instead", async (t) => {
+  await signIn({ role: "owner" });
+  const { placement, shift, chefs: [jo] } = await daniel();
+  const { action } = await askFor(t, "placements.take_off", { placementId: placement.id, reason: "ziek", proposeInstead: [jo!.id] });
+  await db.update(placements).set({ status: "cancelled" }).where(eq(placements.id, placement.id));
+  await decide(action!.id, "approve");
+  assert.equal(await db.$count(placements, eq(placements.shiftId, shift.id)), 1);
+  assert.deepEqual([await marks(), mails.length], [[], 0]);
+});
+
+test("somebody who cannot come is no replacement, and an offer that is taken back is no mark for the chef", async (t) => {
+  await signIn({ role: "owner" });
+  const { placement, shift, chefs: [jo] } = await daniel("proposed");
+  await db.insert(chefAvailability).values({ chefId: jo!.id, date: amsterdamCalendarDayUTC(shift.startsAt), available: false });
+  const first = await askFor(t, "placements.take_off", { placementId: placement.id, reason: "ziek", proposeInstead: [jo!.id] });
+  assert.equal(first.action, undefined);
+  assert.match(first.refused(), /Jo Kok kan niet invallen/);
+  const second = await askFor(t, "placements.take_off", { placementId: placement.id, reason: "ziek" });
+  await decide(second.action!.id, "approve");
+  assert.deepEqual([await statusOf(placement.id), await marks()], ["cancelled", []]);
+});
+
+test("a yes or a no on the phone is written down, only for who still had to answer", async (t) => {
+  await signIn({ role: "owner" });
+  const { shift, chefs: [jo, sam] } = await week();
+  const joAsked = await makePlacement({ shiftId: shift.id, chefId: jo!.id, status: "proposed" });
+  const samAsked = await makePlacement({ shiftId: shift.id, chefId: sam!.id, status: "proposed" });
+  for (const [{ id }, answer, status] of [[joAsked, "yes", "accepted"], [samAsked, "no", "rejected"]] as const) {
+    const { action } = await askFor(t, "placements.answer", { placementId: id, answer });
+    await decide(action!.id, "approve");
+    assert.equal(await statusOf(id), status);
+  }
+  const again = await askFor(t, "placements.answer", { placementId: samAsked.id, answer: "yes" });
+  assert.equal(again.action, undefined);
+  assert.match(again.refused(), /wacht niet op een antwoord/);
+});
+
+/* ----- whole shifts ------------------------------------------------------------------- */
+
+const dayTimes = { startsAt: "2027-01-18T17:00", endsAt: "2027-01-19T01:00" };
+const made = async () => (await db.select().from(shifts).orderBy(shifts.startsAt)).map((s) => [s.startsAt.toISOString(), s.endsAt.toISOString(), s.status]);
+
+test("one shift on seven days is one card; a day that is over is left out, and undo takes the others back in silence", async (t) => {
+  await signIn({ role: "owner" });
+  const client = await makeClient({ companyName: "Hotel Noord" });
+  const dates = ["2027-01-10", "2027-01-18", "2027-01-19", "2027-01-20", "2027-01-21", "2027-01-22", "2027-01-23"];
+  const { action } = await askFor(t, "shifts.add", { clientId: client.id, roleNeeded: "sous_chef", ...dayTimes, dates });
+  const { card } = action!;
+  assert.deepEqual([card.title, card.risk, card.items!.length, card.items!.filter((i) => i.leftOut).map((i) => i.label)], ["Nieuwe diensten bij Hotel Noord", "outbound", 7, ["2027-01-10"]]);
+  const done = await decide(action!.id, "approve");
+  assert.match(lastWords(done), /6 van 7 gedaan/);
+  const rows = await made();
+  assert.equal(rows.length, 6);
+  assert.deepEqual(rows[0], ["2027-01-18T16:00:00.000Z", "2027-01-19T00:00:00.000Z", "open"], "the end is on the day after");
+
+  const [first] = await db.select().from(shifts).orderBy(shifts.startsAt);
+  await makePlacement({ shiftId: first!.id, chefId: (await makeChef()).id, status: "proposed" });
+  const back = await undo(button(done));
+  assert.match(back.outcome!, /^Ongedaan gemaakt: 5 diensten\. Niet teruggezet: de dienst van maandag 18 januari om 17:00 bij Hotel Noord is daarna veranderd\.$/);
+  assert.deepEqual((await made()).map(([, , status]) => status), ["open", ...Array(5).fill("cancelled")]);
+  assert.equal(mails.length, 0);
+});
+
+test("a rate of its own asks twice, with the rate card next to it; without one the rate card counts", async (t) => {
+  await signIn({ role: "owner" });
+  const client = await makeClient();
+  const input = { clientId: client.id, roleNeeded: "sous_chef", ...dayTimes };
+  const { action } = await askFor(t, "shifts.add", { ...input, clientRateCents: 4200 });
+  assert.equal(action!.card.risk, "financial");
+  const line = (label: string) => action!.card.lines.find((l) => l.label === label)?.value;
+  assert.match(line("Tarief klant")!, /42,00 per uur/);
+  assert.ok(line("Tariefkaart"));
+  await decide(action!.id, "approve");
+  assert.equal((await db.select().from(shifts))[0]!.clientRateCents, 4200);
+  const plain = await askFor(t, "shifts.add", input);
+  assert.equal(plain.action!.card.risk, "outbound");
+  assert.equal(plain.action!.card.lines.some((l) => l.label === "Tariefkaart"), false);
+  await decide(plain.action!.id, "cancel");
+});
+
+test("cancelling a shift names everybody on it, says who has to be called, and asks twice", async (t) => {
+  flags.SHIFT_NEWS_CHEF_ENABLED = "true";
+  await signIn({ role: "owner" });
+  const { placement, shift, chef, chefs: [jo] } = await daniel();
+  await makePlacement({ shiftId: shift.id, chefId: jo!.id, status: "proposed" });
+  const { action } = await askFor(t, "shifts.cancel", { shiftId: shift.id, reason: "Het feest gaat niet door" });
+  const { card } = action!;
+  assert.equal(card.risk, "financial");
+  assert.match(card.lines.find((l) => l.label === "Chefs")!.value, /Daniel Pit \(bevestigd\), Jo Kok \(/);
+  assert.match(card.warning!, /de klant niet\. Geen bericht voor Hotel Noord: bel zelf\./);
+  const done = await decide(action!.id, "approve");
+  assert.deepEqual([(await db.select().from(shifts))[0]!.status, await statusOf(placement.id)], ["cancelled", "cancelled"]);
+  assert.deepEqual(mails.flatMap((m) => m.to).sort(), [chef.email, jo!.email].sort());
+  assert.match(lastWords(done), /De dienst is geannuleerd\./);
+  const again = await askFor(t, "shifts.cancel", { shiftId: shift.id });
+  assert.match(again.refused(), /al geannuleerd/);
+});
+
+test("closing an emergency runs at once, and opens again with one click unless there is a new one", async (t) => {
+  const me = await signIn({ role: "owner" });
+  const { shift } = await week();
+  const add = async () => (await db.insert(escalations).values({ shiftId: shift.id, kind: "unassigned_soon", reason: "Nog niemand" }).returning())[0]!;
+  const { id } = await add();
+  const close = (outcome: string) => [act("escalations.close", { escalationId: id, outcome }), says("Klaar.")];
+  planner(t, [...close("solved"), ...close("false_alarm")]);
+  const first = await send({ text: "Die spoed is opgelost" });
+  assert.deepEqual([first.actions, await listOpenEscalations()], [[], []]);
+  assert.equal((await undo(button(first))).outcome, "Ongedaan gemaakt: het afsluiten van het spoedgeval.");
+  assert.deepEqual((await listOpenEscalations()).map((e) => [e.id, e.status]), [[id, "open"]]);
+  const [row] = await db.select().from(escalations);
+  assert.deepEqual([row!.resolvedBy, row!.resolvedAt], [null, null]);
+
+  const second = await send({ text: "Toch loos alarm" });
+  assert.equal((await db.select().from(escalations))[0]!.resolvedBy, me.id);
+  await add();
+  assert.equal((await undo(button(second))).status, 409);
+});
+
+test("one chef on one shift: everything that is in the way, and whether a reason would help", async (t) => {
+  await signIn({ role: "owner" });
+  const { shift, chefs: [jo] } = await week();
+  await db.insert(chefAvailability).values({ chefId: jo!.id, date: amsterdamCalendarDayUTC(shift.startsAt), available: false });
+  const claude = planner(t, [act("shifts.suggest_chefs", { shiftId: shift.id, chefId: jo!.id }), says("Nee.")]);
+  await send({ text: "Kan Jo op die dienst?" });
+  assert.match(JSON.stringify(claude.requests[1]!.body.messages.at(-1)), /Jo Kok kan niet: /);
 });

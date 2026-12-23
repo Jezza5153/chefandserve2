@@ -5,7 +5,7 @@
  *
  * Money: this writes no fee and no pay. `cancelled_at` and the planned times stay on the shift.
  */
-import { asc, eq } from "drizzle-orm";
+import { and, asc, eq, ne, sql } from "drizzle-orm";
 
 import { recordAuditCore, stampFromRequest } from "@/lib/audit";
 import { placements, shiftHours, shifts } from "@/lib/db/schema";
@@ -72,4 +72,33 @@ export async function cancelShift(args: {
   const done = await withTx((tx) => cancelShiftIn(tx, { shiftId, reason, audit }));
   if (!done.ok) return done;
   return { ok: true, news: await tellShiftNews("shift_cancelled", { shiftId, placements: done.onShift, reason }) };
+}
+
+/**
+ * Takes a new shift back that was a mistake. Nobody hears it, so only when no chef was ever asked for it
+ * and nobody changed it since. A concept on it goes along.
+ */
+export async function takeShiftBack({ shiftId, actorUserId }: { shiftId: string; actorUserId: string }): Promise<boolean> {
+  const audit = await stampFromRequest({
+    userId: actorUserId,
+    action: "shifts.cancelled",
+    resource: "shifts",
+    resourceId: shiftId,
+    after: { reason: null, takenBack: true },
+  });
+  return withTx(async (tx) => {
+    const [shift] = await tx
+      .select({ status: shifts.status, asMade: sql<boolean>`${shifts.updatedAt} = ${shifts.createdAt}` })
+      .from(shifts)
+      .where(eq(shifts.id, shiftId))
+      .for("update");
+    if (shift?.status !== "open" || !shift.asMade) return false;
+    const asked = await tx
+      .select({ id: placements.id })
+      .from(placements)
+      .where(and(eq(placements.shiftId, shiftId), ne(placements.status, "draft")))
+      .limit(1);
+    if (asked.length > 0) return false;
+    return (await cancelShiftIn(tx, { shiftId, reason: null, audit })).ok;
+  });
 }

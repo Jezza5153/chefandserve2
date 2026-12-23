@@ -81,6 +81,8 @@ export const PLANNING_ANSWERS = {
 export const AGENDA_ANSWERS = {
   "agenda-aangemaakt": { tone: "done", text: "Afspraak toegevoegd aan de agenda." },
   "agenda-afgerond": { tone: "done", text: "Afspraak afgerond." },
+  "agenda-heropend": { tone: "done", text: "Afspraak staat weer open." },
+  "agenda-verzet": { tone: "done", text: "Afspraak verzet." },
   "agenda-geannuleerd": { tone: "done", text: "Afspraak geannuleerd." },
   "agenda-ongewijzigd": { tone: "attention", text: "Er is niets veranderd: de afspraak stond al zo of bestaat niet meer." },
   "agenda-nieuwe-link": {

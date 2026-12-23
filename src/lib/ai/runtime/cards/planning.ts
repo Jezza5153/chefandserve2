@@ -21,11 +21,23 @@ import {
   when,
   whoHears,
 } from "@/lib/ai/runtime/cards/find";
-import { BY_WEEK, conceptAt, type ConceptInput, conceptsIn, NO_CONCEPT, SHIFT_OVER } from "@/lib/ai/tools/acting/planning";
+import {
+  acceptedIn,
+  BY_WEEK,
+  conceptAt,
+  type ConceptInput,
+  conceptsIn,
+  NO_CONCEPT,
+  noYes,
+  SHIFT_OVER,
+  type TakeOffInput,
+} from "@/lib/ai/tools/acting/planning";
 import { mustReadTime } from "@/lib/ai/tools/fields";
 import { namesOf, readShiftChange } from "@/lib/ai/tools/shift-update";
 import { db } from "@/lib/db/client";
 import { chefs, clients, placements, shifts } from "@/lib/db/schema";
+import { countsAgainstChef, DROP_OUT_REASONS } from "@/lib/domain/chef-drops-out";
+import { checkPlacement, type Finding, officeVerdict } from "@/lib/domain/placement-guard";
 import {
   clientDefaults,
   contactInWords,
@@ -39,6 +51,7 @@ import {
 import { takenOffNews } from "@/lib/domain/shift-news";
 import { addDaysToKey, amsterdamDayKey, formatDutchDay, getAmsterdamWeekRange } from "@/lib/dutch-time";
 import { formatShiftRole } from "@/lib/labels";
+import { shiftInWords } from "@/lib/publish-skip-label";
 import { getAmsterdamMonthGrid } from "@/lib/roster-format";
 
 const yesNo = (v: unknown) => (v ? "ja" : "nee");
@@ -149,6 +162,77 @@ export const planningCards = {
       lines: placement.lines,
       recipients,
       warning: `${FINAL} De plek komt weer open.${recipients.length > 0 ? "" : ` ${NOTHING_SENT}`}`,
+    };
+  },
+  "placements.confirm_accepted": async (i: { placementIds?: string[]; period?: Parameters<typeof acceptedIn>[0] }): Promise<Draft> => {
+    const ids = i.placementIds?.length ? [...new Set(i.placementIds)] : await acceptedIn(i.period ?? "this_week");
+    if (ids.length === 0) throw new NoCard("Er is niemand om te bevestigen: geen chef heeft in deze periode ja gezegd.");
+    const items = await Promise.all(
+      ids.map(async (id) => {
+        const { status, chef, shift, client } = await findPlacement(id);
+        const label = `${chef.name} op ${shiftInWords({ client, startsAt: shift.startsAt })}`;
+        if (status !== "accepted") return { label, leftOut: noYes(status) };
+        const { blockers } = officeVerdict((await checkPlacement(db, shift.id, [chef.id])).get(chef.id) ?? [], null);
+        if (blockers.length > 0) return { label, leftOut: blockers.join(", ") };
+        return { label, recipients: [...mailTo(chef.name, chef.email), ...(await clientMail(shift.clientId, client, "shift_confirmed"))] };
+      }),
+    );
+    return { title: "Chefs bevestigen", undo: noUndo("haal de chef van de dienst"), list: { field: "placementIds", values: ids, items } };
+  },
+  "placements.answer": async (i: { placementId: string; answer: "yes" | "no" }): Promise<Draft> => {
+    const placement = await findPlacement(i.placementId);
+    if (placement.status !== "proposed") throw new NoCard("Deze chef wacht niet op een antwoord.");
+    const recipients = i.answer === "no" ? await whoHears("offer_withdrawn", placement) : [];
+    return {
+      title: i.answer === "yes" ? "Vastleggen: de chef komt" : "Vastleggen: de chef komt niet",
+      undo: noUndo(i.answer === "yes" ? "haal de chef van de dienst" : "stel de chef opnieuw voor"),
+      lines: placement.lines,
+      recipients,
+      ...(recipients.length === 0 && { warning: NOTHING_SENT }),
+    };
+  },
+  "placements.take_off": async (i: TakeOffInput): Promise<Draft> => {
+    const placement = await findPlacement(i.placementId);
+    const { status, chef, shift, client, clientUserId, lines } = placement;
+    if (status === "draft") throw new NoCard("Dit is nog een concept. Haal het van het planbord met roster.concept.");
+    const event = takenOffNews(status, i.reason === "no_show");
+    if (!event || status === "completed") throw new NoCard("Deze chef staat niet (meer) op de dienst.");
+    const saidYes = status !== "proposed";
+    const toChef = chefHears(event, status, chef, shift);
+    const toClient = await clientHears(event, client, clientUserId, shift);
+    // Once the shift is over nobody has to be called about it.
+    const call = shift.endsAt <= new Date() ? [] : [
+      ...(toChef.length === 0 && i.reason !== "no_show" ? [chef.name] : []),
+      ...(toClient.length === 0 && saidYes ? [client] : []),
+    ];
+    const instead = [...new Set(i.proposeInstead ?? [])];
+    const found = instead.length > 0 ? await checkPlacement(db, shift.id, instead) : new Map<string, Finding[]>();
+    const next = await Promise.all(
+      instead.map(async (id) => {
+        const person = await findChef(id);
+        // The place of the chef who goes is still taken now.
+        const { blockers } = officeVerdict((found.get(id) ?? []).filter((f) => f.kind !== "full"), null);
+        if (id === chef.id) throw new NoCard(`${chef.name} kan niet voor zichzelf invallen.`);
+        if (blockers.length > 0) throw new NoCard(`${person.name} kan niet invallen: ${blockers.join(", ")}. Kies een ander.`);
+        return person;
+      }),
+    );
+    return {
+      title: "Chef van de dienst halen",
+      undo: noUndo("stel de chef opnieuw voor"),
+      lines: [
+        ...lines,
+        ["Reden", saidYes ? `${DROP_OUT_REASONS[i.reason]}. ${countsAgainstChef(i.reason) ? "Dit telt mee voor hoe betrouwbaar deze chef is." : "Dit telt niet mee voor de chef."}` : null],
+        ["Daarna voorstellen", next.map(({ name }) => name).join(", ")],
+      ],
+      recipients: [
+        ...toChef,
+        ...toClient,
+        ...next.flatMap(({ name, email }) => mailTo(name, email)),
+        ...(next.length > 0 ? await clientMail(shift.clientId, client, "chef_proposed") : []),
+      ],
+      ...(i.note?.trim() && { text: i.note }),
+      warning: `${FINAL} De plek komt weer open.${call.length > 0 ? ` Geen bericht voor ${call.join(" en ")}: bel zelf.` : ""}`,
     };
   },
   "placements.complete": async (i: { placementId: string }): Promise<Draft> => ({

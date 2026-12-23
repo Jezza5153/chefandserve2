@@ -416,6 +416,27 @@ async function closeEscalation(
   return changed ? { ok: true } : { ok: false, error: "wrong_status" };
 }
 
+/** Opens what this person closed again, as it was. False when it changed since, or a new one is open for that shift. */
+export async function reopenEscalation({ escalationId, actorUserId }: { escalationId: string; actorUserId: string }): Promise<boolean> {
+  return withTx(async (tx) => {
+    const reopened = await tx
+      .update(escalations)
+      .set({ status: "open", resolvedBy: null, resolutionNotes: null, replacementPlacementId: null, resolvedAt: null, updatedAt: new Date() })
+      .where(
+        and(
+          eq(escalations.id, escalationId),
+          eq(escalations.resolvedBy, actorUserId),
+          inArray(escalations.status, ["resolved", "stood_down"]),
+          sql`not exists (select 1 from escalations other where other.shift_id = ${escalations.shiftId} and other.kind = ${escalations.kind} and other.status in ('open', 'in_progress'))`,
+        ),
+      )
+      .returning({ id: escalations.id });
+    if (reopened.length === 0) return false;
+    await recordAuditCore({ userId: actorUserId, action: "escalation.reopened", resource: "escalations", resourceId: escalationId }, tx);
+    return true;
+  });
+}
+
 /* ---- read-model for the P4b banner / AI (owner-scoped, no chef/klant PII) ---- */
 
 export type EscalationView = {

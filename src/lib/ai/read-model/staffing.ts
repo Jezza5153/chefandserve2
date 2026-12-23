@@ -18,7 +18,7 @@ import {
   scoreChefForShift,
   type MatchResult,
 } from "@/lib/domain/matching";
-import { rulesInWords } from "@/lib/domain/placement-guard";
+import { checkPlacement, officeVerdict, rulesInWords } from "@/lib/domain/placement-guard";
 import { getPlannerCockpit, type UrgentShift } from "@/lib/domain/planner-intel";
 import { estimateMargin } from "@/lib/domain/travel";
 import { getMoneyAssumptions } from "@/lib/business-settings";
@@ -96,6 +96,17 @@ export async function plannerCockpit(now: Date) {
 
 /** null when the shift doesn't exist — rankChefsForShift throws on a missing shift,
  *  so we guard first and let the tool return a clean "dienst bestaat niet" instead. */
+/** One chef on one shift: everything that stands in the way, and everything worth knowing. Null: one of them is gone. */
+export async function chefOnShift(shiftId: string, chefId: string) {
+  const [[chef], [shift]] = await Promise.all([
+    db.select({ name: chefs.fullName }).from(chefs).where(eq(chefs.id, chefId)),
+    db.select({ id: shifts.id }).from(shifts).where(eq(shifts.id, shiftId)),
+  ]);
+  if (!chef || !shift) return null;
+  const { blockers, warnings, final } = officeVerdict((await checkPlacement(db, shiftId, [chefId])).get(chefId) ?? [], null);
+  return { chefId, chefName: chef.name, kan: blockers.length === 0, staatInDeWeg: blockers, letOp: warnings, redenHelpt: blockers.length > 0 && !final };
+}
+
 export async function suggestChefsForShift(shiftId: string, limit: number, reader: By) {
   const [shift] = await db.select({ clientId: shifts.clientId }).from(shifts).where(eq(shifts.id, shiftId)).limit(1);
   if (!shift) return null;

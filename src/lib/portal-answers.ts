@@ -24,6 +24,7 @@ export function shownAnswer(answers: Record<string, Answer>, query: { ok?: strin
 export const PORTAL_ANSWERS = {
   saved: { tone: "done", text: "Opgeslagen." },
   added: { tone: "done", text: "Toegevoegd. Uitnodigen kan hieronder." },
+  just_changed: { tone: "refused", text: "Niet opgeslagen: iemand anders wijzigde dit net ook. Kijk hoe het nu staat en probeer het opnieuw." },
 
   // The login
   invited: {

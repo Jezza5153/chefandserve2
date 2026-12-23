@@ -204,6 +204,26 @@ export async function createShift(args: CreateShiftArgs): Promise<CreateShiftRes
   };
 }
 
+/** The three notes of a shift, each for its own reader. Whatever is empty is taken off. */
+export async function saveShiftNotes(args: {
+  shiftId: string;
+  set: Record<"notes" | "chefVisibleNotes" | "clientVisibleNotes", string>;
+  actorUserId: string;
+}): Promise<void> {
+  const [notes, chefVisibleNotes, clientVisibleNotes] = [args.set.notes, args.set.chefVisibleNotes, args.set.clientVisibleNotes].map((text) => text.trim() || null);
+  const stamp = await stampFromRequest({
+    userId: args.actorUserId,
+    action: "shifts.update_notes",
+    resource: "shifts",
+    resourceId: args.shiftId,
+    after: { hasChefNote: Boolean(chefVisibleNotes), hasClientNote: Boolean(clientVisibleNotes) },
+  });
+  await withTx(async (tx) => {
+    await tx.update(shifts).set({ notes, chefVisibleNotes, clientVisibleNotes, updatedAt: new Date() }).where(eq(shifts.id, args.shiftId));
+    await recordAuditCore(stamp, tx);
+  });
+}
+
 /* ----- changing one ------------------------------------------------------------------ */
 
 /** For a chef who said yes to the old shift: ask again, or spoken to and fine with the new one. */

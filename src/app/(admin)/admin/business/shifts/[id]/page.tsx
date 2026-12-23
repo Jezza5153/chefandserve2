@@ -5,12 +5,7 @@ import { notFound, redirect } from "next/navigation";
 
 import { db } from "@/lib/db/client";
 import { isImpersonating } from "@/lib/domain/impersonation";
-import {
-  recordAuditCore,
-  recordAuditFromRequest,
-  stampFromRequest,
-} from "@/lib/audit";
-import { withTx } from "@/lib/db/tx";
+import { recordAuditFromRequest } from "@/lib/audit";
 import {
   chefAvailability,
   chefs,
@@ -28,7 +23,7 @@ import { resendClientConfirmation } from "@/lib/domain/placement-confirmation";
 import { checkPlacement, officeVerdict, type Verdict } from "@/lib/domain/placement-guard";
 import { transitionPlacement } from "@/lib/domain/placement-transition";
 import { getChefCards } from "@/lib/domain/chef-cards";
-import { recordChefEvent } from "@/lib/chef-events";
+import { chefDropsOut, isDropOutReason } from "@/lib/domain/chef-drops-out";
 import {
   chefsWithoutLevel,
   type MatchResult,
@@ -39,6 +34,7 @@ import { cancelShift as cancelWholeShift, type CancelShiftRefusal } from "@/lib/
 import { clientDefaults } from "@/lib/domain/shift-defaults";
 import { newsInWords, type ShiftNewsReport } from "@/lib/domain/shift-news";
 import { recomputeShiftStatus } from "@/lib/domain/shift-status";
+import { saveShiftNotes } from "@/lib/domain/shifts";
 import { getProfileCompleteness } from "@/lib/domain/profile-completeness";
 import { beoordeelTarief, getNormVoor } from "@/lib/domain/rate-card";
 import { filledPlaces } from "@/lib/domain/report-definitions";
@@ -423,14 +419,9 @@ export default async function ShiftDetailPage({
     redirect(shiftUrl(id, "proposed"));
   }
 
-  /* ---- DASH-PANIC: "Chef valt uit" — the 09:40 sick call as one motion ---------
-   * Cancels a COMMITTED placement with a captured reason, then lands straight in the
-   * dashboard fill drawer so the replacement search starts immediately. Reuses
-   * transitionPlacement — the same atomic transition (expectedStatus guard, terminal
-   * guard, shift-status recompute in-tx, news to the chef and the client) the AI path uses.
-   * The reason feeds two places: the audit trail always, and chef_events ONLY for ziek/no-show —
-   * "anders" (klant verzette de dienst, fout van ons) must never dent the chef's reliability
-   * score now MATCHING_RELIABILITY is live.
+  /**
+   * A chef who had said yes does not come (`chefDropsOut`). Then straight into the dashboard fill
+   * drawer, so the search for a replacement starts at once.
    */
   async function chefValtUit(formData: FormData) {
     "use server";
@@ -438,48 +429,9 @@ export default async function ShiftDetailPage({
     if (await isImpersonating()) redirect(shiftUrl(id, "viewing-as")); // destructive — never during "Bekijk als"
     const placementId = String(formData.get("placementId") ?? "").trim();
     const reason = String(formData.get("reason") ?? "");
-    const note = String(formData.get("note") ?? "").trim().slice(0, 300);
-    if (!placementId || !["ziek", "no_show", "anders"].includes(reason)) {
-      redirect(shiftUrl(id, "uitval"));
-    }
-
-    const [pl] = await db
-      .select({ chefId: placements.chefId, status: placements.status })
-      .from(placements)
-      .where(eq(placements.id, placementId))
-      .limit(1);
-    if (!pl || !["accepted", "confirmed"].includes(pl.status)) {
-      redirect(shiftUrl(id, "uitval"));
-    }
-
-    const res = await transitionPlacement({
-      placementId,
-      newStatus: "cancelled",
-      actorUserId: session.user.id,
-      // Atomic: if the status moved between our read and this update, it's a clean no-op.
-      expectedStatus: pl!.status as "accepted" | "confirmed",
-      noShow: reason === "no_show",
-    });
-    if (!res.ok || !res.changed) {
-      redirect(shiftUrl(id, "uitval"));
-    }
-
-    await recordAuditFromRequest({
-      userId: session.user.id,
-      action: "placements.chef_valt_uit",
-      resource: "placements",
-      resourceId: placementId,
-      after: { reason, ...(note ? { note } : {}) },
-    });
-    if (reason !== "anders" && pl!.chefId) {
-      await recordChefEvent({
-        chefId: pl!.chefId,
-        eventType: "shift_cancelled_by_chef",
-        entityType: "placement",
-        entityId: placementId,
-        payload: { reason, recordedBy: "office", ...(note ? { note } : {}) },
-      });
-    }
+    if (!placementId || !isDropOutReason(reason)) redirect(shiftUrl(id, "uitval"));
+    const res = await chefDropsOut({ placementId, reason, note: String(formData.get("note") ?? ""), actorUserId: session.user.id });
+    if (!res.ok) redirect(shiftUrl(id, "uitval"));
 
     // Somebody does not know it yet: this page says who, with the way to a replacement next to it.
     if (res.news?.notTold.length) redirect(shiftUrl(id, "chef-off", res.news));
@@ -658,27 +610,11 @@ export default async function ShiftDetailPage({
     const s = await requirePermission("shifts", "write");
     const sid = String(formData.get("shiftId") ?? "").trim();
     if (!sid) return;
-    const notes = String(formData.get("notes") ?? "").trim() || null;
-    const chefVisibleNotes =
-      String(formData.get("chefVisibleNotes") ?? "").trim() || null;
-    const clientVisibleNotes =
-      String(formData.get("clientVisibleNotes") ?? "").trim() || null;
-    const auditBase = await stampFromRequest({
-      userId: s.user.id,
-      action: "shifts.update_notes",
-      resource: "shifts",
-      resourceId: sid,
-      after: {
-        hasChefNote: Boolean(chefVisibleNotes),
-        hasClientNote: Boolean(clientVisibleNotes),
-      },
-    });
-    await withTx(async (tx) => {
-      await tx
-        .update(shifts)
-        .set({ notes, chefVisibleNotes, clientVisibleNotes, updatedAt: new Date() })
-        .where(eq(shifts.id, sid));
-      await recordAuditCore(auditBase, tx);
+    const text = (name: string) => String(formData.get(name) ?? "");
+    await saveShiftNotes({
+      shiftId: sid,
+      set: { notes: text("notes"), chefVisibleNotes: text("chefVisibleNotes"), clientVisibleNotes: text("clientVisibleNotes") },
+      actorUserId: s.user.id,
     });
     redirect(shiftUrl(id, "notes-saved"));
   }

@@ -8,8 +8,8 @@ import { AI_AREAS, env } from "@/lib/env";
 
 export type ActingTools = {
   tools: AnyTool[];
-  /** Names of older tools that a new one does the work of. They go when this area is on. */
-  replaces: string[];
+  /** Older tools, and the new one that does their work. The older ones go when this area is on. */
+  replaces: Record<string, string>;
 };
 
 /** Read with every question, so a setting that changed counts at once. Nothing set: no area at all. */

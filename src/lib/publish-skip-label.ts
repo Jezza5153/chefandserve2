@@ -60,14 +60,14 @@ export function passedOverText(passedOver: PassedOver): string {
 }
 
 /** "vrijdag 8 januari om 18:00 bij Hotel A". */
-export const placeInWords = ({ client, startsAt }: { client: string; startsAt: Date }): string =>
+export const shiftInWords = ({ client, startsAt }: { client: string; startsAt: Date }): string =>
   `${formatDutchDay(startsAt, { weekday: "long", day: "numeric", month: "long" })} om ${formatDutchTime(startsAt)} bij ${client}`;
 
 /** " Leeg: vrijdag 8 januari om 18:00 bij Hotel A, 2 x Sous-chef. Dichtstbij: Sofie (te weinig rust)." Empty without any. */
 export function emptyPlacesText(empty: EmptyPlace[], most = 3): string {
   const lines = empty.slice(0, most).map((place) => {
     const closest = place.closest.map(({ chefName, why }) => `${chefName} (${why})`).join(" en ");
-    return ` Leeg: ${placeInWords(place)}, ${place.open} x ${formatChefRole(place.role)}.${closest && ` Dichtstbij: ${closest}.`}`;
+    return ` Leeg: ${shiftInWords(place)}, ${place.open} x ${formatChefRole(place.role)}.${closest && ` Dichtstbij: ${closest}.`}`;
   });
   const rest = empty.length - lines.length;
   return lines.join("") + (rest > 0 ? ` En nog ${rest} ${rest === 1 ? "dienst" : "diensten"} met een lege plek.` : "");
