@@ -149,7 +149,7 @@ test("client onboarding: the assistant's button stands above the send button", a
     ),
   );
   const send = at("Verstuur onboarding");
-  assert.deepEqual([send.bottom, send.padding], [0, SAFE_AREA]);
+  assert.equal(send.bottom + send.padding, SAFE_AREA);
   assert.ok(at(ASSISTANT).bottom >= ACTION_BAR + SAFE_AREA);
 });
 

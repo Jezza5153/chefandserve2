@@ -3,6 +3,8 @@
 import { useState } from "react";
 
 import { fieldClass } from "@/components/forms/Fields";
+import { SubmitButton } from "@/components/forms/SubmitButton";
+import { TypedForm } from "@/components/forms/TypedForm";
 import { useT } from "@/lib/i18n/LocaleProvider";
 import { REJECT_REASONS } from "@/lib/reject-reasons";
 
@@ -32,7 +34,7 @@ export function RejectWithReason({ placementId, proposedAt, respondAction }: Pro
     );
   }
   return (
-    <form action={respondAction} className="w-full max-w-md space-y-3">
+    <TypedForm action={respondAction} className="w-full max-w-md space-y-3">
       <input type="hidden" name="placementId" value={placementId} />
       <input type="hidden" name="decision" value="rejected" />
       <input type="hidden" name="proposedAt" value={proposedAt} />
@@ -62,13 +64,13 @@ export function RejectWithReason({ placementId, proposedAt, respondAction }: Pro
           className={`${fieldClass} placeholder-ink-500`}
         />
       </label>
-      <div className="flex gap-2">
-        <button
-          type="submit"
-          className="min-h-11 rounded-full bg-red-700 px-5 py-2 font-ui text-[11px] font-medium uppercase tracking-[0.18em] text-white hover:bg-red-800"
+      <div className="flex flex-wrap gap-2">
+        <SubmitButton
+          busyText={t.common.busy}
+          className="rounded-full bg-red-700 px-5 py-2 font-ui text-[11px] font-medium uppercase tracking-[0.18em] text-white hover:bg-red-800"
         >
           {t.shiftDetail.decline.confirmButton}
-        </button>
+        </SubmitButton>
         <button
           type="button"
           onClick={() => setOpen(false)}
@@ -77,6 +79,6 @@ export function RejectWithReason({ placementId, proposedAt, respondAction }: Pro
           {t.shiftDetail.decline.abort}
         </button>
       </div>
-    </form>
+    </TypedForm>
   );
 }

@@ -12,9 +12,11 @@ import { CLIENT_TOOLS } from "@/lib/ai/tools/portal-index";
 import type { ToolContext } from "@/lib/ai/types";
 import { db } from "@/lib/db/client";
 import { clientContacts, emailMessages, notificationPrefs, notifications, shiftHourSurcharges } from "@/lib/db/schema";
+import { correctApprovedHours, currentHours, type HoursChange } from "@/lib/domain/hours-corrections";
+import { env } from "@/lib/env";
 
 import { useDatabase } from "../_support/db";
-import { redirectOf } from "../_support/factories";
+import { redirectOf, signIn } from "../_support/factories";
 import { mails } from "../_support/preload";
 import { actionOn, form, makeWorkedJob, read, textOf } from "./_hours";
 
@@ -169,4 +171,57 @@ test("the client's assistant cannot read what a chef earns", async () => {
       assert.doesNotMatch(answer, pay, tool.name);
     }
   }
+});
+
+/** The office corrects approved hours. */
+async function correct(hoursId: string, change: Partial<HoursChange>, actorUserId: string) {
+  const { startedAt, endedAt, breakMinutes, chefRateCents, clientRateCents, lastCorrectionId } = (await currentHours(hoursId))!;
+  const done = await correctApprovedHours({
+    hoursId, startedAt, endedAt, breakMinutes, chefRateCents, clientRateCents, ...change,
+    reason: "Afspraak met de keuken", basedOn: lastCorrectionId, actorUserId,
+  });
+  assert.ok(done.ok);
+}
+
+test("corrected hours are on the pages of client and chef once they hear of it, each with the own amount", async (t) => {
+  const flags = env as Record<string, unknown>;
+  t.after(() => void (flags.HOURS_CORRECTION_NOTICE_ENABLED = undefined));
+  const job = await makeWorkedJob();
+  await correct(job.hours.id, { endedAt: new Date("2026-10-12T15:30:00Z") }, (await signIn({ role: "owner" })).id);
+  const clientPage = async () => {
+    await job.asClient();
+    return read(await signPage(job.shift.id));
+  };
+  const chefPage = async () => {
+    await job.asChef();
+    return read(await ChefHoursFormPage({ params: Promise.resolve({ placementId: job.placement.id }), searchParams: Promise.resolve({}) }));
+  };
+  for (const page of [await clientPage(), await chefPage()]) {
+    assert.match(page, /10:00.{1,5}18:00/);
+    assert.doesNotMatch(page, /gecorrigeerd|17:30/);
+  }
+
+  flags.HOURS_CORRECTION_NOTICE_ENABLED = "true";
+  const client = await clientPage();
+  assert.match(client, /Deze uren zijn gecorrigeerd nadat ze waren goedgekeurd\. Klopt er iets niet\? Bel .*Gewerkt 10:00 – 17:30 .*Bedrag excl\. btw € 337,50/);
+  assert.doesNotMatch(client, /360,00|210,00|224,00|keuken/);
+  const chef = await chefPage();
+  assert.match(chef, /Klopt het niet\? Bel \+?\d/);
+  assert.match(chef, /17:30/);
+  assert.match(chef, /€ 210,00/);
+  assert.doesNotMatch(chef, /224,00|337,50|360,00|keuken/);
+});
+
+test("a correction of only the price of the client stays off the page of the chef", async (t) => {
+  const flags = env as Record<string, unknown>;
+  t.after(() => void (flags.HOURS_CORRECTION_NOTICE_ENABLED = undefined));
+  flags.HOURS_CORRECTION_NOTICE_ENABLED = "true";
+  const job = await makeWorkedJob();
+  await correct(job.hours.id, { clientRateCents: 5_000 }, (await signIn({ role: "owner" })).id);
+  await job.asChef();
+  const chef = read(await ChefHoursFormPage({ params: Promise.resolve({ placementId: job.placement.id }), searchParams: Promise.resolve({}) }));
+  assert.match(chef, /€ 224,00/);
+  assert.doesNotMatch(chef, /gecorrigeerd/);
+  await job.asClient();
+  assert.match(read(await signPage(job.shift.id)), /gecorrigeerd.*€ 400,00/);
 });

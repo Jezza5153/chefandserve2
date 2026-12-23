@@ -8,10 +8,11 @@ import { FileUploader } from "@/components/forms/FileUploader";
 import { validateForm } from "@/lib/forms/validation";
 import type { FieldDTO, FormDTO, FormSubmitValue } from "@/lib/forms/types";
 
+import { fileArrived, savedIdDay } from "../documenten/actions";
 import { requestOnboardingUpload, saveDraftAction, submitOnboardingAction } from "./actions";
 import type { OnboardingInitial } from "@/lib/domain/onboarding";
 
-const INPUT = `${fieldClass} min-h-11 placeholder-ink-500`;
+const INPUT = `${fieldClass} placeholder-ink-500`;
 
 /** Without a connection the form stays, with everything filled in. The way to the login page goes on. */
 function notSent(e: unknown): { ok: false; error: string } {
@@ -84,13 +85,29 @@ export function OnboardingWizard({
     if (firstKey) document.getElementById(`field-${firstKey}`)?.scrollIntoView({ behavior: "smooth", block: "center" });
   }
 
+  /** A file counts once the server has seen it. */
+  async function countFiles() {
+    if (Object.values(files).some((f) => f.documentId)) await fileArrived().catch(() => undefined);
+  }
+
+  /** The office read the last day from the ID itself: another day typed here is not saved. */
+  async function dayNotSaved(): Promise<string> {
+    const day = fields.find((f) => f.systemKey === "chef.id_expires_at");
+    if (!day || !values[day.key]) return "";
+    const saved = await savedIdDay().catch(() => null);
+    if (!saved || saved === values[day.key]) return "";
+    setValue(day.key, saved);
+    return " De einddatum van je ID is niet aangepast: het kantoor heeft je ID al gecontroleerd. Heb je een nieuw ID? Stuur dan een kopie.";
+  }
+
   function handleSave() {
     setFlash(null);
     startTransition(async () => {
+      await countFiles();
       const res = await saveDraftAction(values).catch(notSent);
       if (res.ok) {
         setErrors({});
-        setFlash({ kind: "ok", msg: "Concept opgeslagen. Je kunt later verder." });
+        setFlash({ kind: "ok", msg: `Concept opgeslagen. Je kunt later verder.${await dayNotSaved()}` });
       } else if ("fieldErrors" in res && res.fieldErrors) {
         setErrors(res.fieldErrors);
         setFlash({ kind: "err", msg: "Sommige ingevulde velden kloppen nog niet." });
@@ -111,11 +128,12 @@ export function OnboardingWizard({
       return;
     }
     startTransition(async () => {
+      await countFiles();
       const res = await submitOnboardingAction(values).catch(notSent);
       if (res.ok) {
         setDone(true);
         setErrors({});
-        setFlash({ kind: "ok", msg: "Onboarding ingediend — bedankt! Maarten neemt het over." });
+        setFlash({ kind: "ok", msg: `Onboarding ingediend — bedankt! Maarten neemt het over.${await dayNotSaved()}` });
         window.scrollTo({ top: 0, behavior: "smooth" });
       } else if ("fieldErrors" in res && res.fieldErrors) {
         setErrors(res.fieldErrors);
@@ -160,6 +178,7 @@ export function OnboardingWizard({
 
       {flash ? (
         <p
+          role={flash.kind === "ok" ? "status" : "alert"}
           className={`mt-4 rounded border px-4 py-2 text-sm ${
             flash.kind === "ok"
               ? "border-emerald-200 bg-emerald-50 text-emerald-800"
@@ -197,7 +216,7 @@ export function OnboardingWizard({
               type="button"
               onClick={handleSave}
               disabled={pending}
-              className="rounded-full border border-ink-200 bg-white px-5 py-2 font-ui text-[11px] font-medium uppercase tracking-[0.18em] text-ink-700 hover:border-burgundy/40 disabled:opacity-50"
+              className="min-h-11 rounded-full border border-ink-200 bg-white px-5 py-2 font-ui text-[11px] font-medium uppercase tracking-[0.18em] text-ink-700 hover:border-burgundy/40 disabled:opacity-50"
             >
               Bewaar concept
             </button>
@@ -205,7 +224,7 @@ export function OnboardingWizard({
               type="button"
               onClick={handleSubmit}
               disabled={pending}
-              className="rounded-full bg-burgundy px-6 py-2 font-ui text-[11px] font-medium uppercase tracking-[0.18em] text-white hover:bg-burgundy-900 disabled:opacity-50"
+              className="min-h-11 rounded-full bg-burgundy px-6 py-2 font-ui text-[11px] font-medium uppercase tracking-[0.18em] text-white hover:bg-burgundy-900 disabled:opacity-50"
             >
               {pending ? "Bezig…" : "Verstuur onboarding"}
             </button>
@@ -250,9 +269,10 @@ export function OnboardingWizard({
               requestUpload={(a) => requestOnboardingUpload(field.id, a)}
               currentFilename={files[field.key]?.filename ?? null}
               disabled={readOnly || !r2Configured}
-              onUploaded={(documentId, filename) =>
-                setFiles((s) => ({ ...s, [field.key]: { documentId, filename } }))
-              }
+              onUploaded={(documentId, filename) => {
+                setFiles((s) => ({ ...s, [field.key]: { documentId, filename } }));
+                void fileArrived().catch(() => undefined);
+              }}
             />
           </div>
           {errEl}
@@ -275,7 +295,7 @@ export function OnboardingWizard({
                 type="button"
                 disabled={readOnly}
                 onClick={() => setValue(field.key, opt.v)}
-                className={`rounded-full px-4 py-1.5 font-ui text-[11px] font-medium uppercase tracking-[0.15em] ${
+                className={`min-h-11 rounded-full px-4 py-1.5 font-ui text-[11px] font-medium uppercase tracking-[0.15em] ${
                   value === opt.v
                     ? "bg-burgundy text-white"
                     : "border border-ink-200 bg-white text-ink-700 hover:border-burgundy/40"

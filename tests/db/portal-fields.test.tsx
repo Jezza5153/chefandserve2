@@ -113,7 +113,7 @@ const wizard = {
 };
 
 test("the chef's forms", async () => {
-  await chefLogin({ employmentType: "zzp" });
+  await chefLogin({ employmentType: "both" });
   await check("invoices", await FacturenPage(query()), 5);
   await check("declarations", await DeclaratiesPage(query()), 5);
   await check("documents", <ChefDocUploader requestUpload={never} />, 1);

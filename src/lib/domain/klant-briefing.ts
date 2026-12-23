@@ -139,20 +139,6 @@ export async function getKlantBriefing(clientId: string): Promise<KlantBriefing 
   return r ?? null;
 }
 
-/** Anything filled in at all? Surfaces use this to stay quiet rather than show four dashes. */
-export function heeftBriefing(b: KlantBriefing | null): boolean {
-  return !!b && Object.values(b).some((v) => !!v?.trim());
-}
-
-/** As chef-facing lines, in the order someone reads them before leaving home. */
-export function briefingRegels(b: KlantBriefing | null): { label: string; tekst: string }[] {
-  if (!b) return [];
-  const volgorde: BriefingVeld[] = ["arrivalInstructions", "parkingInfo", "dressCodeDefault", "bringAlong"];
-  return volgorde
-    .filter((v) => b[v]?.trim())
-    .map((v) => ({ label: BRIEFING_CHEF_LABEL[v], tekst: b[v]!.trim() }));
-}
-
 export async function setKlantBriefingVeld(clientId: string, veld: BriefingVeld, waarde: string | null): Promise<void> {
   await db
     .update(clients)

@@ -8,7 +8,7 @@ import { renderToStaticMarkup } from "react-dom/server";
 import ChefShiftDetailPage from "@/app/(chef)/chef/shifts/[placementId]/page";
 import { RejectWithReason } from "@/app/(chef)/chef/shifts/[placementId]/RejectWithReason";
 import { db } from "@/lib/db/client";
-import { placements, shiftHours, shiftSignals } from "@/lib/db/schema";
+import { chefClientPrefs, placements, shiftHours, shiftSignals } from "@/lib/db/schema";
 import { completePlacement } from "@/lib/domain/hours-admin";
 import { BRIEFING_CHEF_LABEL } from "@/lib/domain/klant-briefing";
 import { env } from "@/lib/env";
@@ -20,6 +20,7 @@ import { useDatabase } from "../_support/db";
 import { makeChef, makeClient, makeJob, makePlacement, makeShift, redirectOf, signIn } from "../_support/factories";
 import { cookieJar } from "../_support/preload";
 import { actionOf, chefLogin, words } from "./_chef-portal";
+import { actionOn } from "./_hours";
 
 useDatabase();
 
@@ -222,8 +223,31 @@ test("a yes from a page with the old offer does not count, and the chef reads wh
   assert.match(words(renderToStaticMarkup(await open({ error: "changed" }))), /Je antwoord telt nog niet: de dienst is net gewijzigd/);
 
   const typed = renderToStaticMarkup(await open()).match(/name="proposedAt" value="([^"]+)"/)![1]!;
-  assert.equal(await send(typed), "/chef");
+  assert.equal(await send(typed), "/chef?accepted=1");
   assert.equal((await db.select().from(placements))[0]!.status, "accepted");
+});
+
+test("a chef says how he likes a client only for one he said yes to, whatever the form sends along", async () => {
+  const { chef } = await chefLogin();
+  const [client, elsewhere] = [await makeClient(), await makeClient()];
+  const shift = await makeShift({ clientId: client.id });
+  const mine = await makePlacement({ shiftId: shift.id, chefId: chef.id, status: "confirmed" });
+  const other = await makePlacement({ shiftId: shift.id, chefId: (await makeChef()).id, status: "confirmed" });
+  const page = await ChefShiftDetailPage({ params: Promise.resolve({ placementId: mine.id }), searchParams: Promise.resolve({}) });
+  const press = (placementId: string, pref = "favourite") => {
+    const data = new FormData();
+    for (const [name, value] of Object.entries({ placementId, pref, clientId: elsewhere.id })) data.set(name, value);
+    return redirectOf(actionOn(page, "setClientPref")(data));
+  };
+  const stored = async () => (await db.select().from(chefClientPrefs)).map((p) => [p.chefId, p.clientId, p.pref]);
+
+  assert.equal(await press(other.id), "/chef?gone=1");
+  assert.deepEqual(await stored(), []);
+  assert.equal(await press(mine.id), `/chef/shifts/${mine.id}?ok=pref`);
+  assert.deepEqual(await stored(), [[chef.id, client.id, "favourite"]]);
+  await db.update(placements).set({ status: "proposed" }).where(eq(placements.id, mine.id));
+  assert.equal(await press(mine.id, "none"), "/chef?gone=1");
+  assert.equal((await stored()).length, 1);
 });
 
 test("saying no can be hit with a thumb", () => {

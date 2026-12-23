@@ -21,6 +21,8 @@ import { and, asc, eq, inArray } from "drizzle-orm";
 import Link from "next/link";
 import { notFound, redirect } from "next/navigation";
 
+import { CallOffice } from "@/components/CallOffice";
+import { SubmitButton } from "@/components/forms/SubmitButton";
 import { HumanStatusBadge } from "@/components/hours/HumanStatusBadge";
 import { RejectForm } from "./RejectForm";
 import { TrustTimeline } from "@/components/hours/TrustTimeline";
@@ -32,6 +34,7 @@ import {
   shiftHours,
   shifts,
 } from "@/lib/db/schema";
+import { correctedHoursOf } from "@/lib/domain/hours-corrections";
 import { clientSurchargeCents } from "@/lib/domain/surcharges";
 import { formatDutchDay, formatDutchTime } from "@/lib/dutch-time";
 import { sendEmail } from "@/lib/email";
@@ -83,7 +86,7 @@ async function sign(formData: FormData) {
   "use server";
   const { client, session } = await requireClientSelf();
   const hoursId = String(formData.get("hoursId") ?? "");
-  if (!hoursId) return;
+  if (!hoursId) redirect(`/client/shifts/${formData.get("shiftId")}/hours?error=stale`);
 
   // Atomic — only flip if currently 'submitted' AND owned by this client.
   const updated = await db
@@ -226,7 +229,7 @@ async function reject(formData: FormData) {
   const reason = String(formData.get("clientNotes") ?? "").trim();
   const shiftIdFromForm = String(formData.get("shiftId") ?? "");
 
-  if (!hoursId) return;
+  if (!hoursId) redirect(`/client/shifts/${shiftIdFromForm}/hours?error=stale`);
   if (reason.length < 5) {
     redirect(`/client/shifts/${shiftIdFromForm}/hours?error=reason-required&row=${hoursId}`);
   }
@@ -392,7 +395,8 @@ export default async function ClientHoursPage({
         ]),
       ),
     )
-    .orderBy(asc(chefs.fullName));
+    .orderBy(asc(chefs.fullName), shiftHours.id);
+  const corrected = await correctedHoursOf(rows.map(({ h }) => h.id), "clientCents");
 
   const flashOk =
     sp.ok === "signed"
@@ -404,7 +408,7 @@ export default async function ClientHoursPage({
     sp.error === "reason-required"
       ? "Geef een reden (minimaal 5 tekens) waarom je de uren niet goedkeurt."
       : sp.error === "stale"
-        ? "De uren zijn in de tussentijd al verwerkt — vernieuw de pagina."
+        ? "Er is niets verstuurd: deze uren zijn in de tussentijd al verwerkt. Hieronder zie je hoe ze nu staan."
         : null;
 
   return (
@@ -430,12 +434,12 @@ export default async function ClientHoursPage({
       </p>
 
       {flashOk ? (
-        <p className="mt-6 rounded border border-emerald-200 bg-emerald-50 px-4 py-3 text-sm text-emerald-800">
+        <p role="status" className="mt-6 rounded border border-emerald-200 bg-emerald-50 px-4 py-3 text-sm text-emerald-800">
           {flashOk}
         </p>
       ) : null}
       {flashErr ? (
-        <p className="mt-6 rounded border border-burgundy/30 bg-burgundy/5 px-4 py-3 text-sm text-burgundy">
+        <p role="alert" className="mt-6 rounded border border-burgundy/30 bg-burgundy/5 px-4 py-3 text-sm text-burgundy">
           {flashErr}
         </p>
       ) : null}
@@ -454,9 +458,14 @@ export default async function ClientHoursPage({
         <ul className="mt-10 space-y-6">
           {rows.map(({ h, chefName, surchargeCents }) => {
             const isPending = h.status === "submitted";
-            const amount = h.clientRateCents
-              ? formatEuro(computeChefAmountCents(h.workedMinutes, h.clientRateCents) + surchargeCents)
-              : "Nog niet bekend";
+            const now = corrected.get(h.id);
+            const worked = now ?? h;
+            const surcharge = now?.clientSurchargeCents ?? surchargeCents;
+            const amount = now
+              ? formatEuro(now.clientCents)
+              : h.clientRateCents
+                ? formatEuro(computeChefAmountCents(h.workedMinutes, h.clientRateCents) + surchargeCents)
+                : "Nog niet bekend";
             const focusReject = sp.row === h.id && sp.error === "reason-required";
             return (
               <li
@@ -475,11 +484,23 @@ export default async function ClientHoursPage({
 
                 {/* Receipt */}
                 <div className="mt-5 rounded-lg border border-ink-200 bg-bg-gray p-4 text-sm">
-                  <Row label="Ingevuld" value={`${formatDutchTime(h.startedAt)} – ${formatDutchTime(h.endedAt)}`} />
-                  <Row label="Pauze" value={`${h.breakMinutes} minuten`} />
-                  <Row label="Totaal" value={formatWorkedMinutes(h.workedMinutes)} bold />
+                  {now ? (
+                    <p className="mb-2 text-sm text-ink-900">
+                      Deze uren zijn gecorrigeerd nadat ze waren goedgekeurd. Klopt er iets niet? <CallOffice />
+                    </p>
+                  ) : null}
+                  {worked.workedMinutes === 0 ? null : (
+                    <>
+                      <Row
+                        label={now ? "Gewerkt" : "Ingevuld"}
+                        value={`${formatDutchTime(worked.startedAt)} – ${formatDutchTime(worked.endedAt)}`}
+                      />
+                      <Row label="Pauze" value={`${worked.breakMinutes} minuten`} />
+                    </>
+                  )}
+                  <Row label="Totaal" value={formatWorkedMinutes(worked.workedMinutes)} bold />
                   <Row label="Bedrag excl. btw" value={amount} />
-                  {surchargeCents ? <Row label="Waarvan toeslag" value={formatEuro(surchargeCents)} /> : null}
+                  {surcharge ? <Row label="Waarvan toeslag" value={formatEuro(surcharge)} /> : null}
                   {h.chefNotes ? (
                     <p className="mt-3 rounded border border-ink-200 bg-white px-3 py-2 text-xs italic text-ink-700">
                       Chef-notitie: {h.chefNotes}
@@ -498,12 +519,9 @@ export default async function ClientHoursPage({
                     <form action={sign}>
                       <input type="hidden" name="hoursId" value={h.id} />
                       <input type="hidden" name="shiftId" value={shiftId} />
-                      <button
-                        type="submit"
-                        className="min-h-11 rounded-full bg-emerald-600 px-6 py-3 font-ui text-[11px] font-medium uppercase tracking-[0.18em] text-white hover:bg-emerald-700"
-                      >
+                      <SubmitButton className="rounded-full bg-emerald-600 px-6 py-3 font-ui text-[11px] font-medium uppercase tracking-[0.18em] text-white hover:bg-emerald-700">
                         ✓ Akkoord
-                      </button>
+                      </SubmitButton>
                     </form>
                     <RejectForm
                       hoursId={h.id}

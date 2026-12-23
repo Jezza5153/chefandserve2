@@ -9,7 +9,9 @@
 
 import { useEffect, useRef, useState } from "react";
 
-import { fieldClass } from "@/components/forms/Fields";
+import { btnClass, fieldClass } from "@/components/forms/Fields";
+import { SubmitButton } from "@/components/forms/SubmitButton";
+import { TypedForm } from "@/components/forms/TypedForm";
 
 type Props = {
   hoursId: string;
@@ -51,7 +53,7 @@ export function RejectForm({
   }
 
   return (
-    <form action={rejectAction} className="w-full max-w-md space-y-3">
+    <TypedForm action={rejectAction} className="w-full max-w-md space-y-3">
       <input type="hidden" name="hoursId" value={hoursId} />
       <input type="hidden" name="shiftId" value={shiftId} />
       <label className="block">
@@ -72,12 +74,7 @@ export function RejectForm({
         De chef krijgt jouw toelichting per mail en kan de uren aanpassen.
       </p>
       <div className="flex flex-wrap gap-2">
-        <button
-          type="submit"
-          className="min-h-11 rounded-full bg-burgundy px-5 py-2.5 font-ui text-[11px] font-medium uppercase tracking-[0.18em] text-white hover:bg-burgundy-900"
-        >
-          Stuur terug naar chef
-        </button>
+        <SubmitButton className={btnClass}>Stuur terug naar chef</SubmitButton>
         <button
           type="button"
           onClick={() => setOpen(false)}
@@ -86,6 +83,6 @@ export function RejectForm({
           Annuleer
         </button>
       </div>
-    </form>
+    </TypedForm>
   );
 }

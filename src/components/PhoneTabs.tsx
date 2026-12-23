@@ -15,21 +15,18 @@ export type TabItem = { label: string; href: string; icon: IconName; count?: { n
  *     The bar is 56 px high plus the strip of the phone itself: the layout says so in `--bottom-nav`.
  *   - `md+`: a row of pills with every page.
  *
- * `home` is the first page: every other address starts with it. `bar={false}` is for a page with a
- * bar of its own at the bottom: on a phone it then has no menu.
+ * `home` is the first page: every other address starts with it.
  */
 export function PhoneTabs({
   home,
   primary,
   more,
   words,
-  bar = true,
 }: {
   home: string;
   primary: TabItem[];
   more: TabItem[];
   words: { more: string; moreMenu: string; close: string };
-  bar?: boolean;
 }) {
   const pathname = usePathname();
   const menu = useRef<HTMLDialogElement>(null);
@@ -40,27 +37,23 @@ export function PhoneTabs({
   const label = (text: string) => <span className="-mx-1.5 hyphens-auto [overflow-wrap:anywhere]">{text}</span>;
   const color = (active: boolean, other: string) => (active ? "text-burgundy" : other);
 
-  const pills = (
-    <nav className="mt-4 hidden flex-wrap gap-1 md:flex">
-      {[...primary, ...more].map((n) => (
-        <Link
-          key={n.href}
-          href={n.href}
-          aria-current={current(n)}
-          className={`rounded-full px-3 py-1.5 font-ui text-[11px] font-medium uppercase tracking-[0.15em] ${
-            isActive(n) ? "bg-burgundy/10 text-burgundy" : "text-ink-700 hover:bg-burgundy/10 hover:text-burgundy"
-          }`}
-        >
-          {n.label}
-          <Count of={n} className="ml-1.5" />
-        </Link>
-      ))}
-    </nav>
-  );
-  if (!bar) return pills;
   return (
     <>
-      {pills}
+      <nav className="mt-4 hidden flex-wrap gap-1 md:flex">
+        {[...primary, ...more].map((n) => (
+          <Link
+            key={n.href}
+            href={n.href}
+            aria-current={current(n)}
+            className={`rounded-full px-3 py-1.5 font-ui text-[11px] font-medium uppercase tracking-[0.15em] ${
+              isActive(n) ? "bg-burgundy/10 text-burgundy" : "text-ink-700 hover:bg-burgundy/10 hover:text-burgundy"
+            }`}
+          >
+            {n.label}
+            <Count of={n} className="ml-1.5" />
+          </Link>
+        ))}
+      </nav>
       <nav className="fixed inset-x-0 bottom-0 z-40 border-t border-ink-200 bg-white pb-[env(safe-area-inset-bottom)] md:hidden">
         <div className="mx-auto flex max-w-3xl items-stretch">
           {primary.map((n) => (

@@ -15,12 +15,17 @@
  * of the portal, see `requireAuth`. There it is a card below the page that cannot be
  * dismissed, so a privacy request and logging out stay within reach.
  *
+ * Somebody who just took the agreement back reads that on the privacy page, and is not asked again on
+ * top of it: the modal waits for another page, the card becomes one line with a button.
+ *
  * Under "Bekijk als" nobody can agree, so it only explains that. It stays below the
  * banner (z-50) and the "Stop" button there is part of the Tab order.
  */
 
-import { useEffect, useRef, useState, useSyncExternalStore } from "react";
+import { usePathname } from "next/navigation";
+import { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
 
+import { SubmitButton } from "@/components/forms/SubmitButton";
 import { safeNextPath } from "@/lib/safe-next";
 
 type Props = {
@@ -36,7 +41,30 @@ const never = () => () => {};
 
 export function ConsentGate(props: Props) {
   const viewingAs = useSyncExternalStore(never, () => Boolean(stopButton()), () => false);
+  const onPrivacyPage = /^\/(chef|client)\/privacy$/.test(usePathname() ?? "");
+  const [takenBack, setTakenBack] = useState(false);
+  useLayoutEffect(() => {
+    // The line of `ConsentWithdrawal`.
+    setTakenBack(onPrivacyPage && document.getElementById("agreement-taken-back") !== null);
+  }, [onPrivacyPage]);
+
+  if (onPrivacyPage && !props.enforce) return null;
+  if (takenBack && !viewingAs) return <AgreeAgain open={() => setTakenBack(false)} />;
   return <ConsentWindow {...props} viewingAs={viewingAs} />;
+}
+
+function AgreeAgain({ open }: { open: () => void }) {
+  return (
+    <div className="sticky bottom-[var(--bottom-nav,0px)] z-[45] flex justify-center border-t border-ink-200 bg-white px-4 py-2">
+      <button
+        type="button"
+        onClick={open}
+        className="min-h-11 rounded-full border border-burgundy/40 bg-white px-5 py-2 font-ui text-[11px] font-medium uppercase tracking-[0.18em] text-burgundy hover:bg-burgundy/5"
+      >
+        Weer akkoord geven
+      </button>
+    </div>
+  );
 }
 
 /** Where Tab goes from `current`, going round. From elsewhere: the first, or the last with Shift. */
@@ -134,12 +162,9 @@ export function ConsentWindow({
 
         <form action={accept} className="mt-5 flex flex-wrap gap-2">
           {viewingAs ? null : (
-            <button
-              type="submit"
-              className="rounded-full bg-burgundy px-6 py-3 font-ui text-[11px] font-medium uppercase tracking-[0.18em] text-white hover:bg-burgundy-900"
-            >
+            <SubmitButton className="rounded-full bg-burgundy px-6 py-3 font-ui text-[11px] font-medium uppercase tracking-[0.18em] text-white hover:bg-burgundy-900">
               Akkoord en doorgaan
-            </button>
+            </SubmitButton>
           )}
           <a
             href={privacyHref}

@@ -22,7 +22,7 @@ import { LocaleProvider } from "@/lib/i18n/LocaleProvider";
 import { requireAuth } from "@/lib/permissions";
 
 export const metadata: Metadata = {
-  title: { default: "Chef portal", template: "%s · Chef & Serve" },
+  title: { default: "Chefportaal", template: "%s · Chef & Serve" },
   robots: { index: false, follow: false },
   manifest: "/manifest.webmanifest",
   appleWebApp: { capable: true, statusBarStyle: "default", title: "Chef & Serve" },

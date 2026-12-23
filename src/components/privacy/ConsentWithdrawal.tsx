@@ -91,7 +91,8 @@ export async function ConsentWithdrawal({
       {!consent ? (
         <p className="mt-2 text-sm text-ink-700">{t.none}</p>
       ) : !consent.agreed ? (
-        <p role="status" className="mt-2 text-sm text-ink-900">
+        // `ConsentGate` looks for this line.
+        <p id="agreement-taken-back" role="status" className="mt-2 text-sm text-ink-900">
           {t.taken(day!)} {isConsentEnforced() ? t.staysClosed : null}
         </p>
       ) : (

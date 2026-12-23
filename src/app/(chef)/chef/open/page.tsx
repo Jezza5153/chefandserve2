@@ -5,14 +5,15 @@
  */
 import { eq } from "drizzle-orm";
 import Link from "next/link";
-import { revalidatePath } from "next/cache";
 import { redirect } from "next/navigation";
 
 import { fieldClass } from "@/components/forms/Fields";
+import { SubmitButton } from "@/components/forms/SubmitButton";
+import { TypedForm } from "@/components/forms/TypedForm";
 import { db } from "@/lib/db/client";
 import { chefs } from "@/lib/db/schema";
 import { meetsLevel } from "@/lib/domain/chef-level";
-import { checkPlacement, checkPlacements, standsInTheWay, type FindingKind } from "@/lib/domain/placement-guard";
+import { checkPlacements, standsInTheWay } from "@/lib/domain/placement-guard";
 import {
   askAboutOpenShift,
   chefOpenShiftsEnabled,
@@ -24,10 +25,10 @@ import {
 } from "@/lib/domain/shift-interests";
 import { formatDutchRange } from "@/lib/dutch-time";
 import { formatEuro } from "@/lib/hours-labels";
-import { formatChefRole } from "@/lib/labels";
 import { getI18n } from "@/lib/i18n/server";
 import { fill, INTL_TAG } from "@/lib/i18n/locales";
 import { type Dict } from "@/lib/i18n/get-dict";
+import { lineIn, roleIn } from "@/lib/i18n/in-words";
 import { requireAuth } from "@/lib/permissions";
 
 export const metadata = { title: "Open diensten" };
@@ -54,38 +55,14 @@ function formatKm(km: number): string {
   return km < 10 ? `~${km.toFixed(0)} km` : `~${Math.round(km)} km`;
 }
 
-type ClaimText = keyof Dict["shifts"]["claim"];
-
-/** What the chef reads about something in the way. Never the label: that one is for the office. */
-function claimText(kind: FindingKind): ClaimText {
-  switch (kind) {
-    case "overlap":
-      return "conflict";
-    case "away":
-      return "blocked";
-    case "client_blocked":
-      return "klant_blocked";
-    case "papers":
-      return "documents";
-    case "full":
-    case "level":
-      return kind;
-    default:
-      return "working_time";
-  }
-}
-
 async function interestAction(fd: FormData) {
   "use server";
   const session = await requireAuth();
   const chef = await db.query.chefs.findFirst({ where: eq(chefs.userId, session.user.id) });
   const shiftId = String(fd.get("shiftId") ?? "");
   if (!chef || !shiftId) return;
-  // The list leaves these out, but it may have been open for a while.
-  const block = (await checkPlacement(db, shiftId, [chef.id])).get(chef.id)?.find(standsInTheWay);
-  if (block) redirect(`/chef/open?claim=${claimText(block.kind)}`);
-  await expressInterest({ chefId: chef.id, shiftId });
-  revalidatePath("/chef/open");
+  const res = await expressInterest({ chefId: chef.id, shiftId });
+  redirect(`/chef/open?${res.ok ? "ok=interested" : `claim=${res.reason}`}`);
 }
 
 async function withdrawAction(fd: FormData) {
@@ -95,7 +72,7 @@ async function withdrawAction(fd: FormData) {
   const shiftId = String(fd.get("shiftId") ?? "");
   if (!chef || !shiftId) return;
   await withdrawInterest({ chefId: chef.id, shiftId });
-  revalidatePath("/chef/open");
+  redirect("/chef/open?ok=withdrawn");
 }
 
 async function askAction(fd: FormData) {
@@ -104,9 +81,14 @@ async function askAction(fd: FormData) {
   const chef = await db.query.chefs.findFirst({ where: eq(chefs.userId, session.user.id) });
   const shiftId = String(fd.get("shiftId") ?? "");
   const question = String(fd.get("question") ?? "");
-  if (!chef || !shiftId || !question.trim()) return;
-  await askAboutOpenShift({ chefId: chef.id, shiftId, question });
-  revalidatePath("/chef/open");
+  if (!chef || !shiftId) return;
+  const sent =
+    question.trim() !== "" &&
+    (await askAboutOpenShift({ chefId: chef.id, shiftId, question }).then(
+      () => true,
+      () => false,
+    ));
+  redirect(`/chef/open?${sent ? "ok=asked" : "error=ask"}`);
 }
 
 async function claimAction(fd: FormData) {
@@ -118,7 +100,7 @@ async function claimAction(fd: FormData) {
   const result = await claimEmergencyShift({ chefId: chef.id, shiftId });
   if (result.ok) {
     // Confirmed — straight to the shift so they see address + contact.
-    redirect(`/chef/shifts/${result.placementId}`);
+    redirect(`/chef/shifts/${result.placementId}?ok=claimed`);
   }
   // Failed (full/conflict/blocked/…) — back to the list with a reason banner.
   redirect(`/chef/open?claim=${result.reason}`);
@@ -127,16 +109,17 @@ async function claimAction(fd: FormData) {
 export default async function ChefOpenShiftsPage({
   searchParams,
 }: {
-  searchParams: Promise<{ claim?: string }>;
+  searchParams: Promise<{ claim?: string; ok?: string; error?: string }>;
 }) {
   const session = await requireAuth("/chef/open");
   const { locale, dict: t } = await getI18n();
   const chef = await db.query.chefs.findFirst({ where: eq(chefs.userId, session.user.id) });
   const emergencyOn = emergencyClaimEnabled();
-  const claimReason = (await searchParams).claim ?? "";
-  const claimError = claimReason
-    ? t.shifts.claim[claimReason as ClaimText] ?? null
-    : null;
+  const sp = await searchParams;
+  const oneOf = (words: Record<string, string>, key: string | undefined) =>
+    key && Object.hasOwn(words, key) ? words[key] : null;
+  const done = oneOf(t.shifts.ok, sp.ok);
+  const refusal = oneOf(t.shifts.claim, sp.claim) ?? (sp.error === "ask" ? t.shifts.askFailed : null);
 
   if (!chefOpenShiftsEnabled() || !chef) {
     return (
@@ -166,11 +149,16 @@ export default async function ChefOpenShiftsPage({
         {emergencyOn ? t.shifts.openIntroEmergency : ""}
       </p>
 
-      {claimError && (
-        <p className="mt-4 rounded-lg border border-burgundy/30 bg-burgundy/5 px-4 py-3 text-sm text-burgundy">
-          {claimError}
+      {done ? (
+        <p role="status" className="mt-4 rounded-lg border border-emerald-200 bg-emerald-50 px-4 py-3 text-sm text-emerald-800">
+          {done}
         </p>
-      )}
+      ) : null}
+      {refusal ? (
+        <p role="alert" className="mt-4 rounded-lg border border-burgundy/30 bg-burgundy/5 px-4 py-3 text-sm text-burgundy">
+          {refusal}
+        </p>
+      ) : null}
 
       <div className="mt-6 space-y-3">
         {open.length === 0 ? (
@@ -194,7 +182,7 @@ export default async function ChefOpenShiftsPage({
                   <div className="min-w-0">
                     <div className="flex flex-wrap items-center gap-2">
                       <p className="font-ui text-[11px] uppercase tracking-[0.18em] text-burgundy">
-                        {formatChefRole(s.role)}
+                        {roleIn(t, s.role)}
                       </p>
                       {claimable && (
                         <span className="rounded-full bg-burgundy px-2 py-0.5 font-ui text-[10px] font-semibold uppercase tracking-[0.12em] text-white">
@@ -252,7 +240,7 @@ export default async function ChefOpenShiftsPage({
 
                     {s.reasons.length > 0 && (
                       <details className="mt-2">
-                        <summary className="cursor-pointer font-ui text-[11px] font-medium text-burgundy">
+                        <summary className="flex min-h-11 cursor-pointer items-center font-ui text-[11px] font-medium text-burgundy">
                           {t.shifts.whyShift}
                         </summary>
                         <ul className="mt-1.5 flex flex-wrap gap-1">
@@ -261,7 +249,7 @@ export default async function ChefOpenShiftsPage({
                               key={r}
                               className="rounded-full bg-emerald-50 px-2 py-0.5 text-[10px] text-emerald-800"
                             >
-                              {r}
+                              {lineIn(locale, r)}
                             </li>
                           ))}
                         </ul>
@@ -274,10 +262,10 @@ export default async function ChefOpenShiftsPage({
 
                     {/* CHEF-PR1 — interesse, maar ik heb een vraag */}
                     <details className="mt-2">
-                      <summary className="cursor-pointer font-ui text-[11px] font-medium text-ink-600">
+                      <summary className="flex min-h-11 cursor-pointer items-center font-ui text-[11px] font-medium text-ink-600">
                         {t.shifts.questionSummary}
                       </summary>
-                      <form action={askAction} className="mt-1.5 flex flex-col gap-1.5 sm:flex-row">
+                      <TypedForm action={askAction} className="mt-1.5 flex flex-col gap-1.5 sm:flex-row">
                         <input type="hidden" name="shiftId" value={s.shiftId} />
                         <input
                           type="text"
@@ -287,33 +275,45 @@ export default async function ChefOpenShiftsPage({
                           placeholder={t.shifts.questionPlaceholder}
                           className={fieldClass}
                         />
-                        <button className="shrink-0 rounded-full border border-ink-300 bg-white px-3 py-1.5 font-ui text-[10px] font-medium uppercase tracking-[0.12em] text-ink-700 hover:bg-bg-gray">
+                        <SubmitButton
+                          busyText={t.common.busy}
+                          className="shrink-0 rounded-full border border-ink-300 bg-white px-4 py-1.5 font-ui text-[10px] font-medium uppercase tracking-[0.12em] text-ink-700 hover:bg-bg-gray"
+                        >
                           {t.shifts.sendToMaarten}
-                        </button>
-                      </form>
+                        </SubmitButton>
+                      </TypedForm>
                     </details>
                   </div>
 
                   {claimable ? (
                     <form action={claimAction} className="shrink-0">
                       <input type="hidden" name="shiftId" value={s.shiftId} />
-                      <button className="rounded-full bg-burgundy px-4 py-2 font-ui text-[10px] font-medium uppercase tracking-[0.15em] text-white hover:bg-burgundy/90">
+                      <SubmitButton
+                        busyText={t.common.busy}
+                        className="rounded-full bg-burgundy px-4 py-2 font-ui text-[10px] font-medium uppercase tracking-[0.15em] text-white hover:bg-burgundy/90"
+                      >
                         {t.shifts.acceptNow}
-                      </button>
+                      </SubmitButton>
                     </form>
                   ) : s.interested ? (
                     <form action={withdrawAction} className="shrink-0">
                       <input type="hidden" name="shiftId" value={s.shiftId} />
-                      <button className="rounded-full border border-burgundy bg-burgundy/10 px-4 py-2 font-ui text-[10px] font-medium uppercase tracking-[0.15em] text-burgundy">
+                      <SubmitButton
+                        busyText={t.common.busy}
+                        className="rounded-full border border-burgundy bg-burgundy/10 px-4 py-2 font-ui text-[10px] font-medium uppercase tracking-[0.15em] text-burgundy"
+                      >
                         {t.shifts.withdrawInterest}
-                      </button>
+                      </SubmitButton>
                     </form>
                   ) : (
                     <form action={interestAction} className="shrink-0">
                       <input type="hidden" name="shiftId" value={s.shiftId} />
-                      <button className="rounded-full bg-burgundy px-4 py-2 font-ui text-[10px] font-medium uppercase tracking-[0.15em] text-white hover:bg-burgundy/90">
+                      <SubmitButton
+                        busyText={t.common.busy}
+                        className="rounded-full bg-burgundy px-4 py-2 font-ui text-[10px] font-medium uppercase tracking-[0.15em] text-white hover:bg-burgundy/90"
+                      >
                         {t.shifts.expressInterest}
-                      </button>
+                      </SubmitButton>
                     </form>
                   )}
                 </div>

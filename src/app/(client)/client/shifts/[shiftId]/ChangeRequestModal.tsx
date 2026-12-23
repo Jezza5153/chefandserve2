@@ -2,8 +2,7 @@
 
 /**
  * ChangeRequestModal — klant requests a change to an existing shift
- * (PR-KLANT-2). Inline expanding panel (not a true overlay) so it works with
- * a plain server-action form. Posts kind='change' + topic + reason.
+ * (PR-KLANT-2). Inline expanding panel (not a true overlay). Posts kind='change' + topic + reason.
  *
  * Copy never implies the change is automatic — chefs are committed, so this
  * is a request Chef & Serve coordinates.
@@ -11,7 +10,9 @@
 
 import { useRef, useState } from "react";
 
-import { fieldClass } from "@/components/forms/Fields";
+import { btnClass, fieldClass } from "@/components/forms/Fields";
+import { SubmitButton } from "@/components/forms/SubmitButton";
+import { TypedForm } from "@/components/forms/TypedForm";
 import { SHIFT_CHANGE_TOPICS } from "@/lib/client-shift-labels";
 
 export function ChangeRequestModal({
@@ -45,69 +46,65 @@ export function ChangeRequestModal({
         Wijziging aanvragen
       </button>
 
-      <form
+      <div
         id="change-request-form"
         hidden={!open}
-        action={action}
         className="mt-3 w-full rounded-lg border border-ink-200 bg-white p-4"
       >
-        <input type="hidden" name="kind" value="change" />
-        <p className="font-ui text-[10px] uppercase tracking-[0.18em] text-burgundy">
-          Wat wil je wijzigen?
-        </p>
-        <div className="mt-2">
-          {Object.entries(SHIFT_CHANGE_TOPICS).map(([value, label], i) => (
-            <label key={value} className="flex min-h-11 items-center gap-2 text-sm text-ink-900">
-              <input
-                type="radio"
-                name="topic"
-                value={value}
-                defaultChecked={i === 0}
-                className="accent-burgundy"
-              />
-              {label}
-            </label>
-          ))}
-        </div>
+        <TypedForm action={action}>
+          <input type="hidden" name="kind" value="change" />
+          <p className="font-ui text-[10px] uppercase tracking-[0.18em] text-burgundy">
+            Wat wil je wijzigen?
+          </p>
+          <div className="mt-2">
+            {Object.entries(SHIFT_CHANGE_TOPICS).map(([value, label], i) => (
+              <label key={value} className="flex min-h-11 items-center gap-2 text-sm text-ink-900">
+                <input
+                  type="radio"
+                  name="topic"
+                  value={value}
+                  defaultChecked={i === 0}
+                  className="accent-burgundy"
+                />
+                {label}
+              </label>
+            ))}
+          </div>
 
-        <label className="mt-3 block">
-          <span className="mb-1 block text-xs text-ink-500">
-            Reden / context (min 5 tekens)
-          </span>
-          <textarea
-            name="reason"
-            rows={3}
-            required
-            minLength={5}
-            placeholder="Bijv. ‘evenement verschoven naar zaterdag’ of ‘we hebben 2 koks nodig i.p.v. 1’"
-            className={`${fieldClass} placeholder-ink-500`}
-          />
-        </label>
+          <label className="mt-3 block">
+            <span className="mb-1 block text-xs text-ink-500">
+              Reden / context (min 5 tekens)
+            </span>
+            <textarea
+              name="reason"
+              rows={3}
+              required
+              minLength={5}
+              placeholder="Bijv. ‘evenement verschoven naar zaterdag’ of ‘we hebben 2 koks nodig i.p.v. 1’"
+              className={`${fieldClass} placeholder-ink-500`}
+            />
+          </label>
 
-        <p className="mt-2 text-xs text-ink-500">
-          Wij koppelen z.s.m. terug. De chef is al ingepland, dus we stemmen
-          de wijziging samen af.
-        </p>
+          <p className="mt-2 text-xs text-ink-500">
+            Wij koppelen z.s.m. terug. De chef is al ingepland, dus we stemmen
+            de wijziging samen af.
+          </p>
 
-        <div className="mt-3 flex flex-wrap gap-2">
-          <button
-            type="submit"
-            className="min-h-11 rounded-full bg-burgundy px-5 py-2 font-ui text-[11px] font-medium uppercase tracking-[0.18em] text-white hover:bg-burgundy-900"
-          >
-            Verzoek versturen
-          </button>
-          <button
-            type="button"
-            onClick={() => {
-              setOpen(false);
-              opener.current?.focus();
-            }}
-            className="min-h-11 rounded-full border border-ink-200 bg-white px-5 py-2 font-ui text-[11px] font-medium uppercase tracking-[0.18em] text-ink-700 hover:bg-bg-gray"
-          >
-            Terug, niets wijzigen
-          </button>
-        </div>
-      </form>
+          <div className="mt-3 flex flex-wrap gap-2">
+            <SubmitButton className={btnClass}>Verzoek versturen</SubmitButton>
+            <button
+              type="button"
+              onClick={() => {
+                setOpen(false);
+                opener.current?.focus();
+              }}
+              className="min-h-11 rounded-full border border-ink-200 bg-white px-5 py-2 font-ui text-[11px] font-medium uppercase tracking-[0.18em] text-ink-700 hover:bg-bg-gray"
+            >
+              Terug, niets wijzigen
+            </button>
+          </div>
+        </TypedForm>
+      </div>
     </>
   );
 }

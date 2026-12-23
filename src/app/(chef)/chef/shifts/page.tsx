@@ -9,10 +9,10 @@ import {
   shifts,
 } from "@/lib/db/schema";
 import { formatDutchRange } from "@/lib/dutch-time";
-import { formatShiftRole } from "@/lib/labels";
 import { getI18n } from "@/lib/i18n/server";
 import { INTL_TAG } from "@/lib/i18n/locales";
 import { type Dict } from "@/lib/i18n/get-dict";
+import { roleIn } from "@/lib/i18n/in-words";
 import { requireAuth } from "@/lib/permissions";
 
 export const metadata = { title: "Mijn shifts" };
@@ -61,7 +61,7 @@ export default async function ChefShiftsPage() {
                 <div className="flex flex-wrap items-start justify-between gap-3">
                   <div className="min-w-0">
                     <h3 className="font-serif text-base text-ink-900">
-                      {formatShiftRole(shift.roleNeeded)} · {clientName}
+                      {roleIn(t, shift.roleNeeded)} · {clientName}
                     </h3>
                     <p className="mt-0.5 text-xs text-ink-500">
                       {formatDutchRange(shift.startsAt, shift.endsAt, undefined, INTL_TAG[locale])}

@@ -1,7 +1,5 @@
 "use client";
 
-import { usePathname } from "next/navigation";
-
 import { PhoneTabs, type TabItem } from "@/components/PhoneTabs";
 
 const MORE: TabItem[] = [
@@ -33,8 +31,6 @@ export function ClientNav({ toSign }: { toSign: number }) {
       home="/client"
       primary={primary}
       more={MORE}
-      // The onboarding has a bar of its own there, with the button to send it.
-      bar={usePathname() !== "/client/onboarding"}
       words={{ more: "Meer", moreMenu: "Meer menu", close: "Sluiten" }}
     />
   );

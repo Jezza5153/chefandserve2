@@ -4,13 +4,13 @@
  * PR-CHEF-5 additions:
  *   - Cancel-shift flow with severity tiers (safe / caution / urgent)
  *   - Urgent tier shows "Bel Maarten" tel: CTA
- *   - Contact card with klant phone + Google Maps route + WhatsApp link
+ *   - Contact card: who to ask for on the day itself, Google Maps route, WhatsApp link
  *   - Rejection reason (<details> reveal) on the Niet beschikbaar button
  *
  * Accept, decline and cancel live in src/lib/domain/chef-response.ts.
  */
 
-import { and, eq, isNull } from "drizzle-orm";
+import { and, eq, inArray, isNull } from "drizzle-orm";
 import Link from "next/link";
 import { notFound, redirect } from "next/navigation";
 
@@ -20,8 +20,10 @@ import { RejectWithReason } from "./RejectWithReason";
 import { ShiftSignals } from "./ShiftSignals";
 import { CallOffice } from "@/components/CallOffice";
 import { OfflineCopy, OfflineNotice } from "@/components/chef/OfflineCopy";
+import { SubmitButton } from "@/components/forms/SubmitButton";
 import { arrivalTrustEnabled } from "@/lib/domain/arrival";
 import { shiftAddress } from "@/lib/domain/chef-today";
+import { onsiteContact } from "@/lib/domain/onsite-contact";
 import { changedTerms, termsFor, whenInFull, type ChangedTerm } from "@/lib/domain/shift-changes";
 import {
   asShiftSignalKind,
@@ -32,7 +34,6 @@ import {
   asChefClientPref,
   getChefClientPref,
   setChefClientPref,
-  CHEF_CLIENT_PREF_OPTIONS,
 } from "@/lib/domain/chef-client-prefs";
 import { db } from "@/lib/db/client";
 import {
@@ -45,12 +46,13 @@ import { recordAuditFromRequest } from "@/lib/audit";
 import { tierForShift, asCancelReason } from "@/lib/cancellation-severity";
 import { formatDutchDateTime, formatDutchDay, formatDutchStamp } from "@/lib/dutch-time";
 import { formatEuro } from "@/lib/hours-labels";
-import { formatShiftRole, formatSegment } from "@/lib/labels";
+import { formatSegment } from "@/lib/labels";
 import { answerOffer, cancelPlacementByChef, type ChefCancelResult, type OfferResult } from "@/lib/domain/chef-response";
 import { listVisibleComments } from "@/lib/domain/comments";
 import { getI18n } from "@/lib/i18n/server";
 import { fill, INTL_TAG } from "@/lib/i18n/locales";
 import { type Dict } from "@/lib/i18n/get-dict";
+import { roleIn } from "@/lib/i18n/in-words";
 import { requireAuth } from "@/lib/permissions";
 import { whatsAppLink } from "@/lib/phone";
 
@@ -58,6 +60,9 @@ export const metadata = { title: "Shift" };
 
 /** Why a button here did nothing. "not-found" is no shift of this chef: that goes back to the dashboard. */
 type Refusal = Exclude<Extract<OfferResult | ChefCancelResult, { ok: false }>["error"], "not-found">;
+
+/** The chef said yes and did not go back on it, also when the work is done. */
+const SAID_YES: (typeof placements.$inferSelect)["status"][] = ["accepted", "confirmed", "completed"];
 
 /* -------- server action: accept or reject ---------------------------- */
 
@@ -80,7 +85,7 @@ async function respond(formData: FormData) {
   if (!result.ok && result.error !== "not-found") {
     redirect(`/chef/shifts/${placementId}?error=${result.error}`);
   }
-  redirect("/chef");
+  redirect(`/chef?${!result.ok ? "gone" : answer === "accepted" ? "accepted" : "declined"}=1`);
 }
 
 /* -------- server action: cancel after acceptance --------------------- */
@@ -98,7 +103,7 @@ async function cancel(formData: FormData) {
   if (!result.ok && result.error !== "not-found") {
     redirect(`/chef/shifts/${placementId}?error=${result.error}`);
   }
-  redirect(result.ok ? "/chef?cancelled=1" : "/chef");
+  redirect(result.ok ? "/chef?cancelled=1" : "/chef?gone=1");
 }
 
 /* -------- server action: post-shift return-thumb (PR-INTEL-P5) -------- */
@@ -138,7 +143,7 @@ async function recordReturnSignal(formData: FormData) {
     after: { returnSignal: signal === "up" },
   });
 
-  redirect(`/chef/shifts/${placementId}`);
+  redirect(`/chef/shifts/${placementId}?ok=return`);
 }
 
 /* -------- server action: in-shift status signal (CHEF-PR3) ----------- */
@@ -165,16 +170,26 @@ async function setClientPref(formData: FormData) {
   "use server";
   const session = await requireAuth();
   const placementId = String(formData.get("placementId") ?? "");
-  const clientId = String(formData.get("clientId") ?? "");
   const raw = String(formData.get("pref") ?? "");
   const pref = raw === "none" ? null : asChefClientPref(raw);
-  if (!placementId || !clientId || (raw !== "none" && pref === null)) {
+  if (!placementId || (raw !== "none" && pref === null)) {
     redirect(`/chef/shifts/${placementId}`);
   }
-  // Auth IS the lookup — only the owning chef may set their own preference.
-  const chef = await db.query.chefs.findFirst({ where: eq(chefs.userId, session.user.id) });
-  if (!chef) redirect("/chef");
-  await setChefClientPref({ chefId: chef.id, clientId, pref });
+  // Auth IS the lookup: the client is the one of a shift this chef said yes to, never one from the form.
+  const [mine] = await db
+    .select({ chefId: placements.chefId, clientId: shifts.clientId })
+    .from(placements)
+    .innerJoin(chefs, eq(chefs.id, placements.chefId))
+    .innerJoin(shifts, eq(shifts.id, placements.shiftId))
+    .where(
+      and(
+        eq(placements.id, placementId),
+        eq(chefs.userId, session.user.id),
+        inArray(placements.status, SAID_YES),
+      ),
+    );
+  if (!mine) redirect("/chef?gone=1");
+  await setChefClientPref({ ...mine, pref });
   redirect(`/chef/shifts/${placementId}?ok=pref`);
 }
 
@@ -263,6 +278,13 @@ export default async function ChefShiftDetailPage({
     "working-time": t.shiftDetail.errWorkingTime,
   };
   const errorMsg = sp.error && Object.hasOwn(errors, sp.error) ? errors[sp.error as Refusal] : null;
+  const answers = {
+    signal: t.shiftDetail.signalSuccess,
+    pref: t.shiftDetail.prefSaved,
+    return: t.shiftDetail.returnThanks,
+    claimed: t.shifts.ok.claimed,
+  };
+  const okMsg = sp.ok && Object.hasOwn(answers, sp.ok) ? answers[sp.ok as keyof typeof answers] : null;
 
   const now = new Date();
   const live = sp.offline !== "1";
@@ -283,9 +305,14 @@ export default async function ChefShiftDetailPage({
         ).filter((term) => live || term.what !== "rate")
       : [];
   const practicalLabels = t.shiftDetail.practicalLines;
+  // Who to ask for and where to report: null until the chef has said yes.
+  const contact = await onsiteContact(placement.id);
   const practical = (Object.keys(practicalLabels) as (keyof typeof practicalLabels)[]).flatMap((field) => {
-    // What this shift asks somebody to wear goes before what the client asks for in general.
-    const text = (field === "dressCodeDefault" && shift.dressCode?.trim()) || client?.[field]?.trim();
+    const text =
+      field === "arrivalInstructions"
+        ? contact?.arrival
+        : // What this shift asks somebody to wear goes before what the client asks for in general.
+          (field === "dressCodeDefault" && shift.dressCode?.trim()) || client?.[field]?.trim();
     return text ? [{ label: practicalLabels[field], text }] : [];
   });
   // Saying yes is no longer possible: say why, and leave only "niet beschikbaar".
@@ -304,12 +331,12 @@ export default async function ChefShiftDetailPage({
   // (shift ended + they were committed). The answer feeds match.intel.
   const isPastWorked =
     new Date(shift.endsAt).getTime() < Date.now() &&
-    ["accepted", "confirmed", "completed"].includes(placement.status);
+    SAID_YES.includes(placement.status);
 
   // CHEF-PR1: the chef can set a preference for THIS klant once they've engaged
   // (accepted/confirmed/completed). Feeds matching (soft, flag-gated).
   const canSetClientPref =
-    !!chef && !!client && ["accepted", "confirmed", "completed"].includes(placement.status);
+    !!chef && !!client && SAID_YES.includes(placement.status);
   const clientPref = canSetClientPref ? await getChefClientPref(chef!.id, client!.id) : null;
 
   return (
@@ -345,7 +372,7 @@ export default async function ChefShiftDetailPage({
         )}
       </div>
       <h1 className="mt-2 font-serif text-3xl text-ink-900 md:text-4xl">
-        {formatShiftRole(shift.roleNeeded)}
+        {roleIn(t, shift.roleNeeded)}
         {shift.segment && (
           <span className="ml-2 text-ink-500">· {formatSegment(shift.segment)}</span>
         )}
@@ -357,8 +384,13 @@ export default async function ChefShiftDetailPage({
           {t.shiftDetail.errSignal} <CallOffice locale={locale} />
         </p>
       ) : null}
+      {okMsg ? (
+        <p role="status" className="mt-4 rounded-lg border border-emerald-200 bg-emerald-50 px-4 py-2 text-sm text-emerald-800">
+          {okMsg}
+        </p>
+      ) : null}
       {errorMsg && errorMsg !== offerClosed ? (
-        <p className="mt-4 rounded border border-burgundy/30 bg-burgundy/5 px-4 py-2 text-sm text-burgundy">
+        <p role="alert" className="mt-4 rounded border border-burgundy/30 bg-burgundy/5 px-4 py-2 text-sm text-burgundy">
           {errorMsg}
         </p>
       ) : null}
@@ -474,11 +506,10 @@ export default async function ChefShiftDetailPage({
         </section>
       )}
 
-      {/* Contact card — only when accepted/confirmed (chef has earned the contact) */}
       {client && ["accepted", "confirmed"].includes(placement.status) && (
         <ContactCard
-          name={client.contactName ?? client.companyName}
-          phone={client.phone}
+          name={contact?.name ?? client.companyName}
+          phone={contact?.phone ?? null}
           address={address}
           t={t}
         />
@@ -503,14 +534,7 @@ export default async function ChefShiftDetailPage({
         shiftSignalsEnabled() &&
         ["accepted", "confirmed"].includes(placement.status) &&
         new Date(shift.endsAt).getTime() > Date.now() && (
-          <>
-            {sp.ok === "signal" ? (
-              <p className="mt-8 rounded-lg border border-emerald-200 bg-emerald-50 px-4 py-2 text-sm text-emerald-800">
-                {t.shiftDetail.signalSuccess}
-              </p>
-            ) : null}
-            <ShiftSignals placementId={placement.id} recordAction={recordSignal} />
-          </>
+          <ShiftSignals placementId={placement.id} recordAction={recordSignal} />
         )}
 
       {/* Decision form (proposed only) */}
@@ -524,12 +548,12 @@ export default async function ChefShiftDetailPage({
                 <input type="hidden" name="placementId" value={placement.id} />
                 <input type="hidden" name="decision" value="accepted" />
                 <input type="hidden" name="proposedAt" value={placement.proposedAt.toISOString()} />
-                <button
-                  type="submit"
+                <SubmitButton
+                  busyText={t.common.busy}
                   className={`${PILL} bg-emerald-600 text-white hover:bg-emerald-700`}
                 >
                   {t.shiftDetail.acceptYes}
-                </button>
+                </SubmitButton>
               </form>
             )}
             <RejectWithReason
@@ -539,7 +563,9 @@ export default async function ChefShiftDetailPage({
             />
           </div>
           {offerClosed ? null : (
-            <p className="mt-3 text-xs leading-relaxed text-ink-500">{t.shiftDetail.acceptanceWarning}</p>
+            <p className="mt-3 text-xs leading-relaxed text-ink-600">
+              {t.shiftDetail.afterYes} {t.shiftDetail.acceptanceWarning}
+            </p>
           )}
         </section>
       ) : (
@@ -576,7 +602,6 @@ export default async function ChefShiftDetailPage({
       {live && canSetClientPref && client ? (
         <ClientPrefSection
           placementId={placement.id}
-          clientId={client.id}
           clientName={client.companyName}
           current={clientPref}
           action={setClientPref}
@@ -665,26 +690,19 @@ function WhatChanged({ changed, t }: { changed: ChangedTerm[]; t: Dict }) {
 
 function ClientPrefSection({
   placementId,
-  clientId,
   clientName,
   current,
   action,
   t,
 }: {
   placementId: string;
-  clientId: string;
   clientName: string;
   current: string | null;
   action: (formData: FormData) => Promise<void>;
   t: Dict;
 }) {
   // One-tap option buttons (each its own form); the active one is highlighted.
-  // CHEF_CLIENT_PREF_OPTIONS labels come from the domain (still NL) — a deeper
-  // locale-aware-helpers pass; only "Geen voorkeur" + the chrome are localised here.
-  const opts: { key: string; label: string }[] = [
-    { key: "none", label: t.shiftDetail.clientPrefNone },
-    ...CHEF_CLIENT_PREF_OPTIONS,
-  ];
+  const opts = Object.entries({ none: t.shiftDetail.clientPrefNone, ...t.shiftDetail.clientPrefs });
   return (
     <section className="mt-8 rounded-lg border border-ink-200 bg-white p-5">
       <h2 className="font-serif text-xl text-ink-900">
@@ -692,17 +710,17 @@ function ClientPrefSection({
       </h2>
       <p className="mt-1 text-sm text-ink-700">{t.shiftDetail.clientPrefSubtext}</p>
       <div className="mt-3 flex flex-wrap gap-2">
-        {opts.map((o) => {
-          const active = (current ?? "none") === o.key;
-          const danger = o.key === "block";
+        {opts.map(([key, label]) => {
+          const active = (current ?? "none") === key;
+          const danger = key === "block";
           return (
-            <form action={action} key={o.key}>
+            <form action={action} key={key}>
               <input type="hidden" name="placementId" value={placementId} />
-              <input type="hidden" name="clientId" value={clientId} />
-              <input type="hidden" name="pref" value={o.key} />
-              <button
-                type="submit"
-                className={`inline-flex min-h-11 items-center rounded-full px-4 py-2 text-xs font-medium ${
+              <input type="hidden" name="pref" value={key} />
+              <SubmitButton
+                busyText={t.common.busy}
+                aria-pressed={active}
+                className={`inline-flex items-center rounded-full px-4 py-2 text-xs font-medium ${
                   active
                     ? danger
                       ? "bg-burgundy text-white"
@@ -710,8 +728,8 @@ function ClientPrefSection({
                     : "border border-ink-200 bg-white text-ink-700 hover:bg-bg-gray"
                 }`}
               >
-                {o.label}
-              </button>
+                {label}
+              </SubmitButton>
             </form>
           );
         })}
@@ -739,8 +757,9 @@ function ReturnSignalSection({
         <form action={action}>
           <input type="hidden" name="placementId" value={placementId} />
           <input type="hidden" name="signal" value="up" />
-          <button
-            type="submit"
+          <SubmitButton
+            busyText={t.common.busy}
+            aria-pressed={current === true}
             className={`${PILL} ${
               current === true
                 ? "bg-emerald-600 text-white"
@@ -748,13 +767,14 @@ function ReturnSignalSection({
             }`}
           >
             {t.shiftDetail.returnYes}
-          </button>
+          </SubmitButton>
         </form>
         <form action={action}>
           <input type="hidden" name="placementId" value={placementId} />
           <input type="hidden" name="signal" value="down" />
-          <button
-            type="submit"
+          <SubmitButton
+            busyText={t.common.busy}
+            aria-pressed={current === false}
             className={`${PILL} ${
               current === false
                 ? "bg-burgundy text-white"
@@ -762,7 +782,7 @@ function ReturnSignalSection({
             }`}
           >
             {t.shiftDetail.returnNo}
-          </button>
+          </SubmitButton>
         </form>
       </div>
       {current !== null && (

@@ -71,12 +71,12 @@ for (const { load, opener, back, send } of forms) {
     const closed = html(Form);
     const id = closed.match(/aria-controls="([^"]+)"/)?.[1];
     assert.match(closed, /aria-expanded="false"/);
-    assert.match(closed, new RegExp(`<form id="${id}" hidden=""`));
+    assert.match(closed, new RegExp(`<div id="${id}" hidden=""`));
 
     assert.ok(click(screen(Form), opener));
     const opened = html(Form);
     assert.match(opened, /aria-expanded="true"/);
-    assert.match(opened, new RegExp(`<form id="${id}" class=`));
+    assert.match(opened, new RegExp(`<div id="${id}" class=`));
 
     assert.ok(click(screen(Form), back));
     assert.equal(html(Form), closed);

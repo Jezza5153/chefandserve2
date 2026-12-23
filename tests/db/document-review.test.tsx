@@ -7,6 +7,7 @@ import { afterEach, test, type TestContext } from "node:test";
 import { eq } from "drizzle-orm";
 
 import ChefPage from "@/app/(admin)/admin/business/chefs/[id]/page";
+import ChefDocumentsPage from "@/app/(chef)/chef/documenten/page";
 import ChefProfilePage from "@/app/(chef)/chef/profile/page";
 import ChefProfileCompleetPage from "@/app/(chef)/chef/profile/compleet/page";
 import { chefOnboardingStatus, sweepChefOnboarding } from "@/lib/ai/read-model/onboarding";
@@ -14,9 +15,11 @@ import { chefDocumentsForAi, expiringDocumentsForAi } from "@/lib/ai/read-model/
 import { db } from "@/lib/db/client";
 import { auditLog, chefDocuments, chefs, notifications, profileDataRequests } from "@/lib/db/schema";
 import {
+  countArrivedFiles,
   deleteOwnChefDocument,
   listChefDocuments,
   reopenChefDocument,
+  replacedByNewer,
   requestChefDocumentUpload,
   reviewChefDocument,
   type DocumentVerdict,
@@ -352,8 +355,11 @@ test("a question for the ID closes once both sides are there, or the passport is
   const date = await question("ID-kopie", "ID-vervaldatum");
   const file = { chefId: chef.id, uploadedBy: user.id, filename: "p.pdf", mimeType: "application/pdf", sizeBytes: 9 };
   await requestChefDocumentUpload({ ...file, type: "id_copy_front" });
+  await countArrivedFiles(chef.id);
   assert.equal(await state(copy), "sent", "the back is still missing");
   await requestChefDocumentUpload({ ...file, type: "id_copy_back" });
+  assert.equal(await state(copy), "sent", "the back is on its way");
+  await countArrivedFiles(chef.id);
   assert.deepEqual([await state(copy), await state(date)], ["completed", "sent"]);
 
   const passport = await makeDocument({ chefId: chef.id });
@@ -434,4 +440,114 @@ test("the chef reads that an ID waits for the office, and is asked again after a
   assert.doesNotMatch(await profile(), /Afgewezen/);
   flags.DOCUMENT_CHEF_MESSAGES_ENABLED = "true";
   assert.match(await profile(), /Afgewezen/);
+});
+
+test("a file of a chef counts from the moment it is there, a file of the office at once", async (t) => {
+  let files: "none" | "all" = "none";
+  t.mock.method(getR2()!.client, "send", async () => {
+    if (files === "all") return {};
+    throw Object.assign(new Error("storage"), { $metadata: { httpStatusCode: 404 } });
+  });
+  const { user, chef } = await chefLogin(COMPLETE);
+  const page = async () => words(await show(await ChefDocumentsPage({ searchParams: Promise.resolve({}) }), "/chef/documenten"));
+  const file = { chefId: chef.id, type: "cv" as const, mimeType: "application/pdf", sizeBytes: 9 };
+  assert.ok((await requestChefDocumentUpload({ ...file, filename: "van-de-chef.pdf", uploadedBy: user.id })).ok);
+  // The connection broke: nothing arrived, so nothing stands there.
+  assert.doesNotMatch(await page(), /van-de-chef/);
+  assert.deepEqual(await listChefDocuments(chef.id), []);
+  files = "all";
+  // Another chef who opens the list counts only what is his own.
+  await countArrivedFiles((await makeChef()).id);
+  assert.deepEqual(await listChefDocuments(chef.id), []);
+  assert.match(await page(), /van-de-chef\.pdf/);
+
+  files = "none";
+  assert.ok((await requestChefDocumentUpload({ ...file, filename: "van-kantoor.pdf", uploadedBy: (await makeUser()).id })).ok);
+  assert.deepEqual((await listChefDocuments(chef.id)).map((d) => d.filename), ["van-de-chef.pdf", "van-kantoor.pdf"]);
+});
+
+test("a chef who took a document away does not see it come back", async (t) => {
+  storage(t);
+  const { user, chef } = await chefLogin(COMPLETE);
+  const doc = await makeDocument({ chefId: chef.id, uploadedBy: user.id, createdAt: new Date(Date.now() - 60_000) });
+  assert.deepEqual(await deleteOwnChefDocument({ documentId: doc.id, chefId: chef.id, actingUserId: user.id }), { ok: true });
+  await countArrivedFiles(chef.id);
+  assert.deepEqual(await listChefDocuments(chef.id), []);
+});
+
+test("the chef reads per document how it stands and why it was refused, in his own language", async () => {
+  const { chef } = await chefLogin(COMPLETE);
+  const page = async () => words(await show(await ChefDocumentsPage({ searchParams: Promise.resolve({}) }), "/chef/documenten"));
+  await makeDocument({ chefId: chef.id, type: "id_copy_back", status: "rejected", rejectionReason: "Niet goed leesbaar. De rand valt weg." });
+  await makeDocument({ chefId: chef.id, type: "bank_card", status: "rejected", rejectionReason: "Zwart gemaakt." });
+  await makeDocument({ chefId: chef.id, type: "id_copy_front", status: "verified", verifiedAt: new Date(), expiresAt: parseDutchDateTime(day(400), "12:00") });
+  // Until chefs hear about their documents, this page does not break the news.
+  assert.doesNotMatch(await page(), /Afgekeurd|leesbaar|Zwart/);
+
+  flags.DOCUMENT_CHEF_MESSAGES_ENABLED = "true";
+  const dutch = await page();
+  assert.match(dutch, /achterkant.*Afgekeurd.*Reden: Niet goed leesbaar\. De rand valt weg\. Zet hierboven een nieuw exemplaar klaar/);
+  assert.match(dutch, /Reden: Zwart gemaakt\./);
+  flags.I18N_ENABLED = "true";
+  cookieJar.set("cs_locale", "en");
+  try {
+    assert.match(await page(), /Refused.*Reason: Hard to read\. De rand valt weg\. Add a new copy above/);
+  } finally {
+    flags.I18N_ENABLED = undefined;
+  }
+});
+
+test("who already sent a newer copy is not asked for one more", async (t) => {
+  storage(t);
+  flags.DOCUMENT_CHEF_MESSAGES_ENABLED = "true";
+  const { user, chef } = await chefLogin(COMPLETE);
+  const hour = (n: number) => new Date(Date.now() - n * 3600_000);
+  const refuse = async (id: string) =>
+    reviewChefDocument({ chefId: chef.id, documentId: id, actorUserId: user.id, verdict: { ok: false, why: "unreadable", explanation: "" } });
+  const old = await makeDocument({ chefId: chef.id, createdAt: hour(2) });
+  const newer = await makeDocument({ chefId: chef.id, createdAt: hour(1) });
+  assert.deepEqual(await refuse(old.id), { ok: true });
+  assert.equal(mails.length, 0);
+  const page = async () => words(await show(await ChefDocumentsPage({ searchParams: Promise.resolve({}) }), "/chef/documenten"));
+  assert.match(await page(), /Je hebt hierna al een nieuwer exemplaar gestuurd/);
+  // The newer one is no good either: now the chef has to do something.
+  assert.deepEqual(await refuse(newer.id), { ok: true, told: true });
+  assert.equal(mails.length, 1);
+  assert.doesNotMatch(await page(), /Je hebt hierna al een nieuwer exemplaar gestuurd/);
+
+  // An approved passport does the work of both sides of a card, also when one of those was refused.
+  const front = await makeDocument({ chefId: chef.id, type: "id_copy_front", status: "rejected", createdAt: hour(1) });
+  const passport = await makeDocument({ chefId: chef.id });
+  const replaced = async () => replacedByNewer(front.id, await listChefDocuments(chef.id));
+  assert.equal(await replaced(), false);
+  assert.deepEqual(await reviewChefDocument({ chefId: chef.id, documentId: passport.id, actorUserId: user.id, verdict: { ok: true, validUntil: day(400) } }), { ok: true });
+  assert.equal(await replaced(), true);
+
+  // Every certificate is a paper of its own.
+  const [haccp] = [await makeDocument({ chefId: chef.id, type: "certificate", createdAt: hour(2) }), await makeDocument({ chefId: chef.id, type: "certificate" })];
+  assert.deepEqual(await refuse(haccp.id), { ok: true, told: true });
+});
+
+test("until chefs get messages about their papers, one who can log in hears nothing of a refusal", async () => {
+  const { user, chef } = await chefLogin(COMPLETE);
+  const refuse = async () =>
+    reviewChefDocument({
+      chefId: chef.id, documentId: (await makeDocument({ chefId: chef.id })).id, actorUserId: user.id,
+      verdict: { ok: false, why: "unreadable", explanation: "" },
+    });
+  assert.deepEqual(await refuse(), { ok: true });
+  assert.deepEqual([mails.length, await db.$count(notifications)], [0, 0]);
+  flags.DOCUMENT_CHEF_MESSAGES_ENABLED = "true";
+  assert.deepEqual(await refuse(), { ok: true, told: true });
+  assert.deepEqual([mails.length, await db.$count(notifications)], [1, 1]);
+});
+
+test("a chef whose ID ran out reads that this stops the planning", async () => {
+  const { chef } = await chefLogin({ ...COMPLETE, idExpiresAt: day(-1) });
+  const page = async () => words(await show(await ChefProfileCompleetPage(), "/chef/profile/compleet"));
+  assert.match(await page(), /De einddatum van je identiteitsbewijs is voorbij\. .*kunnen we je niet inplannen/);
+  await db.update(chefs).set({ idExpiresAt: day(20) }).where(eq(chefs.id, chef.id));
+  assert.match(await page(), /Je identiteitsbewijs verloopt binnenkort/);
+  await db.update(chefs).set({ idExpiresAt: day(400) }).where(eq(chefs.id, chef.id));
+  assert.doesNotMatch(await page(), /voorbij|binnenkort/);
 });

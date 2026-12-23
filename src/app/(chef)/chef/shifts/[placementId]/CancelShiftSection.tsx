@@ -3,7 +3,7 @@
 /**
  * CancelShiftSection — cancellation flow with severity tiers.
  *
- * Tier copy + tel: CTA come from src/lib/cancellation-severity.ts.
+ * The tier + tel: CTA come from src/lib/cancellation-severity.ts, the words from the dictionary.
  * Same-day cancels show a big "Bel Maarten" tel: link in addition to the
  * portal form — UX rule: status flip is NOT enough.
  */
@@ -11,6 +11,8 @@
 import { useState } from "react";
 
 import { fieldClass } from "@/components/forms/Fields";
+import { SubmitButton } from "@/components/forms/SubmitButton";
+import { TypedForm } from "@/components/forms/TypedForm";
 import {
   CANCEL_REASONS,
   MAARTEN_PHONE,
@@ -18,7 +20,6 @@ import {
   type CancellationTier,
 } from "@/lib/cancellation-severity";
 import { fill } from "@/lib/i18n/locales";
-import { type Dict } from "@/lib/i18n/get-dict";
 import { useT } from "@/lib/i18n/LocaleProvider";
 
 type Props = {
@@ -34,7 +35,8 @@ export function CancelShiftSection({
 }: Props) {
   const t = useT();
   const [open, setOpen] = useState(false);
-  const copy = urgentCopy(tier);
+  const { showCallCta } = urgentCopy(tier);
+  const { warnings } = t.shiftDetail.cancel;
 
   if (!open) {
     return (
@@ -67,11 +69,11 @@ export function CancelShiftSection({
               ? t.shiftDetail.cancel.titleCaution
               : t.shiftDetail.cancel.titleSafe}
         </h2>
-        {/* copy.warning comes from the shared cancellation-severity lib (still NL) — a
-            deeper locale-aware-helpers pass; the surrounding chrome is translated. */}
-        <p className="mt-2 text-sm text-ink-700">{copy.warning}</p>
+        <p className="mt-2 text-sm text-ink-700">
+          {tier === "urgent" && !showCallCta ? warnings.urgentMail : warnings[tier]}
+        </p>
 
-        {copy.showCallCta ? (
+        {showCallCta ? (
           <a
             href={`tel:${MAARTEN_PHONE}`}
             className="mt-4 inline-flex min-h-11 items-center rounded-full bg-burgundy px-6 py-3 font-ui text-[12px] font-medium uppercase tracking-[0.18em] text-white hover:bg-burgundy-900"
@@ -80,7 +82,7 @@ export function CancelShiftSection({
           </a>
         ) : null}
 
-        <form action={cancelAction} className="mt-5 space-y-3">
+        <TypedForm action={cancelAction} className="mt-5 space-y-3">
           <input type="hidden" name="placementId" value={placementId} />
           <fieldset>
             <legend className="mb-1.5 font-ui text-[10px] uppercase tracking-[0.18em] text-burgundy">
@@ -99,7 +101,7 @@ export function CancelShiftSection({
                     required
                     className="sr-only"
                   />
-                  {t.shiftDetail.cancel.reasons[r.key as keyof Dict["shiftDetail"]["cancel"]["reasons"]] ?? r.label}
+                  {t.shiftDetail.cancel.reasons[r.key]}
                 </label>
               ))}
             </div>
@@ -120,12 +122,12 @@ export function CancelShiftSection({
           </label>
           <p className="text-xs text-ink-500">{t.shiftDetail.cancel.explanationHint}</p>
           <div className="flex flex-wrap gap-2">
-            <button
-              type="submit"
-              className="min-h-11 rounded-full bg-burgundy px-5 py-2.5 font-ui text-[11px] font-medium uppercase tracking-[0.18em] text-white hover:bg-burgundy-900"
+            <SubmitButton
+              busyText={t.common.busy}
+              className="rounded-full bg-burgundy px-5 py-2.5 font-ui text-[11px] font-medium uppercase tracking-[0.18em] text-white hover:bg-burgundy-900"
             >
               {tier === "urgent" ? t.shiftDetail.cancel.submitUrgent : t.shiftDetail.cancel.submit}
-            </button>
+            </SubmitButton>
             <button
               type="button"
               onClick={() => setOpen(false)}
@@ -134,7 +136,7 @@ export function CancelShiftSection({
               {t.shiftDetail.cancel.abort}
             </button>
           </div>
-        </form>
+        </TypedForm>
       </div>
     </section>
   );

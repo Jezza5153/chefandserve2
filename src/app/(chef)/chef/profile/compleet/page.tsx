@@ -131,6 +131,11 @@ export default async function ChefProfileCompleetPage() {
   const missing = await missingItems(completeness, chef);
   const onboarding = (await chefOnboardingStatus(chef.id))!;
   const needed = neededToWork(missingFromChef(onboarding), chef.onboardingStatus);
+  const idNote = onboarding.idExpired
+    ? "De einddatum van je identiteitsbewijs is voorbij. Zolang we geen geldig ID van je hebben, kunnen we je niet inplannen."
+    : onboarding.idExpiringSoon
+      ? "Je identiteitsbewijs verloopt binnenkort. Stuur je nieuwe ID zodra je het hebt, bij Mijn documenten."
+      : null;
 
   return (
     <div>
@@ -142,7 +147,7 @@ export default async function ChefProfileCompleetPage() {
       </p>
 
       {/* Needed to work and be paid */}
-      {needed.page || needed.office.length > 0 || onboarding.idWithOffice ? (
+      {needed.page || needed.office.length > 0 || onboarding.idWithOffice || idNote ? (
         <section className="mt-6 rounded-lg border border-burgundy/30 bg-white p-5">
           <p className="font-ui text-[10px] uppercase tracking-[0.18em] text-burgundy">
             Nodig om je te kunnen inplannen en uitbetalen
@@ -153,6 +158,7 @@ export default async function ChefProfileCompleetPage() {
               <PageLink {...needed.page} />
             </div>
           ) : null}
+          {idNote ? <p className="mt-3 text-sm font-medium text-ink-900">{idNote}</p> : null}
           {onboarding.idWithOffice ? (
             <p className="mt-3 text-sm text-ink-700">
               Je identiteitsbewijs is binnen. Het kantoor kijkt het na. Je hoeft nu niets te doen.

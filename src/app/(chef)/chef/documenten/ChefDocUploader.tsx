@@ -7,6 +7,7 @@ import { Select } from "@/components/forms/Fields";
 import { FileUploader, type RequestUpload } from "@/components/forms/FileUploader";
 import { useT } from "@/lib/i18n/LocaleProvider";
 
+import { fileArrived } from "./actions";
 import { UPLOAD_KINDS } from "./upload-kinds";
 
 /** The shared upload field with the kind of document in front of it; the list refreshes when a file has arrived. */
@@ -17,6 +18,8 @@ export function ChefDocUploader({
 }) {
   const router = useRouter();
   const t = useT().documenten;
+  /** The page asks for itself which files are there, so it also works when this does not. */
+  const arrived = () => void fileArrived().catch(() => undefined).then(() => router.refresh());
   const [type, setType] = useState<string>(UPLOAD_KINDS[0]);
 
   return (
@@ -31,7 +34,7 @@ export function ChefDocUploader({
           ))}
         </Select>
       </label>
-      <FileUploader requestUpload={(file) => requestUpload(type, file)} onUploaded={() => router.refresh()} />
+      <FileUploader requestUpload={(file) => requestUpload(type, file)} onUploaded={arrived} />
     </div>
   );
 }

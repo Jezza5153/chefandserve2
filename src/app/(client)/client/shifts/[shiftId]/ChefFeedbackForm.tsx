@@ -9,7 +9,9 @@
 
 import { useState } from "react";
 
-import { fieldClass } from "@/components/forms/Fields";
+import { btnClass, fieldClass } from "@/components/forms/Fields";
+import { SubmitButton } from "@/components/forms/SubmitButton";
+import { TypedForm } from "@/components/forms/TypedForm";
 
 export function ChefFeedbackForm({
   placementId,
@@ -31,7 +33,7 @@ export function ChefFeedbackForm({
           Stuur opmerking
         </button>
       ) : (
-        <form action={action}>
+        <TypedForm action={action}>
           <input type="hidden" name="placementId" value={placementId} />
           <textarea
             name="body"
@@ -43,12 +45,7 @@ export function ChefFeedbackForm({
             className={`${fieldClass} placeholder-ink-500`}
           />
           <div className="mt-2 flex flex-wrap gap-2">
-            <button
-              type="submit"
-              className="min-h-11 rounded-full bg-burgundy px-5 py-2 font-ui text-[11px] font-medium uppercase tracking-[0.18em] text-white hover:bg-burgundy-900"
-            >
-              Versturen
-            </button>
+            <SubmitButton className={btnClass}>Versturen</SubmitButton>
             <button
               type="button"
               onClick={() => setOpen(false)}
@@ -57,7 +54,7 @@ export function ChefFeedbackForm({
               Annuleer
             </button>
           </div>
-        </form>
+        </TypedForm>
       )}
     </div>
   );

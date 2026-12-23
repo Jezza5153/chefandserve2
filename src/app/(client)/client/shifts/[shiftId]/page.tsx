@@ -26,6 +26,7 @@ import { CancelRequestModal } from "./CancelRequestModal";
 import { ChefAvatar } from "./ChefAvatar";
 import { ChefFeedbackForm } from "./ChefFeedbackForm";
 import { CallOffice } from "@/components/CallOffice";
+import { SubmitButton } from "@/components/forms/SubmitButton";
 import { WhatHappensNext } from "@/components/client/WhatHappensNext";
 import { db } from "@/lib/db/client";
 import { recordAuditFromRequest } from "@/lib/audit";
@@ -84,7 +85,7 @@ export default async function ClientShiftHubPage({
   params: Promise<{ shiftId: string }>;
   searchParams: Promise<{ ok?: string; err?: string; fav?: string }>;
 }) {
-  const { client, session } = await requireClientSelf();
+  const { client } = await requireClientSelf();
   const { shiftId } = await params;
   const sp = await searchParams;
   // RATING-LOOP: the favoriet offer derives from the STORED >=4 rating (never the URL).
@@ -183,7 +184,7 @@ export default async function ClientShiftHubPage({
       )
       .orderBy(desc(ratings.createdAt))
       .limit(1);
-    if (!rated?.chefId) redirect(`/client/shifts/${shiftId}`);
+    if (!rated?.chefId) redirect(`/client/shifts/${shiftId}?err=favoriet`);
 
     const [row] = await db
       .select({ fav: clients.favoriteChefIds, blocked: clients.blockedChefIds })
@@ -191,7 +192,7 @@ export default async function ClientShiftHubPage({
       .where(eq(clients.id, client.id))
       .limit(1);
     // Never let a favorite override an (admin-set) block, and cap the list.
-    if ((row?.blocked ?? []).includes(rated!.chefId)) redirect(`/client/shifts/${shiftId}`);
+    if ((row?.blocked ?? []).includes(rated!.chefId)) redirect(`/client/shifts/${shiftId}?err=favoriet`);
     const next = [...new Set([...(row?.fav ?? []), rated!.chefId])].slice(0, 50);
     await db.update(clients).set({ favoriteChefIds: next }).where(eq(clients.id, client.id));
     await recordAuditFromRequest({
@@ -206,9 +207,10 @@ export default async function ClientShiftHubPage({
 
   async function sendChefComment(formData: FormData) {
     "use server";
+    const { client, session } = await requireClientSelf();
     const placementId = String(formData.get("placementId") ?? "");
     const body = String(formData.get("body") ?? "");
-    if (!placementId) redirect(`/client/shifts/${shiftId}`);
+    if (!placementId) redirect(`/client/shifts/${shiftId}?err=comment`);
 
     // Ownership: the placement must be on THIS shift, owned by THIS client.
     const [own] = await db
@@ -375,27 +377,24 @@ export default async function ClientShiftHubPage({
       ) : null}
 
       {(sp.ok === "change" && hasOpenChange) || (sp.ok === "cancel" && hasOpenCancel) ? (
-        <p className="mt-4 rounded border border-emerald-200 bg-emerald-50 px-4 py-2 text-sm text-emerald-800">
+        <p role="status" className="mt-4 rounded border border-emerald-200 bg-emerald-50 px-4 py-2 text-sm text-emerald-800">
           ✓ Je {sp.ok === "cancel" ? "annulerings" : "wijzigings"}verzoek is
           verstuurd. Chef &amp; Serve neemt contact met je op.
         </p>
       ) : null}
       {sp.ok === "comment" ? (
-        <p className="mt-4 rounded border border-emerald-200 bg-emerald-50 px-4 py-2 text-sm text-emerald-800">
+        <p role="status" className="mt-4 rounded border border-emerald-200 bg-emerald-50 px-4 py-2 text-sm text-emerald-800">
           ✓ Je opmerking is verstuurd. Chef &amp; Serve neemt die mee.
         </p>
       ) : null}
       {sp.ok === "rated" ? (
         <div className="mt-4 rounded border border-emerald-200 bg-emerald-50 px-4 py-3 text-sm text-emerald-800">
-          <p>✓ Bedankt voor je feedback over de chef. Chef &amp; Serve neemt die mee.</p>
+          <p role="status">✓ Bedankt voor je feedback over de chef. Chef &amp; Serve neemt die mee.</p>
           {ratedHighChefId ? (
             <form action={setFavoriteChefAction} className="mt-2">
-              <button
-                type="submit"
-                className="min-h-11 rounded-full border border-emerald-600 bg-white px-3.5 py-1.5 font-ui text-[11px] font-medium uppercase tracking-[0.12em] text-emerald-800 hover:bg-emerald-100"
-              >
+              <SubmitButton className="rounded-full border border-emerald-600 bg-white px-3.5 py-1.5 font-ui text-[11px] font-medium uppercase tracking-[0.12em] text-emerald-800 hover:bg-emerald-100">
                 ★ Zet deze chef als vaste favoriet
-              </button>
+              </SubmitButton>
               <span className="ml-2 text-xs text-emerald-700">
                 Favorieten krijgen voorrang bij het inplannen voor jullie.
               </span>
@@ -404,24 +403,29 @@ export default async function ClientShiftHubPage({
         </div>
       ) : null}
       {sp.ok === "favoriet" ? (
-        <p className="mt-4 rounded border border-emerald-200 bg-emerald-50 px-4 py-2 text-sm text-emerald-800">
+        <p role="status" className="mt-4 rounded border border-emerald-200 bg-emerald-50 px-4 py-2 text-sm text-emerald-800">
           ★ Vastgelegd — deze chef krijgt voorrang bij jullie volgende aanvragen.
         </p>
       ) : null}
       {sp.err === "duplicate" ? (
-        <p className="mt-4 rounded border border-amber-300 bg-amber-50 px-4 py-2 text-sm text-amber-800">
+        <p role="alert" className="mt-4 rounded border border-amber-300 bg-amber-50 px-4 py-2 text-sm text-amber-800">
           Je hebt al een verzoek van dit type openstaan voor deze shift. We
           nemen dit mee en koppelen z.s.m. terug.
         </p>
       ) : null}
       {sp.err === "closed" && closed ? (
-        <p className="mt-4 rounded border border-amber-300 bg-amber-50 px-4 py-2 text-sm text-amber-800">
+        <p role="alert" className="mt-4 rounded border border-amber-300 bg-amber-50 px-4 py-2 text-sm text-amber-800">
           Je verzoek is niet verstuurd. {closed} {cancelled ? null : <CallOffice />}
         </p>
       ) : null}
       {sp.err && sp.err !== "duplicate" && !(sp.err === "closed" && closed) ? (
-        <p className="mt-4 rounded border border-burgundy/30 bg-burgundy/5 px-4 py-2 text-sm text-burgundy">
-          Er ging iets mis bij het versturen. Probeer het opnieuw. Lukt het niet? <CallOffice />
+        <p role="alert" className="mt-4 rounded border border-burgundy/30 bg-burgundy/5 px-4 py-2 text-sm text-burgundy">
+          {sp.err === "invalid"
+            ? "Je verzoek is niet verstuurd. Vul een reden in van minstens 5 tekens."
+            : sp.err === "favoriet"
+              ? "Er is niets veranderd: deze chef kun je hier niet als favoriet zetten."
+              : "Er ging iets mis bij het versturen. Probeer het opnieuw. Lukt het niet?"}{" "}
+          {sp.err === "invalid" ? null : <CallOffice />}
         </p>
       ) : null}
 

@@ -20,7 +20,10 @@ import { notFound, redirect } from "next/navigation";
 
 import { HoursForm } from "./HoursForm";
 import { readWorkedTime } from "./worked-time";
+import { CallOffice } from "@/components/CallOffice";
 import { fieldClass } from "@/components/forms/Fields";
+import { SubmitButton } from "@/components/forms/SubmitButton";
+import { TypedForm } from "@/components/forms/TypedForm";
 import { db } from "@/lib/db/client";
 import {
   chefs,
@@ -31,12 +34,16 @@ import {
 } from "@/lib/db/schema";
 import { submitClockOutReview } from "@/lib/domain/clock-out-review";
 import { announceHoursToSign } from "@/lib/domain/hours";
+import { correctedHoursOf } from "@/lib/domain/hours-corrections";
+import { chefSurchargeCents } from "@/lib/domain/surcharges";
 import { dutchInputValue, formatDutchDay, formatDutchTime } from "@/lib/dutch-time";
 import { recordAuditFromRequest } from "@/lib/audit";
+import { computeChefAmountCents, formatEuro } from "@/lib/hours-labels";
 import { enqueueIntegrationEvent } from "@/lib/integrations";
 import { recordChefEvent, diffMinutes } from "@/lib/chef-events";
 import { getI18n } from "@/lib/i18n/server";
-import { INTL_TAG } from "@/lib/i18n/locales";
+import { fill, INTL_TAG } from "@/lib/i18n/locales";
+import { workedIn } from "@/lib/i18n/in-words";
 import { requireAuth } from "@/lib/permissions";
 
 export const metadata = { title: "Uren indienen", robots: { index: false } };
@@ -167,7 +174,7 @@ async function submitReview(formData: FormData) {
     const v = String(formData.get(k) ?? "");
     return v === "ja" ? true : v === "nee" ? false : null;
   };
-  await submitClockOutReview({
+  const saved = await submitClockOutReview({
     chefId: chef.id,
     placementId,
     answers: {
@@ -179,7 +186,7 @@ async function submitReview(formData: FormData) {
       wouldReturn: tri("wouldReturn"),
     },
   });
-  redirect(`/chef/hours/${placementId}?ok=review`);
+  redirect(`/chef/hours/${placementId}?${saved.ok ? "ok=review" : "error=review"}`);
 }
 
 export default async function ChefHoursFormPage({
@@ -204,6 +211,7 @@ export default async function ChefHoursFormPage({
       h: shiftHours,
       shift: shifts,
       clientName: clients.companyName,
+      surchargeCents: chefSurchargeCents,
     })
     .from(shiftHours)
     .innerJoin(shifts, eq(shifts.id, shiftHours.shiftId))
@@ -237,7 +245,18 @@ export default async function ChefHoursFormPage({
         ? t.hours.errBreakTooLong
         : sp.error === "stale"
           ? t.hours.errStale
-          : null;
+          : sp.error === "review"
+            ? t.hours.errReview
+            : null;
+
+  // How the hours stand. A draft holds the planned times: nobody worked those yet.
+  const corrected = (await correctedHoursOf([row.h.id], "chefCents")).get(row.h.id);
+  const worked = corrected ?? row.h;
+  const pay = corrected
+    ? formatEuro(corrected.chefCents)
+    : row.h.chefRateCents
+      ? formatEuro(computeChefAmountCents(row.h.workedMinutes, row.h.chefRateCents) + row.surchargeCents)
+      : t.hours.rateUnknown;
 
   return (
     <div>
@@ -254,7 +273,7 @@ export default async function ChefHoursFormPage({
         {row.clientName}
       </p>
       <h1 className="mt-2 font-serif text-2xl text-ink-900 md:text-3xl">
-        {t.hours.detailTitle}
+        {isEditable ? t.hours.detailTitle : t.hours.detailTitleDone}
       </h1>
       <p className="mt-2 text-sm text-ink-700">
         {formatDutchDay(
@@ -292,15 +311,48 @@ export default async function ChefHoursFormPage({
       ) : null}
 
       {!isEditable ? (
-        <div className="mt-8 rounded-lg border border-ink-200 bg-white p-6">
-          <p className="font-ui text-[10px] uppercase tracking-[0.18em] text-burgundy">
-            {t.hours.statusHeading}
-          </p>
-          <p className="mt-2 text-sm text-ink-900">{t.hours.statusWords[row.h.status]}</p>
-          <p className="mt-2 text-sm text-ink-700">
-            {t.hours.nextStep[row.h.status]}
-          </p>
-        </div>
+        <>
+          {errorMsg ? (
+            <p role="alert" className="mt-6 rounded border border-burgundy/30 bg-burgundy/5 px-4 py-2 text-sm text-burgundy">
+              {errorMsg}
+            </p>
+          ) : null}
+          {corrected ? (
+            <div className="mt-6 rounded-lg border border-amber-300 bg-amber-50 p-4 text-sm text-ink-900">
+              <h2 className="font-serif text-lg">{t.hours.corrected.heading}</h2>
+              <p className="mt-1">
+                {t.hours.corrected.body} <CallOffice locale={locale} />
+              </p>
+            </div>
+          ) : null}
+          <div className="mt-8 rounded-lg border border-ink-200 bg-white p-6">
+            <p className="font-ui text-[10px] uppercase tracking-[0.18em] text-burgundy">
+              {t.hours.statusHeading}
+            </p>
+            <p className="mt-2 text-sm text-ink-900">{t.hours.statusWords[row.h.status]}</p>
+            <p className="mt-2 text-sm text-ink-700">
+              {t.hours.nextStep[row.h.status]}
+            </p>
+            {row.h.status === "void" ? null : (
+              <>
+                <p className="mt-4 text-sm text-ink-900">
+                  {t.hours.worked}{" "}
+                  {worked.workedMinutes === 0
+                    ? t.hours.workedNone
+                    : fill(t.hours.workedValue, {
+                        start: formatDutchTime(worked.startedAt),
+                        end: formatDutchTime(worked.endedAt),
+                        break: worked.breakMinutes,
+                        total: workedIn(t, worked.workedMinutes),
+                      })}
+                </p>
+                <p className="mt-1 text-sm text-ink-900">
+                  {t.hours.pay} {pay}
+                </p>
+              </>
+            )}
+          </div>
+        </>
       ) : (
         <HoursForm
           placementId={placementId}
@@ -318,16 +370,16 @@ export default async function ChefHoursFormPage({
       {/* CHEF-PR4: clock-out review — offered once the hours are in */}
       {reviewable &&
         (existingReview || sp.ok === "review" ? (
-          <div className="mt-8 rounded-lg border border-emerald-200 bg-emerald-50 p-4 text-sm text-emerald-800">
+          <p role="status" className="mt-8 rounded-lg border border-emerald-200 bg-emerald-50 p-4 text-sm text-emerald-800">
             {t.hours.reviewThanks}
-          </div>
+          </p>
         ) : (
           <section className="mt-8 rounded-lg border border-ink-200 bg-white p-6">
             <p className="font-ui text-[11px] uppercase tracking-[0.18em] text-burgundy">
               {t.hours.reviewHeading}
             </p>
             <p className="mt-1 text-xs text-ink-500">{t.hours.reviewSubtext}</p>
-            <form action={submitReview} className="mt-4 space-y-4">
+            <TypedForm action={submitReview} className="mt-4 space-y-4">
               <input type="hidden" name="placementId" value={placementId} />
               {(
                 [
@@ -363,10 +415,13 @@ export default async function ChefHoursFormPage({
                   className={`${fieldClass} mt-1`}
                 />
               </label>
-              <button className="min-h-11 rounded-full bg-burgundy px-5 py-2.5 font-ui text-[11px] font-medium uppercase tracking-[0.15em] text-white hover:bg-burgundy/90">
+              <SubmitButton
+                busyText={t.common.busy}
+                className="rounded-full bg-burgundy px-5 py-2.5 font-ui text-[11px] font-medium uppercase tracking-[0.15em] text-white hover:bg-burgundy/90"
+              >
                 {t.hours.reviewSubmit}
-              </button>
-            </form>
+              </SubmitButton>
+            </TypedForm>
           </section>
         ))}
     </div>

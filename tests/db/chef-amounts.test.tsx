@@ -1,4 +1,6 @@
 /** The amounts a chef types: on an invoice, a declaration, holiday money and a proposed rate. */
+import "./_storage";
+
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
@@ -11,6 +13,7 @@ import ProfilePage from "@/app/(chef)/chef/profile/page";
 import { db } from "@/lib/db/client";
 import { chefExpenseClaims, chefInvoices, chefs, chefVacationRequests, notifications, profileChangeRequests } from "@/lib/db/schema";
 import { env } from "@/lib/env";
+import { getR2 } from "@/lib/r2";
 
 import { useDatabase } from "../_support/db";
 import { redirectOf, signIn } from "../_support/factories";
@@ -22,6 +25,8 @@ useDatabase();
 
 const query = (q = {}) => ({ searchParams: Promise.resolve(q) }) as never;
 const zzp = { employmentType: "zzp" as const };
+/** Sends invoices and gets holiday pay too. */
+const both = { employmentType: "both" as const };
 
 /** The three forms with one amount: how to fill one in, and what is stored. */
 const FORMS = {
@@ -30,8 +35,8 @@ const FORMS = {
     action: "submitInvoice",
     fields: {},
     done: "/chef/facturen?ok=submitted",
-    none: /controleer het bedrag/,
-    tooMuch: /controleer het bedrag/,
+    none: /hoger is dan nul/,
+    tooMuch: /hoger dan je hier kunt aanvragen.*Bel dan kantoor/,
     stored: async () => (await db.select().from(chefInvoices)).map((r) => r.amountCents),
   },
   expense: {
@@ -60,14 +65,14 @@ for (const [name, { page, action, fields, done, none, tooMuch, stored }] of Obje
     actionOn(await page(query()), action)(null, form({ ...fields, reference: `2026-14 ${amountEuro}`, amountEuro }));
 
   test(`${name}: an amount is stored as it was typed`, async () => {
-    await chefLogin(zzp);
+    await chefLogin(both);
     const typed = { "1.250,00": 125_000, "1250": 125_000, "42,50": 4_250, "€ 42.50": 4_250, "1.250": 125_000, "0,29": 29 };
     for (const text of Object.keys(typed)) assert.equal(await redirectOf(send(text)), done, text);
     assert.deepEqual((await stored()).sort(), Object.values(typed).sort());
   });
 
   test(`${name}: what is no amount is refused with a sentence, and nothing is stored or told`, async () => {
-    await chefLogin(zzp);
+    await chefLogin(both);
     const refused = {
       "veertig": /geen bedrag/,
       "12,50 euro per stuk": /geen bedrag/,
@@ -90,6 +95,34 @@ test("a chef who is paid through payroll cannot send an invoice, also not from a
   await db.update(chefs).set({ employmentType: "payroll" }).where(eq(chefs.id, chef.id));
   assert.match(String(await actionOn(page, "submitInvoice")(null, form({ amountEuro: "100" }))), /Facturen zijn voor ZZP/);
   assert.equal((await db.select().from(chefInvoices)).length, 0);
+});
+
+test("a freelancer is not offered holiday pay, and a page that was still open cannot ask for it", async (t) => {
+  const { chef } = await chefLogin(both);
+  const open = await DeclaratiesPage(query());
+  assert.match(words(await show(open)), /Vakantiegeld/);
+  await db.update(chefs).set({ employmentType: "zzp" }).where(eq(chefs.id, chef.id));
+  assert.match(String(await actionOn(open, "submitVacation")(null, form({ amountEuro: "100" }))), /alleen voor wie via payroll werkt/);
+  assert.equal((await db.select().from(chefVacationRequests)).length, 0);
+  assert.equal((await db.select().from(notifications)).length, 0);
+
+  const page = async () => words(await show(await DeclaratiesPage(query())));
+  assert.match(await page(), /Kosten declareren .*Zet hem dan op je factuur/);
+  assert.doesNotMatch(await page(), /[Vv]akantie/);
+  Object.assign(env, { I18N_ENABLED: "true" });
+  t.after(() => void Object.assign(env, { I18N_ENABLED: undefined }));
+  cookieJar.set("cs_locale", "en");
+  assert.match(await page(), /Claim expenses .*put it on your invoice/);
+  assert.doesNotMatch(await page(), /[Hh]oliday|[Vv]akantie/);
+});
+
+test("a photo cannot go along with an invoice", async (t) => {
+  await chefLogin(zzp);
+  t.mock.method(getR2()!.client, "send", async () => ({}));
+  const upload = actionOn(await FacturenPage(query()), "requestInvoiceUpload") as unknown as (file: object) => Promise<{ ok: boolean; error?: string }>;
+  const file = { filename: "factuur.jpg", mimeType: "image/jpeg", sizeBytes: 9 };
+  assert.match((await upload(file)).error!, /Kies een PDF/);
+  assert.equal((await upload({ ...file, filename: "factuur.pdf", mimeType: "application/pdf" })).ok, true);
 });
 
 test("a file goes along only when it is the chef's own", async () => {
@@ -119,8 +152,10 @@ test("a chef who reads English gets the sentence in English", async (t) => {
   t.after(() => void Object.assign(env, { I18N_ENABLED: undefined }));
   await chefLogin(zzp);
   cookieJar.set("cs_locale", "en");
-  const answer = await actionOn(await FacturenPage(query()), "submitInvoice")(null, form({ amountEuro: "forty" }));
-  assert.match(String(answer), /This is not an amount/);
+  const send = async (amountEuro: string) => String(await actionOn(await FacturenPage(query()), "submitInvoice")(null, form({ amountEuro })));
+  assert.match(await send("forty"), /This is not an amount/);
+  assert.match(await send("0"), /above zero/);
+  assert.match(await send("900.000"), /higher than you can ask for here/);
 });
 
 test("a proposed rate keeps its cents, and a wrong one says which field", async () => {

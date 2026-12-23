@@ -1,9 +1,8 @@
+import { SubmitButton } from "@/components/forms/SubmitButton";
 import type { Placement } from "@/lib/db/schema";
 import { formatDutchDay, formatDutchTime } from "@/lib/dutch-time";
 import { formatEuro } from "@/lib/hours-labels";
 import { rateText } from "@/lib/terms";
-
-import { SubmitOnce } from "./SubmitOnce";
 
 /** What was agreed with the client when this chef was confirmed, and whether the mail about it went out. */
 export function ClientConfirmation({
@@ -40,9 +39,9 @@ export function ClientConfirmation({
         {resend && (
           <form action={resend}>
             <input type="hidden" name="placementId" value={placement.id} />
-            <SubmitOnce className="rounded-full border border-ink-200 bg-white px-3 py-1 font-ui text-[10px] font-medium uppercase tracking-[0.12em] text-ink-700 hover:border-burgundy hover:text-burgundy">
+            <SubmitButton className="rounded-full border border-ink-200 bg-white px-3 py-1 font-ui text-[10px] font-medium uppercase tracking-[0.12em] text-ink-700 hover:border-burgundy hover:text-burgundy">
               Bevestiging opnieuw sturen
-            </SubmitOnce>
+            </SubmitButton>
           </form>
         )}
       </div>

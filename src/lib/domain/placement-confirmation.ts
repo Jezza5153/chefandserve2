@@ -11,7 +11,9 @@ import { recordAuditCore, stampFromRequest } from "@/lib/audit";
 import { db } from "@/lib/db/client";
 import { chefs, clients, placements, shifts } from "@/lib/db/schema";
 import { withTx, type TxConn } from "@/lib/db/tx";
+import { clientAddress, shiftAddress } from "@/lib/domain/chef-today";
 import { recipientsForClient } from "@/lib/domain/client-recipients";
+import { onsiteContact } from "@/lib/domain/onsite-contact";
 import { formatShiftWhen, sendEmail } from "@/lib/email";
 import { env } from "@/lib/env";
 import { createNotification, recordEmailMessage } from "@/lib/integrations";
@@ -193,7 +195,7 @@ export async function resendClientConfirmation(
   return { ok: true, ...(await sendClientConfirmation(placementId)) };
 }
 
-/** Mail and bell to the chef. */
+/** Mail and bell to the chef: where to be, and who to ask for there. */
 export async function sendChefConfirmation(placementId: string): Promise<void> {
   const [booking] = await db
     .select({
@@ -203,8 +205,7 @@ export async function sendChefConfirmation(placementId: string): Promise<void> {
       city: shifts.city,
       role: shifts.roleNeeded,
       companyName: clients.companyName,
-      contactName: clients.contactName,
-      contactPhone: clients.phone,
+      clientPlace: clientAddress,
       chefName: chefs.fullName,
       chefEmail: chefs.email,
       chefUserId: chefs.userId,
@@ -220,6 +221,11 @@ export async function sendChefConfirmation(placementId: string): Promise<void> {
 
   if (booking.chefEmail) {
     const role = formatShiftRole(booking.role);
+    // Without it the mail is less complete, but the chef still hears that it is confirmed.
+    const contact = await onsiteContact(placementId).catch((e) => {
+      console.error("[placement-confirmation] no contact for the chef:", e instanceof Error ? e.message : e);
+      return null;
+    });
     const send = await sendEmail({
       to: booking.chefEmail,
       subject: `Shift bevestigd: ${role} bij ${booking.companyName}`,
@@ -227,10 +233,12 @@ export async function sendChefConfirmation(placementId: string): Promise<void> {
         chefName: booking.chefName,
         clientName: booking.companyName,
         shiftWhen,
-        shiftLocation: booking.location ?? booking.city,
+        shiftLocation: shiftAddress(booking, booking.clientPlace),
         shiftRole: role,
-        clientContactName: booking.contactName,
-        clientContactPhone: booking.contactPhone,
+        clientContactName: contact?.name,
+        clientContactPhone: contact?.phone,
+        // The text itself can hold the code of a gate: that is not for a mailbox.
+        arrivalInPortal: Boolean(contact?.arrival),
         placementUrl: `${env.NEXT_PUBLIC_APP_URL}/chef/shifts/${placementId}`,
       }),
     });

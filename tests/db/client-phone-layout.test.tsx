@@ -2,6 +2,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
+import { OnboardingWizard } from "@/app/(client)/client/onboarding/OnboardingWizard";
 import ClientLayout, { metadata } from "@/app/(client)/layout";
 import { env } from "@/lib/env";
 
@@ -60,13 +61,17 @@ test("with the new menu at the bottom, the button of the assistant and the end o
   assert.deepEqual(layers, layers.toSorted((a, b) => b - a));
 });
 
-test("the onboarding keeps the bottom of a phone for its own button", async (t) => {
+test("the onboarding has its button above the menu at the bottom of a phone", async (t) => {
   env.CLIENT_PORTAL_NEW_ENABLED = "true";
   t.after(() => void delete (env as Record<string, unknown>).CLIENT_PORTAL_NEW_ENABLED);
   await makeClient({ userId: (await signIn({ user: { kind: "client" } })).id });
-  const html = await show(await ClientLayout({ children: null }), "/client/onboarding");
-  assert.doesNotMatch(html, /<nav class="fixed/);
-  assert.match(html, /<nav[^>]*>.*Uren tekenen/s);
+  const form = { id: "f", slug: "f", title: "Onboarding", description: null, version: 1, sections: [] };
+  const wizard = <OnboardingWizard form={form} initial={{}} submitted={false} r2Configured={false} />;
+  const html = await show(await ClientLayout({ children: wizard }), "/client/onboarding");
+  assert.match(html, /<nav class="fixed inset-x-0 bottom-0/);
+  const bar = around(html, "Verstuur onboarding");
+  assert.ok(bar.some((c) => /\bfixed\b.*bottom-\[var\(--bottom-nav,/.test(c)), bar.join(" | "));
+  assert.ok(layer(bar) > layer(around(html, 'aria-label="Meer menu"')));
 });
 
 test("the portal has a Dutch name, and a long company name does not push the page wider than the phone", async () => {

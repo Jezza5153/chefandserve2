@@ -13,3 +13,21 @@ export async function forgetKeptPages(exceptUserId?: string): Promise<void> {
       .map((name) => caches.delete(name)),
   );
 }
+
+/** Takes the copy of one page off this device: that shift is not there for this chef any more. */
+export async function forgetKeptPage(path: string): Promise<void> {
+  if (typeof caches === "undefined") return;
+  const stores = (await caches.keys()).filter((name) => name.startsWith(STORE));
+  await Promise.all(stores.map(async (name) => (await caches.open(name)).delete(path)));
+}
+
+/** Takes the copies of all other pages off this device: this chef is not on those shifts (any more). */
+export async function keepOnlyPages(paths: string[]): Promise<void> {
+  if (typeof caches === "undefined") return;
+  for (const name of (await caches.keys()).filter((n) => n.startsWith(STORE))) {
+    const store = await caches.open(name);
+    for (const page of await store.keys()) {
+      if (!paths.includes(new URL(page.url).pathname)) await store.delete(page);
+    }
+  }
+}

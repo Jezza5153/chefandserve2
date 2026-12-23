@@ -11,14 +11,15 @@ import type { Locale } from "@/lib/i18n/locales";
 const ZONES = ["Europe/Amsterdam", "UTC", "America/New_York", "Asia/Tokyo"];
 afterEach(() => void (process.env.TZ = "UTC"));
 
-function typing(start: string, end: string, pause = 0, locale: Locale = "nl") {
+function typing(start: string, end: string, pause = 0, locale: Locale = "nl", chefRateCents = 2800) {
   const html = renderToStaticMarkup(
     <LocaleProvider locale={locale}>
-      <HoursForm placementId="p" defaultStart={start} defaultEnd={end} defaultBreakMinutes={pause} defaultNotes="" chefRateCents={2800} submitAction={() => {}} errorMsg={null} />
+      <HoursForm placementId="p" defaultStart={start} defaultEnd={end} defaultBreakMinutes={pause} defaultNotes="" chefRateCents={chefRateCents} submitAction={() => {}} errorMsg={null} />
     </LocaleProvider>,
   );
   const text = html.replace(/<[^>]+>/g, " ").replace(/\s+/g, " ");
-  return { text, canSend: !/<button type="submit" disabled/.test(html) };
+  const [button] = html.match(/<button[^>]*type="submit"[^>]*>/)!;
+  return { text, canSend: !button.includes('disabled=""') };
 }
 
 /** Start, end, pause in minutes, and the length on the screen. */
@@ -66,4 +67,14 @@ test("a pause as long as the shift, or an end before the start, cannot be sent",
   const half = typing("2027-06-12T18:00", "");
   assert.doesNotMatch(half.text, /Eindtijd moet/);
   assert.equal(half.canSend, false);
+});
+
+test("without a rate the form names no amount, and the hours can be sent", () => {
+  for (const [locale, sentence] of [["nl", /tarief nog niet bekend/i], ["en", /rate not known yet/i]] as const) {
+    const { text, canSend } = typing("2027-06-12T10:00", "2027-06-12T18:00", 0, locale, 0);
+    assert.match(text, sentence);
+    assert.doesNotMatch(text, /€/);
+    assert.ok(canSend);
+  }
+  assert.match(typing("2027-06-12T10:00", "2027-06-12T18:00").text, /€ ?224,00/);
 });

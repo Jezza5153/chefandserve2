@@ -1,4 +1,4 @@
-/** Paying the invoices of zzp chefs: each one once, by the bank file or by hand. */
+/** Paying the invoices of zzp chefs: each one once, by the bank file or by hand. And what a chef reads that he gets. */
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
@@ -9,17 +9,29 @@ import { GET as openBankFile, POST as downloadBankFile } from "@/app/(admin)/adm
 import BetalingenPage from "@/app/(admin)/admin/business/betalingen/page";
 import { decideAction } from "@/app/(admin)/admin/business/chef-invoices/actions";
 import ChefInvoicesPage from "@/app/(admin)/admin/business/chef-invoices/page";
+import { createBatchAction, markExportedAction } from "@/app/(admin)/admin/business/payroll/actions";
+import EarningsPage from "@/app/(chef)/chef/earnings/page";
+import ChefHomePage from "@/app/(chef)/chef/page";
+import { chefMyHours } from "@/lib/ai/read-model/chef-self";
 import { encryptPii } from "@/lib/crypto";
 import { db } from "@/lib/db/client";
-import { auditLog, betaalbatches, betaalbatchRegels, businessSettings, chefInvoices, chefs } from "@/lib/db/schema";
+import {
+  auditLog, betaalbatches, betaalbatchRegels, businessSettings, chefExpenseClaims, chefInvoiceItems, chefInvoices, chefs,
+  payrollBatches, shiftHourCorrections, shiftHours,
+} from "@/lib/db/schema";
 import { nextBankDay } from "@/lib/bank-days";
+import { getChefPaymentStatus } from "@/lib/domain/chef-payments";
+import { approveHoursRow } from "@/lib/domain/hours";
+import { correctApprovedHours } from "@/lib/domain/hours-corrections";
 import { addDaysToKey, amsterdamDayKey } from "@/lib/dutch-time";
+import { env } from "@/lib/env";
 
 import { useDatabase } from "../_support/db";
-import { makeChef, redirectOf, signIn } from "../_support/factories";
-import { transaction } from "../_support/preload";
+import { makeChef, makeHours, makePlacement, makeShift, redirectOf, signIn } from "../_support/factories";
+import { cookieJar, login, transaction } from "../_support/preload";
+import { show as chefPage, words } from "./_chef-portal";
 import { COMPANY, fillCompany } from "./_company";
-import { form, read, show } from "./_hours";
+import { form, makeWorkedJob, read, show } from "./_hours";
 
 useDatabase();
 
@@ -332,4 +344,133 @@ test("an invoice that is paid or changed while the batch is made is not in it", 
   const change = () => db.update(chefInvoices).set({ amountCents: 40_000 }).where(eq(chefInvoices.id, changed));
   assert.match(await rivalFirst(change, () => makeBatch(changed)), /error=Deze factuur staat niet meer open/);
   assert.deepEqual(await db.select().from(betaalbatches), []);
+});
+
+/* ---------- what a chef reads that he gets ---------- */
+
+/** "Te ontvangen" wherever a chef can read it. */
+async function toReceive(chefId: string) {
+  const { toReceive } = await getChefPaymentStatus(chefId);
+  const home = words(await chefPage(await ChefHomePage({ searchParams: Promise.resolve({}) })));
+  const card = /Te ontvangen (.*?) In controle/.exec(home)![1]!;
+  const assistant = (await chefMyHours(chefId)).money.teOntvangen.replace(/\s/g, " ");
+  return { ...toReceive, card, assistant };
+}
+const euro = (cents: number) => `€ ${(cents / 100).toFixed(2).replace(".", ",")}`;
+
+test("what a chef is to receive rises at the approval and is nothing after it was passed on, the same everywhere", async () => {
+  const job = await makeWorkedJob({ status: "client_signed" });
+  const { id } = job.chef;
+  await job.asChef();
+  let now = await toReceive(id);
+  assert.deepEqual([now.amountCents, now.earlier], [0, false]);
+  assert.match(now.card, /^€ 0,00/);
+
+  const office = await signIn({ role: "owner" });
+  const officeSession = login.session;
+  assert.ok((await approveHoursRow({ hoursId: job.hours.id, approverUserId: office.id })).ok);
+  await job.asChef();
+  now = await toReceive(id);
+  assert.equal(now.amountCents, 22_400);
+  assert.ok(now.card.startsWith(euro(22_400)), now.card);
+  assert.equal(now.assistant, euro(22_400));
+  // Approved is not paid: the card says who still has to do something, and names no day.
+  assert.match(now.card, /nog niet doorgezet/);
+  assert.doesNotMatch(now.card, /binnen|werkdag|Eerder doorgezet/);
+
+  login.session = officeSession;
+  await redirectOf(createBatchAction(form({ periodStart: "2026-10-01", periodEnd: "2026-10-31" })));
+  const [batch] = await db.select().from(payrollBatches);
+  await redirectOf(markExportedAction(form({ batchId: batch!.id })));
+  await job.asChef();
+  now = await toReceive(id);
+  assert.deepEqual([now.amountCents, now.earlier], [0, true]);
+  assert.match(now.card, /^€ 0,00 .*Eerder doorgezet voor uitbetaling: bekijk bij Geld/);
+  assert.match(words(await chefPage(await EarningsPage(), "/chef/earnings")), /€ 224,00/);
+});
+
+test("an approved claim is in the sum, a claim that waits or was paid by hand is not", async () => {
+  const job = await makeWorkedJob();
+  await job.asChef();
+  const claim = { chefId: job.chef.id, category: "parkeren" as const };
+  await db.insert(chefExpenseClaims).values([
+    { ...claim, amountCents: 1_250, status: "approved" },
+    { ...claim, amountCents: 5_000, status: "pending" },
+    { ...claim, amountCents: 7_000, status: "approved", settledOutsideAt: new Date() },
+  ]);
+  assert.equal((await toReceive(job.chef.id)).amountCents, 23_650);
+});
+
+test("what is on an approved invoice of the chef is passed on, one that waits for the office is not", async () => {
+  const job = await makeWorkedJob();
+  await db.update(chefs).set({ employmentType: "zzp" }).where(eq(chefs.id, job.chef.id));
+  await job.asChef();
+  const invoice = { chefId: job.chef.id, amountCents: 22_400, reference: "F-1", submittedAt: new Date() };
+  await db.insert(chefInvoices).values({ ...invoice, status: "submitted" });
+  assert.equal((await toReceive(job.chef.id)).amountCents, 22_400);
+  const [approved] = await db.insert(chefInvoices).values({ ...invoice, reference: "F-2", status: "approved" }).returning();
+  await db.insert(chefInvoiceItems).values({ chefInvoiceId: approved!.id, shiftHoursId: job.hours.id, amountCents: 22_400 });
+  const now = await toReceive(job.chef.id);
+  assert.deepEqual([now.amountCents, now.earlier], [0, true]);
+});
+
+test("a shift without a rate makes the sum say that it is not complete", async (t) => {
+  const job = await makeWorkedJob({ status: "admin_approved", chefRateCents: 0 });
+  await job.asChef();
+  let now = await toReceive(job.chef.id);
+  assert.deepEqual([now.amountCents, now.unknown], [0, 1]);
+  assert.match(now.card, /^Nog niet bekend/);
+  assert.doesNotMatch(now.assistant, /€ 0/);
+
+  const shift = await makeShift({ clientId: job.client.id, startsAt: new Date("2026-10-20T08:00:00Z") });
+  const placement = await makePlacement({ shiftId: shift.id, chefId: job.chef.id, status: "completed" });
+  await makeHours({ placementId: placement.id, shiftId: shift.id, chefId: job.chef.id, clientId: job.client.id });
+  now = await toReceive(job.chef.id);
+  assert.deepEqual([now.amountCents, now.unknown], [22_400, 1]);
+  assert.match(now.card, /^€ 224,00 .*1 dienst.*tarief/);
+
+  t.after(() => {
+    (env as Record<string, unknown>).I18N_ENABLED = undefined;
+    cookieJar.clear();
+  });
+  (env as Record<string, unknown>).I18N_ENABLED = "true";
+  cookieJar.set("cs_locale", "en");
+  const home = words(await chefPage(await ChefHomePage({ searchParams: Promise.resolve({}) })));
+  assert.match(home, /To receive € 224,00 1 shift is not in this amount: the rate is not known yet/);
+  assert.doesNotMatch(home.slice(0, home.indexOf("Upcoming shifts")), /tarief|dienst|ontvangen|doorgezet/i);
+});
+
+test("a correction changes the sum once chefs hear of corrections, and only what still has to go out", async (t) => {
+  const flags = env as Record<string, unknown>;
+  t.after(() => void (flags.HOURS_CORRECTION_NOTICE_ENABLED = undefined));
+  const office = await signIn({ role: "owner" });
+  const job = await makeWorkedJob();
+  const correct = async (endedAt: string, basedOn: string | null) => {
+    const { startedAt, breakMinutes, chefRateCents, clientRateCents } = job.hours;
+    const done = await correctApprovedHours({
+      hoursId: job.hours.id, startedAt, endedAt: new Date(endedAt), breakMinutes, chefRateCents, clientRateCents,
+      reason: "Eerder klaar", basedOn, actorUserId: office.id,
+    });
+    assert.ok(done.ok);
+    return done.correctionId;
+  };
+  const first = await correct("2026-10-12T15:30:00Z", null);
+  await job.asChef();
+  assert.equal((await toReceive(job.chef.id)).amountCents, 22_400);
+  flags.HOURS_CORRECTION_NOTICE_ENABLED = "true";
+  assert.equal((await toReceive(job.chef.id)).amountCents, 21_000);
+
+  // The hours went out as they were. What is still open is only the difference.
+  await db.update(shiftHours).set({ status: "exported" });
+  const minus = await toReceive(job.chef.id);
+  assert.equal(minus.amountCents, -1_400);
+  // Payroll takes nothing off by itself: neither page says that it does.
+  for (const page of [minus.card, words(await chefPage(await EarningsPage(), "/chef/earnings"))]) {
+    assert.match(page, /€ -14,00.* Je kreeg eerder te veel\. Kantoor spreekt met je af hoe/);
+    assert.doesNotMatch(page, /volgende loonrun/);
+  }
+  await correct("2026-10-12T17:00:00Z", first);
+  const now = await toReceive(job.chef.id);
+  assert.deepEqual([now.amountCents, now.earlier], [2_800, true]);
+  assert.equal(await db.$count(shiftHourCorrections), 2);
 });

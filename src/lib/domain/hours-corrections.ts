@@ -12,24 +12,33 @@
  * A correction is final when it is made ('approved'). Hours that lapse take their corrections with
  * them ('rejected').
  *
- * Nobody gets a message about it. The office reads that on the screen, and tells it.
+ * Chef and client hear of it, and read the new figures, with HOURS_CORRECTION_NOTICE_ENABLED on. As
+ * long as it is off nobody gets a message: the office reads that on the screen, and tells it.
  */
 import { and, asc, eq, inArray, isNull, ne, sql } from "drizzle-orm";
 
+import { HoursCorrectedEmail } from "@/emails/HoursCorrectedEmail";
 import { recordAuditCore, stampFromRequest } from "@/lib/audit";
 import { db } from "@/lib/db/client";
 import {
+  chefs,
+  clients,
   invoiceLines,
   invoices,
   payrollBatchLines,
   shiftHourCorrections,
   shiftHours,
+  shifts,
   users,
   type ShiftHours,
 } from "@/lib/db/schema";
 import { withTx, type TxConn } from "@/lib/db/tx";
+import { recipientsForClient } from "@/lib/domain/client-recipients";
 import { berekenToeslagenVoorUren, chefSurchargeCents, clientSurchargeCents } from "@/lib/domain/surcharges";
-import { computeChefAmountCents } from "@/lib/hours-labels";
+import { sendEmail } from "@/lib/email";
+import { env } from "@/lib/env";
+import { computeChefAmountCents, formatShiftDay } from "@/lib/hours-labels";
+import { createNotification, recordEmailMessage } from "@/lib/integrations";
 
 type Conn = typeof db | TxConn;
 
@@ -60,10 +69,8 @@ function amountsOf(f: HoursFigures): HoursAmounts {
 
 const isFinal = eq(shiftHourCorrections.status, "approved");
 
-/** How hours stand now, corrections included, per hours row. Unknown ids are not in the map. */
-export async function currentHoursOf(hoursIds: string[], conn: Conn = db): Promise<Map<string, CurrentHours>> {
-  const current = new Map<string, CurrentHours>();
-  if (hoursIds.length === 0) return current;
+/** The hours as they were approved, before any correction. */
+async function approvedHoursOf(hoursIds: string[], conn: Conn): Promise<Map<string, CurrentHours>> {
   const rows = await conn
     .select({
       hoursId: shiftHours.id,
@@ -80,7 +87,13 @@ export async function currentHoursOf(hoursIds: string[], conn: Conn = db): Promi
     })
     .from(shiftHours)
     .where(inArray(shiftHours.id, hoursIds));
-  for (const row of rows) current.set(row.hoursId, { ...row, ...amountsOf(row), lastCorrectionId: null });
+  return new Map(rows.map((row) => [row.hoursId, { ...row, ...amountsOf(row), lastCorrectionId: null }]));
+}
+
+/** How hours stand now, corrections included, per hours row. Unknown ids are not in the map. */
+export async function currentHoursOf(hoursIds: string[], conn: Conn = db): Promise<Map<string, CurrentHours>> {
+  if (hoursIds.length === 0) return new Map();
+  const current = await approvedHoursOf(hoursIds, conn);
 
   const corrections = await conn
     .select()
@@ -107,6 +120,31 @@ export async function currentHoursOf(hoursIds: string[], conn: Conn = db): Promi
 /** The same for one hours row, or null when it does not exist. */
 export async function currentHours(hoursId: string, conn: Conn = db): Promise<CurrentHours | null> {
   return (await currentHoursOf([hoursId], conn)).get(hoursId) ?? null;
+}
+
+/** Do chefs and clients read corrections, and hear of them? Until then they see what was approved. */
+export const correctionsAreTold = (): boolean => env.HOURS_CORRECTION_NOTICE_ENABLED === "true";
+
+/** Whose amount: a chef never hears what the client pays, and a client never what the chef earns. */
+type Side = keyof HoursAmounts;
+
+/** Something in the times or in the amount of this side is different now. */
+function changedFor(side: Side, was: HoursFigures & HoursAmounts, now: HoursFigures & HoursAmounts): boolean {
+  return (
+    was[side] !== now[side] ||
+    was.workedMinutes !== now.workedMinutes ||
+    was.breakMinutes !== now.breakMinutes ||
+    !sameMoment(was.startedAt, now.startedAt) ||
+    !sameMoment(was.endedAt, now.endedAt)
+  );
+}
+
+/** For a page of a chef or client: how the hours stand that were corrected in a way this side may read. */
+export async function correctedHoursOf(hoursIds: string[], side: Side): Promise<Map<string, CurrentHours>> {
+  if (!correctionsAreTold() || hoursIds.length === 0) return new Map();
+  const approved = await approvedHoursOf(hoursIds, db);
+  const current = await currentHoursOf(hoursIds);
+  return new Map([...current].filter(([id, now]) => changedFor(side, approved.get(id)!, now)));
 }
 
 /** What the office typed. */
@@ -233,7 +271,7 @@ export async function correctApprovedHours(
     resource: "shift_hours",
     resourceId: args.hoursId,
   });
-  return withTx(async (tx): Promise<CorrectionSaved> => {
+  const saved = await withTx(async (tx): Promise<CorrectionSaved> => {
     // Two corrections of the same hours wait for each other here, and so does a payroll batch.
     await tx.select({ id: shiftHours.id }).from(shiftHours).where(eq(shiftHours.id, args.hoursId)).for("update");
     const before = await currentHours(args.hoursId, tx);
@@ -274,6 +312,115 @@ export async function correctApprovedHours(
     await recordAuditCore({ ...audit, before, after: { ...(audit.after as object), ...after, reason, correctionId: row.id } }, tx);
     return { ok: true, correctionId: row.id, preview: worked.preview };
   });
+  if (saved.ok && correctionsAreTold()) {
+    // The correction stands: a mail that fails does not undo it.
+    await tellOfCorrection(args.hoursId, saved.preview).catch((e) => console.error("[hours-correction] not told:", e));
+  }
+  return saved;
+}
+
+/**
+ * Mail and bell for the chef and the client, each only when something changed for them: what one side
+ * earns or pays is never told to the other. The reason is for the office and is not in it.
+ */
+async function tellOfCorrection(hoursId: string, { before, after }: CorrectionPreview): Promise<void> {
+  const [who] = await db
+    .select({
+      shiftId: shiftHours.shiftId,
+      placementId: shiftHours.placementId,
+      clientId: shiftHours.clientId,
+      startsAt: shifts.startsAt,
+      chefName: chefs.fullName,
+      chefEmail: chefs.email,
+      chefUserId: chefs.userId,
+      clientName: clients.companyName,
+      clientUserId: clients.userId,
+    })
+    .from(shiftHours)
+    .innerJoin(shifts, eq(shifts.id, shiftHours.shiftId))
+    .innerJoin(chefs, eq(chefs.id, shiftHours.chefId))
+    .innerJoin(clients, eq(clients.id, shiftHours.clientId))
+    .where(eq(shiftHours.id, hoursId));
+  if (!who) return;
+
+  const day = formatShiftDay(who.startsAt);
+
+  const tell = async (side: {
+    to: string[];
+    userId: string | null;
+    page: string;
+    title: string;
+    mail: Pick<Parameters<typeof HoursCorrectedEmail>[0], "reader" | "recipientName" | "otherName">;
+    cents: Side;
+  }) => {
+    if (side.userId) {
+      await createNotification({
+        userId: side.userId,
+        type: "hours_corrected",
+        title: side.title,
+        body: `${side.mail.otherName}, ${day}. Bekijk hoe de uren nu staan.`,
+        actionUrl: side.page,
+        entityType: "shift_hours",
+        entityId: hoursId,
+      });
+    }
+    if (side.to.length === 0) return;
+    const send = await sendEmail({
+      to: side.to,
+      subject: `${side.title}: ${day}`,
+      react: HoursCorrectedEmail({
+        ...side.mail,
+        shiftDay: day,
+        was: { ...before, amountCents: before[side.cents] },
+        now: { ...after, amountCents: after[side.cents] },
+        pageUrl: `${env.NEXT_PUBLIC_APP_URL}${side.page}`,
+      }),
+    });
+    if (!send.ok) return;
+    for (const toEmail of side.to) {
+      await recordEmailMessage({
+        providerMessageId: send.id,
+        toEmail,
+        template: "HoursCorrectedEmail",
+        eventKey: "hours_corrected",
+        entityType: "shift_hours",
+        entityId: hoursId,
+        userId: side.userId ?? undefined,
+      });
+    }
+  };
+
+  const told = [];
+  if (changedFor("chefCents", before, after)) {
+    told.push(
+      tell({
+        to: who.chefEmail ? [who.chefEmail] : [],
+        userId: who.chefUserId,
+        page: `/chef/hours/${who.placementId}`,
+        title: "Je uren zijn gecorrigeerd",
+        mail: { reader: "chef", recipientName: who.chefName, otherName: who.clientName },
+        cents: "chefCents",
+      }),
+    );
+  }
+  if (changedFor("clientCents", before, after)) {
+    told.push(
+      recipientsForClient(who.clientId, "hours_approved").then((to) =>
+        tell({
+          to,
+          userId: who.clientUserId,
+          page: `/client/shifts/${who.shiftId}/hours`,
+          title: `Uren van ${who.chefName} zijn gecorrigeerd`,
+          mail: { reader: "client", recipientName: who.clientName, otherName: who.chefName },
+          cents: "clientCents",
+        }),
+      ),
+    );
+  }
+  // One side that fails does not keep the other from hearing it.
+  for (const result of await Promise.allSettled(told)) {
+    if (result.status === "rejected") console.error("[hours-correction] not told:", result.reason);
+  }
 }
 
 /** Every correction of one hours row with who, why and where the difference went, the oldest first. */

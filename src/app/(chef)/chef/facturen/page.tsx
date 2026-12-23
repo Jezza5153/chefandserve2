@@ -9,19 +9,21 @@ import { eq } from "drizzle-orm";
 import { notFound, redirect } from "next/navigation";
 
 import { AnswerForm } from "@/components/forms/AnswerForm";
-import { fieldClass, MoneyInput } from "@/components/forms/Fields";
+import { btnClass, fieldClass, MoneyInput } from "@/components/forms/Fields";
+import { SubmitButton } from "@/components/forms/SubmitButton";
 import { db } from "@/lib/db/client";
 import { chefs } from "@/lib/db/schema";
 import { createChefInvoice, listChefInvoices, sendsInvoices } from "@/lib/domain/chef-invoices";
+import { correctionsAreTold } from "@/lib/domain/hours-corrections";
 import { openHours } from "@/lib/domain/payroll";
-import { env } from "@/lib/env";
 import { parseEuroCents } from "@/lib/euro";
 import { formatEuro } from "@/lib/hours-labels";
 import { getI18n } from "@/lib/i18n/server";
 import { fill } from "@/lib/i18n/locales";
 import { type Dict } from "@/lib/i18n/get-dict";
 import { requireAuth } from "@/lib/permissions";
-import { chefInvoiceKey, getUploadUrl, isAllowedFile, r2IsConfigured } from "@/lib/r2";
+import { chefInvoiceKey, getUploadUrl, r2IsConfigured } from "@/lib/r2";
+import { uploadProblem } from "@/lib/upload-problem";
 
 import { InvoiceUploadField } from "./InvoiceUploadField";
 
@@ -49,11 +51,19 @@ function statusChip(status: string, t: Dict): { label: string; cls: string } {
 async function readyToInvoice(chefId: string) {
   const { hours } = await openHours({ chefId });
   // Until chefs hear of a correction, they read the amount that was approved, as on their other pages.
-  const tellsCorrections = env.HOURS_CORRECTION_NOTICE_ENABLED === "true";
+  const told = correctionsAreTold();
   return {
     count: hours.length,
-    amountCents: hours.reduce((sum, h) => sum + (tellsCorrections ? h.chefCents : h.approved.chefCents), 0),
+    amountCents: hours.reduce((sum, h) => sum + (told ? h.chefCents : h.approved.chefCents), 0),
   };
+}
+
+/** Why the domain refused an invoice, in the language of the chef. */
+function refused(reason: string | undefined, t: Dict): string {
+  if (reason === "not-zzp") return t.invoices.nonZzpBody;
+  if (reason === "bad-amount") return t.common.amountZero;
+  if (reason === "amount-too-large") return t.common.amountTooHigh;
+  return t.common.amountError;
 }
 
 async function submitInvoice(_previous: string | null, formData: FormData): Promise<string | null> {
@@ -76,7 +86,7 @@ async function submitInvoice(_previous: string | null, formData: FormData): Prom
     invoiceR2Key: String(formData.get("invoiceR2Key") ?? "") || null,
     submit: true,
   });
-  if (!res.ok) return res.reason === "not-zzp" ? t.invoices.nonZzpBody : t.common.amountError;
+  if (!res.ok) return refused(res.reason, t);
   redirect("/chef/facturen?ok=submitted");
 }
 
@@ -87,12 +97,13 @@ async function requestInvoiceUpload(args: {
 }): Promise<{ ok: true; uploadUrl: string; documentId: string } | { ok: false; error: string }> {
   "use server";
   const session = await requireAuth();
+  const { dict: t } = await getI18n();
   const chef = await db.query.chefs.findFirst({ where: eq(chefs.userId, session.user.id) });
-  if (!chef) return { ok: false, error: "Geen chef-profiel." };
-  if (!sendsInvoices(chef.employmentType)) return { ok: false, error: (await getI18n()).dict.invoices.nonZzpBody };
-  if (!r2IsConfigured()) return { ok: false, error: "Uploads zijn nog niet beschikbaar." };
-  const allowed = isAllowedFile(args.mimeType, args.sizeBytes);
-  if (!allowed.ok) return { ok: false, error: allowed.reason };
+  if (!chef) return { ok: false, error: t.common.noChefProfile };
+  if (!sendsInvoices(chef.employmentType)) return { ok: false, error: t.invoices.nonZzpBody };
+  if (!r2IsConfigured()) return { ok: false, error: t.upload.unavailable };
+  const problem = args.mimeType === "application/pdf" ? uploadProblem(args, t) : t.upload.onlyPdf;
+  if (problem) return { ok: false, error: problem };
   const r2Key = chefInvoiceKey(chef.id, crypto.randomUUID(), args.filename);
   const { url } = await getUploadUrl(r2Key, args.mimeType);
   return { ok: true, uploadUrl: url, documentId: r2Key };
@@ -124,7 +135,7 @@ export default async function ChefFacturenPage({
   }
 
   const ready = await readyToInvoice(chef.id);
-  const inputCls = `${fieldClass} mt-1 min-h-11`;
+  const inputCls = `${fieldClass} mt-1`;
 
   return (
     <div className="pb-24">
@@ -133,7 +144,7 @@ export default async function ChefFacturenPage({
       <p className="mt-3 max-w-prose text-sm text-ink-700">{t.invoices.intro}</p>
 
       {sp.ok === "submitted" ? (
-        <p className="mt-4 rounded-lg border border-emerald-200 bg-emerald-50 p-3 text-sm text-emerald-800">
+        <p role="status" className="mt-4 rounded-lg border border-emerald-200 bg-emerald-50 p-3 text-sm text-emerald-800">
           {t.invoices.okSubmitted}
         </p>
       ) : null}
@@ -160,7 +171,7 @@ export default async function ChefFacturenPage({
         <AnswerForm action={submitInvoice} className="mt-3 space-y-3">
           <label className="block">
             <span className="text-sm text-ink-800">{t.invoices.amountField}</span>
-            <MoneyInput name="amountEuro" required placeholder={t.invoices.amountPlaceholder} className="mt-1 min-h-11" />
+            <MoneyInput name="amountEuro" required placeholder={t.invoices.amountPlaceholder} className="mt-1" />
           </label>
           <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
             <label className="block">
@@ -181,9 +192,9 @@ export default async function ChefFacturenPage({
             <textarea name="note" rows={2} maxLength={500} className={inputCls} />
           </label>
           <InvoiceUploadField requestUpload={requestInvoiceUpload} />
-          <button className="rounded-full bg-burgundy px-5 py-2.5 font-ui text-[11px] font-medium uppercase tracking-[0.15em] text-white hover:bg-burgundy/90">
+          <SubmitButton busyText={t.common.busy} className={`${btnClass} max-w-full`}>
             {t.invoices.submitInvoice}
-          </button>
+          </SubmitButton>
         </AnswerForm>
       </section>
 

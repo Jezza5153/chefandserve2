@@ -6,20 +6,21 @@
  *   2. Server creates chef_documents row with random id + sanitized r2_key
  *      → returns { uploadUrl, documentId } (uploadUrl is presigned PUT)
  *   3. Browser does PUT uploadUrl with the file body
- *   4. (Optional) Client calls `confirmChefDocumentUpload(documentId)` to mark complete
+ *   4. What a chef sends counts from `countArrivedFiles`, which looks if the file is there
  *
  * Download:
  *   - always through /api/chef-document/[id]: it checks who asks and writes it down, then
  *     redirects to a short-lived presigned R2 GET
  */
 
-import { and, eq, inArray, isNull, sql } from "drizzle-orm";
+import { and, desc, eq, gt, inArray, isNull, sql } from "drizzle-orm";
 
 import { db } from "@/lib/db/client";
 import { withTx } from "@/lib/db/tx";
 import { chefDocuments, chefs, users } from "@/lib/db/schema";
 import { recordAuditCore, recordAuditFromRequest, stampFromRequest } from "@/lib/audit";
 import {
+  countingTypes,
   DOCUMENT_LABELS,
   ID_COPIES,
   isIdentityPaper,
@@ -57,10 +58,10 @@ export type UploadRequestResult =
 export const NO_STORAGE = "Documenten opslaan kan nu niet. Laat het de beheerder weten.";
 
 /**
- * Create a chef_documents row + return a presigned PUT URL.
- * The row is created BEFORE the upload (in case browser uploads fail, we
- * have a way to track + retry). A cleanup worker periodically purges rows
- * with no completed upload.
+ * Create a chef_documents row + return a presigned PUT URL. The row is there BEFORE the file. From
+ * the chef it is on its way until `countArrivedFiles` found the file: marked as deleted since the
+ * moment it was made, so no list, gate or question counts it. What the office adds counts at once:
+ * the office sees it when it fails.
  */
 export async function requestChefDocumentUpload(args: {
   chefId: string;
@@ -77,9 +78,13 @@ export async function requestChefDocumentUpload(args: {
 
   const documentId = crypto.randomUUID();
   const r2Key = chefDocumentKey(args.chefId, documentId, args.filename);
+  const [chef] = await db.select({ userId: chefs.userId }).from(chefs).where(eq(chefs.id, args.chefId)).limit(1);
+  const createdAt = new Date();
 
   await db.insert(chefDocuments).values({
     id: documentId,
+    createdAt,
+    deletedAt: chef?.userId === args.uploadedBy ? createdAt : null,
     chefId: args.chefId,
     type: args.type,
     filename: args.filename,
@@ -101,6 +106,31 @@ export async function requestChefDocumentUpload(args: {
   await settleDataRequests(args.chefId);
 
   return { ok: true, documentId, uploadUrl: url, r2Key, expiresAt };
+}
+
+const DAY_MS = 24 * 3600_000;
+/** Sent by the chef, and nobody saw the file yet. */
+const onItsWay = eq(chefDocuments.deletedAt, chefDocuments.createdAt);
+
+/**
+ * What this chef sent counts from the moment the file is there. Call it when the browser says that a
+ * file has arrived, and before showing the list, for a browser that could not say it any more.
+ */
+export async function countArrivedFiles(chefId: string): Promise<void> {
+  const mine = and(eq(chefDocuments.chefId, chefId), onItsWay);
+  const waiting = await db
+    .select({ id: chefDocuments.id, r2Key: chefDocuments.r2Key })
+    .from(chefDocuments)
+    .where(and(mine, gt(chefDocuments.createdAt, new Date(Date.now() - DAY_MS))))
+    .orderBy(desc(chefDocuments.createdAt), chefDocuments.id)
+    .limit(10);
+  if (waiting.length === 0 || !r2IsConfigured()) return;
+  // A storage that is down answers with an error: then the file waits for the next time.
+  const there = await Promise.all(waiting.map((doc) => objectExists(doc.r2Key).catch(() => false)));
+  const arrived = waiting.filter((_, i) => there[i]).map((doc) => doc.id);
+  if (arrived.length === 0) return;
+  await db.update(chefDocuments).set({ deletedAt: null }).where(and(mine, inArray(chefDocuments.id, arrived)));
+  await settleDataRequests(chefId);
 }
 
 /**
@@ -158,6 +188,22 @@ export async function listChefDocuments(chefId: string): Promise<ChefDocumentLis
 
 /** What the office can still judge. */
 const OPEN: DocumentStatus[] = ["uploaded", "needs_review"];
+
+/** Kinds a chef has several of, each its own paper: a newer one does not take the place of an older one. */
+const SEVERAL: readonly DocumentType[] = ["certificate", "other"];
+
+/** A newer paper that does the same is waiting or approved, so nobody has to send this one again. */
+export function replacedByNewer(
+  id: string,
+  documents: Pick<ChefDocumentListItem, "id" | "type" | "status" | "expiresAt" | "createdAt">[],
+): boolean {
+  const doc = documents.find((d) => d.id === id);
+  if (!doc || SEVERAL.includes(doc.type)) return false;
+  const today = amsterdamDayKey(new Date());
+  return documents.some(
+    (d) => d.createdAt > doc.createdAt && countingTypes([d], today, { onlyChecked: false }).has(doc.type),
+  );
+}
 const GONE = "Dit document bestaat niet (meer).";
 
 export type DocumentVerdict =
@@ -192,6 +238,7 @@ function refusalText({ why, explanation }: { why: keyof typeof REFUSALS; explana
 async function tellRefused(doc: { id: string; chefId: string; type: DocumentType }, reason: string): Promise<boolean> {
   if (env.DOCUMENT_CHEF_MESSAGES_ENABLED !== "true") return false;
   try {
+    if (replacedByNewer(doc.id, await listChefDocuments(doc.chefId))) return false;
     if (!(await chefsWhoCanLogIn([doc.chefId])).has(doc.chefId)) return false;
     const [chef] = await db
       .select({ userId: chefs.userId, email: chefs.email, name: chefs.fullName })

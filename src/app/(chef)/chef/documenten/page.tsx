@@ -9,14 +9,19 @@ import { notFound, redirect } from "next/navigation";
 
 import { CallOffice } from "@/components/CallOffice";
 import { btnClass } from "@/components/forms/Fields";
+import { SubmitButton } from "@/components/forms/SubmitButton";
 import { db } from "@/lib/db/client";
 import { chefs } from "@/lib/db/schema";
 import {
+  countArrivedFiles,
   deleteOwnChefDocument,
   listChefDocuments,
+  replacedByNewer,
   requestChefDocumentUpload,
 } from "@/lib/domain/chef-documents";
+import { needsCheck, paperState, REFUSALS } from "@/lib/domain/chef-papers";
 import { amsterdamDayKey, daysBetweenKeys, formatDutchDay } from "@/lib/dutch-time";
+import { env } from "@/lib/env";
 import { getI18n } from "@/lib/i18n/server";
 import { fill, INTL_TAG } from "@/lib/i18n/locales";
 import { type Dict } from "@/lib/i18n/get-dict";
@@ -66,6 +71,13 @@ async function deleteDoc(formData: FormData) {
   redirect(`/chef/documenten?${res.ok ? "ok=deleted" : `error=${res.reason}`}`);
 }
 
+/** The reason as the office gave it: one of its choices, with or without a text of its own after it. */
+function reasonIn(t: Dict, reason: string): string {
+  const words = t.documenten.refusals;
+  const chosen = (Object.keys(words) as (keyof typeof words)[]).find((key) => reason.startsWith(`${REFUSALS[key]}.`));
+  return chosen ? words[chosen] + reason.slice(REFUSALS[chosen].length) : reason;
+}
+
 function expiryNote(
   expiresAt: Date | null,
   t: Dict,
@@ -94,7 +106,11 @@ export default async function ChefDocumentenPage({
   const { locale, dict: t } = await getI18n();
   const chef = await db.query.chefs.findFirst({ where: eq(chefs.userId, session.user.id) });
   if (!chef) notFound();
+  await countArrivedFiles(chef.id);
   const docs = await listChefDocuments(chef.id);
+  // Until chefs hear about their documents they only see that one is approved, and when it runs out.
+  const showsState = env.DOCUMENT_CHEF_MESSAGES_ENABLED === "true";
+  const today = amsterdamDayKey(new Date());
   /** The same rule as `deleteOwnChefDocument`, which decides. */
   const mayDelete = (d: (typeof docs)[number]) => d.uploadedBy === session.user.id && !d.verifiedAt;
   const reasons = t.documenten.notDeleted;
@@ -136,13 +152,21 @@ export default async function ChefDocumentenPage({
           <ul className="mt-3 divide-y divide-ink-100">
             {docs.map((d) => {
               const exp = expiryNote(d.expiresAt, t);
+              const state = showsState && (needsCheck(d.type) || d.status === "rejected") ? paperState(d, today) : null;
               return (
                 <li key={d.id} className="py-3 text-sm">
                   <div>
                     <p className="break-words font-medium text-ink-900">{d.filename}</p>
                     <p className="text-xs text-ink-500">
                       {t.documenten.types[d.type as keyof Dict["documenten"]["types"]] ?? d.type} · {day(d.createdAt)}
-                      {d.verifiedAt ? ` · ${t.documenten.verified}` : ""}
+                      {state ? (
+                        <>
+                          {" · "}
+                          <strong className="font-medium text-ink-900">{t.documenten.state[state]}</strong>
+                        </>
+                      ) : d.verifiedAt ? (
+                        ` · ${t.documenten.verified}`
+                      ) : null}
                       {exp ? (
                         <>
                           {" · "}
@@ -150,6 +174,12 @@ export default async function ChefDocumentenPage({
                         </>
                       ) : null}
                     </p>
+                    {state === "refused" ? (
+                      <p className="mt-1 whitespace-pre-wrap break-words text-ink-900">
+                        {d.rejectionReason ? `${fill(t.documenten.refusedReason, { reason: reasonIn(t, d.rejectionReason) })} ` : ""}
+                        {replacedByNewer(d.id, docs) ? t.documenten.replaced : t.documenten.refusedNext}
+                      </p>
+                    ) : null}
                   </div>
                   <div className="flex flex-wrap items-start gap-x-6">
                     {d.downloadUrl ? (
@@ -170,7 +200,9 @@ export default async function ChefDocumentenPage({
                         <form action={deleteDoc} className="pb-2">
                           <input type="hidden" name="documentId" value={d.id} />
                           <p className="text-ink-700">{t.documenten.deleteSure}</p>
-                          <button className={`${btnClass} mt-2 min-h-11`}>{t.documenten.deleteYes}</button>
+                          <SubmitButton busyText={t.common.busy} className={`${btnClass} mt-2`}>
+                            {t.documenten.deleteYes}
+                          </SubmitButton>
                         </form>
                       </details>
                     ) : null}

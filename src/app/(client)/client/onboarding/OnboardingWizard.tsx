@@ -222,6 +222,7 @@ export function OnboardingWizard({
 
       {flash ? (
         <p
+          role={flash.kind === "ok" ? "status" : "alert"}
           className={`mt-4 rounded border px-4 py-2 text-sm ${
             flash.kind === "ok"
               ? "border-emerald-200 bg-emerald-50 text-emerald-800"
@@ -277,13 +278,13 @@ export function OnboardingWizard({
       </div>
 
       {!done ? (
-        <div className="fixed inset-x-0 bottom-0 z-10 border-t border-ink-200 bg-white/95 pb-[env(safe-area-inset-bottom)] backdrop-blur">
+        <div className="fixed inset-x-0 bottom-[var(--bottom-nav,env(safe-area-inset-bottom))] z-[45] border-t border-ink-200 bg-white/95 backdrop-blur">
           <div className="mx-auto flex max-w-3xl items-center justify-between gap-3 px-4 py-3">
             <button
               type="button"
               onClick={handleSave}
               disabled={pending}
-              className="rounded-full border border-ink-200 bg-white px-5 py-2 font-ui text-[11px] font-medium uppercase tracking-[0.18em] text-ink-700 hover:border-burgundy/40 disabled:opacity-50"
+              className="min-h-11 rounded-full border border-ink-200 bg-white px-5 py-2 font-ui text-[11px] font-medium uppercase tracking-[0.18em] text-ink-700 hover:border-burgundy/40 disabled:opacity-50"
             >
               Bewaar concept
             </button>
@@ -291,7 +292,7 @@ export function OnboardingWizard({
               type="button"
               onClick={handleSubmit}
               disabled={pending}
-              className="rounded-full bg-burgundy px-6 py-2 font-ui text-[11px] font-medium uppercase tracking-[0.18em] text-white hover:bg-burgundy-900 disabled:opacity-50"
+              className="min-h-11 rounded-full bg-burgundy px-6 py-2 font-ui text-[11px] font-medium uppercase tracking-[0.18em] text-white hover:bg-burgundy-900 disabled:opacity-50"
             >
               {pending ? "Bezig…" : "Verstuur onboarding"}
             </button>

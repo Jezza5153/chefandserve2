@@ -6,8 +6,11 @@
  * Namespaces are grouped by surface. Start small (nav + common + language); grow
  * one surface per follow-up so we never ship a half-translated screen.
  */
+import { urgentCopy } from "@/lib/cancellation-severity";
+import { REFUSALS } from "@/lib/domain/chef-papers";
 import { EURO_ERRORS } from "@/lib/euro";
-import { humanNextAction, humanStatus } from "@/lib/hours-labels";
+import { chefPaymentStep, humanNextAction, humanStatus } from "@/lib/hours-labels";
+import { formatShiftRole } from "@/lib/labels";
 
 export const nl = {
   language: {
@@ -25,8 +28,10 @@ export const nl = {
     save: "Opslaan",
     cancel: "Annuleren",
     loading: "Laden…",
+    busy: "Even geduld…",
     shift: "dienst",
     shifts: "diensten",
+    hourUnit: "uur",
     estimate: "indicatie",
     noteOptional: "Toelichting (optioneel)",
     amountError: "Er ging iets mis — controleer het bedrag en probeer opnieuw.",
@@ -68,10 +73,69 @@ export const nl = {
     onboarding: "Onboarding",
     privacy: "Privacy",
   },
-  /** "Vandaag" on the chef's home. The rest of that page is not in here yet. */
+  /** The work that is asked for. Read it with `roleIn`. */
+  roles: {
+    keukenhulp: formatShiftRole("keukenhulp"),
+    bediening: formatShiftRole("bediening"),
+    host: formatShiftRole("host"),
+    runner: formatShiftRole("runner"),
+    commis: formatShiftRole("commis"),
+    chef_de_partie: formatShiftRole("chef_de_partie"),
+    sous_chef: formatShiftRole("sous_chef"),
+    chef_de_cuisine: formatShiftRole("chef_de_cuisine"),
+    executive_chef: formatShiftRole("executive_chef"),
+    patissier: formatShiftRole("patissier"),
+    banqueting: formatShiftRole("banqueting"),
+    breakfast: formatShiftRole("breakfast"),
+    roomservice: formatShiftRole("roomservice"),
+    other: formatShiftRole("other"),
+  },
+  /** The first page of the chef. */
   today: {
+    morning: "Goedemorgen",
+    afternoon: "Goedemiddag",
+    evening: "Goedenavond",
+    hello: "Hallo {name}",
+    flash: {
+      accepted: "Je hebt ja gezegd. Kantoor bevestigt de dienst, daarna krijg je bericht.",
+      declined: "Je hebt deze dienst afgeslagen. Je hoeft niets meer te doen.",
+      cancelled: "Je dienst is afgezegd. Kantoor weet ervan en regelt het verder.",
+      gone: "Er is niets veranderd: deze dienst staat niet bij jou. Kijk bij Mijn shifts, of bel kantoor.",
+    },
+    onboardingTitle: "Maak je onboarding af",
+    onboardingBody: "Vul je gegevens in (ID, IBAN, BSN) zodat we je kunnen inplannen en uitbetalen.",
+    start: "Starten →",
+    fewShiftsTitle: "Krijg je weinig shifts aangeboden?",
+    fewShiftsPre: "Vul nog aan:",
+    fewShiftsPost: ". Hoe completer je profiel, hoe vaker we je kunnen voorstellen.",
+    fillIn: "Aanvullen →",
+    expected: "Verwacht",
+    from: "vanaf",
+    notPlanned: "nog niet ingepland",
+    complete: "compleet",
+    makeComplete: "maak compleet →",
+    signUp: "meld je aan →",
+    noneNow: "geen nu",
     callClient: "Bel klant",
     notConfirmed: "Kantoor bevestigt deze dienst nog. Daarna krijg je bericht.",
+    proposals: { one: "{n} shift voorstel", many: "{n} shift voorstellen" },
+    toFillIn: { one: "{n} uurbriefje invullen", many: "{n} uurbriefjes invullen" },
+    sentBack: { one: "{n} uurbriefje afgekeurd", many: "{n} uurbriefjes afgekeurd" },
+    nothingToDo: "Geen actie nodig",
+    allDone: "Alles is afgehandeld. Veel plezier op je shift.",
+    nextShift: "Volgende shift",
+    inHours: "over {n} uur",
+    inDays: "over {n} dagen",
+    tomorrow: "morgen",
+    upcoming: "Komende shifts",
+    allShifts: "Alle shifts →",
+    noUpcoming: "Geen bevestigde shifts. Maarten matcht je aan komende aanvragen.",
+    myNumbers: "Mijn cijfers",
+    rating: "Beoordeling",
+    ratings: "{n} beoordelingen",
+    ratingsFrom: "zichtbaar vanaf {n} beoordelingen",
+    vacationNote: "indicatie · payroll bevestigt",
+    payOut: "Uitbetalen →",
   },
   earnings: {
     eyebrow: "Verdiensten",
@@ -89,9 +153,8 @@ export const nl = {
     forecastDisclaimer:
       "Schatting op basis van je bevestigde shifts. Klanten kunnen nog annuleren en pauzes zijn hier nog niet afgetrokken — het echte bedrag kan dus lager uitvallen.",
     whenPaid: "Wanneer word ik betaald?",
-    onTheWay: "Onderweg naar jou:",
     paymentsDisclaimer:
-      "Indicatie op basis van je ingediende uren en je tarief. Het kantoor en payroll bevestigen het uiteindelijke bedrag en de uitbetaaldatum.",
+      "Indicatie op basis van je uren en je tarief. Het kantoor bevestigt het uiteindelijke bedrag.",
     andMore: "+ {n} meer",
     vacationTitle: "Vakantiegeld (schatting)",
     vacationBodyA: "Ongeveer {pct}% over {basis} aan goedgekeurde uren. Dit is een ",
@@ -106,7 +169,33 @@ export const nl = {
     outstandingPre: "Je openstaande en in-controle bedragen zie je op je ",
     dashboardLink: "dashboard",
   },
+  /** Where the money of a chef is. No page names a day: we do not know when a payroll run pays. */
   payments: {
+    toReceive: "Te ontvangen",
+    nothingApproved: "Nu staat er niets goedgekeurd klaar.",
+    /** What happens to approved hours depends on how this chef is paid. */
+    step: {
+      payroll: chefPaymentStep("payroll").next,
+      zzp: chefPaymentStep("zzp").next,
+      both: chefPaymentStep("both").next,
+    },
+    earlier: "Eerder doorgezet voor uitbetaling: bekijk bij Geld",
+    inCheck: "In controle",
+    inCheckNote: "Wacht op klant of Chef & Serve",
+    sentBack: "Afgekeurd",
+    sentBackNote: "Actie nodig: pas je uren aan",
+    nothingSentBack: "Niets afgekeurd",
+    bothAgree: "Uren worden pas uitbetaald nadat klant én Chef & Serve akkoord zijn.",
+    notKnown: "Nog niet bekend",
+    unknown: {
+      one: "{n} dienst telt niet mee in dit bedrag: het tarief is nog niet bekend.",
+      many: "{n} diensten tellen niet mee in dit bedrag: het tarief is nog niet bekend.",
+    },
+    tooMuch: "Je kreeg eerder te veel. Kantoor spreekt met je af hoe dat wordt verrekend.",
+    correction: "Correctie",
+    claim: "Declaratie",
+    entryOne: "regel",
+    entryMany: "regels",
     stages: {
       to_submit: {
         label: "Nog in te dienen",
@@ -121,13 +210,15 @@ export const nl = {
         label: "Wacht op goedkeuring kantoor",
         nextStep: "Chef & Serve controleert en keurt de getekende uren goed.",
       },
-      approved: {
-        label: "Goedgekeurd — wordt uitbetaald",
-        nextStep: "Je uren zijn goedgekeurd en gaan mee in de eerstvolgende payroll-run.",
+      /** What comes next stands in `step`. */
+      approved: { label: "Goedgekeurd, nog niet doorgezet", nextStep: "" },
+      invoiced: {
+        label: "Op je goedgekeurde factuur",
+        nextStep: "Hoe het met je factuur staat, zie je bij Facturen.",
       },
       paid_out: {
         label: "Doorgezet voor uitbetaling",
-        nextStep: "Doorgegeven aan payroll. De uitbetaaldatum hangt af van de loonrun.",
+        nextStep: "Dit is doorgegeven aan payroll.",
       },
       rejected: {
         label: "Teruggezet — actie nodig",
@@ -140,6 +231,11 @@ export const nl = {
     title: "Vakantiegeld & kosten",
     intro:
       "Vraag je vakantiegeld uit of declareer gemaakte kosten. Dit zijn verzoeken — het kantoor beoordeelt ze en payroll bevestigt de uiteindelijke bedragen.",
+    /** A freelancer gets no holiday pay from us. */
+    titleZzp: "Kosten declareren",
+    introZzp:
+      "Declareer hier kosten die je voor een shift maakte. Het kantoor beoordeelt je declaratie. Is hij goedgekeurd? Zet hem dan op je factuur.",
+    noVacationZzp: "Vakantiegeld is er alleen voor wie via payroll werkt. Werk je niet meer als ZZP'er? Bel kantoor.",
     okVacation: "✓ Je vakantieverzoek is ingediend — het kantoor beoordeelt het.",
     okExpense: "✓ Je declaratie is ingediend — het kantoor beoordeelt het.",
     vacationPayout: "Vakantiegeld uitbetalen",
@@ -198,6 +294,8 @@ export const nl = {
     actionNeeded: "Actie nodig",
     buttonFill: "Vul in →",
     buttonEdit: "Pas aan →",
+    buttonView: "Bekijk →",
+    okSubmitted: "Je uren zijn verstuurd. De klant kijkt ze na.",
     waitingOnOthers: "Wachten op anderen",
     completedThisMonth: "Afgerond deze maand",
     rateUnknown: "tarief nog niet bekend",
@@ -230,6 +328,17 @@ export const nl = {
     },
     // detail page
     detailTitle: "Uren invullen",
+    detailTitleDone: "Je uren",
+    worked: "Gewerkt:",
+    workedNone: "geen uren",
+    workedValue: "{start} tot {end}, pauze {break} min, samen {total}",
+    pay: "Vergoeding:",
+    /** Only when the office corrected the hours after the approval. */
+    corrected: {
+      heading: "Kantoor heeft je uren gecorrigeerd",
+      body: "Hieronder staat hoe het nu is. Klopt het niet?",
+      list: "Gecorrigeerd door kantoor",
+    },
     backLink: "← Mijn uren",
     scheduledLabel: "Gepland:",
     clientRejectedHeading: "Klant niet akkoord",
@@ -272,7 +381,8 @@ export const nl = {
     errSkippedTime:
       "{time} bestaat niet op {date}: om 02:00 gaat de klok een uur vooruit. Kies een tijd vóór 02:00 of vanaf 03:00.",
     errBreakTooLong: "Pauze kan niet langer zijn dan je totale werktijd.",
-    errStale: "De status is in de tussentijd veranderd — vernieuw de pagina.",
+    errStale: "Je uren zijn niet verstuurd: er is intussen iets mee gebeurd. Hieronder zie je hoe ze nu staan.",
+    errReview: "Je antwoorden zijn niet opgeslagen. Probeer het nog een keer.",
     /** Where the hours stand, step by step. The office and the client see the Dutch words too. */
     timeline: {
       chef_submit: "Ingevuld door chef",
@@ -360,6 +470,13 @@ export const nl = {
     expressInterest: "Ik heb interesse",
     backToPre: "Terug naar je ",
     backToLink: "shifts",
+    ok: {
+      interested: "Je interesse is doorgegeven. Kantoor laat je weten of je de dienst krijgt.",
+      withdrawn: "Je interesse is ingetrokken.",
+      asked: "Je vraag is verstuurd. Kantoor neemt contact met je op.",
+      claimed: "De dienst is van jou. Hieronder staat waar je moet zijn en wie je belt.",
+    },
+    askFailed: "Je vraag is niet verstuurd. Probeer het nog een keer, of bel kantoor.",
     claim: {
       full: "Helaas — deze dienst is net door een andere chef opgepakt.",
       conflict: "Je hebt al een shift die hiermee overlapt.",
@@ -423,6 +540,13 @@ export const nl = {
     },
     cancel: {
       button: "Shift annuleren",
+      warnings: {
+        safe: urgentCopy("safe").warning!,
+        caution: urgentCopy("caution").warning!,
+        urgent: urgentCopy("urgent", "known").warning!,
+        /** No phone number is known. */
+        urgentMail: urgentCopy("urgent", "").warning!,
+      },
       titleUrgent: "⚠ Shift annuleren — minder dan 24 uur",
       titleCaution: "Shift annuleren — binnenkort",
       titleSafe: "Shift annuleren",
@@ -466,6 +590,11 @@ export const nl = {
     },
     // CHEF-PR11f — the shift-detail page chrome itself.
     backDashboard: "← Dashboard",
+    gone: {
+      title: "Deze dienst staat hier niet meer",
+      body: "De link klopt niet, of de dienst is niet meer van jou. Je diensten staan bij Mijn shifts.",
+      link: "Naar Mijn shifts",
+    },
     proposalLabel: "Shift-voorstel",
     shiftLabel: "Shift",
     offerExpired: "Reactietijd verlopen",
@@ -528,6 +657,7 @@ export const nl = {
     decisionHeading: "Wil je deze shift?",
     decisionSubtext: "Reageer zo snel mogelijk. Maarten ziet je antwoord direct.",
     acceptYes: "✓ Ja, ik kom",
+    afterYes: "Wie je belt en waar je je meldt, zie je hier zodra je ja hebt gezegd.",
     acceptanceWarning:
       "Als je accepteert, rekent Maarten op je. Kun je toch niet? Laat het direct weten.",
     statusPrefix: "Status:",
@@ -540,11 +670,20 @@ export const nl = {
     returnYes: "👍 Graag weer",
     returnNo: "👎 Liever niet",
     returnThanks: "Bedankt — je kunt dit altijd aanpassen.",
+    prefSaved: "Je voorkeur is opgeslagen.",
     clientPrefHeading: "Voorkeur voor {client}",
     clientPrefSubtext:
       "Alleen Maarten ziet dit — het helpt om je naar de juiste plekken te sturen.",
     clientPrefNone: "Geen voorkeur",
+    clientPrefs: {
+      favourite: "Graag weer hierheen",
+      only_emergency: "Alleen bij spoed",
+      only_better_brief: "Alleen met betere briefing",
+      only_higher_rate: "Alleen tegen hoger tarief",
+      block: "Liever niet meer hierheen",
+    },
     contactHeading: "Contact",
+    askFor: "Vraag naar {name}",
     contactCall: "Bel · {phone}",
     contactWhatsApp: "WhatsApp",
     contactRoute: "Route openen",
@@ -652,7 +791,17 @@ export const nl = {
     documentsEmpty:
       "Nog geen documenten geüpload. Vraag het kantoor om je documenten toe te voegen.",
     docExpires: "verloopt {date}",
-    docType: { cv: "CV", photo: "Foto", certificate: "Certificaat", id_document: "ID-bewijs", other: "Document" },
+    docType: {
+      cv: "CV",
+      photo: "Foto",
+      certificate: "Certificaat",
+      id_document: "ID-bewijs",
+      id_copy_front: "ID (voorkant)",
+      id_copy_back: "ID (achterkant)",
+      bsn_registration: "BSN-registratie",
+      bank_card: "Bankpas",
+      other: "Document",
+    },
     docClientVisible: "Klant mag zien",
     docInternal: "Alleen intern",
     docClientVisibleTitle: "Klanten met een bevestigde shift mogen dit document zien",
@@ -793,6 +942,23 @@ export const nl = {
     deleteSure: "Dan zien jij en kantoor dit document niet meer.",
     deleteYes: "Ja, verwijder",
     expired: "Verlopen — upload een nieuwe",
+    /** What the office found. Only with the switch for messages about documents on. */
+    state: {
+      open: "Wacht op controle",
+      approved: "Goedgekeurd",
+      refused: "Afgekeurd",
+      expired: "Verlopen",
+    },
+    refusedReason: "Reden: {reason}",
+    /** What the office can choose as a reason; its own words come after it as they are. */
+    refusals: {
+      unreadable: REFUSALS.unreadable as string,
+      incomplete: REFUSALS.incomplete as string,
+      expired: REFUSALS.expired as string,
+      wrong: REFUSALS.wrong as string,
+    },
+    refusedNext: "Zet hierboven een nieuw exemplaar klaar.",
+    replaced: "Je hebt hierna al een nieuwer exemplaar gestuurd. Je hoeft niets te doen.",
     expiresIn: "Verloopt over {days} {unit}",
     dayOne: "dag",
     dayMany: "dagen",
@@ -820,7 +986,35 @@ export const nl = {
     remove: "Bestand weghalen",
     unavailable: "Een bestand versturen kan nu niet. Bel of mail kantoor.",
     wrongType: "Dit soort bestand kan niet. Kies een PDF of een foto (JPG, PNG, WebP of HEIC).",
+    onlyPdf: "Kies een PDF. Een foto of een ander bestand kan hier niet.",
     tooBig: "Dit bestand is te groot ({size} MB). Het mag hoogstens {mb} MB zijn.",
+  },
+  help: {
+    title: "Veelgestelde vragen",
+    hoursQ: "Hoe dien ik mijn uren in?",
+    hoursA:
+      "Na je shift: ga naar Uren, open de dienst en vul je start- en eindtijd en je pauze in. De klant tekent, daarna keurt het kantoor goed.",
+    illQ: "Ik ben ziek of kan niet komen. Wat nu?",
+    illA: "Geef het zo snel mogelijk door: open de shift en gebruik 'Shift annuleren' met een reden. Is het vlak voor de shift?",
+    illCall: "Bel het kantoor direct.",
+    illMail: "Antwoord dan ook meteen op je bevestigingsmail.",
+    longerQ: "Ik kon geen pauze nemen of werk langer door. Moet ik iets doen?",
+    longerA:
+      "Ja, tik tijdens je shift op 'Ik werk langer door' of 'Geen pauze mogelijk' op de pagina van je shift. Zo weet het kantoor het op tijd.",
+    startQ: "Ik sta op locatie maar kan niet beginnen. Wat doe ik?",
+    startA:
+      "Gebruik 'Ik ben er, maar kan niet starten' op de pagina van je shift (contactpersoon afwezig, ingang dicht). Het kantoor krijgt direct bericht.",
+    paidQ: "Wanneer word ik betaald?",
+    paidA:
+      "Bij Geld zie je hoe ver elke dienst is. De klant tekent je uren en het kantoor keurt ze goed. Werk je via payroll? Dan gaan ze daarna mee met de salarisverwerking. Werk je als ZZP'er? Dan zet je ze daarna op je factuur.",
+    claimsQ: "Hoe vraag ik onkosten of vakantiegeld aan?",
+    claimsA:
+      "Bij Declaraties declareer je kosten (reiskosten, parkeren), met een foto van de bon. Werk je via payroll? Dan vraag je daar ook je vakantiegeld aan. Het kantoor beoordeelt het.",
+    whoQ: "Wie bel ik bij een probleem?",
+    whoCall: "Bel of app het kantoor op {phone}.",
+    whoMail: "Mail het kantoor op {email} of antwoord op je bevestigingsmail.",
+    whoUnsafe: "Voel je je niet veilig of niet correct behandeld? Gebruik die knop op de pagina van je shift: dat komt meteen binnen.",
+    stuck: "Er niet uit?",
   },
   onboarding: {
     profileMissing: "Profiel ontbreekt",

@@ -14,6 +14,8 @@ import { useRef, useState } from "react";
 
 import { AnswerForm, type AnswerAction } from "@/components/forms/AnswerForm";
 import { fieldClass } from "@/components/forms/Fields";
+import { SubmitButton } from "@/components/forms/SubmitButton";
+import { TypedForm } from "@/components/forms/TypedForm";
 
 export type CancelCost = {
   /** What it costs now, in words. */
@@ -92,12 +94,9 @@ export function CancelRequestModal({
       </p>
 
       <div className="mt-3 flex flex-wrap gap-2">
-        <button
-          type="submit"
-          className="min-h-11 rounded-full bg-red-700 px-5 py-2 font-ui text-[11px] font-medium uppercase tracking-[0.18em] text-white hover:bg-red-800"
-        >
+        <SubmitButton className="max-w-full rounded-full bg-red-700 px-5 py-2 font-ui text-[11px] font-medium uppercase tracking-[0.18em] text-white hover:bg-red-800">
           Annuleringsverzoek versturen
-        </button>
+        </SubmitButton>
         <button
           type="button"
           onClick={() => {
@@ -125,15 +124,13 @@ export function CancelRequestModal({
         Annulering aanvragen
       </button>
 
-      {cost ? (
-        <div id="cancel-request-form" hidden={!open} className={box}>
+      <div id="cancel-request-form" hidden={!open} className={box}>
+        {cost ? (
           <AnswerForm action={cost.send}>{fields}</AnswerForm>
-        </div>
-      ) : (
-        <form id="cancel-request-form" hidden={!open} action={action} className={box}>
-          {fields}
-        </form>
-      )}
+        ) : (
+          <TypedForm action={action}>{fields}</TypedForm>
+        )}
+      </div>
     </>
   );
 }

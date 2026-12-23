@@ -8,6 +8,7 @@ import { notFound, redirect } from "next/navigation";
 
 import { AnswerForm } from "@/components/forms/AnswerForm";
 import { btnClass, fieldClass, MoneyInput } from "@/components/forms/Fields";
+import { SubmitButton } from "@/components/forms/SubmitButton";
 import { db } from "@/lib/db/client";
 import { chefs } from "@/lib/db/schema";
 import {
@@ -50,13 +51,6 @@ function statusChip(status: string, t: Dict): { label: string; cls: string } {
 const categoryLabel = (t: Dict, c: string): string =>
   t.expenses.categories[c as keyof Dict["expenses"]["categories"]] ?? c;
 
-async function resolveChefId(): Promise<string> {
-  const session = await requireAuth("/chef/declaraties");
-  const chef = await db.query.chefs.findFirst({ where: eq(chefs.userId, session.user.id) });
-  if (!chef) notFound();
-  return chef.id;
-}
-
 /** Why the domain refused a request, in the chef's language. */
 function refused(reason: string | undefined, t: Dict): string {
   if (reason === "bad-amount") return t.common.amountZero;
@@ -70,6 +64,7 @@ async function submitVacation(_previous: string | null, formData: FormData): Pro
   const { dict: t } = await getI18n();
   const chef = await db.query.chefs.findFirst({ where: eq(chefs.userId, session.user.id) });
   if (!chef) return t.common.noChefProfile;
+  if (chef.employmentType === "zzp") return t.expenses.noVacationZzp;
   const amount = parseEuroCents(formData.get("amountEuro"));
   if (amount.error) return t.common.amountProblem[amount.error];
   const res = await createVacationRequest({
@@ -139,15 +134,18 @@ export default async function ChefDeclaratiesPage({
 }) {
   const sp = await searchParams;
   const { locale, dict: t } = await getI18n();
-  const chefId = await resolveChefId();
+  const session = await requireAuth("/chef/declaraties");
+  const chef = await db.query.chefs.findFirst({ where: eq(chefs.userId, session.user.id) });
+  if (!chef) notFound();
+  const zzp = chef.employmentType === "zzp";
   const [estimate, vacReqs, expClaims] = await Promise.all([
-    getChefVacationEstimate(chefId),
-    listChefVacationRequests(chefId),
-    listChefExpenseClaims(chefId),
+    zzp ? null : getChefVacationEstimate(chef.id),
+    listChefVacationRequests(chef.id),
+    listChefExpenseClaims(chef.id),
   ]);
 
   const inputCls = `${fieldClass} mt-1`;
-  const btnCls = `${btnClass} min-h-11 max-w-full`;
+  const btnCls = `${btnClass} max-w-full`;
   const day = (key: string) => formatDutchDay(key, undefined, INTL_TAG[locale]);
   const requests = [
     ...vacReqs.map((r) => ({
@@ -164,8 +162,8 @@ export default async function ChefDeclaratiesPage({
   return (
     <div className="pb-24">
       <p className={LABEL}>{t.expenses.eyebrow}</p>
-      <h1 className="mt-2 hyphens-auto font-serif text-2xl text-ink-900 sm:text-3xl md:text-4xl">{t.expenses.title}</h1>
-      <p className="mt-3 max-w-prose text-sm text-ink-700">{t.expenses.intro}</p>
+      <h1 className="mt-2 hyphens-auto font-serif text-2xl text-ink-900 sm:text-3xl md:text-4xl">{zzp ? t.expenses.titleZzp : t.expenses.title}</h1>
+      <p className="mt-3 max-w-prose text-sm text-ink-700">{zzp ? t.expenses.introZzp : t.expenses.intro}</p>
 
       {sp.ok === "vacation" ? (
         <p role="status" className="mt-4 rounded-lg border border-emerald-200 bg-emerald-50 p-3 text-sm text-emerald-800">
@@ -178,26 +176,30 @@ export default async function ChefDeclaratiesPage({
       ) : null}
 
       <div className="mt-6 grid grid-cols-1 gap-4 md:grid-cols-2">
-        {/* Vacation payout */}
-        <section className="min-w-0 rounded-lg border border-ink-200 bg-white p-4 sm:p-5">
-          <p className={LABEL}>{t.expenses.vacationPayout}</p>
-          <p className="mt-2 text-sm text-ink-700">
-            {t.expenses.vacationEstimateA}
-            <strong>{formatEuro(estimate.accruedCents)}</strong>
-            {fill(t.expenses.vacationEstimateB, { pct: estimate.pct })}
-          </p>
-          <AnswerForm action={submitVacation} className="mt-4 space-y-3">
-            <label className="block">
-              <span className="text-sm text-ink-800">{t.expenses.amountField}</span>
-              <MoneyInput name="amountEuro" required placeholder={t.expenses.vacationExample} className="mt-1" />
-            </label>
-            <label className="block">
-              <span className="text-sm text-ink-800">{t.common.noteOptional}</span>
-              <textarea name="note" rows={2} maxLength={1000} className={inputCls} />
-            </label>
-            <button className={btnCls}>{t.expenses.submitRequest}</button>
-          </AnswerForm>
-        </section>
+        {/* Vacation payout. A freelancer gets no holiday pay from us. */}
+        {estimate ? (
+          <section className="min-w-0 rounded-lg border border-ink-200 bg-white p-4 sm:p-5">
+            <p className={LABEL}>{t.expenses.vacationPayout}</p>
+            <p className="mt-2 text-sm text-ink-700">
+              {t.expenses.vacationEstimateA}
+              <strong>{formatEuro(estimate.accruedCents)}</strong>
+              {fill(t.expenses.vacationEstimateB, { pct: estimate.pct })}
+            </p>
+            <AnswerForm action={submitVacation} className="mt-4 space-y-3">
+              <label className="block">
+                <span className="text-sm text-ink-800">{t.expenses.amountField}</span>
+                <MoneyInput name="amountEuro" required placeholder={t.expenses.vacationExample} className="mt-1" />
+              </label>
+              <label className="block">
+                <span className="text-sm text-ink-800">{t.common.noteOptional}</span>
+                <textarea name="note" rows={2} maxLength={1000} className={inputCls} />
+              </label>
+              <SubmitButton busyText={t.common.busy} className={btnCls}>
+                {t.expenses.submitRequest}
+              </SubmitButton>
+            </AnswerForm>
+          </section>
+        ) : null}
 
         {/* Expense claim */}
         <section className="min-w-0 rounded-lg border border-ink-200 bg-white p-4 sm:p-5">
@@ -223,7 +225,9 @@ export default async function ChefDeclaratiesPage({
               <textarea name="description" rows={2} maxLength={1000} className={inputCls} />
             </label>
             <ReceiptUploadField requestUpload={requestReceiptUpload} />
-            <button className={btnCls}>{t.expenses.submitClaim}</button>
+            <SubmitButton busyText={t.common.busy} className={btnCls}>
+              {t.expenses.submitClaim}
+            </SubmitButton>
           </AnswerForm>
         </section>
       </div>

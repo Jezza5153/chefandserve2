@@ -1,5 +1,5 @@
-import { SubmitOnce } from "@/app/(admin)/admin/business/shifts/[id]/_components/SubmitOnce";
 import { fieldClass } from "@/components/forms/Fields";
+import { SubmitButton } from "@/components/forms/SubmitButton";
 
 /**
  * What stands between a chef and a shift, in the words of `checkPlacement`, and what the planner can
@@ -54,9 +54,9 @@ export function OverrideDeployabilityBlock({
               <span className="mb-1 block text-xs">Reden (komt in het logboek)</span>
               <input name={reasonField} required minLength={10} placeholder={placeholder} className={fieldClass} />
             </label>
-            <SubmitOnce className="rounded-full bg-red-700 px-3.5 py-1.5 font-ui text-[10px] font-medium uppercase tracking-[0.12em] text-white hover:bg-red-800">
+            <SubmitButton className="rounded-full bg-red-700 px-3.5 py-1.5 font-ui text-[10px] font-medium uppercase tracking-[0.12em] text-white hover:bg-red-800">
               Toch {step.toLowerCase()}
-            </SubmitOnce>
+            </SubmitButton>
           </form>
         </details>
       )}

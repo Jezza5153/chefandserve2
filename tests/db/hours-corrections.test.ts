@@ -21,6 +21,8 @@ import {
   chefInvoiceItems,
   chefInvoices,
   chefs,
+  clients,
+  emailMessages,
   notifications,
   payrollBatches,
   payrollBatchLines,
@@ -34,11 +36,12 @@ import { voidHours } from "@/lib/domain/hours-admin";
 import { correctApprovedHours, currentHours, type HoursChange } from "@/lib/domain/hours-corrections";
 import { getPayrollPreview } from "@/lib/domain/payroll";
 import { dutchInputValue, parseDutchDateTime } from "@/lib/dutch-time";
+import { env } from "@/lib/env";
 
 import { useDatabase } from "../_support/db";
-import { makeHours, makeJob, redirectOf, signIn } from "../_support/factories";
-import { mails } from "../_support/preload";
-import { actionOn, form, read, show } from "./_hours";
+import { makeHours, makeJob, makeUser, redirectOf, signIn } from "../_support/factories";
+import { mails, mailService } from "../_support/preload";
+import { actionOn, form, read, show, textOf } from "./_hours";
 
 useDatabase();
 
@@ -411,4 +414,71 @@ test("without the right to approve hours nobody corrects them", async () => {
     /ok=/,
   );
   assert.deepEqual(await db.select().from(shiftHourCorrections), []);
+});
+
+/* ---------- telling the chef and the client ---------- */
+
+/** From here on chefs and clients hear of corrections. */
+function told(t: { after: (fn: () => void) => void }) {
+  (env as Record<string, unknown>).HOURS_CORRECTION_NOTICE_ENABLED = "true";
+  t.after(() => void ((env as Record<string, unknown>).HOURS_CORRECTION_NOTICE_ENABLED = undefined));
+}
+/** Both sides have a login. */
+async function withLogins() {
+  const job = await approved();
+  const [chefUser, clientUser] = [await makeUser(), await makeUser()];
+  await db.update(chefs).set({ userId: chefUser.id }).where(eq(chefs.id, job.chef.id));
+  await db.update(clients).set({ userId: clientUser.id }).where(eq(clients.id, job.client.id));
+  return { ...job, chefUser, clientUser };
+}
+const mailTo = (address: string | null) => mails.filter((m) => m.to.includes(address!)).map((m) => textOf(m.html));
+
+test("chef and client both read the new and the old hours, each with only the own amount and never the reason", async (t) => {
+  told(t);
+  const { hours, chef, client, shift, placement, chefUser, clientUser } = await withLogins();
+  assert.ok((await correct(hours.id, until("17:30"))).ok);
+
+  const [[toChef], [toClient]] = [mailTo(chef.email), mailTo(client.email)];
+  assert.equal(mails.length, 2);
+  assert.match(toChef!, /maandag 12 oktober.*Gewerkt 10:00 tot 17:30, pauze 0 min, samen 7 uur 30 min.*Dat was 10:00 tot 18:00.*€\s?210,00 \(was €\s?224,00\)/);
+  assert.match(toClient!, new RegExp(`${chef.fullName}.*10:00 tot 17:30.*€\\s?337,50 \\(was €\\s?360,00\\)`));
+  // Hours without an invoice, or credited for good, bring no difference on one.
+  assert.match(toClient!, /Staan deze uren al op een factuur\? Dan verwerken we het verschil op de volgende\./);
+  assert.doesNotMatch(toChef!, /337,50|360,00|45,00|Eerder klaar/);
+  assert.doesNotMatch(toClient!, /210,00|224,00|28,00|Eerder klaar/);
+
+  const bell = await db.select().from(notifications).orderBy(asc(notifications.actionUrl));
+  assert.deepEqual(bell.map((b) => [b.userId, b.type, b.actionUrl]), [
+    [chefUser.id, "hours_corrected", `/chef/hours/${placement.id}`],
+    [clientUser.id, "hours_corrected", `/client/shifts/${shift.id}/hours`],
+  ]);
+  assert.doesNotMatch(JSON.stringify(bell), /Eerder klaar|€/);
+  assert.deepEqual((await db.select().from(emailMessages)).map((m) => m.toEmail).sort(), [chef.email, client.email].sort());
+});
+
+test("a correction that changes nothing for one side is not told to that side", async (t) => {
+  told(t);
+  const { hours, chef, client } = await withLogins();
+  assert.ok((await correct(hours.id, { clientRateCents: 5000 })).ok);
+  assert.deepEqual([mailTo(chef.email).length, mailTo(client.email).length], [0, 1]);
+  mails.length = 0;
+  assert.ok((await correct(hours.id, { chefRateCents: 3000 })).ok);
+  assert.deepEqual([mailTo(chef.email).length, mailTo(client.email).length], [1, 0]);
+});
+
+test("a mail that does not go out leaves the correction and the bell as they are", async (t) => {
+  told(t);
+  mailService.refuse = "limit";
+  t.after(() => void delete mailService.refuse);
+  const { hours } = await withLogins();
+  assert.ok((await correct(hours.id, until("17:30"))).ok);
+  assert.equal((await correctionsOf(hours.id)).length, 1);
+  assert.equal(await db.$count(notifications), 2);
+  assert.deepEqual((await db.select().from(emailMessages)).map((m) => m.status), ["failed", "failed"]);
+});
+
+test("until the switch is on, nobody outside the office hears of a correction", async () => {
+  const { hours } = await withLogins();
+  assert.ok((await correct(hours.id, until("17:30"))).ok);
+  assert.deepEqual([mails.length, await db.$count(notifications)], [0, 0]);
 });
