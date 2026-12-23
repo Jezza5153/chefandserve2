@@ -84,15 +84,26 @@ function esc(t: string): string {
     .replace(/'/g, "&apos;");
 }
 
+/** Letters that are no plain letter with an accent, as a bank card writes them, and signs from a phone keyboard. */
+const GEWOON: Record<string, string> = {
+  Ł: "L", ł: "l", Ø: "O", ø: "o", Đ: "D", đ: "d", Ð: "D", ð: "d", Þ: "Th", þ: "th", ß: "ss", ẞ: "SS",
+  Æ: "AE", æ: "ae", Œ: "OE", œ: "oe", ı: "i", "‘": "'", "’": "'", "–": "-", "—": "-",
+};
+/** Accents off, and the letters above written out. */
+const gewoneLetters = (t: string) =>
+  t.normalize("NFD").replace(/\p{M}/gu, "").replace(/[^ -~]/gu, (teken) => GEWOON[teken] ?? teken);
+
+const LETTER_BUITEN_AZ = /[^A-Za-z\P{L}]/u;
+/** The bank can read every letter. A name that loses one is the name of somebody else. */
+const isLeesbaar = (naam: string) => sepaTekst(naam, 70) !== "" && !LETTER_BUITEN_AZ.test(gewoneLetters(naam));
+
 /**
  * SEPA allows a restricted character set; anything else can be silently mangled or the
  * whole file refused. Transliterate what we can and drop what we cannot, so a chef called
  * "Müller" arrives as "Muller" instead of breaking the run.
  */
 export function sepaTekst(t: string, maxLengte: number): string {
-  const vervangen = t
-    .normalize("NFD")
-    .replace(/[̀-ͯ]/g, "")
+  const vervangen = gewoneLetters(t)
     // "&" hoort niet bij de toegestane tekens, maar hem wegstrepen maakt van
     // "Chef & Serve" het onherkenbare "Chef Serve" op het bankafschrift.
     .replace(/&/g, " en ")
@@ -109,9 +120,21 @@ export type SepaResultaat = { ok: true; xml: string } | { ok: false; error: stri
 export function bouwSepaBestand(o: SepaOpdracht): SepaResultaat {
   if (o.betalingen.length === 0) return { ok: false, error: "Er staan geen betalingen in deze batch." };
   if (!isGeldigIban(o.opdrachtgeverIban)) {
-    return { ok: false, error: "Het IBAN van de opdrachtgever klopt niet — controleer de bedrijfsinstellingen." };
+    return { ok: false, error: "Ons eigen rekeningnummer klopt niet. Controleer het bij Bedrijfsgegevens." };
+  }
+  if (!isLeesbaar(o.opdrachtgeverNaam)) {
+    return { ok: false, error: "In de naam bij onze rekening staat een letter die de bank niet kan lezen, of er staat geen letter in. Pas hem aan bij Bedrijfsgegevens." };
   }
   for (const b of o.betalingen) {
+    if (!isLeesbaar(b.naam)) {
+      return {
+        ok: false,
+        error: `De naam van ${b.naam.trim() || "een chef"} kan niet in het bankbestand: de bank leest alleen gewone letters. Zet bij de chef de naam zoals die op de bankpas staat. Annuleer daarna deze batch en stel een nieuwe samen.`,
+      };
+    }
+    if (!sepaTekst(b.omschrijving, 140)) {
+      return { ok: false, error: `De omschrijving bij ${b.naam} is leeg of heeft geen tekens die de bank kan lezen.` };
+    }
     if (!isGeldigIban(b.iban)) return { ok: false, error: `Ongeldig IBAN bij ${b.naam}.` };
     if (!Number.isInteger(b.bedragCents) || b.bedragCents <= 0) {
       return { ok: false, error: `Ongeldig bedrag bij ${b.naam}.` };

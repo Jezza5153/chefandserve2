@@ -10,9 +10,13 @@
  * edited in March must not silently restate what was paid in January. An amount is hours × rate
  * plus what is stored.
  *
- * Who adds it: the payroll batch, its file and its weekly mail, the payout pages of the chef and
- * both mails about approved hours. Not yet: the invoice, the lists of hours and the reports. The
- * page Toeslagen tells the office the same; change both.
+ * A correction of approved hours is the one time they are worked out again, with the rules of that
+ * day. The outcome stands on the correction (`hours-corrections.ts`), not in this table.
+ *
+ * Who adds it: the payroll batch, its file and its weekly mail, the invoice, the hours screens of
+ * the office, the payout pages of the chef and both mails about approved hours. Not yet: the hours
+ * lists of the chef and the client, and the reports. The page Toeslagen tells the office the same;
+ * change both.
  *
  * With no enabled rules — which is how this ships — every function here is a no-op and
  * every amount in the system stays exactly what it is today.
@@ -23,7 +27,7 @@ import { db } from "@/lib/db/client";
 import { externalRefs, shiftHourSurcharges, shifts, surchargeRules, type ShiftHours } from "@/lib/db/schema";
 import type { TxConn } from "@/lib/db/tx";
 import { OLD_SYSTEM } from "@/lib/domain/old-system-match";
-import { berekenToeslagen, type ToeslagRegel } from "@/lib/surcharges";
+import { berekenToeslagen, type ToeslagRegel, type ToeslagUitkomst } from "@/lib/surcharges";
 
 type Conn = typeof db | TxConn;
 
@@ -113,6 +117,26 @@ export async function erZijnToeslagen(): Promise<boolean> {
   return (await db.select({ id: shiftHourSurcharges.id }).from(shiftHourSurcharges).limit(1)).length > 0;
 }
 
+type UrenVoorToeslag = Pick<
+  ShiftHours,
+  "shiftId" | "startedAt" | "endedAt" | "breakMinutes" | "clientRateCents" | "chefRateCents"
+>;
+
+/** What the rules of today give for these hours. Stores nothing. */
+export async function berekenToeslagenVoorUren(uren: UrenVoorToeslag, conn: Conn = db): Promise<ToeslagUitkomst[]> {
+  const regels = await listSurchargeRules(true, conn);
+  if (regels.length === 0) return [];
+  return berekenToeslagen({
+    van: uren.startedAt,
+    tot: uren.endedAt,
+    pauzeMinuten: uren.breakMinutes,
+    baseClientRateCents: uren.clientRateCents,
+    baseChefRateCents: uren.chefRateCents,
+    leadTimeHours: await urenVooraf(conn, uren.shiftId),
+    regels,
+  });
+}
+
 /**
  * Compute and store the surcharges of hours that are being approved, and return what is stored.
  *
@@ -121,23 +145,9 @@ export async function erZijnToeslagen(): Promise<boolean> {
  */
 export async function berekenEnBewaarToeslagen(
   tx: TxConn,
-  uren: Pick<
-    ShiftHours,
-    "id" | "shiftId" | "startedAt" | "endedAt" | "breakMinutes" | "clientRateCents" | "chefRateCents"
-  >,
+  uren: UrenVoorToeslag & Pick<ShiftHours, "id">,
 ): Promise<BewaardeToeslag[]> {
-  const regels = await listSurchargeRules(true, tx);
-  if (regels.length === 0) return [];
-
-  const uitkomsten = berekenToeslagen({
-    van: uren.startedAt,
-    tot: uren.endedAt,
-    pauzeMinuten: uren.breakMinutes,
-    baseClientRateCents: uren.clientRateCents,
-    baseChefRateCents: uren.chefRateCents,
-    leadTimeHours: await urenVooraf(tx, uren.shiftId),
-    regels,
-  });
+  const uitkomsten = await berekenToeslagenVoorUren(uren, tx);
   if (uitkomsten.length === 0) return [];
 
   await tx
@@ -165,8 +175,8 @@ export async function berekenEnBewaarToeslagen(
  * How long before its start a shift was booked. Not rounded: 23:40 is less than 24 hours. Null, so
  * never "spoed", for a shift from the old system: when that was booked is not known here.
  */
-async function urenVooraf(tx: TxConn, shiftId: string): Promise<number | null> {
-  const [dienst] = await tx
+async function urenVooraf(conn: Conn, shiftId: string): Promise<number | null> {
+  const [dienst] = await conn
     .select({ start: shifts.startsAt, geboekt: shifts.createdAt, overgenomen: externalRefs.id })
     .from(shifts)
     .leftJoin(

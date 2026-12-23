@@ -22,6 +22,7 @@ import {
 import { withTx } from "@/lib/db/tx";
 import { recordAuditCore, recordAuditFromRequest, stampFromRequest } from "@/lib/audit";
 import { bookedShifts, daysOf, periodProblem, writeChefDays, type BookedShift } from "@/lib/domain/chef-availability";
+import { CATEGORIE_LABEL, clientOfOwnShift, recentShiftsOf, type ClaimShift } from "@/lib/domain/expense-claims";
 import { amsterdamDayKey } from "@/lib/dutch-time";
 import { formatEuro } from "@/lib/hours-labels";
 import { createNotification, createNotificationsFanOut } from "@/lib/integrations";
@@ -170,6 +171,7 @@ export async function decideVacationRequest(args: {
     decided.blocked > 0
       ? " Je staat op die dagen op niet beschikbaar. Ben je dan al ingepland, dan blijft die dienst staan tot je met kantoor belt."
       : "",
+    args.decisionNote,
   );
   return { ok: true };
 }
@@ -220,7 +222,7 @@ export async function createExpenseClaim(
   const chef = await db.query.chefs.findFirst({ where: eq(chefs.id, input.chefId) });
   await notifyOwnerNewRequest(
     `Onkostendeclaratie — ${chef?.fullName ?? "een chef"}`,
-    `${input.category} · ${formatEuro(cents)}`,
+    `${CATEGORIE_LABEL[input.category]} · ${formatEuro(cents)}`,
     row.id,
   );
   return { ok: true, id: row.id };
@@ -234,34 +236,70 @@ export function listChefExpenseClaims(chefId: string) {
     .orderBy(desc(chefExpenseClaims.createdAt));
 }
 
+/** Why a decision on a claim was not saved. */
+export type ClaimRefusal = "not-pending" | "not-own-shift" | "sell-without-shift" | "bad-sell-amount";
+
+/**
+ * The office decides on a claim: the only way a claim gets approved.
+ *
+ * With an approval comes the shift the cost belongs to, and what the client pays for it. The client
+ * is always that of the shift. Without an amount the cost stays with us, and no client sees it.
+ */
 export async function decideExpenseClaim(args: {
   id: string;
   decidedBy: string;
   decision: "approved" | "rejected";
+  /** The chef reads this. */
   decisionNote?: string | null;
-}): Promise<{ ok: boolean; reason?: string }> {
-  const updated = await db
-    .update(chefExpenseClaims)
-    .set({
-      status: args.decision,
-      decidedBy: args.decidedBy,
-      decidedAt: new Date(),
-      decisionNote: clamp(args.decisionNote),
-      updatedAt: new Date(),
-    })
-    .where(and(eq(chefExpenseClaims.id, args.id), eq(chefExpenseClaims.status, "pending")))
-    .returning({ id: chefExpenseClaims.id, chefId: chefExpenseClaims.chefId });
-  if (updated.length === 0) return { ok: false, reason: "not-pending" };
+  /** One of the chef's own shifts, or null for none. Left out: the shift already on the claim. */
+  shiftId?: string | null;
+  /** What the client pays, in cents excluding VAT. */
+  sellAmountCents?: number | null;
+}): Promise<{ ok: true } | { ok: false; reason: ClaimRefusal }> {
+  const sell = args.decision === "approved" ? (args.sellAmountCents ?? null) : null;
+  if (sell !== null && (!Number.isInteger(sell) || sell <= 0)) return { ok: false, reason: "bad-sell-amount" };
 
-  await recordAuditFromRequest({
+  const audit = await stampFromRequest({
     userId: args.decidedBy,
     action: `chef_expense_claim.${args.decision}`,
     resource: "chef_expense_claims",
     resourceId: args.id,
     after: { decision: args.decision },
-  }).catch(() => {});
+  });
+  const pending = and(eq(chefExpenseClaims.id, args.id), eq(chefExpenseClaims.status, "pending"));
+  const decided = await withTx(async (tx): Promise<{ chefId: string } | ClaimRefusal> => {
+    // Held until the end, so a second decision at the same moment finds nothing pending.
+    const [claim] = await tx.select().from(chefExpenseClaims).where(pending).for("update");
+    if (!claim) return "not-pending";
 
-  await notifyChefOfDecision(updated[0].chefId, "Onkostendeclaratie", args.decision);
+    let belongsTo = {};
+    if (args.decision === "approved") {
+      const shiftId = (args.shiftId === undefined ? claim.shiftId : args.shiftId) || null;
+      const clientId = shiftId ? await clientOfOwnShift(tx, claim.chefId, shiftId) : null;
+      if (shiftId && !clientId) return "not-own-shift";
+      if (sell !== null && !clientId) return "sell-without-shift";
+      belongsTo = { shiftId, clientId, sellAmountCents: sell };
+    }
+    await tx
+      .update(chefExpenseClaims)
+      .set({
+        ...belongsTo,
+        status: args.decision,
+        decidedBy: args.decidedBy,
+        decidedAt: new Date(),
+        decisionNote: clamp(args.decisionNote),
+        updatedAt: new Date(),
+      })
+      .where(pending);
+    await recordAuditCore(
+      { ...audit, after: { ...(audit.after as object), amountCents: claim.amountCents, ...belongsTo } },
+      tx,
+    );
+    return { chefId: claim.chefId };
+  });
+  if (typeof decided === "string") return { ok: false, reason: decided };
+
+  await notifyChefOfDecision(decided.chefId, "Onkostendeclaratie", args.decision, "", args.decisionNote);
   return { ok: true };
 }
 
@@ -275,6 +313,8 @@ async function notifyChefOfDecision(
   decision: "approved" | "rejected",
   /** What happens next, after the sentence about the decision. */
   next = "",
+  /** The reason the office wrote for the chef. */
+  note?: string | null,
 ): Promise<void> {
   const chef = await db.query.chefs.findFirst({ where: eq(chefs.id, chefId) });
   if (!chef?.userId) return;
@@ -285,7 +325,9 @@ async function notifyChefOfDecision(
     body:
       decision === "approved"
         ? `Het kantoor heeft je verzoek goedgekeurd.${next}`
-        : "Het kantoor heeft je verzoek afgewezen — neem contact op bij vragen.",
+        : clamp(note)
+          ? `Het kantoor heeft je verzoek afgewezen. Reden: ${clamp(note)}`
+          : "Het kantoor heeft je verzoek afgewezen — neem contact op bij vragen.",
     actionUrl: "/chef/declaraties",
     entityType: "chef_requests",
     entityId: chefId,
@@ -295,7 +337,7 @@ async function notifyChefOfDecision(
 /** Admin: all pending requests across chefs (for /admin/business/chef-requests). */
 export async function listPendingChefRequests(): Promise<{
   vacation: Array<{ id: string; chefId: string; chefName: string; kind: string; amountCents: number | null; startDate: string | null; endDate: string | null; note: string | null; createdAt: Date; booked: BookedShift[] }>;
-  expenses: Array<{ id: string; chefId: string; chefName: string; category: string; amountCents: number; description: string | null; receiptR2Key: string | null; createdAt: Date }>;
+  expenses: Array<{ id: string; chefId: string; chefName: string; category: string; amountCents: number; description: string | null; receiptR2Key: string | null; createdAt: Date; shiftId: string | null; shifts: ClaimShift[] }>;
 }> {
   const vac = await db
     .select({
@@ -324,6 +366,7 @@ export async function listPendingChefRequests(): Promise<{
       description: chefExpenseClaims.description,
       receiptR2Key: chefExpenseClaims.receiptR2Key,
       createdAt: chefExpenseClaims.createdAt,
+      shiftId: chefExpenseClaims.shiftId,
     })
     .from(chefExpenseClaims)
     .innerJoin(chefs, eq(chefs.id, chefExpenseClaims.chefId))
@@ -348,5 +391,10 @@ export async function listPendingChefRequests(): Promise<{
       return chefId === r.chefId && r.startDate !== null && day >= r.startDate && day <= (r.endDate ?? r.startDate);
     });
 
-  return { vacation: vac.map((r) => ({ ...r, booked: during(r) })), expenses: exp };
+  // For a cost: the shifts it can belong to.
+  const shiftsOf = await recentShiftsOf([...new Set(exp.map((c) => c.chefId))]);
+  return {
+    vacation: vac.map((r) => ({ ...r, booked: during(r) })),
+    expenses: exp.map((c) => ({ ...c, shifts: shiftsOf.get(c.chefId) ?? [] })),
+  };
 }

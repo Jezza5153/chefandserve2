@@ -1,5 +1,5 @@
 /**
- * Hours domain helpers — PR-CHEF-1 + PR-CHEF-3 + PR-CHEF-7 (corrections).
+ * Hours domain helpers — PR-CHEF-1 + PR-CHEF-3. Changing hours that are approved: `hours-corrections.ts`.
  *
  * Centralizes the state-machine writes + email cascade so chef portal,
  * klant portal, admin detail, and admin bulk-approve all share the same
@@ -51,22 +51,24 @@ import { HoursRejectedByAdminEmail } from "@/emails/HoursRejectedByAdminEmail";
 import { HoursSubmittedKlantEmail } from "@/emails/HoursSubmittedKlantEmail";
 import { RatingPendingKlantEmail } from "@/emails/RatingPendingKlantEmail";
 
-type HoursToReview = Pick<
-  ShiftHours,
-  | "startedAt"
-  | "endedAt"
-  | "breakMinutes"
-  | "chefRateCents"
-  | "clientRateCents"
-  | "chefNotes"
-  | "clientNotes"
-> & { shiftStart: Date; shiftEnd: Date };
+type HoursOnShift = Pick<ShiftHours, "startedAt" | "endedAt" | "breakMinutes"> & { shiftStart: Date; shiftEnd: Date };
+type HoursToReview = HoursOnShift & Pick<ShiftHours, "chefRateCents" | "clientRateCents" | "chefNotes" | "clientNotes">;
 
-/** Worked minutes minus planned minutes. */
-export function deviationMinutes(row: HoursToReview): number {
-  const planned = row.shiftEnd.getTime() - row.shiftStart.getTime();
-  const worked = row.endedAt.getTime() - row.startedAt.getTime();
-  return Math.round((worked - planned) / 60000) - row.breakMinutes;
+/**
+ * Where the hours differ so much from the planning that a person has to look: the start or the end
+ * more than half an hour, or a break of more than an hour. In words; empty when it is close enough.
+ */
+export function deviations(row: HoursOnShift): string[] {
+  const apart = (what: string, worked: Date, planned: Date) => {
+    const minutes = Math.round((worked.getTime() - planned.getTime()) / 60000);
+    if (Math.abs(minutes) <= 30) return [];
+    return [`${what} ${Math.abs(minutes)} min ${minutes > 0 ? "later" : "eerder"} dan gepland`];
+  };
+  return [
+    ...apart("begin", row.startedAt, row.shiftStart),
+    ...apart("einde", row.endedAt, row.shiftEnd),
+    ...(row.breakMinutes > 60 ? [`pauze van ${row.breakMinutes} min`] : []),
+  ];
 }
 
 /**
@@ -78,7 +80,7 @@ export function hoursRemark(
   row: HoursToReview,
 ): Exclude<ApprovalRefusal, "stale" | "failed"> | null {
   if (!row.chefRateCents || !row.clientRateCents) return "no_rate";
-  if (Math.abs(deviationMinutes(row)) > 30) return "deviates";
+  if (deviations(row).length > 0) return "deviates";
   if (row.chefNotes?.trim()) return "chef_note";
   if (row.clientNotes?.trim()) return "client_note";
   return null;

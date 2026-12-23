@@ -162,22 +162,28 @@ export default async function ToeslagenPage({
         <ul className="mt-1 list-disc space-y-1 pl-5">
           <li>de chef leest het bedrag in de mail over de goedgekeurde uren en op Verdiensten;</li>
           <li>de klant leest zijn eigen bedrag in de mail over de goedgekeurde uren;</li>
-          <li>de loonrun: op de pagina Payroll, in het CSV-bestand en in de wekelijkse mail.</li>
+          <li>de loonrun: op de pagina Payroll, in het CSV-bestand en in de wekelijkse mail;</li>
+          <li>
+            de factuur aan de klant: een eigen regel per toeslag onder de uren. Je zet hem er niet meer zelf bij;
+          </li>
+          <li>het kantoor ziet de toeslag bij Uren keuren, in de lijst en op het uurbriefje.</li>
         </ul>
         <p className="mt-3 font-medium text-ink-900">Gaat nog niet vanzelf mee</p>
         <ul className="mt-1 list-disc space-y-1 pl-5">
-          <li>
-            de factuur aan de klant. Zet het bedrag zelf als losse regel op het concept, of vul bij de klant 0 in. Anders
-            belooft de mail een hoger bedrag dan er op de factuur staat. Het bedrag staat per dienst op de pagina
-            Payroll, achter ‘toeslag klant’, en als de uren in een batch zitten in het CSV-bestand;
-          </li>
           <li>de factuur van een zzp-chef: de chef zet de toeslag er zelf bij;</li>
           <li>
-            de urenlijsten van kantoor, chef en klant, de rapportages en de schatting van het vakantiegeld: daar staan
-            uren maal tarief;
+            de urenlijsten van chef en klant, de rapportages en de schatting van het vakantiegeld: daar staan uren
+            maal tarief;
           </li>
-          <li>uren die nog niet zijn goedgekeurd: daar staat nergens dat er een toeslag bij komt.</li>
+          <li>
+            uren die nog niet zijn goedgekeurd: alleen het kantoor leest op het uurbriefje welke toeslag er bij het
+            goedkeuren bij komt.
+          </li>
         </ul>
+        <p className="mt-3">
+          Corrigeer je goedgekeurde uren, dan rekent het systeem de toeslag opnieuw uit met de regels van die dag. Je
+          ziet het verschil voordat je het vastlegt.
+        </p>
       </section>
 
       {/* Bestaande regels */}

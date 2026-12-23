@@ -8,7 +8,6 @@ import { z } from "zod";
 
 import { chefIdField, limitField } from "@/lib/ai/tools/fields";
 import { defineTool } from "@/lib/ai/tools/registry";
-import { DEFINITIONS } from "@/lib/domain/report-definitions";
 import { searchAudit, chefDocumentsForAi, expiringDocumentsForAi, listPrivacyRequestsForAi, emailStatusForAi, payrollBatchesForAi } from "@/lib/ai/read-model/oversight";
 
 export const auditSearch = defineTool({
@@ -120,7 +119,12 @@ export const payrollRead = defineTool({
   run: async (input) => {
     const rows = await payrollBatchesForAi(input.limit ?? 6);
     return {
-      data: { count: rows.length, batches: rows, uitleg: DEFINITIONS.rateMargin },
+      data: {
+        count: rows.length,
+        batches: rows,
+        uitleg:
+          "Omzet en loonkosten zijn alles wat in de batch zit: uren met toeslagen, correcties en declaraties. Tariefmarge = het verschil. Werkgeverslasten en vaste kosten zijn er nog niet af.",
+      },
       summary:
         rows.length === 0
           ? "Nog geen payroll-batches."

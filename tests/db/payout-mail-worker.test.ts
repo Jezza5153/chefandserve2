@@ -5,7 +5,14 @@ import { join } from "node:path";
 import { test, type TestContext } from "node:test";
 
 import { db } from "@/lib/db/client";
-import { payrollBatches, payrollBatchLines, shiftHours, shiftHourSurcharges } from "@/lib/db/schema";
+import {
+  chefExpenseClaims,
+  payrollBatches,
+  payrollBatchLines,
+  shiftHourCorrections,
+  shiftHours,
+  shiftHourSurcharges,
+} from "@/lib/db/schema";
 import { getPayrollPreview } from "@/lib/domain/payroll";
 import { formatEuro } from "@/lib/hours-labels";
 
@@ -76,4 +83,47 @@ test("the mail names the same amount as the payroll page, surcharges included", 
   assert.equal(cents, 18_220 + 2637 + 19_644);
   const total = formatEuro(cents).replace(/\s/, " ");
   assert.ok((await sendTheMail(t)).includes(`Samen ${total} voor de chefs, waarvan € 26,37 toeslag.`));
+});
+
+const correction = (hoursId: string, chef: number, newChefSurchargeCents = 0) =>
+  db.insert(shiftHourCorrections).values({
+    originalShiftHoursId: hoursId, correctionType: "time_change", reason: "Eerder klaar", status: "approved",
+    deltaChefAmountCents: chef, deltaClientAmountCents: chef, newChefSurchargeCents,
+  });
+const claim = (chefId: string, amountCents: number, v: Partial<typeof chefExpenseClaims.$inferInsert> = {}) =>
+  db.insert(chefExpenseClaims).values({ chefId, category: "parkeren", amountCents, status: "approved", ...v });
+
+test("corrections and claims are in the mail as on the payroll page", async (t) => {
+  const hoursOf = await crew();
+  const open = await hoursOf("Nog Open", "payroll");
+  await correction(open.id, -1400);
+  const paidLess = await hoursOf("Te Veel", "payroll", { status: "exported" });
+  await correction(paidLess.id, -2000);
+  await correction(paidLess.id, 500);
+  const paidMore = await hoursOf("Te Weinig", "payroll", { status: "exported" });
+  await correction(paidMore.id, 700);
+  const own = await hoursOf("Eigen Factuur", "zzp");
+  await correction(own.id, 900);
+  await claim(open.chefId, 1250);
+  await claim(paidMore.chefId, 800);
+  await claim(own.chefId, 9900);
+  await claim(open.chefId, 9900, { settledOutsideAt: new Date() });
+  await claim(open.chefId, 9900, { status: "pending" });
+
+  const preview = await getPayrollPreview();
+  assert.deepEqual(preview.included.map((h) => h.chefCents), [21_000]);
+  assert.deepEqual(preview.corrections.map((c) => c.chefCents).sort((a, b) => a - b), [-1500, 700]);
+  assert.equal(preview.claims.filter((c) => !c.ownInvoice).reduce((sum, c) => sum + c.chefCents, 0), 2050);
+
+  const mail = await sendTheMail(t);
+  assert.match(mail, /Samen € 210,00 voor de chefs\./);
+  assert.match(mail, /al in een batch zitten: € 7,00 erbij voor de chefs/);
+  assert.match(mail, /Te veel betaald volgens een correctie: € 15,00\. Dat wacht tot iemand het aanvinkt/);
+  assert.match(mail, /2 goedgekeurde declaraties, samen € 20,50, wachten tot iemand ze aanvinkt/);
+});
+
+test("a claim alone is reason enough for the mail", async (t) => {
+  process.env.MAARTEN_EMAIL = "owner@test.invalid";
+  await claim((await makeChef()).id, 1250);
+  assert.match(await sendTheMail(t), /1 goedgekeurde declaratie, samen € 12,50, wacht tot iemand hem aanvinkt/);
 });

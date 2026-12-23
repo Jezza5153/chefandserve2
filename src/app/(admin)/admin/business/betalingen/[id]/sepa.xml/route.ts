@@ -1,5 +1,6 @@
 /**
- * GET /admin/business/betalingen/[id]/sepa.xml — the bank file for one batch.
+ * POST /admin/business/betalingen/[id]/sepa.xml — the bank file for one batch, from the button on
+ * the payments page. Only that button makes a file: opening the address does nothing.
  *
  * Generating it flips the batch to `generated`, never to `paid`: downloading a file is not
  * a payment, and a bank can still refuse the batch. Confirming execution is a separate,
@@ -17,15 +18,21 @@ import { requirePermission } from "@/lib/permissions";
 
 export const dynamic = "force-dynamic";
 
-export async function GET(_req: Request, { params }: { params: Promise<{ id: string }> }) {
+/** Back to the page with the button. Relative, so it stays on the address the person is on. */
+const terug = (vraag = "") =>
+  new NextResponse(null, { status: 303, headers: { location: `/admin/business/betalingen${vraag}` } });
+
+export async function GET() {
+  return terug();
+}
+
+export async function POST(_req: Request, { params }: { params: Promise<{ id: string }> }) {
   const session = await requirePermission("payroll", "pay");
   await assertImpersonationAllowed();
   const { id } = await params;
 
   const res = await genereerSepa(id, session.user.id);
-  if (!res.ok) {
-    return new NextResponse(res.error, { status: 400, headers: { "content-type": "text/plain; charset=utf-8" } });
-  }
+  if (!res.ok) return terug(`?error=${encodeURIComponent(res.error)}`);
 
   return new NextResponse(res.xml, {
     headers: {

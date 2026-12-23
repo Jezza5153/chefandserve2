@@ -180,7 +180,7 @@ export type GateMapping = {
 export const GATE_MAP: GateMapping[] = [
   /* ---- owner+planner class ---- */
   { id: "chefs.list", oldGate: "owner_planner", perm: "chefs.read", routes: ["/admin/business/chefs"] },
-  { id: "chefs.detail", oldGate: "owner_planner", perm: "chefs.write", routes: ["/admin/business/chefs/[id]", "/admin/business/chefs/bericht"] },
+  { id: "chefs.detail", oldGate: "owner_planner", perm: "chefs.write", routes: ["/admin/business/chefs/[id]", "/admin/business/chefs/bericht", "/admin/business/chef-requests"] },
   { id: "shifts.list", oldGate: "owner_planner", perm: "shifts.read", routes: ["/admin/business/shifts"] },
   { id: "shifts.detail", oldGate: "owner_planner", perm: "shifts.write", routes: ["/admin/business/shifts/[id]", "/admin/business/shifts/new", "/admin/business/roster/planbord", "/admin/business/spoed"] },
   { id: "roster", oldGate: "owner_planner", perm: "roster.read", routes: ["/admin/business/roster"] },

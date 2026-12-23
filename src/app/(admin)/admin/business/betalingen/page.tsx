@@ -9,7 +9,11 @@
  * Chefs zonder (geldig) rekeningnummer staan apart in beeld in plaats van stil weggelaten
  * te worden — anders wacht iemand op geld dat nooit vertrekt en ziet niemand waarom.
  */
-import { getTeBetalen, listBetaalbatches } from "@/lib/domain/betaalbatch";
+import Link from "next/link";
+
+import { nextBankDay } from "@/lib/bank-days";
+import { getCompanyDetails, missingCompanyDetails } from "@/lib/company-details";
+import { getTeBetalen, listBetaalbatches, NODIG_VOOR_BANK } from "@/lib/domain/betaalbatch";
 import { addDaysToKey, amsterdamDayKey } from "@/lib/dutch-time";
 import { hasPermission, requirePermission } from "@/lib/permissions";
 
@@ -29,7 +33,7 @@ const STATUS_LABEL: Record<string, string> = {
 
 /** Wat er nú moet gebeuren — geen ruwe status zonder vervolgstap. */
 const VOLGENDE_STAP: Record<string, string> = {
-  concept: "download het bankbestand",
+  concept: "download het bankbestand en ververs dan deze pagina",
   generated: "upload bij de bank, bevestig daarna hieronder",
   paid: "klaar",
   cancelled: "de facturen staan weer open",
@@ -43,10 +47,11 @@ export default async function BetalingenPage({
   const session = await requirePermission("payroll", "read");
   const magBetalen = await hasPermission(session, "payroll", "pay");
   const sp = await searchParams;
-  const [open, batches] = await Promise.all([getTeBetalen(), listBetaalbatches(15)]);
+  const [open, batches, bedrijf] = await Promise.all([getTeBetalen(), listBetaalbatches(15), getCompanyDetails()]);
+  const ontbreekt = missingCompanyDetails(bedrijf, [...NODIG_VOOR_BANK]);
   const betaalbaar = open.filter((t) => t.betaalbaar);
   const geblokkeerd = open.filter((t) => !t.betaalbaar);
-  const morgen = addDaysToKey(amsterdamDayKey(new Date()), 1);
+  const vandaag = amsterdamDayKey(new Date());
 
   return (
     <div className="mx-auto max-w-4xl">
@@ -69,6 +74,16 @@ export default async function BetalingenPage({
             : sp.ok.endsWith("-betaald")
               ? `${sp.ok.replace("-betaald", "")} facturen op betaald gezet.`
               : `Batch ${sp.ok} aangemaakt.`}
+        </p>
+      ) : null}
+
+      {magBetalen && ontbreekt.length > 0 ? (
+        <p className="mt-4 rounded-lg border border-amber-300 bg-amber-50/60 px-4 py-2.5 text-sm text-amber-900">
+          Een bankbestand maken kan nog niet. Bij onze eigen gegevens ontbreekt: {ontbreekt.join(", ")}.{" "}
+          <Link href="/admin/business/bedrijfsgegevens" className="underline">
+            Vul dat in bij Bedrijfsgegevens
+          </Link>
+          .
         </p>
       ) : null}
 
@@ -122,7 +137,8 @@ export default async function BetalingenPage({
                   <input
                     type="date"
                     name="uitvoerDatum"
-                    defaultValue={morgen}
+                    defaultValue={nextBankDay(addDaysToKey(vandaag, 1))}
+                    min={vandaag}
                     required
                     className="rounded border border-ink-300 px-2 py-1.5 text-sm"
                   />
@@ -167,12 +183,14 @@ export default async function BetalingenPage({
                 <span className="flex items-center gap-3">
                   {magBetalen && b.status !== "cancelled" && b.status !== "paid" ? (
                     <>
-                      <a
-                        href={`/admin/business/betalingen/${b.id}/sepa.xml`}
-                        className="font-ui text-[10px] uppercase tracking-wider text-burgundy hover:underline"
-                      >
-                        Bankbestand ↓
-                      </a>
+                      <form method="post" action={`/admin/business/betalingen/${b.id}/sepa.xml`}>
+                        <button
+                          type="submit"
+                          className="font-ui text-[10px] uppercase tracking-wider text-burgundy hover:underline"
+                        >
+                          Bankbestand ↓
+                        </button>
+                      </form>
                       <form action={batchAnnuleren}>
                         <input type="hidden" name="batchId" value={b.id} />
                         <button

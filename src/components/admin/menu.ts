@@ -57,7 +57,7 @@ const MENU: MenuGroup[] = [
       { label: "Payroll", href: "/admin/business/payroll", right: "payroll.read", icon: "wallet", words: "loon lonen salaris verloning payingit geld" },
       { label: "Zzp-facturen", href: "/admin/business/chef-invoices", right: "cockpit.read", icon: "banknote", words: "factuur facturen zzpers freelance chefs rekeningen geld" },
       { label: "Betalingen", href: "/admin/business/betalingen", right: "payroll.read", icon: "wallet", words: "uitbetalen uitbetaling chefs betalen sepa bank overmaken geld" },
-      { label: "Vakantie & declaraties", href: "/admin/business/chef-requests", right: "cockpit.read", icon: "gift", words: "verlof vrij onkosten reiskosten declareren bonnen bonnetjes kilometers kilometervergoeding parkeren verzoeken vakantiegeld" },
+      { label: "Vakantie & declaraties", href: "/admin/business/chef-requests", right: "chefs.write", icon: "gift", words: "verlof vrij onkosten reiskosten declareren bonnen bonnetjes kilometers kilometervergoeding parkeren verzoeken vakantiegeld" },
     ],
   },
   {

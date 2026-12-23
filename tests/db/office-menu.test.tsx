@@ -68,6 +68,7 @@ test("a planner is not sent to pages that close the door", async () => {
     "Spoed",
     "Planning", "Rooster", "Planbord", "Diensten", "Vaste diensten",
     "Chefs",
+    "Vakantie & declaraties",
     "Inbox", "Meldingen", "Groepsbericht", "Prikbord",
     "Herinneringen", "Formulieren", "Mijn instellingen", "Inloggen met 2FA", "Wachtwoord wijzigen",
   ]);

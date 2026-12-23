@@ -16,7 +16,7 @@
  * and a stacking engine nobody asked for is a lot of surface to get wrong.
  */
 
-import { getDutchDayRange, weekdayOfKey, type DutchPeriod } from "@/lib/dutch-time";
+import { addDaysToKey, getDutchDayRange, weekdayOfKey, type DutchPeriod } from "@/lib/dutch-time";
 
 /** "2026-07-28" for an instant, in Amsterdam. */
 export { amsterdamDayKey as amsterdamDagSleutel } from "@/lib/dutch-time";
@@ -46,13 +46,8 @@ export type ToeslagUitkomst = {
   chefAmountCents: number;
 };
 
-/**
- * Dutch public holidays for a year, as "YYYY-MM-DD" keys.
- *
- * Easter drives four of them, so it is computed (anonymous Gregorian algorithm) rather
- * than hard-coded — a table would silently go stale and start under-paying.
- */
-export function nlFeestdagen(jaar: number): Set<string> {
+/** Easter Sunday of a year, as a "YYYY-MM-DD" key (anonymous Gregorian algorithm). */
+export function eerstePaasdag(jaar: number): string {
   const a = jaar % 19, b = Math.floor(jaar / 100), c = jaar % 100;
   const d = Math.floor(b / 4), e = b % 4, f = Math.floor((b + 8) / 25);
   const g = Math.floor((b - f + 1) / 3), h = (19 * a + b - d - g + 15) % 30;
@@ -60,16 +55,22 @@ export function nlFeestdagen(jaar: number): Set<string> {
   const m = Math.floor((a + 11 * h + 22 * l) / 451);
   const maand = Math.floor((h + l - 7 * m + 114) / 31);
   const dag = ((h + l - 7 * m + 114) % 31) + 1;
-  const pasen = new Date(Date.UTC(jaar, maand - 1, dag));
+  return new Date(Date.UTC(jaar, maand - 1, dag)).toISOString().slice(0, 10);
+}
 
-  const sleutel = (d0: Date) => d0.toISOString().slice(0, 10);
-  const plus = (n: number) => new Date(pasen.getTime() + n * 86_400_000);
-
+/**
+ * Dutch public holidays for a year, as "YYYY-MM-DD" keys.
+ *
+ * Easter drives three of them, so it is computed rather than hard-coded: a table would
+ * silently go stale and start under-paying.
+ */
+export function nlFeestdagen(jaar: number): Set<string> {
+  const pasen = eerstePaasdag(jaar);
   const dagen = new Set<string>([
     `${jaar}-01-01`,                    // Nieuwjaarsdag
-    sleutel(plus(1)),                   // Tweede Paasdag
-    sleutel(plus(39)),                  // Hemelvaartsdag
-    sleutel(plus(50)),                  // Tweede Pinksterdag
+    addDaysToKey(pasen, 1),             // Tweede Paasdag
+    addDaysToKey(pasen, 39),            // Hemelvaartsdag
+    addDaysToKey(pasen, 50),            // Tweede Pinksterdag
     `${jaar}-12-25`,
     `${jaar}-12-26`,
   ]);

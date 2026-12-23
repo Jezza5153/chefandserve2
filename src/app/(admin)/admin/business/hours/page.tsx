@@ -1,7 +1,7 @@
 /**
  * /admin/business/hours — admin bulk-approval queue (PR-CHEF-3).
  *
- * Eligible rows (client_signed + within ±30min + no notes + rates set)
+ * Eligible rows (client_signed + close to the planning + no notes + rates set)
  * show a per-row [Goedkeur] button + a checkbox for bulk-select.
  * Ineligible rows route to the detail page for manual review.
  *
@@ -21,16 +21,13 @@ import { db } from "@/lib/db/client";
 import { chefs, clients, shiftHours, shifts } from "@/lib/db/schema";
 import {
   approveHoursBulk,
-  deviationMinutes,
+  deviations,
   hoursRemark,
   type BulkApproval,
 } from "@/lib/domain/hours";
+import { currentHoursOf } from "@/lib/domain/hours-corrections";
 import { formatDutchDay } from "@/lib/dutch-time";
-import {
-  computeChefAmountCents,
-  formatEuro,
-  formatWorkedMinutes,
-} from "@/lib/hours-labels";
+import { formatEuro, formatWorkedMinutes } from "@/lib/hours-labels";
 import { hasPermission, requirePermission } from "@/lib/permissions";
 
 export const metadata = { title: "Uren keuren", robots: { index: false } };
@@ -97,10 +94,12 @@ export default async function AdminHoursQueuePage({
     .orderBy(filterKey === "afgerond" ? desc(shifts.startsAt) : asc(shifts.startsAt))
     .limit(200);
 
+  const current = await currentHoursOf(rows.map((r) => r.h.id));
   const enriched = rows.map((r) => {
     const anomalyNote = explainAnomaly({ ...r.h, shiftStart: r.shiftStart, shiftEnd: r.shiftEnd });
     return {
       ...r,
+      now: current.get(r.h.id)!,
       anomalyNote,
       eligible: canApprove && r.h.status === "client_signed" && !anomalyNote,
     };
@@ -199,10 +198,7 @@ export default async function AdminHoursQueuePage({
                 </tr>
               </thead>
               <tbody>
-                {enriched.map(({ h, chefName, clientName, shiftStart, eligible, anomalyNote }, i) => {
-                  const chefAmount = computeChefAmountCents(h.workedMinutes, h.chefRateCents);
-                  const clientAmount = computeChefAmountCents(h.workedMinutes, h.clientRateCents);
-                  const margin = clientAmount - chefAmount;
+                {enriched.map(({ h, now, chefName, clientName, shiftStart, eligible, anomalyNote }, i) => {
                   return (
                     <tr
                       key={h.id}
@@ -225,13 +221,14 @@ export default async function AdminHoursQueuePage({
                         {formatDutchDay(shiftStart, { day: "numeric", month: "short" })}
                       </td>
                       <td className="px-3 py-2 font-mono text-xs">
-                        {formatWorkedMinutes(h.workedMinutes)}
+                        {formatWorkedMinutes(now.workedMinutes)}
+                        {now.lastCorrectionId ? <div className="mt-1 text-[11px] text-ink-500">gecorrigeerd</div> : null}
                         {anomalyNote ? (
                           <div className="mt-1 text-[11px] text-burgundy">⚠ {anomalyNote}</div>
                         ) : null}
                       </td>
-                      <td className="px-3 py-2 font-mono text-xs">{formatEuro(chefAmount)}</td>
-                      <td className="px-3 py-2 font-mono text-xs">{formatEuro(margin)}</td>
+                      <td className="px-3 py-2 font-mono text-xs">{formatEuro(now.chefCents)}</td>
+                      <td className="px-3 py-2 font-mono text-xs">{formatEuro(now.clientCents - now.chefCents)}</td>
                       <td className="px-3 py-2">
                         <HumanStatusBadge status={h.status} />
                       </td>
@@ -266,9 +263,11 @@ export default async function AdminHoursQueuePage({
       </ApproveHoursForm>
 
       <p className="mt-8 text-xs text-ink-500">
-        Zonder afwijking betekent: de klant heeft getekend, de gewerkte tijd
-        wijkt hooguit 30 minuten af van de planning, er staat geen opmerking bij
-        en beide tarieven zijn ingevuld.
+        Zonder afwijking betekent: de klant heeft getekend, begin en einde liggen
+        elk hooguit 30 minuten naast de planning, de pauze is hooguit een uur, er
+        staat geen opmerking bij en beide tarieven zijn ingevuld. In de bedragen
+        van goedgekeurde uren zitten de toeslagen en correcties. Bij uren die nog
+        niet zijn goedgekeurd komt een toeslag er pas bij het goedkeuren bij.
       </p>
     </div>
   );
@@ -280,10 +279,8 @@ function explainAnomaly(row: Parameters<typeof hoursRemark>[0]): string | null {
   switch (hoursRemark(row)) {
     case "no_rate":
       return "Tarief ontbreekt";
-    case "deviates": {
-      const minutes = deviationMinutes(row);
-      return `${minutes > 0 ? "+" : ""}${minutes} min t.o.v. gepland`;
-    }
+    case "deviates":
+      return deviations(row).join(", ");
     case "chef_note":
       return "Chef-opmerking";
     case "client_note":

@@ -1,7 +1,7 @@
 /**
- * /admin/business/chef-requests — CHEF-PR9b. The owner's queue of chef vacation +
- * expense requests, with one-tap approve/reject. Looking needs cockpit.read, deciding on
- * time off chefs.write, on an expense or a payout of holiday money also payroll.write.
+ * /admin/business/chef-requests — CHEF-PR9b. The office's queue of chef vacation +
+ * expense requests. Time off is for whoever plans: chefs.write. Requests about money are
+ * shown to cockpit.read, and deciding on those needs payroll.write.
  * Decisions are atomic (guarded on status='pending'), audited under the actor, and
  * notify the chef. Reached from the "chef_request" notification's deep link.
  */
@@ -10,12 +10,17 @@ import Link from "next/link";
 import { redirect } from "next/navigation";
 
 import { Icon } from "@/components/admin/icons";
+import { AnswerForm, type AnswerAction } from "@/components/forms/AnswerForm";
+import { fieldClass, MoneyInput } from "@/components/forms/Fields";
 import {
   decideExpenseClaim,
   decideVacationRequest,
   listPendingChefRequests,
+  type ClaimRefusal,
 } from "@/lib/domain/chef-requests";
+import { CATEGORIE_LABEL } from "@/lib/domain/expense-claims";
 import { formatDutchDay, formatDutchRange } from "@/lib/dutch-time";
+import { euroError, parseEuroCents } from "@/lib/euro";
 import { formatEuro } from "@/lib/hours-labels";
 import { hasPermission, requirePermission } from "@/lib/permissions";
 import { r2IsConfigured } from "@/lib/r2";
@@ -34,12 +39,18 @@ const NOT_SAVED: Record<string, string> = {
 
 const day = (key: string) => formatDutchDay(key, { weekday: "short", day: "numeric", month: "short", year: "numeric" });
 
-const CATEGORY_LABEL: Record<string, string> = {
-  reiskosten: "Reiskosten",
-  parkeren: "Parkeren",
-  ov: "OV",
-  kilometers: "Kilometers",
-  overig: "Overig",
+/** The same for a claim, by the reason of `decideExpenseClaim`. */
+const CLAIM_NOT_SAVED: Record<ClaimRefusal, string> = {
+  "not-pending": "Over deze declaratie is al beslist. Er is niets veranderd. Ververs de pagina.",
+  "not-own-shift": "Niet opgeslagen: deze chef stond niet op die dienst. Kies een andere dienst.",
+  "sell-without-shift": "Niet opgeslagen: kies eerst de dienst. De klant van die dienst betaalt de kosten.",
+  "bad-sell-amount": "Niet opgeslagen: vul in wat de klant betaalt, of haal het vinkje bij doorbelasten weg.",
+};
+
+const SAVED: Record<string, string> = {
+  approved:
+    "Declaratie goedgekeurd. De chef heeft bericht gekregen. Uitbetalen doe je bij Payroll. Een zzp-chef zet het bedrag op zijn eigen factuur.",
+  rejected: "Declaratie afgewezen. De chef heeft bericht gekregen.",
 };
 
 async function decideVacation(formData: FormData) {
@@ -49,44 +60,118 @@ async function decideVacation(formData: FormData) {
   const decision = String(formData.get("decision") ?? "");
   if (!id || (decision !== "approved" && decision !== "rejected")) return;
   const mayDecidePayout = await hasPermission(session, "payroll", "write");
-  const res = await decideVacationRequest({ id, decidedBy: session.user.id, decision, mayDecidePayout });
+  const decisionNote = String(formData.get("reason") ?? "");
+  const res = await decideVacationRequest({ id, decidedBy: session.user.id, decision, decisionNote, mayDecidePayout });
   revalidatePath("/admin/business/chef-requests");
   if (!res.ok) redirect(`/admin/business/chef-requests?error=${res.reason}`);
 }
 
-async function decideExpense(formData: FormData) {
+async function decideExpense(_previous: string | null, formData: FormData): Promise<string | null> {
   "use server";
   const session = await requirePermission("payroll", "write");
   const id = String(formData.get("id") ?? "");
   const decision = String(formData.get("decision") ?? "");
-  if (!id || (decision !== "approved" && decision !== "rejected")) return;
-  await decideExpenseClaim({ id, decidedBy: session.user.id, decision });
+  if (!id || (decision !== "approved" && decision !== "rejected")) return CLAIM_NOT_SAVED["not-pending"];
+
+  const passOn = formData.has("passOn");
+  const sell = passOn ? parseEuroCents(formData.get("sellAmountEur")) : null;
+  if (sell?.error) return `Bedrag voor de klant: ${euroError(sell.error)}`;
+  const res = await decideExpenseClaim({
+    id,
+    decidedBy: session.user.id,
+    decision,
+    decisionNote: String(formData.get("reason") ?? ""),
+    shiftId: String(formData.get("shiftId") ?? "") || null,
+    // Ticked and left empty is no amount, and not "the client pays nothing".
+    sellAmountCents: passOn ? (sell?.cents ?? 0) : null,
+  });
+  if (!res.ok) return CLAIM_NOT_SAVED[res.reason];
   revalidatePath("/admin/business/chef-requests");
+  redirect(`/admin/business/chef-requests?ok=${decision}`);
 }
 
-function DecideButtons({
-  id,
-  action,
-}: {
-  id: string;
-  action: (formData: FormData) => Promise<void>;
-}) {
+const APPROVE = "rounded-full bg-emerald-600 px-3 py-1 text-xs font-medium text-white hover:bg-emerald-700";
+const REJECT = "rounded-full border border-burgundy/30 px-3 py-1 text-xs font-medium text-burgundy hover:bg-burgundy/10";
+
+/** Refusing takes a second step, with room for the reason. */
+function RejectFields({ id }: { id: string }) {
   return (
-    <div className="flex shrink-0 gap-2">
+    <>
+      <input type="hidden" name="id" value={id} />
+      <input type="hidden" name="decision" value="rejected" />
+      <label className="block">
+        <span className="mb-1 block text-xs text-ink-700">Reden (de chef leest dit)</span>
+        <textarea name="reason" rows={2} maxLength={1000} className={fieldClass} />
+      </label>
+      <button className={REJECT}>Afwijzen</button>
+    </>
+  );
+}
+
+const rejectSummary = <summary className="cursor-pointer text-xs text-burgundy">Afwijzen, met een reden</summary>;
+
+function DecideButtons({ id, action }: { id: string; action: (formData: FormData) => Promise<void> }) {
+  return (
+    <div className="shrink-0 space-y-2">
       <form action={action}>
         <input type="hidden" name="id" value={id} />
         <input type="hidden" name="decision" value="approved" />
-        <button className="rounded-full bg-emerald-600 px-3 py-1 text-xs font-medium text-white hover:bg-emerald-700">
-          Goedkeuren
-        </button>
+        <button className={APPROVE}>Goedkeuren</button>
       </form>
-      <form action={action}>
-        <input type="hidden" name="id" value={id} />
-        <input type="hidden" name="decision" value="rejected" />
-        <button className="rounded-full border border-burgundy/30 px-3 py-1 text-xs font-medium text-burgundy hover:bg-burgundy/10">
-          Afwijzen
-        </button>
-      </form>
+      <details>
+        {rejectSummary}
+        <form action={action} className="mt-2 w-64 max-w-full space-y-2">
+          <RejectFields id={id} />
+        </form>
+      </details>
+    </div>
+  );
+}
+
+type Claim = Awaited<ReturnType<typeof listPendingChefRequests>>["expenses"][number];
+
+/** With an approval comes the shift, and whether the client pays the cost. That is off until somebody ticks it. */
+function DecideClaim({ claim, action }: { claim: Claim; action: AnswerAction }) {
+  return (
+    <div className="mt-3 space-y-3">
+      <AnswerForm action={action} className="grid gap-3 sm:grid-cols-2">
+        <input type="hidden" name="id" value={claim.id} />
+        <input type="hidden" name="decision" value="approved" />
+        <label className="block">
+          <span className="mb-1 block text-xs text-ink-700">Hoort bij dienst (laatste 60 dagen)</span>
+          <select
+            name="shiftId"
+            defaultValue={claim.shifts.some((s) => s.shiftId === claim.shiftId) ? claim.shiftId! : ""}
+            className={fieldClass}
+          >
+            <option value="">Geen dienst gekozen</option>
+            {claim.shifts.map((s) => (
+              <option key={s.shiftId} value={s.shiftId}>
+                {formatDutchDay(s.startsAt)} · {s.clientName}
+              </option>
+            ))}
+          </select>
+        </label>
+        <div>
+          <input id={`pass-on-${claim.id}`} type="checkbox" name="passOn" className="peer mr-2" />
+          <label htmlFor={`pass-on-${claim.id}`} className="text-xs text-ink-700">
+            Doorbelasten aan de klant van die dienst
+          </label>
+          <label className="mt-2 hidden peer-checked:block">
+            <span className="mb-1 block text-xs text-ink-700">Bedrag voor de klant in euro, excl. btw</span>
+            <MoneyInput name="sellAmountEur" cents={claim.amountCents} />
+          </label>
+        </div>
+        <div className="col-span-full">
+          <button className={APPROVE}>Goedkeuren</button>
+        </div>
+      </AnswerForm>
+      <details>
+        {rejectSummary}
+        <AnswerForm action={action} className="mt-2 max-w-md space-y-2">
+          <RejectFields id={claim.id} />
+        </AnswerForm>
+      </details>
     </div>
   );
 }
@@ -94,15 +179,19 @@ function DecideButtons({
 export default async function AdminChefRequestsPage({
   searchParams,
 }: {
-  searchParams: Promise<{ error?: string }>;
+  searchParams: Promise<{ error?: string; ok?: string }>;
 }) {
-  const session = await requirePermission("cockpit", "read");
-  const mayDecideTimeOff = await hasPermission(session, "chefs", "write");
+  const session = await requirePermission("chefs", "write");
+  const seesMoney = await hasPermission(session, "cockpit", "read");
   const mayDecideMoney = await hasPermission(session, "payroll", "write");
-  const { vacation, expenses } = await listPendingChefRequests();
+  const pending = await listPendingChefRequests();
+  const vacation = pending.vacation.filter((r) => seesMoney || r.kind === "time_off");
+  const expenses = seesMoney ? pending.expenses : [];
   const total = vacation.length + expenses.length;
 
-  const notSaved = NOT_SAVED[(await searchParams).error ?? ""];
+  const sp = await searchParams;
+  const notSaved = NOT_SAVED[sp.error ?? ""];
+  const saved = SAVED[sp.ok ?? ""];
   const canOpen = r2IsConfigured();
 
   return (
@@ -112,8 +201,13 @@ export default async function AdminChefRequestsPage({
       <p className="mt-3 max-w-prose text-sm text-ink-700">
         Openstaande verzoeken van chefs. Goedkeuren of afwijzen wordt vastgelegd en de chef
         krijgt een melding. Bij goedgekeurde vrije dagen staat de chef die dagen op niet
-        beschikbaar. Payroll verwerkt de uiteindelijke uitbetaling.
+        beschikbaar. Een goedgekeurde declaratie betaal je uit bij Payroll.
       </p>
+      {saved ? (
+        <p role="status" className="mt-4 rounded border border-emerald-200 bg-emerald-50 px-4 py-2 text-sm text-emerald-800">
+          {saved}
+        </p>
+      ) : null}
       {notSaved ? (
         <p role="alert" className="mt-4 rounded border border-burgundy/30 bg-burgundy/5 px-4 py-2 text-sm text-burgundy">
           {notSaved}
@@ -133,7 +227,7 @@ export default async function AdminChefRequestsPage({
               </p>
               <ul className="mt-3 divide-y divide-ink-100">
                 {vacation.map((r) => (
-                  <li key={r.id} className="flex items-center justify-between gap-3 py-3 text-sm">
+                  <li key={r.id} className="flex flex-wrap items-start justify-between gap-3 py-3 text-sm">
                     <div className="min-w-0">
                       <p className="font-medium text-ink-900">{r.chefName}</p>
                       <p className="text-xs text-ink-500">
@@ -157,7 +251,7 @@ export default async function AdminChefRequestsPage({
                         </div>
                       ) : null}
                     </div>
-                    {(r.kind === "payout" ? mayDecideMoney : mayDecideTimeOff) ? <DecideButtons id={r.id} action={decideVacation} /> : null}
+                    {r.kind === "time_off" || mayDecideMoney ? <DecideButtons id={r.id} action={decideVacation} /> : null}
                   </li>
                 ))}
               </ul>
@@ -171,11 +265,11 @@ export default async function AdminChefRequestsPage({
               </p>
               <ul className="mt-3 divide-y divide-ink-100">
                 {expenses.map((c) => (
-                  <li key={c.id} className="flex items-center justify-between gap-3 py-3 text-sm">
+                  <li key={c.id} className="py-3 text-sm">
                     <div className="min-w-0">
                       <p className="font-medium text-ink-900">{c.chefName}</p>
                       <p className="text-xs text-ink-500">
-                        {CATEGORY_LABEL[c.category] ?? c.category} · {formatEuro(c.amountCents)}
+                        {CATEGORIE_LABEL[c.category] ?? c.category} · {formatEuro(c.amountCents)}
                         {c.description ? ` · ${c.description}` : ""}
                         {c.receiptR2Key && canOpen ? (
                           <>
@@ -194,7 +288,7 @@ export default async function AdminChefRequestsPage({
                         ) : null}
                       </p>
                     </div>
-                    {mayDecideMoney ? <DecideButtons id={c.id} action={decideExpense} /> : null}
+                    {mayDecideMoney ? <DecideClaim claim={c} action={decideExpense} /> : null}
                   </li>
                 ))}
               </ul>

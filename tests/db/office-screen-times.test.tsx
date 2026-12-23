@@ -179,14 +179,14 @@ test("every office screen tells the same Dutch time, wherever its server runs", 
 
 const dateFields = (page: string) => [...page.matchAll(/<input[^>]*type="date"[^>]*>/g)].map((m) => m[0].match(/value="([^"]*)"/)?.[1]);
 
-test("in the first hour of the year the forms offer the month before, and tomorrow", async (t) => {
+test("in the first hour of the year the forms offer the month before, and the next bank day", async (t) => {
   await signIn({ role: "owner" });
   const chef = await makeChef({ employmentType: "zzp", ibanEncrypted: await encryptPii("NL91ABNA0417164300") });
   await db.insert(chefInvoices).values({ chefId: chef.id, amountCents: 50_000, status: "approved", reference: "F-1", submittedAt: new Date() });
   at(t, "2027-01-01", "00:30");
   assert.deepEqual(dateFields(await html(InvoicesPage(search()))), ["2026-12-01", "2026-12-31"]);
   assert.deepEqual(dateFields(await html(PayrollPage(search()))), ["2026-12-01", "2026-12-31"]);
-  assert.deepEqual(dateFields(await html(BetalingenPage(search()))), ["2027-01-02"]);
+  assert.deepEqual(dateFields(await html(BetalingenPage(search()))), ["2027-01-04"]);
 });
 
 test("the days of an invoice stay what they are; sent and paid are moments", async () => {
