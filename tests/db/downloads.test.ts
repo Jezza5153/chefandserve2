@@ -146,13 +146,15 @@ test("the invoice file has a row per VAT rate that add up to the invoice, and dr
     ["creditfactuur", "2026-0001", "", "verlegd"],
     ["factuur", "", "PO-1", ""],
   ]);
+  // What is open is of the whole invoice, so it stands on one of its rows. A credit invoice has nothing open.
+  assert.deepEqual(rows.map((r) => r.open_eur), ["0,00", "", "82,51", ""]);
   const [line] = await lines("invoices.downloaded");
   assert.deepEqual([line!.userId, line!.after], [owner.id, { rows: 4, status: "issued" }]);
 
   const drafts = await rowsOf("?status=draft");
-  assert.deepEqual(drafts.map((r) => [r.number, r.issue_date, r.due_date, r.status]).sort(), [
-    ["", "", "", "draft"],
-    ["2026-0003", "2026-11-01", "2026-11-15", "issued"],
+  assert.deepEqual(drafts.map((r) => [r.number, r.issue_date, r.due_date, r.status, r.open_eur]).sort(), [
+    ["", "", "", "draft", ""],
+    ["2026-0003", "2026-11-01", "2026-11-15", "issued", "0,00"],
   ]);
 });
 

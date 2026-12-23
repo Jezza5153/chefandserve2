@@ -149,7 +149,10 @@ export async function deliver(mail: Mail): Promise<MailResult> {
   const parts: { address: string; id: string }[] = [];
   const missed: { address: string; error: string }[] = [];
   for (const address of everybody) {
-    const answer = await post({ ...content, to: [address] });
+    // Its own key: with the one of the whole mail only the first of them would leave. The name of the
+    // person is in it and not a number, so another order of the same people still finds the same key.
+    const key = mail.idempotencyKey && `${mail.idempotencyKey}-${encodeURIComponent(address)}`.slice(0, 256);
+    const answer = await post({ ...content, to: [address] }, key);
     if (answer.ok) parts.push({ address, id: answer.id });
     else missed.push({ address, error: answer.error });
   }

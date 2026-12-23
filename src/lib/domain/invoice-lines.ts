@@ -15,7 +15,7 @@
  *
  * BTW is per line: catering mixes 21% on service with 9% on food.
  */
-import { and, eq, isNull, sql } from "drizzle-orm";
+import { and, eq, inArray, isNull, sql, type SQL } from "drizzle-orm";
 
 import { recordAuditCore, stampFromRequest } from "@/lib/audit";
 import { db } from "@/lib/db/client";
@@ -51,19 +51,34 @@ export type InvoiceRowTotals = ReturnType<typeof totalsForRow>;
 
 const NIET_CONCEPT =
   "Er is niets veranderd: deze factuur is geen concept meer. Klopt er iets niet, maak dan een creditfactuur.";
+const VAN_CREDIT =
+  "Er is niets veranderd: op een creditfactuur staan alleen regels van de factuur die hij terugneemt. Annuleer dit concept en maak een nieuw als er iets niet klopt.";
 
 /** Somebody may still change this invoice. */
 export const isOpenDraft = and(eq(invoices.status, "draft"), isNull(invoices.issuedAt));
 
-/** Keeps the invoice for this transaction, or says why it cannot change any more. */
+/** Keeps the invoice for this transaction, or says why its lines cannot change (any more). */
 async function lockDraft(invoiceId: string, tx: TxConn): Promise<string | null> {
   const [invoice] = await tx
-    .select({ status: invoices.status, issuedAt: invoices.issuedAt })
+    .select({ status: invoices.status, issuedAt: invoices.issuedAt, creditsInvoiceId: invoices.creditsInvoiceId })
     .from(invoices)
     .where(eq(invoices.id, invoiceId))
     .for("update");
   if (!invoice) return "Deze factuur bestaat niet.";
-  return invoice.status === "draft" && !invoice.issuedAt ? null : NIET_CONCEPT;
+  if (invoice.status !== "draft" || invoice.issuedAt) return NIET_CONCEPT;
+  return invoice.creditsInvoiceId ? VAN_CREDIT : null;
+}
+
+/**
+ * Lets go of what these lines bill, so it can be billed again. The lines stay: the invoice they are on
+ * still shows them.
+ */
+export async function releaseLines(which: SQL, tx: TxConn): Promise<void> {
+  const released = await tx.update(invoiceLines).set({ releasedAt: new Date() }).where(which).returning({ id: invoiceLines.id });
+  await tx
+    .update(chefExpenseClaims)
+    .set({ invoiceLineId: null, updatedAt: new Date() })
+    .where(inArray(chefExpenseClaims.invoiceLineId, released.map((line) => line.id)));
 }
 
 /**
@@ -137,11 +152,11 @@ export async function addInvoiceLine(args: {
 /** Room for the order number of a client. */
 export const MAX_ORDER_NUMBER = 60;
 
-/** The order number of the client on a draft. Empty takes it off. */
+/** The order number of the client on a draft. Empty takes it off, and then it stays off. */
 export async function setOrderNumber(args: { invoiceId: string; typed: string; userId: string }): Promise<MutatieResultaat> {
   const { invoiceId, userId } = args;
-  const clientReference = args.typed.replace(/\s+/g, " ").trim() || null;
-  if (clientReference && clientReference.length > MAX_ORDER_NUMBER) {
+  const clientReference = args.typed.replace(/\s+/g, " ").trim();
+  if (clientReference.length > MAX_ORDER_NUMBER) {
     return { ok: false, error: `Dit ordernummer is te lang. Het mag hooguit ${MAX_ORDER_NUMBER} tekens zijn.` };
   }
   const stamp = await stampFromRequest({
@@ -154,7 +169,12 @@ export async function setOrderNumber(args: { invoiceId: string; typed: string; u
   return withTx(async (tx) => {
     const refused = await lockDraft(invoiceId, tx);
     if (refused) return { ok: false as const, error: refused };
-    await tx.update(invoices).set({ clientReference, updatedAt: new Date() }).where(eq(invoices.id, invoiceId));
+    await tx
+      .update(invoices)
+      // Empty text is a number that somebody took off, null one that was never there. Hours that are
+      // added later fill in only the second.
+      .set({ clientReference: clientReference || sql`left(${invoices.clientReference}, 0)`, updatedAt: new Date() })
+      .where(eq(invoices.id, invoiceId));
     await recordAuditCore(stamp, tx);
     return { ok: true as const };
   });

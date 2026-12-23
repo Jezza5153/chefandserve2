@@ -13,6 +13,9 @@
  * the same conditions as the selection) before a single mail goes out. A retried cron, a
  * manual hit and a double-fire all collapse into one reminder.
  *
+ * After the last reminder, or when an invoice is late for months, a person takes over: the office
+ * hears it once. A trial only names those invoices in its answer.
+ *
  * Auth: Bearer CRON_SECRET.
  */
 import { timingSafeEqual } from "node:crypto";
@@ -26,6 +29,8 @@ import {
   claimAanmaning,
   euro,
   getAanmaningKandidaten,
+  meldAanKantoor,
+  nogOpen,
   telAanmaningNiet,
   type AanmaningKandidaat,
 } from "@/lib/domain/invoice-reminders";
@@ -58,15 +63,13 @@ export async function GET(req: Request) {
   if (!env.CRON_SECRET) return NextResponse.json({ error: "no_cron_secret" }, { status: 503 });
   if (!authorized(req)) return NextResponse.json({ error: "unauthorized" }, { status: 401 });
 
-  // Three times without an answer: a person takes over. They stay in the answer until somebody does.
-  let handmatig: AanmaningKandidaat[] = [];
+  let kandidaten: AanmaningKandidaat[] = [];
   const answer = await runReminders({
     job: "INVOICE_REMINDERS",
     req,
     max: MAX_PER_RUN,
     find: async () => {
-      const kandidaten = await getAanmaningKandidaten(new Date());
-      handmatig = kandidaten.filter((k) => k.handmatig);
+      kandidaten = await getAanmaningKandidaten(new Date());
       return {
         due: kandidaten.filter((k) => !k.handmatig && !k.teOud),
         tooOld: kandidaten.filter((k) => !k.handmatig && k.teOud).length,
@@ -77,13 +80,27 @@ export async function GET(req: Request) {
       factuur: k.nummer,
       klant: k.klant,
       aan: await recipientsForClient(k.clientId, "invoice_sent"),
-      bedrag: euro(k.bedragCents),
+      bedrag: euro(k.openCents),
       dagenTeLaat: k.dagenTeLaat,
       eerdere: k.eerdereAanmaningen,
     }),
     send: maanAan,
   });
-  return NextResponse.json({ ...answer, handmatigOppakken: handmatig.map((k) => k.nummer) });
+  const gemeld = "skipped" in answer ? 0 : await meldAanKantoor(kandidaten, MAX_PER_RUN);
+  // Three times without an answer: they stay in the answer until somebody does something about them.
+  return NextResponse.json({ ...answer, handmatigOppakken: kandidaten.filter((k) => k.handmatig).map((k) => k.nummer), gemeld });
+}
+
+/** The invoice itself, for with the mail. Without one the reminder still goes. */
+async function pdfVan(invoiceId: string) {
+  try {
+    const { invoicePdf } = await import("@/lib/domain/invoice-pdf"); // Heavy.
+    const pdf = await invoicePdf(invoiceId);
+    return pdf && { filename: pdf.filename, content: Buffer.from(pdf.bytes).toString("base64"), contentType: "application/pdf" };
+  } catch (err) {
+    console.error("[invoice-reminders] no PDF:", err instanceof Error ? err.message : "unknown");
+    return null;
+  }
 }
 
 async function maanAan(k: AanmaningKandidaat): Promise<"sent" | "already" | "failed"> {
@@ -91,39 +108,44 @@ async function maanAan(k: AanmaningKandidaat): Promise<"sent" | "already" | "fai
   // the safe side of the trade when the other side is a klant getting two demands.
   if (!(await claimAanmaning(k.invoiceId))) return "already";
 
-  const toon = aanmaningToon(k.eerdereAanmaningen + 1);
-  const onderwerp = toon.onderwerp(k.nummer);
-  const vervaldatum = formatDutchDay(k.vervaldatum, { day: "numeric", month: "long", year: "numeric" });
-  const tekst =
-    `${toon.opening}\n\n` +
-    `Factuur ${k.nummer} van ${euro(k.bedragCents)} verviel op ${vervaldatum} ` +
-    `— dat is ${k.dagenTeLaat} dagen geleden.\n\n${toon.slot}`;
-
   // recipientsForClient, never client.email: billing mail has its own address and its
   // own role, and that is a hard rule in this codebase.
-  let gemaild = false;
-  for (const adres of await recipientsForClient(k.clientId, "invoice_sent")) {
-    // One bad address must not stop the other: sendEmail never throws.
-    const res = await sendEmail({
-      to: adres,
+  const aan = await recipientsForClient(k.clientId, "invoice_sent");
+  const pdf = await pdfVan(k.invoiceId);
+  const nu = await nogOpen(k.invoiceId);
+  if (!nu) {
+    await telAanmaningNiet(k.invoiceId);
+    return "already";
+  }
+
+  const nummer = k.eerdereAanmaningen + 1;
+  const toon = aanmaningToon(nummer);
+  const onderwerp = toon.onderwerp(k.nummer);
+  const vervaldatum = formatDutchDay(k.vervaldatum, { day: "numeric", month: "long", year: "numeric" });
+  const bedrag =
+    nu.openCents === nu.totalCents
+      ? `Factuur ${k.nummer} van ${euro(nu.openCents)} verviel op ${vervaldatum}`
+      : `Van factuur ${k.nummer} staat nog ${euro(nu.openCents)} open, van het totaal van ${euro(nu.totalCents)}. Hij verviel op ${vervaldatum}`;
+  const tekst =
+    `${toon.opening}\n\n` +
+    `${bedrag} — dat is ${k.dagenTeLaat} dagen geleden.${pdf ? " Je vindt de factuur als PDF bij deze mail." : ""}\n\n${toon.slot}`;
+
+  const about = { template: "OwnerMessageEmail", eventKey: "invoice_reminder", entityType: "invoices", entityId: k.invoiceId };
+  const mail =
+    aan.length > 0 &&
+    (await sendEmail({
+      to: aan,
       subject: onderwerp,
       react: OwnerMessageEmail({ title: onderwerp, body: tekst }),
-    });
-    if (!res.ok) continue;
-    gemaild = true;
-    await recordEmailMessage({
-      providerMessageId: res.id,
-      toEmail: adres,
-      template: "OwnerMessageEmail",
-      eventKey: "invoice_reminder",
-      entityType: "invoices",
-      entityId: k.invoiceId,
-    });
-  }
-  if (!gemaild) {
+      ...(pdf ? { attachments: [pdf] } : {}),
+      idempotencyKey: `invoice-reminder-${k.invoiceId}-${nummer}`,
+      about,
+    }));
+  if (!mail || !mail.ok) {
     await telAanmaningNiet(k.invoiceId);
     return "failed";
   }
+  for (const toEmail of aan) await recordEmailMessage({ ...about, providerMessageId: mail.id, toEmail });
 
   const [klant] = await db.select({ userId: clients.userId }).from(clients).where(eq(clients.id, k.clientId)).limit(1);
   if (klant?.userId) {
@@ -131,8 +153,8 @@ async function maanAan(k: AanmaningKandidaat): Promise<"sent" | "already" | "fai
       userId: klant.userId,
       type: "invoice.reminder",
       title: onderwerp,
-      body: `${euro(k.bedragCents)} — ${k.dagenTeLaat} dagen over de vervaldatum.`,
-      actionUrl: "/client/invoices",
+      body: `${euro(nu.openCents)} — ${k.dagenTeLaat} dagen over de vervaldatum.`,
+      actionUrl: `/client/invoices/${k.invoiceId}`,
       entityType: "invoices",
       entityId: k.invoiceId,
     });

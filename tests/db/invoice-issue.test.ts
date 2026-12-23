@@ -9,9 +9,10 @@ import InvoicePage from "@/app/(admin)/admin/business/invoices/[id]/page";
 import InvoicesPage from "@/app/(admin)/admin/business/invoices/page";
 import type { CompanyDetails } from "@/lib/company-details";
 import { db } from "@/lib/db/client";
-import { auditLog, clients, emailMessages, invoiceLines, invoices, notifications, shifts } from "@/lib/db/schema";
+import { auditLog, clientContacts, clients, emailMessages, invoiceLines, invoices, notifications, shifts } from "@/lib/db/schema";
 import { issueInvoice } from "@/lib/domain/invoice-issue";
-import { generateInvoiceForPeriod, markInvoicePaid } from "@/lib/domain/invoicing";
+import { markInvoicePaid } from "@/lib/domain/invoice-payments";
+import { generateInvoiceForPeriod } from "@/lib/domain/invoicing";
 import { parseDutchDateTime } from "@/lib/dutch-time";
 
 import { useDatabase } from "../_support/db";
@@ -124,6 +125,32 @@ test("a client without an e-mail address: no number is used up", async () => {
   const before = await row(id);
   assert.deepEqual(await send(id), { err: "no-recipient" });
   assert.deepEqual(await row(id), before);
+});
+
+test("the page says before sending to whom the mail goes, and it goes there", async () => {
+  await signIn({ role: "owner" });
+  await fillCompany();
+  const { id, clientId } = await makeDraft();
+  assert.match(await read(await page(id)), /De mail gaat naar facturen@test\.invalid\./);
+  const contact = { clientId, receivesNotifications: true };
+  await db.insert(clientContacts).values([
+    { ...contact, name: "Boekhouding", role: "finance", email: "Boekhouding@test.invalid" },
+    { ...contact, name: "Keuken", role: "planning", email: "keuken@test.invalid" },
+  ]);
+  const text = await read(await page(id));
+  assert.match(text, /Let op: facturen gaan nu naar boekhouding@test\.invalid, want er is een contactpersoon voor facturen\./);
+  assert.doesNotMatch(text, /facturen@test\.invalid|keuken@/);
+  assert.deepEqual(await send(id), SENT);
+  assert.deepEqual(mails[0]!.to, ["boekhouding@test.invalid"]);
+  // Before it goes once more too.
+  assert.match(await read(await page(id)), /facturen gaan nu naar boekhouding@test\.invalid/);
+});
+
+test("without any address the page says so before somebody presses the button", async () => {
+  await signIn({ role: "owner" });
+  await fillCompany();
+  const { id } = await makeDraft({ billingEmail: null, email: null });
+  assert.match(await read(await page(id)), /Er is geen e-mailadres voor facturen\./);
 });
 
 test("the address of the client always has the city, once", async () => {

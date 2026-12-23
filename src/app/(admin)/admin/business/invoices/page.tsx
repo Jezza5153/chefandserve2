@@ -4,14 +4,16 @@
  * Owner surface (looking: invoices.read, acting: invoices.write) to:
  *   - Generate an invoice for a klant + period from approved hours, costs and corrections.
  *   - See every invoice with its status + "wat gebeurt er nu?".
- * Sending / mark-paid / void live on the per-invoice detail page.
+ * Sending, payments, crediting and cancelling live on the per-invoice detail page.
  */
 import { desc, eq } from "drizzle-orm";
 import Link from "next/link";
+import type { ReactNode } from "react";
 
 import { db } from "@/lib/db/client";
 import { clients, invoices } from "@/lib/db/schema";
-import { getDebiteurenOuderdom, ouderdomSamenvatting } from "@/lib/domain/invoice-aging";
+import { getDebiteurenOuderdom, ouderdomSamenvatting, type OpenstaandeFactuur } from "@/lib/domain/invoice-aging";
+import { balance } from "@/lib/domain/invoice-balance";
 import { amsterdamDayKey, formatDutchDay, getDutchMonthRange, shiftMonthKey } from "@/lib/dutch-time";
 import { formatEuro } from "@/lib/hours-labels";
 import { invoiceStatusView, invoiceToneClasses, isDraftNumber, shownInvoiceNumber } from "@/lib/invoice-labels";
@@ -68,7 +70,7 @@ export default async function InvoicesPage({
     .orderBy(clients.companyName, clients.id);
 
   const rows = await db
-    .select()
+    .select({ inv: invoices, balance })
     .from(invoices)
     .where(statusFilter ? eq(invoices.status, statusFilter) : undefined)
     .orderBy(desc(invoices.issueDate), desc(invoices.createdAt), invoices.id)
@@ -78,7 +80,7 @@ export default async function InvoicesPage({
   const unbilled = await getUnbilledByClient();
   const unbilledTotal = unbilled.reduce((sum, u) => sum + u.totalCents, 0);
 
-  // Over ALLE verstuurde facturen, niet over de 100 rijen hierboven: met een statusfilter
+  // Over ALLE openstaande facturen, niet over de 100 rijen hierboven: met een statusfilter
   // op "paid" las het openstaande bedrag anders € 0 terwijl het geld gewoon uitstond.
   const ouderdom = await getDebiteurenOuderdom(new Date());
   const openCents = ouderdom.openCents;
@@ -180,15 +182,17 @@ export default async function InvoicesPage({
                   <p className="mt-0.5 text-xs text-ink-500">
                     {whatWaits(u)}
                   </p>
-                  {u.totalCents < 0 ? (
+                  {u.totalCents <= 0 ? (
                     <p className="mt-0.5 text-xs text-amber-800">
-                      Dit komt onder nul uit. Het gaat mee met een volgende factuur, of maak een creditfactuur.
+                      {u.totalCents < 0
+                        ? "Dit komt onder nul uit. Het gaat mee met een volgende factuur, of maak een creditfactuur."
+                        : "Dit telt op tot nul euro, dus er komt geen factuur. Het gaat mee zodra er iets te factureren is."}
                     </p>
                   ) : null}
                 </div>
                 <div className="flex items-center gap-3">
                   <span className="font-mono text-sm text-ink-900">{formatEuro(u.totalCents)}</span>
-                  {mayWrite && u.totalCents >= 0 ? (
+                  {mayWrite && u.totalCents > 0 ? (
                     <form action={generateInvoiceAction}>
                       <input type="hidden" name="clientId" value={u.clientId} />
                       <input type="hidden" name="periodStart" value={u.oldestShiftDate} />
@@ -239,25 +243,28 @@ export default async function InvoicesPage({
             ))}
           </div>
           {ouderdom.oudste.length > 0 ? (
-            <ul className="mt-4 divide-y divide-ink-200/60 rounded-lg border border-ink-200 bg-white">
-              {ouderdom.oudste.map((f) => (
-                <li key={f.id} className="flex flex-wrap items-baseline justify-between gap-2 px-4 py-2.5 text-sm">
-                  <span className="text-ink-900">
-                    <a href={`/admin/business/invoices/${f.id}`} className="hover:underline">
-                      {f.nummer}
-                    </a>{" "}
-                    <span className="text-ink-600">· {f.klant}</span>
-                  </span>
-                  <span className="text-ink-600">
-                    {formatEuro(f.bedragCents)} ·{" "}
-                    <strong className={f.dagenTeLaat > 60 ? "text-red-700" : "text-amber-700"}>
-                      {f.dagenTeLaat} dagen te laat
-                    </strong>{" "}
-                    <span className="text-ink-400">(verviel {f.vervaldatum})</span>
-                  </span>
-                </li>
-              ))}
-            </ul>
+            <OpenInvoices facturen={ouderdom.oudste}>
+              {(f) => (
+                <>
+                  <strong className={f.dagenTeLaat > 60 ? "text-red-700" : "text-amber-700"}>
+                    {f.dagenTeLaat} dagen te laat
+                  </strong>{" "}
+                  <span className="text-ink-400">(verviel {f.vervaldatum})</span>
+                </>
+              )}
+            </OpenInvoices>
+          ) : null}
+          {/* Een belronde of een herinnering past hier niet: eerst moeten jullie het eens worden. */}
+          {ouderdom.inOverleg.aantal > 0 ? (
+            <>
+              <h3 className="mt-6 font-serif text-lg text-ink-900">
+                In overleg: {formatEuro(ouderdom.inOverleg.cents)}
+              </h3>
+              <p className="mt-1 text-sm text-ink-500">
+                De klant is het hier niet mee eens. Deze facturen tellen niet mee als te laat en krijgen geen herinnering.
+              </p>
+              <OpenInvoices facturen={ouderdom.inOverleg.facturen}>{(f) => `vervaldatum ${f.vervaldatum}`}</OpenInvoices>
+            </>
           ) : null}
         </section>
       ) : null}
@@ -321,8 +328,13 @@ export default async function InvoicesPage({
           </p>
         ) : (
           <ul className="mt-3 space-y-2">
-            {rows.map((inv) => {
-              const view = invoiceStatusView(inv.status, "admin", Boolean(inv.issuedAt));
+            {rows.map(({ inv, balance }) => {
+              const view = invoiceStatusView(inv.status, "admin", {
+                issued: inv.issuedAt !== null,
+                isCredit: inv.creditsInvoiceId !== null,
+                balance,
+                disputed: inv.disputedAt !== null,
+              });
               // A draft gets its due date when it is issued.
               const hasDates = !isDraftNumber(inv.number) && (inv.status !== "draft" || inv.issuedAt);
               return (
@@ -333,17 +345,21 @@ export default async function InvoicesPage({
                   >
                     <div className="min-w-0">
                       <p className="font-serif text-base text-ink-900">
+                        {inv.creditsInvoiceId ? "Creditfactuur " : ""}
                         {shownInvoiceNumber(inv.number)} · {inv.billToName}
                       </p>
                       <p className="mt-1 text-xs text-ink-500">
                         {fmtDate(inv.periodStart)} – {fmtDate(inv.periodEnd)}
-                        {hasDates ? ` · Vervalt ${fmtDate(inv.dueDate)}` : ""}
+                        {hasDates && !inv.creditsInvoiceId ? ` · Vervalt ${fmtDate(inv.dueDate)}` : ""}
                       </p>
                     </div>
                     <div className="flex shrink-0 flex-col items-end gap-1">
                       <span className="font-mono text-sm text-ink-900">
                         {formatEuro(inv.totalCents)}
                       </span>
+                      {inv.status === "sent" && balance.openCents > 0 && balance.openCents !== inv.totalCents ? (
+                        <span className="text-xs text-ink-500">nog {formatEuro(balance.openCents)} open</span>
+                      ) : null}
                       <span
                         className={`rounded-full border px-2 py-0.5 text-[10px] font-medium uppercase tracking-wider ${invoiceToneClasses(
                           view.tone,
@@ -360,5 +376,32 @@ export default async function InvoicesPage({
         )}
       </section>
     </div>
+  );
+}
+
+/** One line per invoice: number, client and what is open, with what matters about it behind. */
+function OpenInvoices({
+  facturen,
+  children,
+}: {
+  facturen: OpenstaandeFactuur[];
+  children: (factuur: OpenstaandeFactuur) => ReactNode;
+}) {
+  return (
+    <ul className="mt-4 divide-y divide-ink-200/60 rounded-lg border border-ink-200 bg-white">
+      {facturen.map((f) => (
+        <li key={f.id} className="flex flex-wrap items-baseline justify-between gap-2 px-4 py-2.5 text-sm">
+          <span className="text-ink-900">
+            <a href={`/admin/business/invoices/${f.id}`} className="hover:underline">
+              {f.nummer}
+            </a>{" "}
+            <span className="text-ink-600">· {f.klant}</span>
+          </span>
+          <span className="text-ink-600">
+            {formatEuro(f.bedragCents)} · {children(f)}
+          </span>
+        </li>
+      ))}
+    </ul>
   );
 }

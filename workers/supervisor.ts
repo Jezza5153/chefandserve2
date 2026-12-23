@@ -52,6 +52,8 @@ const JOBS: Job[] = [
   // No flag here: with a channel off the route ends the waiting messages instead of keeping them.
   { name: "push-deliver", schedule: "*/2 * * * *", label: "Push en WhatsApp versturen", route: "/api/cron/deliver-push" },
   { name: "offer-expiry", schedule: "0 */6 * * *", label: "Melden dat een voorstel zonder antwoord is verlopen", flag: "OFFER_EXPIRY_SWEEP_ENABLED", route: "/api/cron/offer-expiry" },
+  // On working days, so that somebody is there when a client answers.
+  { name: "invoice-reminders", schedule: "0 10 * * 1-5", label: "Klanten herinneren aan facturen die te laat zijn", flag: "INVOICE_REMINDERS_ENABLED", route: "/api/cron/invoice-reminders" },
   { name: "clockout-digest", schedule: "0 8 * * *", label: "Dagelijks overzicht van opvallende uren", flag: "CLOCKOUT_DIGEST_ENABLED", route: "/api/cron/clockout-digest" },
   // Not at the quarter hours: Vercel calls the same route then, and two at once would both remind.
   { name: "shift-reminders", schedule: "7,22,37,52 * * * *", label: "Chefs herinneren aan hun dienst", flag: "SHIFT_REMINDERS_ENABLED", route: "/api/cron/shift-reminders" },

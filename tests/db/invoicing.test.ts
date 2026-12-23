@@ -20,12 +20,8 @@ import {
 import { voidHours } from "@/lib/domain/hours-admin";
 import { issueInvoice } from "@/lib/domain/invoice-issue";
 import { addInvoiceLine, deleteInvoiceLine, listInvoiceLines, setOrderNumber } from "@/lib/domain/invoice-lines";
-import {
-  generateInvoiceForPeriod,
-  getUnbilledByClient,
-  markInvoicePaid,
-  voidInvoice,
-} from "@/lib/domain/invoicing";
+import { markInvoicePaid } from "@/lib/domain/invoice-payments";
+import { generateInvoiceForPeriod, getUnbilledByClient, voidInvoice } from "@/lib/domain/invoicing";
 
 import { useDatabase } from "../_support/db";
 import {
@@ -257,7 +253,7 @@ test("cancelling an invoice frees its hours, and the cancelled one still reads t
   const first = await invoiceOf(await bill(1, 31));
   const before = await listInvoiceLines(first.id);
 
-  assert.deepEqual(await voidInvoice({ invoiceId: first.id, actorUserId: actor.id }), { ok: true });
+  assert.deepEqual(await voidInvoice({ invoiceId: first.id, actorUserId: actor.id }), { ok: true, wasCredit: false });
   assert.deepEqual(await listInvoiceLines(first.id), before);
   const kept = await db.select().from(invoiceLines).where(eq(invoiceLines.invoiceId, first.id));
   assert.deepEqual(kept.map((l) => l.shiftHoursId).sort(), hours.map((h) => h.id).sort());
@@ -479,6 +475,25 @@ test("with nothing to bill but a correction downwards there is no invoice below 
   assert.match(await read(page), /onder nul.*maak een creditfactuur.*1 correctie · 5 okt.*Dit komt onder nul uit/);
 });
 
+test("hours that were corrected to zero give no invoice of nothing, and the page says why", async () => {
+  await signIn({ role: "owner" });
+  const { client, bill, hours } = await clientWithHours([5, 20]);
+  await halfHourLess(hours[0]!.id, { deltaWorkedMinutes: -480, deltaClientAmountCents: -36_000, newWorkedMinutes: 0 });
+  assert.deepEqual(await bill(1, 10), { ok: false, error: "zero" });
+  const made = () => redirectOf(generateInvoiceAction(form({ clientId: client.id, periodStart: "2026-10-01", periodEnd: "2026-10-10" })));
+  const { err } = Object.fromEntries(new URL(await made(), "https://app.test.invalid").searchParams);
+  assert.match(await read(await InvoicesPage({ searchParams: Promise.resolve({ err }) })), /Er is geen factuur gemaakt: het telt op tot nul euro/);
+  assert.deepEqual(await db.select().from(invoices), []);
+
+  await db.update(shiftHours).set({ status: "client_signed" }).where(eq(shiftHours.id, hours[1]!.id));
+  const list = await InvoicesPage({ searchParams: Promise.resolve({}) });
+  assert.match(await read(list), /1 dienst · 1 correctie .*Dit telt op tot nul euro, dus er komt geen factuur\./);
+  // Together with something to bill it comes along.
+  await db.update(shiftHours).set({ status: "admin_approved" });
+  assert.equal((await invoiceOf(await bill(1, 31))).subtotalCents, 36_000);
+  assert.deepEqual(await getUnbilledByClient(), []);
+});
+
 /* ----- the order number of the client --------------------------------------- */
 
 const withOrderNumbers = async (numbers: (string | null)[]) => {
@@ -517,6 +532,25 @@ test("an order number that the office typed on the draft stays when hours are ad
   assert.deepEqual(await setOrderNumber({ invoiceId: invoice.id, typed: " K-9 ", userId: actor.id }), { ok: true });
   await db.update(shiftHours).set({ status: "admin_approved" });
   assert.equal((await invoiceOf(await bill(1, 31))).clientReference, "K-9");
+});
+
+test("an order number that the office took off the draft stays off, and one nobody filled in comes with the hours", async () => {
+  const { actor, bill, hours } = await withOrderNumbers(["PO-1", "PO-1", "PO-1"]);
+  const waits = (i: number) => db.update(shiftHours).set({ status: "client_signed" }).where(eq(shiftHours.id, hours[i]!.id));
+  const agreed = (i: number) => db.update(shiftHours).set({ status: "admin_approved" }).where(eq(shiftHours.id, hours[i]!.id));
+  await waits(1);
+  await waits(2);
+  const invoice = await invoiceOf(await bill(1, 31));
+  const save = (typed: string) => setOrderNumber({ invoiceId: invoice.id, typed, userId: actor.id });
+  assert.deepEqual(await save(""), { ok: true });
+  await agreed(1);
+  assert.equal((await invoiceOf(await bill(1, 31))).clientReference || null, null);
+  assert.deepEqual(await workLines(invoice.id), ["", ""], "nor on the lines");
+
+  await db.update(invoices).set({ clientReference: null });
+  assert.deepEqual(await save(" "), { ok: true });
+  await agreed(2);
+  assert.equal((await invoiceOf(await bill(1, 31))).clientReference, "PO-1");
 });
 
 test("the weekly mail counts unbilled hours until they are on an invoice", async () => {

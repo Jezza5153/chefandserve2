@@ -12,13 +12,15 @@
  * user had selected. Filter to "paid" and outstanding read € 0 while the money was still
  * out there. Totals belong in a query over every invoice, never over a page of them.
  *
- * Everything here counts only `sent` invoices. Drafts are not owed yet, and paid, void and
- * credit are settled — mixing any of them in inflates the figure the owner acts on.
+ * Everything here counts what is still open on an invoice the klant has (`invoice-balance.ts`), so
+ * after payments and credit invoices. An invoice the klant does not agree with is money that is
+ * outstanding too, but nobody chases it: it stands apart from the ladder, in its own total.
  */
-import { and, eq, sql } from "drizzle-orm";
+import { asc, eq, sql } from "drizzle-orm";
 
 import { db } from "@/lib/db/client";
 import { clients, invoices } from "@/lib/db/schema";
+import { balance, isOutstanding } from "@/lib/domain/invoice-balance";
 import { amsterdamDayKey, daysBetweenKeys } from "@/lib/dutch-time";
 
 /** The standard ageing ladder; `niet_vervallen` is money owed but not yet late. */
@@ -37,6 +39,7 @@ export type OpenstaandeFactuur = {
   nummer: string;
   klant: string;
   clientId: string;
+  /** What is still open, not what the invoice was for. */
   bedragCents: number;
   vervaldatum: string;
   /** Whole days past the due date; 0 or negative means not late yet. */
@@ -45,12 +48,14 @@ export type OpenstaandeFactuur = {
 };
 
 export type DebiteurenOuderdom = {
-  /** Every sent invoice, not a page of them. */
+  /** Every invoice with something open, not a page of them: the ladder and what is in dispute together. */
   openCents: number;
   openAantal: number;
   teLaatCents: number;
   teLaatAantal: number;
   bakken: { bak: OuderdomsBak; label: string; cents: number; aantal: number }[];
+  /** Invoices the klant does not agree with, oldest first. Not in the ladder and not too late. */
+  inOverleg: { cents: number; aantal: number; facturen: OpenstaandeFactuur[] };
   /** The worst offenders, oldest first — the call list. */
   oudste: OpenstaandeFactuur[];
 };
@@ -76,55 +81,50 @@ export function bakVoor(dagen: number): OuderdomsBak {
 
 const LEGE_BAKKEN: OuderdomsBak[] = ["niet_vervallen", "1-30", "31-60", "61-90", "90+"];
 
+const optellen = (facturen: OpenstaandeFactuur[]) => ({
+  cents: facturen.reduce((som, f) => som + f.bedragCents, 0),
+  aantal: facturen.length,
+});
+
 /** The full receivables picture. `nu` is injectable so the smoke can pin a date. */
 export async function getDebiteurenOuderdom(nu: Date = new Date(), topN = 10): Promise<DebiteurenOuderdom> {
-  const rows = (await db
+  const rows = await db
     .select({
       id: invoices.id,
       nummer: invoices.number,
       clientId: invoices.clientId,
       klant: clients.companyName,
-      bedragCents: invoices.totalCents,
+      bedragCents: balance.openCents,
       vervaldatum: invoices.dueDate,
+      disputedAt: invoices.disputedAt,
     })
     .from(invoices)
     .innerJoin(clients, eq(clients.id, invoices.clientId))
-    .where(and(eq(invoices.status, "sent")))) as {
-    id: string; nummer: string; clientId: string; klant: string; bedragCents: number; vervaldatum: Date;
-  }[];
+    .where(isOutstanding)
+    .orderBy(asc(invoices.dueDate), asc(invoices.number));
 
-  const verrijkt: OpenstaandeFactuur[] = rows.map((r) => {
-    const dagen = dagenTeLaat(r.vervaldatum, nu);
-    return {
-      id: r.id,
-      nummer: r.nummer,
-      klant: r.klant,
-      clientId: r.clientId,
-      bedragCents: r.bedragCents,
-      vervaldatum: new Date(r.vervaldatum).toISOString().slice(0, 10),
-      dagenTeLaat: dagen,
-      bak: bakVoor(dagen),
-    };
-  });
+  const facturen = (inOverleg: boolean) =>
+    rows
+      .filter((r) => (r.disputedAt !== null) === inOverleg)
+      .map(({ id, nummer, clientId, klant, bedragCents, vervaldatum }): OpenstaandeFactuur => {
+        const dagen = dagenTeLaat(vervaldatum, nu);
+        const dag = vervaldatum.toISOString().slice(0, 10);
+        return { id, nummer, clientId, klant, bedragCents, vervaldatum: dag, dagenTeLaat: dagen, bak: bakVoor(dagen) };
+      });
+  const teInnen = facturen(false);
+  const inOverleg = facturen(true);
+  const teLaat = teInnen.filter((f) => f.dagenTeLaat > 0);
 
-  const bakken = LEGE_BAKKEN.map((bak) => {
-    const inBak = verrijkt.filter((f) => f.bak === bak);
-    return {
-      bak,
-      label: OUDERDOM_LABEL[bak],
-      cents: inBak.reduce((s, f) => s + f.bedragCents, 0),
-      aantal: inBak.length,
-    };
-  });
-
-  const teLaat = verrijkt.filter((f) => f.dagenTeLaat > 0);
+  const alles = optellen([...teInnen, ...inOverleg]);
+  const laat = optellen(teLaat);
   return {
-    openCents: verrijkt.reduce((s, f) => s + f.bedragCents, 0),
-    openAantal: verrijkt.length,
-    teLaatCents: teLaat.reduce((s, f) => s + f.bedragCents, 0),
-    teLaatAantal: teLaat.length,
-    bakken,
-    oudste: [...teLaat].sort((a, b) => b.dagenTeLaat - a.dagenTeLaat).slice(0, topN),
+    openCents: alles.cents,
+    openAantal: alles.aantal,
+    teLaatCents: laat.cents,
+    teLaatAantal: laat.aantal,
+    bakken: LEGE_BAKKEN.map((bak) => ({ bak, label: OUDERDOM_LABEL[bak], ...optellen(teInnen.filter((f) => f.bak === bak)) })),
+    inOverleg: { ...optellen(inOverleg), facturen: inOverleg },
+    oudste: teLaat.slice(0, topN),
   };
 }
 
@@ -132,22 +132,24 @@ export async function getDebiteurenOuderdom(nu: Date = new Date(), topN = 10): P
 export function ouderdomSamenvatting(o: DebiteurenOuderdom): string {
   if (o.openAantal === 0) return "Er staat op dit moment niets open.";
   const euro = (c: number) => `€ ${(c / 100).toLocaleString("nl-NL", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+  const overleg = o.inOverleg.aantal > 0 ? ` In overleg met de klant: ${euro(o.inOverleg.cents)}.` : "";
   if (o.teLaatAantal === 0) {
-    return `${euro(o.openCents)} open over ${o.openAantal} ${o.openAantal === 1 ? "factuur" : "facturen"} — nog niets vervallen.`;
+    const verder = overleg ? "de rest is nog niet vervallen" : "nog niets vervallen";
+    return `${euro(o.openCents)} open over ${o.openAantal} ${o.openAantal === 1 ? "factuur" : "facturen"} — ${verder}.${overleg}`;
   }
-  const ergste = o.oudste[0];
+  const ergste = o.oudste[0]!;
   return (
     `${euro(o.openCents)} open, waarvan ${euro(o.teLaatCents)} te laat ` +
     `(${o.teLaatAantal} ${o.teLaatAantal === 1 ? "factuur" : "facturen"}). ` +
-    `Oudste: ${ergste.klant}, ${ergste.dagenTeLaat} dagen over de vervaldatum (${ergste.nummer}).`
+    `Oudste: ${ergste.klant}, ${ergste.dagenTeLaat} dagen over de vervaldatum (${ergste.nummer}).${overleg}`
   );
 }
 
-/** Total outstanding across every sent invoice — the number the list page needs. */
+/** Total outstanding across every invoice — the number the list page needs. */
 export async function getOpenstaandTotaalCents(): Promise<number> {
-  const [r] = (await db
-    .select({ cents: sql<number>`coalesce(sum(${invoices.totalCents}), 0)::int` })
+  const [r] = await db
+    .select({ cents: sql<number>`coalesce(sum(${balance.openCents}), 0)::int` })
     .from(invoices)
-    .where(eq(invoices.status, "sent"))) as { cents: number }[];
-  return r?.cents ?? 0;
+    .where(isOutstanding);
+  return r!.cents;
 }

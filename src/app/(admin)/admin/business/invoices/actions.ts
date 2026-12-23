@@ -5,7 +5,8 @@
  * Every action gates on requirePermission("invoices", "write") (looking at the pages
  * is invoices.read) + assertImpersonationAllowed() (a "Bekijk als" session may not
  * issue or settle invoices), and resolves the actor from the session.
- * The rules live in @/lib/domain: invoicing (drafts), invoice-issue (sending), invoice-lines.
+ * The rules live in @/lib/domain: invoicing (drafts), invoice-issue (sending), invoice-lines,
+ * invoice-credit, invoice-payments and invoice-followup (disputes, pausing reminders).
  */
 import { redirect } from "next/navigation";
 import { revalidatePath } from "next/cache";
@@ -13,9 +14,12 @@ import { revalidatePath } from "next/cache";
 import { env } from "@/lib/env";
 import { euroError, parseEuroCents } from "@/lib/euro";
 import { assertImpersonationAllowed } from "@/lib/domain/impersonation";
+import { createCreditInvoice, type CreateCreditResult } from "@/lib/domain/invoice-credit";
+import { closeDispute, openDispute, pauseReminders, type FollowUpResult } from "@/lib/domain/invoice-followup";
 import { markInvoiceSentByHand, sendInvoice, type SendInvoiceResult } from "@/lib/domain/invoice-issue";
 import { addInvoiceLine, BTW_TARIEVEN, deleteInvoiceLine, HANDMATIGE_SOORTEN, setOrderNumber } from "@/lib/domain/invoice-lines";
-import { generateInvoiceForPeriod, markInvoicePaid, voidInvoice } from "@/lib/domain/invoicing";
+import { markInvoicePaid, registerPayment, reversePayment, type PaymentRefusal } from "@/lib/domain/invoice-payments";
+import { generateInvoiceForPeriod, voidInvoice } from "@/lib/domain/invoicing";
 import { requirePermission } from "@/lib/permissions";
 import { answerUrl } from "@/lib/portal-answers";
 import { typedFields } from "@/lib/typed-fields";
@@ -51,7 +55,7 @@ export async function generateInvoiceAction(formData: FormData): Promise<void> {
   const res = await generateInvoiceForPeriod({ clientId, periodStart, periodEnd, actorUserId: session.user.id });
 
   revalidatePath(LIST);
-  if (!res.ok) return back(res.error === "below_zero" ? "below-zero" : "not-made");
+  if (!res.ok) return back(({ below_zero: "below-zero", zero: "zero", client_not_found: "not-made" } as const)[res.error]);
   if (res.status === "empty") return back("empty");
   // created | extended | exists → straight to the invoice.
   backTo(res.invoiceId, res.status);
@@ -89,19 +93,116 @@ export async function sentByHandAction(formData: FormData): Promise<void> {
   backTo(on.invoiceId, res.ok ? "sent-by-hand" : "not-by-hand");
 }
 
-/** Mark a sent invoice as paid. */
+/* ----- payments -------------------------------------------------------------- */
+
+/** What the person can put right in the form. For the rest the page itself is out of date. */
+const NOT_BOOKED: Partial<Record<PaymentRefusal, string>> = {
+  no_amount: "Er is niets geboekt: vul een bedrag in dat niet nul is.",
+  wrong_day: INVOICE_ANSWERS["payment-day"].text,
+  too_much: "Er is niets geboekt: dit is meer dan er openstaat. Klopt het, vink dan aan dat er meer binnenkwam.",
+  no_note: "Er is niets geboekt: zet erbij waarom het geld teruggaat naar de klant.",
+  too_much_back: "Er is niets geboekt: er kan niet meer terug naar de klant dan er op deze factuur is binnengekomen.",
+};
+const notBooked = (error: PaymentRefusal): InvoiceAnswer =>
+  error === "changed" ? "payment-changed" : error === "wrong_day" ? "payment-day" : "not-paid";
+
+/** Everything that is open came in, on the day of the form. */
 export async function markPaidAction(formData: FormData): Promise<void> {
   const on = await onInvoice(formData);
-  const res = await markInvoicePaid(on);
-  backTo(on.invoiceId, res.ok ? "paid" : "not-paid");
+  const [day, seen] = [formData.get("receivedOn"), formData.get("openCents")];
+  const res = await markInvoicePaid({
+    ...on,
+    ...(day ? { receivedOn: String(day) } : {}),
+    ...(seen ? { seenOpenCents: Number(seen) } : {}),
+  });
+  backTo(on.invoiceId, res.ok ? "paid" : notBooked(res.error));
 }
 
-/** Void a draft (frees its hours to re-bill). */
+/** A part, more than was open, or money that goes back to the client. */
+export async function addPaymentAction(_previous: string | null, formData: FormData): Promise<string> {
+  const on = await onInvoice(formData);
+  const typed = typedFields(formData);
+  const { cents, error } = parseEuroCents(typed.text("amountEur"), { negative: true });
+  if (cents === null) return `Bedrag: ${error ? euroError(error) : "vul dit veld in."}`;
+  const res = await registerPayment({
+    ...on,
+    amountCents: cents,
+    receivedOn: typed.text("receivedOn"),
+    seenOpenCents: Number(typed.text("openCents") || NaN),
+    note: typed.text("note"),
+    moreIsRight: formData.get("moreIsRight") === "on",
+  });
+  if (res.ok) backTo(on.invoiceId, res.paid ? "paid" : "payment-added");
+  return NOT_BOOKED[res.error] ?? backTo(on.invoiceId, notBooked(res.error));
+}
+
+/** Take back a payment that was entered by mistake. */
+export async function reversePaymentAction(formData: FormData): Promise<void> {
+  const on = await onInvoice(formData);
+  const res = await reversePayment({ ...on, paymentId: String(formData.get("paymentId") ?? "") });
+  backTo(on.invoiceId, res.ok ? "payment-reversed" : res.error === "gone" ? "payment-not-reversed" : "payment-paid-back");
+}
+
+/* ----- taking back ----------------------------------------------------------- */
+
+const NOT_CREDITED: Record<Extract<CreateCreditResult, { ok: false }>["error"], string> = {
+  not_creditable: "Er is niets gemaakt: alleen een factuur die vaststaat kun je crediteren. Een concept annuleer je.",
+  no_reason: "Zet erbij waarom je crediteert. Dit is voor kantoor, de klant ziet het niet.",
+  no_lines: "Kies welke regels je crediteert.",
+  nothing_left: "Er is niets gemaakt: alle regels van deze factuur zijn al gecrediteerd.",
+  lines_changed: "Er is niets gemaakt: een van deze regels is intussen al gecrediteerd. Ververs de pagina en kijk wat er nog over is.",
+  surcharge_alone: "Een toeslag komt alleen samen met zijn uren op een nieuwe factuur. Kies ook die uren, of laat het werk niet opnieuw factureren.",
+};
+
+/** Make the draft of a credit invoice and go there. */
+export async function creditAction(_previous: string | null, formData: FormData): Promise<string> {
+  const on = await onInvoice(formData);
+  const res = await createCreditInvoice({
+    ...on,
+    lineIds: formData.getAll("lineId").map(String),
+    reason: String(formData.get("reason") ?? ""),
+    billAgain: formData.get("billAgain") === "on",
+  });
+  if (!res.ok) return NOT_CREDITED[res.error];
+  return backTo(res.invoiceId, res.status === "created" ? "credit-made" : "credit-exists");
+}
+
+/* ----- holding back reminders ------------------------------------------------- */
+
+const NOT_HELD: Record<Extract<FollowUpResult, { ok: false }>["error"], string> = {
+  no_text: "Vul dit eerst in.",
+  wrong_day: "Kies vandaag of een latere dag.",
+  not_open: "Er is niets veranderd: er staat niets meer open op deze factuur, of een collega was je voor. Ververs de pagina.",
+};
+
+/** The client does not agree with the invoice. */
+export async function openDisputeAction(_previous: string | null, formData: FormData): Promise<string> {
+  const on = await onInvoice(formData);
+  const res = await openDispute({ ...on, reason: String(formData.get("reason") ?? "") });
+  return res.ok ? backTo(on.invoiceId, "dispute-opened") : NOT_HELD[res.error];
+}
+
+export async function closeDisputeAction(_previous: string | null, formData: FormData): Promise<string> {
+  const on = await onInvoice(formData);
+  const res = await closeDispute({ ...on, outcome: String(formData.get("outcome") ?? "") });
+  return res.ok ? backTo(on.invoiceId, "dispute-closed") : NOT_HELD[res.error];
+}
+
+/** No reminders up to and including a day. Without a day they may go again. */
+export async function pauseRemindersAction(_previous: string | null, formData: FormData): Promise<string> {
+  const on = await onInvoice(formData);
+  const until = formData.get("resume") ? null : String(formData.get("until") ?? "");
+  const res = await pauseReminders({ ...on, until });
+  return res.ok ? backTo(on.invoiceId, until ? "reminders-paused" : "reminders-resumed") : NOT_HELD[res.error];
+}
+
+/** Void a draft (frees its hours to re-bill, or the lines a credit invoice was going to take back). */
 export async function voidInvoiceAction(formData: FormData): Promise<void> {
   const on = await onInvoice(formData);
   const reason = String(formData.get("reason") ?? "").trim();
   const res = await voidInvoice({ ...on, ...(reason ? { reason } : {}) });
-  backTo(on.invoiceId, res.ok ? "voided" : "not-voided");
+  if (!res.ok) backTo(on.invoiceId, "not-voided");
+  backTo(on.invoiceId, res.wasCredit ? "credit-voided" : "voided");
 }
 
 /**

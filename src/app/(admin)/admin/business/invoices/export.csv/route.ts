@@ -15,6 +15,7 @@ import { alias } from "drizzle-orm/pg-core";
 import { db } from "@/lib/db/client";
 import { invoiceLines, invoices } from "@/lib/db/schema";
 import { csvDownload, type CsvValue } from "@/lib/csv";
+import { balance } from "@/lib/domain/invoice-balance";
 import { logDownload } from "@/lib/download-log";
 import { amsterdamDayKey, dutchInputValue } from "@/lib/dutch-time";
 import { isDraftNumber } from "@/lib/invoice-labels";
@@ -55,6 +56,8 @@ const HEADER = [
   "crediteert_factuur",
   "ordernummer",
   "btw_reden",
+  // Of the whole invoice, so only on its first row. Empty where nothing can be open.
+  "open_eur",
 ];
 
 const NO_VAT_BECAUSE = { reverse_charged: "verlegd", exempt: "vrijgesteld" } as const;
@@ -76,7 +79,7 @@ export async function GET(req: Request) {
 
   const original = alias(invoices, "original");
   const found = await db
-    .select({ invoice: invoices, credits: original.number })
+    .select({ invoice: invoices, credits: original.number, openCents: balance.openCents })
     .from(invoices)
     .leftJoin(original, eq(original.id, invoices.creditsInvoiceId))
     .where(
@@ -91,10 +94,11 @@ export async function GET(req: Request) {
   const linesOf = new Map<string, InvoiceAmount[]>(ids.map((id) => [id, []]));
   for (const line of lines) linesOf.get(line.invoiceId)!.push(line);
 
-  const rows = found.flatMap(({ invoice, credits }) => {
+  const rows = found.flatMap(({ invoice, credits, openCents }) => {
     const issued = Boolean(invoice.issuedAt) || ["sent", "paid", "credit"].includes(invoice.status);
     const isCredit = invoice.status === "credit" || Boolean(invoice.creditsInvoiceId);
-    return perRate(invoice, linesOf.get(invoice.id)!).map((group): CsvValue[] => [
+    const hasOpen = issued && !isCredit && invoice.status !== "void";
+    return perRate(invoice, linesOf.get(invoice.id)!).map((group, i): CsvValue[] => [
       isDraftNumber(invoice.number) ? "" : invoice.number,
       invoice.billToName,
       invoice.billToKvk,
@@ -115,6 +119,7 @@ export async function GET(req: Request) {
       credits,
       invoice.clientReference,
       group.vatNote ? NO_VAT_BECAUSE[group.vatNote] : "",
+      hasOpen && i === 0 ? { cents: openCents } : "",
     ]);
   });
 

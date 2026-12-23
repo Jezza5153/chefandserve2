@@ -22,15 +22,15 @@ config({ path: ".env.local" });
 const { db } = await import("@/lib/db/client");
 const {
   generateInvoiceForPeriod,
-  markInvoicePaid,
   voidInvoice,
   getUnbilledByClient,
 } = await import("@/lib/domain/invoicing");
 const { sendInvoice } = await import("@/lib/domain/invoice-issue");
+const { markInvoicePaid } = await import("@/lib/domain/invoice-payments");
 const { isDraftNumber } = await import("@/lib/invoice-labels");
-const { chefs, clients, invoiceLines, invoices, placements, shiftHours, shifts, users } =
+const { chefs, clients, invoiceLines, invoicePayments, invoices, placements, shiftHours, shifts, users } =
   await import("@/lib/db/schema");
-const { eq } = await import("drizzle-orm");
+const { eq, inArray } = await import("drizzle-orm");
 
 const MARK = `INVOICE_SMOKE_${crypto.randomUUID()}`;
 const HOUR = 3_600_000;
@@ -307,6 +307,8 @@ try {
 } finally {
   // Teardown — FK-safe order.
   if (clientId) {
+    const ofClient = db.select({ id: invoices.id }).from(invoices).where(eq(invoices.clientId, clientId));
+    await db.delete(invoicePayments).where(inArray(invoicePayments.invoiceId, ofClient)); // before invoices (restrict)
     await db.delete(invoices).where(eq(invoices.clientId, clientId)); // cascades invoice_lines
     await db.delete(shiftHours).where(eq(shiftHours.clientId, clientId)); // before placements (restrict)
   }

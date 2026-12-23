@@ -21,6 +21,7 @@ import { mails, onFetch, stubModule } from "../_support/preload";
 
 useDatabase();
 stubModule("dotenv", { config: () => ({}) });
+stubModule("node-cron", { schedule: () => ({}) });
 
 let calls: string[] = [];
 let answer: () => Response | Promise<Response>;
@@ -165,6 +166,26 @@ async function start(t: TestContext, file: string): Promise<number> {
   load(`./${file}`);
   return done;
 }
+
+test("chasing unpaid invoices is a job with a switch: off it does nothing, on it calls the app", async (t) => {
+  process.argv.push("--run-now=invoice-reminders");
+  t.after(() => {
+    process.argv.pop();
+    delete process.env.INVOICE_REMINDERS_ENABLED;
+  });
+  delete process.env.INVOICE_REMINDERS_ENABLED;
+  assert.equal(await start(t, "supervisor"), 0);
+  const off = await saved("invoice-reminders");
+  assert.deepEqual([off!.status, off!.schedule], ["skipped", "0 10 * * 1-5"]);
+  assert.match(off!.reason!, /INVOICE_REMINDERS_ENABLED/);
+  assert.deepEqual(calls, []);
+
+  t.mock.restoreAll();
+  process.env.INVOICE_REMINDERS_ENABLED = "true";
+  assert.equal(await start(t, "supervisor"), 0);
+  assert.deepEqual(calls, ["https://app.test.invalid/api/cron/invoice-reminders"]);
+  assert.equal((await saved("invoice-reminders"))!.status, "ok");
+});
 
 test("search data: three refusals in a row end the job as failed", async (t) => {
   // On the servers these come from drizzle/manual_pgvector_prep.sql.

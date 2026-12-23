@@ -2,8 +2,9 @@
  * /admin/business/invoices/[id] — one invoice (PR-INVOICE-A5).
  *
  * A draft shows the client as it is now and what is still missing to send it. An issued invoice
- * shows only what stands on it, as the PDF and the mail do (`invoiceView`). Buttons are gated by status and invoices.write; the domain
- * re-checks atomically.
+ * shows only what stands on it, as the PDF and the mail do (`invoiceView`). What is around it (who gets
+ * the mail, payments, reminders, crediting) is in `_sections.tsx`. Buttons are gated by status and
+ * invoices.write; the domain re-checks atomically.
  */
 import { eq } from "drizzle-orm";
 import Link from "next/link";
@@ -14,17 +15,19 @@ import { InvoicePaper } from "@/components/invoices/InvoicePaper";
 import { btnClass, btnSecondaryClass, FormField, Input, MoneyInput, Select } from "@/components/forms/Fields";
 import { db } from "@/lib/db/client";
 import { invoices } from "@/lib/db/schema";
-import { formatDutchDay } from "@/lib/dutch-time";
 import { invoiceStatusView, invoiceToneClasses } from "@/lib/invoice-labels";
 import { hasPermission, requirePermission } from "@/lib/permissions";
 import { shownAnswer } from "@/lib/portal-answers";
-import { detailsForIssue, missingToSendAgain, viewOfInvoice, type MissingDetail } from "@/lib/domain/invoice-issue";
+import { resolveRecipients } from "@/lib/domain/client-recipients";
+import { balanceOf } from "@/lib/domain/invoice-balance";
+import { correctionsElsewhere, creditableLines, creditsOf, mayBeCredited } from "@/lib/domain/invoice-credit";
+import { detailsForIssue, missingToSendAgain, originalOf, viewOfInvoice, type MissingDetail } from "@/lib/domain/invoice-issue";
 import { BTW_TARIEVEN, HANDMATIGE_SOORTEN, MAX_ORDER_NUMBER, SOORT_LABEL, listInvoiceLines } from "@/lib/domain/invoice-lines";
+import { listPayments } from "@/lib/domain/invoice-payments";
 
 import { AnswerNote } from "../../AnswerNote";
 import {
   addLineAction,
-  markPaidAction,
   removeLineAction,
   sendInvoiceAction,
   sentByHandAction,
@@ -32,13 +35,10 @@ import {
   voidInvoiceAction,
 } from "../actions";
 import { INVOICE_ANSWERS } from "../answers";
+import { CreditLinks, CreditSection, FollowUpSection, fmtDate, MailGoesTo, MoneySection } from "./_sections";
 
 export const metadata = { title: "Factuur", robots: { index: false } };
 export const dynamic = "force-dynamic";
-
-function fmtDate(d: Date): string {
-  return formatDutchDay(d, { day: "numeric", month: "long", year: "numeric" });
-}
 
 export default async function InvoiceDetailPage({
   params,
@@ -58,15 +58,30 @@ export default async function InvoiceDetailPage({
   const lines = await listInvoiceLines(inv.id);
   // Until it is issued: no number, no dates, and the details of the client as they are now.
   const draft = inv.status === "draft" && !inv.issuedAt ? await detailsForIssue(inv) : null;
-  const mayChange = mayWrite && draft !== null;
+  const isCredit = inv.creditsInvoiceId !== null;
+  const mayCancel = mayWrite && draft !== null;
+  // The lines of a credit invoice are those of the first one.
+  const mayChange = mayCancel && !isCredit;
   const paper = await viewOfInvoice(inv);
-  const billToEmail = (draft?.billTo ?? inv).billToEmail;
   const hasPdf = inv.status !== "void" && (draft !== null || inv.seller !== null);
 
-  const view = invoiceStatusView(inv.status, "admin", Boolean(inv.issuedAt));
+  const balance = await balanceOf(inv.id);
+  const credits = await creditsOf(inv.id);
+  const withClient = !isCredit && ["sent", "paid"].includes(inv.status);
+  const isOpen = inv.status === "sent" && !isCredit && balance.openCents > 0;
+  const creditable = mayWrite && mayBeCredited(inv) && !credits.some((c) => c.isDraft) ? await creditableLines(inv.id) : [];
+
+  const takenBackForGood = isCredit && !inv.creditFreesWork && inv.status !== "void";
+  const leftOver = takenBackForGood ? await correctionsElsewhere(inv.id) : [];
+
+  const view = invoiceStatusView(inv.status, "admin", {
+    issued: inv.issuedAt !== null,
+    isCredit,
+    balance,
+    disputed: inv.disputedAt !== null,
+  });
   const notLeft = inv.status === "draft" && !draft;
-  const canSend = mayWrite && (inv.status === "draft" || inv.status === "sent");
-  const canPay = mayWrite && inv.status === "sent";
+  const canSend = mayWrite && (inv.status === "draft" || isOpen);
   const missing = !canSend ? [] : draft ? draft.missing : await missingToSendAgain(inv);
 
   return (
@@ -105,6 +120,9 @@ export default async function InvoiceDetailPage({
         />
       ) : null}
 
+      <CreditLinks invoice={inv} original={await originalOf(inv)} credits={credits} leftOver={leftOver} />
+      {canSend ? <MailGoesTo {...await resolveRecipients(inv.clientId, "invoice_sent")} /> : null}
+
       {hasPdf ? (
         <p className="mt-4 text-sm">
           <a href={`/api/invoice/${inv.id}/pdf`} target="_blank" rel="noopener" className="text-burgundy underline">
@@ -119,10 +137,9 @@ export default async function InvoiceDetailPage({
           ...(draft
             ? [
                 { label: "Factuurdatum", value: "De dag van versturen" },
-                { label: "Vervaldatum", value: `${draft.termDays} dagen later` },
+                ...(isCredit ? [] : [{ label: "Vervaldatum", value: `${draft.termDays} dagen later` }]),
               ]
             : []),
-          ...(billToEmail ? [{ label: "E-mailadres", value: billToEmail }] : []),
           ...(inv.sentAt ? [{ label: "Verstuurd", value: fmtDate(inv.sentAt) }] : []),
           ...(inv.paidAt ? [{ label: "Betaald", value: fmtDate(inv.paidAt) }] : []),
         ]}
@@ -206,36 +223,21 @@ export default async function InvoiceDetailPage({
       </InvoicePaper>
 
       {/* Actions */}
-      {canSend || canPay ? (
+      {canSend ? (
         <section className="mt-6 flex flex-wrap items-center gap-3">
-          {canSend ? (
-            <form action={sendInvoiceAction}>
-              <input type="hidden" name="invoiceId" value={inv.id} />
-              <input type="hidden" name="sentAt" value={inv.sentAt?.toISOString() ?? ""} />
-              <input type="hidden" name="totalCents" value={paper.totalCents} />
-              <button type="submit" className={btnClass}>
-                {inv.status === "sent" || notLeft ? "Opnieuw versturen" : "Verstuur naar klant"}
-              </button>
-            </form>
-          ) : null}
-          {mayWrite && notLeft ? (
+          <form action={sendInvoiceAction}>
+            <input type="hidden" name="invoiceId" value={inv.id} />
+            <input type="hidden" name="sentAt" value={inv.sentAt?.toISOString() ?? ""} />
+            <input type="hidden" name="totalCents" value={paper.totalCents} />
+            <button type="submit" className={btnClass}>{draft ? "Verstuur naar klant" : "Opnieuw versturen"}</button>
+          </form>
+          {notLeft ? (
             <form action={sentByHandAction}>
               <input type="hidden" name="invoiceId" value={inv.id} />
               <button type="submit" className={btnSecondaryClass}>Ik heb hem zelf verstuurd</button>
             </form>
           ) : null}
-          {canPay ? (
-            <form action={markPaidAction}>
-              <input type="hidden" name="invoiceId" value={inv.id} />
-              <button
-                type="submit"
-                className="rounded-full border border-emerald-300 bg-emerald-50 px-6 py-2.5 font-ui text-[11px] font-medium uppercase tracking-[0.18em] text-emerald-800 hover:bg-emerald-100"
-              >
-                Markeer als betaald
-              </button>
-            </form>
-          ) : null}
-          {mayChange ? (
+          {mayCancel ? (
             <form action={voidInvoiceAction} className="flex items-center gap-2">
               <input type="hidden" name="invoiceId" value={inv.id} />
               <Input name="reason" placeholder="Reden (optioneel)" aria-label="Reden om te annuleren" />
@@ -244,11 +246,15 @@ export default async function InvoiceDetailPage({
           ) : null}
           <p className="w-full text-xs text-ink-500">
             {draft
-              ? "Bij het versturen krijgt de factuur zijn nummer en de datum van die dag. Daarna verandert er niets meer aan."
-              : "Deze factuur staat vast. Klopt er iets niet, maak dan een creditfactuur."}
+              ? `Bij het versturen krijgt de ${isCredit ? "creditfactuur" : "factuur"} zijn nummer en de datum van die dag. Daarna verandert er niets meer aan.`
+              : `Deze ${isCredit ? "creditfactuur staat vast." : "factuur staat vast. Klopt er iets niet, maak dan een creditfactuur."}`}
           </p>
         </section>
       ) : null}
+
+      {withClient ? <MoneySection invoice={inv} balance={balance} payments={await listPayments(inv.id)} mayWrite={mayWrite} /> : null}
+      {isOpen || (withClient && inv.disputedAt) ? <FollowUpSection invoice={inv} mayWrite={mayWrite} /> : null}
+      {creditable.length > 0 ? <CreditSection invoiceId={inv.id} lines={creditable} /> : null}
     </div>
   );
 }

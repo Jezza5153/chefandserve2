@@ -88,6 +88,18 @@ async function main() {
     check("maar hij verschijnt wél als handmatig op te pakken",
       lijstMetPlafond.some((k) => k.invoiceId === factuur.id && k.handmatig));
 
+    // Wat in overleg is of gepauzeerd, wacht.
+    const over = (dagen: number) => new Date(Date.now() + dagen * 86_400_000).toISOString().slice(0, 10);
+    for (const [wat, set] of [
+      ["een factuur in overleg", { disputedAt: new Date(), disputeReason: "test", remindersPausedUntil: null }],
+      ["een gepauzeerde factuur", { disputedAt: null, disputeReason: null, remindersPausedUntil: over(3) }],
+    ] as const) {
+      await db.update(invoices).set({ ...set, reminderCount: 0, lastReminderAt: null }).where(eq(invoices.id, factuur.id));
+      check(`${wat} staat niet op de lijst`, !(await getAanmaningKandidaten(new Date())).some((k) => k.invoiceId === factuur.id));
+      check(`${wat} kan niet geclaimd worden`, !(await claimAanmaning(factuur.id)));
+    }
+    await db.update(invoices).set({ remindersPausedUntil: null }).where(eq(invoices.id, factuur.id));
+
     // Een betaalde factuur wordt nooit aangemaand.
     await db.update(invoices).set({ status: "paid", paidAt: new Date(), reminderCount: 0, lastReminderAt: null }).where(eq(invoices.id, factuur.id));
     const naBetaling = await getAanmaningKandidaten(new Date());

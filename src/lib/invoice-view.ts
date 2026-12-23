@@ -112,9 +112,13 @@ export function invoiceView(
   const type = isCredit ? "Creditfactuur" : "Factuur";
 
   const fromLines = invoiceTotals(lines);
-  const { subtotalCents, vatCents, totalCents } = isDraft ? fromLines : invoice;
+  // The amounts of a credit invoice are settled when it is made, also on its draft.
+  const { subtotalCents, vatCents, totalCents } = isDraft && !isCredit ? fromLines : invoice;
   // An invoice from before one way of adding up can be a cent apart from its lines. What it says stays.
   const asSent = fromLines.subtotalCents === subtotalCents && fromLines.vatCents === vatCents;
+  // So can a credit invoice that takes back the last of an invoice. That one still names its rates: the
+  // first gets the cent, as in the export.
+  const perRate = fromLines.perRate.map((group, i) => (i > 0 ? group : { ...group, vatCents: group.vatCents + vatCents - fromLines.vatCents }));
 
   return {
     heading: number ? `${type} ${number}` : isCredit ? "Concept van een creditfactuur" : "Concept",
@@ -152,8 +156,8 @@ export function invoiceView(
     lines: lines.map((line) => lineView(line, fromLines.perRate.length > 1)),
     totals: [
       { label: "Subtotaal (excl. btw)", value: formatEuro(subtotalCents) },
-      ...(asSent
-        ? fromLines.perRate.map((group) => ({
+      ...(asSent || (isCredit && perRate.length > 0)
+        ? perRate.map((group) => ({
             label: `Btw ${vatLabel(group)} over ${formatEuro(group.baseCents)}`,
             value: formatEuro(group.vatCents),
           }))
@@ -174,6 +178,10 @@ export function invoiceView(
             : []),
           { label: "Onder vermelding van", value: number ? `factuurnummer ${number}` : "het factuurnummer" },
         ].filter((fact) => fact.value),
-    note: isCredit ? "Dit bedrag trekken we af van wat nog openstaat, of betalen we terug." : "",
+    note: !isCredit
+      ? ""
+      : totalCents > 0 // It takes back a discount.
+        ? "Dit bedrag komt bij wat nog openstaat."
+        : "Dit bedrag trekken we af van wat nog openstaat, of betalen we terug.",
   };
 }

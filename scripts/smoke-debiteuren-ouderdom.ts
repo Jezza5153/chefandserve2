@@ -48,12 +48,12 @@ async function main() {
   console.log("\n— tegen de database —");
   const o = await getDebiteurenOuderdom(new Date());
   check("vijf bakken, altijd allemaal aanwezig", o.bakken.length === 5, o.bakken.map((b) => b.bak).join(","));
-  check("bakken tellen op tot het totaal", o.bakken.reduce((s, b) => s + b.cents, 0) === o.openCents);
-  check("aantallen tellen op tot het totaal", o.bakken.reduce((s, b) => s + b.aantal, 0) === o.openAantal);
+  check("bakken en overleg tellen op tot het totaal", o.bakken.reduce((s, b) => s + b.cents, o.inOverleg.cents) === o.openCents);
+  check("aantallen tellen op tot het totaal", o.bakken.reduce((s, b) => s + b.aantal, o.inOverleg.aantal) === o.openAantal);
   check("te laat is nooit meer dan open", o.teLaatCents <= o.openCents && o.teLaatAantal <= o.openAantal);
   check("niets in de niet-vervallen bak is te laat",
     o.oudste.every((f) => f.dagenTeLaat > 0 && f.bak !== "niet_vervallen"));
-  check("oudste staat vooraan", o.oudste.length < 2 || o.oudste[0].dagenTeLaat >= o.oudste[1].dagenTeLaat);
+  check("oudste staat vooraan", o.oudste.length < 2 || o.oudste[0]!.dagenTeLaat >= o.oudste[1]!.dagenTeLaat);
   const totaal = await getOpenstaandTotaalCents();
   check("losse totaal-query komt overeen", totaal === o.openCents, `${totaal} vs ${o.openCents}`);
   check("samenvatting is een echte zin", ouderdomSamenvatting(o).length > 15, ouderdomSamenvatting(o));

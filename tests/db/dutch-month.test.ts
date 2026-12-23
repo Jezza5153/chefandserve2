@@ -144,7 +144,7 @@ test("a reminder waits three days after the due date and then seven days, in Dut
   const dates = { periodStart: dueDate, periodEnd: dueDate, issueDate: dueDate, dueDate };
   const [invoice] = await db
     .insert(invoices)
-    .values({ ...dates, clientId: client.id, number: "2027-0001", status: "sent", billToName: "Hotel" })
+    .values({ ...dates, clientId: client.id, number: "2027-0001", status: "sent", billToName: "Hotel", totalCents: 12_100 })
     .returning();
   const due = async (at: Date) => (await getAanmaningKandidaten(at)).map((k) => k.dagenTeLaat);
 

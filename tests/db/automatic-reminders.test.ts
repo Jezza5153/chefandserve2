@@ -1,5 +1,6 @@
 /** Automatic reminders: looking first, sending only on purpose, never a flood and never too late. */
 import { cronRequest } from "./_ops-settings";
+import "./_invoice-store";
 
 import assert from "node:assert/strict";
 import { test, type TestContext } from "node:test";
@@ -9,12 +10,15 @@ import { eq, sql } from "drizzle-orm";
 import { GET as invoiceRoute } from "@/app/api/cron/invoice-reminders/route";
 import { GET as offerRoute } from "@/app/api/cron/offer-expiry/route";
 import { GET as shiftRoute } from "@/app/api/cron/shift-reminders/route";
+import { sellerFrom } from "@/lib/company-details";
 import { db } from "@/lib/db/client";
 import { chefs, clients, invoices, notifications, placements } from "@/lib/db/schema";
+import { registerPayment } from "@/lib/domain/invoice-payments";
 
 import { useDatabase } from "../_support/db";
 import { makeClient, makeJob, makeUser, signIn } from "../_support/factories";
 import { mails, mailService } from "../_support/preload";
+import { COMPANY } from "./_company";
 
 useDatabase();
 
@@ -111,6 +115,58 @@ test("a reminder that no mailbox took is counted as failed, not as a reminder", 
   assert.deepEqual([answer.ok, answer.sent, answer.failed], [false, 0, 1]);
   assert.equal((await invoiceNow(invoice.id)).reminderCount, 0);
   assert.equal((await db.select().from(notifications)).length, 0);
+});
+
+const words = (html: string) => html.replace(/<[^>]+>/g, " ").replace(/[\s\u00a0]+/g, " ");
+
+test("the reminder asks what is still open, and has the invoice with it", async (t) => {
+  settings(t, "INVOICE_REMINDERS", "ENABLED", "SEND");
+  const user = await makeUser({ kind: "client" });
+  const { client, invoice } = await overdueInvoice(5, { seller: sellerFrom(COMPANY), issuedAt: new Date(), totalCents: 45_965 });
+  await db.update(clients).set({ userId: user.id }).where(eq(clients.id, client.id));
+  await registerPayment({ invoiceId: invoice.id, amountCents: 20_000, receivedOn: "2026-10-01", actorUserId: user.id });
+  await answerOf(invoiceRoute);
+  const [mail] = mails as { html: string; attachments?: { filename: string; content: string }[] }[];
+  assert.match(words(mail!.html), new RegExp(`Van factuur ${invoice.number} staat nog € 259,65 open, van het totaal van € 459,65\\. .*Je vindt de factuur als PDF bij deze mail`));
+  assert.deepEqual(mail!.attachments!.map((file) => file.filename), [`factuur-${invoice.number}.pdf`]);
+  assert.match(Buffer.from(mail!.attachments![0]!.content, "base64").toString("latin1"), /^%PDF/);
+  const [bell] = await db.select().from(notifications).where(eq(notifications.userId, user.id));
+  assert.match(bell!.body!, /^€ 259,65/);
+  assert.equal(bell!.actionUrl, `/client/invoices/${invoice.id}`);
+});
+
+test("an invoice without a PDF is chased all the same, and the mail speaks of none", async (t) => {
+  settings(t, "INVOICE_REMINDERS", "ENABLED", "SEND");
+  const { invoice } = await overdueInvoice(5);
+  await answerOf(invoiceRoute);
+  const [mail] = mails as { html: string; attachments?: unknown[] }[];
+  assert.match(words(mail!.html), new RegExp(`Factuur ${invoice.number} van € 121,00 verviel op`));
+  assert.ok(!mail!.html.includes("PDF") && !mail!.attachments?.length);
+});
+
+test("an invoice that needs a person rings the office once, and only when sending is on", async (t) => {
+  const owner = await signIn({ role: "owner" });
+  const { invoice: chased, client } = await overdueInvoice(30, { reminderCount: 3 });
+  const { invoice: old } = await overdueInvoice(200);
+  await overdueInvoice(5);
+  const bells = () => db.select().from(notifications).where(eq(notifications.userId, owner.id));
+
+  settings(t, "INVOICE_REMINDERS", "ENABLED");
+  assert.deepEqual((await answerOf(invoiceRoute)).handmatigOppakken, [chased.number]);
+  assert.deepEqual(await bells(), []);
+
+  settings(t, "INVOICE_REMINDERS", "ENABLED", "SEND");
+  assert.equal((await answerOf(invoiceRoute)).gemeld, 2);
+  const rung = await bells();
+  assert.deepEqual(rung.map((bell) => bell.entityId).sort(), [chased.id, old.id].sort());
+  const about = rung.find((bell) => bell.entityId === chased.id)!;
+  assert.equal(about.title, `Factuur ${chased.number} van ${client.companyName}: neem zelf contact op`);
+  assert.equal(about.actionUrl, `/admin/business/invoices/${chased.id}`);
+  assert.ok(rung.every((bell) => !/€|\d+,\d\d/.test(`${bell.title} ${bell.body}`)), "whoever hears it may not be allowed to see amounts");
+
+  assert.equal((await answerOf(invoiceRoute)).gemeld, 0, "not every day");
+  await db.update(notifications).set({ createdAt: new Date(Date.now() - 31 * DAY) });
+  assert.equal((await answerOf(invoiceRoute)).gemeld, 2, "again after a month");
 });
 
 test("the due date in the mail is the Dutch one", async (t) => {

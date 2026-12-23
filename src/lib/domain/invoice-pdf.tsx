@@ -193,7 +193,8 @@ export async function invoicePdf(invoiceId: string): Promise<InvoicePdf | null> 
   const isDraft = invoice.status === "draft" && !invoice.issuedAt;
   if (!isDraft && !invoice.seller) return null;
 
-  const filename = isDraft ? "factuur-concept.pdf" : `factuur-${invoice.number.replace(/[^\w-]/g, "_")}.pdf`;
+  const kind = invoice.creditsInvoiceId ? "creditfactuur" : "factuur";
+  const filename = `${kind}-${isDraft ? "concept" : invoice.number.replace(/[^\w-]/g, "_")}.pdf`;
   if (invoice.pdfR2Key && !isDraft) {
     try {
       return { filename, bytes: await getObjectBytes(invoice.pdfR2Key) };

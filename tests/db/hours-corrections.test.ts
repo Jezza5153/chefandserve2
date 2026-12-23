@@ -18,6 +18,8 @@ import { hoursDetailForAi } from "@/lib/ai/read-model/hours";
 import { db } from "@/lib/db/client";
 import {
   auditLog,
+  chefInvoiceItems,
+  chefInvoices,
   chefs,
   notifications,
   payrollBatches,
@@ -376,6 +378,28 @@ test("hours lapse with their correction, unless that is in a batch", async () =>
   assert.deepEqual((await correctionsOf(hours.id)).map((c) => c.status), ["rejected"]);
   assert.equal((await currentHours(hours.id))!.lastCorrectionId, null);
   assert.match(await make(), /error=no-rows/);
+});
+
+test("hours on an approved invoice of the chef do not lapse, also not when only their correction is on it", async () => {
+  for (const what of ["hours", "correction"] as const) {
+    const { hours, chef } = await approved("zzp");
+    await correct(hours.id, until("17:30"));
+    assert.match(read(await detail(hours.id)), /Verschil voor de chef .*: de chef stuurt zelf een factuur\..*Markeer als vervallen/);
+    const lapse = actionOn(await detail(hours.id), "voidHours");
+    const [correction] = await correctionsOf(hours.id);
+    const [invoice] = await db.insert(chefInvoices).values({ chefId: chef.id, amountCents: 22_400, status: "approved" }).returning();
+    const work = what === "hours" ? { shiftHoursId: hours.id } : { correctionId: correction!.id };
+    await db.insert(chefInvoiceItems).values({ chefInvoiceId: invoice!.id, amountCents: 22_400, ...work });
+
+    assert.deepEqual(await voidHours({ hoursId: hours.id, actorUserId: office.id, reason: "No-show" }), { ok: false, reason: "on-chef-invoice" });
+    const said = String(await lapse(null, form({ hoursId: hours.id, reason: "No-show" })));
+    assert.match(said, /^De uren zijn niet vervallen\. Deze uren staan op een goedgekeurde factuur van de chef\. Corrigeer de uren,/);
+    assert.equal((await rowOf(hours.id)).status, "admin_approved");
+    assert.deepEqual((await correctionsOf(hours.id)).map((c) => c.status), ["approved"]);
+    const text = read(await detail(hours.id));
+    assert.doesNotMatch(text, /Markeer als vervallen/);
+    assert.match(text, what === "hours" ? /de chef stuurt zelf een factuur\./ : /staat op een goedgekeurde factuur van de chef\./);
+  }
 });
 
 test("without the right to approve hours nobody corrects them", async () => {

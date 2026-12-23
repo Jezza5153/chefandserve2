@@ -9,7 +9,7 @@
  * Approved hours are corrected through `domain/hours-corrections.ts`.
  */
 
-import { eq } from "drizzle-orm";
+import { eq, inArray } from "drizzle-orm";
 import Link from "next/link";
 import { notFound, redirect } from "next/navigation";
 
@@ -39,6 +39,7 @@ import {
 import { hoursInPayroll } from "@/lib/domain/payroll";
 import { berekenToeslagenVoorUren, getToeslagenVoorUren } from "@/lib/domain/surcharges";
 import {
+  chefInvoiceItems,
   chefs,
   clients,
   shiftHours,
@@ -93,6 +94,15 @@ async function loadFull(id: string) {
 /** The chef bills these hours. Hours that went to payroll stay there, also when the chef sends invoices now. */
 const billedByChef = (row: { employmentType: string | null; inPayroll: boolean }) =>
   row.employmentType === "zzp" && !row.inPayroll;
+
+/** Which of these corrections stand on an invoice of the chef that is approved. */
+async function approvedOnChefInvoice(correctionIds: string[]): Promise<Set<string | null>> {
+  const rows = await db
+    .select({ id: chefInvoiceItems.correctionId })
+    .from(chefInvoiceItems)
+    .where(inArray(chefInvoiceItems.correctionId, correctionIds));
+  return new Set(rows.map((row) => row.id));
+}
 
 /* -------- server actions ----------------------------------------------- */
 
@@ -306,6 +316,7 @@ export default async function AdminHoursDetailPage({
 
   const now = (await currentHours(id))!;
   const corrections = await listCorrections(id);
+  const onChefInvoice = await approvedOnChefInvoice(corrections.map((c) => c.id));
   const status = ctx.h.status;
   // Existing approve/reject path — ONLY from client_signed (unchanged).
   const canApprove = status === "client_signed";
@@ -438,9 +449,11 @@ export default async function AdminHoursDetailPage({
                     ? "niets te verrekenen."
                     : c.batchId
                       ? "zit in een payroll-batch."
-                      : billedByChef(ctx)
-                        ? "de chef stuurt zelf een factuur."
-                        : "nog niet in een payroll-batch."}
+                      : onChefInvoice.has(c.id)
+                        ? "staat op een goedgekeurde factuur van de chef."
+                        : billedByChef(ctx)
+                          ? "de chef stuurt zelf een factuur."
+                          : "nog niet in een payroll-batch."}
                 </p>
                 <p className="mt-1">
                   Verschil voor de klant {formatEuro(c.clientDeltaCents)}:{" "}
@@ -626,6 +639,9 @@ function previewText(
 
 /** Why these hours cannot be voided, and what to do first. */
 function claimText(claim: HoursClaim): string {
+  if (claim.kind === "chef-invoice") {
+    return "Deze uren staan op een goedgekeurde factuur van de chef. Corrigeer de uren, dan wordt het verschil met de volgende factuur verrekend.";
+  }
   if (claim.kind === "payroll") {
     return claim.cancellable
       ? "Deze uren zitten in een payroll-batch en worden daarmee uitbetaald. Annuleer eerst die batch bij Payroll, daarna kun je de uren laten vervallen."

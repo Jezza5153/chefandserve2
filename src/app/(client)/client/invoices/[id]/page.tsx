@@ -11,6 +11,7 @@
  *
  * With CLIENT_INVOICE_DETAILS_ENABLED on it shows the whole invoice as `invoiceView` gives it, like
  * the PDF and the mail: who sends it, hours and price per line, BTW per rate, how to pay, and the PDF.
+ * And what is still open, after payments and credit invoices.
  */
 
 import { asc, eq, sql } from "drizzle-orm";
@@ -20,6 +21,7 @@ import { notFound } from "next/navigation";
 import { InvoicePaper } from "@/components/invoices/InvoicePaper";
 import { db } from "@/lib/db/client";
 import { clients, invoiceLines, invoices } from "@/lib/db/schema";
+import { balanceOf } from "@/lib/domain/invoice-balance";
 import { viewOfInvoice } from "@/lib/domain/invoice-issue";
 import { formatDutchDay } from "@/lib/dutch-time";
 import { env } from "@/lib/env";
@@ -56,8 +58,11 @@ export async function generateMetadata({
   ) {
     return { title: "Factuur" };
   }
-  return { title: `Factuur ${invoice.number}` };
+  return { title: headingOf(invoice) };
 }
+
+const headingOf = (invoice: { number: string; creditsInvoiceId: string | null }) =>
+  `${invoice.creditsInvoiceId ? "Creditfactuur" : "Factuur"} ${invoice.number}`;
 
 export default async function ClientInvoiceDetailPage({
   params,
@@ -84,7 +89,9 @@ export default async function ClientInvoiceDetailPage({
   }
 
   const paper = env.CLIENT_INVOICE_DETAILS_ENABLED === "true" ? await viewOfInvoice(invoice) : null;
-  const view = invoiceStatusView(invoice.status, "klant");
+  const balance = await balanceOf(invoice.id);
+  const view = invoiceStatusView(invoice.status, "klant", { balance });
+  const partIsOpen = invoice.status === "sent" && balance.openCents > 0 && balance.openCents !== invoice.totalCents;
 
   return (
     <div>
@@ -96,7 +103,7 @@ export default async function ClientInvoiceDetailPage({
       </Link>
 
       <h1 className="mt-3 font-serif text-3xl text-ink-900 md:text-4xl">
-        {paper?.heading ?? `Factuur ${invoice.number}`}
+        {paper?.heading ?? headingOf(invoice)}
       </h1>
 
       {/* Status block — badge + "wat gebeurt er nu?" */}
@@ -113,6 +120,11 @@ export default async function ClientInvoiceDetailPage({
             {formatEuro(invoice.totalCents)}
           </p>
         </div>
+        {paper && partIsOpen ? (
+          <p className="mt-2 text-sm text-ink-900">
+            Nog te voldoen: <strong>{formatEuro(balance.openCents)}</strong>
+          </p>
+        ) : null}
         {view.next ? (
           <p className="mt-2 text-sm text-ink-700">{view.next}</p>
         ) : null}
@@ -186,10 +198,12 @@ function ShortInvoice({
               <dt className="text-ink-500">Factuurdatum</dt>
               <dd className="text-ink-900">{formatDate(invoice.issueDate)}</dd>
             </div>
-            <div className="flex justify-between gap-4">
-              <dt className="text-ink-500">Vervaldatum</dt>
-              <dd className="text-ink-900">{formatDate(invoice.dueDate)}</dd>
-            </div>
+            {invoice.creditsInvoiceId ? null : (
+              <div className="flex justify-between gap-4">
+                <dt className="text-ink-500">Vervaldatum</dt>
+                <dd className="text-ink-900">{formatDate(invoice.dueDate)}</dd>
+              </div>
+            )}
           </dl>
         </div>
         <div>
@@ -261,7 +275,7 @@ function ShortInvoice({
             </dd>
           </div>
           <div className="flex justify-between gap-4 border-t border-ink-200 pt-2 font-semibold">
-            <dt className="text-ink-900">Totaal te voldoen</dt>
+            <dt className="text-ink-900">{invoice.creditsInvoiceId ? "Totaal" : "Totaal te voldoen"}</dt>
             <dd className="tabular-nums text-ink-900">
               {formatEuro(invoice.totalCents)}
             </dd>

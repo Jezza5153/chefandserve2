@@ -40,9 +40,9 @@ export const clientsLossMaking = defineTool({
 
 export const invoicingUnbilled = defineTool({
   name: "invoicing.unbilled",
-  title: "Nog te factureren uren",
+  title: "Nog te factureren",
   description:
-    "Goedgekeurde uren die nog NIET op een factuur staan, per klant: aantal uren, bedrag in euro zonder btw en de oudste dienst. Voor 'hoeveel kan ik nog factureren'. Niet voor facturen die al gemaakt of verstuurd zijn (invoicing.open). Read-only.",
+    "Wat nog NIET op een factuur staat, per klant: goedgekeurde uren met hun toeslagen, kosten die worden doorbelast (kostenposten) en correcties op uren. Met het aantal diensten, het bedrag in euro zonder btw en de oudste dienst. Een bedrag onder nul is een correctie in het voordeel van de klant. Voor 'hoeveel kan ik nog factureren'. Niet voor facturen die al gemaakt of verstuurd zijn (invoicing.open). Read-only.",
   risk: "read",
   permission: { resource: "invoices", action: "read" },
   input: z.object({}),
@@ -50,7 +50,7 @@ export const invoicingUnbilled = defineTool({
     const data = await unbilledByClient();
     const summary =
       data.count === 0
-        ? "Alles is gefactureerd — geen openstaande goedgekeurde uren."
+        ? "Alles is gefactureerd: er wachten geen goedgekeurde uren, kosten of correcties op een factuur."
         : `${formatEuro(data.totalEur * 100)} te factureren over ${data.count} klant(en): ${data.clients
             .slice(0, 5)
             .map((c) => `${c.name} (${formatEuro(c.amountEur * 100)})`)

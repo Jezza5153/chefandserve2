@@ -1,6 +1,7 @@
 /**
  * Invoicing (facturatie) domain — PR-INVOICE-A2: making a draft, and what is still to bill.
- * Issuing and sending: `invoice-issue.ts`. The lines and totals of a draft: `invoice-lines.ts`.
+ * Issuing and sending: `invoice-issue.ts`. The lines and totals of a draft: `invoice-lines.ts`. Taking
+ * back: `invoice-credit.ts`. What came in and what is open: `invoice-payments.ts`, `invoice-balance.ts`.
  *
  * The klant-billing side of the hours chain. Payroll (`/admin/business/payroll`)
  * turns admin_approved hours into a chef-PAYOUT batch; this turns the SAME hours
@@ -40,7 +41,7 @@ import {
 } from "@/lib/db/schema";
 import { withTx, type TxConn } from "@/lib/db/tx";
 import { CATEGORIE_LABEL, getDoorTeBelastenDeclaraties } from "@/lib/domain/expense-claims";
-import { isOpenDraft, recomputeInvoiceTotals } from "@/lib/domain/invoice-lines";
+import { isOpenDraft, recomputeInvoiceTotals, releaseLines } from "@/lib/domain/invoice-lines";
 import { getToeslagenVoorUren } from "@/lib/domain/surcharges";
 import { amsterdamCalendarDayUTC, amsterdamDayKey, formatDutchDay, getDutchPeriod, type DutchPeriod } from "@/lib/dutch-time";
 import { computeChefAmountCents, formatEuro } from "@/lib/hours-labels";
@@ -66,8 +67,11 @@ export type GenerateInvoiceResult =
     }
   | { ok: true; status: "exists"; invoiceId: string; number: string }
   | { ok: true; status: "empty" }
-  /** `below_zero`: corrections take off more than there is to bill. That takes a credit invoice. */
-  | { ok: false; error: "client_not_found" | "below_zero" };
+  /**
+   * `below_zero`: corrections take off more than there is to bill. That takes a credit invoice.
+   * `zero`: they take off exactly as much, so there is nothing to ask for.
+   */
+  | { ok: false; error: "client_not_found" | "below_zero" | "zero" };
 
 /**
  * The dates of an invoice are calendar days without a time, held as midnight UTC. A shift is a
@@ -220,6 +224,12 @@ async function openCorrections(clientId: string | null, withHours: Set<string>):
         sql`not exists (
           select 1 from invoice_lines billed
           where billed.correction_id = ${c.id} and billed.released_at is null and billed.credits_line_id is null
+        )`,
+        // Hours that are taken back for good cost the klant nothing, so a change of them neither.
+        sql`not exists (
+          select 1 from invoice_lines back join invoices credit on credit.id = back.invoice_id
+          where back.credits_line_id = ${invoiceLines.id} and back.released_at is null
+            and (credit.status = 'credit' or credit.issued_at is not null)
         )`,
       ),
     )
@@ -453,6 +463,9 @@ async function tryGenerateInvoice(args: GenerateInvoiceArgs): Promise<GenerateIn
   if (!client) return { ok: false, error: "client_not_found" };
 
   const draftId = await findOpenDraft(clientId, periodStart, periodEnd);
+  const addsUpTo = items.reduce((sum, item) => sum + item.amountCents, 0);
+  // On a draft that is there already it does belong: then it no longer waits.
+  if (!draftId && addsUpTo === 0) return { ok: false, error: "zero" };
   const status = draftId ? "extended" : "created";
   const auditBase = await stampFromRequest({
     userId: actorUserId,
@@ -500,7 +513,7 @@ async function tryGenerateInvoice(args: GenerateInvoiceArgs): Promise<GenerateIn
     const counted = await recomputeInvoiceTotals(invoice.id, tx);
     if (!counted.ok) throw new Error(counted.error);
     const { subtotalCents, vatCents, totalCents } = counted.totals;
-    if (totalCents < 0 && items.reduce((sum, item) => sum + item.amountCents, 0) < 0) throw new BelowZero();
+    if (totalCents < 0 && addsUpTo < 0) throw new BelowZero();
     await recordAuditCore(
       { ...auditBase, resourceId: invoice.id, after: { ...(auditBase.after as object), subtotalCents, totalCents } },
       tx,
@@ -570,8 +583,8 @@ const orderNumber = (column: SQLWrapper) => sql<string | null>`nullif(trim(regex
 
 /**
  * The order numbers the client gave with its shifts. One number for all shifts on the draft is the
- * order number of the invoice. Different ones stand on the lines of their hours. A number the office
- * typed on the draft stays.
+ * order number of the invoice. Different ones stand on the lines of their hours. What the office made
+ * of it on the draft stays, also when it took the number off.
  */
 async function placeOrderNumbers(invoiceId: string, tx: TxConn): Promise<void> {
   const onShifts = await tx
@@ -584,7 +597,7 @@ async function placeOrderNumbers(invoiceId: string, tx: TxConn): Promise<void> {
   if (!numbers.some(Boolean)) return;
 
   const [invoice] = await tx.select({ now: invoices.clientReference }).from(invoices).where(eq(invoices.id, invoiceId));
-  const typed = invoice!.now && !numbers.includes(invoice!.now);
+  const typed = invoice!.now !== null && !numbers.includes(invoice!.now);
   if (typed) return;
   const one = numbers.length === 1 ? numbers[0]! : null;
   await tx.update(invoices).set({ clientReference: one }).where(eq(invoices.id, invoiceId));
@@ -598,39 +611,16 @@ async function placeOrderNumbers(invoiceId: string, tx: TxConn): Promise<void> {
   `);
 }
 
-/** Mark a sent invoice paid. Atomic: only a 'sent' invoice can become 'paid'. */
-export async function markInvoicePaid(args: {
-  invoiceId: string;
-  actorUserId: string;
-}): Promise<{ ok: true } | { ok: false; error: string }> {
-  const auditBase = await stampFromRequest({
-    userId: args.actorUserId,
-    action: "invoices.paid",
-    resource: "invoices",
-    resourceId: args.invoiceId,
-  });
-  const ok = await withTx(async (tx) => {
-    const u = await tx
-      .update(invoices)
-      .set({ status: "paid", paidAt: new Date(), updatedAt: new Date() })
-      .where(and(eq(invoices.id, args.invoiceId), eq(invoices.status, "sent")))
-      .returning({ id: invoices.id });
-    if (u.length === 0) return false;
-    await recordAuditCore(auditBase, tx);
-    return true;
-  });
-  return ok ? { ok: true } : { ok: false, error: "not_sent_or_already_paid" };
-}
-
 /**
  * Void a draft (e.g. wrong period). An issued invoice can't be voided, whether it left or not:
- * that takes a credit invoice. Atomic + audited; frees its hours and receipts to re-invoice.
+ * that takes a credit invoice. Atomic + audited; frees its hours and receipts to re-invoice. Of a
+ * credit invoice that is still a draft: frees the lines it was going to take back.
  */
 export async function voidInvoice(args: {
   invoiceId: string;
   actorUserId: string;
   reason?: string;
-}): Promise<{ ok: true } | { ok: false; error: string }> {
+}): Promise<{ ok: true; wasCredit: boolean } | { ok: false; error: string }> {
   const auditBase = await stampFromRequest({
     userId: args.actorUserId,
     action: "invoices.voided",
@@ -638,8 +628,8 @@ export async function voidInvoice(args: {
     resourceId: args.invoiceId,
     after: args.reason ? { reason: args.reason } : undefined,
   });
-  const ok = await withTx(async (tx) => {
-    const u = await tx
+  const voided = await withTx(async (tx) => {
+    const [u] = await tx
       .update(invoices)
       .set({
         status: "void",
@@ -647,21 +637,11 @@ export async function voidInvoice(args: {
         updatedAt: new Date(),
       })
       .where(and(eq(invoices.id, args.invoiceId), isOpenDraft))
-      .returning({ id: invoices.id });
-    if (u.length === 0) return false;
-    // Let go of the hours and receipts so they can be billed again. The lines stay, so the
-    // cancelled draft still shows what was on it.
-    const released = await tx
-      .update(invoiceLines)
-      .set({ releasedAt: new Date() })
-      .where(eq(invoiceLines.invoiceId, args.invoiceId))
-      .returning({ id: invoiceLines.id });
-    await tx
-      .update(chefExpenseClaims)
-      .set({ invoiceLineId: null, updatedAt: new Date() })
-      .where(inArray(chefExpenseClaims.invoiceLineId, released.map((l) => l.id)));
+      .returning({ creditsInvoiceId: invoices.creditsInvoiceId });
+    if (!u) return null;
+    await releaseLines(eq(invoiceLines.invoiceId, args.invoiceId), tx);
     await recordAuditCore(auditBase, tx);
-    return true;
+    return u;
   });
-  return ok ? { ok: true } : { ok: false, error: "not_voidable" };
+  return voided ? { ok: true, wasCredit: voided.creditsInvoiceId !== null } : { ok: false, error: "not_voidable" };
 }

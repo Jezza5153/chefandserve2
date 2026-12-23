@@ -110,6 +110,7 @@ test("an invoice is open since the day it was sent", async (t) => {
   await db.insert(invoices).values({
     clientId: client.id, number: "2027-0001", status: "sent", billToName: "Hotel",
     periodStart: day, periodEnd: day, issueDate: day, dueDate: day, sentAt: dutch("2027-06-12", "17:00"),
+    totalCents: 12_100,
   });
   const { data } = await ask<{ invoices: { daysOpen: number }[] }>("invoicing.open", {}, await actor());
   assert.deepEqual(data.invoices.map((i) => i.daysOpen), [3]);

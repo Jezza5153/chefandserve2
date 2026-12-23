@@ -14,6 +14,10 @@ export const INVOICE_ANSWERS = {
     tone: "refused",
     text: "Er is geen factuur gemaakt: door een correctie komt het totaal onder nul uit. Wacht tot er meer te factureren is, of maak een creditfactuur.",
   },
+  zero: {
+    tone: "refused",
+    text: "Er is geen factuur gemaakt: het telt op tot nul euro, omdat uren naar nul zijn gecorrigeerd. Is er later weer iets te factureren, dan komt het daarbij.",
+  },
   "missing-fields": { tone: "refused", text: "Er is geen factuur gemaakt. Kies een klant en vul beide datums in, met de eerste dag niet na de laatste." },
   "not-made": { tone: "refused", text: "De factuur is niet gemaakt. Probeer het opnieuw." },
 
@@ -35,12 +39,37 @@ export const INVOICE_ANSWERS = {
     text: "De mail is niet aangekomen. De factuur staat wel vast en houdt dit nummer. Verstuur opnieuw: de klant krijgt dan precies deze factuur.",
   },
   "not-sendable": { tone: "refused", text: "Er is niets verstuurd: deze factuur is al betaald of geannuleerd." },
-  "sent-by-hand": { tone: "done", text: "Genoteerd dat je de factuur zelf hebt verstuurd. Hij wacht nu op betaling." },
+  "sent-by-hand": { tone: "done", text: "Genoteerd dat je de factuur zelf hebt verstuurd." },
   "not-by-hand": { tone: "refused", text: "Er is niets veranderd: dit kan alleen als de factuur vaststaat en nog niet is verstuurd." },
 
   // After it
-  paid: { tone: "done", text: "Gemarkeerd als betaald." },
-  "not-paid": { tone: "refused", text: "Er is niets veranderd: alleen een verstuurde factuur kan op betaald." },
+  paid: { tone: "done", text: "Betaling geboekt. De factuur is helemaal betaald." },
+  "not-paid": { tone: "refused", text: "Er is niets geboekt: een betaling kan alleen op een verstuurde factuur waar nog iets op openstaat." },
+  "payment-changed": {
+    tone: "refused",
+    text: "Er is niets geboekt: er staat nu een ander bedrag open dan op je scherm. Kijk hieronder of de betaling er al bij staat.",
+  },
+  "payment-day": { tone: "refused", text: "Er is niets geboekt: vul de dag in waarop het geld binnenkwam. Die kan niet in de toekomst liggen. Kijk ook of het jaar klopt." },
+  "payment-added": { tone: "done", text: "Betaling geboekt. Hieronder staat wat er nog openstaat." },
+  "payment-reversed": { tone: "done", text: "Betaling teruggedraaid. Het bedrag telt niet meer mee." },
+  "payment-not-reversed": { tone: "refused", text: "Er is niets veranderd: deze betaling was al teruggedraaid." },
+  "payment-paid-back": {
+    tone: "refused",
+    text: "Er is niets veranderd: van dit geld is al iets terugbetaald. Draai eerst die terugbetaling terug.",
+  },
+  "credit-made": {
+    tone: "done",
+    text: "Concept van de creditfactuur gemaakt. Kijk de regels na en verstuur hem naar de klant. Tot dat moment verandert er niets aan de eerste factuur.",
+  },
+  "credit-exists": {
+    tone: "attention",
+    text: "Er is geen tweede gemaakt: dit concept van een creditfactuur stond al klaar. Verstuur het, of annuleer het als je andere regels wilt kiezen.",
+  },
+  "credit-voided": { tone: "done", text: "Concept van de creditfactuur geannuleerd. Aan de eerste factuur is niets veranderd." },
+  "dispute-opened": { tone: "done", text: "Genoteerd dat de klant het er niet mee eens is. Er gaan geen herinneringen meer uit tot je het overleg afsluit." },
+  "dispute-closed": { tone: "done", text: "Overleg afgesloten. Staat er nog iets open, dan kunnen er weer herinneringen uitgaan." },
+  "reminders-paused": { tone: "done", text: "Tot en met die dag gaan er geen herinneringen uit." },
+  "reminders-resumed": { tone: "done", text: "Er kunnen weer herinneringen uitgaan." },
   voided: { tone: "done", text: "Concept geannuleerd. De uren en kosten zijn weer vrij om te factureren." },
   "not-voided": {
     tone: "refused",

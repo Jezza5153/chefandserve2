@@ -8,6 +8,9 @@
  *
  * Sending mails what was issued. When the mail does not leave, the invoice stays as it is, and the
  * next try sends the same one.
+ *
+ * A credit invoice goes the same way, with a number in the same series. Issuing it is also what frees
+ * the work it takes back, when that may be billed again.
  */
 import { createHash } from "node:crypto";
 
@@ -21,7 +24,9 @@ import { db } from "@/lib/db/client";
 import { clients, invoices } from "@/lib/db/schema";
 import { withTx, type TxConn } from "@/lib/db/tx";
 import { recipientsForClient } from "@/lib/domain/client-recipients";
+import { freeCreditedWork } from "@/lib/domain/invoice-credit";
 import { listInvoiceLines, recomputeInvoiceTotals, type FactuurRegel } from "@/lib/domain/invoice-lines";
+import { settle } from "@/lib/domain/invoice-payments";
 import { addDaysToKey, amsterdamDayKey, formatDutchDay } from "@/lib/dutch-time";
 import { sendEmail, type SendEmailResult } from "@/lib/email";
 import { recordEmailMessage } from "@/lib/integrations/email";
@@ -88,8 +93,9 @@ export function missingInvoiceDetails(of: {
   need(billTo.billToBtw || !lines.some((l) => l.vatNote === "reverse_charged"), "client", "Btw-nummer, omdat er btw wordt verlegd");
   need(lines.length > 0, "invoice", "Een regel: er staat nog niets op deze factuur");
   need(lines.every((l) => filled(l.description)), "invoice", "Een omschrijving bij elke regel");
+  // The lines of a credit invoice are those of the first one, also when that one gave no reason.
   need(
-    lines.every((l) => l.vatRateBps !== 0 || l.vatNote),
+    isCredit || lines.every((l) => l.vatRateBps !== 0 || l.vatNote),
     "invoice",
     "De reden van 0% btw. Verwijder die regel en voeg hem opnieuw toe met verlegd of vrijgesteld",
   );
@@ -144,10 +150,10 @@ export async function viewOfInvoice(invoice: Invoice): Promise<InvoiceView> {
 }
 
 /** The invoice that a credit invoice takes back. */
-async function originalOf({ creditsInvoiceId }: Invoice) {
+export async function originalOf({ creditsInvoiceId }: Pick<Invoice, "creditsInvoiceId">) {
   if (!creditsInvoiceId) return null;
   const [original] = await db
-    .select({ number: invoices.number, issueDate: invoices.issueDate })
+    .select({ id: invoices.id, number: invoices.number, issueDate: invoices.issueDate })
     .from(invoices)
     .where(eq(invoices.id, creditsInvoiceId));
   return original;
@@ -204,13 +210,15 @@ export async function issueInvoice(args: {
     }
 
     const { billTo, company, termDays, lines, missing } = await detailsForIssue(invoice, tx);
-    if (changed(invoiceTotals(lines).totalCents)) return { ok: false, error: "changed" };
+    // What a credit invoice takes back was worked out when it was made, and nobody can change its lines.
+    const isCredit = invoice.creditsInvoiceId !== null;
+    if (changed(isCredit ? invoice.totalCents : invoiceTotals(lines).totalCents)) return { ok: false, error: "changed" };
     if (missing.length > 0) return { ok: false, error: "missing", missing };
 
     const now = new Date();
     const issueDay = amsterdamDayKey(now);
     const dueDay = addDaysToKey(issueDay, termDays);
-    await recomputeInvoiceTotals(invoiceId, tx);
+    if (!isCredit) await recomputeInvoiceTotals(invoiceId, tx);
     const [issued] = await tx
       .update(invoices)
       .set({
@@ -225,6 +233,12 @@ export async function issueInvoice(args: {
       })
       .where(eq(invoices.id, invoiceId))
       .returning();
+    if (invoice.creditsInvoiceId) {
+      if (invoice.creditFreesWork) await freeCreditedWork(invoiceId, tx);
+      // From now on less is open on the first one. With what came in, that can be nothing.
+      await tx.select({ id: invoices.id }).from(invoices).where(eq(invoices.id, invoice.creditsInvoiceId)).for("update");
+      await settle(invoice.creditsInvoiceId, tx);
+    }
     const { number, totalCents } = issued!;
     await recordAuditCore({ ...stamp, after: { ...(stamp.after as object), number, totalCents, issueDay, dueDay } }, tx);
     return { ok: true, invoice: issued! };
@@ -321,11 +335,13 @@ export async function sendInvoice(args: {
   for (const toEmail of recipients) await recordEmailMessage({ ...about, providerMessageId: mail.id, toEmail });
   const [client] = await db.select({ userId: clients.userId }).from(clients).where(eq(clients.id, invoice.clientId));
   if (client?.userId) {
+    const original = await originalOf(invoice);
     await createNotification({
       userId: client.userId,
       type: "invoice_sent",
-      title: `Nieuwe factuur ${invoice.number}`,
-      body: `Te voldoen vóór ${dayText(invoice.dueDate)}.`,
+      ...(original
+        ? { title: `Creditfactuur ${invoice.number}`, body: `Bij factuur ${original.number}. Je hoeft niets te doen.` }
+        : { title: `Nieuwe factuur ${invoice.number}`, body: `Te voldoen vóór ${dayText(invoice.dueDate)}.` }),
       actionUrl: `/client/invoices/${invoice.id}`,
       entityType: "invoices",
       entityId: invoice.id,

@@ -57,6 +57,13 @@ const TEMPLATES: Array<{
     description:
       "Verstuurd wanneer chef of klant toegang krijgt tot het portal.",
   },
+  {
+    key: "invoice",
+    label: "Factuur → klant",
+    subject: "Factuur 2026-0012, ordernummer PO-4711 — te voldoen vóór 15 juli 2026",
+    description:
+      "Verstuurd naar de klant zodra kantoor een factuur verstuurt, met de factuur als PDF erbij. Een creditfactuur gaat op dezelfde manier.",
+  },
 ];
 
 export default async function EmailGalleryPage() {

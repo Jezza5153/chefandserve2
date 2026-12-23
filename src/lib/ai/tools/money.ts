@@ -9,7 +9,7 @@
  *
  * All read-only. Amounts in whole euros in summaries (owner-facing), cents in data.
  */
-import { desc, eq, inArray } from "drizzle-orm";
+import { desc, eq, or } from "drizzle-orm";
 import { z } from "zod";
 
 import { db } from "@/lib/db/client";
@@ -20,6 +20,7 @@ import { listPendingChefInvoices } from "@/lib/domain/chef-invoices";
 import { listPendingChefRequests } from "@/lib/domain/chef-requests";
 import { getQuietClients } from "@/lib/domain/intel";
 import { getDebiteurenOuderdom, ouderdomSamenvatting } from "@/lib/domain/invoice-aging";
+import { balance, isOutstanding } from "@/lib/domain/invoice-balance";
 import { amsterdamDayKey, daysBetweenKeys } from "@/lib/dutch-time";
 import { shownInvoiceNumber } from "@/lib/invoice-labels";
 
@@ -29,7 +30,7 @@ export const invoicingOpen = defineTool({
   name: "invoicing.open",
   title: "Openstaande klantfacturen",
   description:
-    "Klantfacturen die verstuurd en nog niet betaald zijn, met nummer, klant, bedrag en dagen sinds verzending, plus de ouderdom over alle verstuurde facturen (nog niet vervallen, 1-30, 31-60, 61-90, 90+ dagen) en welke het langst TE LAAT zijn. Ook concepten die nog weg moeten. Voor 'welke facturen staan open / hoeveel geld staat er uit / wie moet ik bellen over een factuur'. Bij 'heeft klant X al betaald' zie je hier alleen wat nog openstaat: betaalde facturen staan er niet in. Niet voor uren die nog op een factuur moeten (invoicing.unbilled) of geld dat naar chefs gaat (chefs.uitbetalingen). Read-only: versturen en afboeken gaat via de facturatiepagina.",
+    "Klantfacturen die verstuurd en nog niet helemaal betaald zijn, met nummer, klant, wat er nog openstaat na deelbetalingen en creditfacturen en dagen sinds verzending, plus de ouderdom over al die facturen (nog niet vervallen, 1-30, 31-60, 61-90, 90+ dagen) en welke het langst TE LAAT zijn. Facturen in overleg (de klant is het er niet mee eens) staan apart: die tellen niet mee als te laat. Ook concepten die nog weg moeten. Voor 'welke facturen staan open / hoeveel geld staat er uit / wie moet ik bellen over een factuur'. Bij 'heeft klant X al betaald' zie je hier alleen wat nog openstaat: betaalde facturen staan er niet in. Niet voor uren die nog op een factuur moeten (invoicing.unbilled) of geld dat naar chefs gaat (chefs.uitbetalingen). Read-only: versturen en afboeken gaat via de facturatiepagina.",
   risk: "read",
   permission: { resource: "invoices", action: "read" },
   input: z.object({
@@ -37,7 +38,6 @@ export const invoicingOpen = defineTool({
     limit: limitField(50, 25),
   }),
   run: async (input) => {
-    const statuses = input.includeDrafts === false ? ["sent"] : ["sent", "draft"];
     const rows = await db
       .select({
         id: invoices.id,
@@ -46,13 +46,16 @@ export const invoicingOpen = defineTool({
         client: clients.companyName,
         status: invoices.status,
         issuedAt: invoices.issuedAt,
+        creditsInvoiceId: invoices.creditsInvoiceId,
         totalCents: invoices.totalCents,
+        openCents: balance.openCents,
+        disputedAt: invoices.disputedAt,
         sentAt: invoices.sentAt,
         createdAt: invoices.createdAt,
       })
       .from(invoices)
       .leftJoin(clients, eq(clients.id, invoices.clientId))
-      .where(inArray(invoices.status, statuses as ("sent" | "draft")[]))
+      .where(input.includeDrafts === false ? isOutstanding : or(isOutstanding, eq(invoices.status, "draft")))
       .orderBy(desc(invoices.createdAt), invoices.id)
       .limit(Math.min(input.limit ?? 25, 50));
 
@@ -64,12 +67,15 @@ export const invoicingOpen = defineTool({
       client: r.client,
       // Issued, but the mail did not get through: it has its number and is not with the client yet.
       status: r.status === "sent" ? "verstuurd" : r.issuedAt ? "staat vast, nog niet verstuurd" : "concept",
+      ...(r.creditsInvoiceId ? { soort: "creditfactuur" } : {}),
+      ...(r.disputedAt ? { inOverleg: true } : {}),
       totalCents: r.totalCents,
+      ...(r.status === "sent" ? { openCents: r.openCents } : {}),
       daysOpen: r.sentAt ? daysBetweenKeys(amsterdamDayKey(r.sentAt), today) : null,
     }));
     const sent = shaped.filter((r) => r.status === "verstuurd");
     const waiting = shaped.length - sent.length;
-    // De ouderdom komt uit een eigen query over ALLE verstuurde facturen — de lijst
+    // De ouderdom komt uit een eigen query over ALLE openstaande facturen — de lijst
     // hierboven is afgekapt op `limit`, en een totaal over een pagina is geen totaal.
     const ouderdom = await getDebiteurenOuderdom(new Date());
     return {
@@ -78,6 +84,7 @@ export const invoicingOpen = defineTool({
         outstandingCents: ouderdom.openCents,
         overdueCents: ouderdom.teLaatCents,
         ouderdom: ouderdom.bakken,
+        inOverleg: ouderdom.inOverleg,
         oudsteVervallen: ouderdom.oudste,
         invoices: shaped,
       },
