@@ -22,7 +22,7 @@ import {
   listPendingSuggestions,
   writeCvSuggestions,
 } from "@/lib/domain/profile-suggestions";
-import { createProfileDataRequest } from "@/lib/domain/profile-data-requests";
+import { createProfileDataRequest, DATA_FIELDS, FIELD_LABELS } from "@/lib/domain/profile-data-requests";
 import { getLegacyChefProfile } from "@/lib/domain/chef-legacy-profile";
 
 export const chefsWorkSummary = defineTool({
@@ -205,25 +205,27 @@ export const chefsPendingCvSuggestions = defineTool({
   },
 });
 
+const fieldNames = (fields: string[]) => fields.map((field) => FIELD_LABELS[field]).join(", ");
+
 export const chefsRequestProfileData = defineTool({
   name: "chefs.request_profile_data",
   title: "Ontbrekende chef-gegevens opvragen",
   description:
-    "Vraagt één chef om gegevens aan te vullen die jij kiest. Met channel 'email' krijgt de chef een mail met die lijst en een link naar het intakeformulier. Met 'whatsapp' gaat er niets uit: het verzoek wordt alleen genoteerd en iemand van kantoor appt zelf. Kijk eerst met chefs.profile_completeness of onboarding.missing wat er mist en noem precies die velden. Niet om in één keer alles te vragen wat verplicht is en nog mist (onboarding.request_missing). Bevestiging vereist.",
+    "Vraagt één chef om gegevens aan te vullen die jij kiest. Met channel 'email' krijgt de chef een mail met die lijst en een link naar zijn eigen pagina, achter de login: dat kan alleen als hij al kan inloggen. Met 'whatsapp' gaat er niets uit: het verzoek wordt alleen genoteerd en iemand van kantoor appt zelf. Kijk eerst met chefs.profile_completeness of onboarding.missing wat er mist en noem precies die velden. Niet om in één keer alles te vragen wat verplicht is en nog mist (onboarding.request_missing). Bevestiging vereist.",
   risk: "outbound",
   permission: { resource: "chefs", action: "write" },
   input: z.object({
     chefId: chefIdField,
     fields: z
-      .array(z.string().min(1))
+      .array(z.enum(DATA_FIELDS))
       .min(1, "geef minstens één veld op dat je opvraagt")
-      .describe("De gegevens die de chef moet aanvullen, bv. vakniveau, stad, postcode, tarief, contact, vervoer, segmenten, ervaring"),
+      .describe("De gegevens die de chef moet aanvullen, met de namen die de twee lees-tools geven"),
     channel: z.enum(["email", "whatsapp"]).optional().describe("email = de chef krijgt een mail, whatsapp = alleen genoteerd. Standaard email"),
   }),
   describeAction: (input) =>
     input.channel === "whatsapp"
-      ? `Noteren dat chef ${input.chefId} dit moet aanvullen: ${input.fields.join(", ")}. Er gaat niets naar de chef.`
-      : `Chef ${input.chefId} per e-mail vragen om aan te vullen: ${input.fields.join(", ")}.`,
+      ? `Noteren dat chef ${input.chefId} dit moet aanvullen: ${fieldNames(input.fields)}. Er gaat niets naar de chef.`
+      : `Chef ${input.chefId} per e-mail vragen om aan te vullen: ${fieldNames(input.fields)}.`,
   run: async (input, ctx) => {
     const res = await createProfileDataRequest({
       chefId: input.chefId,
@@ -231,13 +233,13 @@ export const chefsRequestProfileData = defineTool({
       channel: input.channel ?? "email",
       createdBy: ctx.actor.requestedByUserId,
     });
-    if (!res.ok) throw new Error(res.error ?? "kon het verzoek niet versturen");
+    if (!res.ok) throw new Error(res.error);
     return {
-      data: { id: res.id, fields: input.fields },
+      data: { id: res.id, fields: res.fields },
       summary:
         input.channel === "whatsapp"
           ? "Het verzoek is genoteerd. Er is niets verstuurd: app de chef zelf."
-          : `Verzoek verstuurd — de chef is gevraagd om ${input.fields.length} ontbrekend(e) veld(en) aan te vullen.`,
+          : `Verzoek verstuurd — de chef is gevraagd om dit aan te vullen: ${fieldNames(res.fields)}.`,
     };
   },
 });

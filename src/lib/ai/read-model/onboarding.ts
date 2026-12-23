@@ -8,7 +8,11 @@ import { and, eq, inArray, isNull } from "drizzle-orm";
 
 import { db } from "@/lib/db/client";
 import { chefDocuments, chefs } from "@/lib/db/schema";
+import type { TxConn } from "@/lib/db/tx";
+import { countingTypes, idWithOffice, type DocumentType, type Paper } from "@/lib/domain/chef-papers";
 import { getOnboardingReadiness } from "@/lib/domain/profile-completeness";
+import { amsterdamDayKey } from "@/lib/dutch-time";
+import { env } from "@/lib/env";
 
 /** Exported so the deployability gate (P3a) reuses the EXACT readiness inputs. */
 export const CHEF_COLS = {
@@ -33,7 +37,7 @@ export const CHEF_COLS = {
 export type ChefRow = { [K in keyof typeof CHEF_COLS]: unknown } & { id: string; fullName: string };
 
 /** Exported so the deployability gate (P3a) maps a chef row → readiness identically. */
-export function readinessFor(c: ChefRow, docTypes: Set<string>) {
+export function readinessFor(c: ChefRow, docTypes: ReadonlySet<string>) {
   return getOnboardingReadiness({
     firstName: c.firstName as string | null,
     surname: c.surname as string | null,
@@ -54,6 +58,43 @@ export function readinessFor(c: ChefRow, docTypes: Set<string>) {
   });
 }
 
+export type ChefPapers = {
+  /** The kinds that count today. */
+  counting: ReadonlySet<DocumentType>;
+  /** A copy of an ID is there, but the office has to look at it before it counts. */
+  idWithOffice: boolean;
+};
+
+const NO_PAPERS: ChefPapers = { counting: new Set(), idWithOffice: false };
+
+/** The papers of each chef, as they count today. Every chef that was asked for is in the answer. */
+export async function chefPapers(
+  chefIds: string[],
+  conn: typeof db | TxConn = db,
+): Promise<Map<string, ChefPapers>> {
+  const out = new Map<string, ChefPapers>(chefIds.map((id) => [id, NO_PAPERS]));
+  if (out.size === 0) return out;
+  const docs = await conn
+    .select({
+      chefId: chefDocuments.chefId,
+      type: chefDocuments.type,
+      status: chefDocuments.status,
+      expiresAt: chefDocuments.expiresAt,
+    })
+    .from(chefDocuments)
+    .where(and(inArray(chefDocuments.chefId, [...out.keys()]), isNull(chefDocuments.deletedAt)))
+    .orderBy(chefDocuments.createdAt, chefDocuments.id);
+  const byChef = new Map<string, Paper[]>();
+  for (const { chefId, ...paper } of docs) byChef.set(chefId, [...(byChef.get(chefId) ?? []), paper]);
+
+  const today = amsterdamDayKey(new Date());
+  for (const [chefId, papers] of byChef) {
+    const counting = countingTypes(papers, today, { onlyChecked: env.DOCUMENT_REVIEW_REQUIRED === "true" });
+    out.set(chefId, { counting, idWithOffice: idWithOffice(papers, counting, today) });
+  }
+  return out;
+}
+
 export type ChefOnboardingStatus = {
   chefId: string;
   chef: string;
@@ -62,7 +103,18 @@ export type ChefOnboardingStatus = {
   ready: boolean;
   idExpired: boolean;
   idExpiringSoon: boolean;
+  /** `missing` still names the copy of the ID, but the chef has nothing left to send. */
+  idWithOffice: boolean;
 };
+
+function statusOf(c: ChefRow, papers: ChefPapers): ChefOnboardingStatus {
+  const { missingCritical, ...r } = readinessFor(c, papers.counting);
+  return { chefId: c.id, chef: c.fullName, missing: missingCritical, ...r, idWithOffice: papers.idWithOffice };
+}
+
+/** What to ask the chef for: not what already waits for the office. */
+export const missingFromChef = (status: Pick<ChefOnboardingStatus, "missing" | "idWithOffice">): string[] =>
+  status.missing.filter((field) => !(field === "ID-kopie" && status.idWithOffice));
 
 /** All ACTIVE chefs that are not yet onboarding-complete, least-complete first. Labels only. */
 export async function sweepChefOnboarding(): Promise<ChefOnboardingStatus[]> {
@@ -72,22 +124,9 @@ export async function sweepChefOnboarding(): Promise<ChefOnboardingStatus[]> {
     .where(and(isNull(chefs.deletedAt), eq(chefs.status, "active")))) as ChefRow[];
   if (rows.length === 0) return [];
 
-  const docs = await db
-    .select({ chefId: chefDocuments.chefId, type: chefDocuments.type })
-    .from(chefDocuments)
-    .where(and(isNull(chefDocuments.deletedAt), inArray(chefDocuments.chefId, rows.map((r) => r.id))));
-  const byChef = new Map<string, Set<string>>();
-  for (const d of docs) {
-    let set = byChef.get(d.chefId);
-    if (!set) byChef.set(d.chefId, (set = new Set()));
-    set.add(d.type);
-  }
-
+  const papers = await chefPapers(rows.map((r) => r.id));
   return rows
-    .map((c) => {
-      const r = readinessFor(c, byChef.get(c.id) ?? new Set());
-      return { chefId: c.id, chef: c.fullName, missing: r.missingCritical, score: r.score, ready: r.ready, idExpired: r.idExpired, idExpiringSoon: r.idExpiringSoon };
-    })
+    .map((c) => statusOf(c, papers.get(c.id)!))
     .filter((x) => !x.ready)
     .sort((a, b) => a.score - b.score);
 }
@@ -95,11 +134,5 @@ export async function sweepChefOnboarding(): Promise<ChefOnboardingStatus[]> {
 /** One chef's onboarding status (missing field labels only). */
 export async function chefOnboardingStatus(chefId: string): Promise<ChefOnboardingStatus | null> {
   const [c] = (await db.select(CHEF_COLS).from(chefs).where(eq(chefs.id, chefId)).limit(1)) as ChefRow[];
-  if (!c) return null;
-  const docs = await db
-    .select({ type: chefDocuments.type })
-    .from(chefDocuments)
-    .where(and(eq(chefDocuments.chefId, chefId), isNull(chefDocuments.deletedAt)));
-  const r = readinessFor(c, new Set(docs.map((d) => d.type)));
-  return { chefId, chef: c.fullName, missing: r.missingCritical, score: r.score, ready: r.ready, idExpired: r.idExpired, idExpiringSoon: r.idExpiringSoon };
+  return c ? statusOf(c, (await chefPapers([chefId])).get(chefId)!) : null;
 }

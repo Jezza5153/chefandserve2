@@ -262,16 +262,7 @@ export default async function InboxPage({
         </p>
       ) : null}
       <p className="mt-4 text-sm text-ink-700 md:text-base">
-        Aanmeldingen van chefs (work-with-us) en klanten (contact-us). Stuur
-        Jotform webhooks naar{" "}
-        <code className="rounded bg-bg-gray px-1.5 py-0.5 text-xs">
-          /api/intake/chef
-        </code>{" "}
-        en{" "}
-        <code className="rounded bg-bg-gray px-1.5 py-0.5 text-xs">
-          /api/intake/client
-        </code>
-        .
+        Aanmeldingen van chefs en aanvragen van klanten, van de formulieren op de website.
       </p>
 
       {params.decided && DECIDED[params.decided] ? (
@@ -407,7 +398,7 @@ export default async function InboxPage({
               : `Geen aanmeldingen met status "${statusLabel(status)}"`}
           </p>
           <p className="mt-2 text-sm text-ink-500">
-            Wanneer Jotform webhooks aankomen verschijnen ze hier.
+            Wat via de website binnenkomt, verschijnt hier vanzelf.
           </p>
         </div>
       ) : (

@@ -12,8 +12,16 @@ import {
   saveOnboardingDraft,
   submitOnboarding,
 } from "@/lib/domain/onboarding";
+import { settleDataRequests } from "@/lib/domain/profile-data-requests";
 import { getSystemBinding } from "@/lib/forms/system-bindings";
 import type { FormSubmitValue } from "@/lib/forms/types";
+
+/** What was asked for and is there now, no longer waits for this chef. */
+async function settle<T>(userId: string, answer: T): Promise<T> {
+  const chef = await getChefByUserId(userId);
+  if (chef) await settleDataRequests(chef.id);
+  return answer;
+}
 
 /** Presigned upload for one onboarding file field. chefId comes from the session. */
 export async function requestOnboardingUpload(
@@ -43,7 +51,7 @@ export async function requestOnboardingUpload(
 
 export async function saveDraftAction(values: Record<string, FormSubmitValue>) {
   const session = await requireAuth();
-  return saveOnboardingDraft({ userId: session.user.id, values });
+  return settle(session.user.id, await saveOnboardingDraft({ userId: session.user.id, values }));
 }
 
 export async function submitOnboardingAction(values: Record<string, FormSubmitValue>) {
@@ -51,10 +59,11 @@ export async function submitOnboardingAction(values: Record<string, FormSubmitVa
   // Sending in means agreeing, and only the person can do that.
   if (session.user.impersonator) return { ok: false as const, error: "viewing-as" };
   const h = await headers();
-  return submitOnboarding({
+  const answer = await submitOnboarding({
     userId: session.user.id,
     values,
     ip: h.get("x-forwarded-for")?.split(",")[0]?.trim() ?? undefined,
     userAgent: h.get("user-agent") ?? undefined,
   });
+  return settle(session.user.id, answer);
 }

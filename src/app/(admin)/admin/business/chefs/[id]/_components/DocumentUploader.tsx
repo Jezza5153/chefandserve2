@@ -3,7 +3,9 @@
 import { useState, useTransition } from "react";
 import { useRouter } from "next/navigation";
 
-type DocumentType = "cv" | "photo" | "certificate" | "id_document" | "other";
+import { DOCUMENT_LABELS, type DocumentType } from "@/lib/domain/chef-papers";
+
+const KINDS = ["cv", "photo", "certificate", "id_document", "id_copy_front", "id_copy_back", "other"] as const;
 
 type Props = {
   chefId: string;
@@ -110,16 +112,17 @@ export function DocumentUploader({ chefId, requestUpload, disabled }: Props) {
     <div className="rounded-lg border border-ink-200 bg-bg-gray p-4">
       <div className="grid gap-3 md:grid-cols-[auto_1fr_auto]">
         <select
+          aria-label="Soort document"
           value={type}
           onChange={(e) => setType(e.target.value as DocumentType)}
           disabled={status.kind === "uploading"}
           className="rounded border border-ink-200 bg-white px-3 py-2 text-sm focus:border-burgundy focus:outline-none focus:ring-1 focus:ring-burgundy"
         >
-          <option value="cv">CV</option>
-          <option value="photo">Foto</option>
-          <option value="certificate">Certificaat</option>
-          <option value="id_document">ID-bewijs</option>
-          <option value="other">Overig</option>
+          {KINDS.map((kind) => (
+            <option key={kind} value={kind}>
+              {DOCUMENT_LABELS[kind]}
+            </option>
+          ))}
         </select>
 
         <input
@@ -158,7 +161,8 @@ export function DocumentUploader({ chefId, requestUpload, disabled }: Props) {
       )}
 
       <p className="mt-2 text-xs text-ink-500">
-        Max 10 MB · PDF / JPG / PNG / WebP / HEIC
+        Max 10 MB · PDF / JPG / PNG / WebP / HEIC. Van een ID-kaart zet je de voorkant en de achterkant er apart in.
+        Een paspoort is &lsquo;ID-bewijs&rsquo;: dat telt mee als je het hebt goedgekeurd.
       </p>
     </div>
   );

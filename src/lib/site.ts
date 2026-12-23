@@ -54,16 +54,10 @@ export const site = {
     facebook: "https://www.facebook.com/chefandserve/",
     x: "https://x.com/chefandserve",
   },
-  // Native in-house intake forms — the public CTAs link here (replaces Jotform).
+  // Native in-house intake forms — the public CTAs link here.
   intake: {
     chef: "/sollicitatie",
     client: "/horeca-personeel-aanvragen",
-  },
-  // Legacy Jotform forms — kept only for webhook/inbox reference during the
-  // transition; public CTAs now use `intake` above. Remove once webhooks retire.
-  jotform: {
-    chef: "https://form.jotform.com/252442173847359",
-    client: "https://form.jotform.com/252448184762060",
   },
   // Founder
   founder: {

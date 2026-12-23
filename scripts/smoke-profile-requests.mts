@@ -2,7 +2,7 @@
  * PR-2.1 smoke — missing-data request workflow against the real DB. Run with tsx:
  *   npx tsx scripts/smoke-profile-requests.mts
  * Creates a request (whatsapp channel → no real email), asserts the row +
- * contact_logs link, then closes the loop via markCompletedByEmail. Self-cleaning.
+ * contact_logs link, then fills in what was asked and sees the request close. Self-cleaning.
  */
 
 import "./lib/test-db.mjs";
@@ -39,7 +39,7 @@ try {
     channel: "whatsapp", // no real email sent
     createdBy: actorId,
   });
-  assert("createProfileDataRequest ok", res.ok === true, res.error);
+  assert("createProfileDataRequest ok", res.ok, res.ok ? undefined : res.error);
 
   const [row] = await sql`SELECT request_type, channel, status, requested_fields, contact_log_id FROM profile_data_requests WHERE chef_id=${chefId}` as { request_type: string; channel: string; status: string; requested_fields: string[]; contact_log_id: string | null }[];
   assert("request row stored", Boolean(row));
@@ -53,10 +53,11 @@ try {
   const listed = await m.listProfileDataRequests(chefId);
   assert("listProfileDataRequests returns it", listed.length === 1);
 
-  const completed = await m.markCompletedByEmail(email, "smoke-jotform-1");
-  assert("markCompletedByEmail closed 1 request", completed === 1, String(completed));
-  const [after] = await sql`SELECT status, completed_at, jotform_submission_id FROM profile_data_requests WHERE chef_id=${chefId}` as { status: string; completed_at: string | null; jotform_submission_id: string | null }[];
-  assert("status → completed + completed_at + jotform id", after.status === "completed" && after.completed_at !== null && after.jotform_submission_id === "smoke-jotform-1");
+  assert("nothing filled in yet: stays open", (await m.settleDataRequests(chefId)) === 0);
+  await sql`UPDATE chefs SET postcode='1011 AB', transport_mode='car', preferences='{hotel}' WHERE id=${chefId}`;
+  assert("everything filled in: closed", (await m.settleDataRequests(chefId)) === 1);
+  const [after] = await sql`SELECT status, completed_at FROM profile_data_requests WHERE chef_id=${chefId}` as { status: string; completed_at: string | null }[];
+  assert("status → completed + completed_at", after.status === "completed" && after.completed_at !== null);
 } finally {
   console.log("\n── cleanup ──");
   await sql`DELETE FROM profile_data_requests WHERE chef_id=${chefId}`;

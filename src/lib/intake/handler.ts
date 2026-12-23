@@ -1,24 +1,22 @@
 /**
- * Jotform webhook receiver — shared core for both chef + client endpoints.
+ * What still arrives from the old application and request forms (Jotform).
  *
- * Flow:
- *   1. Parse incoming form-encoded body (Jotform's standard format)
- *   2. Save raw payload to webhooks_received (always — debug/replay)
- *   3. Extract structured fields via jotform.ts mapper
+ * `receiveOldForm` is the way in from outside. It is closed unless JOTFORM_WEBHOOK_SECRET is set, and then
+ * only open for a delivery with that key in the address (`?key=`). `handleJotformWebhook` does the work, and
+ * is also what the administrator calls to process a stored delivery again:
+ *   1. Parse the form-encoded body
+ *   2. Save the raw payload to webhooks_received (always — debug/replay)
+ *   3. Extract structured fields via the jotform.ts mapper
  *   4. Upsert into chef_submissions or client_submissions (idempotent on externalId)
- *   5. Fire Resend notification to Maarten (best-effort — webhook still 200s if email fails)
- *   6. Return 200 OK with { ok: true, id }
- *
- * Optional Jotform HMAC verification: if JOTFORM_WEBHOOK_SECRET env var is set,
- * the handler checks the `x-jotform-signature` header. Jotform's docs recommend
- * this but don't require it. We log success/failure to webhooks_received so
- * Maarten can audit later.
+ *   5. Tell the office (best-effort)
  */
+import { createHash, timingSafeEqual } from "node:crypto";
 
 import { db } from "@/lib/db/client";
 import {
   chefSubmissions,
   clientSubmissions,
+  errorLog,
   webhooksReceived,
   type NewChefSubmission,
   type NewClientSubmission,
@@ -28,8 +26,10 @@ import {
   ERASED_RESUBMISSION_MARKER,
   findTombstoneByEmail,
 } from "@/lib/domain/privacy-subject";
+import { amsterdamDayKey } from "@/lib/dutch-time";
 import { env } from "@/lib/env";
 import { recipientsFor } from "@/lib/notifications";
+import { checkRateLimit, extractClientIp } from "@/lib/rate-limit";
 
 import {
   extractChefSubmission,
@@ -98,7 +98,54 @@ async function notifyErasedResubmission(args: {
   }
 }
 
-type IntakeKind = "chef" | "client";
+export type IntakeKind = "chef" | "client";
+
+/* -------- the way in from outside -------------------------------------- */
+
+const digest = (text: string) => createHash("sha256").update(text).digest();
+
+/**
+ * Somebody still uses the old form, and the office should know. One line a Dutch day, however many
+ * arrive, and nothing of what was in it.
+ */
+async function noteRefused(kind: IntakeKind): Promise<void> {
+  const h = digest(`old-form-refused:${amsterdamDayKey(new Date())}`).toString("hex");
+  await db
+    .insert(errorLog)
+    .values({
+      id: `${h.slice(0, 8)}-${h.slice(8, 12)}-${h.slice(12, 16)}-${h.slice(16, 20)}-${h.slice(20, 32)}`,
+      message: "Er komt nog post binnen van het oude formulier.",
+      severity: "warning",
+      url: `/api/intake/${kind}`,
+    })
+    .onConflictDoNothing()
+    .catch((e) => console.error("[intake] error log failed:", e instanceof Error ? e.message : "unknown"));
+}
+
+/** The answer says whether it worked, and never why. */
+export async function receiveOldForm(request: Request, kind: IntakeKind): Promise<Response> {
+  const answer = (status: number) => Response.json({ ok: status === 200 }, { status });
+  // Fail-open: a broken limiter never drops a real delivery.
+  try {
+    const limit = await checkRateLimit("intake_webhook_ip", extractClientIp(request.headers));
+    if (!limit.ok) return answer(429);
+  } catch (e) {
+    console.error(`[intake/${kind}] rate-limit check failed (fail-open):`, e instanceof Error ? e.message : "unknown");
+  }
+
+  const secret = env.JOTFORM_WEBHOOK_SECRET;
+  const key = new URL(request.url).searchParams.get("key") ?? "";
+  if (!secret || !timingSafeEqual(digest(key), digest(secret))) {
+    await noteRefused(kind);
+    return answer(secret ? 401 : 410);
+  }
+  try {
+    return answer((await handleJotformWebhook(request, kind)).status);
+  } catch (e) {
+    console.error(`[intake/${kind}] failed:`, e instanceof Error ? e.message : "unknown");
+    return answer(500);
+  }
+}
 
 /* -------- body parsing ------------------------------------------------- */
 
@@ -175,9 +222,7 @@ export async function handleJotformWebhook(
 ): Promise<Response> {
   const body = await parseBody(request);
 
-  // PR-S1C step 1: capture all incoming request headers (minus secrets).
-  // Goal: identify the actual header name(s) Jotform sends so we can decide
-  // HMAC vs URL-secret vs IP-allowlist in step 2 — no fantasy header names.
+  // Kept with the payload, minus secrets.
   const safeHeaders: Record<string, string> = {};
   const REDACT_KEYS = new Set(["authorization", "cookie", "proxy-authorization"]);
   request.headers.forEach((value, key) => {
@@ -189,23 +234,11 @@ export async function handleJotformWebhook(
   });
 
   // Step 1: ALWAYS log the raw payload + headers to webhooks_received.
-  // Even if we later fail to parse, this row is the recovery point AND the
-  // source of truth for "what does Jotform actually send".
-  let signatureValid: boolean | null = null;
-  // S1C step 2/3 hooks: HMAC verification gated behind two env vars.
-  // Step 1 leaves both unset so we only INSTRUMENT — no enforcement yet.
-  const jotformSecret = process.env.JOTFORM_WEBHOOK_SECRET;
-  if (jotformSecret) {
-    const sig = request.headers.get("x-jotform-signature");
-    // Presence-only audit until step 2 lands real HMAC compute over raw bytes.
-    signatureValid = Boolean(sig);
-  }
-
+  // Even if we later fail to parse, this row is the recovery point.
   await db.insert(webhooksReceived).values({
     source: "jotform",
     payload: { kind, body },
     headers: safeHeaders,
-    signatureValid,
     processedAt: null,
   });
 

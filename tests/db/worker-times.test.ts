@@ -59,6 +59,11 @@ async function owner() {
   await db.insert(userRoles).values({ userId: user.id, roleId: role!.id });
 }
 
+function chefMessagesOn(t: TestContext) {
+  process.env.DOCUMENT_CHEF_MESSAGES_ENABLED = "true";
+  t.after(() => delete process.env.DOCUMENT_CHEF_MESSAGES_ENABLED);
+}
+
 async function document(name: string, expiresAt: Date) {
   const user = await makeUser({ kind: "chef" });
   const chef = await makeChef({ userId: user.id });
@@ -74,20 +79,22 @@ async function document(name: string, expiresAt: Date) {
 }
 
 test("a document is valid through its last Dutch day", async (t) => {
+  chefMessagesOn(t);
   const today = await document("vandaag.pdf", at(0, "00:00"));
   const yesterday = await document("gisteren.pdf", at(-1, "23:59"));
   await run(t, "document-expiry");
-  assert.deepEqual([await today.status(), await today.told()], ["verified", ["vandaag.pdf verloopt vandaag"]]);
-  assert.deepEqual([await yesterday.status(), await yesterday.told()], ["expired", ["Document verlopen"]]);
+  assert.deepEqual([await today.status(), await today.told()], ["verified", ["Je certificaat verloopt vandaag"]]);
+  assert.deepEqual([await yesterday.status(), await yesterday.told()], ["expired", ["Je certificaat is verlopen"]]);
 });
 
 test("the warning about a document counts calendar days, thirty at most", async (t) => {
+  chefMessagesOn(t);
   const tomorrow = await document("morgen.pdf", at(1, "23:59"));
   const last = await document("dertig.pdf", at(30, "23:59"));
   const later = await document("later.pdf", at(31, "00:00"));
   await run(t, "document-expiry");
-  assert.deepEqual(await tomorrow.told(), ["morgen.pdf verloopt binnen 1 dag"]);
-  assert.deepEqual(await last.told(), ["dertig.pdf verloopt binnen 30 dagen"]);
+  assert.deepEqual(await tomorrow.told(), ["Je certificaat verloopt binnen 1 dag"]);
+  assert.deepEqual(await last.told(), ["Je certificaat verloopt binnen 30 dagen"]);
   assert.deepEqual(await later.told(), []);
 });
 

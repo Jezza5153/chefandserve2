@@ -482,7 +482,7 @@ export default async function InboxDetailPage({
       {/* Raw payload (collapsible) */}
       <details className="mt-8 rounded-lg border border-ink-200 bg-white p-6">
         <summary className="cursor-pointer font-ui text-[11px] uppercase tracking-[0.18em] text-burgundy hover:underline">
-          Ruwe Jotform payload
+          Alles wat er is ingestuurd
         </summary>
         <pre className="mt-4 max-h-96 overflow-auto rounded bg-bg-gray p-4 text-[11px] leading-relaxed text-ink-700">
           {JSON.stringify(row.rawPayload, null, 2)}

@@ -29,7 +29,7 @@ const EDGE: Array<{ name: string; label: string; props: Record<string, unknown> 
   { name: "ShiftCancelledByChefClientEmail", label: "null-contact-no-hubUrl", props: { clientContactName: null, companyName: "Hotel Okura Amsterdam", chefName: "Sander Bakker", shiftWhen: "maandag 15 juni 2026", reason: "Ik ben ziek geworden.", hoursUntilShift: 50 } },
   { name: "ClientChangeRequestOutcomeKlantEmail", label: "rejected-null-notes", props: { contactName: "Eva van Dijk", companyName: "Hotel Okura Amsterdam", kind: "cancel", outcome: "rejected", shiftWhen: WHEN, shiftRole: "Souschef", decisionNotes: null, shiftUrl: `${APP}/client/shifts/sh_1` } },
   { name: "PrivacyRequestOutcomeEmail", label: "rejected-null", props: { requesterName: null, type: "verwijdering", outcome: "rejected", decisionNotes: null, retainedExplanation: null } },
-  { name: "ProfileDataRequestEmail", label: "null-name-one-missing", props: { chefName: null, missingLabels: ["IBAN"], formUrl: `${APP}/intake` } },
+  { name: "ProfileDataRequestEmail", label: "null-name-one-missing", props: { chefName: null, missingLabels: ["Identiteitsbewijs"], pageUrl: `${APP}/chef/profile/compleet` } },
 ];
 
 async function main() {

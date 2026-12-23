@@ -1,7 +1,8 @@
 /**
  * /chef/profile/compleet — "Maak je profiel compleet" (CV-AI-1, chef side).
  *
- * No AI chat, no raw CV text. Two blocks:
+ * No AI chat, no raw CV text. Three blocks:
+ *   0. What is needed to work and be paid (chefOnboardingStatus): kinds of data only, never a value.
  *   1. Completeness gaps (getProfileCompleteness, labels only) → per page what
  *      the chef can fill in there; the rest is for the office.
  *   2. Pending AI suggestions (from the chef's CV) → Accept / Negeer.
@@ -14,9 +15,12 @@ import { eq } from "drizzle-orm";
 import Link from "next/link";
 import { redirect } from "next/navigation";
 
+import { CallOffice } from "@/components/CallOffice";
+import { chefOnboardingStatus, missingFromChef } from "@/lib/ai/read-model/onboarding";
 import { db } from "@/lib/db/client";
 import { chefs } from "@/lib/db/schema";
 import { getProfileCompleteness } from "@/lib/domain/profile-completeness";
+import { settleDataRequests } from "@/lib/domain/profile-data-requests";
 import {
   SUGGESTION_FIELD_LABEL,
   acceptSuggestion,
@@ -27,7 +31,7 @@ import { formatChefRole } from "@/lib/labels";
 import { requireAuth } from "@/lib/permissions";
 import { site } from "@/lib/site";
 
-import { missingItems } from "./missing-items";
+import { missingItems, neededToWork } from "./missing-items";
 
 export const metadata = { title: "Profiel compleet maken" };
 export const dynamic = "force-dynamic";
@@ -40,6 +44,32 @@ function formatVal(field: string, value: unknown): string {
   if (Array.isArray(value)) return value.join(", ");
   if (field === "yearsExperience") return `${value} jaar`;
   return String(value);
+}
+
+function Labels({ labels }: { labels: string[] }) {
+  return (
+    <div className="flex flex-wrap gap-1.5">
+      {labels.map((label) => (
+        <span
+          key={label}
+          className="rounded-full border border-amber-300 bg-amber-50 px-2.5 py-1 text-xs text-amber-800"
+        >
+          {label}
+        </span>
+      ))}
+    </div>
+  );
+}
+
+function PageLink({ href, cta }: { href: string; cta: string }) {
+  return (
+    <Link
+      href={href}
+      className="mt-3 inline-block rounded-full bg-burgundy px-5 py-2 font-ui text-[11px] font-medium uppercase tracking-[0.18em] text-white hover:bg-burgundy/90"
+    >
+      {cta}
+    </Link>
+  );
 }
 
 export default async function ChefProfileCompleetPage() {
@@ -83,6 +113,7 @@ export default async function ChefProfileCompleetPage() {
       actorKind: "chef",
       expectChefId: me.id, // ownership — only this chef's own suggestions
     });
+    await settleDataRequests(me.id);
     redirect(`/chef/profile/compleet?ok=${res.ok ? res.applied : "gone"}`);
   }
 
@@ -98,6 +129,8 @@ export default async function ChefProfileCompleetPage() {
   }
 
   const missing = await missingItems(completeness, chef);
+  const onboarding = (await chefOnboardingStatus(chef.id))!;
+  const needed = neededToWork(missingFromChef(onboarding), chef.onboardingStatus);
 
   return (
     <div>
@@ -108,6 +141,32 @@ export default async function ChefProfileCompleetPage() {
         Je profiel is nu <strong>{completeness.score}%</strong> ({completeness.label}).
       </p>
 
+      {/* Needed to work and be paid */}
+      {needed.page || needed.office.length > 0 || onboarding.idWithOffice ? (
+        <section className="mt-6 rounded-lg border border-burgundy/30 bg-white p-5">
+          <p className="font-ui text-[10px] uppercase tracking-[0.18em] text-burgundy">
+            Nodig om je te kunnen inplannen en uitbetalen
+          </p>
+          {needed.page ? (
+            <div className="mt-3">
+              <Labels labels={needed.page.labels} />
+              <PageLink {...needed.page} />
+            </div>
+          ) : null}
+          {onboarding.idWithOffice ? (
+            <p className="mt-3 text-sm text-ink-700">
+              Je identiteitsbewijs is binnen. Het kantoor kijkt het na. Je hoeft nu niets te doen.
+            </p>
+          ) : null}
+          {needed.office.length > 0 ? (
+            <p className="mt-3 text-sm text-ink-700">
+              <strong>{needed.office.join(", ")}</strong>: dit vult het kantoor in. <CallOffice />.
+            </p>
+          ) : null}
+          <p className="mt-3 text-sm text-ink-700">Stuur nooit een BSN of een kopie van je ID per mail.</p>
+        </section>
+      ) : null}
+
       {/* Completeness gaps */}
       <section className="mt-6 rounded-lg border border-ink-200 bg-white p-5">
         <p className="font-ui text-[10px] uppercase tracking-[0.18em] text-ink-500">Dit kun je zelf invullen</p>
@@ -116,22 +175,8 @@ export default async function ChefProfileCompleetPage() {
         ) : (
           missing.pages.map((page) => (
             <div key={page.href} className="mt-3 border-t border-ink-100 pt-3 first-of-type:border-0 first-of-type:pt-0">
-              <div className="flex flex-wrap gap-1.5">
-                {page.labels.map((label) => (
-                  <span
-                    key={label}
-                    className="rounded-full border border-amber-300 bg-amber-50 px-2.5 py-1 text-xs text-amber-800"
-                  >
-                    {label}
-                  </span>
-                ))}
-              </div>
-              <Link
-                href={page.href}
-                className="mt-3 inline-block rounded-full bg-burgundy px-5 py-2 font-ui text-[11px] font-medium uppercase tracking-[0.18em] text-white hover:bg-burgundy/90"
-              >
-                {page.cta}
-              </Link>
+              <Labels labels={page.labels} />
+              <PageLink {...page} />
             </div>
           ))
         )}

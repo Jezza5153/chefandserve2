@@ -13,29 +13,24 @@
  *     redirects to a short-lived presigned R2 GET
  */
 
-import { and, eq, isNull } from "drizzle-orm";
+import { and, eq, inArray, isNull, sql } from "drizzle-orm";
 
 import { db } from "@/lib/db/client";
-import { chefDocuments } from "@/lib/db/schema";
-import { recordAuditFromRequest } from "@/lib/audit";
+import { withTx } from "@/lib/db/tx";
+import { chefDocuments, chefs, users } from "@/lib/db/schema";
+import { recordAuditCore, recordAuditFromRequest, stampFromRequest } from "@/lib/audit";
+import { ID_COPIES, isIdentityPaper, REFUSALS, type DocumentStatus, type DocumentType } from "@/lib/domain/chef-papers";
+import { settleDataRequests } from "@/lib/domain/profile-data-requests";
+import { amsterdamDayKey, parseDutchDateTime } from "@/lib/dutch-time";
 import {
   chefDocumentKey,
   getUploadUrl,
   isAllowedFile,
+  objectExists,
   r2IsConfigured,
 } from "@/lib/r2";
 
-export type DocumentType =
-  | "cv"
-  | "photo"
-  | "certificate"
-  | "id_document"
-  | "other"
-  // PR-FB-1/2: native onboarding upload types
-  | "bsn_registration"
-  | "id_copy_front"
-  | "id_copy_back"
-  | "bank_card";
+export type { DocumentStatus, DocumentType } from "@/lib/domain/chef-papers";
 
 export type UploadRequestResult =
   | {
@@ -90,8 +85,9 @@ export async function requestChefDocumentUpload(args: {
     action: "chef_documents.upload_requested",
     resource: "chef_documents",
     resourceId: documentId,
-    after: { chefId: args.chefId, type: args.type, filename: args.filename },
+    after: { chefId: args.chefId, type: args.type, ...(isIdentityPaper(args.type) ? {} : { filename: args.filename }) },
   });
+  await settleDataRequests(args.chefId);
 
   return { ok: true, documentId, uploadUrl: url, r2Key, expiresAt };
 }
@@ -110,20 +106,29 @@ export type ChefDocumentListItem = {
   /** CHEF-PR7: trust signals surfaced on the chef "Mijn documenten" area. */
   expiresAt: Date | null;
   verifiedAt: Date | null;
+  /** `paperState` in `chef-papers.ts` says what it means today. */
+  status: DocumentStatus;
+  /** Written for the chef to read. */
+  rejectionReason: string | null;
+  /** The login that added it. */
+  uploadedBy: string | null;
+  /** For the office only. */
+  verifiedByName: string | null;
 };
 
 export async function listChefDocuments(chefId: string): Promise<ChefDocumentListItem[]> {
   const rows = await db
-    .select()
+    .select({ doc: chefDocuments, verifiedByName: sql<string | null>`coalesce(${users.name}, ${users.email})` })
     .from(chefDocuments)
+    .leftJoin(users, eq(users.id, chefDocuments.verifiedBy))
     .where(
       and(eq(chefDocuments.chefId, chefId), isNull(chefDocuments.deletedAt)),
     )
-    .orderBy(chefDocuments.createdAt);
+    .orderBy(chefDocuments.createdAt, chefDocuments.id);
 
   // Without R2 there is nothing to open.
   const canOpen = r2IsConfigured();
-  return rows.map((r) => ({
+  return rows.map(({ doc: r, verifiedByName }) => ({
     id: r.id,
     type: r.type as DocumentType,
     filename: r.filename,
@@ -133,22 +138,198 @@ export async function listChefDocuments(chefId: string): Promise<ChefDocumentLis
     createdAt: r.createdAt,
     expiresAt: r.expiresAt ?? null,
     verifiedAt: r.verifiedAt ?? null,
+    status: r.status,
+    rejectionReason: r.rejectionReason,
+    uploadedBy: r.uploadedBy,
+    verifiedByName,
   }));
 }
 
-/** Ownership-checked soft-delete for the chef's own documents area (CHEF-PR7). */
+/** What the office can still judge. */
+const OPEN: DocumentStatus[] = ["uploaded", "needs_review"];
+const GONE = "Dit document bestaat niet (meer).";
+
+export type DocumentVerdict =
+  /** `validUntil` is a Dutch day key, or null when somebody said that there is no last day. Empty is no answer. */
+  | { ok: true; validUntil: string | null }
+  | { ok: false; why: keyof typeof REFUSALS; explanation: string };
+
+const TYPED_DATE = /\b(?:[0-3]?\d([-./])[01]?\d\1(?:\d{4}|\d\d)|\d{4}-\d\d-\d\d)\b(?![-./]?\d)/g;
+/** The number of a document, a BSN, an account or a phone number. A date is none of these. */
+function looksLikeNumber(text: string): boolean {
+  const rest = text.replace(TYPED_DATE, " ");
+  return /\d{8}/.test(rest.replace(/[\s./-]/g, "")) || /\b(?=(?:[a-z]*\d){3})(?=\d*[a-z])[a-z0-9]{8,}\b/i.test(rest);
+}
+
+/** The sentence the chef reads, or why it cannot be sent like this. */
+function refusalText({ why, explanation }: { why: keyof typeof REFUSALS; explanation: string }) {
+  const own = explanation.trim();
+  if (!Object.hasOwn(REFUSALS, why)) return { error: "Kies waarom je dit document afkeurt." };
+  if (why === "other" && !own) return { error: "Schrijf op waarom je dit document afkeurt." };
+  if (own.length > 300) return { error: "Maak de uitleg korter: hooguit 300 tekens." };
+  if (looksLikeNumber(own)) {
+    return { error: "Haal het nummer uit de uitleg. Zet hier geen BSN of andere persoonsgegevens in." };
+  }
+  return { reason: why === "other" ? own : own ? `${REFUSALS[why]}. ${own}` : `${REFUSALS[why]}.` };
+}
+
+/**
+ * The office looked at a document: it is right until a date, or it is not right for a reason.
+ * One judgement at a time; the second of two colleagues hears that it was done already.
+ */
+export async function reviewChefDocument(args: {
+  chefId: string;
+  documentId: string;
+  actorUserId: string;
+  verdict: DocumentVerdict;
+}): Promise<{ ok: true } | { ok: false; error: string }> {
+  const { verdict } = args;
+  const mine = and(
+    eq(chefDocuments.id, args.documentId),
+    eq(chefDocuments.chefId, args.chefId),
+    isNull(chefDocuments.deletedAt),
+  );
+  const [doc] = await db
+    .select({ type: chefDocuments.type, r2Key: chefDocuments.r2Key })
+    .from(chefDocuments)
+    .where(mine)
+    .limit(1);
+  if (!doc) return { ok: false, error: GONE };
+
+  const now = new Date();
+  let set: Partial<typeof chefDocuments.$inferInsert>;
+  if (verdict.ok) {
+    const lastDay = verdict.validUntil ? parseDutchDateTime(verdict.validUntil, "12:00") : null;
+    // Somebody who types 27 in a date field gets the year 27.
+    if (verdict.validUntil && (!lastDay || verdict.validUntil < "1900")) {
+      return { ok: false, error: "Vul een geldige datum in, met het jaar in vier cijfers." };
+    }
+    if (!lastDay && ID_COPIES.includes(doc.type)) {
+      return { ok: false, error: "Vul in tot wanneer dit identiteitsbewijs geldig is." };
+    }
+    if (verdict.validUntil === "") {
+      return { ok: false, error: "Vul in tot wanneer dit document geldig is, of vink 'Geen einddatum' aan." };
+    }
+    if (lastDay && amsterdamDayKey(lastDay) < amsterdamDayKey(now)) {
+      return { ok: false, error: "Dit document is al verlopen. Keur het af." };
+    }
+    if (!r2IsConfigured()) return { ok: false, error: NO_STORAGE };
+    try {
+      if (!(await objectExists(doc.r2Key))) {
+        return { ok: false, error: "Dit bestand is nooit aangekomen. Vraag het opnieuw." };
+      }
+    } catch {
+      return { ok: false, error: "Het bestand is nu niet te vinden door een storing. Probeer het straks opnieuw." };
+    }
+    set = { status: "verified", verifiedAt: now, verifiedBy: args.actorUserId, expiresAt: lastDay, rejectionReason: null };
+  } else {
+    const { reason, error } = refusalText(verdict);
+    if (!reason) return { ok: false, error: error! };
+    set = { status: "rejected", verifiedAt: null, verifiedBy: null, expiresAt: null, rejectionReason: reason };
+  }
+
+  const stamp = await stampFromRequest({
+    userId: args.actorUserId,
+    action: verdict.ok ? "chef_documents.approved" : "chef_documents.refused",
+    resource: "chef_documents",
+    resourceId: args.documentId,
+    after: { chefId: args.chefId, type: doc.type },
+  });
+  const judged = await withTx(async (tx) => {
+    const done = await tx
+      .update(chefDocuments)
+      .set(set)
+      .where(and(mine, inArray(chefDocuments.status, OPEN)))
+      .returning({ id: chefDocuments.id });
+    if (!done.length) return false;
+    if (verdict.ok && ID_COPIES.includes(doc.type)) {
+      // The last day of the newest ID that was checked: an older one never pulls it back.
+      await tx
+        .update(chefs)
+        .set({
+          idExpiresAt: sql`(select max((d.expires_at at time zone 'Europe/Amsterdam')::date) from ${chefDocuments} d
+            where d.chef_id = ${args.chefId} and d.deleted_at is null and d.status = 'verified'
+              and d.type in ('id_document', 'id_copy_front', 'id_copy_back'))`,
+          updatedAt: now,
+        })
+        .where(eq(chefs.id, args.chefId));
+    }
+    await recordAuditCore(stamp, tx);
+    return true;
+  });
+  if (!judged) return { ok: false, error: "Iemand anders heeft dit document net beoordeeld." };
+
+  await settleDataRequests(args.chefId);
+  return { ok: true };
+}
+
+/** A judgement by mistake: the document waits for the office again. The date on the chef stays. */
+export async function reopenChefDocument(args: {
+  chefId: string;
+  documentId: string;
+  actorUserId: string;
+}): Promise<{ ok: true } | { ok: false; error: string }> {
+  const stamp = await stampFromRequest({
+    userId: args.actorUserId,
+    action: "chef_documents.reopened",
+    resource: "chef_documents",
+    resourceId: args.documentId,
+    after: { chefId: args.chefId },
+  });
+  return withTx(async (tx) => {
+    const done = await tx
+      .update(chefDocuments)
+      .set({ status: "uploaded", verifiedAt: null, verifiedBy: null, expiresAt: null, rejectionReason: null })
+      .where(
+        and(
+          eq(chefDocuments.id, args.documentId),
+          eq(chefDocuments.chefId, args.chefId),
+          isNull(chefDocuments.deletedAt),
+          inArray(chefDocuments.status, ["verified", "rejected", "expired"]),
+        ),
+      )
+      .returning({ id: chefDocuments.id });
+    if (!done.length) return { ok: false as const, error: "Dit document staat al open of bestaat niet meer." };
+    await recordAuditCore(stamp, tx);
+    return { ok: true as const };
+  });
+}
+
+/**
+ * A chef takes away a document of their own that nobody approved.
+ * `checked`: the office approved it. `office`: somebody else added it. `gone`: not there (any more).
+ */
 export async function deleteOwnChefDocument(args: {
   documentId: string;
   chefId: string;
   actingUserId: string;
-}): Promise<{ ok: boolean }> {
-  const doc = await db.query.chefDocuments.findFirst({
-    where: eq(chefDocuments.id, args.documentId),
-  });
-  if (!doc || doc.chefId !== args.chefId) return { ok: false }; // auth IS the lookup
-  const res = await softDeleteChefDocument(args.documentId, args.actingUserId);
-  return { ok: res.ok };
+}): Promise<{ ok: true } | { ok: false; reason: "checked" | "office" | "gone" }> {
+  const own = and(
+    eq(chefDocuments.id, args.documentId),
+    eq(chefDocuments.chefId, args.chefId), // auth IS the lookup
+    isNull(chefDocuments.deletedAt),
+  );
+  const deleted = await db
+    .update(chefDocuments)
+    .set({ deletedAt: new Date() })
+    .where(and(own, eq(chefDocuments.uploadedBy, args.actingUserId), isNull(chefDocuments.verifiedAt)))
+    .returning({ id: chefDocuments.id });
+  if (deleted.length === 0) {
+    const [doc] = await db.select({ uploadedBy: chefDocuments.uploadedBy }).from(chefDocuments).where(own).limit(1);
+    if (!doc) return { ok: false, reason: "gone" };
+    return { ok: false, reason: doc.uploadedBy === args.actingUserId ? "checked" : "office" };
+  }
+  await recordDeleted(args.documentId, args.actingUserId);
+  return { ok: true };
 }
+
+const recordDeleted = (documentId: string, userId: string) =>
+  recordAuditFromRequest({
+    userId,
+    action: "chef_documents.deleted",
+    resource: "chef_documents",
+    resourceId: documentId,
+  });
 
 /**
  * Soft-delete a chef document. The R2 object stays for now — a future
@@ -163,14 +344,9 @@ export async function softDeleteChefDocument(
     .set({ deletedAt: new Date() })
     .where(and(eq(chefDocuments.id, documentId), isNull(chefDocuments.deletedAt)))
     .returning({ id: chefDocuments.id });
-  if (deleted.length === 0) return { ok: false, error: "Dit document bestaat niet (meer)." };
+  if (deleted.length === 0) return { ok: false, error: GONE };
 
-  await recordAuditFromRequest({
-    userId: actingUserId,
-    action: "chef_documents.deleted",
-    resource: "chef_documents",
-    resourceId: documentId,
-  });
+  await recordDeleted(documentId, actingUserId);
 
   return { ok: true };
 }

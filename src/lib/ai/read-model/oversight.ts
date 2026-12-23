@@ -6,10 +6,11 @@
  *   - documents.list     → type/status/expiry/verified ONLY (never bytes or a download URL)
  *   - privacy.list       → type/status/due/requester ONLY (never the raw request text)
  */
-import { and, asc, desc, eq, gte, ilike, isNull, lt } from "drizzle-orm";
+import { and, asc, desc, eq, gte, ilike, inArray, isNull, lt, not, sql } from "drizzle-orm";
 
 import { db } from "@/lib/db/client";
 import { auditLog, chefDocuments, chefs, emailMessages, payrollBatches, privacyRequests, users } from "@/lib/db/schema";
+import { ID_COPIES, isIdentityPaper } from "@/lib/domain/chef-papers";
 import {
   addDaysToKey,
   amsterdamDayKey,
@@ -92,7 +93,7 @@ export async function searchAudit(args: { resource?: string; resourceId?: string
 /** Calendar days left. A document or a deadline still counts on its last day, so below 0 it is over. */
 const daysLeft = (d: Date) => daysBetweenKeys(amsterdamDayKey(new Date()), amsterdamDayKey(d));
 
-/** A chef's documents — METADATA only (type/status/expiry/verified). Never bytes/URLs. */
+/** A chef's documents — METADATA only (type/status/expiry/verified). Never bytes/URLs, and of an identity paper no file name. */
 export async function chefDocumentsForAi(chefId: string) {
   const [chef] = await db.select({ name: chefs.fullName }).from(chefs).where(eq(chefs.id, chefId)).limit(1);
   if (!chef) return null;
@@ -117,7 +118,7 @@ export async function chefDocumentsForAi(chefId: string) {
     }
     return {
       type: DOC_TYPE_NL[r.type] ?? r.type,
-      filename: r.filename,
+      filename: isIdentityPaper(r.type) ? null : r.filename,
       status: DOC_STATUS_NL[r.status] ?? r.status,
       verified: r.verifiedAt != null,
       clientVisible: r.clientVisible,
@@ -133,7 +134,7 @@ export async function chefDocumentsForAi(chefId: string) {
 
 /** All chef documents expiring within `days` (or already expired), across ALL chefs — metadata
  *  only, sorted soonest-first. Answers "welke documenten/VOG's verlopen binnenkort?" in one shot
- *  instead of looping documents.list_for_chef per chef. */
+ *  instead of looping documents.list_for_chef per chef. An ID that a newer one replaced is left out. */
 export async function expiringDocumentsForAi(args: { days: number; limit: number }) {
   const horizon = amsterdamMidnightUtc(addDaysToKey(amsterdamDayKey(new Date()), args.days + 1));
   const rows = await db
@@ -146,7 +147,18 @@ export async function expiringDocumentsForAi(args: { days: number; limit: number
     })
     .from(chefDocuments)
     .innerJoin(chefs, eq(chefs.id, chefDocuments.chefId))
-    .where(and(isNull(chefDocuments.deletedAt), lt(chefDocuments.expiresAt, horizon)))
+    .where(
+      and(
+        isNull(chefDocuments.deletedAt),
+        lt(chefDocuments.expiresAt, horizon),
+        not(
+          and(
+            inArray(chefDocuments.type, [...ID_COPIES]),
+            sql`coalesce(${chefs.idExpiresAt} > (${chefDocuments.expiresAt} at time zone 'Europe/Amsterdam')::date, false)`,
+          )!,
+        ),
+      ),
+    )
     .orderBy(asc(chefDocuments.expiresAt))
     .limit(args.limit);
 

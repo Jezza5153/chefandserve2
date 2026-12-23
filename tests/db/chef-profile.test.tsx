@@ -78,7 +78,13 @@ test("the list only sends a chef to a page where the field can be filled in", as
 
 test("the postcode is for the chef as long as the onboarding is open", async () => {
   await chefLogin({ ...EMPTY, onboardingStatus: "in_progress" });
-  assert.deepEqual(labelsFor(await compleet(), "/chef/onboarding"), ["Postcode"]);
+  const [last, ...before] = labelsFor(await compleet(), "/chef/onboarding").reverse();
+  assert.equal(last, "Postcode");
+  // Above it, what a chef needs before a first shift. Those fields are in the same form.
+  assert.deepEqual(before.reverse(), [
+    "Voor- en achternaam", "Geboortedatum", "Adres", "BSN", "IBAN", "Naam rekeninghouder", "Soort ID-bewijs",
+    "Nummer ID-bewijs", "Vervaldatum ID-bewijs", "Kopie ID-bewijs", "Keuken of bediening", "Payroll of zzp",
+  ]);
 });
 
 test("a level or rate the chef already proposed is no longer asked for", async () => {
@@ -94,6 +100,27 @@ test("a level or rate the chef already proposed is no longer asked for", async (
   // Turned down: the chef may propose another rate.
   await db.update(profileChangeRequests).set({ status: "rejected" }).where(eq(profileChangeRequests.id, request!.id));
   assert.ok(labelsFor(await compleet(), "/chef/profile").includes("Uurtarief"));
+});
+
+test("the office reads a change request in words and euros", async () => {
+  await chefLogin({ hourlyRateMinCents: 3000, hourlyRateMaxCents: 3550, vakniveau: "sous_chef" });
+  const ask = async (fields: Record<string, string>) => {
+    const form = new FormData();
+    for (const [name, value] of Object.entries({ reason: "Meer ervaring", ...fields })) form.set(name, value);
+    const page = await ChefProfilePage({ searchParams: Promise.resolve({}) });
+    const action = actionOf(page, { prop: "requestAction" }) as unknown as (form: FormData) => Promise<unknown>;
+    await redirectOf(action(form));
+    return { subject: mails.at(-1)!.subject, text: words(mails.at(-1)!.html) };
+  };
+  const rate = await ask({ field: "hourlyRate", hourlyRateMin: "35", hourlyRateMax: "42,50" });
+  assert.match(rate.subject, /: Uurtarief$/);
+  assert.match(rate.text, /Huidige waarde: ?€\s?30(,00)? – €\s?35,50.*Voorgesteld: ?€\s?35(,00)? – €\s?42,50/);
+  assert.doesNotMatch(rate.text, /3000|4250|hourlyRate|\{/);
+
+  const level = await ask({ field: "vakniveau", proposed: "chef_de_partie" });
+  assert.match(level.subject, /: Vakniveau$/);
+  assert.match(level.text, /Huidige waarde: ?Sous-chef.*Voorgesteld: ?Chef de partie/i);
+  assert.doesNotMatch(level.text, /_/);
 });
 
 test("the dashboard asks only for what a chef can fill in", async () => {
