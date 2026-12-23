@@ -84,3 +84,38 @@ for (const { load, opener, back, send } of forms) {
     assert.doesNotMatch(closed, /verstuurd|aangevraagd/i);
   });
 }
+
+const cost = {
+  text: "Kosten als je nu annuleert: € 180,00, exclusief btw.",
+  rule: "Kosteloos tot 48 uur van tevoren.",
+  confirms: "Kantoor bevestigt de annulering en de kosten.",
+  termsPath: "/algemene-voorwaarden",
+  percent: 50,
+  cents: 18000,
+  send: async () => null,
+};
+
+test("before sending, the client reads what cancelling costs, the rule, the terms and who confirms it", async () => {
+  const Form = await forms[0]!.load();
+  open = false;
+  const show = (extra: Partial<typeof cost> = {}) =>
+    renderToStaticMarkup(<Form action={() => {}} hasOpenRequest={false} cost={{ ...cost, ...extra } as typeof cost} />);
+  const html = show();
+  const button = html.indexOf(forms[0]!.send);
+  for (const part of [cost.text, cost.rule, `href="${cost.termsPath}"`, cost.confirms]) {
+    assert.ok(html.indexOf(part) > 0 && html.indexOf(part) < button, part);
+  }
+  assert.match(html, /name="shownPercent" value="50"/);
+  assert.match(html, /name="shownCents" value="18000"/);
+  assert.match(show({ cents: null as never }), /name="shownCents" value=""/);
+  // Opens and closes like the form without costs.
+  assert.match(html, /aria-controls="cancel-request-form"/);
+  assert.match(html, /<div id="cancel-request-form" hidden=""/);
+  open = true;
+  assert.match(show(), /<div id="cancel-request-form" class=/);
+  open = false;
+});
+
+test("without costs the form says nothing about them", async () => {
+  assert.doesNotMatch(html(await forms[0]!.load()), /[Kk]osten|kosteloos|voorwaarden|shown/);
+});

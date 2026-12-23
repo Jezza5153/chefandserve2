@@ -34,11 +34,20 @@ import {
 } from "@/lib/db/schema";
 import { ClientChangeRequestAdminEmail } from "@/emails/ClientChangeRequestAdminEmail";
 import { ClientChangeRequestOutcomeKlantEmail } from "@/emails/ClientChangeRequestOutcomeKlantEmail";
+import {
+  cancelCostsShown,
+  cancellationCostForShift,
+  shownCostText,
+  type CancellationCost,
+  type ShownCost,
+} from "@/lib/domain/cancellation-cost";
 import { recipientsForClient } from "@/lib/domain/client-recipients";
+import { requestRoleLabel } from "@/lib/domain/request-role";
+import { formatDutchDay } from "@/lib/dutch-time";
 import { sendEmail, formatShiftWhen } from "@/lib/email";
 import { createNotification, recordEmailMessage } from "@/lib/integrations";
 import { formatShiftRole } from "@/lib/labels";
-import { recipientsFor } from "@/lib/notifications";
+import { recipientsFor, tellOffice } from "@/lib/notifications";
 
 const APP_URL = process.env.NEXT_PUBLIC_APP_URL ?? "";
 
@@ -52,13 +61,21 @@ type CreateArgs = {
   reason: string;
   /** Optional structured payload, e.g. { topic, startsAt, headcount }. */
   proposedChange?: Record<string, unknown> | null;
+  /** What the cancel form showed, see readShownCost(). Only compared: what is kept is worked out here. */
+  shownCost?: ShownCost;
 };
 
 type CreateResult =
   | { ok: true; id: string }
-  | { ok: false; error: "duplicate" | "invalid" | "not_found" | "closed" | "db" };
+  | { ok: false; error: "duplicate" | "invalid" | "not_found" | "closed" | "db" }
+  /** Nothing is stored: the client has not seen what cancelling costs now. */
+  | { ok: false; error: "cost_changed"; cost: CancellationCost };
 
-const hasBegun = (shift: { startsAt: Date }) => shift.startsAt.getTime() <= Date.now();
+const hasBegun = (shift: { startsAt: Date }, now = new Date()) => shift.startsAt.getTime() <= now.getTime();
+
+/** The bell next to the mail to the office. The request itself stands, also when this fails. */
+const ringOffice = (bell: Parameters<typeof tellOffice>[1]) =>
+  tellOffice("client_portal_request", bell).catch((e) => console.error("[shift-change] office bell failed:", e));
 
 /**
  * File a change/cancel request for an existing shift. Enforces:
@@ -66,10 +83,12 @@ const hasBegun = (shift: { startsAt: Date }) => shift.startsAt.getTime() <= Date
  *   - reason >= 5 chars
  *   - the shift is still on and has not begun yet: after that it is a phone call
  *   - one OPEN request per shift per kind (pre-check + unique-index backstop)
+ *   - while the form shows what cancelling costs: the client has read the costs that count now
  */
 export async function createShiftChangeRequest(
   args: CreateArgs,
 ): Promise<CreateResult> {
+  const now = new Date();
   const reason = args.reason.trim();
   if (reason.length < 5) return { ok: false, error: "invalid" };
 
@@ -81,7 +100,7 @@ export async function createShiftChangeRequest(
   if (!shift || shift.clientId !== args.clientId) {
     return { ok: false, error: "not_found" };
   }
-  if (shift.status === "cancelled" || hasBegun(shift)) return { ok: false, error: "closed" };
+  if (shift.status === "cancelled" || hasBegun(shift, now)) return { ok: false, error: "closed" };
 
   // Pre-check: any open request of this kind already?
   const existing = await db
@@ -97,6 +116,16 @@ export async function createShiftChangeRequest(
     .limit(1);
   if (existing.length > 0) return { ok: false, error: "duplicate" };
 
+  const cost =
+    args.kind === "cancel" && cancelCostsShown()
+      ? await cancellationCostForShift(args.shiftId, args.clientId, now)
+      : null;
+  const seen = args.shownCost;
+  if (cost && !(seen && seen.percent === cost.percent && seen.cents === cost.cents)) {
+    return { ok: false, error: "cost_changed", cost };
+  }
+  const shown = { shownCostPercent: cost?.percent ?? null, shownCostCents: cost?.cents ?? null };
+
   let reqId: string;
   try {
     const [row] = await db
@@ -108,6 +137,7 @@ export async function createShiftChangeRequest(
         kind: args.kind,
         reason,
         proposedChange: (args.proposedChange ?? null) as never,
+        ...shown,
       })
       .returning({ id: clientShiftChangeRequests.id });
     reqId = row.id;
@@ -126,7 +156,7 @@ export async function createShiftChangeRequest(
     action: args.kind === "cancel" ? "client_shift_change.cancel_requested" : "client_shift_change.change_requested",
     resource: "client_shift_change_requests",
     resourceId: reqId,
-    after: { shiftId: args.shiftId, kind: args.kind, reason },
+    after: { shiftId: args.shiftId, kind: args.kind, reason, ...(cost ? shown : {}) },
   });
 
   // Notify admins (reuse the existing klant-request route).
@@ -135,6 +165,16 @@ export async function createShiftChangeRequest(
     .from(clients)
     .where(eq(clients.id, args.clientId))
     .limit(1);
+  const shiftWhen = formatShiftWhen(shift.startsAt, shift.endsAt);
+  const shiftRole = formatShiftRole(shift.roleNeeded);
+  await ringOffice({
+    type: "client_shift_change_requested",
+    title: `${client?.companyName ?? "Een klant"} wil een dienst ${args.kind === "cancel" ? "annuleren" : "wijzigen"}`,
+    body: `${shiftRole}, ${shiftWhen}`,
+    actionUrl: "/admin/business/inbox",
+    entityType: "client_shift_change_requests",
+    entityId: reqId,
+  });
   const adminEmails = await recipientsFor("client_portal_request");
   if (adminEmails.length > 0) {
     const send = await sendEmail({
@@ -144,9 +184,10 @@ export async function createShiftChangeRequest(
         <ClientChangeRequestAdminEmail
           companyName={client?.companyName ?? "Klant"}
           kind={args.kind}
-          shiftWhen={formatShiftWhen(shift.startsAt, shift.endsAt)}
-          shiftRole={formatShiftRole(shift.roleNeeded)}
+          shiftWhen={shiftWhen}
+          shiftRole={shiftRole}
           reason={reason}
+          shownCost={cost && shownCostText(cost)}
           adminUrl={`${APP_URL}/admin/business/inbox`}
         />
       ),
@@ -220,6 +261,18 @@ export async function cancelClientSubmission(args: {
   });
 
   // Tell admins it was retracted (silent if no route configured).
+  const role = requestRoleLabel(sub.roleRequested);
+  const when = sub.dateNeeded?.replace(/\d{4}-\d{2}-\d{2}/g, (day) =>
+    formatDutchDay(day, { day: "numeric", month: "long", year: "numeric" }),
+  );
+  await ringOffice({
+    type: "client_request_withdrawn",
+    title: `${args.client.companyName} heeft een aanvraag ingetrokken`,
+    body: [role, when].filter(Boolean).join(", "),
+    actionUrl: `/admin/business/inbox/client/${args.submissionId}`,
+    entityType: "client_submissions",
+    entityId: args.submissionId,
+  });
   const adminEmails = await recipientsFor("client_portal_request");
   if (adminEmails.length > 0) {
     const send = await sendEmail({
@@ -229,9 +282,9 @@ export async function cancelClientSubmission(args: {
         <div>
           <h1>{`${args.client.companyName} heeft een aanvraag ingetrokken`}</h1>
           <p>
-            <strong>Rol:</strong> {sub.roleRequested ?? "—"}
+            <strong>Rol:</strong> {role}
             <br />
-            <strong>Datum:</strong> {sub.dateNeeded ?? "—"}
+            <strong>Datum:</strong> {when ?? "—"}
             <br />
             <strong>Reden:</strong> {args.reason.trim() || "(geen opgegeven)"}
           </p>

@@ -1,12 +1,14 @@
 import type { Metadata } from "next";
 import { JsonLd } from "@/components/JsonLd";
 import { PageHero } from "@/components/PageHero";
+import { formatDutchDay } from "@/lib/dutch-time";
 import {
   breadcrumbNode,
   buildGraph,
   webpageNode,
 } from "@/lib/schema";
 import { site } from "@/lib/site";
+import { TERMS } from "@/lib/terms";
 
 const SLUG = "algemene-voorwaarden";
 const TITLE = "Algemene voorwaarden voor inhuur";
@@ -22,6 +24,7 @@ export const metadata: Metadata = {
 
 export default function Page() {
   const url = `${site.url}/${SLUG}`;
+  const validFrom = formatDutchDay(TERMS.validFrom, { day: "numeric", month: "long", year: "numeric" });
   const pageGraph = buildGraph(
     webpageNode({ url, name: TITLE, description: DESCRIPTION }),
     breadcrumbNode([
@@ -37,7 +40,7 @@ export default function Page() {
       <PageHero
         eyebrow="Juridisch"
         title="Algemene voorwaarden"
-        intro={<p className="text-sm">Versie 1.0 — geldig vanaf 26 mei 2026</p>}
+        intro={<p className="text-sm">{`Versie ${TERMS.version} — geldig vanaf ${validFrom}`}</p>}
         image="/images/restaurant-interior.jpg"
         imageAlt="Chef & Serve"
         size="compact"

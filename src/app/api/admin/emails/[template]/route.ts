@@ -31,6 +31,7 @@ const VALID: TemplateKey[] = [
   "magic-link",
   "shift-proposed",
   "shift-confirmed-client",
+  "shift-confirmed-client-proposal",
   "portal-invite",
 ];
 
@@ -62,9 +63,8 @@ export async function GET(
       html = await render(ShiftProposedEmail(sampleProps["shift-proposed"]));
       break;
     case "shift-confirmed-client":
-      html = await render(
-        ShiftConfirmedClientEmail(sampleProps["shift-confirmed-client"]),
-      );
+    case "shift-confirmed-client-proposal":
+      html = await render(ShiftConfirmedClientEmail(sampleProps[template]));
       break;
     case "portal-invite":
       html = await render(PortalInviteEmail(sampleProps["portal-invite"]));

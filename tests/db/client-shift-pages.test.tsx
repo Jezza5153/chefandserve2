@@ -1,6 +1,6 @@
 /** What a client reads about a shift, on the four screens that show one, and what a chef sees in "Mijn shifts". */
 import assert from "node:assert/strict";
-import { test } from "node:test";
+import { afterEach, test } from "node:test";
 
 import type { ReactElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
@@ -11,12 +11,19 @@ import ClientShiftHubPage from "@/app/(client)/client/shifts/[shiftId]/page";
 import ClientShiftsPage from "@/app/(client)/client/shifts/page";
 import ClientWeekPage from "@/app/(client)/client/week/page";
 import { db } from "@/lib/db/client";
-import { clientShiftChangeRequests } from "@/lib/db/schema";
+import { clientShiftChangeRequests, shifts } from "@/lib/db/schema";
+import { env } from "@/lib/env";
 
 import { useDatabase } from "../_support/db";
-import { makeChef, makeClient, makeHours, makePlacement, makeShift, signIn } from "../_support/factories";
+import { makeChef, makeClient, makeHours, makePlacement, makeShift, redirectOf, signIn } from "../_support/factories";
+import { actor, ask, refusal } from "./_tools";
 
 useDatabase();
+
+const flags = env as Record<string, unknown>;
+const SWITCHES = ["CLIENT_TERMS_ENABLED", "WAADI_NOTICE_ENABLED", "CLIENT_CANCEL_FEE_ENABLED"];
+const switches = (on: boolean) => SWITCHES.forEach((name) => (on ? (flags[name] = "true") : delete flags[name]));
+afterEach(() => switches(false));
 
 const HOUR = 3600_000;
 
@@ -25,7 +32,7 @@ async function read(page: Promise<ReactElement>): Promise<string> {
   return renderToStaticMarkup(await page)
     .replace(/<[^>]+>/g, " ")
     .replace(/&amp;/g, "&")
-    .replace(/\s+/g, " ");
+    .replace(/[\s\u00a0]+/g, " ");
 }
 
 async function clientLogin() {
@@ -193,4 +200,120 @@ test("'verstuurd' is only shown while there is a request", async () => {
     .insert(clientShiftChangeRequests)
     .values({ shiftId: shift.id, clientId: client.id, kind: "cancel", reason: "Evenement gaat niet door" });
   assert.match(await hub(shift.id, { ok: "cancel" }), /annuleringsverzoek is verstuurd/);
+});
+
+/* ----- what was agreed ------------------------------------------------------ */
+
+const DETAIL = "onze.dienst_detail";
+const AGREED = {
+  agreedClientRateCents: 4500,
+  termsVersion: "1.0",
+  confirmedAt: new Date("2026-12-21T23:30:00Z"), // 22 December in Amsterdam
+};
+
+/** A shift after 2026, with everything on it that is not for the client. */
+async function agreedShift(clientId: string, v: Partial<typeof shifts.$inferInsert> = {}) {
+  return makeShift({
+    clientId,
+    startsAt: new Date("2099-03-01T09:00:00Z"),
+    status: "filled",
+    clientRateCents: 6111,
+    chefRateCents: 2777,
+    notes: "Betaalt altijd laat",
+    ...v,
+  });
+}
+
+test("the client reads the agreed rate, the day and the version of the terms with every chef who comes", async () => {
+  switches(true);
+  const client = await clientLogin();
+  const shift = await agreedShift(client.id, { headcount: 4 });
+  const hidden = { notes: "Liever niet sturen", agreedClientRateCents: 4999, termsVersion: "0.8" };
+  const confirmed = await makeChef({ fullName: "Komt Zeker", employmentType: "payroll" });
+  const invoices = await makeChef({ fullName: "Eigen Zaak", employmentType: "zzp" });
+  const worked = await makeChef({ fullName: "Was Er", employmentType: "both" });
+  const put = (chefId: string, hour: number, v: Partial<Parameters<typeof makePlacement>[0]>) =>
+    makePlacement({ shiftId: shift.id, chefId, createdAt: new Date(Date.UTC(2026, 11, 1, hour)), ...AGREED, ...v });
+  await put(confirmed.id, 9, { status: "confirmed" });
+  await put(invoices.id, 10, { status: "confirmed", termsVersion: "0.9" });
+  await put(worked.id, 11, { status: "completed" });
+  // What an earlier booking left behind is not what was agreed now.
+  for (const status of ["proposed", "accepted", "cancelled"] as const) {
+    await makePlacement({ shiftId: shift.id, chefId: (await makeChef()).id, status, ...hidden });
+  }
+
+  const text = await hub(shift.id);
+  assert.equal(text.match(/Tarief € 45,00 per uur, exclusief btw/g)?.length, 3);
+  assert.equal(text.match(/Bevestigd op 22 december 2026/g)?.length, 3);
+  assert.match(text, /Algemene voorwaarden versie 1\.0/);
+  assert.match(text, /Algemene voorwaarden versie 0\.9\. Vraag kantoor om de tekst van deze versie/);
+  assert.equal(text.match(/artikel 12c van de Waadi/g)?.length, 2);
+  const html = renderToStaticMarkup(
+    await ClientShiftHubPage({ params: Promise.resolve({ shiftId: shift.id }), searchParams: Promise.resolve({}) }),
+  );
+  assert.doesNotMatch(html, /27[.,]77|2777|61[.,]11|49[.,]99|0\.8|altijd laat|Liever niet/);
+
+  const ctx = await actor({ kind: "client", entityId: client.id });
+  const { data, summary } = await ask<{ team: Record<string, unknown>[] }>(DETAIL, { shiftId: shift.id }, ctx);
+  assert.deepEqual(JSON.parse(JSON.stringify(data.team[0]).replace(/\u00a0/g, " ")), {
+    chef: "Komt Zeker",
+    status: "bevestigd",
+    uren: null,
+    tarief: "€ 45,00 per uur, exclusief btw",
+    bevestigdOp: "22 december 2026",
+    algemeneVoorwaarden: "versie 1.0",
+  });
+  assert.deepEqual(Object.keys(data.team[3]!), ["chef", "status", "uren"]);
+  assert.doesNotMatch(JSON.stringify(data) + summary, /27[.,]77|2777|61[.,]11|49[.,]99|0\.8|altijd laat|Liever niet/);
+});
+
+test("with the switches off the client sees the shift as it was, also with an agreement on record", async () => {
+  const client = await clientLogin();
+  const shift = await agreedShift(client.id);
+  const chef = await makeChef({ fullName: "Komt Zeker", employmentType: "payroll" });
+  await makePlacement({ shiftId: shift.id, chefId: chef.id, status: "confirmed", ...AGREED });
+  assert.doesNotMatch(await hub(shift.id), /Tarief|Bevestigd op|voorwaarden|Waadi|€|Kosten|kosteloos/);
+
+  const ctx = await actor({ kind: "client", entityId: client.id });
+  const { data } = await ask<{ team: object[] }>(DETAIL, { shiftId: shift.id }, ctx);
+  assert.deepEqual(data.team, [{ chef: "Komt Zeker", status: "bevestigd", uren: null }]);
+  assert.ok(!("nuAnnuleren" in data));
+});
+
+test("a shift without anything on record shows no date as if the client agreed", async () => {
+  switches(true);
+  const client = await clientLogin();
+  const shift = await agreedShift(client.id);
+  const chef = await makeChef();
+  await makePlacement({ shiftId: shift.id, chefId: chef.id, status: "completed", confirmedAt: AGREED.confirmedAt });
+  assert.doesNotMatch(await hub(shift.id), /Tarief|Bevestigd op|voorwaarden versie/);
+});
+
+test("the shift of another client does not exist, on the page or for the assistant", async () => {
+  switches(true);
+  const client = await clientLogin();
+  const theirs = await agreedShift((await makeClient()).id);
+  const page = (shiftId: string) => redirectOf(hub(shiftId)).catch((e: { digest?: string }) => e.digest);
+  assert.match(String(await page(theirs.id)), /404|NOT_FOUND/);
+  const ctx = await actor({ kind: "client", entityId: client.id });
+  assert.match(await refusal(DETAIL, { shiftId: theirs.id }, ctx), /hoort niet bij jullie/);
+});
+
+test("the assistant names the same costs of cancelling as the form", async () => {
+  switches(true);
+  const client = await clientLogin();
+  const shift = await agreedShift(client.id, { startsAt: new Date(Date.now() + 30 * HOUR) });
+  await makePlacement({ shiftId: shift.id, chefId: (await makeChef()).id, status: "confirmed", ...AGREED });
+  const costs = /Kosten als je nu annuleert: € 180,00, exclusief btw\. .*? voor 1 chef\. Vanaf [^.]+ is het 100%\./;
+  const onPage = (await hub(shift.id)).match(costs)?.[0];
+  assert.ok(onPage);
+
+  const ctx = await actor({ kind: "client", entityId: client.id });
+  const said = async (shiftId: string) =>
+    (await ask<{ nuAnnuleren?: string }>(DETAIL, { shiftId }, ctx)).data.nuAnnuleren?.replace(/\u00a0/g, " ");
+  assert.equal(await said(shift.id), `${onPage} Kantoor bevestigt de annulering en de kosten.`);
+
+  const over = await agreedShift(client.id, { startsAt: new Date(Date.now() - HOUR) });
+  const off = await agreedShift(client.id, { status: "cancelled" });
+  assert.deepEqual([await said(over.id), await said(off.id)], [undefined, undefined]);
 });

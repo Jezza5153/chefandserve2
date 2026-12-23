@@ -22,6 +22,7 @@ import {
 import { assertChefDeployable } from "@/lib/domain/chef-deployability-gate";
 import { type LatLng } from "@/lib/domain/geo";
 import { isChefBlockedByShiftClient, meetsLevel, scoreChefForShift } from "@/lib/domain/matching";
+import { recordAgreement } from "@/lib/domain/placement-confirmation";
 import { lockForPlacement, placementBlocks } from "@/lib/domain/placement-guard";
 import { recomputeShiftStatus } from "@/lib/domain/shift-status";
 import { estimateTravel, type TransportMode } from "@/lib/domain/travel";
@@ -414,7 +415,8 @@ export async function claimEmergencyShift(args: {
         },
       })
       .returning({ id: placements.id });
-    await recordAuditCore({ ...audit, resourceId: claimed!.id }, tx);
+    const agreed = await recordAgreement(tx, claimed!.id);
+    await recordAuditCore({ ...audit, resourceId: claimed!.id, after: { ...(audit.after as object), ...agreed } }, tx);
     await recomputeShiftStatus(args.shiftId, tx);
     return { placementId: claimed!.id, full: taken + 1 >= current.headcount };
   });

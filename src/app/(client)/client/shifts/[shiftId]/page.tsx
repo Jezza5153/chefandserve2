@@ -17,6 +17,7 @@
  */
 
 import { and, desc, eq, gte, inArray, isNotNull, isNull } from "drizzle-orm";
+import { revalidatePath } from "next/cache";
 import Link from "next/link";
 import { notFound, redirect } from "next/navigation";
 
@@ -36,16 +37,27 @@ import {
   shifts,
 } from "@/lib/db/schema";
 import { actionAllowed, clientShiftStatus } from "@/lib/client-shift-labels";
+import { COMPANY_RULES } from "@/lib/company-rules";
 import { formatDutchDay, formatDutchRange } from "@/lib/dutch-time";
 import { formatChefRole, formatSegment } from "@/lib/labels";
-import { clientPlacements } from "@/lib/domain/client-shifts";
+import {
+  cancelCostsShown,
+  cancellationCostForShift,
+  cancellationCostText,
+  costChangedText,
+  OFFICE_CONFIRMS,
+  readShownCost,
+} from "@/lib/domain/cancellation-cost";
+import { clientAgreement, clientPlacements, isAgreed } from "@/lib/domain/client-shifts";
 import { addPlacementComment, listVisibleComments } from "@/lib/domain/comments";
 import { getMatchReasonsForPlacement } from "@/lib/domain/matching";
 import { createShiftChangeRequest } from "@/lib/domain/shift-change-requests";
 import { sendEmail } from "@/lib/email";
 import { recordEmailMessage } from "@/lib/integrations";
+import { lendingNotice } from "@/lib/lending-notice";
 import { recipientsFor } from "@/lib/notifications";
 import { requireAuth } from "@/lib/permissions";
+import { TERMS } from "@/lib/terms";
 
 export const metadata = { title: "Shift", robots: { index: false } };
 export const dynamic = "force-dynamic";
@@ -87,17 +99,26 @@ export default async function ClientShiftHubPage({
     ratedHighChefId = r?.chefId ?? null;
   }
 
+  // By name: the row also holds the rate of the chef and the notes of the office.
   const [shift] = await db
-    .select()
+    .select({
+      status: shifts.status,
+      startsAt: shifts.startsAt,
+      endsAt: shifts.endsAt,
+      roleNeeded: shifts.roleNeeded,
+      segment: shifts.segment,
+      location: shifts.location,
+    })
     .from(shifts)
-    .where(eq(shifts.id, shiftId))
+    .where(and(eq(shifts.id, shiftId), eq(shifts.clientId, client.id)))
     .limit(1);
   if (!shift) notFound();
-  if (shift.clientId !== client.id) notFound();
 
-  // Server action: file a change OR cancel request (kind from the form).
+  // Server action: file a change OR cancel request (kind from the form). Who sends it is looked up
+  // again: the page can still be open after logging out.
   async function requestShiftChangeAction(formData: FormData) {
     "use server";
+    const { client, session } = await requireClientSelf();
     const kind = String(formData.get("kind") ?? "") === "cancel" ? "cancel" : "change";
     const reason = String(formData.get("reason") ?? "");
     const topic = String(formData.get("topic") ?? "") || null;
@@ -114,6 +135,27 @@ export default async function ClientShiftHubPage({
         ? `/client/shifts/${shiftId}?ok=${kind}`
         : `/client/shifts/${shiftId}?err=${res.error}`,
     );
+  }
+
+  // The cancel form that shows what it costs. Nothing is sent when that has changed since the page
+  // was opened: the sentence then says what it costs now.
+  async function requestCancelAction(_previous: string | null, formData: FormData): Promise<string | null> {
+    "use server";
+    const { client, session } = await requireClientSelf();
+    const res = await createShiftChangeRequest({
+      shiftId,
+      clientId: client.id,
+      requestedBy: session.user.id,
+      kind: "cancel",
+      reason: String(formData.get("reason") ?? ""),
+      shownCost: readShownCost(formData),
+    });
+    if (!res.ok && res.error === "invalid") return "Vul een reden in van minstens 5 tekens.";
+    if (!res.ok && res.error === "cost_changed") {
+      revalidatePath(`/client/shifts/${shiftId}`);
+      return costChangedText(res.cost);
+    }
+    redirect(`/client/shifts/${shiftId}?${res.ok ? "ok=cancel" : `err=${res.error}`}`);
   }
 
   // Server action: klant sends an opmerking about a proposed chef. Writes a
@@ -289,6 +331,9 @@ export default async function ClientShiftHubPage({
       ? "Deze shift is al begonnen of voorbij. Wijzigen of annuleren kan niet meer via het portaal. Bel het kantoor als er iets moet gebeuren."
       : null;
 
+  const cancelCost =
+    closed || !cancelCostsShown() ? null : await cancellationCostForShift(shiftId, client.id, new Date());
+
   // Comments visible to the klant across all placements on this shift
   const commentBlocks = await Promise.all(
     placementRows.map((p) =>
@@ -434,6 +479,12 @@ export default async function ClientShiftHubPage({
                   </div>
                   <PlacementPill status={p.status} />
                 </div>
+                <AgreementLines agreement={clientAgreement(p)} />
+                {isAgreed(p) ? (
+                  <LendingLine
+                    text={lendingNotice({ startsAt: shift.startsAt, employmentType: p.chefEmploymentType })}
+                  />
+                ) : null}
                 {p.status === "proposed" ? (
                   <div className="mt-3">
                     <p className="text-xs text-ink-500">
@@ -531,6 +582,17 @@ export default async function ClientShiftHubPage({
             <CancelRequestModal
               action={requestShiftChangeAction}
               hasOpenRequest={hasOpenCancel}
+              cost={
+                cancelCost && {
+                  text: cancellationCostText(cancelCost),
+                  rule: COMPANY_RULES.clientCancels.text,
+                  confirms: OFFICE_CONFIRMS,
+                  termsPath: TERMS.path,
+                  percent: cancelCost.percent,
+                  cents: cancelCost.cents,
+                  send: requestCancelAction,
+                }
+              }
             />
           </div>
         )}
@@ -580,6 +642,30 @@ export default async function ClientShiftHubPage({
       ) : null}
     </div>
   );
+}
+
+function AgreementLines({ agreement }: { agreement: ReturnType<typeof clientAgreement> }) {
+  if (!agreement) return null;
+  const { rate, confirmedOn, termsVersion, termsPath } = agreement;
+  return (
+    <div className="mt-3 space-y-0.5 text-sm text-ink-700">
+      {rate ? <p>Tarief {rate}</p> : null}
+      {confirmedOn ? <p>Bevestigd op {confirmedOn}</p> : null}
+      {termsVersion && termsPath ? (
+        <p>
+          <Link href={termsPath} className="text-burgundy hover:underline">
+            Algemene voorwaarden versie {termsVersion}
+          </Link>
+        </p>
+      ) : termsVersion ? (
+        <p>Algemene voorwaarden versie {termsVersion}. Vraag kantoor om de tekst van deze versie.</p>
+      ) : null}
+    </div>
+  );
+}
+
+function LendingLine({ text }: { text: string | null }) {
+  return text ? <p className="mt-3 text-xs text-ink-500">{text}</p> : null;
 }
 
 function PlacementPill({ status }: { status: string }) {

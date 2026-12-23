@@ -8,6 +8,7 @@ import { asc, eq, inArray } from "drizzle-orm";
 
 import { db } from "@/lib/db/client";
 import { clients, clientShiftChangeRequests, shifts } from "@/lib/db/schema";
+import { shownCostText } from "@/lib/domain/cancellation-cost";
 import { formatDutchDay, formatDutchRange } from "@/lib/dutch-time";
 import { formatChefRole } from "@/lib/labels";
 
@@ -22,6 +23,8 @@ export async function pendingShiftChangeRequestsForAi(limit: number) {
       clientId: clientShiftChangeRequests.clientId,
       kind: clientShiftChangeRequests.kind,
       reason: clientShiftChangeRequests.reason,
+      shownPercent: clientShiftChangeRequests.shownCostPercent,
+      shownCents: clientShiftChangeRequests.shownCostCents,
       status: clientShiftChangeRequests.status,
       createdAt: clientShiftChangeRequests.createdAt,
       shiftStart: shifts.startsAt,
@@ -45,6 +48,8 @@ export async function pendingShiftChangeRequestsForAi(limit: number) {
     klant: r.client ?? "—",
     dienst: `${formatDutchRange(r.shiftStart, r.shiftEnd)} (${formatChefRole(r.role ?? null)})`,
     reden: r.reason,
+    /** What the client read before sending; null when no costs were shown. */
+    kostenGetoondAanKlant: shownCostText({ percent: r.shownPercent, cents: r.shownCents }),
     aangevraagd: formatDutchDay(r.createdAt, { day: "numeric", month: "long" }),
   }));
 }
