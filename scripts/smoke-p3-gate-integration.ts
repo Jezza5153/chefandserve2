@@ -95,9 +95,11 @@ async function main() {
     assert("compliance_override audit (phase propose) written", (await auditCount(placementId, "placements.compliance_override", "propose")) >= 1);
     assert("margin_override audit (phase propose) written", (await auditCount(placementId, "placements.margin_override", "propose")) >= 1);
 
-    // 4. accept (ungated) → ok+changed.
-    const acc = await transitionPlacement({ placementId, newStatus: "accepted", actorUserId: userId, expectedStatus: "proposed" });
-    assert("transition → accepted (ungated) ok+changed", acc.ok === true && acc.changed === true);
+    // 4. accept: the same gate as confirm, so a reason again.
+    const a1 = await transitionPlacement({ placementId, newStatus: "accepted", actorUserId: userId, expectedStatus: "proposed" });
+    assert("accept blocked chef (no override) → ok:false reason:'blocked'", a1.ok === false && a1.reason === "blocked", JSON.stringify(a1));
+    const acc = await transitionPlacement({ placementId, newStatus: "accepted", actorUserId: userId, expectedStatus: "proposed", override: { overriddenBy: userId, reason: "smoke: accept override reason ok" } });
+    assert("accept with override → ok+changed", acc.ok === true && acc.changed === true, JSON.stringify(acc));
 
     // 5. confirm WITHOUT override → blocked (the financial-commit gate).
     const c1 = await transitionPlacement({ placementId, newStatus: "confirmed", actorUserId: userId, expectedStatus: "accepted" });

@@ -48,7 +48,8 @@ export async function shiftDetailForAi(shiftId: string) {
       .select({ status: placements.status, chefId: chefs.id, chef: chefs.fullName, placementId: placements.id })
       .from(placements)
       .innerJoin(chefs, eq(chefs.id, placements.chefId))
-      .where(eq(placements.shiftId, shiftId)),
+      .where(eq(placements.shiftId, shiftId))
+      .orderBy(chefs.fullName, placements.id),
     db
       .select({ id: shiftHours.id, placementId: shiftHours.placementId, status: shiftHours.status })
       .from(shiftHours)

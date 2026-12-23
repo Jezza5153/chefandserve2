@@ -3,13 +3,14 @@
  * what the client and the chef hear. The client never gets the rate of the chef or a note of the
  * office from here, the chef never the rate of the client.
  */
-import { and, eq, sql } from "drizzle-orm";
+import { and, eq, gt, ne, sql } from "drizzle-orm";
 
 import { ShiftConfirmedChefEmail } from "@/emails/ShiftConfirmedChefEmail";
 import { ShiftConfirmedClientEmail } from "@/emails/ShiftConfirmedClientEmail";
+import { recordAuditCore, stampFromRequest } from "@/lib/audit";
 import { db } from "@/lib/db/client";
 import { chefs, clients, placements, shifts } from "@/lib/db/schema";
-import type { TxConn } from "@/lib/db/tx";
+import { withTx, type TxConn } from "@/lib/db/tx";
 import { recipientsForClient } from "@/lib/domain/client-recipients";
 import { formatShiftWhen, sendEmail } from "@/lib/email";
 import { env } from "@/lib/env";
@@ -17,6 +18,10 @@ import { createNotification, recordEmailMessage } from "@/lib/integrations";
 import { formatChefRole, formatShiftRole } from "@/lib/labels";
 import { lendingNotice } from "@/lib/lending-notice";
 import { RATE_FOLLOWS, rateText, TERMS } from "@/lib/terms";
+
+/** No rate at all is sometimes stored as 0. */
+const rateOfShift = sql`nullif(${shifts.clientRateCents}, 0)`;
+const versionThatCounts = () => (env.CLIENT_TERMS_ENABLED === "true" ? TERMS.version : null);
 
 /**
  * Write down what the client agrees to: the rate of the shift at this moment, and the version of the
@@ -30,9 +35,8 @@ export async function recordAgreement(tx: TxConn, placementId: string) {
   const [agreed] = await tx
     .update(placements)
     .set({
-      // No rate at all is sometimes stored as 0.
-      agreedClientRateCents: sql`nullif(${shifts.clientRateCents}, 0)`,
-      termsVersion: env.CLIENT_TERMS_ENABLED === "true" ? TERMS.version : null,
+      agreedClientRateCents: rateOfShift,
+      termsVersion: versionThatCounts(),
       clientConfirmationSentAt: null,
       lendingNoticeSentAt: null,
     })
@@ -145,6 +149,48 @@ export async function sendClientConfirmation(placementId: string): Promise<{ mai
     });
   }
   return { mailed };
+}
+
+/**
+ * The office sends the confirmation of a booked chef once more, until the shift starts. What was
+ * agreed stays as it is: only a rate or a version that is missing, on an older booking, is filled in.
+ */
+export async function resendClientConfirmation(
+  placementId: string,
+  actorUserId: string,
+): Promise<{ ok: true; mailed: boolean } | { ok: false }> {
+  const audit = await stampFromRequest({
+    userId: actorUserId,
+    action: "placements.client_confirmation_resent",
+    resource: "placements",
+    resourceId: placementId,
+    after: {},
+  });
+  const booked = await withTx(async (tx) => {
+    const [agreed] = await tx
+      .update(placements)
+      .set({
+        agreedClientRateCents: sql`coalesce(${placements.agreedClientRateCents}, ${rateOfShift})`,
+        termsVersion: sql`coalesce(${placements.termsVersion}, ${versionThatCounts()})`,
+      })
+      .from(shifts)
+      .where(
+        and(
+          stillConfirmed(placementId),
+          eq(shifts.id, placements.shiftId),
+          ne(shifts.status, "cancelled"),
+          gt(shifts.startsAt, new Date()),
+        ),
+      )
+      .returning({
+        agreedClientRateCents: placements.agreedClientRateCents,
+        termsVersion: placements.termsVersion,
+      });
+    if (agreed) await recordAuditCore({ ...audit, after: { ...(audit.after as object), ...agreed } }, tx);
+    return Boolean(agreed);
+  });
+  if (!booked) return { ok: false };
+  return { ok: true, ...(await sendClientConfirmation(placementId)) };
 }
 
 /** Mail and bell to the chef. */

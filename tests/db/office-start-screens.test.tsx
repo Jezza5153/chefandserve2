@@ -5,12 +5,12 @@ import { test, type TestContext } from "node:test";
 import DashboardPage from "@/app/(admin)/admin/business/page";
 import PlanningPage from "@/app/(admin)/admin/planning/page";
 import { db } from "@/lib/db/client";
-import { chefDocuments, clientSubmissions, inboundMessages, payrollBatches } from "@/lib/db/schema";
-import { parseDutchDateTime } from "@/lib/dutch-time";
+import { chefAvailability, chefDocuments, clientSubmissions, inboundMessages, inboxAccess, inboxes, payrollBatches } from "@/lib/db/schema";
+import { amsterdamDayKey, parseDutchDateTime } from "@/lib/dutch-time";
 
 import { useDatabase } from "../_support/db";
-import { makeChef, makeClient, makeHours, makeJob, makeShift, signIn } from "../_support/factories";
-import { show, words } from "./_chef-portal";
+import { makeChef, makeClient, makeHours, makeJob, makePlacement, makeShift, redirectOf, signIn } from "../_support/factories";
+import { actionOf, show, words } from "./_chef-portal";
 
 useDatabase();
 
@@ -165,3 +165,71 @@ for (const [role, says, link] of [
     assert.equal(links(html).includes("/admin/business/berichten"), link);
   });
 }
+
+test("a planner's own complaint is on Planning, however much newer mail there is in a mailbox of somebody else", async () => {
+  const planner = await signIn({ role: "planner" });
+  const mailbox = async (address: string) => (await db.insert(inboxes).values({ address, label: address }).returning())[0]!;
+  const own = await mailbox("planning@test.invalid");
+  await mailbox("directie@test.invalid");
+  await db.insert(inboxAccess).values({ inboxId: own.id, userId: planner.id });
+  const mail = (fromEmail: string, toEmail: string, category: "complaint" | "urgent" | "question", createdAt: Date) =>
+    ({ fromEmail, toEmail, category, createdAt });
+  const old = new Date(Date.now() - 86_400_000);
+  await db.insert(inboundMessages).values([
+    mail("gast@test.invalid", own.address, "complaint", old),
+    mail("spoed@test.invalid", own.address, "urgent", new Date(old.getTime() + 1000)),
+    ...Array.from({ length: 51 }, (_, i) => mail(`dicht${i}@test.invalid`, "directie@test.invalid", "complaint", new Date())),
+    ...Array.from({ length: 51 }, () => mail("gewoon@test.invalid", own.address, "question", new Date())),
+  ]);
+  const text = words(await planning());
+  assert.match(text, /Spoed van spoed@test\.invalid .*Klacht van gast@test\.invalid/, "the newest first");
+  assert.doesNotMatch(text, /dicht\d|gewoon@/);
+});
+
+test("Planning says what stands in the way of a chef before the button, and asks for the reason there", async () => {
+  await signIn({ role: "planner" });
+  const startsAt = new Date(Date.now() + 30 * 3600_000);
+  const client = await makeClient();
+  const chef = await makeChef({ fullName: "Zei Ja", vakniveau: "sous_chef" });
+  const shift = await makeShift({ clientId: client.id, startsAt });
+  const placement = await makePlacement({ shiftId: shift.id, chefId: chef.id, status: "accepted" });
+  await makeChef({ fullName: "Kan Ook", vakniveau: "sous_chef" });
+  const free = words(await planning());
+  assert.match(free, /Bevestig /);
+  assert.match(free, /Voorstel /);
+  assert.doesNotMatch(free, /alleen met reden/);
+
+  await db.insert(chefAvailability).values({ chefId: chef.id, date: new Date(`${amsterdamDayKey(startsAt)}T00:00:00Z`), available: false });
+  const html = await planning();
+  assert.match(words(html), /Zei Ja .*Bevestigen kan alleen met reden heeft [^:]* geblokkeerd: bel eerst of kies een andere chef/);
+  const forms = html.match(/<form[\s\S]*?<\/form>/g)!.filter((f) => f.includes(placement.id));
+  assert.equal(forms.length, 1, "no plain button next to it");
+  assert.match(forms[0]!, /<input(?=[^>]*name="overrideReason")(?=[^>]*required)/);
+});
+
+test("a proposal from Planning that is refused goes on where a reason can be given", async () => {
+  await signIn({ role: "planner" });
+  const startsAt = new Date(Date.now() + 30 * 3600_000);
+  const clientId = (await makeClient()).id;
+  const chef = await makeChef({ vakniveau: "sous_chef" });
+  const shift = await makeShift({ clientId, startsAt });
+  const propose = actionOf(await PlanningPage(search), { button: "Voorstel" });
+  await makePlacement({ shiftId: (await makeShift({ clientId, startsAt })).id, chefId: chef.id });
+  const form = new FormData();
+  form.set("shiftId", shift.id);
+  form.set("chefId", chef.id);
+  assert.equal(await redirectOf(propose(form)), `/admin/business/shifts/${shift.id}?err=geblokkeerd&chef=${chef.id}`);
+});
+
+test("filling the week from Planning says who was passed over and why", async () => {
+  await signIn({ role: "planner" });
+  const startsAt = new Date(Date.now() + 40 * 3600_000);
+  const { id: clientId } = await makeClient();
+  const night = await makeShift({ clientId, startsAt: new Date(startsAt.getTime() - 14 * 3600_000) });
+  await makePlacement({ shiftId: night.id, chefId: (await makeChef({ vakniveau: "sous_chef" })).id });
+  await makeShift({ clientId, startsAt });
+  const url = await redirectOf(actionOf(await PlanningPage(search), { button: "Vul de week automatisch" })(new FormData()));
+  const query = Object.fromEntries(new URL(url, "https://x.test").searchParams);
+  const after = words(await show(await PlanningPage({ searchParams: Promise.resolve(query) }), "/admin/planning"));
+  assert.match(after, /0 van 1 open plekken hebben nu een concept\. 1 chef overgeslagen: te weinig rust of te veel uren\./);
+});

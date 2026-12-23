@@ -6,7 +6,7 @@ import { eq } from "drizzle-orm";
 
 import { db } from "@/lib/db/client";
 import { auditLog, chefDocuments, notifications, placements, shifts } from "@/lib/db/schema";
-import { sendClientConfirmation } from "@/lib/domain/placement-confirmation";
+import { resendClientConfirmation, sendClientConfirmation } from "@/lib/domain/placement-confirmation";
 import { transitionPlacement } from "@/lib/domain/placement-transition";
 import { claimEmergencyShift } from "@/lib/domain/shift-interests";
 import { env } from "@/lib/env";
@@ -233,6 +233,62 @@ test("sent again under newer terms, the mail names the version that was agreed, 
   await sendClientConfirmation(s.placement.id);
   assert.match(words(mails.at(-1)!.html), /van toepassing \(versie 0\.9\)/);
   assert.doesNotMatch(mails.at(-1)!.html, /algemene-voorwaarden/);
+});
+
+/* ----- the office sends it again ------------------------------------------------------ */
+
+const resent = async () =>
+  (await db.select().from(auditLog)).filter((a) => a.action === "placements.client_confirmation_resent");
+
+test("an older booking gets its rate and version when the confirmation goes out again", async () => {
+  flags[TERMS_ON] = "true";
+  const s = await setup();
+  await db.update(placements).set({ status: "confirmed" }).where(eq(placements.id, s.placement.id));
+  assert.deepEqual(await resendClientConfirmation(s.placement.id, s.office.id), { ok: true, mailed: true });
+  assert.match(mailTo(s.client.email)!.text, /Tarief € 45,00 per uur.*versie 1\.0/);
+  assert.equal(mailTo(s.chef.email), undefined, "the chef has nothing to do with it");
+  assert.deepEqual(await agreedOn(s.placement.id), { rate: 4500, terms: "1.0", confirmationSent: true, noticeSent: false });
+  const [record] = await resent();
+  assert.deepEqual([record!.userId, record!.resourceId], [s.office.id, s.placement.id]);
+  assert.deepEqual(record!.after, { agreedClientRateCents: 4500, termsVersion: "1.0" });
+});
+
+test("sending again never replaces what was agreed", async () => {
+  flags[TERMS_ON] = "true";
+  const s = await setup();
+  await s.confirm();
+  await db.update(placements).set({ termsVersion: "0.9" }).where(eq(placements.id, s.placement.id));
+  await db.update(shifts).set({ clientRateCents: 6000 }).where(eq(shifts.id, s.shift.id));
+  await resendClientConfirmation(s.placement.id, s.office.id);
+  assert.match(words(mails.at(-1)!.html), /€ 45,00 per uur.*versie 0\.9/);
+  assert.deepEqual(await agreedOn(s.placement.id), { rate: 4500, terms: "0.9", confirmationSent: true, noticeSent: false });
+});
+
+test("nothing goes out again for a shift that started or was cancelled, or a chef who is not confirmed", async () => {
+  const cases: [Partial<typeof shifts.$inferInsert>, "confirmed" | "accepted" | "cancelled" | "completed"][] = [
+    [{ startsAt: new Date(Date.now() - 60_000) }, "confirmed"],
+    [{ status: "cancelled" }, "confirmed"],
+    [{}, "accepted"],
+    [{}, "cancelled"],
+    [{}, "completed"],
+  ];
+  for (const [shift, status] of cases) {
+    const s = await setup({ shift });
+    await db.update(placements).set({ status }).where(eq(placements.id, s.placement.id));
+    assert.deepEqual(await resendClientConfirmation(s.placement.id, s.office.id), { ok: false }, JSON.stringify([shift, status]));
+    assert.equal((await agreedOn(s.placement.id)).rate, null);
+  }
+  assert.equal(mails.length, 0);
+  assert.deepEqual(await resent(), []);
+});
+
+test("sending again says when no mail reached the client", async () => {
+  const s = await setup();
+  await s.confirm();
+  mailService.refuse = "limit";
+  assert.deepEqual(await resendClientConfirmation(s.placement.id, s.office.id), { ok: true, mailed: false });
+  delete mailService.refuse;
+  assert.equal((await agreedOn(s.placement.id)).confirmationSent, true, "the first mail did arrive");
 });
 
 test("a chef who is booked again starts with a clean agreement", async () => {

@@ -14,7 +14,7 @@ export const SHIFT_ANSWERS = {
   "al-voorgesteld": { tone: "attention", text: "Deze chef is al voorgesteld voor deze dienst." },
   geblokkeerd: {
     tone: "refused",
-    text: "Niet doorgevoerd. Er staat iets in de weg: papieren of status van de chef, een dag waarop de chef niet beschikbaar is, de klant-blacklist, een andere dienst op dat tijdstip, of de dienst is al vol. In het rode paneel bij de chef hieronder zie je wat. Los het op, of geef daar een reden om toch door te gaan.",
+    text: "Niet doorgevoerd. Er staat iets in de weg: papieren of status van de chef, een dag waarop de chef niet beschikbaar is, de klant-blacklist, een andere dienst op dat tijdstip, de regels voor werktijd en rust, of de dienst is al vol. In het rode paneel bij de chef hieronder zie je wat het is, en of je met een reden toch door kunt. Bij een harde grens voor werktijd helpt een reden niet.",
   },
   accepted: { tone: "done", text: "Genoteerd: de chef heeft ja gezegd. Bevestig de plaatsing om de dienst vast te zetten." },
   confirmed: { tone: "done", text: "Bevestigd. De dienst staat vast voor deze chef." },
@@ -28,7 +28,7 @@ export const SHIFT_ANSWERS = {
     tone: "attention",
     text: "Dienst afgerond, maar er zijn geen uren aangemaakt: er hoort geen klant meer bij deze dienst.",
   },
-  cancelled: { tone: "done", text: "Dienst geannuleerd. Bevestigde chefs zijn op de hoogte gebracht." },
+  cancelled: { tone: "done", text: "Dienst geannuleerd." },
   "already-cancelled": { tone: "refused", text: "Deze dienst was al geannuleerd." },
   "viewing-as": { tone: "refused", text: "Er is niets veranderd: dit kan niet terwijl je met iemand meekijkt. Stop daar eerst mee." },
   "contact-logged": { tone: "done", text: "Contact genoteerd." },
@@ -68,7 +68,7 @@ export const PLANNING_ANSWERS = {
   "al-voorgesteld": { tone: "done", text: "Deze kok was al voorgesteld voor die dienst. Er is geen dubbel voorstel verstuurd." },
   geblokkeerd: {
     tone: "refused",
-    text: "Niet doorgevoerd. Deze kok kan nu niet: papieren niet op orde, niet beschikbaar op die dag, op de blokkeerlijst van de klant, een andere dienst op dat tijdstip, of de dienst is al vol. Open de dienst: daar staat de reden en kun je met een reden toch doorgaan.",
+    text: "Niet doorgevoerd. Deze kok kan nu niet: papieren niet op orde, niet beschikbaar op die dag, op de blokkeerlijst van de klant, een andere dienst op dat tijdstip, de regels voor werktijd en rust, of de dienst is al vol. In het rode paneel bij deze kok staat wat het is, en of je met een reden toch door kunt. Bij een harde grens voor werktijd helpt een reden niet.",
   },
   bevestigd: { tone: "done", text: "Plaatsing bevestigd. Chef en klant zijn op de hoogte gebracht." },
   "niet-bevestigd": {

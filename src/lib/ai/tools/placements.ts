@@ -12,11 +12,22 @@ import { recordAuditCore } from "@/lib/audit";
 import { proposePlacement } from "@/lib/domain/matching";
 import { recomputeShiftStatus } from "@/lib/domain/shift-status";
 import { transitionPlacement } from "@/lib/domain/placement-transition";
+import { reasonHelps, shiftIsOff } from "@/lib/domain/placement-guard";
 import { newsInWords } from "@/lib/domain/shift-news";
 import { completePlacement } from "@/lib/domain/hours-admin";
 
 /** What the office should know about this chef on this shift, although it stopped nothing. */
 const letOp = (warnings: string[] = []) => (warnings.length > 0 ? ` Let op: ${warnings.join("; ")}.` : "");
+
+/** What stands in the way, and who can do something about it. A tool never gives a reason itself. */
+const inTheWay = (blockers: string[], page = "") => {
+  const why = `want er staat iets in de weg: ${blockers.join("; ")}.`;
+  if (reasonHelps(blockers)) {
+    return `${why} Op de dienstpagina${page && ` (${page})`} kan iemand van kantoor dit met een reden toch doen; ik kan dat niet.`;
+  }
+  const instead = shiftIsOff(blockers) ? "" : ": kies op de dienstpagina een andere chef, of andere tijden voor de dienst";
+  return `${why} Een reden helpt hier niet${instead}.`;
+};
 
 export const placementsPropose = defineTool({
   name: "placements.propose",
@@ -42,10 +53,8 @@ export const placementsPropose = defineTool({
     if (result.status === "blocked") {
       return {
         data: { status: "blocked", blockers: result.blockers },
-        summary:
-          "Niet voorgesteld, want er staat iets in de weg: " +
-          result.blockers.join(", ") +
-          ". Op de dienstpagina kan iemand van kantoor dit met een reden toch doen; ik kan dat niet.",
+        // With the chef in the address: somebody who cannot come that day is not among the matches there.
+        summary: `Niet voorgesteld, ${inTheWay(result.blockers, `/admin/business/shifts/${input.shiftId}?chef=${input.chefId}`)}`,
       };
     }
     const { placementId, status } = result;
@@ -88,10 +97,7 @@ export const placementsConfirm = defineTool({
     if (!res.ok && res.reason === "blocked") {
       return {
         data: { id: input.placementId, status: "blocked", blockers: res.blockers ?? [] },
-        summary:
-          "Niet bevestigd, want er staat iets in de weg: " +
-          (res.blockers ?? []).join(", ") +
-          ". Op de dienstpagina kan iemand van kantoor dit met een reden toch doen; ik kan dat niet.",
+        summary: `Niet bevestigd, ${inTheWay(res.blockers ?? [])}`,
       };
     }
     if (!res.ok) throw new Error(res.reason);

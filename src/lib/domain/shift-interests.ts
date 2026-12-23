@@ -518,7 +518,7 @@ export async function listInterestedChefs(shiftId: string): Promise<InterestedCh
     .from(shiftInterests)
     .innerJoin(chefs, eq(chefs.id, shiftInterests.chefId))
     .where(and(eq(shiftInterests.shiftId, shiftId), isNull(shiftInterests.withdrawnAt)))
-    .orderBy(asc(shiftInterests.createdAt));
+    .orderBy(asc(shiftInterests.createdAt), asc(chefs.fullName));
   return rows.map((r) => ({ chefId: r.chefId, name: r.name, since: r.since }));
 }
 

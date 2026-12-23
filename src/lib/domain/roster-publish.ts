@@ -34,7 +34,7 @@ import {
 import { recomputeShiftStatus } from "@/lib/domain/shift-status";
 import { transitionPlacement } from "@/lib/domain/placement-transition";
 import { formatDutchDay } from "@/lib/dutch-time";
-import { sendEmail, formatShiftWhen } from "@/lib/email";
+import { sendEmail, formatShiftWhen, officeContact } from "@/lib/email";
 import { env } from "@/lib/env";
 import { createNotification, recordEmailMessage } from "@/lib/integrations";
 import { formatChefRole } from "@/lib/labels";
@@ -97,7 +97,7 @@ export async function publishDraftsForPeriod(args: {
         lt(shifts.startsAt, args.endUtc),
       ),
     )
-    .orderBy(asc(shifts.startsAt), asc(chefs.fullName));
+    .orderBy(asc(shifts.startsAt), asc(chefs.fullName), asc(placements.id));
 
   const skipped: PublishSkip[] = [];
   const warned: PublishResult["warned"] = [];
@@ -226,6 +226,8 @@ export type ConfirmResult = {
   blocked: number;
   /** The blocked ones, with everything that stands in the way in words for the office. */
   skipped: { placementId: string; chefName: string; label: string }[];
+  /** Confirmed, but with something the planner should know. */
+  warned: PublishResult["warned"];
 };
 
 export async function confirmAcceptedForPeriod(args: {
@@ -245,13 +247,13 @@ export async function confirmAcceptedForPeriod(args: {
         lt(shifts.startsAt, args.endUtc),
       ),
     )
-    .orderBy(asc(shifts.startsAt), asc(chefs.fullName));
+    .orderBy(asc(shifts.startsAt), asc(chefs.fullName), asc(placements.id));
   let confirmed = 0;
   const skipped: ConfirmResult["skipped"] = [];
+  const warned: ConfirmResult["warned"] = [];
   for (const a of accepted) {
-    // No override possible in a batch (no human reason): a chef who is blocked (documents,
-    // block list, another shift at that time, shift already full) is SKIPPED, and named
-    // so the planner can see it rather than it vanishing silently.
+    // No override possible in a batch (no human reason): a chef with something in the way is
+    // SKIPPED, and named so the planner can see it rather than it vanishing silently.
     const res = await transitionPlacement({
       placementId: a.placementId,
       newStatus: "confirmed",
@@ -259,10 +261,12 @@ export async function confirmAcceptedForPeriod(args: {
       expectedStatus: "accepted", // house rule (matches the 3 sibling confirm callers): a row that
       // changed since the select resolves to changed:false, never a duplicate mail-cascade.
     });
-    if (res.ok && res.changed) confirmed++;
-    else if (!res.ok && res.reason === "blocked") skipped.push({ ...a, label: (res.blockers ?? []).join("; ") });
+    if (res.ok && res.changed) {
+      confirmed++;
+      if (res.warnings?.length) warned.push({ ...a, label: res.warnings.join("; ") });
+    } else if (!res.ok && res.reason === "blocked") skipped.push({ ...a, label: (res.blockers ?? []).join("; ") });
   }
-  return { confirmed, total: accepted.length, blocked: skipped.length, skipped };
+  return { confirmed, total: accepted.length, blocked: skipped.length, skipped, warned };
 }
 
 /* ----- weekly publish digests (PR-PLANBORD-2) ------------------------------ */
@@ -285,9 +289,10 @@ function weekLabelOf(startUtc: Date): string {
 /**
  * After a publish, send ONE digest per chef + ONE per klant for the period — the
  * chef gets their week with venue address, on-site contact person + phone and the
- * chef-visible details; the klant gets the proposed chef + a phone number "voor het
- * geval dat". Each carries a .ics so they drop the week into their calendar. AVG:
- * the chef-facing details come from `chef_visible_notes`, never the internal `notes`.
+ * chef-visible details; the klant gets the proposed chefs and the number of the office,
+ * not of a chef who still has to say yes. Each carries a .ics so they drop the week into
+ * their calendar. AVG: the chef-facing details come from `chef_visible_notes`, never the
+ * internal `notes`.
  * Best-effort — every send is independent and never throws back into publish.
  */
 async function sendWeekDigests(placementIds: string[], startUtc: Date): Promise<void> {
@@ -297,8 +302,8 @@ async function sendWeekDigests(placementIds: string[], startUtc: Date): Promise<
       chefId: chefs.id,
       chefName: chefs.fullName,
       chefEmail: chefs.email,
-      chefPhone: chefs.phone,
       chefUserId: chefs.userId,
+      shiftId: shifts.id,
       shiftStart: shifts.startsAt,
       shiftEnd: shifts.endsAt,
       role: shifts.roleNeeded,
@@ -315,17 +320,16 @@ async function sendWeekDigests(placementIds: string[], startUtc: Date): Promise<
     .innerJoin(chefs, eq(chefs.id, placements.chefId))
     .innerJoin(shifts, eq(shifts.id, placements.shiftId))
     .innerJoin(clients, eq(clients.id, shifts.clientId))
-    .where(inArray(placements.id, placementIds));
+    .where(inArray(placements.id, placementIds))
+    .orderBy(asc(shifts.startsAt), asc(chefs.fullName), asc(placements.id));
   if (rows.length === 0) return;
 
   const weekLabel = weekLabelOf(startUtc);
   const app = env.NEXT_PUBLIC_APP_URL;
-  type Row = (typeof rows)[number];
-  const byStart = (a: Row, b: Row) => new Date(a.shiftStart).getTime() - new Date(b.shiftStart).getTime();
+  const officePhone = officeContact().phone;
 
   // ----- per chef: their week + adres + contactpersoon + details + .ics -----
-  for (const [chefId, list] of groupBy(rows, (r) => r.chefId)) {
-    const sorted = [...list].sort(byStart);
+  for (const [chefId, sorted] of groupBy(rows, (r) => r.chefId)) {
     const c0 = sorted[0];
     const ics = buildIcs({
       calendarName: `Chef & Serve — ${weekLabel}`,
@@ -384,9 +388,8 @@ async function sendWeekDigests(placementIds: string[], startUtc: Date): Promise<
     }
   }
 
-  // ----- per klant: their week + de chef + telefoonnummer + .ics -----
-  for (const [clientId, list] of groupBy(rows, (r) => r.clientId)) {
-    const sorted = [...list].sort(byStart);
+  // ----- per klant: their week + the proposed chefs + .ics -----
+  for (const [clientId, sorted] of groupBy(rows, (r) => r.clientId)) {
     const c0 = sorted[0];
     const to = await recipientsForClient(clientId, "chef_proposed");
     const ics = buildIcs({
@@ -403,7 +406,7 @@ async function sendWeekDigests(placementIds: string[], startUtc: Date): Promise<
     if (to.length > 0) {
       const send = await sendEmail({
         to,
-        subject: `Jullie planning — ${weekLabel}`,
+        subject: `Voorgestelde chefs voor ${weekLabel}`,
         react: KlantWeekPlanningEmail({
           contactName: c0.contactName,
           companyName: c0.companyName ?? "Klant",
@@ -412,8 +415,8 @@ async function sendWeekDigests(placementIds: string[], startUtc: Date): Promise<
             when: formatShiftWhen(s.shiftStart, s.shiftEnd),
             role: formatChefRole(s.role),
             chefName: s.chefName,
-            chefPhone: s.chefPhone,
           })),
+          officePhone,
           hubUrl: `${app}/client`,
         }),
         attachments: [{ filename: "planning-week.ics", content: Buffer.from(ics, "utf-8"), contentType: "text/calendar" }],
@@ -432,11 +435,12 @@ async function sendWeekDigests(placementIds: string[], startUtc: Date): Promise<
       }
     }
     if (c0.clientUserId) {
+      const count = new Set(sorted.map((s) => s.shiftId)).size;
       await createNotification({
         userId: c0.clientUserId,
         type: "week_published",
-        title: `Jullie planning · ${weekLabel}`,
-        body: `${sorted.length} ${sorted.length === 1 ? "dienst" : "diensten"} ingepland voor ${c0.companyName ?? "jullie"}.`,
+        title: `Voorgestelde chefs · ${weekLabel}`,
+        body: `Voor ${count} ${count === 1 ? "dienst" : "diensten"} is een chef voorgesteld. Je krijgt bericht zodra een chef bevestigd is.`,
         actionUrl: "/client",
         entityType: "clients",
         entityId: clientId,

@@ -14,6 +14,7 @@ import { db } from "@/lib/db/client";
 import { shifts } from "@/lib/db/schema";
 import { draftPlacement, findMatchesForShift, type DraftResult } from "@/lib/domain/matching";
 import { getChefClientHistory } from "@/lib/domain/chef-history";
+import { matchVerdict, type MatchVerdict } from "@/lib/domain/match-verdict";
 import { officeVerdict } from "@/lib/domain/placement-guard";
 import { estimateMargin, estimateTravel } from "@/lib/domain/travel";
 import { autofillWeek, copyLastWeek, type AutofillResult, type CopyResult } from "@/lib/domain/roster-autofill";
@@ -74,7 +75,7 @@ export async function matchesForShiftAction(shiftId: string): Promise<
     fullName: string;
     score: number;
     reason: string | null;
-    warning: string | null;
+    check: MatchVerdict;
     travelKm: number | null;
     marginCents: number | null;
     marginTone: "ok" | "low" | "negative" | null;
@@ -123,7 +124,7 @@ export async function matchesForShiftAction(shiftId: string): Promise<
       fullName: m.chef.fullName,
       score: m.score,
       reason: m.reasons[0] ?? null,
-      warning: m.warnings[0] ?? null,
+      check: matchVerdict(m),
       travelKm: travel?.km ?? null,
       marginCents,
       marginTone,

@@ -203,6 +203,7 @@ export default async function RosterPage({
           .innerJoin(chefs, eq(chefs.id, placements.chefId))
           .innerJoin(shifts, eq(shifts.id, placements.shiftId))
           .where(and(inArray(placements.shiftId, dayShiftIds), inArray(placements.status, ["accepted", "confirmed"])))
+          .orderBy(chefs.fullName, placements.id)
       : [];
 
     chefSlotsByShift = {};
@@ -245,7 +246,8 @@ export default async function RosterPage({
         phone: chefs.phone,
       })
       .from(chefs)
-      .where(and(isNull(chefs.deletedAt), eq(chefs.status, "active")));
+      .where(and(isNull(chefs.deletedAt), eq(chefs.status, "active")))
+      .orderBy(chefs.fullName, chefs.id);
 
     const free = activeChefs.filter((c) => !placedSet.has(c.id) && !blockedSet.has(c.id));
     availableChefs = free.map((c) => ({ id: c.id, fullName: c.fullName, city: c.city, skills: c.segments ?? [] }));

@@ -6,15 +6,18 @@
  *
  * Guards: shifts.write (owner / super_admin / planner via RBAC); actor is auth-resolved
  * (session.user.id) and NEVER taken from the body. Dark behind AI_SHORTLIST_ACTIONS_ENABLED.
- * No compliance/margin override here — a blocked chef must be proposed from the fill-drawer
- * where the override-with-reason panel lives.
+ * No override here — a chef with something in the way is proposed from the shift page, where the
+ * panel asks for a reason.
  */
 import { NextResponse } from "next/server";
 
+import { VIEWING_AS } from "@/lib/ai/runtime/agent";
 import { auth } from "@/lib/auth";
 import { hasPermission } from "@/lib/permissions";
 import { env } from "@/lib/env";
+import { isImpersonating } from "@/lib/domain/impersonation";
 import { proposePlacement } from "@/lib/domain/matching";
+import { reasonHelps, shiftIsOff } from "@/lib/domain/placement-guard";
 
 export const dynamic = "force-dynamic";
 
@@ -27,6 +30,9 @@ export async function POST(req: Request): Promise<Response> {
   if (!session?.user?.id) return new NextResponse("Unauthorized", { status: 401 });
   if (!(await hasPermission(session, "shifts", "write"))) {
     return new NextResponse("Forbidden", { status: 403 });
+  }
+  if (await isImpersonating()) {
+    return NextResponse.json({ ok: false, message: `Er is niets uitgevoerd. ${VIEWING_AS}` }, { status: 403 });
   }
 
   let body: unknown;
@@ -48,10 +54,12 @@ export async function POST(req: Request): Promise<Response> {
   try {
     const res = await proposePlacement(shiftId, chefId, { proposedBy: session.user.id, matchScore });
     if (res.status === "blocked") {
-      return NextResponse.json({
-        ok: false,
-        message: `Geblokkeerd (${res.blockers.join(", ")}). Open de dienst om met reden te overrulen.`,
-      });
+      const next = reasonHelps(res.blockers)
+        ? " Kan het toch? Ga verder op de dienstpagina en geef daar een reden."
+        : shiftIsOff(res.blockers)
+          ? ""
+          : " Een reden helpt hier niet: kies een andere chef, of andere tijden voor de dienst.";
+      return NextResponse.json({ ok: false, message: `Niet voorgesteld: ${res.blockers.join("; ")}.${next}` });
     }
     if (res.status === "already_proposed") {
       return NextResponse.json({ ok: true, message: "Was al voorgesteld." });

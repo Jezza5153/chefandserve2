@@ -19,7 +19,7 @@ import {
 } from "@/lib/db/schema";
 import { withTx } from "@/lib/db/tx";
 import { draftPlacement, proposePlacement } from "@/lib/domain/matching";
-import { lockForPlacement } from "@/lib/domain/placement-guard";
+import { checkPlacement, lockForPlacement } from "@/lib/domain/placement-guard";
 import { transitionPlacement } from "@/lib/domain/placement-transition";
 import { confirmAcceptedForPeriod, publishDraftsForPeriod } from "@/lib/domain/roster-publish";
 import {
@@ -29,6 +29,7 @@ import {
   listOpenShiftsForChef,
   withdrawInterest,
 } from "@/lib/domain/shift-interests";
+import { officeContact } from "@/lib/email";
 import { env } from "@/lib/env";
 
 import { useDatabase } from "../_support/db";
@@ -257,10 +258,22 @@ test("confirming asks for papers and status once that switch is on", async () =>
   flags.COMPLIANCE_HARDGATE_ENABLED = "true";
   const res = await confirm();
   assert.equal(res.ok, false);
-  assert.ok("blockers" in res && res.blockers?.includes("Ontbreekt: ID-kopie"));
+  assert.match(("blockers" in res && res.blockers?.join("; ")) || "", /ontbreekt: .*ID-kopie/);
   assert.equal((await rowOf(p.id)).status, "accepted");
   const override = { overriddenBy: actor.id, reason: "Kopie ligt op kantoor, vandaag erin" };
   assert.deepEqual(await confirm({ override }), { ok: true, changed: true, warnings: [NO_LEVEL] });
+});
+
+test("everything about papers and status is one finding, that says what to do", async () => {
+  flags.COMPLIANCE_HARDGATE_ENABLED = "true";
+  const shift = await newShift();
+  const chef = await makeChef({ status: "archived", vakniveau: "sous_chef", idExpiresAt: "2026-01-01" as never });
+  const found = (await checkPlacement(db, shift.id, [chef.id])).get(chef.id)!;
+  assert.deepEqual(found.map((f) => [f.kind, f.weight]), [["papers", "reason"]]);
+  assert.match(
+    found[0]!.label,
+    /^papieren of status niet in orde \(gearchiveerd, ID-bewijs verlopen, ontbreekt: [^)]*BSN, IBAN[^)]*\): werk het chefprofiel bij of kies een andere chef$/,
+  );
 });
 
 test("a day off that comes in after the offer is asked about again at the yes and at the confirm", async () => {
@@ -320,16 +333,19 @@ test("confirming a whole period stops when a shift is full", async () => {
   for (let i = 0; i < 2; i++) {
     await makePlacement({ shiftId: shift.id, chefId: (await makeChef()).id, status: "accepted" });
   }
-  const { skipped, ...counts } = await confirmAcceptedForPeriod({ ...PERIOD, actorUserId: (await makeUser()).id });
+  const { skipped, warned, ...counts } = await confirmAcceptedForPeriod({ ...PERIOD, actorUserId: (await makeUser()).id });
   assert.deepEqual(counts, { confirmed: 1, total: 2, blocked: 1 });
   assert.equal(skipped[0]!.label, "dienst is al vol: 1 van 1 chefs bevestigd");
+  assert.deepEqual(warned.map((w) => w.label), [NO_LEVEL], "the other one is confirmed, with something to know");
 });
 
 test("the assistant is held to the same checks, and says where a person can go on", async () => {
   const ctx = { actor: { requestedByUserId: (await makeUser()).id } } as never;
   const shift = await newShift();
-  const proposed = await placementsPropose.run({ shiftId: shift.id, chefId: (await busyChef()).id }, ctx);
+  const busy = await busyChef();
+  const proposed = await placementsPropose.run({ shiftId: shift.id, chefId: busy.id }, ctx);
   assert.match(proposed.summary, /Niet voorgesteld.*andere dienst.*dienstpagina/);
+  assert.ok(proposed.summary.includes(`(/admin/business/shifts/${shift.id}?chef=${busy.id})`), "that page names this chef");
 
   await makePlacement({ shiftId: shift.id, chefId: (await makeChef()).id });
   const waiting = await makePlacement({ shiftId: shift.id, chefId: (await makeChef()).id, status: "accepted" });
@@ -337,6 +353,45 @@ test("the assistant is held to the same checks, and says where a person can go o
   assert.match(confirmed.summary, /Niet bevestigd.*al vol.*dienstpagina/);
   assert.equal((await rowOf(waiting.id)).status, "accepted");
   assert.equal(mails.length, 0);
+});
+
+test("the assistant does not send anybody to the shift page for a reason that will not help", async () => {
+  flags.WORKING_TIME_HARDGATE_ENABLED = "true";
+  const ctx = { actor: { requestedByUserId: (await makeUser()).id } } as never;
+  const shift = await newShift();
+  const chef = await makeChef({ vakniveau: "sous_chef" });
+  await makePlacement({ shiftId: (await newShift({ startsAt: hoursLater(-14) })).id, chefId: chef.id });
+  const { summary } = await placementsPropose.run({ shiftId: shift.id, chefId: chef.id }, ctx);
+  assert.match(summary, /^Niet voorgesteld, .*rust.*Een reden helpt hier niet: kies op de dienstpagina een andere chef/);
+  assert.doesNotMatch(summary, /met een reden toch doen/);
+  const gone = await newShift({ status: "cancelled" });
+  assert.equal(
+    (await placementsPropose.run({ shiftId: gone.id, chefId: chef.id }, ctx)).summary,
+    "Niet voorgesteld, want er staat iets in de weg: dienst is geannuleerd. Een reden helpt hier niet.",
+  );
+});
+
+test("a published week tells the client that the chefs are proposed, with the number of the office and not of a chef", async () => {
+  const user = await makeUser({ kind: "client" });
+  const client = await makeClient({ userId: user.id });
+  const shift = await newShift({ clientId: client.id, headcount: 2 });
+  for (const phone of ["06 11111111", "0611111112"]) {
+    await makePlacement({ shiftId: shift.id, chefId: (await makeChef({ phone })).id, status: "draft" });
+  }
+  assert.equal((await publishDraftsForPeriod({ ...PERIOD, actorUserId: (await makeUser()).id })).published, 2);
+
+  const [letter, ...more] = mails.filter((m) => m.to.includes(client.email!));
+  assert.equal(more.length, 0);
+  const text = letter!.html.replace(/<!--.*?-->/g, "").replace(/<[^>]+>/g, " ").replace(/\s+/g, " ");
+  assert.match(letter!.subject, /^Voorgestelde chefs voor /);
+  assert.match(text, /nog niet vast: zodra een chef bevestigd is, krijgt u daar bericht van/);
+  assert.ok(text.includes(`bel ons kantoor op ${officeContact().phone}`), text);
+  assert.doesNotMatch(letter!.html, /11111111|1111 ?1112/);
+
+  const [bell] = await db.select().from(notifications).where(eq(notifications.userId, user.id));
+  assert.match(bell!.title, /^Voorgestelde chefs/);
+  assert.equal(bell!.body, "Voor 1 dienst is een chef voorgesteld. Je krijgt bericht zodra een chef bevestigd is.");
+  assert.doesNotMatch(`${letter!.subject} ${text} ${bell!.title} ${bell!.body}`, /ingepland|gekoppeld|planning staat klaar/i);
 });
 
 test("an offer that ran out can be sent again, one that still stands cannot", async () => {

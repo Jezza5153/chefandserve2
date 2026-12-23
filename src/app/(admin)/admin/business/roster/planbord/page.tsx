@@ -10,6 +10,7 @@ import { and, eq, gte, inArray, isNull, lt, ne } from "drizzle-orm";
 
 import { db } from "@/lib/db/client";
 import { chefAvailability, chefs, clients, placements, shifts } from "@/lib/db/schema";
+import { checkPlacements, officeVerdict } from "@/lib/domain/placement-guard";
 import { formatChefRole, formatSegment } from "@/lib/labels";
 import { requirePermission } from "@/lib/permissions";
 import { addDaysToKey, amsterdamDayKey, getAmsterdamWeekRange } from "@/lib/roster-format";
@@ -48,7 +49,7 @@ export default async function PlanbordPage({
     .from(shifts)
     .leftJoin(clients, eq(clients.id, shifts.clientId))
     .where(and(gte(shifts.startsAt, week.startUtc), lt(shifts.startsAt, week.endUtc), ne(shifts.status, "cancelled")))
-    .orderBy(shifts.startsAt);
+    .orderBy(shifts.startsAt, clients.companyName, shifts.id);
 
   const shiftIds = shiftRows.map((s) => s.id);
 
@@ -71,7 +72,15 @@ export default async function PlanbordPage({
             inArray(placements.status, ["draft", "proposed", "accepted", "confirmed", "completed"]),
           ),
         )
+        .orderBy(chefs.fullName, placements.id)
     : [];
+
+  // What stands in the way of a concept, as `draftPlacement` said it when it was placed: a concept
+  // or an offer on another shift counts as well.
+  const drafts = plRows.filter((p) => p.status === "draft");
+  const found = await checkPlacements(db, [...new Set(drafts.map((p) => p.shiftId))], drafts.map((p) => p.chefId), {
+    alsoCount: ["draft", "proposed"],
+  });
 
   // Rejected placements re-open the slot silently — surface a count so the
   // planner knows a chef declined and the slot needs a new concept (D1).
@@ -89,7 +98,17 @@ export default async function PlanbordPage({
   const slotsByShift = new Map<string, PlanbordShift["slots"]>();
   for (const p of plRows) {
     const arr = slotsByShift.get(p.shiftId) ?? [];
-    arr.push({ placementId: p.placementId, chefId: p.chefId, chefName: p.chefName, status: p.status, matchScore: p.matchScore });
+    const findings = p.status === "draft" ? found.get(p.shiftId)?.get(p.chefId) : undefined;
+    const { blockers, warnings } = officeVerdict(findings ?? [], null);
+    arr.push({
+      placementId: p.placementId,
+      chefId: p.chefId,
+      chefName: p.chefName,
+      status: p.status,
+      matchScore: p.matchScore,
+      blockers,
+      warnings,
+    });
     slotsByShift.set(p.shiftId, arr);
   }
 
@@ -148,7 +167,7 @@ export default async function PlanbordPage({
     (blockedByChef[r.chefId] ??= []).push(r.date.toISOString().slice(0, 10));
   }
 
-  const draftCount = plRows.filter((p) => p.status === "draft").length;
+  const draftCount = drafts.length;
   const proposedCount = plRows.filter((p) => p.status === "proposed").length;
   const acceptedCount = plRows.filter((p) => p.status === "accepted").length;
   const confirmedCount = plRows.filter((p) => p.status === "confirmed").length;

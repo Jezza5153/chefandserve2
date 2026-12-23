@@ -12,22 +12,29 @@ import { AutoRefresh } from "@/components/admin/AutoRefresh";
 import { Icon } from "@/components/admin/icons";
 import { AiQuickAsk } from "@/components/ai/AiQuickAsk";
 import { OpsCard } from "@/components/dashboard/OpsCard";
+import { LetOp, OverrideDeployabilityBlock } from "@/components/OverrideDeployabilityBlock";
 import { assistantReady } from "@/lib/ai/read-model/assistant-ready";
 import { buildDemandForecast } from "@/lib/ai/read-model/demand-forecast";
+import { chefsOfPlacements } from "@/lib/ai/read-model/ids";
 import { findStaleOpenShifts } from "@/lib/ai/read-model/watchdog";
+import { db } from "@/lib/db/client";
 import { listInboundAdmin } from "@/lib/domain/inbound";
-import { matchesViewer, viewerInboxFilter } from "@/lib/domain/inboxes";
+import { viewerInboxFilter } from "@/lib/domain/inboxes";
+import { matchVerdict } from "@/lib/domain/match-verdict";
 import { proposePlacement } from "@/lib/domain/matching";
+import { checkPlacements, officeVerdict } from "@/lib/domain/placement-guard";
 import { transitionPlacement } from "@/lib/domain/placement-transition";
-import { autofillWeek } from "@/lib/domain/roster-autofill";
+import { autofillWeek, type PassedOver } from "@/lib/domain/roster-autofill";
 import { getPlannerCockpit, getPlannerReport } from "@/lib/domain/planner-intel";
 import { addDaysToKey, amsterdamDayKey, amsterdamMidnightUtc, formatDutchDateTime, formatDutchDay } from "@/lib/dutch-time";
 import { formatChefRole } from "@/lib/labels";
 import { hasPermission, hasRole, requirePermission } from "@/lib/permissions";
 import { answerUrl, shownAnswer } from "@/lib/portal-answers";
+import { passedOverText } from "@/lib/publish-skip-label";
 
 import { AnswerNote } from "../business/AnswerNote";
 import { PLANNING_ANSWERS } from "../business/answers";
+import { refusedUrl } from "../business/shifts/[id]/shift-page-answers";
 
 export const metadata = { title: "Planning", robots: { index: false } };
 export const dynamic = "force-dynamic";
@@ -37,13 +44,19 @@ const planningUrl = (code: keyof typeof PLANNING_ANSWERS) => answerUrl("/admin/p
 /** Display-cap for the critical list — the full set stays one click away in the roster. */
 const CRITICAL_LIST_CAP = 20;
 
+/** "away.2-overlap.1", as the action that fills a week writes it. */
+const passedOverIn = (query: unknown): PassedOver =>
+  typeof query === "string"
+    ? Object.fromEntries(query.split("-").map((part) => part.split(".")).map(([kind, n]) => [kind, Number(n) || 0]))
+    : {};
+
 /** The figures that look back count whole Dutch days. */
 const UNTIL_YESTERDAY = { text: "tot en met gisteren", tone: "muted" as const };
 
 export default async function PlanningPage({
   searchParams,
 }: {
-  searchParams: Promise<{ ok?: string; err?: string; f?: string; o?: string }>;
+  searchParams: Promise<{ ok?: string; err?: string; f?: string; o?: string; over?: string }>;
 }) {
   const session = await requirePermission("planning", "read");
   const sp = await searchParams;
@@ -55,17 +68,25 @@ export default async function PlanningPage({
     superAdmin: hasRole(session, "super_admin"),
     owner: hasRole(session, "owner", "super_admin"),
   });
-  const [mayReadMail, c, report, staleShifts, inboundRows, demand] = await Promise.all([
+  const waitingMail = (category: "urgent" | "complaint") =>
+    listInboundAdmin({ unhandledOnly: true, limit: 50, viewer: inboxFilter, category });
+  const [mayReadMail, c, report, staleShifts, urgentMail, complaints, demand] = await Promise.all([
     hasPermission(session, "clients", "read"),
     getPlannerCockpit(),
     getPlannerReport(),
     findStaleOpenShifts(new Date()),
-    listInboundAdmin({ unhandledOnly: true, limit: 50 }),
+    waitingMail("urgent"),
+    waitingMail("complaint"),
     buildDemandForecast(new Date(), 2),
   ]);
-  const flaggedInbound = inboundRows.filter(
-    (r) => (r.category === "urgent" || r.category === "complaint") && matchesViewer(r.toEmail, inboxFilter),
-  );
+  const flaggedInbound = [...urgentMail, ...complaints].sort((a, b) => b.createdAt.getTime() - a.createdAt.getTime());
+
+  const chefOf = await chefsOfPlacements(c.toConfirm.map((p) => p.placementId));
+  const found = await checkPlacements(db, c.toConfirm.map((p) => p.shiftId), [...new Set(chefOf.values())]);
+  const toConfirm = c.toConfirm.map((p) => ({
+    ...p,
+    check: officeVerdict(found.get(p.shiftId)?.get(chefOf.get(p.placementId) ?? "") ?? [], null),
+  }));
 
   // Inline propose (PR-A1): the SAME domain path as shift detail — one click from the cockpit.
   async function proposeFromCockpit(formData: FormData) {
@@ -79,7 +100,7 @@ export default async function PlanningPage({
     const overrideReason = String(formData.get("overrideReason") ?? "").trim();
     const override = overrideReason ? { overriddenBy: session.user.id, reason: overrideReason } : undefined;
     const res = await proposePlacement(shiftId, chefId, { proposedBy: session.user.id, matchScore, override });
-    if (res.status === "blocked") redirect(planningUrl("geblokkeerd"));
+    if (res.status === "blocked") redirect(refusedUrl(shiftId, chefId));
     redirect(planningUrl(res.status === "already_proposed" ? "al-voorgesteld" : "voorstel"));
   }
 
@@ -116,7 +137,8 @@ export default async function PlanningPage({
       endUtc: amsterdamMidnightUtc(addDaysToKey(amsterdamDayKey(start), 7)),
       actorUserId: session.user.id,
     });
-    redirect(`${planningUrl("voorgevuld")}&f=${res.filled}&o=${res.openSlotsBefore}`);
+    const over = Object.entries(res.passedOver).map(([kind, n]) => `${kind}.${n}`);
+    redirect(`${planningUrl("voorgevuld")}&f=${res.filled}&o=${res.openSlotsBefore}&over=${over.join("-")}`);
   }
   const d = report.intakeDelta;
   const intakeLine =
@@ -141,7 +163,8 @@ export default async function PlanningPage({
         more={
           sp.ok === "voorgevuld" ? (
             <>
-              {Number(sp.f) || 0} van {Number(sp.o) || 0} open plekken hebben nu een concept.{" "}
+              {Number(sp.f) || 0} van {Number(sp.o) || 0} open plekken hebben nu een concept.
+              {passedOverText(passedOverIn(sp.over))}{" "}
               <Link href="/admin/business/roster/planbord" className="font-medium underline underline-offset-2">
                 Review & publiceer in het planbord
               </Link>
@@ -376,47 +399,63 @@ export default async function PlanningPage({
         )}
       </section>
 
-      {c.toConfirm.length > 0 ? (
+      {toConfirm.length > 0 ? (
         <section className="mt-6 rounded-lg border border-amber-200 bg-white p-6">
           <h2 className="font-serif text-lg text-ink-900">Te bevestigen · chef zei ja</h2>
           <p className="mt-1 text-[11px] text-ink-500">
             Eén klik en chef + klant krijgen hun bevestiging — daarna staat de dienst vast.
           </p>
           <ul className="mt-3 divide-y divide-ink-100">
-            {c.toConfirm.map((p) => (
-              <li key={p.placementId} className="flex items-center justify-between gap-3 py-2">
-                <div className="min-w-0">
-                  <p className="truncate text-sm text-ink-900">
-                    {p.chefName} → {p.clientName ?? "—"} · {formatChefRole(p.roleNeeded)}
-                  </p>
-                  <p className="text-[11px] text-ink-500">{formatDutchDateTime(p.startsAt)}</p>
-                </div>
-                <div className="flex shrink-0 items-center gap-2">
-                  <Link
-                    href={`/admin/business/shifts/${p.shiftId}`}
-                    className="rounded-full border border-ink-200 px-3 py-1 font-ui text-[10px] font-medium uppercase tracking-[0.14em] text-ink-600 hover:border-burgundy/40"
-                  >
-                    Detail
-                  </Link>
-                  <form action={confirmFromCockpit}>
-                    <input type="hidden" name="placementId" value={p.placementId} />
-                    <button
-                      type="submit"
-                      className="rounded-full bg-burgundy px-3 py-1 font-ui text-[10px] font-medium uppercase tracking-[0.14em] text-white hover:bg-burgundy-900"
+            {toConfirm.map((p) => (
+              <li key={p.placementId} className="py-2">
+                <div className="flex items-center justify-between gap-3">
+                  <div className="min-w-0">
+                    <p className="truncate text-sm text-ink-900">
+                      {p.chefName} → {p.clientName ?? "—"} · {formatChefRole(p.roleNeeded)}
+                    </p>
+                    <p className="text-[11px] text-ink-500">{formatDutchDateTime(p.startsAt)}</p>
+                    <LetOp warnings={p.check.warnings} />
+                  </div>
+                  <div className="flex shrink-0 items-center gap-2">
+                    <Link
+                      href={`/admin/business/shifts/${p.shiftId}`}
+                      className="rounded-full border border-ink-200 px-3 py-1 font-ui text-[10px] font-medium uppercase tracking-[0.14em] text-ink-600 hover:border-burgundy/40"
                     >
-                      Bevestig
-                    </button>
-                  </form>
+                      Detail
+                    </Link>
+                    {p.check.blockers.length === 0 && (
+                      <form action={confirmFromCockpit}>
+                        <input type="hidden" name="placementId" value={p.placementId} />
+                        <button
+                          type="submit"
+                          className="rounded-full bg-burgundy px-3 py-1 font-ui text-[10px] font-medium uppercase tracking-[0.14em] text-white hover:bg-burgundy-900"
+                        >
+                          Bevestig
+                        </button>
+                      </form>
+                    )}
+                  </div>
                 </div>
+                {p.check.blockers.length > 0 && (
+                  <div className="mt-2">
+                    <OverrideDeployabilityBlock
+                      step="Bevestigen"
+                      action={confirmFromCockpit}
+                      hidden={{ placementId: p.placementId }}
+                      blockers={p.check.blockers}
+                      final={p.check.final}
+                    />
+                  </div>
+                )}
               </li>
             ))}
           </ul>
-          {c.acceptedUnconfirmed > c.toConfirm.length ? (
+          {c.acceptedUnconfirmed > toConfirm.length ? (
             <Link
               href="/admin/business/shifts?tab=open"
               className="mt-3 inline-flex items-center gap-1 font-ui text-[11px] font-medium text-burgundy hover:underline"
             >
-              +{c.acceptedUnconfirmed - c.toConfirm.length} meer te bevestigen{" "}
+              +{c.acceptedUnconfirmed - toConfirm.length} meer te bevestigen{" "}
               <Icon name="arrow-right" className="h-3.5 w-3.5" />
             </Link>
           ) : null}
@@ -483,29 +522,47 @@ export default async function PlanningPage({
                   </p>
                 ) : (
                   <ul className="mt-1.5 space-y-2">
-                    {matches.map((m) => (
-                      <li key={`${shift.id}-${m.chef.id}`} className="flex items-center justify-between gap-3">
-                        <div className="min-w-0">
-                          <p className="truncate text-sm text-ink-900">{m.chef.fullName}</p>
-                          {m.reasons[0] ? <p className="text-[11px] text-ink-500">{m.reasons[0]}</p> : null}
-                          {m.warnings[0] ? <p className="text-[11px] text-amber-700">⚠ {m.warnings[0]}</p> : null}
+                    {matches.map((match) => ({ ...match, check: matchVerdict(match) })).map((m) => (
+                      <li key={`${shift.id}-${m.chef.id}`}>
+                        <div className="flex items-center justify-between gap-3">
+                          <div className="min-w-0">
+                            <p className="truncate text-sm text-ink-900">{m.chef.fullName}</p>
+                            {m.reasons[0] ? <p className="text-[11px] text-ink-500">{m.reasons[0]}</p> : null}
+                            {m.check.remarks[0] ? (
+                              <p className="text-[11px] text-amber-700">⚠ {m.check.remarks[0]}</p>
+                            ) : null}
+                            <LetOp warnings={m.check.warnings} />
+                          </div>
+                          <div className="flex shrink-0 items-center gap-2">
+                            <span className="rounded-full bg-bg-gray px-2.5 py-1 text-[11px] font-medium text-ink-700">
+                              match {m.score}
+                            </span>
+                            {m.check.blockers.length === 0 && (
+                              <form action={proposeFromCockpit}>
+                                <input type="hidden" name="shiftId" value={shift.id} />
+                                <input type="hidden" name="chefId" value={m.chef.id} />
+                                <input type="hidden" name="matchScore" value={m.score} />
+                                <button
+                                  type="submit"
+                                  className="rounded-full bg-burgundy px-3 py-1 font-ui text-[10px] font-medium uppercase tracking-[0.14em] text-white hover:bg-burgundy-900"
+                                >
+                                  Voorstel
+                                </button>
+                              </form>
+                            )}
+                          </div>
                         </div>
-                        <div className="flex shrink-0 items-center gap-2">
-                          <span className="rounded-full bg-bg-gray px-2.5 py-1 text-[11px] font-medium text-ink-700">
-                            match {m.score}
-                          </span>
-                          <form action={proposeFromCockpit}>
-                            <input type="hidden" name="shiftId" value={shift.id} />
-                            <input type="hidden" name="chefId" value={m.chef.id} />
-                            <input type="hidden" name="matchScore" value={m.score} />
-                            <button
-                              type="submit"
-                              className="rounded-full bg-burgundy px-3 py-1 font-ui text-[10px] font-medium uppercase tracking-[0.14em] text-white hover:bg-burgundy-900"
-                            >
-                              Voorstel
-                            </button>
-                          </form>
-                        </div>
+                        {m.check.blockers.length > 0 && (
+                          <div className="mt-2">
+                            <OverrideDeployabilityBlock
+                              step="Voorstellen"
+                              action={proposeFromCockpit}
+                              hidden={{ shiftId: shift.id, chefId: m.chef.id, matchScore: m.score }}
+                              blockers={m.check.blockers}
+                              final={m.check.final}
+                            />
+                          </div>
+                        )}
                       </li>
                     ))}
                   </ul>

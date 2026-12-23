@@ -1,4 +1,4 @@
-import { and, desc, eq, inArray, sql } from "drizzle-orm";
+import { and, desc, eq, inArray, isNull, sql } from "drizzle-orm";
 import { alias } from "drizzle-orm/pg-core";
 import Link from "next/link";
 import { notFound, redirect } from "next/navigation";
@@ -24,7 +24,8 @@ import { listVisibleComments, sendOfficeMessage } from "@/lib/domain/comments";
 import { listInterestedChefs } from "@/lib/domain/shift-interests";
 import { saveMatchIntel } from "@/lib/domain/intel";
 import { completePlacement } from "@/lib/domain/hours-admin";
-import { checkPlacement, officeVerdict } from "@/lib/domain/placement-guard";
+import { resendClientConfirmation } from "@/lib/domain/placement-confirmation";
+import { checkPlacement, officeVerdict, type Verdict } from "@/lib/domain/placement-guard";
 import { transitionPlacement } from "@/lib/domain/placement-transition";
 import { getChefCards } from "@/lib/domain/chef-cards";
 import { recordChefEvent } from "@/lib/chef-events";
@@ -33,8 +34,6 @@ import {
   findMatchesForShift,
   proposePlacement,
 } from "@/lib/domain/matching";
-import { assertChefsDeployable } from "@/lib/domain/chef-deployability-gate";
-import { env } from "@/lib/env";
 import { cancelShift as cancelWholeShift, type CancelShiftRefusal } from "@/lib/domain/shift-cancel";
 import { newsInWords, type ShiftNewsReport } from "@/lib/domain/shift-news";
 import { recomputeShiftStatus } from "@/lib/domain/shift-status";
@@ -53,14 +52,15 @@ import { amsterdamDayKey, formatDutchRange } from "@/lib/dutch-time";
 import { formatSegment, formatShiftRole } from "@/lib/labels";
 import { requirePermission } from "@/lib/permissions";
 import { answerUrl, shownAnswer, type Answer } from "@/lib/portal-answers";
-import { OverrideDeployabilityBlock } from "@/components/OverrideDeployabilityBlock";
+import { LetOp, OverrideDeployabilityBlock } from "@/components/OverrideDeployabilityBlock";
+import { btnSecondaryClass } from "@/components/forms/Fields";
 import { DetailShell } from "@/components/ui/DetailShell";
 import { AnswerNote } from "../../AnswerNote";
-import { newsFrom, PAGE_ANSWERS, withNews, type PageAnswerCode } from "./shift-page-answers";
+import { newsFrom, PAGE_ANSWERS, refusedUrl, withNews, type PageAnswerCode } from "./shift-page-answers";
 import { SubmitOnce } from "./_components/SubmitOnce";
 import { SummaryCard } from "./_components/SummaryCard";
 import { NotesForm } from "./_components/NotesForm";
-import { ExistingPlacements, LetOp, NotPossible } from "./_components/ExistingPlacements";
+import { ExistingPlacements } from "./_components/ExistingPlacements";
 import { MatchSuggestions, type PairIntelBadge } from "./_components/MatchSuggestions";
 import { EmptyState } from "./_components/EmptyState";
 import { MatchIntelSection, type PairValue } from "./_components/MatchIntelSection";
@@ -77,7 +77,7 @@ export default async function ShiftDetailPage({
   searchParams,
 }: {
   params: Promise<{ id: string }>;
-  searchParams: Promise<{ ok?: string; err?: string; told?: string; missed?: string }>;
+  searchParams: Promise<{ ok?: string; err?: string; told?: string; missed?: string; chef?: string }>;
 }) {
   await requirePermission("shifts", "write");
   const { id } = await params;
@@ -88,6 +88,7 @@ export default async function ShiftDetailPage({
     with: undefined,
   });
   if (!shift) notFound();
+  const cancelled = shift.status === "cancelled";
 
   const client = await db.query.clients.findFirst({
     where: eq(clients.id, shift.clientId),
@@ -101,43 +102,57 @@ export default async function ShiftDetailPage({
     .from(placements)
     .innerJoin(chefs, eq(chefs.id, placements.chefId))
     .where(eq(placements.shiftId, id))
-    .orderBy(desc(placements.proposedAt));
+    .orderBy(desc(placements.proposedAt), chefs.fullName, placements.id);
 
-  // Suggested chefs (skip if every place is filled)
+  // Suggested chefs (skip if every place is filled, or nobody is needed any more)
   const s = alias(shifts, "s"); // the name report-definitions expects
   const [places] = await db
     .select({ filled: sql<number>`${filledPlaces}` })
     .from(s)
     .where(eq(s.id, id));
   const confirmedCount = places?.filled ?? 0;
-  const matches =
-    confirmedCount < shift.headcount
-      ? await findMatchesForShift(id, { limit: 10 })
-      : [];
+  const looking = !cancelled && confirmedCount < shift.headcount;
+  const matches = looking ? await findMatchesForShift(id, { limit: 10 }) : [];
   const listed = new Set([
     ...matches.map((m) => m.chef.id),
     ...existingPlacements.map((p) => p.chef.id),
   ]);
-  const withoutLevel =
-    confirmedCount < shift.headcount
-      ? (await chefsWithoutLevel()).filter((c) => !listed.has(c.id))
-      : [];
+  const withoutLevel = looking ? (await chefsWithoutLevel()).filter((c) => !listed.has(c.id)) : [];
 
   // CHEF-OPEN: chefs who raised their hand via "Open diensten" (express-interest).
-  const interestedChefs = await listInterestedChefs(id);
+  const interestedChefs = cancelled ? [] : await listInterestedChefs(id);
+
+  const listedAbove = new Set(
+    existingPlacements
+      .filter((p) => !["rejected", "cancelled"].includes(p.placement.status))
+      .map((p) => p.placement.chefId),
+  );
+  // Somebody tried to propose this chef. Not among the matches below when away or busy that day.
+  const wanted =
+    typeof sp.chef === "string" && !cancelled
+      ? (
+          await db
+            .select({ chefId: chefs.id, name: chefs.fullName })
+            .from(chefs)
+            .where(and(sql`${chefs.id}::text = ${sp.chef}`, isNull(chefs.deletedAt)))
+        )[0]
+      : undefined;
+  const onPage = new Set([
+    ...matches.map((m) => m.chef.id),
+    ...interestedChefs.map((c) => c.chefId),
+    ...listedAbove,
+  ]);
+  const refused = wanted && !onPage.has(wanted.chefId) ? wanted : null;
 
   // What stands between these chefs and this shift. Shown before the click, with a field
   // for the reason to go on anyway.
   const askedChefIds = [
     ...interestedChefs.map((c) => c.chefId),
     ...existingPlacements.map((p) => p.placement.chefId),
+    ...(refused ? [refused.chefId] : []),
   ];
   const found = await checkPlacement(db, id, askedChefIds);
-  const checkOf = (chefId: string) => {
-    const findings = found.get(chefId) ?? [];
-    const { blockers, warnings } = officeVerdict(findings, null);
-    return { blockers, warnings, final: findings.some((f) => f.weight === "stop") };
-  };
+  const checkOf = (chefId: string) => officeVerdict(found.get(chefId) ?? [], null);
 
   // PR-1.5 "Vul deze dienst" — enrich candidates with proof signals (current
   // data only: full chef row for rate/contact/completeness + worked-here count
@@ -147,12 +162,6 @@ export default async function ShiftDetailPage({
     ? await db.select().from(chefs).where(inArray(chefs.id, candidateChefIds))
     : [];
   const chefById = new Map(candChefs.map((c) => [c.id, c]));
-  // P3a compliance hard-gate (flag-gated): per-candidate deployability for the override
-  // panel. Off → empty Map → MatchSuggestions renders the normal one-click propose.
-  const deployByChef =
-    env.COMPLIANCE_HARDGATE_ENABLED === "true" && candidateChefIds.length
-      ? await assertChefsDeployable(candidateChefIds)
-      : undefined;
   const workedHereRows = candidateChefIds.length
     ? await db
         .select({ chefId: placements.chefId, n: sql<number>`count(*)::int` })
@@ -382,10 +391,7 @@ export default async function ShiftDetailPage({
       override,
     });
 
-    // P3a: blocked chef + no valid override → flash so the override panel re-renders.
-    if (res.status === "blocked") {
-      redirect(shiftUrl(id, "geblokkeerd"));
-    }
+    if (res.status === "blocked") redirect(refusedUrl(id, chefId));
     const { placementId, status } = res;
 
     // Already-active placement → friendly notice, no second audit/notify.
@@ -398,7 +404,7 @@ export default async function ShiftDetailPage({
       action: "placements.propose",
       resource: "placements",
       resourceId: placementId,
-      after: { shiftId: id, chefId, matchScore },
+      after: { shiftId: id, chefId, matchScore, ...(overrideReason ? { reason: overrideReason } : {}) },
     });
 
     // Keep the shift status aligned (request → open, or → filled if this was a
@@ -468,8 +474,9 @@ export default async function ShiftDetailPage({
 
     // Somebody does not know it yet: this page says who, with the way to a replacement next to it.
     if (res.news?.notTold.length) redirect(shiftUrl(id, "chef-off", res.news));
-    // Straight into the panic toolkit: ranked matches, one-click Stel voor, WhatsApp.
-    redirect(findReplacement(id));
+    // Straight into the panic toolkit: ranked matches, one-click Stel voor, WhatsApp. The names
+    // of who was told go along, so nobody is called twice.
+    redirect(res.news ? withNews(findReplacement(id), res.news) : findReplacement(id));
   }
 
   async function setPlacementStatus(formData: FormData) {
@@ -489,6 +496,14 @@ export default async function ShiftDetailPage({
     });
     if (!res.ok) redirect(shiftUrl(id, "geblokkeerd"));
     redirect(shiftUrl(id, res.changed ? newStatus : "placement-terminal", res.news));
+  }
+
+  async function resendConfirmation(formData: FormData) {
+    "use server";
+    const session = await requirePermission("shifts", "write");
+    const res = await resendClientConfirmation(String(formData.get("placementId") ?? "").trim(), session.user.id);
+    if (!res.ok) redirect(shiftUrl(id, "confirmation-refused"));
+    redirect(shiftUrl(id, res.mailed ? "confirmation-sent" : "confirmation-not-mailed"));
   }
 
   // Hours-ops: force-complete a CONFIRMED placement on demand (instead of
@@ -548,7 +563,7 @@ export default async function ShiftDetailPage({
     if (!placementId) redirect(shiftUrl(id, "comment-failed"));
     const res = await sendOfficeMessage({ placementId, authorUserId: session.user.id, visibility, body });
     if (res.ok) redirect(shiftUrl(id, "comment-placed", res.news));
-    redirect(shiftUrl(id, res.error === "empty" ? "comment-empty" : res.error === "too-long" ? "comment-long" : "comment-failed"));
+    redirect(shiftUrl(id, NOT_PLACED[res.error]));
   }
 
   // Admin sees ALL comments (every visibility) per placement.
@@ -664,9 +679,11 @@ export default async function ShiftDetailPage({
     { kind: "client" as const, id: shift.clientId, name: client?.companyName ?? "de klant" },
     { kind: "all" as const, id, name: "iedereen op deze dienst" },
   ]);
-  let answer: Answer | null = shownAnswer(PAGE_ANSWERS, sp);
-  // The names behind it say who knows it: more exact than the shared sentence.
-  if (sp.ok === "cancelled" && newsInWords(news)) answer = { tone: "done", text: "Dienst geannuleerd." };
+  let answer: Answer | null = shownAnswer(
+    PAGE_ANSWERS,
+    // Cancelled while the page was open: that is what stood in the way.
+    cancelled && sp.err === "geblokkeerd" ? { err: "already-cancelled" } : sp,
+  );
   // It worked, and there is still somebody to call.
   if (answer?.tone === "done" && news.notTold.length > 0) answer = { ...answer, tone: "attention" };
 
@@ -684,7 +701,16 @@ export default async function ShiftDetailPage({
           )}
         </>
       }
-      actions={<StatusBadge status={shift.status} />}
+      actions={
+        <>
+          <StatusBadge status={shift.status} />
+          {shift.status !== "cancelled" && shift.status !== "completed" && (
+            <Link href={`/admin/business/shifts/${id}/bewerken`} className={btnSecondaryClass}>
+              Bewerken
+            </Link>
+          )}
+        </>
+      }
     >
       <p className="mt-2 text-sm text-ink-700">
         <Link
@@ -712,6 +738,15 @@ export default async function ShiftDetailPage({
         }
       />
 
+      {refused && (
+        <section className="mt-6 rounded-lg border border-ink-200 bg-white p-5">
+          <h2 className="font-ui text-[11px] uppercase tracking-[0.18em] text-burgundy">De chef die je wilt voorstellen</h2>
+          <div className="mt-3 flex flex-wrap items-center justify-between gap-3">
+            <ProposeChef chef={refused} check={checkOf(refused.chefId)} propose={propose} />
+          </div>
+        </section>
+      )}
+
       {/* Summary card */}
       <SummaryCard shift={shift} confirmedCount={confirmedCount} />
 
@@ -721,12 +756,14 @@ export default async function ShiftDetailPage({
       {/* Existing placements */}
       {existingPlacements.length > 0 && (
         <ExistingPlacements
+          shift={shift}
           existingPlacements={existingPlacements}
           commentsByPlacement={commentsByPlacement}
           setPlacementStatus={setPlacementStatus}
           propose={propose}
           checkOf={checkOf}
           chefValtUit={chefValtUit}
+          resendConfirmation={resendConfirmation}
           cards={placementCards}
           replyComment={replyComment}
           completePlacementAction={completePlacementAction}
@@ -749,30 +786,11 @@ export default async function ShiftDetailPage({
                 key={c.chefId}
                 className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-ink-200 bg-white p-3"
               >
-                <Link
-                  href={`/admin/business/chefs/${c.chefId}`}
-                  className="text-sm font-medium text-ink-900 hover:text-burgundy"
-                >
-                  {c.name}
-                </Link>
-                {checkOf(c.chefId).final ? (
-                  <NotPossible step="Voorstellen" blockers={checkOf(c.chefId).blockers} />
-                ) : checkOf(c.chefId).blockers.length > 0 ? (
-                  <OverrideDeployabilityBlock
-                    action={propose}
-                    hidden={{ chefId: c.chefId }}
-                    blockers={checkOf(c.chefId).blockers}
-                    heading="Voorstellen kan alleen met reden"
-                  />
-                ) : (
-                  <form action={propose}>
-                    <input type="hidden" name="chefId" value={c.chefId} />
-                    <button className="rounded-full bg-burgundy px-4 py-1.5 font-ui text-[10px] font-medium uppercase tracking-[0.15em] text-white hover:bg-burgundy/90">
-                      Voorstel
-                    </button>
-                  </form>
-                )}
-                <LetOp warnings={checkOf(c.chefId).warnings} />
+                <ProposeChef
+                  chef={c}
+                  check={listedAbove.has(c.chefId) ? null : checkOf(c.chefId)}
+                  propose={propose}
+                />
               </li>
             ))}
           </ul>
@@ -793,11 +811,10 @@ export default async function ShiftDetailPage({
           logContact={logContact}
           toggleClientChef={toggleClientChef}
           pairIntelByChef={pairIntelByChef}
-          deployByChef={deployByChef}
         />
       )}
 
-      {matches.length === 0 && existingPlacements.length === 0 && <EmptyState />}
+      {!cancelled && matches.length === 0 && existingPlacements.length === 0 && <EmptyState />}
 
       {withoutLevel.length > 0 ? (
         <p className="mt-4 rounded border border-amber-200 bg-amber-50 px-4 py-2 text-sm text-amber-800">
@@ -836,6 +853,47 @@ export default async function ShiftDetailPage({
   );
 }
 
+/** One chef by name, with the button or what stands in the way. `check` is null when the chef is on the shift already. */
+function ProposeChef({
+  chef,
+  check,
+  propose,
+}: {
+  chef: { chefId: string; name: string };
+  check: Verdict | null;
+  propose: (formData: FormData) => Promise<void>;
+}) {
+  return (
+    <>
+      <Link
+        href={`/admin/business/chefs/${chef.chefId}`}
+        className="text-sm font-medium text-ink-900 hover:text-burgundy"
+      >
+        {chef.name}
+      </Link>
+      {!check ? (
+        <p className="text-xs text-ink-500">Staat hierboven al bij deze dienst.</p>
+      ) : check.blockers.length > 0 ? (
+        <OverrideDeployabilityBlock
+          step="Voorstellen"
+          action={propose}
+          hidden={{ chefId: chef.chefId }}
+          blockers={check.blockers}
+          final={check.final}
+        />
+      ) : (
+        <form action={propose}>
+          <input type="hidden" name="chefId" value={chef.chefId} />
+          <button className="rounded-full bg-burgundy px-4 py-1.5 font-ui text-[10px] font-medium uppercase tracking-[0.15em] text-white hover:bg-burgundy/90">
+            Voorstel
+          </button>
+        </form>
+      )}
+      {check && <LetOp warnings={check.warnings} />}
+    </>
+  );
+}
+
 const findReplacement = (shiftId: string) => `/admin/business?drawer=open-shift&shiftId=${shiftId}`;
 
 const NOT_CANCELLED = {
@@ -844,6 +902,13 @@ const NOT_CANCELLED = {
   completed: "cancel-completed",
   "has-hours": "cancel-has-hours",
 } as const satisfies Record<CancelShiftRefusal, PageAnswerCode>;
+
+const NOT_PLACED = {
+  empty: "comment-empty",
+  "too-long": "comment-long",
+  repeated: "comment-twice",
+  "insert-failed": "comment-failed",
+} as const satisfies Record<string, PageAnswerCode>;
 
 function CancelShiftSection({
   cancelShift,

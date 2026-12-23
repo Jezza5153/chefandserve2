@@ -20,7 +20,7 @@
 import { and, eq, gt, inArray, lt, ne, sql } from "drizzle-orm";
 
 import { chefAvailability, chefs, clients, placements, shifts } from "@/lib/db/schema";
-import { db } from "@/lib/db/client";
+import type { db } from "@/lib/db/client";
 import type { TxConn } from "@/lib/db/tx";
 import { assertChefsDeployable } from "@/lib/domain/chef-deployability-gate";
 import { meetsLevel } from "@/lib/domain/chef-level";
@@ -42,7 +42,7 @@ export type FindingKind =
   | "level"
   /** Papers or status, behind COMPLIANCE_HARDGATE_ENABLED. */
   | "papers"
-  /** On the block list of the client, behind KLANT_BLACKLIST_GATE_ENABLED. */
+  /** On the block list of the client. Only a warning without KLANT_BLACKLIST_GATE_ENABLED. */
   | "client_blocked"
   | WorkingTimeFinding["kind"];
 
@@ -72,15 +72,29 @@ export const standsInTheWay = (f: Finding): boolean => f.weight !== "warn";
 /** A program that picks a chef leaves this one out. Nobody looks at what it chose before it is there. */
 export const programPassesOver = (f: Finding): boolean => standsInTheWay(f) || f.overLimit === true;
 
+/** `final`: no reason gets past it. */
+export type Verdict = { blockers: string[]; warnings: string[]; final: boolean };
+
 /** What the office may do with these findings, given the reason it wrote (`overrideReason`). */
-export function officeVerdict(findings: Finding[], reason: string | null) {
+export function officeVerdict(findings: Finding[], reason: string | null): Verdict & { refused: boolean } {
   const blocking = findings.filter(standsInTheWay);
+  const final = blocking.some((f) => f.weight === "stop");
   return {
-    refused: blocking.some((f) => f.weight === "stop") || (blocking.length > 0 && !reason),
+    refused: final || (blocking.length > 0 && !reason),
     blockers: blocking.map((f) => f.label),
     warnings: findings.filter((f) => !standsInTheWay(f)).map((f) => f.label),
+    final,
   };
 }
+
+const NO_REASON_HELPS = "Dit kan ook niet met een reden";
+
+/** For a route that only gets the words back of an answer "blocked": would a reason have helped? */
+export const reasonHelps = (blockers: string[]): boolean =>
+  !blockers.some((b) => b.endsWith(NO_REASON_HELPS)) && !shiftIsOff(blockers);
+
+/** Then another chef does not help either. */
+export const shiftIsOff = (blockers: string[]): boolean => blockers.includes("dienst is geannuleerd");
 
 /** The shortest reason that counts as one when the office goes against a check. */
 const OVERRIDE_MIN_REASON = 10;
@@ -282,13 +296,13 @@ export async function checkPlacements(
     const perChef = new Map<string, Finding[]>();
     for (const chefId of new Set(chefIds)) {
       const chef = people.find((p) => p.id === chefId);
-      const found: Finding[] = (papers?.get(chefId)?.blockers ?? []).map((label) => ({
-        kind: "papers",
-        weight: "reason",
-        label,
-      }));
-      if (blockList && shift.blockedChefIds?.includes(chefId)) {
-        found.push({ kind: "client_blocked", weight: "reason", label: CLIENT_BLOCKED });
+      const found: Finding[] = [];
+      const inOrder = papers?.get(chefId);
+      if (inOrder && !inOrder.deployable) {
+        found.push({ kind: "papers", weight: "reason", label: papersLabel(inOrder.blockers) });
+      }
+      if (shift.blockedChefIds?.includes(chefId)) {
+        found.push({ kind: "client_blocked", weight: blockList ? "reason" : "warn", label: CLIENT_BLOCKED });
       }
       const away = awayDays.find((a) => a.chefId === chefId && a.date.getTime() === day);
       if (away) found.push({ kind: "away", weight: "reason", label: awayLabel(away.source, shift.startsAt) });
@@ -309,7 +323,21 @@ export async function checkPlacements(
   return answer;
 }
 
-const CLIENT_BLOCKED = "door deze klant geblokkeerd";
+/** The words for a chef on the block list of the client, on every screen. */
+export const CLIENT_BLOCKED = "door deze klant geblokkeerd";
+
+/** Everything about papers and status in one line: a new chef misses about ten things. */
+function papersLabel(blockers: string[]): string {
+  const missing = blockers.filter((b) => b.startsWith(MISSING)).map((b) => b.slice(MISSING.length));
+  const parts = blockers
+    .filter((b) => !b.startsWith(MISSING))
+    .map((b) => (b.startsWith("ID") ? b : b.charAt(0).toLowerCase() + b.slice(1)));
+  if (missing.length > 0) parts.push(`ontbreekt: ${missing.join(", ")}`);
+  return `papieren of status niet in orde (${parts.join(", ")}): werk het chefprofiel bij of kies een andere chef`;
+}
+
+/** As `evaluateChefBlockers` writes it. */
+const MISSING = "Ontbreekt: ";
 
 function awayLabel(source: "chef" | "office" | "time_off", startsAt: Date): string {
   const day = formatDutchDay(startsAt);
@@ -336,25 +364,8 @@ function weighWorkingTime(f: WorkingTimeFinding, selfEmployed: boolean): Finding
   }
   const gate = env.WORKING_TIME_HARDGATE_ENABLED === "true";
   if (gate && overLimit) {
-    return { kind, weight: "stop", overLimit, label: `${label}. Dit kan ook niet met een reden` };
+    return { kind, weight: "stop", overLimit, label: `${label}. ${NO_REASON_HELPS}` };
   }
   const weight = gate && kind === "weekly_rest" ? "reason" : "warn";
   return overLimit ? { kind, weight, overLimit, label } : { kind, weight, label };
-}
-
-/* ----- the older questions ----------------------------------------------------- */
-
-const ABOUT_THE_CHEF: FindingKind[] = ["papers", "client_blocked", "away"];
-
-/**
- * What the office needs a reason for besides `placementBlocks`: papers and status, the client's
- * block list, and a day the chef is away. For the shift page and the confirm, which do not ask
- * `checkPlacement` yet. Uses `db`, so call it before a transaction.
- */
-export async function gateBlockers(shiftId: string, chefIds: string[]): Promise<Map<string, string[]>> {
-  const blockers = new Map(chefIds.map((id) => [id, [] as string[]]));
-  for (const [id, found] of await checkPlacement(db, shiftId, chefIds)) {
-    blockers.set(id, found.filter((f) => ABOUT_THE_CHEF.includes(f.kind)).map((f) => f.label));
-  }
-  return blockers;
 }

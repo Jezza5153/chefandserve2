@@ -5,14 +5,14 @@ import { and, asc, desc, eq, ne } from "drizzle-orm";
 
 import { db } from "@/lib/db/client";
 import { chefs, clients, placements, shiftHours, shifts } from "@/lib/db/schema";
-import { assertChefsDeployable } from "@/lib/domain/chef-deployability-gate";
+import { checkPlacements, officeVerdict } from "@/lib/domain/placement-guard";
 import { formatDutchDateTime } from "@/lib/dutch-time";
-import { env } from "@/lib/env";
 import { formatShiftRole } from "@/lib/labels";
 import { hasPermission, requireAuth } from "@/lib/permissions";
 import { whatsAppLink } from "@/lib/phone";
-import { OverrideDeployabilityBlock } from "@/components/OverrideDeployabilityBlock";
+import { LetOp, OverrideDeployabilityBlock } from "@/components/OverrideDeployabilityBlock";
 import { confirmFromDashboard, approveHoursFromDashboard } from "@/app/(admin)/admin/business/_actions";
+import { NotApprovedLine } from "./JustHappened";
 
 /** The aggregate-count signals open a queue: list the items + a per-row in-place action. */
 export type QueueKind = "accepted_unconfirmed" | "hours_to_approve" | "proposed_no_response";
@@ -33,6 +33,7 @@ async function AcceptedUnconfirmed({ mayPlan }: { mayPlan: boolean }) {
   const rows = await db
     .select({
       placementId: placements.id,
+      shiftId: placements.shiftId,
       chefId: placements.chefId,
       chefName: chefs.fullName,
       companyName: clients.companyName,
@@ -44,17 +45,14 @@ async function AcceptedUnconfirmed({ mayPlan }: { mayPlan: boolean }) {
     .leftJoin(clients, eq(clients.id, shifts.clientId))
     .leftJoin(chefs, eq(chefs.id, placements.chefId))
     .where(and(eq(placements.status, "accepted"), ne(shifts.status, "cancelled")))
-    .orderBy(asc(shifts.startsAt))
+    .orderBy(asc(shifts.startsAt), asc(chefs.fullName), asc(placements.id))
     .limit(LIMIT);
 
   if (rows.length === 0) return <Empty>Niets meer te bevestigen — alles is rond.</Empty>;
 
-  // P3a-2: per-row deployability (flag-gated, one batched read). Blocked chefs can't be
-  // confirmed one-click → the override-with-reason panel replaces the Bevestig button.
-  const gateByChef =
-    mayPlan && env.COMPLIANCE_HARDGATE_ENABLED === "true"
-      ? await assertChefsDeployable(rows.map((r) => r.chefId).filter((id): id is string => Boolean(id)))
-      : new Map();
+  const found = mayPlan
+    ? await checkPlacements(db, rows.map((r) => r.shiftId), rows.map((r) => r.chefId))
+    : null;
 
   return (
     <Wrap
@@ -66,20 +64,27 @@ async function AcceptedUnconfirmed({ mayPlan }: { mayPlan: boolean }) {
     >
       {rows.map((r) => {
         const sub = `${r.companyName ?? "Klant"} · ${formatShiftRole(r.roleNeeded)} · ${dateLabel(r.startsAt)}`;
-        const gate = r.chefId ? gateByChef.get(r.chefId) : undefined;
-        if (gate && !gate.deployable) {
+        const { blockers, warnings, final } = officeVerdict(found?.get(r.shiftId)?.get(r.chefId) ?? [], null);
+        if (blockers.length > 0) {
           return (
             <li key={r.placementId} className="rounded-lg border border-ink-200 bg-white p-3">
               <p className="truncate font-serif text-sm text-ink-900">{r.chefName ?? "Chef"}</p>
               <p className="truncate text-xs text-ink-500">{sub}</p>
+              <LetOp warnings={warnings} />
               <div className="mt-2">
-                <OverrideDeployabilityBlock action={confirmFromDashboard} hidden={{ placementId: r.placementId }} blockers={gate.blockers} cta="Bevestig" />
+                <OverrideDeployabilityBlock
+                  step="Bevestigen"
+                  action={confirmFromDashboard}
+                  hidden={{ placementId: r.placementId }}
+                  blockers={blockers}
+                  final={final}
+                />
               </div>
             </li>
           );
         }
         return (
-          <Row key={r.placementId} title={r.chefName ?? "Chef"} sub={sub}>
+          <Row key={r.placementId} title={r.chefName ?? "Chef"} sub={sub} note={<LetOp warnings={warnings} />}>
             {mayPlan && (
               <form action={confirmFromDashboard}>
                 <input type="hidden" name="placementId" value={r.placementId} />
@@ -107,7 +112,7 @@ async function HoursToApprove({ mayApprove }: { mayApprove: boolean }) {
     .leftJoin(chefs, eq(chefs.id, shiftHours.chefId))
     .leftJoin(clients, eq(clients.id, shiftHours.clientId))
     .where(eq(shiftHours.status, "client_signed"))
-    .orderBy(asc(shiftHours.startedAt))
+    .orderBy(asc(shiftHours.startedAt), asc(shiftHours.id))
     .limit(LIMIT);
 
   if (rows.length === 0) return <Empty>Geen urenbriefjes te keuren.</Empty>;
@@ -118,6 +123,14 @@ async function HoursToApprove({ mayApprove }: { mayApprove: boolean }) {
         mayApprove
           ? "Klant heeft getekend — keur de uren zodat ze de loonadministratie in kunnen."
           : "Klant heeft getekend. Een collega die uren mag goedkeuren is aan zet."
+      }
+      note={
+        <NotApprovedLine
+          rows={rows.map((r) => ({
+            id: r.hoursId,
+            whose: `${r.chefName ?? "de chef"} bij ${r.companyName ?? "de klant"} (${dateLabel(r.startedAt)})`,
+          }))}
+        />
       }
     >
       {rows.map((r) => (
@@ -158,7 +171,7 @@ async function ProposedNoResponse({ mayPlan }: { mayPlan: boolean }) {
     .leftJoin(clients, eq(clients.id, shifts.clientId))
     .leftJoin(chefs, eq(chefs.id, placements.chefId))
     .where(and(eq(placements.status, "proposed"), ne(shifts.status, "cancelled")))
-    .orderBy(desc(placements.proposedAt))
+    .orderBy(desc(placements.proposedAt), asc(placements.id))
     .limit(LIMIT);
 
   if (rows.length === 0) return <Empty>Geen openstaande voorstellen.</Empty>;
@@ -236,20 +249,32 @@ async function ProposedNoResponse({ mayPlan }: { mayPlan: boolean }) {
 }
 
 /* ---- presentational ---- */
-function Wrap({ intro, children }: { intro: string; children: React.ReactNode }) {
+function Wrap({ intro, note, children }: { intro: string; note?: React.ReactNode; children: React.ReactNode }) {
   return (
     <div className="space-y-2">
+      {note}
       <p className="text-xs text-ink-500">{intro}</p>
       <ul className="space-y-2">{children}</ul>
     </div>
   );
 }
-function Row({ title, sub, children }: { title: string; sub: string; children: React.ReactNode }) {
+function Row({
+  title,
+  sub,
+  note,
+  children,
+}: {
+  title: string;
+  sub: string;
+  note?: React.ReactNode;
+  children: React.ReactNode;
+}) {
   return (
     <li className="flex items-center justify-between gap-3 rounded-lg border border-ink-200 bg-white p-3">
       <div className="min-w-0 flex-1">
         <p className="truncate font-serif text-sm text-ink-900">{title}</p>
         <p className="truncate text-xs text-ink-500">{sub}</p>
+        {note}
       </div>
       {children}
     </li>

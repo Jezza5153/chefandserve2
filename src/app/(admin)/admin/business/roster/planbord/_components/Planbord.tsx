@@ -27,6 +27,7 @@ import { useRouter } from "next/navigation";
 import { useMemo, useState, useTransition } from "react";
 
 import { Icon } from "@/components/admin/icons";
+import type { MatchVerdict } from "@/lib/domain/match-verdict";
 import { formatDutchDay, formatDutchTime } from "@/lib/dutch-time";
 import { namedRows, passedOverText } from "@/lib/publish-skip-label";
 import {
@@ -40,7 +41,16 @@ import {
   removeDraftAction,
 } from "../actions";
 
-export type PlanbordSlot = { placementId: string; chefId: string; chefName: string; status: string; matchScore: number | null };
+export type PlanbordSlot = {
+  placementId: string;
+  chefId: string;
+  chefName: string;
+  status: string;
+  matchScore: number | null;
+  /** Of a concept: why it will not be published like this, and what to know about it. */
+  blockers: string[];
+  warnings: string[];
+};
 export type PlanbordShift = {
   id: string;
   companyName: string;
@@ -66,7 +76,7 @@ type ShiftMatch = {
   fullName: string;
   score: number;
   reason: string | null;
-  warning: string | null;
+  check: MatchVerdict;
   travelKm: number | null;
   marginCents: number | null;
   marginTone: MarginTone | null;
@@ -77,7 +87,7 @@ type ShiftMatch = {
 type RailChef = PlanbordChef & {
   score?: number;
   reason?: string | null;
-  warning?: string | null;
+  check?: MatchVerdict;
   travelKm?: number | null;
   marginCents?: number | null;
   marginTone?: MarginTone | null;
@@ -99,6 +109,11 @@ const SLOT_META: Record<string, { label: string; cls: string }> = {
   confirmed: { label: "Bevestigd", cls: "bg-emerald-100 text-emerald-700" },
   completed: { label: "Gewerkt", cls: "bg-bg-gray text-ink-600" },
 };
+
+/** What a check found, as sentences. The message after dragging and the card of a concept use them. */
+const foundText = (lead: string, found: string[]) => (found.length > 0 ? [`${lead}: ${found.join("; ")}.`] : []);
+const NOT_PUBLISHED = "Zo wordt dit niet gepubliceerd";
+const SEE_SHIFT = " Op de dienstpagina zie je wat je per chef kunt doen.";
 
 export function Planbord({
   weekDays,
@@ -204,7 +219,8 @@ export function Planbord({
     const chefId = String(e.active.id);
     const shiftId = String(e.over.id);
     const match = matches?.find((m) => m.chefId === chefId);
-    if (match?.warning && !window.confirm(`${match.fullName}: ${match.warning}.\n\nToch als concept plaatsen?`)) return;
+    const doubts = match ? [...match.check.blockers, ...match.check.warnings, ...match.check.remarks] : [];
+    if (match && doubts.length > 0 && !window.confirm(`${match.fullName}: ${doubts.join("; ")}.\n\nToch als concept plaatsen?`)) return;
     startTransition(async () => {
       const res = await draftChefAction({ shiftId, chefId, ...(match ? { matchScore: match.score } : {}) });
       const name = chef?.fullName ?? "Chef";
@@ -212,10 +228,7 @@ export function Planbord({
       if (res.status === "shift_cancelled") setMsg("Deze dienst is geannuleerd.");
       if (res.status === "refused") setMsg(`${name} is niet geplaatst: ${res.blockers.join("; ")}.`);
       if (res.status === "draft") {
-        const parts = [
-          res.blockers.length > 0 ? `Zo wordt dit niet gepubliceerd: ${res.blockers.join("; ")}.` : "",
-          res.warnings.length > 0 ? `Let op: ${res.warnings.join("; ")}.` : "",
-        ].filter(Boolean);
+        const parts = [...foundText(NOT_PUBLISHED, res.blockers), ...foundText("Let op", res.warnings)];
         setMsg(parts.length > 0 ? `${name} staat als concept. ${parts.join(" ")}` : null);
       }
       router.refresh();
@@ -243,6 +256,7 @@ export function Planbord({
           ? "Geen concepten om te publiceren."
           : `${res.published} van ${res.total} gepubliceerd${res.published > 0 ? " — chefs en klanten zijn bericht" : ""}.` +
               namedRows(res.skipped, "overgeslagen") +
+              (res.skipped.length > 0 ? SEE_SHIFT : "") +
               namedRows(res.warned, "met een let-op"),
       );
       router.refresh();
@@ -262,7 +276,9 @@ export function Planbord({
         res.total === 0
           ? "Geen geaccepteerde plaatsingen om te bevestigen."
           : `${res.confirmed} plaatsing${res.confirmed === 1 ? "" : "en"} bevestigd${res.confirmed > 0 ? " — chefs en klanten zijn bericht" : ""}.` +
-              namedRows(res.skipped, "niet bevestigd"),
+              namedRows(res.skipped, "niet bevestigd") +
+              (res.skipped.length > 0 ? SEE_SHIFT : "") +
+              namedRows(res.warned, "met een let-op"),
       );
       router.refresh();
     });
@@ -331,7 +347,7 @@ export function Planbord({
             city: c?.city ?? null,
             score: m.score,
             reason: m.reason,
-            warning: m.warning,
+            check: m.check,
             travelKm: m.travelKm,
             marginCents: m.marginCents,
             marginTone: m.marginTone,
@@ -700,7 +716,17 @@ function ChefCard({ chef }: { chef: RailChef }) {
           .join(" · ") || "—"}
       </p>
       {chef.reason && <p className="truncate text-[10px] text-emerald-700">✓ {chef.reason}</p>}
-      {chef.warning && <p className="truncate text-[10px] text-amber-700">⚠ {chef.warning}</p>}
+      {chef.check && (
+        <>
+          {foundText("Staat in de weg", chef.check.blockers).map((t) => (
+            <p key={t} className="break-words text-[10px] text-red-700">{t}</p>
+          ))}
+          {foundText("Let op", chef.check.warnings).map((t) => (
+            <p key={t} className="break-words text-[10px] text-amber-800">{t}</p>
+          ))}
+          {chef.check.remarks[0] && <p className="truncate text-[10px] text-amber-700">⚠ {chef.check.remarks[0]}</p>}
+        </>
+      )}
       {(chef.workedHere ?? 0) > 0 || chef.isFavorite ? (
         <p className="truncate text-[10px] font-medium text-burgundy">
           {[
@@ -760,26 +786,36 @@ function ShiftCard({
         {shift.slots.map((sl) => {
           const meta = SLOT_META[sl.status] ?? { label: sl.status, cls: "bg-bg-gray text-ink-600" };
           return (
-            <div
-              key={sl.placementId}
-              className={`flex items-center justify-between gap-1 rounded px-1.5 py-0.5 ${meta.cls}`}
-            >
-              <span className="truncate font-ui text-[10px] font-medium">
-                {sl.chefName}
-                {sl.status === "draft" && sl.matchScore != null ? ` · ${sl.matchScore}` : ""}
-              </span>
-              {sl.status === "draft" ? (
-                <button
-                  onClick={() => onRemoveDraft(sl.placementId)}
-                  disabled={disabled}
-                  title="Concept verwijderen"
-                  className="shrink-0 opacity-60 hover:opacity-100 disabled:opacity-30"
-                >
-                  ✕
-                </button>
-              ) : (
-                <span className="shrink-0 text-[8px] uppercase tracking-wide opacity-70">{meta.label}</span>
-              )}
+            <div key={sl.placementId} className={`rounded px-1.5 py-0.5 ${meta.cls}`}>
+              <div className="flex items-center justify-between gap-1">
+                <span className="truncate font-ui text-[10px] font-medium">
+                  {sl.chefName}
+                  {sl.status === "draft" && sl.matchScore != null ? ` · ${sl.matchScore}` : ""}
+                </span>
+                {sl.status === "draft" ? (
+                  <button
+                    onClick={() => onRemoveDraft(sl.placementId)}
+                    disabled={disabled}
+                    title="Concept verwijderen"
+                    className="shrink-0 opacity-60 hover:opacity-100 disabled:opacity-30"
+                  >
+                    ✕
+                  </button>
+                ) : (
+                  <span className="shrink-0 text-[8px] uppercase tracking-wide opacity-70">{meta.label}</span>
+                )}
+              </div>
+              {foundText(NOT_PUBLISHED, sl.blockers).map((t) => (
+                <p key={t} className="break-words text-[10px] text-red-700">
+                  {t}{" "}
+                  <Link href={`/admin/business/shifts/${shift.id}`} className="font-medium underline">
+                    Open de dienst
+                  </Link>
+                </p>
+              ))}
+              {foundText("Let op", sl.warnings).map((t) => (
+                <p key={t} className="break-words text-[10px]">{t}</p>
+              ))}
             </div>
           );
         })}

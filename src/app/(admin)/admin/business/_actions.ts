@@ -9,6 +9,7 @@
  * Mirrors the planner page's inline actions (proposeFromCockpit/confirmFromCockpit).
  */
 
+import { eq } from "drizzle-orm";
 import { redirect } from "next/navigation";
 
 import { requirePermission } from "@/lib/permissions";
@@ -17,9 +18,11 @@ import { transitionPlacement } from "@/lib/domain/placement-transition";
 import { resolveEscalation, standDown } from "@/lib/domain/emergencies";
 import { approveHoursRow } from "@/lib/domain/hours";
 import { db } from "@/lib/db/client";
-import { contactLogs, dashboardSignalState } from "@/lib/db/schema";
+import { contactLogs, dashboardSignalState, shiftHours } from "@/lib/db/schema";
 import { recordAuditFromRequest } from "@/lib/audit";
 import { userSignalKey } from "@/lib/domain/dashboard-signal-state";
+
+import { refusedUrl } from "./shifts/[id]/shift-page-answers";
 
 /** P4b: mark an open escalation resolved (handled — e.g. a replacement confirmed). The
  *  actor is auth-resolved (never form data); the domain fn audits + atomically guards. */
@@ -53,8 +56,7 @@ export async function proposeFromDashboard(formData: FormData) {
   if (!shiftId || !chefId) throw new Error("shiftId/chefId ontbreekt");
 
   // P3a compliance override: a human may propose a blocked chef WITH a reason. The
-  // actor is auth-resolved (session.user.id) — NEVER the form. Absent reason → the
-  // domain gate blocks and we flash "geblokkeerd" so the override panel re-renders.
+  // actor is auth-resolved (session.user.id) — NEVER the form.
   const overrideReason = String(formData.get("overrideReason") ?? "").trim();
   const override = overrideReason ? { overriddenBy: session.user.id, reason: overrideReason } : undefined;
   // P3c-2 margin override (auth-resolved actor, never form data).
@@ -62,9 +64,7 @@ export async function proposeFromDashboard(formData: FormData) {
   const marginOverride = marginReason ? { overriddenBy: session.user.id, reason: marginReason } : undefined;
 
   const res = await proposePlacement(shiftId, chefId, { proposedBy: session.user.id, matchScore, override, marginOverride });
-  if (res.status === "blocked") {
-    redirect("/admin/business?done=geblokkeerd");
-  }
+  if (res.status === "blocked") redirect(refusedUrl(shiftId, chefId));
   redirect(`/admin/business?done=${res.status === "already_proposed" ? "al-voorgesteld" : "voorstel"}`);
 }
 
@@ -87,7 +87,7 @@ export async function confirmFromDashboard(formData: FormData) {
     override,
   });
   if (!res.ok && res.reason === "blocked") {
-    redirect("/admin/business?done=geblokkeerd");
+    redirect("/admin/business?drawer=queue&kind=accepted_unconfirmed&done=geblokkeerd");
   }
   redirect(`/admin/business?done=${res.ok && res.changed ? "bevestigd" : "niet-bevestigd"}`);
 }
@@ -98,7 +98,14 @@ export async function approveHoursFromDashboard(formData: FormData) {
   const hoursId = String(formData.get("hoursId") ?? "").trim();
   if (!hoursId) throw new Error("hoursId ontbreekt");
 
-  const res = await approveHoursRow({ hoursId, approverUserId: session.user.id });
+  const res = await approveHoursRow({ hoursId, approverUserId: session.user.id }).catch(async (e: unknown) => {
+    console.error("[dashboard] approving hours failed:", hoursId, e);
+    // It can also break off after the approval, while the messages go out.
+    const [row] = await db.select({ status: shiftHours.status }).from(shiftHours).where(eq(shiftHours.id, hoursId));
+    return row?.status === "admin_approved" ? { ok: true as const } : null;
+  });
+  // The queue names whose hours these are.
+  if (!res) redirect(`/admin/business?drawer=queue&kind=hours_to_approve&failed=${encodeURIComponent(hoursId)}`);
   redirect(`/admin/business?done=${res.ok ? "uren-goedgekeurd" : res.reason === "no_rate" ? "uren-geen-tarief" : "uren-veranderd"}`);
 }
 

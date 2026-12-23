@@ -81,7 +81,7 @@ export const rosterPublish = defineTool({
   describeAction: (input) => {
     const p = input.period ?? "this_week";
     const nl = p === "next_week" ? "volgende week" : p === "this_month" ? "deze maand" : "deze week";
-    return `Concept-rooster voor ${nl} publiceren — chefs krijgen een uitnodiging en klanten zien hun rooster.`;
+    return `Concept-rooster voor ${nl} publiceren — chefs krijgen een uitnodiging en klanten zien welke chefs zijn voorgesteld.`;
   },
   run: async (input, ctx) => {
     const period = input.period ?? "this_week";

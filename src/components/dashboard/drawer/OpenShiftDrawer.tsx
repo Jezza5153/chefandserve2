@@ -10,7 +10,7 @@ import {
 } from "@/lib/domain/proposal-wait";
 import { formatDutchDay, formatDutchTime } from "@/lib/dutch-time";
 import { shiftOpsStatus, type OpsTone } from "@/lib/shift-ops-status";
-import { assertChefsDeployable, type DeployabilityGate } from "@/lib/domain/chef-deployability-gate";
+import { matchVerdict } from "@/lib/domain/match-verdict";
 import { estimateTravel, estimateMargin, eur, type MarginEstimate, type TransportMode } from "@/lib/domain/travel";
 import { summarizeFillBlockers } from "@/lib/domain/fill-blockers";
 import { env } from "@/lib/env";
@@ -18,9 +18,10 @@ import { assistantReady } from "@/lib/ai/read-model/assistant-ready";
 import { formatShiftRole } from "@/lib/labels";
 import { hasPermission, requireAuth } from "@/lib/permissions";
 import { whatsAppLink } from "@/lib/phone";
-import { OverrideDeployabilityBlock } from "@/components/OverrideDeployabilityBlock";
+import { LetOp, OverrideDeployabilityBlock } from "@/components/OverrideDeployabilityBlock";
 import { AiQuickAsk } from "@/components/ai/AiQuickAsk";
 import { proposeFromDashboard, logChefContactFromDashboard } from "@/app/(admin)/admin/business/_actions";
+import { ToldLine } from "./JustHappened";
 
 /**
  * "Vul deze dienst" — the lean fill view for an open/critical/underfilled shift.
@@ -41,6 +42,7 @@ export async function OpenShiftDrawer({ shiftId }: { shiftId: string }) {
       headcount: shifts.headcount,
       city: shifts.city,
       status: shifts.status,
+      clientId: shifts.clientId,
       companyName: clients.companyName,
       // P3c margin guard inputs (only read when MATCHING_MARGIN_GUARD_ENABLED).
       clientRateCents: shifts.clientRateCents,
@@ -107,13 +109,15 @@ export async function OpenShiftDrawer({ shiftId }: { shiftId: string }) {
     thresholdMin: noResponseThresholdMin(hoursToStart),
   });
 
-  const matches = await findMatchesForShift(shiftId, { limit: 6 });
-  // P3a: per-candidate deployability (flag-gated, one batched read). When off the Map is
-  // empty → every chef renders the normal one-click propose, behaviour unchanged.
-  const gateByChef: Map<string, DeployabilityGate> =
-    env.COMPLIANCE_HARDGATE_ENABLED === "true"
-      ? await assertChefsDeployable(matches.map((m) => m.chef.id))
-      : new Map();
+  // Who can have heard that a chef dropped out: the client, and everybody who was on the shift.
+  const onShift = await db
+    .select({ id: placements.id, name: chefs.fullName })
+    .from(placements)
+    .innerJoin(chefs, eq(chefs.id, placements.chefId))
+    .where(eq(placements.shiftId, shiftId))
+    .orderBy(chefs.fullName, placements.id);
+
+  const matches = (await findMatchesForShift(shiftId, { limit: 6 })).map((m) => ({ ...m, check: matchVerdict(m) }));
   const startTxt = startLabel(shift.startsAt, shift.endsAt);
 
   // P3c margin guard (flag-gated): per-candidate tariefmarge minus travel surfaced
@@ -148,20 +152,21 @@ export async function OpenShiftDrawer({ shiftId }: { shiftId: string }) {
   }
 
   // P3 blocker explanation: WHY is a shift WITH candidates still hard to fill? Aggregates
-  // the gate signals the drawer already computed (P3a compliance · P3c margin) + the
-  // matching travel/klant-block warnings. Rich when the matching flags are on; empty when
+  // the signals the drawer already has (the check · P3c margin) + the travel warning of
+  // matching. Rich when the matching flags are on; empty when
   // the candidates are simply fine (then the shift is just open, no blocker line).
   const fillBlockers = summarizeFillBlockers(
     matches.map((m) => ({
-      complianceBlocked: gateByChef.get(m.chef.id)?.deployable === false,
+      complianceBlocked: m.findings.some((f) => f.kind === "papers"),
       marginNegative: marginByChef.get(m.chef.id)?.tone === "negative",
       outOfRadius: m.warnings.some((w) => w.startsWith("Buiten reisafstand")),
-      klantBlocked: m.warnings.includes("door klant geblokkeerd"),
+      klantBlocked: m.findings.some((f) => f.kind === "client_blocked"),
     })),
   );
 
   return (
     <div className="space-y-4">
+      <ToldLine people={[...onShift, { id: shift.clientId, name: shift.companyName ?? "de klant" }]} />
       {/* Header / context */}
       <div className="rounded-lg border border-ink-200 bg-white p-4">
         <p className="font-serif text-base text-ink-900">{shift.companyName ?? "Onbekende klant"}</p>
@@ -288,19 +293,19 @@ export async function OpenShiftDrawer({ shiftId }: { shiftId: string }) {
                       ))}
                     </ul>
                   )}
-                  {m.warnings.length > 0 && (
+                  {m.check.remarks.length > 0 && (
                     <ul className="mt-1 flex flex-wrap gap-1">
-                      {m.warnings.slice(0, 3).map((w) => (
+                      {m.check.remarks.slice(0, 3).map((w) => (
                         <li key={w} className="rounded bg-amber-50 px-1.5 py-0.5 text-[10px] text-amber-700">⚠ {w}</li>
                       ))}
                     </ul>
                   )}
+                  <LetOp warnings={m.check.warnings} />
                 </div>
-                {/* Blocked (P3a/klant-blacklist) or negative-margin (P3c-2) chefs lose the
-                    one-click button → the matching override-with-reason panel renders below. */}
+                {/* A chef with something in the way or a negative margin (P3c-2) loses the
+                    one-click button → the panel with a reason renders below. */}
                 {!mayPlan ||
-                gateByChef.get(m.chef.id)?.deployable === false ||
-                m.warnings.includes("door klant geblokkeerd") ||
+                m.check.blockers.length > 0 ||
                 marginByChef.get(m.chef.id)?.tone === "negative" ? null : (
                   <form action={proposeFromDashboard}>
                     <input type="hidden" name="shiftId" value={shift.id} />
@@ -316,38 +321,30 @@ export async function OpenShiftDrawer({ shiftId }: { shiftId: string }) {
                 )}
               </div>
 
-              {/* Hard-gates (P3a compliance + klant-blacklist): blocked chef → red blocker
-                  chips + override-with-reason. One merged panel; the reason posts as
-                  overrideReason, which is what BOTH gates in proposePlacement read. */}
-              {mayPlan && (gateByChef.get(m.chef.id)?.deployable === false ||
-                m.warnings.includes("door klant geblokkeerd")) && (
+              {m.check.blockers.length > 0 && (
                 <div className="mt-2">
                   <OverrideDeployabilityBlock
-                    action={proposeFromDashboard}
+                    step="Voorstellen"
+                    action={mayPlan ? proposeFromDashboard : undefined}
                     hidden={{ shiftId: shift.id, chefId: m.chef.id, matchScore: m.score }}
-                    blockers={[
-                      ...(gateByChef.get(m.chef.id)?.deployable === false ? gateByChef.get(m.chef.id)!.blockers : []),
-                      ...(m.warnings.includes("door klant geblokkeerd") ? ["door deze klant geblokkeerd"] : []),
-                    ]}
-                    cta="Stel voor"
+                    blockers={m.check.blockers}
+                    final={m.check.final}
                   />
                 </div>
               )}
 
-              {/* P3c-2 margin guard: negative-margin candidate (not gate-blocked) → justify
-                  the deliberate loss with a reason (audited placements.margin_override).
-                  A gate-blocked chef gets the gate panel above instead — its overrideReason
-                  is the field the hard-gates actually read (marginOverrideReason is not). */}
+              {/* P3c-2 margin guard: negative-margin candidate with nothing else in the way →
+                  justify the deliberate loss with a reason (audited placements.margin_override).
+                  Otherwise the panel above: the check only reads its overrideReason. */}
               {mayPlan &&
-                gateByChef.get(m.chef.id)?.deployable !== false &&
-                !m.warnings.includes("door klant geblokkeerd") &&
+                m.check.blockers.length === 0 &&
                 marginByChef.get(m.chef.id)?.tone === "negative" && (
                   <div className="mt-2">
                     <OverrideDeployabilityBlock
                       action={proposeFromDashboard}
                       hidden={{ shiftId: shift.id, chefId: m.chef.id, matchScore: m.score }}
+                      step="Voorstellen"
                       blockers={[marginText(marginByChef.get(m.chef.id)!)]}
-                      cta="Stel voor"
                       heading="Tariefmarge negatief — toch voorstellen met reden"
                       reasonField="marginOverrideReason"
                       placeholder="Bijv. ‘sleutelklant, accepteren we dit deze keer’"

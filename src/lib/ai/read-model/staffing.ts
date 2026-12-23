@@ -9,6 +9,7 @@ import { and, desc, eq, inArray, isNull, sql } from "drizzle-orm";
 import { chefsOfPlacements, clientsOfShifts } from "@/lib/ai/read-model/ids";
 import { db } from "@/lib/db/client";
 import { chefAvailability, chefs, clients, placements, shifts } from "@/lib/db/schema";
+import { matchVerdict } from "@/lib/domain/match-verdict";
 import {
   findMatchesForShift,
   scoreChefForShift,
@@ -19,7 +20,8 @@ import { estimateMargin } from "@/lib/domain/travel";
 import { getMoneyAssumptions } from "@/lib/business-settings";
 import { formatChefRole, formatShiftRole } from "@/lib/labels";
 
-function shapeMatch(m: MatchResult) {
+function shapeMatch(m: Pick<MatchResult, "chef" | "score" | "reasons" | "warnings" | "findings">) {
+  const check = matchVerdict(m);
   return {
     chefId: m.chef.id,
     chefName: m.chef.fullName,
@@ -33,7 +35,8 @@ function shapeMatch(m: MatchResult) {
     phone: m.chef.phone,
     score: m.score,
     reasons: m.reasons,
-    warnings: m.warnings,
+    // The same words as on the screens, each once, the heaviest first.
+    warnings: [...check.blockers.map((b) => `Staat in de weg: ${b}`), ...check.warnings, ...check.remarks],
   };
 }
 
@@ -280,7 +283,8 @@ export async function matchChefsToRequirement(req: ChefRequirement): Promise<{
   const candidates = await db
     .select()
     .from(chefs)
-    .where(and(isNull(chefs.deletedAt), sql`${chefs.status} in ('active', 'onboarding')`));
+    .where(and(isNull(chefs.deletedAt), sql`${chefs.status} in ('active', 'onboarding')`))
+    .orderBy(chefs.fullName, chefs.id);
   if (candidates.length === 0) {
     return { matches: [], nearMisses: [], notes: ["Er zijn geen inzetbare chefs in het bestand."] };
   }
@@ -395,7 +399,8 @@ export async function matchChefsToRequirement(req: ChefRequirement): Promise<{
   }
 
   return {
-    matches: scored.slice(0, limit).map((m) => shapeMatch({ chef: m.chef, score: m.score, reasons: m.reasons, warnings: m.warnings } as MatchResult)),
+    // Without a shift there is nothing to check: what is known about the day stands above.
+    matches: scored.slice(0, limit).map((m) => shapeMatch({ ...m, findings: [] })),
     nearMisses: nearMisses.slice(0, 12),
     notes,
   };

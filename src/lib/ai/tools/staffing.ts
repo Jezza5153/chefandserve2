@@ -51,7 +51,7 @@ export const shiftsSuggestChefs = defineTool({
       summary:
         matches.length === 0
           ? "Geen passende chefs gevonden voor deze dienst."
-          : `${matches.length} chef(s) voorgesteld — beste: ${matches[0].chefName} (score ${matches[0].score}).`,
+          : `${matches.length} passende chef(s) gevonden, nog niemand voorgesteld. Beste: ${matches[0].chefName} (score ${matches[0].score}).`,
     };
   },
 });

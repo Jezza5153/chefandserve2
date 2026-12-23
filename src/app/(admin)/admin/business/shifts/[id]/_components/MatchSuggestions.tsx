@@ -9,11 +9,11 @@ import {
   type CandidateSignals,
 } from "@/lib/domain/staffing-intelligence";
 import type { MatchResult } from "@/lib/domain/matching";
-import type { DeployabilityGate } from "@/lib/domain/chef-deployability-gate";
+import { matchVerdict } from "@/lib/domain/match-verdict";
 import type { Chef, Shift } from "@/lib/db/schema";
 import { formatChefRole } from "@/lib/labels";
 import { whatsAppLink } from "@/lib/phone";
-import { OverrideDeployabilityBlock } from "@/components/OverrideDeployabilityBlock";
+import { LetOp, OverrideDeployabilityBlock } from "@/components/OverrideDeployabilityBlock";
 
 type TravelMargin = { t: TravelEstimate; margin: MarginEstimate } | null;
 
@@ -47,7 +47,6 @@ export function MatchSuggestions({
   logContact,
   toggleClientChef,
   pairIntelByChef,
-  deployByChef,
 }: {
   matches: MatchResult[];
   rankedMatches: MatchResult[];
@@ -60,8 +59,6 @@ export function MatchSuggestions({
   logContact: (formData: FormData) => Promise<void>;
   toggleClientChef: (formData: FormData) => Promise<void>;
   pairIntelByChef: Map<string, PairIntelBadge>;
-  /** P3a compliance gate per chef (flag-gated; empty Map when off → no change). */
-  deployByChef?: Map<string, DeployabilityGate>;
 }) {
   return (
     <section className="mt-10">
@@ -80,16 +77,13 @@ export function MatchSuggestions({
           const conf = getMatchConfidenceLabel(sig);
           const expl = getChefMatchExplanation(sig);
           const badges = getChefCandidateBadges(sig);
-          const allWarnings = [...new Set([...m.warnings, ...expl.warnings])];
+          const { blockers, warnings, final, remarks } = matchVerdict(m, expl.warnings);
           const gapReasons =
             idx > 0 && topSignals && !sig.isBlocked
               ? getRankGapReasons(topSignals, sig)
               : [];
           const appHref = whatsAppLink(c?.phone);
           const tm = travelFor(m.chef.id);
-          // P3a compliance hard-gate (distinct from sig.isBlocked, which is klant-blocked).
-          const compGate = deployByChef?.get(m.chef.id);
-          const compBlocked = compGate?.deployable === false;
           return (
             <li
               key={m.chef.id}
@@ -164,13 +158,14 @@ export function MatchSuggestions({
                       ))}
                     </ul>
                   )}
-                  {allWarnings.length > 0 && (
+                  {remarks.length > 0 && (
                     <ul className="mt-1 flex flex-wrap gap-1">
-                      {allWarnings.map((w) => (
+                      {remarks.map((w) => (
                         <li key={w} className="rounded bg-amber-50 px-2 py-0.5 text-[10px] text-amber-700">⚠ {w}</li>
                       ))}
                     </ul>
                   )}
+                  <LetOp warnings={warnings} />
                   {expl.nextCheck.length > 0 && (
                     <p className="mt-1.5 text-[11px] text-ink-500">
                       <span className="font-medium text-ink-700">Checken:</span>{" "}
@@ -184,9 +179,7 @@ export function MatchSuggestions({
                     </p>
                   )}
                 </div>
-                {/* P3a/klant-blacklist: a blocked chef loses the one-click button → override
-                    panel below. sig.isBlocked = klant-blacklist; compBlocked = compliance. */}
-                {!compBlocked && !sig.isBlocked && (
+                {blockers.length === 0 && (
                   <form action={propose}>
                     <input type="hidden" name="chefId" value={m.chef.id} />
                     <input type="hidden" name="matchScore" value={m.score} />
@@ -197,17 +190,14 @@ export function MatchSuggestions({
                 )}
               </div>
 
-              {/* Hard-gates: blocked chef → red blocker chips + override-with-reason. One
-                  panel, merged blockers — the reason waives what is listed, nothing more. */}
-              {(compBlocked || sig.isBlocked) && (
+              {blockers.length > 0 && (
                 <div className="mt-3">
                   <OverrideDeployabilityBlock
+                    step="Voorstellen"
                     action={propose}
                     hidden={{ chefId: m.chef.id, matchScore: m.score }}
-                    blockers={[
-                      ...(compBlocked && compGate ? compGate.blockers : []),
-                      ...(sig.isBlocked ? ["door deze klant geblokkeerd"] : []),
-                    ]}
+                    blockers={blockers}
+                    final={final}
                   />
                 </div>
               )}
@@ -235,7 +225,7 @@ export function MatchSuggestions({
                   <select name="outcome" className="rounded border border-ink-200 bg-white px-2 py-1 text-[11px] text-ink-700">
                     <option value="spoken">Gesproken</option>
                     <option value="no_answer">Geen gehoor</option>
-                    <option value="callback_requested">Teruggebeld</option>
+                    <option value="callback_requested">Wil teruggebeld worden</option>
                     <option value="not_suitable">Niet passend</option>
                     <option value="note_only">Notitie</option>
                   </select>

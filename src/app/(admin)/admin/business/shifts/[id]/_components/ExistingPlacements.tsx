@@ -1,12 +1,15 @@
 import Link from "next/link";
 
 import { ChefCard } from "@/components/ChefCard";
+import { LetOp, OverrideDeployabilityBlock } from "@/components/OverrideDeployabilityBlock";
 import { fieldClass } from "@/components/forms/Fields";
 import type { ChefCardData } from "@/lib/domain/chef-cards";
 import { listVisibleComments } from "@/lib/domain/comments";
+import type { Verdict } from "@/lib/domain/placement-guard";
 import { formatChefRole, formatPlacementStatus } from "@/lib/labels";
-import type { Chef, Placement } from "@/lib/db/schema";
+import type { Chef, Placement, Shift } from "@/lib/db/schema";
 
+import { ClientConfirmation } from "./ClientConfirmation";
 import { SubmitOnce } from "./SubmitOnce";
 
 type PlacementComment = Awaited<ReturnType<typeof listVisibleComments>>[number];
@@ -19,6 +22,7 @@ type PlacementComment = Awaited<ReturnType<typeof listVisibleComments>>[number];
  * `{existingPlacements.length > 0 && (...)}` guard stays in the page.
  */
 export function ExistingPlacements({
+  shift,
   existingPlacements,
   commentsByPlacement,
   setPlacementStatus,
@@ -26,9 +30,11 @@ export function ExistingPlacements({
   replyComment,
   completePlacementAction,
   chefValtUit,
+  resendConfirmation,
   cards,
   checkOf,
 }: {
+  shift: Pick<Shift, "status" | "startsAt" | "clientRateCents">;
   existingPlacements: { placement: Placement; chef: Chef }[];
   commentsByPlacement: Map<string, PlacementComment[]>;
   setPlacementStatus: (formData: FormData) => Promise<void>;
@@ -36,20 +42,36 @@ export function ExistingPlacements({
   replyComment: (formData: FormData) => Promise<void>;
   completePlacementAction: (formData: FormData) => Promise<void>;
   chefValtUit: (formData: FormData) => Promise<void>;
+  resendConfirmation: (formData: FormData) => Promise<void>;
   cards: Map<string, ChefCardData>;
   /** What stands in the way of the next step (it takes a reason, or is `final`), and what to know. */
-  checkOf: (chefId: string) => Check;
+  checkOf: (chefId: string) => Verdict;
 }) {
-  const nextStep = (p: Placement): NextStep | null =>
-    p.status === "proposed"
-      ? { to: "accepted", cta: "Accepteren", ...checkOf(p.chefId) }
-      : p.status === "accepted"
-        ? { to: "confirmed", cta: "Bevestigen", ...checkOf(p.chefId) }
-        : null;
   const now = new Date();
   // The chef can no longer accept this offer. Without a new one it stays stuck here.
   const expired = (p: Placement) =>
     p.status === "proposed" && p.expiresAt !== null && p.expiresAt <= now;
+  const over = shift.status === "cancelled" || shift.status === "completed";
+  /** What the office can do next with this chef, and the form behind it. */
+  const nextStep = (
+    p: Placement,
+  ): { step: string; action: typeof propose; hidden: Record<string, string | number> } | null => {
+    if (!over && (p.status === "draft" || expired(p))) {
+      return {
+        step: p.status === "draft" ? "Voorstellen" : "Opnieuw voorstellen",
+        action: propose,
+        hidden: { chefId: p.chefId, ...(p.matchScore ? { matchScore: p.matchScore } : {}) },
+      };
+    }
+    const to = p.status === "proposed" ? "accepted" : p.status === "accepted" ? "confirmed" : null;
+    if (!to) return null;
+    return {
+      step: to === "accepted" ? "Accepteren" : "Bevestigen",
+      action: setPlacementStatus,
+      hidden: { placementId: p.id, newStatus: to },
+    };
+  };
+  const inTheWay = (p: Placement) => nextStep(p) !== null && checkOf(p.chefId).blockers.length > 0;
   return (
     <section className="mt-10">
       <h2 className="font-serif text-xl text-ink-900">
@@ -89,20 +111,23 @@ export function ExistingPlacements({
               </div>
               <div className="flex items-center gap-2">
                 <PlacementStatusBadge status={placement.status} />
-                {expired(placement) && (
+                {nextStep(placement)?.action === propose && !inTheWay(placement) && (
                   <form action={propose}>
                     <input type="hidden" name="chefId" value={chef.id} />
+                    {placement.matchScore ? (
+                      <input type="hidden" name="matchScore" value={placement.matchScore} />
+                    ) : null}
                     <button
                       type="submit"
                       className="rounded-full border border-emerald-300 px-3 py-1.5 font-ui text-[10px] font-medium uppercase tracking-[0.15em] text-emerald-700 hover:bg-emerald-50"
                     >
-                      Opnieuw voorstellen
+                      {placement.status === "draft" ? "Stel voor" : "Opnieuw voorstellen"}
                     </button>
                   </form>
                 )}
                 {placement.status === "proposed" && (
                   <>
-                    {nextStep(placement)?.blockers.length ? null : (
+                    {inTheWay(placement) ? null : (
                       <PlacementAction
                         action={setPlacementStatus}
                         placementId={placement.id}
@@ -120,7 +145,7 @@ export function ExistingPlacements({
                     />
                   </>
                 )}
-                {placement.status === "accepted" && !nextStep(placement)?.blockers.length && (
+                {placement.status === "accepted" && !inTheWay(placement) && (
                   <PlacementAction
                     action={setPlacementStatus}
                     placementId={placement.id}
@@ -172,18 +197,36 @@ export function ExistingPlacements({
               </div>
             </div>
 
-            {["proposed", "accepted", "confirmed"].includes(placement.status) && (
-              <LetOp warnings={checkOf(chef.id).warnings} />
-            )}
-            {nextStep(placement)?.final ? (
-              <NotPossible step={nextStep(placement)!.cta} blockers={nextStep(placement)!.blockers} />
-            ) : nextStep(placement)?.blockers.length ? (
-              <OnlyWithReason
-                action={setPlacementStatus}
-                placementId={placement.id}
-                step={nextStep(placement)!}
+            {["draft", "proposed", "accepted", "confirmed"].includes(placement.status) && (
+              // Without a next step there is no panel to say what came in the way since.
+              <LetOp
+                warnings={
+                  nextStep(placement)
+                    ? checkOf(chef.id).warnings
+                    : [...checkOf(chef.id).blockers, ...checkOf(chef.id).warnings]
+                }
               />
-            ) : null}
+            )}
+            {inTheWay(placement) && (
+              <div className="mt-3">
+                <OverrideDeployabilityBlock
+                  {...nextStep(placement)!}
+                  blockers={checkOf(chef.id).blockers}
+                  final={checkOf(chef.id).final}
+                />
+              </div>
+            )}
+            {["confirmed", "completed"].includes(placement.status) && (
+              <ClientConfirmation
+                placement={placement}
+                shiftRateCents={shift.clientRateCents}
+                resend={
+                  placement.status === "confirmed" && shift.status !== "cancelled" && shift.startsAt > now
+                    ? resendConfirmation
+                    : undefined
+                }
+              />
+            )}
 
             {/* PR-KLANT-3: comment thread (all visibilities) + reply */}
             <div className="mt-3 border-t border-ink-100 pt-3">
@@ -242,65 +285,6 @@ export function ExistingPlacements({
         ))}
       </ul>
     </section>
-  );
-}
-
-type Check = { blockers: string[]; warnings: string[]; final: boolean };
-type NextStep = Check & { to: "accepted" | "confirmed"; cta: string };
-
-/** What the office should know about this chef on this shift. It stops nothing. */
-export function LetOp({ warnings }: { warnings: string[] }) {
-  if (warnings.length === 0) return null;
-  return <p className="mt-2 text-xs text-amber-800">Let op: {warnings.join("; ")}</p>;
-}
-
-/** Something that no reason gets past. */
-export function NotPossible({ step, blockers }: { step: string; blockers: string[] }) {
-  return (
-    <div className="mt-3 rounded-lg border border-red-300 bg-red-50/50 p-3 text-sm text-red-700">
-      <p className="font-medium">{step} kan niet</p>
-      <ul className="mt-1 list-disc pl-5">
-        {blockers.map((b) => (
-          <li key={b}>{b}</li>
-        ))}
-      </ul>
-    </div>
-  );
-}
-
-/** What stands in the way of the next step, and the form to go on anyway. */
-function OnlyWithReason({
-  action,
-  placementId,
-  step,
-}: {
-  action: (formData: FormData) => Promise<void>;
-  placementId: string;
-  step: NextStep;
-}) {
-  return (
-    <div className="mt-3 rounded-lg border border-red-300 bg-red-50/50 p-3 text-sm text-red-700">
-      <p className="font-medium">{step.cta} kan alleen met reden</p>
-      <ul className="mt-1 list-disc pl-5">
-        {step.blockers.map((b) => (
-          <li key={b}>{b}</li>
-        ))}
-      </ul>
-      <form action={action} className="mt-2 flex flex-wrap items-end gap-2">
-        <input type="hidden" name="placementId" value={placementId} />
-        <input type="hidden" name="newStatus" value={step.to} />
-        <label className="block min-w-[220px] flex-1">
-          <span className="mb-1 block text-xs">Reden (komt in het logboek)</span>
-          <input name="overrideReason" required minLength={10} className={fieldClass} />
-        </label>
-        <button
-          type="submit"
-          className="rounded-full bg-red-700 px-3.5 py-1.5 font-ui text-[10px] font-medium uppercase tracking-[0.12em] text-white hover:bg-red-800"
-        >
-          Toch {step.cta.toLowerCase()}
-        </button>
-      </form>
-    </div>
   );
 }
 

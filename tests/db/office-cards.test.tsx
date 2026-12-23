@@ -1,30 +1,41 @@
 /** The cards and drawers of the office: who gets which button, and what is counted. */
 import assert from "node:assert/strict";
-import { test } from "node:test";
+import { test, type TestContext } from "node:test";
 
+import { eq } from "drizzle-orm";
+import { SearchParamsContext } from "next/dist/shared/lib/hooks-client-context.shared-runtime";
 import type { ReactNode } from "react";
 
+import { approveHoursFromDashboard, confirmFromDashboard, proposeFromDashboard } from "@/app/(admin)/admin/business/_actions";
 import { Klant360 } from "@/app/(admin)/admin/business/clients/[id]/_components/Klant360";
 import { BeschikbareChefsTable } from "@/app/(admin)/admin/business/roster/_components/BeschikbareChefsTable";
+import { confirmWeekAction, draftChefAction, matchesForShiftAction, publishWeekAction } from "@/app/(admin)/admin/business/roster/planbord/actions";
+import RosterPage from "@/app/(admin)/admin/business/roster/page";
 import PlanbordPage from "@/app/(admin)/admin/business/roster/planbord/page";
+import ShiftDetailPage from "@/app/(admin)/admin/business/shifts/[id]/page";
+import PlanningPage from "@/app/(admin)/admin/planning/page";
 import { ChefCard } from "@/components/ChefCard";
 import { EmergencyDrawer } from "@/components/dashboard/drawer/EmergencyDrawer";
 import { OpenShiftDrawer } from "@/components/dashboard/drawer/OpenShiftDrawer";
 import { QueueDrawer } from "@/components/dashboard/drawer/QueueDrawer";
 import { OpsCard } from "@/components/dashboard/OpsCard";
 import { chefHistoryAtClientForAi } from "@/lib/ai/read-model/chef-client-history";
+import { shiftDetailForAi } from "@/lib/ai/read-model/shift-detail";
+import { suggestChefsForShift } from "@/lib/ai/read-model/staffing";
 import { db } from "@/lib/db/client";
-import { chefEvents, chefs, chefSubmissions, escalations } from "@/lib/db/schema";
+import { chefAvailability, chefEvents, chefs, chefSubmissions, escalations, placements, shiftHours } from "@/lib/db/schema";
 import { getChefCards } from "@/lib/domain/chef-cards";
 import { getChefWorkSummary } from "@/lib/domain/chef-history";
 import { buildClientTrends, getClientSummary } from "@/lib/domain/client-history";
 import { countNoShows } from "@/lib/domain/platform-rollups";
 import { getPlannerCockpit, getPlannerReport } from "@/lib/domain/planner-intel";
+import { getShiftTimeline } from "@/lib/domain/shift-timeline";
 import { addDaysToKey, parseDutchDateTime } from "@/lib/dutch-time";
 import { env } from "@/lib/env";
 
 import { useDatabase } from "../_support/db";
-import { makeChef, makeClient, makeHours, makeJob, makePlacement, makeShift, signIn } from "../_support/factories";
+import { makeChef, makeClient, makeHours, makeJob, makePlacement, makeShift, redirectOf, signIn } from "../_support/factories";
+import { transaction } from "../_support/preload";
 import { show, words } from "./_chef-portal";
 
 useDatabase();
@@ -139,6 +150,223 @@ test("a card without an address is only the number", async () => {
   const plain = await html(<OpsCard {...card} />);
   assert.equal(words(plain).trim(), "Uren 3");
   assert.ok(!plain.includes("<a "));
+});
+
+/* ----- what a check found -------------------------------------------------- */
+
+const settings = env as Record<string, unknown>;
+const hardLimits = (t: TestContext) => {
+  settings.WORKING_TIME_HARDGATE_ENABLED = "true";
+  t.after(() => void delete settings.WORKING_TIME_HARDGATE_ENABLED);
+};
+const DAY = "2027-07-06";
+/** A shift on 6 July from ten to six, and a chef who worked until four that night. */
+async function tired(v: Parameters<typeof makePlacement>[0]["status"] | null) {
+  const chef = await makeChef({ vakniveau: "sous_chef", fullName: "Weinig Rust" });
+  const client = await makeClient();
+  const before = await makeShift({ clientId: client.id, startsAt: dutch("2027-07-05", "20:00"), endsAt: dutch(DAY, "04:00") });
+  await makePlacement({ shiftId: before.id, chefId: chef.id });
+  const shift = await makeShift({ clientId: client.id, startsAt: dutch(DAY, "10:00"), endsAt: dutch(DAY, "18:00"), headcount: 2 });
+  const placement = v && (await makePlacement({ shiftId: shift.id, chefId: chef.id, status: v }));
+  return { chef, client, shift, placement };
+}
+const board = async () => words(await html(await PlanbordPage({ searchParams: Promise.resolve({ week: DAY }) })));
+const RUST = /rust[^.]*volgens dit systeem/;
+const times = (text: string, pattern: RegExp) => text.match(new RegExp(pattern, "g"))?.length ?? 0;
+
+test("too little rest stands once next to the chef in every drawer and on the plan board, and stops nothing yet", async () => {
+  await signIn({ role: "owner" });
+  const asked = await tired(null);
+  const open = await html(await OpenShiftDrawer({ shiftId: asked.shift.id }));
+  assert.equal(times(words(open), RUST), 1, words(open));
+  assert.match(words(open), /Let op: [^.]*rust/);
+  assert.ok(buttons(open).includes("Stel voor"));
+
+  await makePlacement({ shiftId: asked.shift.id, chefId: asked.chef.id, status: "accepted" });
+  const queue = await html(await QueueDrawer({ kind: "accepted_unconfirmed" }));
+  assert.equal(times(words(queue), RUST), 1);
+  assert.deepEqual(buttons(queue), ["Bevestig"]);
+
+  await db.update(placements).set({ status: "draft" }).where(eq(placements.shiftId, asked.shift.id));
+  const cards = await board();
+  assert.equal(times(cards, RUST), 1);
+  assert.match(cards, /Let op: [^.]*rust/);
+  assert.doesNotMatch(cards, /Zo wordt dit niet gepubliceerd/);
+});
+
+test("over a hard limit no screen offers a reason, and each says that it would not help", async (t) => {
+  hardLimits(t);
+  await signIn({ role: "owner" });
+  const { chef, shift } = await tired(null);
+  const open = await html(await OpenShiftDrawer({ shiftId: shift.id }));
+  assert.match(words(open), /Voorstellen kan niet .*Dit kan ook niet met een reden Een reden helpt hier niet\. Kies een andere chef of andere tijden/);
+  assert.ok(!buttons(open).some((b) => /voor/i.test(b)), buttons(open).join());
+
+  await makePlacement({ shiftId: shift.id, chefId: chef.id, status: "accepted" });
+  const queue = await html(await QueueDrawer({ kind: "accepted_unconfirmed" }));
+  assert.match(words(queue), /Bevestigen kan niet .*Een reden helpt hier niet/);
+  assert.deepEqual(buttons(queue), []);
+
+  await db.update(placements).set({ status: "draft" }).where(eq(placements.shiftId, shift.id));
+  assert.match(await board(), /Zo wordt dit niet gepubliceerd: [^.]*rust.*Open de dienst/);
+});
+
+for (const [is, gate] of [
+  ["asks for a reason", "true"],
+  ["is only something to know", undefined],
+] as const) {
+  test(`with the switch of the block list ${gate ? "on" : "off"}, a blocked chef ${is} on every screen, once and in the same words`, async (t) => {
+    settings.KLANT_BLACKLIST_GATE_ENABLED = gate;
+    t.after(() => {
+      delete settings.KLANT_BLACKLIST_GATE_ENABLED;
+      delete settings.MATCHING_FAVORITES_ENABLED;
+    });
+    await signIn({ role: "owner" });
+    const chef = await makeChef({ vakniveau: "sous_chef" });
+    const shift = await makeShift({
+      clientId: (await makeClient({ blockedChefIds: [chef.id] })).id,
+      startsAt: new Date(Date.now() + 20 * 3600_000),
+    });
+    const WORDS = "door deze klant geblokkeerd";
+    for (const favorites of [undefined, "true"]) {
+      settings.MATCHING_FAVORITES_ENABLED = favorites;
+      const screens = {
+        shift: await ShiftDetailPage({ params: Promise.resolve({ id: shift.id }), searchParams: Promise.resolve({}) }),
+        drawer: await OpenShiftDrawer({ shiftId: shift.id }),
+        planning: await PlanningPage({ searchParams: Promise.resolve({}) }),
+      };
+      for (const [name, screen] of Object.entries(screens)) {
+        const text = words(await html(screen));
+        assert.equal(times(text, /door deze klant geblokkeerd/), 1, name);
+        assert.match(text, new RegExp(gate ? `Voorstellen kan alleen met reden ${WORDS}` : `Let op: ${WORDS}`), name);
+      }
+      const [match] = await matchesForShiftAction(shift.id);
+      assert.deepEqual(match!.check[gate ? "blockers" : "warnings"], [WORDS]);
+      const [advice] = (await suggestChefsForShift(shift.id, 5))!;
+      assert.deepEqual(advice!.warnings, [gate ? `Staat in de weg: ${WORDS}` : WORDS]);
+    }
+  });
+}
+
+test("a day off asks for a reason on every screen, and the answer goes back to where that can be given", async () => {
+  await signIn({ role: "owner" });
+  const { chef, shift, placement } = await tired("accepted");
+  await db.insert(chefAvailability).values({ chefId: chef.id, date: new Date(DAY), available: false });
+  const queue = await html(await QueueDrawer({ kind: "accepted_unconfirmed" }));
+  assert.match(words(queue), /Bevestigen kan alleen met reden heeft di 6 jul geblokkeerd: bel eerst of kies een andere chef/);
+  assert.match(queue, /<input(?=[^>]*name="overrideReason")(?=[^>]*required)/);
+  const form = (fields: Record<string, string>) => {
+    const data = new FormData();
+    for (const [name, value] of Object.entries(fields)) data.set(name, value);
+    return data;
+  };
+  assert.equal(
+    await redirectOf(confirmFromDashboard(form({ placementId: placement!.id }))),
+    "/admin/business?drawer=queue&kind=accepted_unconfirmed&done=geblokkeerd",
+  );
+  const confirmed = confirmFromDashboard(form({ placementId: placement!.id, overrideReason: "Gebeld, de chef kan toch" }));
+  assert.equal(await redirectOf(confirmed), "/admin/business?done=bevestigd");
+
+  await db.update(placements).set({ status: "cancelled" }).where(eq(placements.id, placement!.id));
+  // Somebody who is away is not in the drawer, so the page of the shift says it.
+  assert.ok(!words(await html(await OpenShiftDrawer({ shiftId: shift.id }))).includes(chef.fullName));
+  const address = await redirectOf(proposeFromDashboard(form({ shiftId: shift.id, chefId: chef.id })));
+  assert.equal(address, `/admin/business/shifts/${shift.id}?err=geblokkeerd&chef=${chef.id}`);
+  const page = await ShiftDetailPage({
+    params: Promise.resolve({ id: shift.id }),
+    searchParams: Promise.resolve(Object.fromEntries(new URL(address, "https://x.test").searchParams)),
+  });
+  assert.match(words(await html(page)), /Voorstellen kan alleen met reden heeft di 6 jul geblokkeerd/);
+});
+
+test("the plan board: the drag, the publish and the confirm give the same words", async () => {
+  await signIn({ role: "owner" });
+  const { chef, shift } = await tired(null);
+  const [match] = await matchesForShiftAction(shift.id);
+  assert.match(match!.check.warnings.join(), RUST);
+  const drafted = await draftChefAction({ shiftId: shift.id, chefId: chef.id });
+  assert.equal(drafted.ok, true);
+  assert.deepEqual(drafted.warnings, match!.check.warnings);
+  const published = await publishWeekAction(DAY);
+  assert.deepEqual([published.published, published.warned.map((w) => w.label)], [1, [match!.check.warnings.join("; ")]]);
+  await db.update(placements).set({ status: "accepted" }).where(eq(placements.shiftId, shift.id));
+  const confirmed = await confirmWeekAction(DAY);
+  assert.deepEqual([confirmed.confirmed, confirmed.warned.map((w) => w.label)], [1, [match!.check.warnings.join("; ")]]);
+});
+
+test("the assistant names what stands in the way first, in the words of the screens and each thing once", async (t) => {
+  hardLimits(t);
+  const { shift } = await tired(null);
+  const [match] = (await suggestChefsForShift(shift.id, 5))!;
+  assert.match(match!.warnings[0]!, /^Staat in de weg: .*rust.*Dit kan ook niet met een reden$/);
+  assert.equal(match!.warnings.filter((w) => /rust/.test(w)).length, 1);
+});
+
+test("the chefs of one shift stand in the same order everywhere, by name", async () => {
+  await signIn({ role: "owner" });
+  const shift = await makeShift({ clientId: (await makeClient()).id, startsAt: dutch(DAY, "10:00"), headcount: 3 });
+  const proposedAt = dutch("2027-07-01", "10:00");
+  for (const fullName of ["Zeta Test", "Alfa Test", "Mara Test"]) {
+    await makePlacement({ shiftId: shift.id, chefId: (await makeChef({ fullName })).id, proposedAt });
+  }
+  const inOrder = (text: string) => [...new Set([...text.matchAll(/(Alfa|Mara|Zeta) Test/g)].map((m) => m[1]))];
+  const NAMES = ["Alfa", "Mara", "Zeta"];
+  const roster = await RosterPage({ searchParams: Promise.resolve({ view: "day", date: DAY }) });
+  assert.deepEqual(inOrder(await html(roster)), NAMES, "the bars, each with the whole name in its title");
+  assert.deepEqual(inOrder(await board()), NAMES);
+  assert.deepEqual(inOrder((await getShiftTimeline(shift.id)).map((e) => e.label).join("; ")), NAMES);
+  assert.deepEqual((await shiftDetailForAi(shift.id))!.team.map((c) => c.chef.split(" ")[0]), NAMES);
+});
+
+/* ----- what the last button did --------------------------------------------- */
+
+const at = (search: string, part: ReactNode) =>
+  html(<SearchParamsContext.Provider value={new URLSearchParams(search)}>{part}</SearchParamsContext.Provider>);
+
+test("after a chef drops out the drawer names who was told", async () => {
+  await signIn({ role: "owner" });
+  const { shift, client, chef, placement } = await makeJob({ shift: { status: "open" }, placement: { status: "cancelled" } });
+  const other = await makeJob({ shift: { status: "open" } });
+  const drawer = async (told: string) =>
+    words(await at(`drawer=open-shift&shiftId=${shift.id}&told=${told}`, await OpenShiftDrawer({ shiftId: shift.id })));
+  assert.match(await drawer(`${placement.id}+${client.id}`), new RegExp(`Bericht gestuurd aan ${chef.fullName}, ${client.companyName}\\.`));
+  assert.doesNotMatch(await drawer(""), /Bericht gestuurd/);
+  assert.doesNotMatch(await drawer(other.placement.id), /Bericht gestuurd/, "somebody of another shift");
+});
+
+test("an approval that breaks off names the chef and the shift, and the hours stay in the queue", async (t) => {
+  await signIn({ role: "owner" });
+  const w = await waiting();
+  const [row] = await db.select().from(shiftHours);
+  const run = transaction.run;
+  t.after(() => void (transaction.run = run));
+  t.mock.method(console, "error", () => undefined);
+  const approve = async () => {
+    const data = new FormData();
+    data.set("hoursId", row!.id);
+    return redirectOf(approveHoursFromDashboard(data));
+  };
+
+  transaction.run = async () => {
+    throw new Error("connection lost");
+  };
+  const url = await approve();
+  transaction.run = run;
+  assert.match(url, /drawer=queue&kind=hours_to_approve/);
+  const queue = await at(url.split("?")[1]!, await QueueDrawer({ kind: "hours_to_approve" }));
+  assert.match(
+    words(queue),
+    new RegExp(`De uren van ${w.signed.chef.fullName} bij ${w.signed.client.companyName} \\([^)]+\\) zijn niet goedgekeurd`),
+  );
+  assert.ok(queue.includes(`href="/admin/business/hours/${row!.id}"`));
+  assert.deepEqual(buttons(queue), ["Keur uren"]);
+
+  // It broke off after the hours were stored as approved.
+  transaction.run = async (fn) => {
+    await run(fn);
+    throw new Error("connection lost");
+  };
+  assert.equal(await approve(), "/admin/business?done=uren-goedgekeurd");
 });
 
 /* ----- cancelled shifts ---------------------------------------------------- */
