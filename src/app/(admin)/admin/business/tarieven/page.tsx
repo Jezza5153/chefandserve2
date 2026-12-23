@@ -6,8 +6,8 @@
  * so €34 where €43 was meant came straight off the margin and surfaced nowhere.
  *
  * A norm, not a rule. `createShift` only uses these to fill a rate that was left blank,
- * and a deviation is remarked on, never blocked — klanten have their own deals and the
- * operator stays the one who decides. settings:write only; values live in
+ * and a deviation is remarked on (on the page of the shift), never blocked — klanten have
+ * their own deals and the operator stays the one who decides. settings:write only; values live in
  * `business_settings` under key 'rate_card'.
  */
 import { redirect } from "next/navigation";
@@ -96,8 +96,8 @@ export default async function TarievenPage({
         <h1 className="font-serif text-2xl text-ink-900">Tarieven per functie</h1>
         <p className="mt-1 text-sm text-ink-600">
           Wat een functie <strong>hoort</strong> te kosten en te verdienen, per uur. Bij het aanmaken van een dienst
-          worden deze bedragen ingevuld als je zelf niets invult — en als je een ander tarief kiest, zegt het systeem
-          er iets van maar houdt je nooit tegen.
+          worden deze bedragen ingevuld als je zelf niets invult. Kies je een tarief dat er ver van af ligt, dan staat
+          dat op de pagina van de dienst. Je wordt nooit tegengehouden.
         </p>
         <p className="mt-1 text-sm text-ink-500">
           Dit zijn de kale uurtarieven. Toeslagen voor nacht, weekend of spoed komen hier bovenop en horen niet in

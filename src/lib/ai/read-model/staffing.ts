@@ -11,13 +11,17 @@ import { db } from "@/lib/db/client";
 import { chefAvailability, chefs, clients, placements, shifts } from "@/lib/db/schema";
 import { matchVerdict } from "@/lib/domain/match-verdict";
 import {
+  factsAdjust,
   findMatchesForShift,
+  fitsLevel,
   scoreChefForShift,
   type MatchResult,
 } from "@/lib/domain/matching";
+import { rulesInWords } from "@/lib/domain/placement-guard";
 import { getPlannerCockpit, type UrgentShift } from "@/lib/domain/planner-intel";
 import { estimateMargin } from "@/lib/domain/travel";
 import { getMoneyAssumptions } from "@/lib/business-settings";
+import { parseDutchDateTime } from "@/lib/dutch-time";
 import { formatChefRole, formatShiftRole } from "@/lib/labels";
 
 function shapeMatch(m: Pick<MatchResult, "chef" | "score" | "reasons" | "warnings" | "findings">) {
@@ -223,7 +227,7 @@ export type ChefRequirement = {
   languageRequired?: string;
   maxRateCents?: number;
   skillTags?: string[];
-  /** Applies this klant's favourite/blocked lists and their venue coordinates. */
+  /** Applies this klant's favourite/blocked lists, what the office agreed about it and their venue coordinates. */
   clientId?: string;
   limit?: number;
 };
@@ -233,6 +237,7 @@ export type NearMiss = { chefId: string; chefName: string; blockedBy: string };
 
 const REASON_LABEL: Record<string, string> = {
   vakniveau: "verkeerd vakniveau",
+  noLevel: "geen vakniveau ingevuld",
   city: "woont niet in de gevraagde plaats",
   skills: "mist de gevraagde vaardigheid",
   availability: "die dag geblokkeerd",
@@ -292,6 +297,7 @@ export async function matchChefsToRequirement(req: ChefRequirement): Promise<{
   // Availability + double-booking only mean anything once we know the day.
   const blockedSet = new Set<string>();
   const conflictSet = new Set<string>();
+  const conceptSet = new Set<string>();
   const day = req.date?.slice(0, 10);
   if (day && /^\d{4}-\d{2}-\d{2}$/.test(day)) {
     const blocked = await db
@@ -300,10 +306,11 @@ export async function matchChefsToRequirement(req: ChefRequirement): Promise<{
       .where(and(sql`${chefAvailability.date} = ${day}::date`, eq(chefAvailability.available, false)));
     for (const r of blocked) blockedSet.add(r.chefId);
 
-    // Whole-day overlap: we have no clock times on a bare requirement, so any live
-    // placement that day counts as a conflict. Deliberately conservative.
+    // Whole-day overlap: we have no clock times on a bare requirement, so any yes that day
+    // counts as a conflict. Deliberately conservative. A concept is only something to know:
+    // nobody promised that shift yet.
     const conflicts = await db
-      .select({ chefId: placements.chefId })
+      .select({ chefId: placements.chefId, status: placements.status })
       .from(placements)
       .innerJoin(shifts, eq(shifts.id, placements.shiftId))
       .where(
@@ -312,7 +319,7 @@ export async function matchChefsToRequirement(req: ChefRequirement): Promise<{
           sql`(${shifts.startsAt} at time zone 'Europe/Amsterdam')::date = ${day}::date`,
         ),
       );
-    for (const r of conflicts) conflictSet.add(r.chefId);
+    for (const r of conflicts) (r.status === "draft" ? conceptSet : conflictSet).add(r.chefId);
 
     notes.push(
       "Beschikbaarheid sluit alleen chefs uit die die dag zélf geblokkeerd hebben — géén blokkade betekent 'niet bekend', niet 'zeker vrij'.",
@@ -334,17 +341,34 @@ export async function matchChefsToRequirement(req: ChefRequirement): Promise<{
 
   const favourite = new Set(client?.favoriteChefIds ?? []);
   const blockedByKlant = new Set(client?.blockedChefIds ?? []);
+  const rules = req.clientId
+    ? await rulesInWords(db, candidates.map((c) => c.id), [req.clientId], (day && parseDutchDateTime(day, "12:00")) || new Date())
+    : [];
+  const ruleByChef = new Map(rules.map((r) => [r.chefId, r]));
 
   const scored: { chef: (typeof candidates)[number]; score: number; reasons: string[]; warnings: string[] }[] = [];
   const nearMisses: NearMiss[] = [];
+  /** Another trade or no level is not nearly right, so these come after the others. */
+  const wrongLevel: NearMiss[] = [];
 
   for (const chef of candidates) {
+    const miss = (blockedBy: string): NearMiss => ({ chefId: chef.id, chefName: chef.fullName, blockedBy });
     const drop = (why: keyof typeof REASON_LABEL) => {
-      nearMisses.push({ chefId: chef.id, chefName: chef.fullName, blockedBy: REASON_LABEL[why] });
+      nearMisses.push(miss(REASON_LABEL[why]));
     };
 
+    // The same gate as findMatchesForShift.
+    if (!fitsLevel(chef.vakniveau, req.roleNeeded)) {
+      wrongLevel.push(miss(chef.vakniveau ? REASON_LABEL.vakniveau : REASON_LABEL.noLevel));
+      continue;
+    }
     if (blockedByKlant.has(chef.id)) {
-      nearMisses.push({ chefId: chef.id, chefName: chef.fullName, blockedBy: "door deze klant geblokkeerd" });
+      nearMisses.push(miss("door deze klant geblokkeerd"));
+      continue;
+    }
+    const rule = ruleByChef.get(chef.id);
+    if (rule?.effect === "block") {
+      nearMisses.push(miss(rule.named));
       continue;
     }
     if (blockedSet.has(chef.id)) { drop("availability"); continue; }
@@ -381,14 +405,16 @@ export async function matchChefsToRequirement(req: ChefRequirement): Promise<{
     }
 
     const { score, reasons, warnings } = scoreChefForShift(chef, scorable);
-    // score 0 means the vakniveau gate rejected them — same rule findMatchesForShift uses.
-    if (score <= 0) { drop("vakniveau"); continue; }
-
     scored.push({
       chef,
-      score: favourite.has(chef.id) ? Math.min(100, Math.round(score * 1.1)) : score,
-      reasons,
-      warnings: unverified.length ? [...warnings, `Niet te toetsen: ${unverified.join(', ')}`] : warnings,
+      score: factsAdjust(favourite.has(chef.id) ? Math.min(100, Math.round(score * 1.1)) : score, rule),
+      reasons: rule?.effect === "boost" ? [rule.named, ...reasons] : reasons,
+      warnings: [
+        ...(rule?.effect === "penalty" ? [rule.named] : []),
+        ...(conceptSet.has(chef.id) ? ["staat die dag als concept op een andere dienst"] : []),
+        ...warnings,
+        ...(unverified.length ? [`Niet te toetsen: ${unverified.join(', ')}`] : []),
+      ],
     });
   }
 
@@ -401,7 +427,7 @@ export async function matchChefsToRequirement(req: ChefRequirement): Promise<{
   return {
     // Without a shift there is nothing to check: what is known about the day stands above.
     matches: scored.slice(0, limit).map((m) => shapeMatch({ ...m, findings: [] })),
-    nearMisses: nearMisses.slice(0, 12),
+    nearMisses: [...nearMisses, ...wrongLevel].slice(0, 12),
     notes,
   };
 }

@@ -267,7 +267,7 @@ const LIVE: (typeof placements.$inferSelect)["status"][] = ["draft", "proposed",
 
 /** Without what was known since the chef came on the shift, whatever changes about it now. */
 export const aboutTheChange = (findings: Finding[]): Finding[] =>
-  findings.filter((f) => !["full", "papers", "client_blocked"].includes(f.kind));
+  findings.filter((f) => !["full", "papers", "client_blocked", "office_rule"].includes(f.kind));
 
 const NOTHING_FOR_CLIENT =
   "Er is niets opgeslagen: de klant zou alleen lezen dat het akkoord is, en niet wat er is geregeld. Wijzig de tijd, het adres, de rol of het aantal personen, of schrijf het in de toelichting voor de klant.";
@@ -517,8 +517,8 @@ export async function previewShiftChange(args: Pick<UpdateShiftArgs, "shiftId" |
       booked: standing.onShift.some((p) => p.status === "confirmed"),
       /** Why they cannot be asked again, or null. */
       notAgain: whyNotAskAgain(firstStart(shift, after), now),
-      /** There is something in it for the client, when everybody who said yes is asked again. */
-      clientHears: forTheClient(changesForClient(shift, after, standing.client), saidYes),
+      /** There is something in it for the client. What a chef gets is not. */
+      clientHears: changesForClient(shift, after, standing.client).length > 0,
     };
   } catch (e) {
     if (e instanceof Refused) return { ok: false as const, error: e.message };
@@ -527,9 +527,6 @@ export async function previewShiftChange(args: Pick<UpdateShiftArgs, "shiftId" |
 }
 
 const firstStart = (was: ShiftRow, now: ShiftRow) => (was.startsAt < now.startsAt ? was.startsAt : now.startsAt);
-/** A chef who was confirmed and is asked again is not certain any more, also when only the rate changes. */
-const forTheClient = (changes: string[], again: { status: string }[]): boolean =>
-  changes.length > 0 || again.some((p) => p.status === "confirmed");
 
 /** The shift with everybody on it, locked. The chefs first, as `lockForPlacement` does. */
 async function lockWithChefs(tx: TxConn, shiftId: string) {
@@ -696,7 +693,8 @@ async function tellAboutChange(
   const askedAgain = again.length > 0;
   const changes = changesForClient(before, after, client);
   if (request) reports.push(await request.tell({ changes, askedAgain }));
-  else if (forTheClient(changes, again)) reports.push(await tellShiftNews("shift_changed_client", { shiftId, before, askedAgain }));
+  // A message without a change in it only raises questions, so none goes when a chef is asked again over the rate.
+  else if (changes.length > 0) reports.push(await tellShiftNews("shift_changed_client", { shiftId, before, askedAgain }));
 
   // The client has to read before the start that a chef is lent out. A chef who is asked again gets a
   // new confirmation anyway.

@@ -1,4 +1,5 @@
 import { fieldClass } from "@/components/forms/Fields";
+import { SubmitButton } from "@/components/forms/SubmitButton";
 import type { Shift } from "@/lib/db/schema";
 
 /**
@@ -67,12 +68,11 @@ export function NotesForm({
             className={fieldClass}
           />
         </label>
-        <button
-          type="submit"
+        <SubmitButton
           className="rounded-full bg-burgundy px-4 py-2 font-ui text-[10px] font-medium uppercase tracking-[0.15em] text-white hover:bg-burgundy-900"
         >
           Notities opslaan
-        </button>
+        </SubmitButton>
       </form>
     </section>
   );

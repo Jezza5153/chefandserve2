@@ -27,7 +27,7 @@ import {
   decideShiftChangeRequest,
 } from "@/lib/domain/shift-change-requests";
 import { env } from "@/lib/env";
-import { setPref } from "@/lib/integrations/prefs";
+import { setPrefs } from "@/lib/integrations/prefs";
 
 import { useDatabase } from "../_support/db";
 import { makeChef, makeClient, makePlacement, makeShift, makeUser, redirectOf, signIn } from "../_support/factories";
@@ -170,7 +170,7 @@ test("a mail service that refuses does not stop the cancellation or the bells", 
 
 test("a client who switched these mails off gets the bell, and the office reads why there was no mail", async () => {
   const s = await setup();
-  await setPref({ userId: s.clientUser.id, eventKey: "client_shift_change_requested", enabled: false });
+  await setPrefs(s.clientUser.id, { client_shift_change_requested: false });
   const res = await s.decide("cancel", "rejected");
   assert.ok(res.ok);
   assert.equal(mailsTo(s.client.email!).length, 0);

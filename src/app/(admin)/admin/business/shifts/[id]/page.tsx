@@ -31,14 +31,16 @@ import { getChefCards } from "@/lib/domain/chef-cards";
 import { recordChefEvent } from "@/lib/chef-events";
 import {
   chefsWithoutLevel,
-  findMatchesForShift,
+  type MatchResult,
   proposePlacement,
+  rankChefsForShift,
 } from "@/lib/domain/matching";
 import { cancelShift as cancelWholeShift, type CancelShiftRefusal } from "@/lib/domain/shift-cancel";
 import { clientDefaults } from "@/lib/domain/shift-defaults";
 import { newsInWords, type ShiftNewsReport } from "@/lib/domain/shift-news";
 import { recomputeShiftStatus } from "@/lib/domain/shift-status";
 import { getProfileCompleteness } from "@/lib/domain/profile-completeness";
+import { beoordeelTarief, getNormVoor } from "@/lib/domain/rate-card";
 import { filledPlaces } from "@/lib/domain/report-definitions";
 import {
   estimateMargin,
@@ -51,14 +53,15 @@ import {
 } from "@/lib/domain/staffing-intelligence";
 import { amsterdamDayKey, formatDutchRange } from "@/lib/dutch-time";
 import { formatSegment, formatShiftRole } from "@/lib/labels";
-import { requirePermission } from "@/lib/permissions";
+import { hasPermission, requirePermission } from "@/lib/permissions";
 import { answerUrl, shownAnswer, type Answer } from "@/lib/portal-answers";
+import { KeptOut } from "@/components/KeptOut";
 import { LetOp, OverrideDeployabilityBlock } from "@/components/OverrideDeployabilityBlock";
 import { btnSecondaryClass } from "@/components/forms/Fields";
+import { SubmitButton } from "@/components/forms/SubmitButton";
 import { DetailShell } from "@/components/ui/DetailShell";
 import { AnswerNote } from "../../AnswerNote";
 import { newsFrom, PAGE_ANSWERS, refusedUrl, withNews, type PageAnswerCode } from "./shift-page-answers";
-import { SubmitOnce } from "./_components/SubmitOnce";
 import { SummaryCard } from "./_components/SummaryCard";
 import { NotesForm } from "./_components/NotesForm";
 import { ExistingPlacements } from "./_components/ExistingPlacements";
@@ -80,7 +83,7 @@ export default async function ShiftDetailPage({
   params: Promise<{ id: string }>;
   searchParams: Promise<{ ok?: string; err?: string; told?: string; missed?: string; chef?: string }>;
 }) {
-  await requirePermission("shifts", "write");
+  const session = await requirePermission("shifts", "write");
   const { id } = await params;
   const sp = await searchParams;
 
@@ -113,7 +116,7 @@ export default async function ShiftDetailPage({
     .where(eq(s.id, id));
   const confirmedCount = places?.filled ?? 0;
   const looking = !cancelled && confirmedCount < shift.headcount;
-  const matches = looking ? await findMatchesForShift(id, { limit: 10 }) : [];
+  const { matches, keptOut } = looking ? await rankChefsForShift(id, { limit: 10 }) : { matches: [], keptOut: [] };
   const listed = new Set([
     ...matches.map((m) => m.chef.id),
     ...existingPlacements.map((p) => p.chef.id),
@@ -152,7 +155,8 @@ export default async function ShiftDetailPage({
     ...existingPlacements.map((p) => p.placement.chefId),
     ...(refused ? [refused.chefId] : []),
   ];
-  const found = await checkPlacement(db, id, askedChefIds);
+  // A concept on another shift is no promise yet, so it only shows as "Let op".
+  const found = await checkPlacement(db, id, askedChefIds, { alsoCount: ["draft"] });
   const checkOf = (chefId: string) => officeVerdict(found.get(chefId) ?? [], null);
 
   // PR-1.5 "Vul deze dienst" — enrich candidates with proof signals (current
@@ -312,8 +316,12 @@ export default async function ShiftDetailPage({
     const tm = travelFor(chefId);
     return { ...base, distanceKm: tm?.t.km ?? null, marginTone: tm?.margin.tone ?? null };
   }
+  // A chef the office does not want at this client any more stays last, however good the match.
+  const sentBack = (m: MatchResult) => m.findings.some((f) => f.kind === "office_rule" && f.weight === "reason");
   const rankedMatches = [...matches].sort(
-    (a, b) => getRankScore(signalsFor(b.chef.id, b.score)) - getRankScore(signalsFor(a.chef.id, a.score)),
+    (a, b) =>
+      Number(sentBack(a)) - Number(sentBack(b)) ||
+      getRankScore(signalsFor(b.chef.id, b.score)) - getRankScore(signalsFor(a.chef.id, a.score)),
   );
   // PR-5: top candidate's signals — drives the "waarom niet nr 1?" comparison.
   const topSignals = rankedMatches.length
@@ -688,6 +696,18 @@ export default async function ShiftDetailPage({
   // It worked, and there is still somebody to call.
   if (answer?.tone === "done" && news.notTold.length > 0) answer = { ...answer, tone: "attention" };
 
+  const over = cancelled || shift.status === "completed";
+  // The norm of the office for this role, next to what was filled in here. Only a remark.
+  const { opmerking: rateRemark } = beoordeelTarief(
+    { klantCents: shift.clientRateCents, chefCents: shift.chefRateCents },
+    over ? null : await getNormVoor(shift.roleNeeded),
+  );
+  // What we know about a chef who, says the client, was not there. Nothing to see before the start.
+  const wasThere =
+    shift.startsAt <= new Date() &&
+    existingPlacements.some((p) => ["accepted", "confirmed", "completed", "no_show"].includes(p.placement.status)) &&
+    (await hasPermission(session, "cockpit", "read"));
+
   return (
     <DetailShell
       className="mx-auto max-w-5xl"
@@ -705,7 +725,12 @@ export default async function ShiftDetailPage({
       actions={
         <>
           <StatusBadge status={shift.status} />
-          {shift.status !== "cancelled" && shift.status !== "completed" && (
+          {wasThere && (
+            <Link href={`/admin/business/shifts/${id}/dispute`} className={btnSecondaryClass}>
+              Was de chef er?
+            </Link>
+          )}
+          {!over && (
             <Link href={`/admin/business/shifts/${id}/bewerken`} className={btnSecondaryClass}>
               Bewerken
             </Link>
@@ -749,7 +774,12 @@ export default async function ShiftDetailPage({
       )}
 
       {/* Summary card */}
-      <SummaryCard shift={shift} confirmedCount={confirmedCount} usual={await clientDefaults(shift.clientId)} />
+      <SummaryCard
+        shift={shift}
+        confirmedCount={confirmedCount}
+        usual={await clientDefaults(shift.clientId)}
+        rateRemark={rateRemark && rateRemark.charAt(0).toUpperCase() + rateRemark.slice(1)}
+      />
 
       {/* PR-CHEF-2b — three note channels with explicit visibility. */}
       <NotesForm updateShiftNotes={updateShiftNotes} shift={shift} />
@@ -814,6 +844,7 @@ export default async function ShiftDetailPage({
           pairIntelByChef={pairIntelByChef}
         />
       )}
+      <KeptOut names={keptOut.map((c) => c.fullName)} />
 
       {!cancelled && matches.length === 0 && existingPlacements.length === 0 && <EmptyState />}
 
@@ -847,9 +878,7 @@ export default async function ShiftDetailPage({
       )}
 
       {/* P3 — cancel the whole dienst. Hidden once cancelled/completed. */}
-      {shift.status !== "cancelled" && shift.status !== "completed" && (
-        <CancelShiftSection cancelShift={cancelShift} shiftId={shift.id} />
-      )}
+      {!over && <CancelShiftSection cancelShift={cancelShift} shiftId={shift.id} />}
     </DetailShell>
   );
 }
@@ -885,9 +914,9 @@ function ProposeChef({
       ) : (
         <form action={propose}>
           <input type="hidden" name="chefId" value={chef.chefId} />
-          <button className="rounded-full bg-burgundy px-4 py-1.5 font-ui text-[10px] font-medium uppercase tracking-[0.15em] text-white hover:bg-burgundy/90">
+          <SubmitButton className="rounded-full bg-burgundy px-4 py-1.5 font-ui text-[10px] font-medium uppercase tracking-[0.15em] text-white hover:bg-burgundy/90">
             Voorstel
-          </button>
+          </SubmitButton>
         </form>
       )}
       {check && <LetOp warnings={check.warnings} />}
@@ -941,9 +970,9 @@ function CancelShiftSection({
             className="w-full rounded border border-ink-200 bg-white px-3 py-2 text-sm text-ink-900 focus:border-red-400 focus:outline-none focus:ring-1 focus:ring-red-400"
           />
         </label>
-        <SubmitOnce className="rounded-full bg-red-600 px-6 py-2.5 font-ui text-[11px] font-medium uppercase tracking-[0.18em] text-white hover:bg-red-700">
+        <SubmitButton className="rounded-full bg-red-600 px-6 py-2.5 font-ui text-[11px] font-medium uppercase tracking-[0.18em] text-white hover:bg-red-700">
           Dienst annuleren
-        </SubmitOnce>
+        </SubmitButton>
       </form>
     </section>
   );

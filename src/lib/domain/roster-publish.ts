@@ -23,10 +23,12 @@ import { buildIcs, placementUid } from "@/lib/calendar/ics";
 import { db } from "@/lib/db/client";
 import { withTx } from "@/lib/db/tx";
 import { chefs, clients, placements, shifts } from "@/lib/db/schema";
+import { clientAddress, shiftAddress } from "@/lib/domain/chef-today";
 import { recipientsForClient } from "@/lib/domain/client-recipients";
 import {
   checkPlacement,
   lockForPlacement,
+  onScreen,
   standsInTheWay,
   type Finding,
   type FindingKind,
@@ -42,7 +44,7 @@ import { formatChefRole } from "@/lib/labels";
 export type PublishSkip = {
   placementId: string;
   chefName: string;
-  reason: "blocked" | "conflict" | "klant_blocked" | "full" | "shift_cancelled" | "papers" | "working_time";
+  reason: "blocked" | "conflict" | "klant_blocked" | "office_rule" | "full" | "shift_cancelled" | "papers" | "working_time";
   /** Everything that stands in the way, in words for the office. */
   label: string;
 };
@@ -56,13 +58,14 @@ function skipReason(kind: FindingKind): PublishSkip["reason"] {
     case "client_blocked":
       return "klant_blocked";
     case "full":
+    case "office_rule":
     case "papers":
       return kind;
     default:
       return "working_time";
   }
 }
-const inWords = (findings: Finding[]) => findings.map((f) => f.label).join("; ");
+const inWords = (findings: Finding[]) => findings.map(onScreen).join("; ");
 
 export type PublishResult = {
   /** Drafts flipped → proposed (chef + klant notified). */
@@ -289,8 +292,8 @@ function weekLabelOf(startUtc: Date): string {
 
 /**
  * After a publish, send ONE digest per chef + ONE per klant for the period — the
- * chef gets their week with venue address, on-site contact person + phone and the
- * chef-visible details; the klant gets the proposed chefs and the number of the office,
+ * chef gets their week with the address and the chef-visible details, and the contact on site only
+ * after a yes (`onsite-contact.ts`), in the portal; the klant gets the proposed chefs and the number of the office,
  * not of a chef who still has to say yes. Each carries a .ics so they drop the week into
  * their calendar. AVG: the chef-facing details come from `chef_visible_notes`, never the
  * internal `notes`.
@@ -308,13 +311,12 @@ async function sendWeekDigests(placementIds: string[], startUtc: Date): Promise<
       shiftStart: shifts.startsAt,
       shiftEnd: shifts.endsAt,
       role: shifts.roleNeeded,
-      location: shifts.location,
-      city: shifts.city,
+      place: { location: shifts.location, city: shifts.city },
+      clientPlace: clientAddress,
       details: shifts.chefVisibleNotes,
       clientId: clients.id,
       companyName: clients.companyName,
       contactName: clients.contactName,
-      clientPhone: clients.phone,
       clientUserId: clients.userId,
     })
     .from(placements)
@@ -329,7 +331,7 @@ async function sendWeekDigests(placementIds: string[], startUtc: Date): Promise<
   const app = env.NEXT_PUBLIC_APP_URL;
   const officePhone = officeContact().phone;
 
-  // ----- per chef: their week + adres + contactpersoon + details + .ics -----
+  // ----- per chef: their week + adres + details + .ics -----
   for (const [chefId, sorted] of groupBy(rows, (r) => r.chefId)) {
     const c0 = sorted[0];
     const ics = buildIcs({
@@ -338,7 +340,7 @@ async function sendWeekDigests(placementIds: string[], startUtc: Date): Promise<
         uid: placementUid(s.placementId),
         summary: `${formatChefRole(s.role)} bij ${s.companyName ?? "klant"}`,
         description: s.details ?? undefined,
-        location: s.location ?? s.city ?? undefined,
+        location: shiftAddress(s.place, s.clientPlace) ?? undefined,
         startsAt: new Date(s.shiftStart),
         endsAt: new Date(s.shiftEnd),
         status: "TENTATIVE" as const,
@@ -355,9 +357,7 @@ async function sendWeekDigests(placementIds: string[], startUtc: Date): Promise<
             when: formatShiftWhen(s.shiftStart, s.shiftEnd),
             klant: s.companyName ?? "Klant",
             role: formatChefRole(s.role),
-            location: s.location ?? s.city,
-            contactName: s.contactName,
-            contactPhone: s.clientPhone,
+            location: shiftAddress(s.place, s.clientPlace),
             details: s.details,
           })),
           portalUrl: `${app}/chef`,
@@ -398,7 +398,7 @@ async function sendWeekDigests(placementIds: string[], startUtc: Date): Promise<
       events: sorted.map((s) => ({
         uid: placementUid(s.placementId),
         summary: `${formatChefRole(s.role)}: ${s.chefName}`,
-        location: s.location ?? s.city ?? undefined,
+        location: shiftAddress(s.place, s.clientPlace) ?? undefined,
         startsAt: new Date(s.shiftStart),
         endsAt: new Date(s.shiftEnd),
         status: "TENTATIVE" as const,

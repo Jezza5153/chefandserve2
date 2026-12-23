@@ -9,7 +9,7 @@ import { and, eq } from "drizzle-orm";
 import { db } from "@/lib/db/client";
 import { clientContacts, clients, type shifts } from "@/lib/db/schema";
 import type { TxConn } from "@/lib/db/tx";
-import { shiftAddress } from "@/lib/domain/chef-today";
+import { isElsewhere, namesTown, shiftAddress } from "@/lib/domain/chef-today";
 
 /** One person. A name and a number of two people never go together. */
 export type Contact = { name: string | null; phone: string | null };
@@ -28,9 +28,7 @@ const filled = (text: string | null | undefined) => text?.trim() || null;
 export const flat = (text: string | null | undefined) => filled(text?.replace(/\s+/g, " "));
 /** A field for an address holds one line. */
 export const oneLine = (text: string | null | undefined) => filled(text?.replace(/,?\s*[\r\n]+\s*/g, ", "));
-const words = (text: string | null) => ` ${(text ?? "").toLowerCase().replace(/[^\p{L}\p{N}]+/gu, " ").trim()} `;
-/** Does this address name this town? In whole words: "Breedestraat 5" is not in Ede. */
-export const namesTown = (address: string | null, town: string | null) => words(address).includes(words(town));
+export { namesTown };
 
 export async function clientDefaults(clientId: string, conn: typeof db | TxConn = db): Promise<ClientDefaults | null> {
   const [row] = await conn
@@ -71,10 +69,6 @@ export function placeOfShift(typed: Partial<Place>, client: Place): Place {
   const city = filled(typed.city);
   if (location) return { location, city };
   return isElsewhere(city, client) ? { location: null, city } : { location: client.location, city: city ?? client.city };
-}
-
-function isElsewhere(city: string | null, client: Place): boolean {
-  return city !== null && words(city) !== words(client.city) && !namesTown(client.location, city);
 }
 
 /** What to say when `placeOfShift` found no address. Null: there is one. */

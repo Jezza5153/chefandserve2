@@ -12,7 +12,7 @@ import { revalidatePath } from "next/cache";
 
 import { db } from "@/lib/db/client";
 import { shifts } from "@/lib/db/schema";
-import { draftPlacement, findMatchesForShift, type DraftResult } from "@/lib/domain/matching";
+import { draftPlacement, rankChefsForShift, type DraftResult } from "@/lib/domain/matching";
 import { getChefClientHistory } from "@/lib/domain/chef-history";
 import { matchVerdict, type MatchVerdict } from "@/lib/domain/match-verdict";
 import { officeVerdict } from "@/lib/domain/placement-guard";
@@ -70,9 +70,10 @@ export async function publishWeekAction(anchorDateKey: string): Promise<PublishR
   return res;
 }
 
-/** Ranked candidates for ONE shift — feeds the planbord focus rail (score + the "why"). */
-export async function matchesForShiftAction(shiftId: string): Promise<
-  Array<{
+/** Ranked candidates for ONE shift — feeds the planbord focus rail (score + the "why"). `keptOut`: names, see `rankChefsForShift`. */
+export async function matchesForShiftAction(shiftId: string): Promise<{
+  keptOut: string[];
+  matches: Array<{
     chefId: string;
     fullName: string;
     score: number;
@@ -84,8 +85,8 @@ export async function matchesForShiftAction(shiftId: string): Promise<
     workedHere: number;
     isFavorite: boolean;
     ratingForClient: number | null;
-  }>
-> {
+  }>;
+}> {
   const session = await requirePermission("shifts", "write");
   // Margin reveals rates → owner-only (payroll.read). Planners see score + travel.
   const canSeeMargin = await hasPermission(session, "payroll", "read");
@@ -97,13 +98,13 @@ export async function matchesForShiftAction(shiftId: string): Promise<
   const hours = shift
     ? (new Date(shift.endsAt).getTime() - new Date(shift.startsAt).getTime()) / 3_600_000
     : 0;
-  const matches = await findMatchesForShift(shiftId, { limit: 8 });
+  const { matches, keptOut } = await rankChefsForShift(shiftId, { limit: 8 });
   // PR-INTEL-P3: chef×klant relationship at the matching moment ("3× hier · favoriet").
   const histories =
     shift != null
       ? await Promise.all(matches.map((m) => getChefClientHistory(m.chef.id, shift.clientId)))
       : null;
-  return matches.map((m, i) => {
+  const shown = matches.map((m, i) => {
     const from =
       m.chef.latitude != null && m.chef.longitude != null
         ? { lat: Number(m.chef.latitude), lng: Number(m.chef.longitude) }
@@ -135,6 +136,7 @@ export async function matchesForShiftAction(shiftId: string): Promise<
       ratingForClient: histories?.[i]?.averageRatingForClient ?? null,
     };
   });
+  return { matches: shown, keptOut: keptOut.map((c) => c.fullName) };
 }
 
 /** "Wis concepten" — remove all the week's draft placements (redo after an autofill). */

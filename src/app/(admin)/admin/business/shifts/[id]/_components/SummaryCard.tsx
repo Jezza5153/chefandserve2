@@ -7,11 +7,14 @@ export function SummaryCard({
   shift,
   confirmedCount,
   usual,
+  rateRemark,
 }: {
   shift: Shift;
   confirmedCount: number;
   /** Null: the client is gone. */
   usual: ClientDefaults | null;
+  /** A rate that is far from the norm of this role, in words. */
+  rateRemark?: string | null;
 }) {
   const place = usual ? placeOfShift(shift, usual) : shift;
   const noAddress = usual && whyNoAddress(place, usual);
@@ -32,9 +35,13 @@ export function SummaryCard({
         <SummaryCell label="Kledingeis" value={shift.dressCode?.trim() || usual?.dressCode || "—"} />
         <SummaryCell label="Ordernummer klant" value={shift.clientReference ?? "—"} />
       </div>
-      {noAddress ? (
-        <p className="mt-4 rounded border border-amber-300 bg-amber-50 px-3 py-2 text-sm text-ink-900">{noAddress}</p>
-      ) : null}
+      {[noAddress, rateRemark].map((remark) =>
+        remark ? (
+          <p key={remark} className="mt-4 rounded border border-amber-300 bg-amber-50 px-3 py-2 text-sm text-ink-900">
+            {remark}
+          </p>
+        ) : null,
+      )}
     </div>
   );
 }

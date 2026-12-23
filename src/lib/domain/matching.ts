@@ -33,8 +33,10 @@ import {
   officeVerdict,
   overrideReason,
   programPassesOver,
+  rulesInWords,
   type CheckOptions,
   type Finding,
+  type SaidRule,
 } from "@/lib/domain/placement-guard";
 import { skillTagLabel, skillTagOverlap } from "@/lib/domain/skill-tags";
 import { getClientPrefsForChefs, type ChefClientPrefKind } from "@/lib/domain/chef-client-prefs";
@@ -44,7 +46,7 @@ import { amsterdamCalendarDayUTC } from "@/lib/dutch-time";
 import { estimateTravel } from "@/lib/domain/travel";
 import { sendEmail, formatShiftWhen } from "@/lib/email";
 import { env } from "@/lib/env";
-import { formatChefRole, formatShiftRole } from "@/lib/labels";
+import { formatChefRole, formatSegment, formatShiftRole } from "@/lib/labels";
 import { createNotification, notifyUser, recordEmailMessage } from "@/lib/integrations";
 import { ChefProposedKlantEmail } from "@/emails/ChefProposedKlantEmail";
 import { ShiftProposedEmail } from "@/emails/ShiftProposedEmail";
@@ -87,6 +89,9 @@ function vakniveauScore(chefLevel: string | null, shiftLevel: string): number {
 
   return 0;
 }
+
+/** Can this chef be ranked for this level at all? Another trade or no level filled in: no. */
+export const fitsLevel = (chefLevel: string | null, shiftLevel: string): boolean => vakniveauScore(chefLevel, shiftLevel) > 0;
 
 function segmentScore(
   chefSegments: string[] | null,
@@ -300,6 +305,15 @@ function chefClientPrefAdjust(
 }
 
 /**
+ * What the office agreed about this chef at this client, in points: "liever niet" weighs the same
+ * for everybody. "Niet meer" takes no points, it puts the chef at the end of the list.
+ */
+export function factsAdjust(base: number, rule: Pick<SaidRule, "effect"> | undefined): number {
+  const points = rule?.effect === "penalty" ? -20 : rule?.effect === "boost" ? 10 : 0;
+  return Math.max(0, Math.min(100, base + points));
+}
+
+/**
  * CHEF-PR5: SOFT, flag-gated skill-tag adjustment. When the chef's curated skill
  * tags overlap the client's requirement tags, nudge the score up and add a
  * klant-safe reason ("matcht klantwensen: …"). Default OFF (MATCHING_TAGS_ENABLED)
@@ -364,9 +378,9 @@ function buildReasonsAndWarnings(
   }
 
   if (s === 1.0 && shift.segment) {
-    reasons.push(`Segment-ervaring: ${shift.segment}`);
+    reasons.push(`Segment-ervaring: ${formatSegment(shift.segment)}`);
   } else if (s < 0.5 && shift.segment) {
-    warnings.push(`Niet eerder in segment ${shift.segment}`);
+    warnings.push(`Niet eerder in segment ${formatSegment(shift.segment)}`);
   }
 
   if (chef.yearsExperience && chef.yearsExperience >= 5) {
@@ -584,12 +598,20 @@ export function applyFavoriteBlockedOrder<T extends { chef: { id: string }; scor
  * Everything else the check finds stays in the list, with a warning.
  *
  * Ranks remaining chefs by composite score (P3b: klant favorites up / blocked down when
- * MATCHING_FAVORITES_ENABLED). Returns top `limit` (default 10).
+ * MATCHING_FAVORITES_ENABLED). A chef the office does not want at this client any more comes last,
+ * whatever the switch. Returns top `limit` (default 10).
  */
-export async function findMatchesForShift(
+export async function findMatchesForShift(shiftId: string, options: MatchOptions = {}): Promise<MatchResult[]> {
+  return (await rankChefsForShift(shiftId, options)).matches;
+}
+
+type MatchOptions = { limit?: number; includeOverqualified?: boolean } & CheckOptions;
+
+/** With `keptOut`: who would be in this list without a rule of the office, the best first. A screen that cuts its list names them. */
+export async function rankChefsForShift(
   shiftId: string,
-  options: { limit?: number; includeOverqualified?: boolean } & CheckOptions = {},
-): Promise<MatchResult[]> {
+  options: MatchOptions = {},
+): Promise<{ matches: MatchResult[]; keptOut: Chef[] }> {
   const limit = options.limit ?? 10;
 
   const shift = await db.query.shifts.findFirst({
@@ -678,6 +700,11 @@ export async function findMatchesForShift(
     alsoCount: options.alsoCount ?? ["draft"],
   });
 
+  // What the office agreed. "Niet meer" and "liever niet" are findings above; "graag" is not.
+  const rules = await rulesInWords(db, candidateChefs.map((c) => c.id), [shift.clientId], shift.startsAt);
+  const ruleByChef = new Map(rules.map((r) => [r.chefId, r]));
+  const officeBlocked = new Set(rules.filter((r) => r.effect === "block").map((r) => r.chefId));
+
   // CHEF-PR6: batch-load reliability for all candidates in ONE query (flag-gated;
   // when MATCHING_RELIABILITY_ENABLED is off the map is unused, so skip the query).
   const reliabilityByChef =
@@ -750,13 +777,16 @@ export async function findMatchesForShift(
     const pairHours = pair ? Math.round(pair.minutes / 60) : 0;
     const pairRated = pair && pair.ratingCount > 0 ? Number(pair.rating) : 0;
     const legacyBoost = pairHours > 0 ? (pairRated >= 8 ? 10 : 6) : 0;
+    const rule = ruleByChef.get(chef.id);
     results.push({
       chef,
-      score: Math.min(100, ccp.score + (selfConfirmed ? 8 : 0) + legacyBoost),
+      // Last, so the other points cannot fill up what "liever niet" takes off.
+      score: factsAdjust(Math.min(100, ccp.score + (selfConfirmed ? 8 : 0) + legacyBoost), rule),
       scoreBreakdown: { vakniveau: v, segment: s, experience: e },
       // P3b annotations match the existing Dutch strings so the shift-detail
       // allWarnings Set dedupes "door klant geblokkeerd" against staffing-intelligence.
       reasons: [
+        ...(rule?.effect === "boost" ? [rule.named] : []),
         ...reasons,
         ...adj.reasons,
         ...rel.reasons,
@@ -790,11 +820,15 @@ export async function findMatchesForShift(
     });
   }
 
-  // P3b: favorites up / klant-blocked down (sink-visible) when flagged; else score-only.
-  const ordered = favEnabled
-    ? applyFavoriteBlockedOrder(results, favoriteSet, klantBlockedSet, rejectedSet)
-    : results.sort((a, b) => b.score - a.score);
-  return ordered.slice(0, limit);
+  // P3b: favorites up / klant-blocked down (sink-visible) when flagged; else score-only. A favorite
+  // the office would rather not send stands where the points put him: on top they would count for nothing.
+  const first = new Set([...favoriteSet].filter((id) => ruleByChef.get(id)?.effect !== "penalty"));
+  const declined = favEnabled ? rejectedSet : new Set<string>();
+  const inOrder = (last: Set<string>) => applyFavoriteBlockedOrder(results, first, klantBlockedSet, last).slice(0, limit);
+  const matches = inOrder(new Set([...declined, ...officeBlocked]));
+  const shown = new Set(matches.map((m) => m.chef.id));
+  const keptOut = inOrder(declined).filter((m) => officeBlocked.has(m.chef.id) && !shown.has(m.chef.id));
+  return { matches, keptOut: keptOut.map((m) => m.chef) };
 }
 
 /**
@@ -991,8 +1025,6 @@ export async function proposePlacement(
     }).catch((e) => console.error("[propose] margin override audit failed:", e));
   }
 
-  // Best-effort notifications, extracted to sendProposalNotifications() so the
-  // planbord "Publiceer" path fires the EXACT same chef + klant mails on publish.
   await sendProposalNotifications(placementId).catch((e) =>
     console.error("[propose] notification(s) failed:", e),
   );
@@ -1003,10 +1035,9 @@ export async function proposePlacement(
 /**
  * Fire the proposal notifications for ONE placement: the chef's invitation mail,
  * the klant's "voorgestelde chef" mail (via recipientsForClient), and the klant
- * in-app notification — each tracked with recordEmailMessage. Extracted from
- * proposePlacement so the planbord "Publiceer" path (publishDraftsForPeriod) sends
- * the IDENTICAL mails when a draft flips → proposed. Best-effort: callers wrap in
- * `.catch` — a mail failure must never roll back the placement.
+ * in-app notification — each tracked with recordEmailMessage. Publishing a week does not come
+ * here: `publishDraftsForPeriod` sends one mail per chef and per klant for the whole week.
+ * Best-effort: callers wrap in `.catch` — a mail failure must never roll back the placement.
  */
 export async function sendProposalNotifications(placementId: string): Promise<void> {
   const placement = await db.query.placements.findFirst({ where: eq(placements.id, placementId) });

@@ -26,7 +26,7 @@ import { createShiftChangeRequest, decideShiftChangeRequest } from "@/lib/domain
 import { newsInWords, SHIFT_NEWS, type ShiftNewsEvent, type ShiftNewsReport } from "@/lib/domain/shift-news";
 import { updateShift, type ChefChoice } from "@/lib/domain/shifts";
 import { env } from "@/lib/env";
-import { setPref } from "@/lib/integrations/prefs";
+import { setPrefs } from "@/lib/integrations/prefs";
 
 import { useDatabase } from "../_support/db";
 import { makeUser, signIn } from "../_support/factories";
@@ -266,7 +266,7 @@ test("a planner who switched these messages off does not hear it, and the others
   const [{ roleId }] = (await db.select().from(userRoles)) as [typeof userRoles.$inferSelect];
   const second = await makeUser({ status: "active" });
   await db.insert(userRoles).values({ userId: second.id, roleId });
-  await setPref({ userId: c.planner.id, eventKey: "shift_alert", enabled: false });
+  await setPrefs(c.planner.id, { shift_alert: false });
   await answer(c, "accepted");
   assert.deepEqual((await db.select().from(notifications)).map((n) => n.userId), [second.id]);
 });
@@ -364,7 +364,7 @@ test("a client reads the message in the mail, and cannot switch that mail off", 
   newsSwitches(true);
   const c = await crowd();
   for (const { event } of CLIENT_NOTIFICATION_PREFS) {
-    await setPref({ userId: c.clientUser.id, eventKey: event, enabled: false });
+    await setPrefs(c.clientUser.id, { [event]: false });
   }
   await write(c, "client_visible");
   assert.ok((await c.textFor("client")).includes(MESSAGE));

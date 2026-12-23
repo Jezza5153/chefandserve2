@@ -1,7 +1,7 @@
 /**
  * planner-intel — PLANNER-1. Thin composition for the planner cockpit (/admin/planning).
  * No new urgency math — direct queries for the planner's day-to-day queues (intake,
- * accepted-not-confirmed, open slots in the next 48h / 7d) + matching.findMatchesForShift
+ * accepted-not-confirmed, open slots in the next 48h / 7d) + matching.rankChefsForShift
  * for the single most-urgent open shift. Deterministic; counts + the live roster only.
  *
  * A filled place: report-definitions.ts. "Days" are whole Dutch days; the report ends
@@ -19,7 +19,7 @@ import {
   shifts,
 } from "@/lib/db/schema";
 import { countInbox } from "@/lib/domain/conversions";
-import { findMatchesForShift, type MatchResult } from "@/lib/domain/matching";
+import { rankChefsForShift, type MatchResult } from "@/lib/domain/matching";
 import { daysAgoISO } from "@/lib/domain/metrics-history";
 import { agreedShift, filledPlaces } from "@/lib/domain/report-definitions";
 import { amsterdamMidnightUtc } from "@/lib/dutch-time";
@@ -71,7 +71,8 @@ export type PlannerCockpit = {
   open48hSlots: number;
   open7dCount: number;
   /** Match suggestions for the top N most-urgent open shifts (bounded fan-out). */
-  topMatches: { shift: UrgentShift; matches: MatchResult[] }[];
+  /** `keptOut`: see `rankChefsForShift`. */
+  topMatches: { shift: UrgentShift; matches: MatchResult[]; keptOut: string[] }[];
 };
 
 export async function getPlannerCockpit(now: Date = new Date()): Promise<PlannerCockpit> {
@@ -170,13 +171,13 @@ export async function getPlannerCockpit(now: Date = new Date()): Promise<Planner
   const open48hSlots = open48h.reduce((a, s) => a + s.open, 0);
 
   // Suggested matches for the top 3 most-urgent open shifts (bounded fan-out: 3 × 2 candidates).
-  // Parallel — each findMatchesForShift is ~6 serial neon-http round-trips; sequential would
+  // Parallel — each rankChefsForShift is ~6 serial neon-http round-trips; sequential would
   // triple the latency of a page that AutoRefreshes every 60s (review finding).
   const topMatches: PlannerCockpit["topMatches"] = await Promise.all(
-    open48h.slice(0, 3).map(async (shift) => ({
-      shift,
-      matches: await findMatchesForShift(shift.id, { limit: 2 }),
-    })),
+    open48h.slice(0, 3).map(async (shift) => {
+      const { matches, keptOut } = await rankChefsForShift(shift.id, { limit: 2 });
+      return { shift, matches, keptOut: keptOut.map((c) => c.fullName) };
+    }),
   );
 
   const toQueued = (r: (typeof toConfirmRows)[number], withAge = false): QueuedPlacement => ({

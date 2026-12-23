@@ -13,6 +13,7 @@ import { matchVerdict } from "@/lib/domain/match-verdict";
 import type { Chef, Shift } from "@/lib/db/schema";
 import { formatChefRole } from "@/lib/labels";
 import { whatsAppLink } from "@/lib/phone";
+import { SubmitButton } from "@/components/forms/SubmitButton";
 import { LetOp, OverrideDeployabilityBlock } from "@/components/OverrideDeployabilityBlock";
 
 type TravelMargin = { t: TravelEstimate; margin: MarginEstimate } | null;
@@ -183,9 +184,9 @@ export function MatchSuggestions({
                   <form action={propose}>
                     <input type="hidden" name="chefId" value={m.chef.id} />
                     <input type="hidden" name="matchScore" value={m.score} />
-                    <button type="submit" className="shrink-0 rounded-full bg-burgundy px-4 py-2 font-ui text-[10px] font-medium uppercase tracking-[0.15em] text-white hover:bg-burgundy-900">
+                    <SubmitButton className="shrink-0 rounded-full bg-burgundy px-4 py-2 font-ui text-[10px] font-medium uppercase tracking-[0.15em] text-white hover:bg-burgundy-900">
                       Voorstel
-                    </button>
+                    </SubmitButton>
                   </form>
                 )}
               </div>
@@ -230,9 +231,9 @@ export function MatchSuggestions({
                     <option value="note_only">Notitie</option>
                   </select>
                   <input name="note" placeholder="notitie" className="w-28 rounded border border-ink-200 bg-white px-2 py-1 text-[11px] text-ink-700" />
-                  <button type="submit" className="rounded-full border border-burgundy/40 bg-white px-3 py-1 font-ui text-[10px] font-medium uppercase tracking-[0.15em] text-burgundy hover:bg-burgundy/5">
+                  <SubmitButton className="rounded-full border border-burgundy/40 bg-white px-3 py-1 font-ui text-[10px] font-medium uppercase tracking-[0.15em] text-burgundy hover:bg-burgundy/5">
                     Log
-                  </button>
+                  </SubmitButton>
                 </form>
                 {/* PR-2B: klant-favoriet / blokkeer toggle */}
                 <div className="ml-auto flex items-center gap-1.5">
@@ -240,8 +241,7 @@ export function MatchSuggestions({
                     <input type="hidden" name="chefId" value={m.chef.id} />
                     <input type="hidden" name="clientId" value={shift.clientId} />
                     <input type="hidden" name="kind" value="favorite" />
-                    <button
-                      type="submit"
+                    <SubmitButton
                       className={`rounded-full border px-3 py-1 font-ui text-[10px] font-medium uppercase tracking-[0.15em] ${
                         sig.isFavorite
                           ? "border-emerald-300 bg-emerald-50 text-emerald-700"
@@ -249,14 +249,13 @@ export function MatchSuggestions({
                       }`}
                     >
                       {sig.isFavorite ? "★ favoriet" : "☆ favoriet"}
-                    </button>
+                    </SubmitButton>
                   </form>
                   <form action={toggleClientChef}>
                     <input type="hidden" name="chefId" value={m.chef.id} />
                     <input type="hidden" name="clientId" value={shift.clientId} />
                     <input type="hidden" name="kind" value="blocked" />
-                    <button
-                      type="submit"
+                    <SubmitButton
                       className={`rounded-full border px-3 py-1 font-ui text-[10px] font-medium uppercase tracking-[0.15em] ${
                         sig.isBlocked
                           ? "border-red-300 bg-red-50 text-red-700"
@@ -264,7 +263,7 @@ export function MatchSuggestions({
                       }`}
                     >
                       {sig.isBlocked ? "⊘ geblokkeerd" : "⊘ blokkeer"}
-                    </button>
+                    </SubmitButton>
                   </form>
                 </div>
               </div>

@@ -19,6 +19,7 @@ import { and, desc, eq, gt, inArray, sql } from "drizzle-orm";
 
 import { db } from "@/lib/db/client";
 import { clients, placements, ratings, shiftHours, shifts } from "@/lib/db/schema";
+import { rulesInWords, type SaidRule } from "@/lib/domain/placement-guard";
 import { countNoShows } from "@/lib/domain/platform-rollups";
 
 /** shift_hours statuses that count as actually-worked, paid-grade hours. */
@@ -222,6 +223,8 @@ export type ChefClientHistory = {
   averageRatingForClient: number | null;
   isFavorite: boolean; // PR-2B wires clients.favorite_chef_ids
   isBlocked: boolean; // PR-2B wires clients.blocked_chef_ids
+  /** What the office agreed about this pair and counts today. `named` says who and when. */
+  officeRule: Pick<SaidRule, "effect" | "named"> | null;
 };
 
 /** Canonical "worked here before" signal (PR-3.1 ranking reuses this). */
@@ -229,7 +232,7 @@ export async function getChefClientHistory(
   chefId: string,
   clientId: string,
 ): Promise<ChefClientHistory> {
-  const [[hist], [rating], [client]] = await Promise.all([
+  const [[hist], [rating], [client], [rule]] = await Promise.all([
     db
       .select({
         completed: sql<number>`count(*) filter (where ${placements.status} = 'completed')::int`,
@@ -247,6 +250,7 @@ export async function getChefClientHistory(
       .from(clients)
       .where(eq(clients.id, clientId))
       .limit(1),
+    rulesInWords(db, [chefId], [clientId], new Date()),
   ]);
 
   return {
@@ -255,5 +259,6 @@ export async function getChefClientHistory(
     averageRatingForClient: rating?.avg != null ? Number(rating.avg) : null,
     isFavorite: (client?.fav ?? []).includes(chefId), // PR-2B
     isBlocked: (client?.blk ?? []).includes(chefId), // PR-2B
+    officeRule: rule ? { effect: rule.effect, named: rule.named } : null,
   };
 }

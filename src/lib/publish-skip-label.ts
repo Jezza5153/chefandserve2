@@ -10,10 +10,13 @@ export function namedRows(rows: { chefName: string; label: string }[], what: str
   return ` ${rows.length} ${what} (${[...names].map(([label, who]) => `${[...who].join(", ")}: ${label}`).join("; ")}).`;
 }
 
-/** What publishing does with a concept while the chef has another one at that time. Next to the other warnings. */
+/** What publishing does with a concept while another concept of the chef is in its way. Next to the other warnings. */
 export function twoConcepts(findings: Finding[]): string[] {
-  return findings.some((f) => f.concept && f.kind === "overlap")
-    ? ["van twee concepten op dezelfde tijd gaat bij publiceren alleen de eerste weg, de tweede wordt overgeslagen"]
+  if (findings.some((f) => f.concept && f.kind === "overlap")) {
+    return ["van twee concepten op dezelfde tijd gaat bij publiceren alleen de eerste weg, de tweede wordt overgeslagen"];
+  }
+  return findings.some((f) => f.onceOffered)
+    ? ["van concepten die samen te weinig rust of te veel uren geven gaat bij publiceren de eerste weg, de latere wordt overgeslagen"]
     : [];
 }
 
@@ -29,6 +32,8 @@ function whyPassedOver(kind: Why): string {
       return "al op een andere dienst";
     case "client_blocked":
       return "geblokkeerd door de klant";
+    case "office_rule":
+      return "niet meer bij die klant (afspraak van kantoor)";
     case "papers":
       return "papieren of status niet in orde";
     case "level":

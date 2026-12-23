@@ -8,8 +8,10 @@
  *   reason:  the office may go on with a reason of ten letters or more, which is audited.
  *   warn:    shown, never in the way.
  *
- * A chef never gets past a stop or a reason, and neither does a program that picks a chef: see
- * `standsInTheWay` and `programPassesOver`.
+ * A chef who asks for a shift never gets past a stop or a reason, and neither does a program that
+ * picks a chef: see `standsInTheWay` and `programPassesOver`. A chef who says yes to an offer does
+ * get past a reason, unless it is another shift or a full one: the office offered it, and it reads
+ * the finding again when it confirms (`answerOffer`).
  *
  * A concept on another shift only warns, whatever would follow from it: nobody promised that shift yet.
  *
@@ -21,11 +23,12 @@
  */
 import { and, eq, gt, inArray, lt, ne, sql } from "drizzle-orm";
 
-import { chefAvailability, chefs, clients, placements, shifts } from "@/lib/db/schema";
+import { aiFacts, chefAvailability, chefs, clients, placements, shifts, users } from "@/lib/db/schema";
 import type { db } from "@/lib/db/client";
 import type { TxConn } from "@/lib/db/tx";
 import { assertChefsDeployable } from "@/lib/domain/chef-deployability-gate";
 import { meetsLevel } from "@/lib/domain/chef-level";
+import { officeRules, RULE_TEXT, ruleCountsOn, type OfficeRule } from "@/lib/domain/facts";
 import { workingTimeFindings, type Slot, type WorkingTimeFinding } from "@/lib/domain/working-time";
 import { amsterdamCalendarDayUTC, formatDutchDay, formatDutchTime } from "@/lib/dutch-time";
 import { env } from "@/lib/env";
@@ -46,6 +49,8 @@ export type FindingKind =
   | "papers"
   /** On the block list of the client. Only a warning without KLANT_BLACKLIST_GATE_ENABLED. */
   | "client_blocked"
+  /** What the office agreed about this chef at this client: not there any more, or rather not. */
+  | "office_rule"
   | WorkingTimeFinding["kind"];
 
 export type Finding = {
@@ -53,10 +58,14 @@ export type Finding = {
   weight: "stop" | "reason" | "warn";
   /** For the office: may name another client. Never show this to a chef or a client. */
   label: string;
+  /** The label with the name of the colleague who agreed it. For a screen, never for a log. */
+  named?: string;
   /** Over a hard limit of the working time law, also when it only warns now. */
   overLimit?: true;
   /** Only there because of a concept on another shift. */
   concept?: true;
+  /** With `concept`: in the way as soon as that concept is an offer. */
+  onceOffered?: true;
 };
 
 export type PlacementBlock = {
@@ -79,17 +88,24 @@ export const standsInTheWay = (f: Finding): boolean => f.weight !== "warn";
 export const programPassesOver = (f: Finding): boolean =>
   standsInTheWay(f) || f.overLimit === true || f.concept === true;
 
+/** A finding on a screen of the office. */
+export const onScreen = (f: Finding): string => f.named ?? f.label;
+
 /** `final`: no reason gets past it. */
 export type Verdict = { blockers: string[]; warnings: string[]; final: boolean };
 
-/** What the office may do with these findings, given the reason it wrote (`overrideReason`). */
+/**
+ * What the office may do with these findings, given the reason it wrote (`overrideReason`). With a
+ * reason the words go into the log next to it, so then they name no colleague.
+ */
 export function officeVerdict(findings: Finding[], reason: string | null): Verdict & { refused: boolean } {
+  const inWords = (f: Finding) => (reason ? f.label : onScreen(f));
   const blocking = findings.filter(standsInTheWay);
   const final = blocking.some((f) => f.weight === "stop");
   return {
     refused: final || (blocking.length > 0 && !reason),
-    blockers: blocking.map((f) => f.label),
-    warnings: findings.filter((f) => !standsInTheWay(f)).map((f) => f.label),
+    blockers: blocking.map(inWords),
+    warnings: findings.filter((f) => !standsInTheWay(f)).map(inWords),
     final,
   };
 }
@@ -137,6 +153,7 @@ const shortWhen = (start: Date, end: Date) =>
 
 type AskedShift = Slot & {
   id: string;
+  clientId: string;
   headcount: number;
   roleNeeded: string;
   blockedChefIds: string[] | null;
@@ -147,6 +164,7 @@ async function askedShifts(conn: Conn, shiftIds: string[]): Promise<AskedShift[]
   return conn
     .select({
       id: shifts.id,
+      clientId: shifts.clientId,
       startsAt: shifts.startsAt,
       endsAt: shifts.endsAt,
       headcount: shifts.headcount,
@@ -255,6 +273,29 @@ export async function placementBlocks(
   return blocks;
 }
 
+/* ----- what the office agreed ------------------------------------------------- */
+
+/** Never show either of the two to a chef or a client. `label` and `named`: see `Finding`. */
+export type SaidRule = OfficeRule & { label: string; named: string };
+
+/** As `officeRules`, with the words for the office: what was agreed, when, and by whom. */
+export async function rulesInWords(conn: Conn, chefIds: string[], clientIds: string[], on: Date): Promise<SaidRule[]> {
+  const rules = await officeRules(conn, chefIds, clientIds, on);
+  if (rules.length === 0) return [];
+  const decided = await conn
+    .select({ id: aiFacts.id, name: users.name })
+    .from(aiFacts)
+    .innerJoin(users, eq(users.id, aiFacts.decidedBy))
+    .where(inArray(aiFacts.id, rules.map((r) => r.id)));
+  const who = new Map(decided.map((d) => [d.id, d.name?.trim()]));
+  return rules.map((rule) => {
+    const day = formatDutchDay(rule.decidedAt, { day: "numeric", month: "long", year: "numeric" });
+    const says = (by: string) => `kantoor: ${RULE_TEXT[rule.effect].toLowerCase()} (afgesproken ${by}op ${day})`;
+    const name = who.get(rule.id);
+    return { ...rule, label: says(""), named: says(name ? `door ${name} ` : "") };
+  });
+}
+
 /* ----- the check -------------------------------------------------------------- */
 
 /** Per chef what there is to say about this shift, the heaviest first. No entry: nothing to say. */
@@ -303,6 +344,12 @@ export async function checkPlacements(
         inArray(chefAvailability.date, asked.map((s) => amsterdamCalendarDayUTC(s.startsAt))),
       ),
     );
+  const rules = await rulesInWords(
+    conn,
+    chefIds,
+    [...new Set(asked.map((s) => s.clientId))],
+    new Date(Math.min(...asked.map((s) => s.startsAt.getTime()))),
+  );
   const papers = env.COMPLIANCE_HARDGATE_ENABLED === "true" ? await assertChefsDeployable(chefIds, conn) : null;
   const blockList = env.KLANT_BLACKLIST_GATE_ENABLED === "true";
 
@@ -319,6 +366,11 @@ export async function checkPlacements(
       if (shift.blockedChefIds?.includes(chefId)) {
         found.push({ kind: "client_blocked", weight: blockList ? "reason" : "warn", label: CLIENT_BLOCKED });
       }
+      const rule = rules.find((r) => r.chefId === chefId && r.clientId === shift.clientId && ruleCountsOn(r, shift.startsAt));
+      if (rule && rule.effect !== "boost") {
+        const { label, named } = rule;
+        found.push({ kind: "office_rule", weight: rule.effect === "block" ? "reason" : "warn", label, named });
+      }
       const away = awayDays.find((a) => a.chefId === chefId && a.date.getTime() === day);
       if (away) found.push({ kind: "away", weight: "reason", label: awayLabel(away.source, shift.startsAt) });
       for (const block of blocksFor(chefId, shift, others, confirmed)) {
@@ -334,7 +386,13 @@ export async function checkPlacements(
         const byConcept = !promised.some((p) => p.kind === f.kind && p.overLimit === f.overLimit);
         found.push(
           byConcept && programPassesOver(weighed)
-            ? { kind: f.kind, weight: "warn", concept: true, label: `${f.label}. Dat komt door een concept op een andere dienst` }
+            ? {
+                kind: f.kind,
+                weight: "warn",
+                concept: true,
+                ...(standsInTheWay(weighed) && { onceOffered: true as const }),
+                label: `${f.label}. Dat komt door een concept op een andere dienst`,
+              }
             : weighed,
         );
       }

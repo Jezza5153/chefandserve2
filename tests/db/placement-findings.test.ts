@@ -11,6 +11,7 @@ import ChefOpenPage from "@/app/(chef)/chef/open/page";
 import { db } from "@/lib/db/client";
 import { auditLog, chefAvailability, chefs, clients, notifications, placements, shiftInterests } from "@/lib/db/schema";
 import { answerOffer } from "@/lib/domain/chef-response";
+import { saveFact } from "@/lib/domain/facts";
 import { draftPlacement, findMatchesForShift, proposePlacement } from "@/lib/domain/matching";
 import { checkPlacement, checkPlacements } from "@/lib/domain/placement-guard";
 import { autofillWeek, copyLastWeek } from "@/lib/domain/roster-autofill";
@@ -18,7 +19,8 @@ import { confirmAcceptedForPeriod, publishDraftsForPeriod } from "@/lib/domain/r
 import { env } from "@/lib/env";
 import { en } from "@/lib/i18n/dictionaries/en";
 import { nl } from "@/lib/i18n/dictionaries/nl";
-import { namedRows, passedOverText } from "@/lib/publish-skip-label";
+import { namedRows, passedOverText, twoConcepts } from "@/lib/publish-skip-label";
+import { ROLE_GRANTS } from "@/lib/rbac/catalog";
 
 import { useDatabase } from "../_support/db";
 import { makeChef, makeClient, makePlacement, makeShift, makeUser, redirectOf, signIn } from "../_support/factories";
@@ -57,6 +59,12 @@ async function alsoWorks(chefId: string, from: number, to: number, status: "conf
   return makePlacement({ shiftId: shift.id, chefId, status });
 }
 
+/** What the office agrees about this chef at this client. */
+async function agreed({ chefId, clientId }: Situation, effect: "block" | "penalty") {
+  const by = { userId: (await makeUser({ name: "Anna Planner" })).id, rights: new Set(ROLE_GRANTS.owner) };
+  assert.ok((await saveFact({ chefId, clientId, effect }, by)).ok);
+}
+
 type Situation = { chefId: string; clientId: string };
 type Answers = {
   /** What the office reads when it proposes the chef. */
@@ -64,7 +72,7 @@ type Answers = {
   propose: "proposed" | "blocked";
   withReason: "proposed" | "blocked";
   draft: "draft" | "refused";
-  publish: "published" | "blocked" | "conflict" | "klant_blocked" | "papers" | "working_time";
+  publish: "published" | "blocked" | "conflict" | "klant_blocked" | "office_rule" | "papers" | "working_time";
   /** Automatic planning and last week. */
   program: "picked" | "left out";
   yes: "ok" | "overlap" | "working-time";
@@ -86,6 +94,14 @@ const problems: Record<string, { set: (s: Situation) => Promise<unknown>; expect
       return db.update(clients).set({ blockedChefIds: [chefId] }).where(eq(clients.id, clientId));
     },
     expect: { says: /^door deze klant geblokkeerd$/, propose: "blocked", withReason: "proposed", draft: "draft", publish: "klant_blocked", program: "left out", yes: "ok", board: "hidden" },
+  },
+  "not wanted there any more by the office": {
+    set: (s) => agreed(s, "block"),
+    expect: { says: /^kantoor: niet meer bij deze klant \(afgesproken door Anna Planner op 30 juni 2099\)$/, propose: "blocked", withReason: "proposed", draft: "draft", publish: "office_rule", program: "left out", yes: "ok", board: "hidden" },
+  },
+  "rather not there, says the office": {
+    set: (s) => agreed(s, "penalty"),
+    expect: { says: /^kantoor: liever niet bij deze klant \(afgesproken door Anna Planner op 30 juni 2099\)$/, propose: "proposed", withReason: "proposed", draft: "draft", publish: "published", program: "picked", yes: "ok", board: "shown" },
   },
   "papers not in order": {
     set: async () => void (flags.COMPLIANCE_HARDGATE_ENABLED = "true"),
@@ -137,7 +153,7 @@ for (const [problem, { set, expect }] of Object.entries(problems)) {
 
     const board = words(await show(await ChefOpenPage({ searchParams: Promise.resolve({}) })));
     got.board = board.includes("Hotel Hier") ? "shown" : "hidden";
-    assert.doesNotMatch(board, /Hotel Elders|volgens dit systeem/, "a chef never reads the words of the office");
+    assert.doesNotMatch(board, /Hotel Elders|volgens dit systeem|Anna Planner/, "a chef never reads the words of the office");
 
     const program: string[] = [];
     for (const plan of [autofillWeek, copyLastWeek]) {
@@ -459,6 +475,12 @@ test("a hundred chefs take as many questions to the database as one", async () =
   const one = await count([shift.id], ids.slice(0, 1));
   assert.ok(one > 0);
   assert.equal(await count([shift.id, second.id], ids), one);
+
+  // Who agreed the rules is one more, however many there are.
+  await agreed({ chefId: ids[0]!, clientId: shift.clientId }, "block");
+  assert.equal(await count([shift.id], ids.slice(0, 1)), one + 1);
+  for (const chefId of ids) await agreed({ chefId, clientId: second.clientId }, "block");
+  assert.equal(await count([shift.id, second.id], ids), one + 1);
 });
 
 /* ----- at the same moment ------------------------------------------------------- */
@@ -551,4 +573,28 @@ test("a chef who cannot take a shift because of working time reads it in both la
   for (const t of [nl, en]) {
     assert.ok(t.shifts.claim.working_time && t.shiftDetail.errWorkingTime);
   }
+});
+
+/* ----- two concepts of one chef ---------------------------------------------------- */
+
+test("two concepts with too little rest between them: the office reads what publishing will do, and it does that", async () => {
+  const chef = await makeChef({ vakniveau: "sous_chef" });
+  const clientId = (await makeClient()).id;
+  const [early, late] = [await makeShift({ clientId, startsAt: at(-9), endsAt: at(-6) }), await makeShift({ clientId, startsAt: START })];
+  for (const shift of [early, late]) await makePlacement({ shiftId: shift.id, chefId: chef.id, status: "draft" });
+  const says = async () => twoConcepts((await checkPlacement(db, late.id, [chef.id], { alsoCount: ["draft", "proposed"] })).get(chef.id)!);
+  const publish = async () => (await publishDraftsForPeriod({ ...PERIOD, actorUserId: (await makeUser()).id })).published;
+
+  flags.WORKING_TIME_HARDGATE_ENABLED = "true";
+  assert.deepEqual(await says(), [
+    "van concepten die samen te weinig rust of te veel uren geven gaat bij publiceren de eerste weg, de latere wordt overgeslagen",
+  ]);
+  assert.equal(await publish(), 1);
+  assert.equal((await db.select().from(placements).where(eq(placements.shiftId, late.id)))[0]!.status, "draft");
+
+  // Without the switch both go out, so there is nothing to say about it.
+  await db.update(placements).set({ status: "draft" });
+  delete flags.WORKING_TIME_HARDGATE_ENABLED;
+  assert.deepEqual(await says(), []);
+  assert.equal(await publish(), 2);
 });

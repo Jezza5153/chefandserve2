@@ -7,14 +7,16 @@ import { asc, eq } from "drizzle-orm";
 import { db } from "@/lib/db/client";
 import { auditLog, chefs, clients, clientShiftChangeRequests, placements, shiftHours, shifts } from "@/lib/db/schema";
 import { answerOffer } from "@/lib/domain/chef-response";
+import { saveFact } from "@/lib/domain/facts";
 import { proposePlacement } from "@/lib/domain/matching";
 import { transitionPlacement } from "@/lib/domain/placement-transition";
 import { createShiftChangeRequest } from "@/lib/domain/shift-change-requests";
 import { changedTerms, changesInWords, termsFor, type ShiftFields } from "@/lib/domain/shift-changes";
 import { newsInWords } from "@/lib/domain/shift-news";
-import { updateShift, type ChefChoice, type UpdateShiftArgs } from "@/lib/domain/shifts";
+import { previewShiftChange, updateShift, type ChefChoice, type UpdateShiftArgs } from "@/lib/domain/shifts";
 import { parseDutchDateTime } from "@/lib/dutch-time";
 import { env } from "@/lib/env";
+import { ROLE_GRANTS } from "@/lib/rbac/catalog";
 
 import { useDatabase } from "../_support/db";
 import { makeChef, makeClient, makeHours, makePlacement, makeShift, makeUser } from "../_support/factories";
@@ -433,6 +435,12 @@ test("what the office knew when the chef came on the shift does not stop a new t
   const c = await crowd();
   await db.update(clients).set({ blockedChefIds: [c.chefs.booked.chef.id] });
   await db.update(placements).set({ status: "confirmed" }).where(eq(placements.id, c.chefs.yes.placementId));
+  // The office also agreed that this chef does not go there any more.
+  const agreed = await saveFact(
+    { chefId: c.chefs.booked.chef.id, clientId: c.shift.clientId, effect: "block", text: "Ging twee keer mis in de avonddienst" },
+    { userId: c.planner.id, rights: new Set(ROLE_GRANTS.owner) },
+  );
+  assert.ok(agreed.ok);
   saved(await change(c, hourLater(c), { chefs: both(c, "agreed") }));
 });
 
@@ -594,27 +602,32 @@ test("only a lower rate: the confirmation of the client stays, it is not about w
   assert.deepEqual((await placementNow(c.chefs.booked.placementId)).clientConfirmationSentAt, sentAt);
 });
 
-test("a lower rate that a confirmed chef still has to agree to: the client hears that this chef is not certain", async () => {
+test("only what a chef gets changes: the chef hears it, and the client gets no message without a change in it", async () => {
   newsSwitches(true);
-  const c = await crowd();
+  const first = await crowd();
   const rate = { chefRateCents: CHEF_RATE - 100 };
-  const { news } = saved(await change(c, rate, { chefs: both(c, "ask_again") }));
-  assert.ok(news.told.some((p) => p.kind === "client"));
-  const text = await c.textFor("client");
-  assert.match(text, /We vragen nog aan de chef of dit ook past/);
-  assert.doesNotMatch(text, /31,17|30,17|tarief/i, "a client never reads what a chef gets");
-
-  // A chef the client did not know about yet, and a chef who was spoken to: nothing is uncertain for them.
   for (const choice of ["ask_again", "agreed"] as const) {
-    const other = await crowd({}, c);
-    const booked = other.chefs.booked.placementId;
-    if (choice === "ask_again") await db.update(placements).set({ status: "cancelled" }).where(eq(placements.id, booked));
-    await other.forget();
-    saved(await change(other, rate, { chefs: both(other, choice) }));
-    assert.deepEqual((await other.heard()).filter((line) => line.startsWith("client")), [], choice);
+    const c = await crowd({}, first);
+    await c.forget();
+    const plan = await previewShiftChange({ shiftId: c.shift.id, set: rate });
+    assert.equal(plan.ok && plan.clientHears, false, choice);
+    const { news } = saved(await change(c, rate, { chefs: both(c, choice) }));
+    assert.deepEqual(news.told.filter((p) => p.kind === "client"), [], choice);
+    const heard = await c.heard();
+    assert.deepEqual(heard.filter((line) => line.startsWith("client")), [], choice);
+    assert.ok(heard.some((line) => line.startsWith("booked")), choice);
   }
+
+  // With another time in it there is something to say, and still nothing about what the chef gets.
+  const moved = await crowd({}, first);
+  await moved.forget();
+  saved(await change(moved, { ...rate, ...hourLater(moved) }, { chefs: both(moved, "ask_again") }));
+  const text = await moved.textFor("client");
+  assert.match(text, /Tijd: was .* We vragen nog aan de chef of dit ook past/);
+  assert.doesNotMatch(text, /31,17|30,17|tarief|vergoeding/i, "a client never reads what a chef gets");
+
   newsSwitches(false);
-  const quiet = await crowd({}, c);
+  const quiet = await crowd({}, first);
   await quiet.forget();
   assert.match(refused(await change(quiet, rate, { chefs: both(quiet, "ask_again") })).error, /staan uit/);
   assert.deepEqual(await quiet.heard(), []);

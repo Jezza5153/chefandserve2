@@ -34,8 +34,8 @@ import { addDaysToKey, parseDutchDateTime } from "@/lib/dutch-time";
 import { env } from "@/lib/env";
 
 import { useDatabase } from "../_support/db";
-import { makeChef, makeClient, makeHours, makeJob, makePlacement, makeShift, redirectOf, signIn } from "../_support/factories";
-import { transaction } from "../_support/preload";
+import { makeChef, makeClient, makeHours, makeJob, makePlacement, makeShift, makeUser, redirectOf, signIn } from "../_support/factories";
+import { mails, transaction } from "../_support/preload";
 import { show, words } from "./_chef-portal";
 
 useDatabase();
@@ -240,7 +240,7 @@ for (const [is, gate] of [
         assert.equal(times(text, /door deze klant geblokkeerd/), 1, name);
         assert.match(text, new RegExp(gate ? `Voorstellen kan alleen met reden ${WORDS}` : `Let op: ${WORDS}`), name);
       }
-      const [match] = await matchesForShiftAction(shift.id);
+      const { matches: [match] } = await matchesForShiftAction(shift.id);
       assert.deepEqual(match!.check[gate ? "blockers" : "warnings"], [WORDS]);
       const [advice] = (await suggestChefsForShift(shift.id, 5))!;
       assert.deepEqual(advice!.warnings, [gate ? `Staat in de weg: ${WORDS}` : WORDS]);
@@ -282,7 +282,7 @@ test("a day off asks for a reason on every screen, and the answer goes back to w
 test("the plan board: the drag, the publish and the confirm give the same words", async () => {
   await signIn({ role: "owner" });
   const { chef, shift } = await tired(null);
-  const [match] = await matchesForShiftAction(shift.id);
+  const { matches: [match] } = await matchesForShiftAction(shift.id);
   assert.match(match!.check.warnings.join(), RUST);
   const drafted = await draftChefAction({ shiftId: shift.id, chefId: chef.id });
   assert.equal(drafted.ok, true);
@@ -292,6 +292,34 @@ test("the plan board: the drag, the publish and the confirm give the same words"
   await db.update(placements).set({ status: "accepted" }).where(eq(placements.shiftId, shift.id));
   const confirmed = await confirmWeekAction(DAY);
   assert.deepEqual([confirmed.confirmed, confirmed.warned.map((w) => w.label)], [1, [match!.check.warnings.join("; ")]]);
+});
+
+test("the week mail to a chef: where the shift is, and who receives the chef only after a yes", async () => {
+  await signIn({ role: "owner" });
+  const login = await makeUser({ kind: "chef", email: "kok@test.invalid" });
+  const chef = await makeChef({ vakniveau: "sous_chef", userId: login.id, email: "kok@test.invalid" });
+  const client = await makeClient({
+    companyName: "Hotel Een", contactName: "Sam Ontvanger", phone: "020 555 01 02", email: "klant@test.invalid",
+    shiftAddress: "Achterom 2", city: "Utrecht",
+  });
+  const at = { clientId: client.id, startsAt: dutch(DAY, "10:00"), endsAt: dutch(DAY, "18:00"), location: null };
+  const [here, elsewhere] = [
+    await makeShift({ ...at, city: null }),
+    await makeShift({ ...at, city: "Amsterdam", startsAt: dutch(addDaysToKey(DAY, 1), "10:00"), endsAt: dutch(addDaysToKey(DAY, 1), "18:00") }),
+  ];
+  for (const { id } of [here, elsewhere]) await makePlacement({ shiftId: id, chefId: chef.id, status: "draft" });
+  assert.equal((await publishWeekAction(DAY)).published, 2);
+
+  const mail = mails.find((m) => [m.to].flat().join().includes("kok@test.invalid"))!;
+  const text = words(mail.html);
+  assert.match(text, /Achterom 2, Utrecht/);
+  assert.match(text, /Amsterdam, adres nog niet bekend/);
+  assert.match(text, /staat in je portaal zodra je ja hebt gezegd/);
+  const [file] = mail.attachments!;
+  const calendar = Buffer.from((file!.content as { data: number[] }).data).toString().replaceAll("\\,", ",");
+  assert.match(calendar, /LOCATION:Achterom 2, Utrecht/);
+  assert.match(calendar, /LOCATION:Amsterdam, adres nog niet bekend/);
+  for (const read of [mail.html, text, calendar]) assert.doesNotMatch(read, /Sam Ontvanger|555 01 02/);
 });
 
 test("the plan board: a chef with two concepts at one time is no problem yet, and it says what publishing does with them", async () => {
@@ -306,7 +334,7 @@ test("the plan board: a chef with two concepts at one time is no problem yet, an
   const alone = await draftChefAction({ shiftId: first.id, chefId: chef.id });
   assert.doesNotMatch(alone.warnings.join(), SKIPS);
 
-  const [match] = await matchesForShiftAction(second.id);
+  const { matches: [match] } = await matchesForShiftAction(second.id);
   assert.deepEqual([match!.chefId, match!.check.blockers], [chef.id, []]);
   assert.match(match!.check.warnings.join(), /staat als concept op een andere dienst: Hotel Een/);
   const drafted = await draftChefAction({ shiftId: second.id, chefId: chef.id });

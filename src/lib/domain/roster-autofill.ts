@@ -10,7 +10,7 @@
  *
  * Nobody looks at a pick before it is there. So a chef about whom somebody should
  * think first is left out and counted (`programPassesOver`): too little rest or too
- * many hours by law, papers, the client's block list.
+ * many hours by law, papers, the client's block list, "niet meer bij deze klant" of the office.
  *
  * Picks land as DRAFTS (concepts) — invisible to chef + klant until the planner
  * reviews and hits Publiceer. Deterministic today; the LLM/embedding scorer can
@@ -109,10 +109,12 @@ export async function autofillWeek(args: {
       // shift (already-placed) and from any overlapping shift (draft conflict).
       const ranked = await findMatchesForShift(shift.id, { limit: Infinity, alsoCount: ["draft", "proposed"] });
       const matches = ranked.filter((m) => !m.findings.some(programPassesOver)).slice(0, 6);
-      for (const m of ranked) {
-        if (m === matches[0]) break;
-        passOver(passed, m.chef.id, m.findings);
-      }
+      const ahead = matches[0] ? ranked.indexOf(matches[0]) : ranked.length;
+      ranked.forEach((m, i) => {
+        // A chef the office does not want there stands at the end of the list, however well he fits.
+        const sentBack = matches[0] && m.score >= matches[0].score && m.findings.some((f) => f.kind === "office_rule");
+        if (i < ahead || sentBack) passOver(passed, m.chef.id, m.findings);
+      });
       if (matches.length === 0) break; // nobody fits this shift right now
 
       // Fairness: within 12 pts of the best, prefer the least-loaded chef.

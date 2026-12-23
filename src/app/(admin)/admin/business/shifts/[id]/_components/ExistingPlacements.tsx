@@ -3,6 +3,7 @@ import Link from "next/link";
 import { ChefCard } from "@/components/ChefCard";
 import { LetOp, OverrideDeployabilityBlock } from "@/components/OverrideDeployabilityBlock";
 import { fieldClass } from "@/components/forms/Fields";
+import { SubmitButton } from "@/components/forms/SubmitButton";
 import type { ChefCardData } from "@/lib/domain/chef-cards";
 import { listVisibleComments } from "@/lib/domain/comments";
 import type { Verdict } from "@/lib/domain/placement-guard";
@@ -10,7 +11,6 @@ import { formatChefRole, formatPlacementStatus } from "@/lib/labels";
 import type { Chef, Placement, Shift } from "@/lib/db/schema";
 
 import { ClientConfirmation } from "./ClientConfirmation";
-import { SubmitOnce } from "./SubmitOnce";
 
 type PlacementComment = Awaited<ReturnType<typeof listVisibleComments>>[number];
 
@@ -117,12 +117,9 @@ export function ExistingPlacements({
                     {placement.matchScore ? (
                       <input type="hidden" name="matchScore" value={placement.matchScore} />
                     ) : null}
-                    <button
-                      type="submit"
-                      className="rounded-full border border-emerald-300 px-3 py-1.5 font-ui text-[10px] font-medium uppercase tracking-[0.15em] text-emerald-700 hover:bg-emerald-50"
-                    >
+                    <SubmitButton className="rounded-full border border-emerald-300 px-3 py-1.5 font-ui text-[10px] font-medium uppercase tracking-[0.15em] text-emerald-700 hover:bg-emerald-50">
                       {placement.status === "draft" ? "Stel voor" : "Opnieuw voorstellen"}
-                    </button>
+                    </SubmitButton>
                   </form>
                 )}
                 {placement.status === "proposed" && (
@@ -188,9 +185,9 @@ export function ExistingPlacements({
                         placeholder="Notitie (optioneel)"
                         className={`${fieldClass} mt-2 placeholder-ink-500`}
                       />
-                      <SubmitOnce className="mt-2 w-full rounded bg-red-700 px-3 py-2 font-ui text-[11px] font-semibold uppercase tracking-[0.12em] text-white hover:bg-red-800">
+                      <SubmitButton className="mt-2 w-full rounded bg-red-700 px-3 py-2 font-ui text-[11px] font-semibold uppercase tracking-[0.12em] text-white hover:bg-red-800">
                         Bevestig uitval → zoek vervanging
-                      </SubmitOnce>
+                      </SubmitButton>
                     </form>
                   </details>
                 )}
@@ -275,9 +272,9 @@ export function ExistingPlacements({
                     <option value="chef_visible">Zichtbaar voor chef</option>
                     <option value="internal">Interne notitie</option>
                   </select>
-                  <SubmitOnce className="rounded-full bg-burgundy px-4 py-1.5 font-ui text-[10px] font-medium uppercase tracking-[0.15em] text-white hover:bg-burgundy-900">
+                  <SubmitButton className="rounded-full bg-burgundy px-4 py-1.5 font-ui text-[10px] font-medium uppercase tracking-[0.15em] text-white hover:bg-burgundy-900">
                     Plaats bericht
-                  </SubmitOnce>
+                  </SubmitButton>
                 </div>
               </form>
             </div>
@@ -309,9 +306,9 @@ function PlacementAction({
     <form action={action}>
       <input type="hidden" name="placementId" value={placementId} />
       <input type="hidden" name="newStatus" value={newStatus} />
-      <SubmitOnce className={`rounded-full border px-3 py-1.5 font-ui text-[10px] font-medium uppercase tracking-[0.15em] ${c}`}>
+      <SubmitButton className={`rounded-full border px-3 py-1.5 font-ui text-[10px] font-medium uppercase tracking-[0.15em] ${c}`}>
         {label}
-      </SubmitOnce>
+      </SubmitButton>
     </form>
   );
 }
@@ -326,12 +323,9 @@ function CompletePlacementButton({
   return (
     <form action={action}>
       <input type="hidden" name="placementId" value={placementId} />
-      <button
-        type="submit"
-        className="rounded-full border border-emerald-300 bg-emerald-600 px-3 py-1.5 font-ui text-[10px] font-medium uppercase tracking-[0.15em] text-white hover:bg-emerald-700"
-      >
+      <SubmitButton className="rounded-full border border-emerald-300 bg-emerald-600 px-3 py-1.5 font-ui text-[10px] font-medium uppercase tracking-[0.15em] text-white hover:bg-emerald-700">
         Markeer als afgerond
-      </button>
+      </SubmitButton>
     </form>
   );
 }

@@ -14,6 +14,7 @@ import { AiQuickAsk } from "@/components/ai/AiQuickAsk";
 import { MyReminders } from "@/components/dashboard/MyReminders";
 import { OpsCard } from "@/components/dashboard/OpsCard";
 import { PreparedWork } from "@/components/dashboard/PreparedWork";
+import { KeptOut } from "@/components/KeptOut";
 import { LetOp, OverrideDeployabilityBlock } from "@/components/OverrideDeployabilityBlock";
 import { assistantReady } from "@/lib/ai/read-model/assistant-ready";
 import { buildDemandForecast } from "@/lib/ai/read-model/demand-forecast";
@@ -528,7 +529,7 @@ export default async function PlanningPage({
             Best passende koks per urgente dienst — stel direct voor, of open het rooster.
           </p>
           <div className="mt-3 space-y-4">
-            {c.topMatches.map(({ shift, matches }) => (
+            {c.topMatches.map(({ shift, matches, keptOut }) => (
               <div key={shift.id}>
                 <p className="font-ui text-[11px] uppercase tracking-[0.14em] text-ink-500">
                   {shift.clientName ?? "dienst"} · {formatChefRole(shift.roleNeeded)} · {formatDutchDateTime(shift.startsAt)} ·{" "}
@@ -585,6 +586,7 @@ export default async function PlanningPage({
                     ))}
                   </ul>
                 )}
+                <KeptOut names={keptOut} />
               </div>
             ))}
           </div>

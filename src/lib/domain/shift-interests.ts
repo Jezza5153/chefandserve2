@@ -261,16 +261,24 @@ type Refusal = {
     | "full";
 };
 
-/** The labels of the findings are for the office: they can name another client. */
-const FOR_THE_CHEF: Partial<Record<FindingKind, Refusal["reason"]>> = {
+/**
+ * The labels of the findings are for the office: they can name another client, or say what was agreed
+ * about this chef.
+ */
+const FOR_THE_CHEF: Record<FindingKind, Refusal["reason"]> = {
   overlap: "conflict",
   full: "full",
   away: "blocked",
   level: "level",
   papers: "documents",
   client_blocked: "klant_blocked",
+  office_rule: "klant_blocked",
+  rest: "working_time",
+  weekly_rest: "working_time",
+  long_day: "working_time",
+  long_week: "working_time",
 };
-const refuse = (kind: FindingKind): Refusal => ({ ok: false, reason: FOR_THE_CHEF[kind] ?? "working_time" });
+const refuse = (kind: FindingKind): Refusal => ({ ok: false, reason: FOR_THE_CHEF[kind] });
 
 const isOver = (shift: { status: string; startsAt: Date }) =>
   ["cancelled", "completed"].includes(shift.status) || shift.startsAt <= new Date();
@@ -381,7 +389,7 @@ export async function claimEmergencyShift(args: {
     after: { shiftId: args.shiftId, chefId: args.chefId },
   });
   // First qualified chef wins: everything below runs for one chef at a time per shift.
-  const result = await withTx(async (tx): Promise<Refusal | { placementId: string; full: boolean }> => {
+  const result = await withTx(async (tx): Promise<Refusal | { placementId: string; full: boolean; ratherNot: string[] }> => {
     await lockForPlacement(tx, args);
     const [current] = await tx
       .select({ status: shifts.status, headcount: shifts.headcount })
@@ -399,9 +407,8 @@ export async function claimEmergencyShift(args: {
     if (onShift.some((p) => p.chefId === args.chefId && p.status !== "draft")) {
       return { ok: false, reason: "already" };
     }
-    const block = (await checkPlacement(tx, args.shiftId, [args.chefId]))
-      .get(args.chefId)
-      ?.find((f) => f.kind === "level" || programPassesOver(f));
+    const findings = (await checkPlacement(tx, args.shiftId, [args.chefId])).get(args.chefId) ?? [];
+    const block = findings.find((f) => f.kind === "level" || programPassesOver(f));
     if (block) return refuse(block.kind);
     // Open offers hold their place too: the office is waiting for those answers.
     const taken = onShift.filter((p) => p.chefId !== args.chefId).length;
@@ -425,6 +432,8 @@ export async function claimEmergencyShift(args: {
           confirmedAt: now,
           cancelledAt: null,
           completedAt: null,
+          // What changed in an earlier offer is no news about this one.
+          changedFrom: null,
           updatedAt: now,
         },
       })
@@ -432,7 +441,8 @@ export async function claimEmergencyShift(args: {
     const agreed = await recordAgreement(tx, claimed!.id);
     await recordAuditCore({ ...audit, resourceId: claimed!.id, after: { ...(audit.after as object), ...agreed } }, tx);
     await recomputeShiftStatus(args.shiftId, tx);
-    return { placementId: claimed!.id, full: taken + 1 >= current.headcount };
+    const ratherNot = findings.filter((f) => f.kind === "office_rule").map((f) => f.label);
+    return { placementId: claimed!.id, full: taken + 1 >= current.headcount, ratherNot };
   });
   if ("reason" in result) return result;
   const { placementId } = result;
@@ -440,7 +450,7 @@ export async function claimEmergencyShift(args: {
   // Losing-chef message: tell everyone who raised their hand that it's gone.
   if (result.full) await notifyShiftFilledToInterested(args.shiftId, args.chefId).catch(() => {});
 
-  await notifyEmergencyClaim(args.chefId, args.shiftId, placementId).catch((e) =>
+  await notifyEmergencyClaim(args.chefId, args.shiftId, placementId, result.ratherNot).catch((e) =>
     console.error("[emergency-claim] notify failed:", e),
   );
   await sendClientConfirmation(placementId).catch((e) =>
@@ -480,8 +490,11 @@ async function notifyShiftFilledToInterested(shiftId: string, winnerChefId: stri
   }
 }
 
-/** Office alert + chef confirmation for a claimed emergency shift (best-effort). */
-async function notifyEmergencyClaim(chefId: string, shiftId: string, placementId: string): Promise<void> {
+/**
+ * Office alert + chef confirmation for a claimed emergency shift (best-effort). `ratherNot`: what the
+ * office agreed about this chef there. Nobody looked before the chef had the shift, so the alert says it.
+ */
+async function notifyEmergencyClaim(chefId: string, shiftId: string, placementId: string, ratherNot: string[]): Promise<void> {
   const chef = await db.query.chefs.findFirst({ where: eq(chefs.id, chefId) });
   const shift = await shiftInWords(shiftId);
   if (!shift) return;
@@ -489,7 +502,7 @@ async function notifyEmergencyClaim(chefId: string, shiftId: string, placementId
   await tellOffice("shift_alert", {
     type: "emergency_claimed",
     title: `${chef?.fullName ?? "Een chef"} heeft een spoeddienst geclaimd`,
-    body: shift,
+    body: withRemarks(shift, ratherNot),
     actionUrl: `/admin/business/shifts/${shiftId}`,
     entityType: "placements",
     entityId: placementId,
@@ -529,12 +542,16 @@ async function tellOfficeOfInterest(chefId: string, shiftId: string, findings: s
   await tellOffice("shift_alert", {
     type: "shift_interest",
     title: `${chef.fullName} heeft interesse in een dienst`,
-    body: findings.length > 0 ? `${shift}. Let op: ${findings.join("; ")}` : shift,
+    body: withRemarks(shift, findings),
     actionUrl: `/admin/business/shifts/${shiftId}`,
     entityType: "shifts",
     entityId: shiftId,
   });
 }
+
+/** For the office only. */
+const withRemarks = (shift: string, findings: string[]): string =>
+  findings.length > 0 ? `${shift}. Let op: ${findings.join("; ")}` : shift;
 
 /** "Sous-chef bij Hotel De Kade, zaterdag 12 juni, 17:00–01:00" */
 async function shiftInWords(shiftId: string): Promise<string | null> {

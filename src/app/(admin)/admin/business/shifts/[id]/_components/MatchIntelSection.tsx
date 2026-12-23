@@ -6,6 +6,7 @@
  * pairing before a voorstel. Mirrors the "Maarten's brein" card pattern.
  */
 import { fieldClass } from "@/components/forms/Fields";
+import { SubmitButton } from "@/components/forms/SubmitButton";
 
 export type PairChef = { chefId: string; chefName: string };
 export type PairValue = { note: string | null; wouldRehire: boolean | null };
@@ -91,12 +92,11 @@ export function MatchIntelSection({
                     </label>
                   );
                 })}
-                <button
-                  type="submit"
+                <SubmitButton
                   className="ml-auto rounded-full bg-burgundy px-5 py-2 font-ui text-[11px] font-medium uppercase tracking-[0.18em] text-white hover:bg-burgundy-900"
                 >
                   Opslaan
-                </button>
+                </SubmitButton>
               </div>
             </form>
           );

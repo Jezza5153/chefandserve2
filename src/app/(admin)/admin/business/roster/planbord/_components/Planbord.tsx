@@ -27,6 +27,7 @@ import { useRouter } from "next/navigation";
 import { useMemo, useState, useTransition } from "react";
 
 import { Icon } from "@/components/admin/icons";
+import { KeptOut } from "@/components/KeptOut";
 import type { MatchVerdict } from "@/lib/domain/match-verdict";
 import { formatDutchDay, formatDutchTime } from "@/lib/dutch-time";
 import { namedRows, passedOverText } from "@/lib/publish-skip-label";
@@ -147,6 +148,7 @@ export function Planbord({
   const [activeChef, setActiveChef] = useState<PlanbordChef | null>(null);
   const [focusShift, setFocusShift] = useState<PlanbordShift | null>(null);
   const [matches, setMatches] = useState<ShiftMatch[] | null>(null);
+  const [keptOut, setKeptOut] = useState<string[]>([]);
   const [loadingMatches, setLoadingMatches] = useState(false);
   const [msg, setMsg] = useState<string | null>(null);
   const [lens, setLens] = useState<"day" | "chef">("day");
@@ -206,8 +208,9 @@ export function Planbord({
     setMatches(null);
     setLoadingMatches(true);
     startTransition(async () => {
-      const m = await matchesForShiftAction(shift.id);
-      setMatches(m);
+      const ranked = await matchesForShiftAction(shift.id);
+      setMatches(ranked.matches);
+      setKeptOut(ranked.keptOut);
       setLoadingMatches(false);
     });
   }
@@ -542,6 +545,7 @@ export function Planbord({
                   )}
                 </div>
               )}
+              {focusShift && matches && <KeptOut names={keptOut} />}
               <p className="mt-2 border-t border-ink-100 pt-2 text-[10px] leading-snug text-ink-400">
                 Sleep een chef op een dienst → concept. Niemand krijgt bericht tot je publiceert.
               </p>

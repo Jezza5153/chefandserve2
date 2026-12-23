@@ -3,7 +3,8 @@ import { and, eq, sql } from "drizzle-orm";
 
 import { db } from "@/lib/db/client";
 import { chefs, clients, placements, shifts } from "@/lib/db/schema";
-import { findMatchesForShift } from "@/lib/domain/matching";
+import { rankChefsForShift } from "@/lib/domain/matching";
+import { standsInTheWay } from "@/lib/domain/placement-guard";
 import {
   summarizePendingProposals,
   noResponseThresholdMin,
@@ -18,6 +19,7 @@ import { assistantReady } from "@/lib/ai/read-model/assistant-ready";
 import { formatShiftRole } from "@/lib/labels";
 import { hasPermission, requireAuth } from "@/lib/permissions";
 import { whatsAppLink } from "@/lib/phone";
+import { KeptOut } from "@/components/KeptOut";
 import { LetOp, OverrideDeployabilityBlock } from "@/components/OverrideDeployabilityBlock";
 import { AiQuickAsk } from "@/components/ai/AiQuickAsk";
 import { proposeFromDashboard, logChefContactFromDashboard } from "@/app/(admin)/admin/business/_actions";
@@ -117,7 +119,8 @@ export async function OpenShiftDrawer({ shiftId }: { shiftId: string }) {
     .where(eq(placements.shiftId, shiftId))
     .orderBy(chefs.fullName, placements.id);
 
-  const matches = (await findMatchesForShift(shiftId, { limit: 6 })).map((m) => ({ ...m, check: matchVerdict(m) }));
+  const ranked = await rankChefsForShift(shiftId, { limit: 6 });
+  const matches = ranked.matches.map((m) => ({ ...m, check: matchVerdict(m) }));
   const startTxt = startLabel(shift.startsAt, shift.endsAt);
 
   // P3c margin guard (flag-gated): per-candidate tariefmarge minus travel surfaced
@@ -163,6 +166,10 @@ export async function OpenShiftDrawer({ shiftId }: { shiftId: string }) {
       klantBlocked: m.findings.some((f) => f.kind === "client_blocked"),
     })),
   );
+  const byOffice = matches.filter((m) => m.findings.some((f) => f.kind === "office_rule" && standsInTheWay(f))).length;
+  if (byOffice > 0) {
+    fillBlockers.push(`${byOffice} ${byOffice === 1 ? "kandidaat" : "kandidaten"} niet meer bij deze klant (afspraak van kantoor)`);
+  }
 
   return (
     <div className="space-y-4">
@@ -402,6 +409,7 @@ export async function OpenShiftDrawer({ shiftId }: { shiftId: string }) {
           ))}
         </ul>
       )}
+      <KeptOut names={ranked.keptOut.map((c) => c.fullName)} />
 
       <div className="flex flex-wrap items-center gap-4 pt-1">
         {mayPlan && (

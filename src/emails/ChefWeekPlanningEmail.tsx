@@ -5,8 +5,8 @@ import { EmailLayout, styles } from "./_layout";
 
 /**
  * Weekly digest sent to a chef when the planner PUBLISHES a week (PR-PLANBORD-2).
- * ONE mail listing every shift they were placed on — with the venue address, the
- * on-site contact person + phone, and the chef-visible details — plus a .ics
+ * ONE mail listing every shift they were placed on — with the venue address and the
+ * chef-visible details. Who to ask for stands in the portal after a yes. Plus a .ics
  * attachment so they drop the whole week into their calendar in one tap.
  */
 export type ChefWeekShift = {
@@ -14,8 +14,6 @@ export type ChefWeekShift = {
   klant: string;
   role: string;
   location?: string | null;
-  contactName?: string | null;
-  contactPhone?: string | null;
   details?: string | null;
 };
 
@@ -40,7 +38,8 @@ export function ChefWeekPlanningEmail({
       <Text style={styles.lead}>Hoi {firstName},</Text>
       <Text style={styles.para}>
         We hebben je voor {weekLabel} ingepland. Laat per dienst in je portaal
-        weten of je kunt. Daarna bevestigen we de dienst.
+        weten of je kunt. Daarna bevestigen we de dienst. Bij wie je je meldt, staat
+        in je portaal zodra je ja hebt gezegd.
       </Text>
       <Text style={styles.para}>
         Er zit een agendabestand bij. In je portaal staat altijd de laatste stand.
@@ -61,12 +60,6 @@ export function ChefWeekPlanningEmail({
           {s.location && (
             <Text style={styles.detailRow}>
               <span style={styles.detailLabel}>Adres</span> {s.location}
-            </Text>
-          )}
-          {s.contactName && (
-            <Text style={styles.detailRow}>
-              <span style={styles.detailLabel}>Contact</span> {s.contactName}
-              {s.contactPhone ? ` · ${s.contactPhone}` : ""}
             </Text>
           )}
           {s.details && (

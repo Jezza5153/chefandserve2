@@ -713,3 +713,13 @@ test("an offer names the role and the level in words, to the chef and to the cli
   assert.match(everything, /Chef de partie/);
   assert.doesNotMatch(everything, /sous_chef|chef_de_partie/);
 });
+
+test("an urgent shift the chef takes after an older offer shows no change of that offer", async () => {
+  const chef = await readyChef();
+  const shift = await urgent();
+  const changedFrom = { startsAt: hoursLater(-2).toISOString() };
+  const old = await makePlacement({ shiftId: shift.id, chefId: chef.id, status: "rejected", changedFrom });
+  assert.equal(await claim(chef.id, shift.id), "ok");
+  const row = await rowOf(old.id);
+  assert.deepEqual([row.status, row.changedFrom], ["confirmed", null]);
+});
