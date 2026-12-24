@@ -7,12 +7,12 @@
 > **No other document may state a number** — link to a section of this file instead.
 > If you are about to type a count into a doc, you are in the wrong file.
 
-Generated from commit `e57ea69`.
+Generated from commit `942a1c7`.
 
 ## Schema
 
 - **109** tables · **70** enums — `src/lib/db/schema.ts`
-- Migration head: `0089_round6.sql` · **90** numbered migrations · journal entries: **90**
+- Migration head: `0090_one_login_sane_shifts.sql` · **91** numbered migrations · journal entries: **91**
 - Applied by hand, OUTSIDE the journal (a fresh Neon branch silently lacks these): `manual_ai_embeddings.sql` · `manual_legacy_ops_monthly.sql` · `manual_pgvector_prep.sql`
 
 <details><summary>All tables</summary>
@@ -89,9 +89,9 @@ Generated from commit `e57ea69`.
 
 `AI_ENABLED` · `AI_SHORTLIST_ACTIONS_ENABLED` · `ARRIVAL_TRUST_ENABLED` · `BOARD_ENABLED` · `CHEF_OPEN_SHIFTS_ENABLED` · `CHEF_WHATSAPP_ENABLED` · `CLOCKOUT_DIGEST_ENABLED` · `CLOCK_OUT_RECOVERY_ENABLED` · `COMPLIANCE_HARDGATE_ENABLED` · `CV_AI_PROFILING_ENABLED` · `DND_DURING_SHIFT_ENABLED` · `EMERGENCY_CLAIM_ENABLED` · `EMERGENCY_MODE_ENABLED` · `I18N_ENABLED` · `KLANT_BLACKLIST_GATE_ENABLED` · `KPI_FORECAST_ENABLED` · `MATCHING_FAVORITES_ENABLED` · `MATCHING_MARGIN_GUARD_ENABLED` · `MATCHING_PREFS_ENABLED` · `MATCHING_RELIABILITY_ENABLED` · `MATCHING_TAGS_ENABLED` · `MONEY_EXPLAINER_ENABLED` · `OFFER_EXPIRY_SWEEP_ENABLED` · `RATING_FOLLOWUP_ENABLED` · `REMINDERS_ENABLED` · `REPLACEMENT_HANDOVER_ENABLED` · `SHIFT_REMINDERS_ENABLED` · `SHIFT_SIGNALS_ENABLED` · `WEB_PUSH_ENABLED`
 
-- ⚠️ **9** more are read straight off `process.env` and are NOT in the zod schema.
+- ⚠️ **8** more are read straight off `process.env` and are NOT in the zod schema.
   A typo in one of these fails **silently** — the feature just stays off forever.
 
-`AI_READER_ENABLED` · `AVAILABILITY_REMINDERS_ENABLED` · `BULK_MESSAGE_ENABLED` · `DOCUMENT_CHEF_MESSAGES_ENABLED` · `HEALTH_ALERTS_ENABLED` · `HOURS_REMINDERS_ENABLED` · `INVOICE_REMINDERS_ENABLED` · `ONBOARDING_NUDGE_ENABLED` · `RETENTION_ENABLED`
+`AVAILABILITY_REMINDERS_ENABLED` · `BULK_MESSAGE_ENABLED` · `DOCUMENT_CHEF_MESSAGES_ENABLED` · `HEALTH_ALERTS_ENABLED` · `HOURS_REMINDERS_ENABLED` · `INVOICE_REMINDERS_ENABLED` · `ONBOARDING_NUDGE_ENABLED` · `RETENTION_ENABLED`
 
 > Which flags are ON **in production** is not derivable from the code — that lives in MEMORY.md.
