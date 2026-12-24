@@ -3,7 +3,7 @@
  *
  * PR-CHEF-5 additions:
  *   - Cancel-shift flow with severity tiers (safe / caution / urgent)
- *   - Urgent tier shows "Bel Maarten" tel: CTA
+ *   - Urgent tier shows tel: CTA
  *   - Contact card: who to ask for on the day itself, Google Maps route, WhatsApp link
  *   - Rejection reason (<details> reveal) on the Niet beschikbaar button
  *

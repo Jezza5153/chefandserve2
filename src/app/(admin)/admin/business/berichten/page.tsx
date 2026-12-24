@@ -4,7 +4,7 @@
  * The human half of the inbound pipeline: every chef/klant e-mail captured by
  * /api/webhooks/resend-inbound lands here — classified (klacht/spoed/vraag/overig), matched to
  * the chef/klant, with the body readable and a "afgehandeld" toggle. The AI's inbound.list tool
- * deliberately never returns bodies; THIS page is where Maarten reads them.
+ * deliberately never returns bodies; THIS page is where the owner reads them.
  *
  * SECURITY: bodyPreview is untrusted sender text — rendered as escaped plain text only
  * (React default), never as HTML.

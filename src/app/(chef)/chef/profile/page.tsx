@@ -6,7 +6,7 @@
  *   DIRECT EDITABLE (chef writes immediately):
  *     phone, city, transport, languages, specialties, segments (free-text+multi via simple inputs)
  *
- *   REQUEST CHANGE (chef proposes, Maarten approves):
+ *   REQUEST CHANGE (chef proposes, the owner approves):
  *     fullName, email, vakniveau, hourlyRateMinCents, hourlyRateMaxCents
  *     → INSERT profile_change_requests
  *

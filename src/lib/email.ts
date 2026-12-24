@@ -20,9 +20,9 @@ export type SendEmailArgs = {
   to: string | string[];
   subject: string;
   react: React.ReactElement;
-  /** Who gets the answer (e.g. Maarten). Left out: the office. */
+  /** Who gets the answer (e.g. the owner). Left out: the office. */
   replyTo?: string;
-  /** Optional CC (e.g. the owner, so Maarten keeps a copy of assistant-sent mail). */
+  /** Optional CC (e.g. the owner, so the owner keeps a copy of assistant-sent mail). */
   cc?: string | string[];
   /** Optional attachments (e.g. a week .ics so recipients add it to their calendar). */
   attachments?: MailAttachment[];

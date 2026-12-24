@@ -1,5 +1,5 @@
 /**
- * Contact-log timeline — when/how Maarten last reached a chef or klant. Reads the
+ * Contact-log timeline — when/how the office last reached a chef or klant. Reads the
  * lightweight `contact_logs` ops log (channel · outcome · note), newest first. Read-only.
  * Null: no such chef or klant, or removed. The caller checks the right of who asks.
  */

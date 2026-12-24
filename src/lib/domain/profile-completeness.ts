@@ -86,7 +86,7 @@ export function getProfileCompleteness(c: CompletenessInput): Completeness {
  *
  * Distinct from match-completeness above: this scores the payroll/identity data
  * the native onboarding collects (BSN, IBAN, ID, DOB, address, bank holder,
- * role/employment). It's the KPI Maarten/planner act on before a first shift.
+ * role/employment). It's the KPI the owner/planner act on before a first shift.
  * Sensitive values are passed as booleans (filled?) — never plaintext.
  * ========================================================================== */
 

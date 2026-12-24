@@ -53,7 +53,7 @@ export default async function ChefsListPage({
   const segment = params.segment ?? "";
   const rating = params.rating ?? ""; // "4" / "4.5" → minimum average ★
   const spoed = params.spoed ?? ""; // "1" → availableForEmergency
-  const ownertag = params.ownertag?.trim() ?? ""; // C1: one of Maarten's free labels
+  const ownertag = params.ownertag?.trim() ?? ""; // C1: one of the owner's free labels
 
   // PR-2.1: preserve every active filter across pill clicks.
   const cur = { status, q, transport, pref, employment, data: dataFilter, niveau, segment, rating, spoed, ownertag };
@@ -108,7 +108,7 @@ export default async function ChefsListPage({
   if (pref) whereParts.push(sql`${pref} = ANY(${chefs.preferences})`);
   if (employment) whereParts.push(eq(chefs.employmentType, employment as "payroll" | "zzp" | "both"));
   if (dataFilter === "incomplete") whereParts.push(or(isNull(chefs.postcode), isNull(chefs.transportMode))!);
-  // B1: precise chef-search dimensions (Maarten's repeated ways of hunting).
+  // B1: precise chef-search dimensions (the owner's repeated ways of hunting).
   if (niveau) whereParts.push(eq(chefs.vakniveau, niveau as (typeof vakniveauEnum.enumValues)[number]));
   if (segment) whereParts.push(sql`${segment} = ANY(${chefs.segments})`);
   const ratingMin = Number(rating);
@@ -208,7 +208,7 @@ export default async function ChefsListPage({
           className="ml-auto flex items-center gap-2"
         >
           {/* Carry EVERY active filter through the search. Without these hidden inputs a
-              GET form submits only `q`, so typing a name silently wiped the pills Maarten
+              GET form submits only `q`, so typing a name silently wiped the pills the owner
               had just clicked and dumped him back on the unfiltered list. */}
           {status !== "active" && (
             <input type="hidden" name="status" value={status} />
@@ -260,7 +260,7 @@ export default async function ChefsListPage({
         </div>
       )}
 
-      {/* B2: Maarten's own pinned searches + "bewaar als knop" (captures the active filters). */}
+      {/* B2: the owner's own pinned searches + "bewaar als knop" (captures the active filters). */}
       <div className="mt-2 flex flex-wrap items-center gap-1.5">
         <span className="font-ui text-[10px] uppercase tracking-[0.18em] text-ink-500">Mijn knoppen</span>
         {savedSearchList.length === 0 ? (

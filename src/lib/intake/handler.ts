@@ -272,7 +272,7 @@ export async function handleJotformWebhook(
     name = inserted.companyName ?? inserted.contactName;
   }
 
-  // Step 4: best-effort Resend notification to Maarten
+  // Step 4: best-effort Resend notification to the owner
   await notifySubmissionReceived(kind, id, {
     name,
     email: row.email ?? null,

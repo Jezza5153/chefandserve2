@@ -4,7 +4,7 @@ import * as React from "react";
 import { EmailLayout, styles } from "./_layout";
 
 /**
- * A freeform message Maarten sends via the assistant ("stuur een mail naar X").
+ * A freeform message the owner sends via the assistant ("stuur een mail naar X").
  * The body renders as paragraphs (blank line = new paragraph, single newline = break).
  * Always confirm-gated upstream, so the content is owner-approved before it sends.
  */

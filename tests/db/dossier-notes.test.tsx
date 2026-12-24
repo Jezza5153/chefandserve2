@@ -387,7 +387,7 @@ test("saving the page of a chef or client makes a note of what was typed in the 
     for (const [Page, id] of pages) {
       const page = await Page({ params: Promise.resolve({ id }), searchParams: Promise.resolve({}) });
       const save = actionOf(page, { prop: "updateBasics" }) as unknown as (was: null, data: FormData) => Promise<string>;
-      const form = filledIn(await show(page, "/admin/business"), "Notities (", { notes: `${THREE}\r\n${more}` });
+      const form = filledIn(await show(page, "/admin/business"), "Notities van kantoor", { notes: `${THREE}\r\n${more}` });
       assert.match(await redirectOf(save(null, form)), /ok=saved|saved/);
     }
   };

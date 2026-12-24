@@ -1,7 +1,7 @@
 /**
  * CHEF-PR9b — chef vacation + expense REQUESTS (domain).
  *
- * Mirrors clientShiftChangeRequests: the chef asks, Maarten decides. Creation is
+ * Mirrors clientShiftChangeRequests: the chef asks, the owner decides. Creation is
  * a chef self-action (ownership IS the lookup — the caller passes the chefId it
  * resolved from session.user.id); decisions are atomic status flips guarded on
  * status='pending' (reject on 0 rows), audited, and notify the chef. The owner is

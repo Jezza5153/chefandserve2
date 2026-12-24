@@ -161,7 +161,7 @@ async function claim({ kind, id, userId }: Due): Promise<boolean> {
   return rows.length > 0;
 }
 
-/** Where he finds it, as far as he may go there. */
+/** Where somebody finds it, as far as they may go there. */
 async function pageFor({ kind, userId }: Due): Promise<string | undefined> {
   const { effectivePerms: rights } = await resolveAiActor(userId);
   if (rights.has("cockpit.read")) return kind === "task" ? "/admin/business" : "/admin/business/agenda";

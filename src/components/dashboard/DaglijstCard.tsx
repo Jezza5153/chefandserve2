@@ -1,9 +1,9 @@
 /**
- * "Maarten's daglijst" (PR-INTEL-P7) — proactive relationship signals, not
+ * "Daglijst" (PR-INTEL-P7) — proactive relationship signals, not
  * operational staffing. Who's drifting out of view and is worth keeping warm:
  * good chefs gone quiet + klanten who haven't booked in a while. Reads the
  * relationship-health aggregates in src/lib/domain/intel.ts. Every row links
- * straight to the detail page where Maarten can act (call, log contact, book).
+ * straight to the detail page where the owner can act (call, log contact, book).
  */
 import Link from "next/link";
 
@@ -33,7 +33,7 @@ export function DaglijstCard({
     return null;
   return (
     <section className="rounded-lg border border-ink-200 bg-white p-6">
-      <h2 className="font-serif text-lg text-ink-900">Maarten&rsquo;s daglijst</h2>
+      <h2 className="font-serif text-lg text-ink-900">Daglijst</h2>
       <p className="mt-1 text-xs text-ink-500">
         Relatie-signalen — wie raakt uit beeld en is het waard om warm te houden,
         en waar een bewezen match een open dienst kan vullen.

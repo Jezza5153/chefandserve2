@@ -143,7 +143,7 @@ export default async function ReportingPage({
         <MoneyStrip week={rollups.week} month={rollups.month} ytd={rollups.ytd} unapproved={unapproved} />
       </div>
 
-      {/* Maarten's daglijst — proactive relationship signals (PR-INTEL-P7) */}
+      {/* Daglijst — proactive relationship signals (PR-INTEL-P7) */}
       <div className="mt-8">
         <DaglijstCard
           opportunities={opportunities}

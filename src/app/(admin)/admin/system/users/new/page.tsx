@@ -105,7 +105,7 @@ export default async function NewUserPage({
             name="name"
             required
             autoFocus
-            placeholder="bijv. Maarten Hogeveen"
+            placeholder="bijv. Robin de Vries"
             className={fieldClass}
           />
         </label>

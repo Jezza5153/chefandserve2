@@ -34,7 +34,7 @@ const TEMPLATES: Array<{
     label: "Shift voorgesteld",
     subject: "Nieuwe shift voor je",
     description:
-      "Verstuurd naar de chef zodra Maarten ze als kandidaat plaatst.",
+      "Verstuurd naar de chef zodra kantoor de chef voorstelt.",
   },
   {
     key: "shift-confirmed-client",

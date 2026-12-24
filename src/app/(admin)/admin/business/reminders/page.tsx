@@ -125,7 +125,7 @@ function RuleFields({ rule }: { rule?: ReminderRule }) {
     <div className="grid gap-3">
       <div className="grid gap-3 md:grid-cols-2">
         <Labelled label="Naam">
-          <input name="name" defaultValue={rule?.name ?? ""} placeholder="Verjaardag-mail naar Maarten" className={INPUT} required />
+          <input name="name" defaultValue={rule?.name ?? ""} placeholder="Verjaardagsmail naar de eigenaar" className={INPUT} required />
         </Labelled>
         <Labelled label="Trigger">
           <select name="triggerType" defaultValue={rule?.triggerType ?? "chef_birthday"} className={INPUT}>

@@ -4,7 +4,7 @@
  * CancelShiftSection — cancellation flow with severity tiers.
  *
  * The tier + tel: CTA come from src/lib/cancellation-severity.ts, the words from the dictionary.
- * Same-day cancels show a big "Bel Maarten" tel: link in addition to the
+ * Same-day cancels show a big tel: link in addition to the
  * portal form — UX rule: status flip is NOT enough.
  */
 

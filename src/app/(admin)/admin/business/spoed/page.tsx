@@ -3,7 +3,7 @@
  *
  * The new-need variant of the 09:40 call: a klant needs someone TODAY and there is
  * no shift row yet. The full "Nieuwe shift" form is 15+ fields tuned for planned
- * work; in a panic Maarten needs four: wie, wat, wanneer, hoe laat. Everything else
+ * work; in a panic the owner needs four: wie, wat, wanneer, hoe laat. Everything else
  * can be edited later on the shift page.
  *
  * Creates the shift with isEmergency=true (eligible for emergency claim when

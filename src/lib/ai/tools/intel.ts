@@ -3,7 +3,7 @@
  * over the whole intelligence layer: who a chef/klant is, and whether a pairing
  * fits. All READ (no confirmation), owner-gated via chefs.read / clients.read.
  * Wrap the intel read-models — no fabrication, every field observed/captured/
- * Maarten-written. Brain resolves names → ids with chefs.find / clients.find first.
+ * written by the office. Brain resolves names → ids with chefs.find / clients.find first.
  */
 import { z } from "zod";
 

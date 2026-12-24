@@ -7,7 +7,7 @@
  *
  * Tier 1 (safe)    → > 48 hours
  * Tier 2 (caution) → 24-48 hours
- * Tier 3 (urgent)  → < 24 hours — must call Maarten in addition to portal
+ * Tier 3 (urgent)  → < 24 hours — must call the owner in addition to portal
  */
 
 import { officePhone, site } from "@/lib/site";

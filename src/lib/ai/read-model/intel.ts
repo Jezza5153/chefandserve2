@@ -1,9 +1,9 @@
 /**
  * Intel read-models for the owner assistant — PR-INTEL-P4. Wrap the hardened
  * domain intel (src/lib/domain/intel.ts) into AI-consumable shapes: roles
- * humanised, cents → whole euros, the manual "Maarten brein" + AI pair-summary
+ * humanised, cents → whole euros, the notes of the office + AI pair-summary
  * passed straight through. No fabrication — every field is observed, captured, or
- * Maarten-written. Tools call THESE, not the domain directly.
+ * written by the office. Tools call THESE, not the domain directly.
  */
 import { chefsOfClient, clientsOfChef } from "@/lib/ai/read-model/ids";
 import {
@@ -54,7 +54,7 @@ export type ClientIntelForAi = NonNullable<Awaited<ReturnType<typeof clientIntel
  * PLUS the chef's and klant's judgment layers (PR-INTEL-P9). One call returns the
  * complete evidence the brain needs to weigh a pairing — and the exact input an
  * enrichment step would summarise into `aiWhyWorks`/`aiWhyFails`. No fabrication:
- * every field is observed, captured, or Maarten-written.
+ * every field is observed, captured, or written by the office.
  */
 export async function matchIntelForAi(chefId: string, clientId: string) {
   const [m, chef, klant] = await Promise.all([

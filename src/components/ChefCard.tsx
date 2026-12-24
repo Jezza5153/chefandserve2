@@ -2,7 +2,7 @@
 /**
  * ChefCard — the "never a number" primitive (DASH-PEOPLE).
  *
- * Wrap any chef name in <ChefCard data={…}> and Maarten gets the person on
+ * Wrap any chef name in <ChefCard data={…}> and the owner gets the person on
  * hover/focus (desktop) or first tap (touch): face, tenure, lifetime hours,
  * rating, last worked, "best ingezet voor", birthday-soon, and tap-to-call.
  * One design, used everywhere — so whether the roster has 8 names or 500,

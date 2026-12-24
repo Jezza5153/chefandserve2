@@ -3,7 +3,7 @@
  *
  * Aggregates UPCOMING agreed shifts by ISO-week + role and computes the open slots
  * (headcount − filled places, see report-definitions.ts), surfacing shortfalls like "week 28: 4 sous-chefs tekort" so
- * Maarten can recruit/steer ahead. These are forward FACTS (real future shifts + their current fill
+ * the office can recruit/steer ahead. These are forward FACTS (real future shifts + their current fill
  * state), not an ML prediction. AVG-safe: only counts per role + week — no chef/client PII.
  */
 import { and, gte, lt, sql } from "drizzle-orm";

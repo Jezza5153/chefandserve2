@@ -25,8 +25,8 @@ export async function sendOwnerEmail(args: {
   /** The chef or client it goes to, when it is one from the system. */
   about?: { entityType: "chefs" | "clients"; entityId: string };
 }): Promise<SendOwnerEmailResult> {
-  // Maarten keeps a copy of every mail the assistant sends on his behalf (his stated
-  // preference). Skip the CC when he IS the recipient, so Resend doesn't get a dup address.
+  // The owner keeps a copy of every mail the assistant sends for them (their stated
+  // preference). Skip the CC when the owner IS the recipient, so Resend doesn't get a dup address.
   const owner = await ownerAddress();
   const send = await sendEmail({
     to: args.to,

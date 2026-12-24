@@ -49,7 +49,7 @@ export const CHEF_FIELDS = {
   bestUsedFor: optional("Best ingezet voor"),
   notIdealFor: optional("Niet ideaal voor"),
   motivatedBy: optional("Gemotiveerd door"),
-  needsFromMaarten: optional("Nodig van Maarten"),
+  needsFromMaarten: optional("Nodig van kantoor"),
   riskIfIgnored: optional("Risico als genegeerd"),
   nextBestAction: optional("Volgende actie"),
 } satisfies Fields;

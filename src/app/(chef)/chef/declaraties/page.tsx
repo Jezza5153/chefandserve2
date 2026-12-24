@@ -1,7 +1,7 @@
 /**
  * /chef/declaraties — CHEF-PR9b. The chef files vacation-money payouts + expense
  * (reiskosten) claims, and sees the status of their own requests. A REQUEST, not
- * an instant mutation — Maarten decides. Auth IS the lookup (session → chefs.userId).
+ * an instant mutation — the owner decides. Auth IS the lookup (session → chefs.userId).
  */
 import { eq } from "drizzle-orm";
 import { notFound, redirect } from "next/navigation";

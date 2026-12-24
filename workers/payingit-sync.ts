@@ -2,7 +2,7 @@
  * Payingit sync — Friday 17:00.
  *
  * STATUS: DRY-RUN ONLY. The real Payingit push (CSV/SFTP/REST) is deferred
- * until Maarten has their integration call — this worker never sends anything
+ * until the owner has their integration call — this worker never sends anything
  * to Payingit. It exists to give an accurate weekly picture of what IS waiting
  * to be paid out, so:
  *   1. Selects approved hours that are in no live payroll batch. Not those of a chef who

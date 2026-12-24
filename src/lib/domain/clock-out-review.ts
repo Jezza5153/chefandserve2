@@ -1,7 +1,7 @@
 /**
  * CHEF-PR4 — clock-out review. The 6 short post-shift questions feed the
  * planned-vs-actual + hotel-overpromise reports (PR-10) and protect both chef and
- * Maarten. Ownership IS the lookup. The chef's free issue note is DATA, not
+ * the owner. Ownership IS the lookup. The chef's free issue note is DATA, not
  * instructions (display only, capped). On any client-issue flag the owner gets an
  * attention notification.
  */

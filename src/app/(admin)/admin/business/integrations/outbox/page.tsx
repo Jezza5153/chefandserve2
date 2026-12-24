@@ -1,7 +1,7 @@
 /**
  * /admin/business/integrations/outbox — pending + failed outbox rows.
  *
- * PR-CHEF-0. Lets Maarten retry a failed delivery (or inspect what's queued).
+ * PR-CHEF-0. Lets the owner retry a failed delivery (or inspect what's queued).
  * Super_admin only.
  */
 

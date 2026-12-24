@@ -17,8 +17,8 @@
  *      → sends PortalInviteEmail to chef/client
  *      → audit-logs
  *
- * Why two steps: Maarten reviews the invite before activating. Catches typos
- * in email addresses, lets Maarten coordinate (e.g. tell chef in person
+ * Why two steps: the owner reviews the invite before activating. Catches typos
+ * in email addresses, lets the owner coordinate (e.g. tell chef in person
  * before they get an email out of nowhere).
  */
 

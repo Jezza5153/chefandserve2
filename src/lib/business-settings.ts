@@ -101,7 +101,7 @@ export function invalidateSettingCache(key?: string): void {
 /* ---------- Daily briefing ("dagstart") config -------------------------- */
 
 export type DailyBriefingConfig = {
-  /** Master switch. Default OFF — Maarten opts in (so nothing emails him pre-launch). */
+  /** Master switch. Default OFF — the owner opts in (so nothing goes out before launch). */
   enabled: boolean;
   /** Hour of day to send, 0–23, Europe/Amsterdam. The Railway ticker fires at this hour. */
   hour: number;

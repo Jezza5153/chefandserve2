@@ -1,7 +1,7 @@
 /**
- * ChefCard data — everything Maarten should know the instant a chef's name appears.
+ * ChefCard data — everything the owner should know the instant a chef's name appears.
  *
- * The intimacy contract (his words: "even if we get big, a chef never feels like a
+ * The intimacy contract (their words: "even if we get big, a chef never feels like a
  * number"): face, tenure, lifetime hours, rating, last worked, what they're best used
  * for, and whether their birthday is coming. All of that already existed — scattered
  * over Chef360, the AI read-model and the metrics snapshots. This is the ONE loader
@@ -37,7 +37,7 @@ export type ChefCardData = {
   lastWorkedDaysAgo: number | null;
   /** Whole years with us; 0 for the first year. */
   tenureYears: number;
-  /** Maarten's own judgment line (intel.bestUsedFor) — internal only. */
+  /** The owner's own judgment line (intel.bestUsedFor) — internal only. */
   bestUsedFor: string | null;
   /** Days until the next birthday when within 30; null otherwise or unknown DOB. */
   birthdayInDays: number | null;

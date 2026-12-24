@@ -203,7 +203,7 @@ export async function shiftMargin(shiftId: string) {
  * chefs.match_requirement — rank chefs against a REQUIREMENT, with no shift row.
  *
  * findMatchesForShift(shiftId) was the only scored entry point, so the assistant could
- * only rank chefs for work that already existed in the database. Maarten exploring
+ * only rank chefs for work that already existed in the database. Somebody exploring
  * ("wie kan zaterdag in Rotterdam patisserie?") had no tool at all and fell back to a
  * rating-sorted substring list.
  *
@@ -212,7 +212,7 @@ export async function shiftMargin(shiftId: string) {
  * exact same weights, reasons and warnings the shift path produces.
  *
  * The other half is the near-miss tier. findMatchesForShift discards excluded candidates
- * inside its loop, so "geen passende chefs" dead-ends and Maarten has to guess which
+ * inside its loop, so "geen passende chefs" dead-ends and a planner has to guess which
  * constraint to drop. Here every exclusion is recorded WITH its cause and returned, so the
  * answer can be "0 voldoen aan alles; 3 behalve beschikbaarheid".
  * ========================================================================== */

@@ -68,7 +68,7 @@ export function BasicsForm({
       />
       <div className="md:col-span-2">
         <Field
-          label="Notities (Maarten's tribal knowledge)"
+          label="Notities van kantoor"
           name="notes"
           as="textarea"
           defaultValue={client.notes ?? ""}

@@ -3,7 +3,7 @@
  *
  * Goal: know if every email arrived. Resend's webhook posts delivery events
  * (sent, delivered, bounced, complained, …) — we record them so:
- *   - Maarten sees "Daniel got the mail" on a shift detail
+ *   - the owner sees "Daniel got the mail" on a shift detail
  *   - Bouncing addresses surface on /admin/business/integrations
  *   - The product never silently misses a comms failure
  *

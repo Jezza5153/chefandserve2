@@ -4,7 +4,7 @@
  * Finds proposals that lapsed un-responded (status='proposed' AND expires_at < now,
  * on a still-future shift) and alerts the OFFICE once per placement: "voorstel verlopen
  * — chef reageerde niet, opnieuw voorstellen of andere chef kiezen?". NOTIFY-ONLY: the
- * placement keeps status 'proposed' (no auto-reject/enum change) — Maarten stays the
+ * placement keeps status 'proposed' (no auto-reject/enum change) — the office stays the
  * actor and can re-propose or cancel. Per-placement throttle (6 days) so a lingering
  * expired offer doesn't re-nag daily, and no more bells once it lapsed MAX_DAYS ago.
  *

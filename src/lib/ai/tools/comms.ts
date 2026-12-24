@@ -1,6 +1,6 @@
 /**
- * Communication tools. `email.send` lets the assistant send a freeform email on Maarten's
- * behalf — outbound, so confirm-gated: the owner sees recipient + subject + a body preview
+ * Communication tools. `email.send` lets the assistant send a freeform email on the
+ * owner's behalf — outbound, so confirm-gated: the owner sees recipient + subject + a body preview
  * and must approve before it goes out. (For a chef hours-reminder use hours.send_reminder.)
  */
 import { z } from "zod";

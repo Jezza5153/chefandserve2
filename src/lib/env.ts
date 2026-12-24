@@ -84,7 +84,7 @@ const serverSchema = z.object({
   // Outside production every mail goes here. Empty: no mail leaves.
   MAIL_REDIRECT_TO: forgiving(z.string().trim().pipe(z.literal("").or(z.string().email()))),
 
-  // Seed users (Phase 0). Placeholders for Maarten/Gina until real emails set.
+  // Seed users (Phase 0). Placeholders for the office until real emails set.
   JEZZA_EMAIL: z.string().email(),
   MAARTEN_EMAIL: z.string().email(),
   GINA_EMAIL: z.string().email(),
@@ -212,7 +212,7 @@ const serverSchema = z.object({
   TOTP_REVERIFY_HOURS: z.coerce.number().int().positive().default(12),
 
   // PR-REM-1 — reminders worker dark-launch flag (the Railway worker reads this).
-  // Default off; flip to 'true' once Maarten's first rule is verified.
+  // Default off; flip to 'true' once the owner's first rule is verified.
   REMINDERS_ENABLED: z.enum(["true", "false"]).optional(),
 
   // KPI-5 — forecast/projection panel dark-launch flag. Default off; the insights

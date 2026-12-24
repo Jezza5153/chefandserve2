@@ -177,7 +177,7 @@ export function getShiftHealth(input: ShiftIntelInput): ShiftHealth {
   return "underfilled";
 }
 
-/** The single most useful thing Maarten should do next, in Dutch (tunable labels). */
+/** The single most useful thing the owner should do next, in Dutch (tunable labels). */
 export function getShiftNextAction(input: ShiftIntelInput): string {
   const { ended, hasHeadcount, hasLocation } = ctx(input);
   const L = resolveSettings(input.settings).labels;

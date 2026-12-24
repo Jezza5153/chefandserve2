@@ -10,7 +10,7 @@ import { REJECT_REASONS } from "@/lib/reject-reasons";
 
 /**
  * RejectWithReason — small toggle-reveal so chef can add a reason when
- * declining. Reason is optional but helps Maarten match better next time.
+ * declining. Reason is optional but helps the owner match better next time.
  */
 type Props = {
   placementId: string;
