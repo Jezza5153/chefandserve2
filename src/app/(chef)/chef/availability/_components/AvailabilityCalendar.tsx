@@ -204,6 +204,13 @@ export function AvailabilityCalendar({
                 const isHeld = d in heldDays;
                 const isBlocked = isHeld || blocked.has(d);
                 const isRangeStart = period?.from === d;
+                const state = isPast
+                  ? t.availability.dayPast
+                  : isHeld
+                    ? t.availability.heldLegend
+                    : isBlocked
+                      ? t.availability.dayBlocked
+                      : t.availability.dayFree;
                 // Today ring beats the range ring (range ring still wins
                 // if the user explicitly shift-clicked today as the anchor).
                 const ring = isRangeStart
@@ -226,17 +233,9 @@ export function AvailabilityCalendar({
                             ? "bg-burgundy text-white hover:bg-burgundy-900"
                             : "bg-emerald-50 text-emerald-900 hover:bg-emerald-100"
                     } ${ring}`}
-                    title={
-                      isPast
-                        ? "Verleden"
-                        : isToday
-                          ? "Vandaag"
-                          : isHeld
-                            ? t.availability.heldLegend
-                            : isBlocked
-                              ? "Niet beschikbaar"
-                              : "Beschikbaar"
-                    }
+                    title={state}
+                    aria-label={`${dayLabel(d)}: ${state}`}
+                    aria-current={isToday ? "date" : undefined}
                   >
                     {Number(d.slice(8))}
                   </button>
@@ -250,11 +249,11 @@ export function AvailabilityCalendar({
       <div className="mt-6 flex flex-wrap items-center gap-4 text-xs text-ink-700">
         <span className="flex items-center gap-2">
           <span className="inline-block size-3 rounded bg-emerald-50 ring-1 ring-emerald-200" />
-          Beschikbaar
+          {t.availability.dayFree}
         </span>
         <span className="flex items-center gap-2">
           <span className="inline-block size-3 rounded bg-burgundy" />
-          Niet beschikbaar
+          {t.availability.dayBlocked}
         </span>
         <span className="flex items-center gap-2">
           <span className="inline-block size-3 rounded bg-ink-700" />
@@ -262,13 +261,13 @@ export function AvailabilityCalendar({
         </span>
         <span className="flex items-center gap-2">
           <span className="inline-block size-3 rounded bg-bg-gray" />
-          Verleden
+          {t.availability.dayPast}
         </span>
         <span className="flex items-center gap-2">
           <span className="inline-block size-3 rounded bg-emerald-50 ring-2 ring-ink-900" />
-          Vandaag
+          {t.nav.today}
         </span>
-        {pending && <span className="text-burgundy">Opslaan…</span>}
+        {pending && <span className="text-burgundy">{t.common.busy}</span>}
       </div>
     </div>
   );

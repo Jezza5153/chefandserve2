@@ -12,6 +12,8 @@ import { SubmitButton } from "@/components/forms/SubmitButton";
 import { NotificationLink } from "@/components/NotificationLink";
 import type { Notification } from "@/lib/db/schema";
 import { formatDutchDay } from "@/lib/dutch-time";
+import { getDict, type Dict } from "@/lib/i18n/get-dict";
+import { DEFAULT_LOCALE, fill, INTL_TAG, type Locale } from "@/lib/i18n/locales";
 
 export function NotificationsPage({
   rows,
@@ -19,6 +21,7 @@ export function NotificationsPage({
   markAllReadAction,
   unreadCount,
   mayOpen = () => true,
+  locale = DEFAULT_LOCALE,
 }: {
   rows: Notification[];
   markReadAction: (formData: FormData) => Promise<void> | void;
@@ -26,23 +29,27 @@ export function NotificationsPage({
   unreadCount: number;
   /** For the office, where rights differ. A page the reader may not open is no link. */
   mayOpen?: (href: string) => boolean;
+  /** The language around the notifications. Their own text is stored in Dutch. */
+  locale?: Locale;
 }) {
+  const dict = getDict(locale);
+  const t = dict.notifications;
   const unread = rows.filter((r) => r.readAt === null);
   const read = rows.filter((r) => r.readAt !== null);
 
   return (
     <div>
       <p className="font-ui text-xs uppercase tracking-[0.18em] text-burgundy">
-        Meldingen
+        {dict.nav.notifications}
       </p>
       <div className="mt-2 flex items-baseline justify-between gap-3">
         <h1 className="font-serif text-3xl text-ink-900 md:text-4xl">
-          {unreadCount > 0 ? `${unreadCount} nieuw` : "Geen nieuwe meldingen"}
+          {unreadCount > 0 ? fill(t.unread, { n: unreadCount }) : t.noneNew}
         </h1>
         {unreadCount > 0 ? (
           <form action={markAllReadAction}>
             <SubmitButton className="shrink-0 rounded-full border border-burgundy/40 bg-white px-4 font-ui text-xs font-medium uppercase tracking-[0.15em] text-burgundy hover:bg-burgundy/5">
-              Markeer alles gelezen
+              {t.readAll}
             </SubmitButton>
           </form>
         ) : null}
@@ -50,14 +57,14 @@ export function NotificationsPage({
 
       {rows.length === 0 ? (
         <p className="mt-10 rounded-lg border border-ink-200 bg-white p-8 text-center text-sm text-ink-700">
-          Geen meldingen — alles is bijgewerkt.
+          {t.none}
         </p>
       ) : (
         <div className="mt-8 space-y-6">
           {unread.length > 0 ? (
             <section>
               <h2 className="font-ui text-xs uppercase tracking-[0.18em] text-burgundy">
-                Ongelezen
+                {t.newOnes}
               </h2>
               <ul className="mt-2 space-y-2">
                 {unread.map((n) => (
@@ -66,6 +73,7 @@ export function NotificationsPage({
                     n={n}
                     markReadAction={markReadAction}
                     mayOpen={mayOpen}
+                    locale={locale}
                   />
                 ))}
               </ul>
@@ -75,7 +83,7 @@ export function NotificationsPage({
           {read.length > 0 ? (
             <section>
               <h2 className="font-ui text-xs uppercase tracking-[0.18em] text-ink-600">
-                Eerder
+                {t.earlier}
               </h2>
               <ul className="mt-2 space-y-1">
                 {read.map((n) => (
@@ -84,6 +92,7 @@ export function NotificationsPage({
                     n={n}
                     markReadAction={markReadAction}
                     mayOpen={mayOpen}
+                    locale={locale}
                     muted
                   />
                 ))}
@@ -100,13 +109,16 @@ function NotificationRow({
   n,
   markReadAction,
   mayOpen,
+  locale,
   muted,
 }: {
   n: Notification;
   markReadAction: (formData: FormData) => Promise<void> | void;
   mayOpen: (href: string) => boolean;
+  locale: Locale;
   muted?: boolean;
 }) {
+  const t = getDict(locale).notifications;
   const closed = n.actionUrl !== null && !mayOpen(n.actionUrl);
   const body = (
     <>
@@ -120,8 +132,8 @@ function NotificationRow({
           </p>
         ) : null}
         <p className="mt-1 text-xs text-ink-600">
-          {timeAgo(n.createdAt)}
-          {closed ? " · Je hebt geen toegang tot de pagina hierbij." : null}
+          {timeAgo(n.createdAt, locale, t)}
+          {closed ? ` · ${t.noAccess}` : null}
         </p>
       </div>
     </>
@@ -144,7 +156,7 @@ function NotificationRow({
         <form action={markReadAction}>
           <input type="hidden" name="notificationId" value={n.id} />
           <SubmitButton className="shrink-0 rounded-full border border-burgundy/40 bg-white px-4 font-ui text-xs font-medium uppercase tracking-[0.15em] text-burgundy hover:bg-burgundy/5">
-            Gelezen
+            {t.read}
           </SubmitButton>
         </form>
       ) : null}
@@ -152,14 +164,14 @@ function NotificationRow({
   );
 }
 
-function timeAgo(d: Date | string): string {
+function timeAgo(d: Date | string, locale: Locale, t: Dict["notifications"]): string {
   const ms = Date.now() - new Date(d).getTime();
   const min = Math.floor(ms / 60000);
-  if (min < 1) return "zojuist";
-  if (min < 60) return `${min} min geleden`;
+  if (min < 1) return t.justNow;
+  if (min < 60) return fill(t.minutesAgo, { n: min });
   const hr = Math.floor(min / 60);
-  if (hr < 24) return `${hr} u geleden`;
+  if (hr < 24) return fill(t.hoursAgo, { n: hr });
   const day = Math.floor(hr / 24);
-  if (day < 30) return `${day} d geleden`;
-  return formatDutchDay(d, { day: "numeric", month: "short", year: "numeric" });
+  if (day < 30) return fill(t.daysAgo, { n: day });
+  return formatDutchDay(d, { day: "numeric", month: "short", year: "numeric" }, INTL_TAG[locale]);
 }

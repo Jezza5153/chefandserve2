@@ -233,7 +233,8 @@ test("just after midnight the calendar is on the new day, wherever the phone is"
   for (const zone of ["UTC", "America/New_York", "Asia/Tokyo"]) {
     process.env.TZ = zone;
     const { html } = await availability();
-    assert.match(html, /<button[^>]*title="Vandaag"[^>]*>1<\/button>/);
+    assert.match(html, /<button[^>]*aria-label="do 1 juli: Beschikbaar" aria-current="date"[^>]*>1<\/button>/);
+    assert.equal(html.match(/aria-current="date"/g)?.length, 1);
     // Monday 28 June is the first day on the calendar, and it has passed.
     assert.match(words(html), /juni 2027 ma di wo do vr za zo 28 29 30 juli 2027/);
     assert.equal(html.match(/title="Verleden"/g)?.length, 3);

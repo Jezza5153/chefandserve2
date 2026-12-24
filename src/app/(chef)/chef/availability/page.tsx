@@ -37,6 +37,7 @@ import {
   formatDutchRange,
   weekdayOfKey,
 } from "@/lib/dutch-time";
+import { lineIn } from "@/lib/i18n/in-words";
 import { getI18n } from "@/lib/i18n/server";
 import { fill, INTL_TAG } from "@/lib/i18n/locales";
 import { requireAuth } from "@/lib/permissions";
@@ -419,8 +420,7 @@ export default async function ChefAvailabilityPage({
             </div>
           </fieldset>
 
-          {/* CHEF-PR5: structured skill tags — what je goed kunt (helpt bij matching).
-              group/tag labels come from the skill-tags domain helper (still NL) — deferred. */}
+          {/* CHEF-PR5: structured skill tags — what je goed kunt (helpt bij matching). */}
           <fieldset>
             <legend className="text-sm font-medium text-ink-900">{t.availability.skillLegend}</legend>
             <p className="mt-0.5 text-xs text-ink-500">{t.availability.skillSubtext}</p>
@@ -428,7 +428,7 @@ export default async function ChefAvailabilityPage({
               {skillTagsByCategory().map((group) => (
                 <div key={group.category}>
                   <p className="font-ui text-[10px] uppercase tracking-[0.15em] text-ink-400">
-                    {group.label}
+                    {lineIn(locale, group.label)}
                   </p>
                   <div className="mt-1.5 flex flex-wrap gap-2">
                     {group.tags.map((t) => (
@@ -443,7 +443,7 @@ export default async function ChefAvailabilityPage({
                           defaultChecked={skills.has(t.key)}
                           className="accent-emerald-600"
                         />
-                        {t.label}
+                        {lineIn(locale, t.label)}
                       </label>
                     ))}
                   </div>

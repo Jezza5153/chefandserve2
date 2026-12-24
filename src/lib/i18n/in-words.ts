@@ -14,7 +14,7 @@ export function workedIn(t: Dict, minutes: number): string {
   return [hours ? `${hours} ${t.common.hourUnit}` : "", rest || !hours ? `${rest} min` : ""].filter(Boolean).join(" ");
 }
 
-/** What the code behind a chef page says in Dutch only: `getChefWarmStatus`, `missingItems` and the reasons of the matching. */
+/** What the code behind a chef page says in Dutch only: `getChefWarmStatus`, `missingItems`, the reasons of the matching and the skills. */
 const IN_ENGLISH: [RegExp, string][] = [
   [/^Je profiel is sterk$/, "Your profile is strong"],
   [/^Goed bezig$/, "Keep it up"],
@@ -42,6 +42,24 @@ const IN_ENGLISH: [RegExp, string][] = [
   [/^Zelfde stad \((.*)\)$/, "Same city ($1)"],
   [/^Spreekt (.*)$/, "Speaks $1"],
   [/^Voorkeur sluit aan: (.*)$/, "Fits your preference: $1"],
+  // The list of skills, src/lib/domain/skill-tags.ts.
+  [/^Keuken & technieken$/, "Kitchen and techniques"],
+  [/^Soort gelegenheid$/, "Kind of place"],
+  [/^Diëten & veiligheid$/, "Diets and safety"],
+  [/^Service & rollen$/, "Service and roles"],
+  [/^Grill \/ bakkerij$/, "Grill / bakery"],
+  [/^Koude keuken \/ garde manger$/, "Cold kitchen / garde manger"],
+  [/^Sauzen \/ saucier$/, "Sauces / saucier"],
+  [/^Wereldkeuken$/, "World cuisine"],
+  [/^Ontbijt$/, "Breakfast"],
+  [/^Zorg \/ instelling$/, "Care / institution"],
+  [/^Hoog volume$/, "High volume"],
+  [/^Allergenen \/ HACCP$/, "Allergens / HACCP"],
+  [/^Vegan \/ vegetarisch$/, "Vegan / vegetarian"],
+  [/^Medische diëten$/, "Medical diets"],
+  [/^Leidinggevend \/ sous$/, "Leading a team / sous"],
+  [/^Gastcontact \/ pass$/, "Guest contact / pass"],
+  [/^Wijn-pairing$/, "Wine pairing"],
 ];
 
 /** Such a line in the language of the chef. One that is not known here stays as it is. */
