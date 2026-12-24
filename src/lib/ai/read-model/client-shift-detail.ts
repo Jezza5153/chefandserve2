@@ -71,7 +71,7 @@ export async function clientShiftDetail(clientId: string, shiftId: string) {
       const agreed = clientAgreement(r);
       return {
         chef: r.chefName,
-        status: PLACEMENT_STATUS_NL[r.status] ?? r.status,
+        status: PLACEMENT_STATUS_NL[r.status] ?? "onbekend",
         uren: r.hoursStatus ? humanStatus(r.hoursStatus, "klant") : null,
         ...(agreed && {
           tarief: agreed.rate,
@@ -86,7 +86,7 @@ export async function clientShiftDetail(clientId: string, shiftId: string) {
   return {
     wanneer: formatDutchRange(shift.startsAt, shift.endsAt, { weekday: "long", day: "numeric", month: "long" }),
     rol: formatChefRole(shift.role ?? null),
-    status: SHIFT_STATUS_NL[shift.status] ?? shift.status,
+    status: SHIFT_STATUS_NL[shift.status] ?? "onbekend",
     bezetting: `${filled}/${shift.headcount}`,
     open: shift.headcount - filled,
     omschrijving: shift.whenDescription?.trim() || null,

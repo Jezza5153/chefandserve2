@@ -127,7 +127,7 @@ export const agendaUpdate = defineTool({
   name: "agenda.update",
   title: "Agendapunt bijwerken",
   description:
-    "Werkt één punt op de agenda bij: klaar, gaat niet door, weer open, verzetten, een punt van de checklist afvinken, of aan een collega geven. Voor 'die intake is geweest', 'verzet het bellen naar vrijdag 10 uur', 'laat Gina dat doen'. Zoek het id met agenda.vandaag. Er gaat niets naar de chef of klant. Niet voor de eigen takenlijst (reminders.complete) of een dienst (shifts.update).",
+    "Werkt één punt op de agenda bij: klaar, gaat niet door, weer open, verzetten, een punt van de checklist afvinken, of aan een collega geven. Voor 'die intake is geweest', 'verzet het bellen naar vrijdag 10 uur', 'laat een collega dat doen'. Zoek het id met agenda.vandaag. Er gaat niets naar de chef of klant. Niet voor de eigen takenlijst (reminders.complete) of een dienst (shifts.update).",
   risk: "self",
   permission: { resource: "planning", action: "write" },
   input,

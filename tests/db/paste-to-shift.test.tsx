@@ -17,7 +17,7 @@ import { fails, newConversation, says } from "../../scripts/lib/fake-claude";
 import { useDatabase } from "../_support/db";
 import { makeClient, makeUser, redirectOf, signIn } from "../_support/factories";
 import { login } from "../_support/preload";
-import { assistantOn } from "./_assistant";
+import { assistantOn, settings } from "./_assistant";
 import { formOn } from "./_browser-form";
 import { actionOf, show, words } from "./_chef-portal";
 
@@ -36,8 +36,7 @@ const TOMORROW: GivenShift = {
 const TEXT = "Dag, voor Hotel Noord zoeken we morgen 2 sous-chefs van 17:00 tot 01:00. Groet, een@noord.test";
 
 function readerOnWith(t: TestContext, ...answers: ReturnType<typeof modelAnswer>[]) {
-  process.env.AI_READER_ENABLED = "true";
-  t.after(() => delete process.env.AI_READER_ENABLED);
+  settings(t, { AI_READER_ENABLED: "true" });
   return assistantOn(t, answers.flatMap((answer) => [newConversation, says(JSON.stringify(answer))]));
 }
 

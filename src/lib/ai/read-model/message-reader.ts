@@ -21,6 +21,7 @@ import { askForJson } from "@/lib/ai/runtime/provider";
 import { SupplierError } from "@/lib/ai/runtime/supplier-error";
 import { SHIFT_ROLE_VALUES, type ShiftRole } from "@/lib/domain/shifts";
 import { addDaysToKey, amsterdamDayKey, formatDutchDay } from "@/lib/dutch-time";
+import { env } from "@/lib/env";
 import { formatShiftRole } from "@/lib/labels";
 import { checkRateLimit } from "@/lib/rate-limit";
 
@@ -66,7 +67,7 @@ const MAX_WORDS = 60;
 const MAX_SHIFT_MINUTES = 14 * 60;
 
 /** May a message be read at all? For the screen that offers it. */
-export const readerOn = () => process.env.AI_READER_ENABLED === "true";
+export const readerOn = () => env.AI_READER_ENABLED === "true";
 
 /* ----- the question ------------------------------------------------------------ */
 

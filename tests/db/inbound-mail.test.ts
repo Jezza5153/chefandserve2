@@ -24,7 +24,7 @@ import { newConversation, says } from "../../scripts/lib/fake-claude";
 import { useDatabase } from "../_support/db";
 import { makeChef, makeClient, makeUser, redirectOf, signIn } from "../_support/factories";
 import { login } from "../_support/preload";
-import { assistantOn } from "./_assistant";
+import { assistantOn, settings } from "./_assistant";
 import { actionOf, show, words } from "./_chef-portal";
 import { ask, refusal } from "./_tools";
 
@@ -154,8 +154,7 @@ test("the assistant gets the shifts out of one mail as fixed fields: never the t
   const ctx = { channel: "dashboard" as const, actor: by };
 
   assert.match(await refusal("inbound.list", { messageId: open!.id }, ctx), /Automatisch invullen staat uit/);
-  process.env.AI_READER_ENABLED = "true";
-  t.after(() => delete process.env.AI_READER_ENABLED);
+  settings(t, { AI_READER_ENABLED: "true" });
   const shift = { date: ["2027-01-02", "morgen"], start: ["17:00", "17:00 tot 23:00"], end: ["23:00", "17:00 tot 23:00"], role: ["sous_chef", "2 sous-chefs"], headcount: [2, "2 sous-chefs"] } as GivenShift;
   const claude = assistantOn(t, [newConversation, says(JSON.stringify(modelAnswer("dienst", [shift])))]);
 

@@ -7,7 +7,7 @@
 import { z } from "zod";
 
 import { cvProfilingEnabled } from "@/lib/ai/config";
-import { extractChefProfileFromCv } from "@/lib/ai/read-model/chef-cv-extract";
+import { countFailedCv, extractChefProfileFromCv } from "@/lib/ai/read-model/chef-cv-extract";
 import { chefIdField } from "@/lib/ai/tools/fields";
 import { defineTool } from "@/lib/ai/tools/registry";
 import {
@@ -139,11 +139,11 @@ export const chefsEnrichFromCv = defineTool({
       if (extract.reason === "failed") throw new Error(extract.message);
       return { data: { gelezen: false }, summary: extract.message };
     }
-    const { written, diffs } = await writeCvSuggestions(
-      input.chefId,
-      extract,
-      ctx.actor.requestedByUserId,
-    );
+    const { written, diffs } = await writeCvSuggestions(input.chefId, extract, ctx.actor.requestedByUserId).catch(async (err: unknown) => {
+      // The answer was paid for and is lost, so this was a try too.
+      await countFailedCv(input.chefId, extract.documentId);
+      throw err;
+    });
     if (written === 0) {
       return {
         data: { written: 0, confidence: extract.confidence },

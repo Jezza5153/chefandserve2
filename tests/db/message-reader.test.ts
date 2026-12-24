@@ -19,8 +19,7 @@ type Answer = ReturnType<typeof modelAnswer>;
 type Good = Extract<Reading, { ok: true }>;
 
 function switchOn(t: TestContext) {
-  process.env.AI_READER_ENABLED = "true";
-  t.after(() => delete process.env.AI_READER_ENABLED);
+  settings(t, { AI_READER_ENABLED: "true" });
 }
 /** The reader switched on. The model gives these answers, one for each message. */
 function readerOnWith(t: TestContext, ...answers: (Answer | Step)[]) {

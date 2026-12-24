@@ -82,7 +82,7 @@ export async function shiftDetailForAi(shiftId: string, now = new Date()) {
       chefId: r.chefId,
       placementId: r.placementId,
       hoursId: hours?.id ?? null,
-      status: PLACEMENT_STATUS_NL[r.status] ?? r.status,
+      status: PLACEMENT_STATUS_NL[r.status] ?? "onbekend",
       uren: hours ? humanStatus(hours.status) : null,
       gemeld: reports.get(r.chefId) ?? quiet,
     };
@@ -94,7 +94,7 @@ export async function shiftDetailForAi(shiftId: string, now = new Date()) {
     klant: shift.clientName ?? "—",
     wanneer: formatDutchRange(shift.startsAt, shift.endsAt, { weekday: "long", day: "numeric", month: "long" }),
     rol: formatChefRole(shift.role ?? null),
-    status: SHIFT_STATUS_NL[shift.status] ?? shift.status,
+    status: SHIFT_STATUS_NL[shift.status] ?? "onbekend",
     bezetting: `${filled}/${shift.headcount}`,
     open: shift.headcount - filled,
     omschrijving: [shift.whenDescription, shift.notes].filter((x) => x && x.trim()).join(" · ") || null,
