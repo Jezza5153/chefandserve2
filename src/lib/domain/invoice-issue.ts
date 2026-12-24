@@ -384,7 +384,7 @@ async function mailInvoice(
     view,
     ...(portalBaseUrl ? { invoiceUrl: `${portalBaseUrl.replace(/\/$/, "")}/client/invoices/${invoice.id}` } : {}),
   });
-  const attachments = [{ filename: pdf.filename, content: Buffer.from(pdf.bytes).toString("base64"), contentType: "application/pdf" }];
+  const attachments = [{ filename: pdf.filename, content: Buffer.from(pdf.bytes).toString("base64") }];
   // The same key with another mail is refused for a day, so the key follows from the mail.
   const same = createHash("sha256").update(JSON.stringify([recipients, subject, await render(react), attachments]));
   const idempotencyKey = `invoice-${invoice.id}-${invoice.sentAt?.getTime() ?? "first"}-${same.digest("hex").slice(0, 32)}`;

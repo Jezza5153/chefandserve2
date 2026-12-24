@@ -4,8 +4,8 @@
  * to ALL active, portal-enabled chefs. Email (sendEmail + recordEmailMessage) + an in-app
  * notification per chef — the same send→record→notify cascade as send-hours-reminder.
  *
- * On-demand (Maarten triggers it), so — unlike the weekly worker — it does NOT dedupe:
- * if he asks to remind everyone now, everyone gets it now.
+ * Somebody at the office asks for it, so — unlike the weekly worker — it does NOT dedupe:
+ * asked to remind everyone now, everyone gets it now.
  */
 import { and, eq, isNotNull, isNull } from "drizzle-orm";
 
@@ -28,7 +28,7 @@ function reminderEmail(firstName: string) {
       <p>
         <a href={url}>Beschikbaarheid bijwerken</a>
       </p>
-      <p>Heb je niets te blokkeren? Dan hoef je niets te doen — we gaan ervan uit dat je beschikbaar bent.</p>
+      <p>Vul je niets in, dan weten we niet of je kunt.</p>
     </div>
   );
 }

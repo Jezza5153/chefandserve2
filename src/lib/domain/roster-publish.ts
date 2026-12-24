@@ -354,7 +354,7 @@ async function sendWeekDigests(placementIds: string[], startUtc: Date): Promise<
           })),
           portalUrl: `${app}/chef`,
         }),
-        attachments: [{ filename: "planning-week.ics", content: Buffer.from(ics, "utf-8"), contentType: "text/calendar" }],
+        attachments: [{ filename: "planning-week.ics", content: Buffer.from(ics, "utf-8") }],
       });
       if (send.ok) {
         await recordEmailMessage({
@@ -389,7 +389,8 @@ async function sendWeekDigests(placementIds: string[], startUtc: Date): Promise<
       calendarName: `Chef & Serve — ${c0.companyName ?? "planning"}`,
       events: sorted.map((s) => ({
         uid: placementUid(s.placementId),
-        summary: `${formatChefRole(s.role)}: ${s.chefName}`,
+        // A calendar keeps what it once read, so no name before a yes (as in client/calendar.ics).
+        summary: `${formatChefRole(s.role)}: Chef voorgesteld`,
         location: shiftAddress(s.place, s.clientPlace) ?? undefined,
         startsAt: new Date(s.shiftStart),
         endsAt: new Date(s.shiftEnd),
@@ -412,7 +413,7 @@ async function sendWeekDigests(placementIds: string[], startUtc: Date): Promise<
           officePhone,
           hubUrl: `${app}/client`,
         }),
-        attachments: [{ filename: "planning-week.ics", content: Buffer.from(ics, "utf-8"), contentType: "text/calendar" }],
+        attachments: [{ filename: "planning-week.ics", content: Buffer.from(ics, "utf-8") }],
       });
       if (send.ok) {
         for (const addr of to) {

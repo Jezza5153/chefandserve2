@@ -319,7 +319,7 @@ test("the week mail to a chef: where the shift is, and who receives the chef onl
   assert.match(text, /Amsterdam, adres nog niet bekend/);
   assert.match(text, /staat in je portaal zodra je ja hebt gezegd/);
   const [file] = mail.attachments!;
-  const calendar = Buffer.from((file!.content as { data: number[] }).data).toString().replaceAll("\\,", ",");
+  const calendar = Buffer.from(file!.content, "base64").toString().replaceAll("\\,", ",");
   assert.match(calendar, /LOCATION:Achterom 2, Utrecht/);
   assert.match(calendar, /LOCATION:Amsterdam, adres nog niet bekend/);
   for (const read of [mail.html, text, calendar]) assert.doesNotMatch(read, /Sam Ontvanger|555 01 02/);

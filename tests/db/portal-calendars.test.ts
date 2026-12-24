@@ -13,6 +13,7 @@ import { db } from "@/lib/db/client";
 import { auditLog, chefs, clientContacts, clients, errorLog, placements, shifts, users } from "@/lib/db/schema";
 import { onsiteContact } from "@/lib/domain/onsite-contact";
 import { disablePortalUser } from "@/lib/domain/portal-invites";
+import { publishDraftsForPeriod } from "@/lib/domain/roster-publish";
 import { env } from "@/lib/env";
 
 import { useDatabase } from "../_support/db";
@@ -169,6 +170,25 @@ test("the client reads the name of a chef in the calendar once that chef said ye
     await now({ placement });
     assert.equal(line(await client(), "SUMMARY"), "Sous-chef: Test Chef");
   }
+});
+
+test("the calendar file in the week mail names nobody who still has to say yes", async () => {
+  const actor = await makeUser();
+  const { shift, client } = await makeJob({ shift: { status: "open", roleNeeded: "sous_chef" }, placement: { status: "draft" } });
+  await db.update(chefs).set({ fullName: "Test Chef" });
+  await db.update(clients).set({ email: "klant@test.invalid" }).where(eq(clients.id, client.id));
+  mails.length = 0;
+  const day = 86_400_000;
+  await publishDraftsForPeriod({
+    startUtc: new Date(shift.startsAt.getTime() - day),
+    endUtc: new Date(shift.startsAt.getTime() + day),
+    actorUserId: actor.id,
+  });
+  const mail = mails.find((sent) => sent.to.includes("klant@test.invalid"));
+  const file = mail!.attachments!.find(({ filename }) => filename === "planning-week.ics")!;
+  const text = Buffer.from(file.content, "base64").toString("utf8").replaceAll("\r\n ", "");
+  assert.equal(line(text, "SUMMARY"), "Sous-chef: Chef voorgesteld");
+  assert.doesNotMatch(text, /Test Chef/);
 });
 
 test("a chef who reads English copies a link with an English calendar behind it", async (t) => {

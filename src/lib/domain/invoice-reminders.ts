@@ -256,7 +256,7 @@ async function pdfVan(invoiceId: string) {
   try {
     const { invoicePdf } = await import("@/lib/domain/invoice-pdf"); // Heavy.
     const pdf = await invoicePdf(invoiceId);
-    return pdf && { filename: pdf.filename, content: Buffer.from(pdf.bytes).toString("base64"), contentType: "application/pdf" };
+    return pdf && { filename: pdf.filename, content: Buffer.from(pdf.bytes).toString("base64") };
   } catch (err) {
     console.error("[invoice-reminders] no PDF:", err instanceof Error ? err.message : "unknown");
     return null;

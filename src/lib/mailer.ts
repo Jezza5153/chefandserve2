@@ -13,9 +13,8 @@
 
 export type MailAttachment = {
   filename: string;
-  /** Raw bytes (Buffer) or base64 string: the mail service accepts both. */
+  /** The bytes, or the same in base64. The mail service reads the kind of file from its name. */
   content: Buffer | string;
-  contentType?: string;
 };
 
 export type Mail = {
@@ -119,7 +118,11 @@ export async function deliver(mail: Mail): Promise<MailResult> {
     reply_to: mail.replyTo ?? mail.office.email,
     subject: mail.subject,
     html: withOffice(mail.html, mail.office),
-    attachments: mail.attachments,
+    // Over the wire only base64 is documented; JSON would make a list of numbers of a Buffer.
+    attachments: mail.attachments?.map(({ filename, content }) => ({
+      filename,
+      content: typeof content === "string" ? content : content.toString("base64"),
+    })),
   };
   const everybody = [...new Set([...to, ...cc])];
 
