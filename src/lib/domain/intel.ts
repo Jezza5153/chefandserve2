@@ -3,8 +3,8 @@
  *
  * The existing read-models (chef-history, client-history, *-trends) answer
  * "how much / how good / trending?". This adds the RELATIONSHIP + PATTERN layer
- * Maarten asked for — "when do they work, what do they do, who with, what do
- * they earn here?" — so he can actually get to know his chefs + klanten.
+ * the owner asked for — "when do they work, what do they do, who with, what do
+ * they earn here?" — so the office can actually get to know the chefs + klanten.
  *
  * Pure composition over `placements`/`shifts`/`shift_hours` — no new tables.
  * Returns plain data (AI-ready: a tool can read these directly). Day-of-week is
@@ -74,29 +74,49 @@ export type ChefPatterns = {
 
 /** `reader`: a chef reads what the office corrected only once corrections are told (`correctedHoursOf`). */
 export async function getChefPatterns(chefId: string, reader: "chef" | "office" = "chef"): Promise<ChefPatterns> {
-  const dayRows = await db
-    .select({
-      dow: sql<number>`extract(dow from (${shifts.startsAt} at time zone 'Europe/Amsterdam'))::int`,
-      count: sql<number>`count(*)::int`,
-    })
-    .from(placements)
-    .innerJoin(shifts, eq(shifts.id, placements.shiftId))
-    .where(and(eq(placements.chefId, chefId), inArray(placements.status, [...REAL_PLACEMENTS])))
-    .groupBy(sql`1`);
+  const [dayRows, hourRows, roleRows, paid] = await Promise.all([
+    db
+      .select({
+        dow: sql<number>`extract(dow from (${shifts.startsAt} at time zone 'Europe/Amsterdam'))::int`,
+        count: sql<number>`count(*)::int`,
+      })
+      .from(placements)
+      .innerJoin(shifts, eq(shifts.id, placements.shiftId))
+      .where(and(eq(placements.chefId, chefId), inArray(placements.status, [...REAL_PLACEMENTS])))
+      .groupBy(sql`1`),
+    // Daypart from the Amsterdam start hour — what kind of shift this chef works.
+    db
+      .select({
+        hour: sql<number>`extract(hour from (${shifts.startsAt} at time zone 'Europe/Amsterdam'))::int`,
+        count: sql<number>`count(*)::int`,
+      })
+      .from(placements)
+      .innerJoin(shifts, eq(shifts.id, placements.shiftId))
+      .where(and(eq(placements.chefId, chefId), inArray(placements.status, [...REAL_PLACEMENTS])))
+      .groupBy(sql`1`),
+    db
+      .select({ role: shifts.roleNeeded, count: sql<number>`count(*)::int` })
+      .from(placements)
+      .innerJoin(shifts, eq(shifts.id, placements.shiftId))
+      .where(and(eq(placements.chefId, chefId), inArray(placements.status, [...REAL_PLACEMENTS])))
+      .groupBy(shifts.roleNeeded)
+      .orderBy(desc(sql`count(*)`))
+      .limit(6),
+    db
+      .select({
+        id: shiftHours.id,
+        client: clients.companyName,
+        approvedAt: shiftHours.adminApprovedAt,
+      })
+      .from(shiftHours)
+      .innerJoin(clients, eq(clients.id, shiftHours.clientId))
+      .where(and(eq(shiftHours.chefId, chefId), inArray(shiftHours.status, [...FINAL_HOURS])))
+      .orderBy(clients.companyName, shiftHours.id),
+  ]);
   const preferredDays = toMonFirstHistogram(dayRows);
   const busiest = [...preferredDays].sort((a, b) => b.count - a.count)[0];
   const busiestDayLabel = busiest && busiest.count > 0 ? busiest.label : null;
 
-  // Daypart from the Amsterdam start hour — what kind of shift this chef works.
-  const hourRows = await db
-    .select({
-      hour: sql<number>`extract(hour from (${shifts.startsAt} at time zone 'Europe/Amsterdam'))::int`,
-      count: sql<number>`count(*)::int`,
-    })
-    .from(placements)
-    .innerJoin(shifts, eq(shifts.id, placements.shiftId))
-    .where(and(eq(placements.chefId, chefId), inArray(placements.status, [...REAL_PLACEMENTS])))
-    .groupBy(sql`1`);
   const dayparts: Record<string, number> = { ontbijt: 0, lunch: 0, diner: 0, nacht: 0 };
   for (const r of hourRows) {
     const h = Number(r.hour);
@@ -109,29 +129,13 @@ export async function getChefPatterns(chefId: string, reader: "chef" | "office" 
   const topDaypartEntry = Object.entries(dayparts).sort((a, b) => b[1] - a[1])[0];
   const topDaypart = topDaypartEntry && topDaypartEntry[1] > 0 ? topDaypartEntry[0] : null;
 
-  const roleRows = await db
-    .select({ role: shifts.roleNeeded, count: sql<number>`count(*)::int` })
-    .from(placements)
-    .innerJoin(shifts, eq(shifts.id, placements.shiftId))
-    .where(and(eq(placements.chefId, chefId), inArray(placements.status, [...REAL_PLACEMENTS])))
-    .groupBy(shifts.roleNeeded)
-    .orderBy(desc(sql`count(*)`))
-    .limit(6);
   const roleMix = roleRows.map((r) => ({ role: r.role, count: Number(r.count) }));
 
-  const paid = await db
-    .select({
-      id: shiftHours.id,
-      client: clients.companyName,
-      approvedAt: shiftHours.adminApprovedAt,
-    })
-    .from(shiftHours)
-    .innerJoin(clients, eq(clients.id, shiftHours.clientId))
-    .where(and(eq(shiftHours.chefId, chefId), inArray(shiftHours.status, [...FINAL_HOURS])))
-    .orderBy(clients.companyName, shiftHours.id);
   const ids = paid.map((h) => h.id);
-  const now = reader === "office" ? await currentHoursOf(ids) : await correctedHoursOf(ids, "chefCents");
-  const approved = await approvedAmountsOf(ids);
+  const [now, approved] = await Promise.all([
+    reader === "office" ? currentHoursOf(ids) : correctedHoursOf(ids, "chefCents"),
+    approvedAmountsOf(ids),
+  ]);
   const lately = amsterdamMidnightUtc(daysAgoISO(30));
   let [totalEarnedCents, earned30dCents] = [0, 0];
   const byClient = new Map<string, ChefPatterns["clientEarnings"][number]>();
@@ -166,37 +170,39 @@ export type ClientPatterns = {
 };
 
 export async function getClientPatterns(clientId: string): Promise<ClientPatterns> {
-  const dayRows = await db
-    .select({
-      dow: sql<number>`extract(dow from (${shifts.startsAt} at time zone 'Europe/Amsterdam'))::int`,
-      count: sql<number>`count(*)::int`,
-    })
-    .from(shifts)
-    .where(and(eq(shifts.clientId, clientId), ne(shifts.status, "cancelled")))
-    .groupBy(sql`1`);
+  const [dayRows, roleRows, chefRows] = await Promise.all([
+    db
+      .select({
+        dow: sql<number>`extract(dow from (${shifts.startsAt} at time zone 'Europe/Amsterdam'))::int`,
+        count: sql<number>`count(*)::int`,
+      })
+      .from(shifts)
+      .where(and(eq(shifts.clientId, clientId), ne(shifts.status, "cancelled")))
+      .groupBy(sql`1`),
+    db
+      .select({ role: shifts.roleNeeded, count: sql<number>`count(*)::int` })
+      .from(shifts)
+      .where(and(eq(shifts.clientId, clientId), ne(shifts.status, "cancelled")))
+      .groupBy(shifts.roleNeeded)
+      .orderBy(desc(sql`count(*)`))
+      .limit(6),
+    // Full repeat-chef list (≥2 confirmed/completed shifts here), most-first.
+    db
+      .select({ name: chefs.fullName, count: sql<number>`count(*)::int` })
+      .from(placements)
+      .innerJoin(shifts, eq(shifts.id, placements.shiftId))
+      .innerJoin(chefs, eq(chefs.id, placements.chefId))
+      .where(and(eq(shifts.clientId, clientId), inArray(placements.status, [...REAL_PLACEMENTS])))
+      .groupBy(chefs.id)
+      .having(sql`count(*) >= 2`)
+      .orderBy(desc(sql`count(*)`)),
+  ]);
   const bookingDays = toMonFirstHistogram(dayRows);
   const busiest = [...bookingDays].sort((a, b) => b.count - a.count)[0];
   const busiestDayLabel = busiest && busiest.count > 0 ? busiest.label : null;
 
-  const roleRows = await db
-    .select({ role: shifts.roleNeeded, count: sql<number>`count(*)::int` })
-    .from(shifts)
-    .where(and(eq(shifts.clientId, clientId), ne(shifts.status, "cancelled")))
-    .groupBy(shifts.roleNeeded)
-    .orderBy(desc(sql`count(*)`))
-    .limit(6);
   const roleMix = roleRows.map((r) => ({ role: r.role, count: Number(r.count) }));
 
-  // Full repeat-chef list (≥2 confirmed/completed shifts here), most-first.
-  const chefRows = await db
-    .select({ name: chefs.fullName, count: sql<number>`count(*)::int` })
-    .from(placements)
-    .innerJoin(shifts, eq(shifts.id, placements.shiftId))
-    .innerJoin(chefs, eq(chefs.id, placements.chefId))
-    .where(and(eq(shifts.clientId, clientId), inArray(placements.status, [...REAL_PLACEMENTS])))
-    .groupBy(chefs.id)
-    .having(sql`count(*) >= 2`)
-    .orderBy(desc(sql`count(*)`));
   const repeatChefs = chefRows.map((r) => ({ name: r.name, count: Number(r.count) }));
 
   return { bookingDays, busiestDayLabel, roleMix, repeatChefs };
@@ -234,7 +240,7 @@ export async function getChefDeclineSignals(
 }
 
 export type ChefIntelSnapshot = {
-  /** Maarten's manual judgment layer. */
+  /** The owner's manual judgment layer. */
   brein: ChefIntel | null;
   /** Derived behaviour (when/what/who-with + earnings). */
   patterns: ChefPatterns;
@@ -286,7 +292,7 @@ export async function getClientIntelSnapshot(clientId: string): Promise<ClientIn
 }
 
 export type MatchIntelView = {
-  /** Maarten's editable pair-memory + AI summary (null if never noted). */
+  /** The owner's editable pair-memory + AI summary (null if never noted). */
   pair: {
     note: string | null;
     wouldRehire: boolean | null;
@@ -351,7 +357,7 @@ export async function getMatchIntel(chefId: string, clientId: string): Promise<M
 /**
  * Upsert the chef×klant pair-memory (idempotent on the pair). PARTIAL: only the
  * fields explicitly passed are written — an `undefined` field is left untouched
- * on update. This lets Maarten save a note/would-rehire without wiping the AI's
+ * on update. This lets the owner save a note/would-rehire without wiping the AI's
  * `aiWhyWorks`/`aiWhyFails`, and vice-versa. Pass `null` to deliberately clear.
  */
 export async function saveMatchIntel(args: {
@@ -379,7 +385,7 @@ export async function saveMatchIntel(args: {
     .onConflictDoUpdate({ target: [matchIntel.chefId, matchIntel.clientId], set });
 }
 
-/* ── Relationship-health signals for "Maarten's daglijst" (PR-INTEL-P7) ───────
+/* ── Relationship-health signals for "Daglijst" (PR-INTEL-P7) ───────
    Proactive, not operational: who's drifting away that's worth keeping warm.
    Distinct from risks.scan (open shifts) — this is the relationship lane. ───── */
 
@@ -492,7 +498,7 @@ export type MatchHealthKpis = {
   thumbsTotal: number;
   /** Share of return-thumbs that are 👍 (null until any are answered). */
   satisfactionPct: number | null;
-  /** Pairs Maarten marked "klant neemt weer" (would-rehire = true). */
+  /** Pairs the owner marked "klant neemt weer" (would-rehire = true). */
   provenPairs: number;
   /** Pairs carrying a written pair-note (capture adoption). */
   notedPairs: number;

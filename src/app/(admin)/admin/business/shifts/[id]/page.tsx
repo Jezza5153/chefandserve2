@@ -90,59 +90,60 @@ export default async function ShiftDetailPage({
   if (!shift) notFound();
   const cancelled = shift.status === "cancelled";
 
-  const client = await db.query.clients.findFirst({
-    where: eq(clients.id, shift.clientId),
-  });
-
-  const existingPlacements = await db
-    .select({
-      placement: placements,
-      chef: chefs,
-    })
-    .from(placements)
-    .innerJoin(chefs, eq(chefs.id, placements.chefId))
-    .where(eq(placements.shiftId, id))
-    .orderBy(desc(placements.proposedAt), chefs.fullName, placements.id);
+  // Side by side, here and below: every query is a trip to the database, so only what needs the answer
+  // of another query waits for it.
+  const s = alias(shifts, "s"); // the name report-definitions expects
+  const [client, existingPlacements, [places], interestedChefs, [asked]] = await Promise.all([
+    db.query.clients.findFirst({
+      where: eq(clients.id, shift.clientId),
+    }),
+    db
+      .select({
+        placement: placements,
+        chef: chefs,
+      })
+      .from(placements)
+      .innerJoin(chefs, eq(chefs.id, placements.chefId))
+      .where(eq(placements.shiftId, id))
+      .orderBy(desc(placements.proposedAt), chefs.fullName, placements.id),
+    db
+      .select({ filled: sql<number>`${filledPlaces}` })
+      .from(s)
+      .where(eq(s.id, id)),
+    // CHEF-OPEN: chefs who raised their hand via "Open diensten" (express-interest).
+    cancelled ? [] : listInterestedChefs(id),
+    // Somebody tried to propose this chef. Not among the matches below when away or busy that day.
+    typeof sp.chef === "string" && !cancelled
+      ? db
+          .select({ chefId: chefs.id, name: chefs.fullName })
+          .from(chefs)
+          .where(and(sql`${chefs.id}::text = ${sp.chef}`, isNull(chefs.deletedAt)))
+      : [],
+  ]);
 
   // Suggested chefs (skip if every place is filled, or nobody is needed any more)
-  const s = alias(shifts, "s"); // the name report-definitions expects
-  const [places] = await db
-    .select({ filled: sql<number>`${filledPlaces}` })
-    .from(s)
-    .where(eq(s.id, id));
   const confirmedCount = places?.filled ?? 0;
   const looking = !cancelled && confirmedCount < shift.headcount;
-  const { matches, keptOut } = looking ? await rankChefsForShift(id, { limit: 10 }) : { matches: [], keptOut: [] };
+  const [{ matches, keptOut }, levelless] = looking
+    ? await Promise.all([rankChefsForShift(id, { limit: 10 }), chefsWithoutLevel()])
+    : [{ matches: [], keptOut: [] }, []];
   const listed = new Set([
     ...matches.map((m) => m.chef.id),
     ...existingPlacements.map((p) => p.chef.id),
   ]);
-  const withoutLevel = looking ? (await chefsWithoutLevel()).filter((c) => !listed.has(c.id)) : [];
-
-  // CHEF-OPEN: chefs who raised their hand via "Open diensten" (express-interest).
-  const interestedChefs = cancelled ? [] : await listInterestedChefs(id);
+  const withoutLevel = levelless.filter((c) => !listed.has(c.id));
 
   const listedAbove = new Set(
     existingPlacements
       .filter((p) => !["rejected", "cancelled"].includes(p.placement.status))
       .map((p) => p.placement.chefId),
   );
-  // Somebody tried to propose this chef. Not among the matches below when away or busy that day.
-  const wanted =
-    typeof sp.chef === "string" && !cancelled
-      ? (
-          await db
-            .select({ chefId: chefs.id, name: chefs.fullName })
-            .from(chefs)
-            .where(and(sql`${chefs.id}::text = ${sp.chef}`, isNull(chefs.deletedAt)))
-        )[0]
-      : undefined;
   const onPage = new Set([
     ...matches.map((m) => m.chef.id),
     ...interestedChefs.map((c) => c.chefId),
     ...listedAbove,
   ]);
-  const refused = wanted && !onPage.has(wanted.chefId) ? wanted : null;
+  const refused = asked && !onPage.has(asked.chefId) ? asked : null;
 
   // What stands between these chefs and this shift. Shown before the click, with a field
   // for the reason to go on anyway.
@@ -151,20 +152,43 @@ export default async function ShiftDetailPage({
     ...existingPlacements.map((p) => p.placement.chefId),
     ...(refused ? [refused.chefId] : []),
   ];
-  // A concept on another shift is no promise yet, so it only shows as "Let op".
-  const found = await checkPlacement(db, id, askedChefIds, { alsoCount: ["draft"] });
-  const checkOf = (chefId: string) => officeVerdict(found.get(chefId) ?? [], null);
-
   // PR-1.5 "Vul deze dienst" — enrich candidates with proof signals (current
   // data only: full chef row for rate/contact/completeness + worked-here count
-  // for THIS client). Availability is deferred to PR-4, so it reads "onbekend".
+  // for THIS client).
   const candidateChefIds = matches.map((m) => m.chef.id);
-  const candChefs = candidateChefIds.length
-    ? await db.select().from(chefs).where(inArray(chefs.id, candidateChefIds))
-    : [];
-  const chefById = new Map(candChefs.map((c) => [c.id, c]));
-  const workedHereRows = candidateChefIds.length
-    ? await db
+  const forCandidates = async <T,>(query: () => PromiseLike<T[]>): Promise<T[]> =>
+    candidateChefIds.length > 0 ? query() : [];
+  // PR-INTEL-P5: pair-intel for the chefs who actually have a relationship here
+  // (proposed-only chefs share no history yet). Scoped to THIS klant; deduped.
+  const pairChefList = (() => {
+    const seen = new Set<string>();
+    return existingPlacements
+      .filter((p) =>
+        ["accepted", "confirmed", "completed"].includes(p.placement.status),
+      )
+      .filter((p) => (seen.has(p.chef.id) ? false : (seen.add(p.chef.id), true)))
+      .map((p) => ({ chefId: p.chef.id, chefName: p.chef.fullName }));
+  })();
+  const pairIntelIds = [...new Set([...candidateChefIds, ...pairChefList.map((p) => p.chefId)])];
+  const over = cancelled || shift.status === "completed";
+
+  const [
+    found,
+    candChefs,
+    workedHereRows,
+    availRows,
+    pairRows,
+    thumbRows,
+    placementCards,
+    comments,
+    norm,
+    usual,
+  ] = await Promise.all([
+    // A concept on another shift is no promise yet, so it only shows as "Let op".
+    checkPlacement(db, id, askedChefIds, { alsoCount: ["draft"] }),
+    forCandidates(() => db.select().from(chefs).where(inArray(chefs.id, candidateChefIds))),
+    forCandidates(() =>
+      db
         .select({ chefId: placements.chefId, n: sql<number>`count(*)::int` })
         .from(placements)
         .innerJoin(shifts, eq(shifts.id, placements.shiftId))
@@ -175,47 +199,34 @@ export default async function ShiftDetailPage({
             inArray(placements.status, ["confirmed", "completed"]),
           ),
         )
-        .groupBy(placements.chefId)
-    : [];
-  const workedHereById = new Map(workedHereRows.map((r) => [r.chefId, r.n]));
-
-  // PR-4: availability for THIS shift's Amsterdam day (no row = unknown).
-  const shiftDayKey = amsterdamDayKey(shift.startsAt);
-  const availRows = candidateChefIds.length
-    ? await db
+        .groupBy(placements.chefId),
+    ),
+    // PR-4: availability for THIS shift's Amsterdam day (no row = unknown).
+    forCandidates(() =>
+      db
         .select({ chefId: chefAvailability.chefId, available: chefAvailability.available })
         .from(chefAvailability)
         .where(
           and(
             inArray(chefAvailability.chefId, candidateChefIds),
-            sql`${chefAvailability.date}::date = ${shiftDayKey}::date`,
-          ),
-        )
-    : [];
-  const availabilityById = new Map(availRows.map((r) => [r.chefId, r.available]));
-  // PR-2B: klant favorite/blocked sets.
-  const favoriteSet = new Set(client?.favoriteChefIds ?? []);
-  const blockedSet = new Set(client?.blockedChefIds ?? []);
-
-  // PR-INTEL-P6: captured pair-memory + post-shift thumbs for each candidate at
-  // THIS klant — surfaced in the rail so the data Maarten/chefs captured drives
-  // the choice. Two batched queries (note/wouldRehire + thumb tallies).
-  const pairIntelByChef = new Map<string, PairIntelBadge>();
-  if (candidateChefIds.length > 0) {
-    const [pairRows, thumbRows] = await Promise.all([
-      db
-        .select({
-          chefId: matchIntel.chefId,
-          note: matchIntel.note,
-          wouldRehire: matchIntel.wouldRehire,
-        })
-        .from(matchIntel)
-        .where(
-          and(
-            eq(matchIntel.clientId, shift.clientId),
-            inArray(matchIntel.chefId, candidateChefIds),
+            sql`${chefAvailability.date}::date = ${amsterdamDayKey(shift.startsAt)}::date`,
           ),
         ),
+    ),
+    // PR-INTEL-P6: captured pair-memory + post-shift thumbs for each candidate at
+    // THIS klant — surfaced in the rail so the data the owner/chefs captured drives
+    // the choice.
+    pairIntelIds.length > 0
+      ? db
+          .select({
+            chefId: matchIntel.chefId,
+            note: matchIntel.note,
+            wouldRehire: matchIntel.wouldRehire,
+          })
+          .from(matchIntel)
+          .where(and(eq(matchIntel.clientId, shift.clientId), inArray(matchIntel.chefId, pairIntelIds)))
+      : [],
+    forCandidates(() =>
       db
         .select({
           chefId: placements.chefId,
@@ -231,25 +242,39 @@ export default async function ShiftDetailPage({
           ),
         )
         .groupBy(placements.chefId),
-    ]);
-    for (const cid of candidateChefIds) {
-      pairIntelByChef.set(cid, { note: null, wouldRehire: null, up: 0, down: 0 });
-    }
-    for (const r of pairRows) {
-      const e = pairIntelByChef.get(r.chefId);
-      if (e) {
-        e.note = r.note;
-        e.wouldRehire = r.wouldRehire;
-      }
-    }
-    for (const r of thumbRows) {
-      const e = pairIntelByChef.get(r.chefId);
-      if (e) {
-        e.up = Number(r.up);
-        e.down = Number(r.down);
-      }
-    }
-  }
+    ),
+    // ChefCard hover data for every placed chef on this shift.
+    getChefCards(existingPlacements.map((x) => x.placement.chefId)),
+    // Admin sees ALL comments (every visibility) per placement.
+    Promise.all(
+      existingPlacements.map(
+        async ({ placement }) =>
+          [placement.id, await listVisibleComments(placement.id, { kind: "admin" })] as const,
+      ),
+    ),
+    // The norm of the office for this role, next to what was filled in here. Only a remark.
+    over ? null : getNormVoor(shift.roleNeeded),
+    clientDefaults(shift.clientId),
+  ]);
+  const commentsByPlacement = new Map(comments);
+  const pairByChef = new Map<string, PairValue>(
+    pairRows.map((r) => [r.chefId, { note: r.note, wouldRehire: r.wouldRehire }]),
+  );
+  const checkOf = (chefId: string) => officeVerdict(found.get(chefId) ?? [], null);
+  const chefById = new Map(candChefs.map((c) => [c.id, c]));
+  const workedHereById = new Map(workedHereRows.map((r) => [r.chefId, r.n]));
+  const availabilityById = new Map(availRows.map((r) => [r.chefId, r.available]));
+  // PR-2B: klant favorite/blocked sets.
+  const favoriteSet = new Set(client?.favoriteChefIds ?? []);
+  const blockedSet = new Set(client?.blockedChefIds ?? []);
+  const thumbsByChef = new Map(thumbRows.map((r) => [r.chefId, r]));
+  const pairIntelByChef = new Map<string, PairIntelBadge>(
+    candidateChefIds.map((chefId) => {
+      const { note = null, wouldRehire = null } = pairByChef.get(chefId) ?? {};
+      const thumbs = thumbsByChef.get(chefId);
+      return [chefId, { note, wouldRehire, up: Number(thumbs?.up ?? 0), down: Number(thumbs?.down ?? 0) }];
+    }),
+  );
 
   function candidateSignals(chefId: string, score: number): CandidateSignals {
     const c = chefById.get(chefId);
@@ -527,56 +552,7 @@ export default async function ShiftDetailPage({
     redirect(shiftUrl(id, NOT_PLACED[res.error]));
   }
 
-  // Admin sees ALL comments (every visibility) per placement.
-  // ChefCard hover data for every placed chef on this shift (3 batched queries).
-  const placementCards = await getChefCards(existingPlacements.map((x) => x.placement.chefId));
-  const commentsByPlacement = new Map(
-    await Promise.all(
-      existingPlacements.map(
-        async ({ placement }) =>
-          [
-            placement.id,
-            await listVisibleComments(placement.id, { kind: "admin" }),
-          ] as const,
-      ),
-    ),
-  );
-
-  // PR-INTEL-P5: pair-intel for the chefs who actually have a relationship here
-  // (proposed-only chefs share no history yet). Scoped to THIS klant; deduped.
-  const pairChefList = (() => {
-    const seen = new Set<string>();
-    return existingPlacements
-      .filter((p) =>
-        ["accepted", "confirmed", "completed"].includes(p.placement.status),
-      )
-      .filter((p) => (seen.has(p.chef.id) ? false : (seen.add(p.chef.id), true)))
-      .map((p) => ({ chefId: p.chef.id, chefName: p.chef.fullName }));
-  })();
-  const pairByChef = new Map<string, PairValue>();
-  if (client && pairChefList.length > 0) {
-    const rows = await db
-      .select({
-        chefId: matchIntel.chefId,
-        note: matchIntel.note,
-        wouldRehire: matchIntel.wouldRehire,
-      })
-      .from(matchIntel)
-      .where(
-        and(
-          eq(matchIntel.clientId, client.id),
-          inArray(
-            matchIntel.chefId,
-            pairChefList.map((p) => p.chefId),
-          ),
-        ),
-      );
-    for (const r of rows) {
-      pairByChef.set(r.chefId, { note: r.note, wouldRehire: r.wouldRehire });
-    }
-  }
-
-  // PR-INTEL-P5: Maarten upserts the chef×klant pair-memory. Partial upsert —
+  // PR-INTEL-P5: the owner upserts the chef×klant pair-memory. Partial upsert —
   // never wipes the AI's why-fields. Internal-only; feeds match.intel.
   async function saveMatchIntelAction(formData: FormData) {
     "use server";
@@ -632,11 +608,10 @@ export default async function ShiftDetailPage({
   // It worked, and there is still somebody to call.
   if (answer?.tone === "done" && news.notTold.length > 0) answer = { ...answer, tone: "attention" };
 
-  const over = cancelled || shift.status === "completed";
   // The norm of the office for this role, next to what was filled in here. Only a remark.
   const { opmerking: rateRemark } = beoordeelTarief(
     { klantCents: shift.clientRateCents, chefCents: shift.chefRateCents },
-    over ? null : await getNormVoor(shift.roleNeeded),
+    norm,
   );
   // What we know about a chef who, says the client, was not there. Nothing to see before the start.
   const wasThere =
@@ -713,7 +688,7 @@ export default async function ShiftDetailPage({
       <SummaryCard
         shift={shift}
         confirmedCount={confirmedCount}
-        usual={await clientDefaults(shift.clientId)}
+        usual={usual}
         rateRemark={rateRemark && rateRemark.charAt(0).toUpperCase() + rateRemark.slice(1)}
       />
 

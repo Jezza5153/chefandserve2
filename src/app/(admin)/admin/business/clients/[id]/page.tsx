@@ -96,61 +96,72 @@ export default async function ClientDetailPage({
   const client = await db.query.clients.findFirst({ where: eq(clients.id, id) });
   if (!client) notFound();
   const by = { userId: session.user.id, rights: await effectivePermissionKeys(session) };
-  const dossier = await readDossier({ clientId: id }, client.notes, by.rights);
-
-  const sourceSubmission = client.sourceSubmissionId
-    ? await db.query.clientSubmissions.findFirst({
-        where: eq(clientSubmissions.id, client.sourceSubmissionId),
-      })
-    : null;
-
-  const portalUser = client.userId
-    ? await db.query.users.findFirst({ where: eq(users.id, client.userId) })
-    : null;
-  const takenBy =
-    sp.err === "login_taken" && client.email && !client.userId
-      ? await loginHolder(client.email, by.rights)
-      : null;
-
-  // PR-KLANT-1: change requests (pending first, then recent decisions).
-  const changeRequests = await db
-    .select()
-    .from(clientChangeRequests)
-    .where(eq(clientChangeRequests.clientId, id))
-    .orderBy(desc(clientChangeRequests.createdAt))
-    .limit(25);
-  const pendingChanges = changeRequests.filter((r) => r.status === "pending");
-  const decidedChanges = changeRequests.filter((r) => r.status !== "pending");
-  const changeLabels = await clientChangeLabels(changeRequests.map((r) => r.field));
-
-  // PR-2B: resolve favorite/blocked chef names for display.
   const relatedChefIds = [
     ...(client.favoriteChefIds ?? []),
     ...(client.blockedChefIds ?? []),
   ];
-  const relatedChefs = relatedChefIds.length
-    ? await db
-        .select({ id: chefs.id, fullName: chefs.fullName })
-        .from(chefs)
-        .where(inArray(chefs.id, relatedChefIds))
-    : [];
-  const chefNameById = new Map(relatedChefs.map((c) => [c.id, c.fullName]));
 
-  // KPI-3: Klant 360 — live point-in-time summary + 8-week snapshot trends.
-  // PR-INTEL: booking patterns + chef relationships (weekday histogram, role mix, vaste chefs).
-  const [clientSummary, clientSeries, snapshot, recentShifts, clientDocs, docTypes, legacyKlant, contacts, routes, aankomstOp] =
-    await Promise.all([
-      getClientSummary(id),
-      getClientDailySeries(id, 90),
-      getClientIntelSnapshot(id),
-      getClientRecentShifts(id),
-      listClientDocuments(id),
-      clientDocTypes(id),
-      getLegacyForClient(id),
-      listContacts(id),
-      mailRoutes(id),
-      aankomstAangepast(id),
-    ]);
+  // Side by side: every query is a trip to the database, and none here needs the answer of another.
+  const [
+    dossier,
+    sourceSubmission,
+    portalUser,
+    takenBy,
+    { changeRequests, changeLabels },
+    relatedChefs,
+    clientSummary,
+    clientSeries,
+    snapshot,
+    recentShifts,
+    clientDocs,
+    docTypes,
+    legacyKlant,
+    contacts,
+    routes,
+    aankomstOp,
+  ] = await Promise.all([
+    readDossier({ clientId: id }, client.notes, by.rights),
+    client.sourceSubmissionId
+      ? db.query.clientSubmissions.findFirst({
+          where: eq(clientSubmissions.id, client.sourceSubmissionId),
+        })
+      : null,
+    client.userId ? db.query.users.findFirst({ where: eq(users.id, client.userId) }) : null,
+    sp.err === "login_taken" && client.email && !client.userId ? loginHolder(client.email, by.rights) : null,
+    // PR-KLANT-1: change requests (pending first, then recent decisions).
+    db
+      .select()
+      .from(clientChangeRequests)
+      .where(eq(clientChangeRequests.clientId, id))
+      .orderBy(desc(clientChangeRequests.createdAt))
+      .limit(25)
+      .then(async (rows) => ({
+        changeRequests: rows,
+        changeLabels: await clientChangeLabels(rows.map((r) => r.field)),
+      })),
+    // PR-2B: resolve favorite/blocked chef names for display.
+    relatedChefIds.length
+      ? db
+          .select({ id: chefs.id, fullName: chefs.fullName })
+          .from(chefs)
+          .where(inArray(chefs.id, relatedChefIds))
+      : [],
+    // KPI-3: Klant 360 — live point-in-time summary + 8-week snapshot trends.
+    // PR-INTEL: booking patterns + chef relationships (weekday histogram, role mix, vaste chefs).
+    getClientSummary(id),
+    getClientDailySeries(id, 90),
+    getClientIntelSnapshot(id),
+    getClientRecentShifts(id),
+    listClientDocuments(id),
+    clientDocTypes(id),
+    getLegacyForClient(id),
+    listContacts(id),
+    mailRoutes(id),
+    aankomstAangepast(id),
+  ]);
+  const pendingChanges = changeRequests.filter((r) => r.status === "pending");
+  const decidedChanges = changeRequests.filter((r) => r.status !== "pending");
+  const chefNameById = new Map(relatedChefs.map((c) => [c.id, c.fullName]));
   const briefingVoorstellen = voorstellenUitNotities(client.notes);
   if (!snapshot) notFound();
   const clientTrends = buildClientTrends(clientSeries);
@@ -247,7 +258,7 @@ export default async function ClientDetailPage({
     redirect(clientUrl(id, activatedAnswer(await activatePortalUser(invited.userId, session.user.id))));
   }
 
-  // PR-INTEL: "Maarten's brein" — the six judgment fields the AI reasons over.
+  // PR-INTEL: "Wat kantoor weet" — the six judgment fields the AI reasons over.
   async function saveClientIntel(formData: FormData) {
     "use server";
     const session = await requirePermission("clients", "write");
@@ -380,7 +391,7 @@ export default async function ClientDetailPage({
 
       <KlantPatronenCard patterns={snapshot.patterns} legacy={legacyKlant} />
 
-      {/* PR-INTEL: Maarten's brein — the six judgment fields (internal-only) */}
+      {/* PR-INTEL: what the office knows — the six judgment fields (internal-only) */}
       <KlantBreinCard intel={client.intel} saveAction={saveClientIntel} />
 
       <BasicsForm

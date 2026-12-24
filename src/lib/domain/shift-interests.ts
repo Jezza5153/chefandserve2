@@ -162,28 +162,27 @@ export async function listOpenShiftsForChef(chefId: string, daysAhead = 28): Pro
   if (rows.length === 0) return [];
   const ids = rows.map((r) => r.id);
 
-  const live = await liveCounts(ids);
-
-  const placed = await db
-    .select({ shiftId: placements.shiftId })
-    .from(placements)
-    .where(and(eq(placements.chefId, chefId), inArray(placements.shiftId, ids)));
+  const [live, placed, checked, interests] = await Promise.all([
+    liveCounts(ids),
+    db
+      .select({ shiftId: placements.shiftId })
+      .from(placements)
+      .where(and(eq(placements.chefId, chefId), inArray(placements.shiftId, ids))),
+    checkPlacements(db, ids, [chefId]),
+    db
+      .select({ shiftId: shiftInterests.shiftId })
+      .from(shiftInterests)
+      .where(
+        and(
+          eq(shiftInterests.chefId, chefId),
+          inArray(shiftInterests.shiftId, ids),
+          isNull(shiftInterests.withdrawnAt),
+        ),
+      ),
+  ]);
   const placedSet = new Set(placed.map((p) => p.shiftId));
-
-  const checked = await checkPlacements(db, ids, [chefId]);
   const isClosed = (shiftId: string) =>
     (checked.get(shiftId)?.get(chefId) ?? []).some((f) => standsInTheWay(f) && f.kind !== "papers");
-
-  const interests = await db
-    .select({ shiftId: shiftInterests.shiftId })
-    .from(shiftInterests)
-    .where(
-      and(
-        eq(shiftInterests.chefId, chefId),
-        inArray(shiftInterests.shiftId, ids),
-        isNull(shiftInterests.withdrawnAt),
-      ),
-    );
   const interestSet = new Set(interests.map((i) => i.shiftId));
 
   const out: OpenShift[] = [];

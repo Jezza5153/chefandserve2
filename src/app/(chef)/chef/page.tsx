@@ -89,81 +89,6 @@ export default async function ChefHomePage({
   const today = getDutchDayRange(now);
 
   const day = (d: Date, options?: Intl.DateTimeFormatOptions) => formatDutchDay(d, options, INTL_TAG[locale]);
-  const todayShifts = await chefToday(chef.id, now);
-  const contacts = await onsiteContacts(todayShifts.map(({ p }) => p.id));
-
-  // What the phone may still hold a copy of.
-  const mine = await db
-    .select({ id: placements.id })
-    .from(placements)
-    .innerJoin(shifts, eq(shifts.id, placements.shiftId))
-    .where(
-      and(
-        eq(placements.chefId, chef.id),
-        inArray(placements.status, ["proposed", "accepted", "confirmed"]),
-        gt(shifts.endsAt, today.startUtc),
-      ),
-    );
-
-  // Pending proposals
-  const pendingProposals = await db
-    .select({ p: placements, s: shifts, clientName: clients.companyName })
-    .from(placements)
-    .innerJoin(shifts, eq(shifts.id, placements.shiftId))
-    .innerJoin(clients, eq(clients.id, shifts.clientId))
-    .where(and(eq(placements.chefId, chef.id), eq(placements.status, "proposed")))
-    .orderBy(shifts.startsAt);
-
-  // Hours to log
-  const hoursToLog = await db
-    .select({ h: shiftHours, s: shifts, clientName: clients.companyName })
-    .from(shiftHours)
-    .innerJoin(shifts, eq(shifts.id, shiftHours.shiftId))
-    .innerJoin(clients, eq(clients.id, shiftHours.clientId))
-    .where(and(eq(shiftHours.chefId, chef.id), eq(shiftHours.status, "draft")))
-    .orderBy(shifts.startsAt);
-
-  // Hours rejected (need attention)
-  const hoursRejected = await db
-    .select({ h: shiftHours, s: shifts, clientName: clients.companyName })
-    .from(shiftHours)
-    .innerJoin(shifts, eq(shifts.id, shiftHours.shiftId))
-    .innerJoin(clients, eq(clients.id, shiftHours.clientId))
-    .where(
-      and(
-        eq(shiftHours.chefId, chef.id),
-        inArray(shiftHours.status, ["client_rejected", "admin_rejected"]),
-      ),
-    )
-    .orderBy(shifts.startsAt);
-
-  const { buckets, toReceive } = await getChefPaymentStatus(chef.id);
-  const inCheck = totalOf(buckets, "awaiting_client", "awaiting_office");
-  const refused = totalOf(buckets, "rejected");
-
-  // Next 4 confirmed shifts (incl. today)
-  const upcoming = await db
-    .select({ p: placements, s: shifts, clientName: clients.companyName })
-    .from(placements)
-    .innerJoin(shifts, eq(shifts.id, placements.shiftId))
-    .innerJoin(clients, eq(clients.id, shifts.clientId))
-    .where(
-      and(
-        eq(placements.chefId, chef.id),
-        inArray(placements.status, ["accepted", "confirmed"]),
-        gte(shifts.startsAt, today.startUtc),
-      ),
-    )
-    .orderBy(shifts.startsAt)
-    .limit(5);
-
-  // Next shift countdown (anything within 14 days)
-  const nextShift = upcoming.find(
-    (u) => u.s.startsAt > now && daysBetweenKeys(today.startKey, amsterdamDayKey(u.s.startsAt)) <= 14,
-  );
-
-  // Cockpit KPIs (forecast · profielvolledigheid · open diensten).
-  const forecast = await getChefForecastEarnings(chef.id);
   const completeness = getProfileCompleteness({
     vakniveau: chef.vakniveau,
     city: chef.city,
@@ -179,22 +104,111 @@ export default async function ChefHomePage({
     transportMode: chef.transportMode,
     preferences: chef.preferences,
   });
-  const toFillIn = (await missingItems(completeness, chef)).pages.flatMap((p) => p.labels);
   const openShiftsOn = chefOpenShiftsEnabled();
-  const openCount = openShiftsOn ? (await listOpenShiftsForChef(chef.id)).length : 0;
 
-  // Mijn cijfers — afgerond + beoordeling (average only from CHEF_AVERAGE_MIN_COUNT ratings).
-  const rating = await getChefSummaryForChef(chef.id);
-  const warm = await getChefWarmStatus(chef.id);
-  // A freelancer gets no holiday pay from us.
-  const vacation = chef.employmentType === "zzp" ? null : await getChefVacationEstimate(chef.id);
-  const [doneRow] = await db
-    .select({ n: sql<number>`count(*)::int` })
-    .from(placements)
-    .where(and(eq(placements.chefId, chef.id), eq(placements.status, "completed")));
+  // Side by side: every query is a trip to the database, and none here needs the answer of another.
+  const [
+    { todayShifts, contacts },
+    mine,
+    pendingProposals,
+    hoursToLog,
+    hoursRejected,
+    { buckets, toReceive },
+    upcoming,
+    forecast,
+    missing,
+    openCount,
+    rating,
+    warm,
+    vacation,
+    [doneRow],
+    answers,
+    query,
+  ] = await Promise.all([
+    chefToday(chef.id, now).then(async (rows) => ({
+      todayShifts: rows,
+      contacts: await onsiteContacts(rows.map(({ p }) => p.id)),
+    })),
+    // What the phone may still hold a copy of.
+    db
+      .select({ id: placements.id })
+      .from(placements)
+      .innerJoin(shifts, eq(shifts.id, placements.shiftId))
+      .where(
+        and(
+          eq(placements.chefId, chef.id),
+          inArray(placements.status, ["proposed", "accepted", "confirmed"]),
+          gt(shifts.endsAt, today.startUtc),
+        ),
+      ),
+    // Pending proposals
+    db
+      .select({ p: placements, s: shifts, clientName: clients.companyName })
+      .from(placements)
+      .innerJoin(shifts, eq(shifts.id, placements.shiftId))
+      .innerJoin(clients, eq(clients.id, shifts.clientId))
+      .where(and(eq(placements.chefId, chef.id), eq(placements.status, "proposed")))
+      .orderBy(shifts.startsAt),
+    // Hours to log
+    db
+      .select({ h: shiftHours, s: shifts, clientName: clients.companyName })
+      .from(shiftHours)
+      .innerJoin(shifts, eq(shifts.id, shiftHours.shiftId))
+      .innerJoin(clients, eq(clients.id, shiftHours.clientId))
+      .where(and(eq(shiftHours.chefId, chef.id), eq(shiftHours.status, "draft")))
+      .orderBy(shifts.startsAt),
+    // Hours rejected (need attention)
+    db
+      .select({ h: shiftHours, s: shifts, clientName: clients.companyName })
+      .from(shiftHours)
+      .innerJoin(shifts, eq(shifts.id, shiftHours.shiftId))
+      .innerJoin(clients, eq(clients.id, shiftHours.clientId))
+      .where(
+        and(
+          eq(shiftHours.chefId, chef.id),
+          inArray(shiftHours.status, ["client_rejected", "admin_rejected"]),
+        ),
+      )
+      .orderBy(shifts.startsAt),
+    getChefPaymentStatus(chef.id),
+    // Next 4 confirmed shifts (incl. today)
+    db
+      .select({ p: placements, s: shifts, clientName: clients.companyName })
+      .from(placements)
+      .innerJoin(shifts, eq(shifts.id, placements.shiftId))
+      .innerJoin(clients, eq(clients.id, shifts.clientId))
+      .where(
+        and(
+          eq(placements.chefId, chef.id),
+          inArray(placements.status, ["accepted", "confirmed"]),
+          gte(shifts.startsAt, today.startUtc),
+        ),
+      )
+      .orderBy(shifts.startsAt)
+      .limit(5),
+    getChefForecastEarnings(chef.id),
+    missingItems(completeness, chef),
+    openShiftsOn ? listOpenShiftsForChef(chef.id).then((open) => open.length) : 0,
+    // Mijn cijfers — afgerond + beoordeling (average only from CHEF_AVERAGE_MIN_COUNT ratings).
+    getChefSummaryForChef(chef.id),
+    getChefWarmStatus(chef.id),
+    // A freelancer gets no holiday pay from us.
+    chef.employmentType === "zzp" ? null : getChefVacationEstimate(chef.id),
+    db
+      .select({ n: sql<number>`count(*)::int` })
+      .from(placements)
+      .where(and(eq(placements.chefId, chef.id), eq(placements.status, "completed"))),
+    env.PORTAL_QUESTIONS_ENABLED === "true" ? chefAnswers({ chefId: chef.id, now, locale }) : null,
+    searchParams,
+  ]);
+  const inCheck = totalOf(buckets, "awaiting_client", "awaiting_office");
+  const refused = totalOf(buckets, "rejected");
+  // Next shift countdown (anything within 14 days)
+  const nextShift = upcoming.find(
+    (u) => u.s.startsAt > now && daysBetweenKeys(today.startKey, amsterdamDayKey(u.s.startsAt)) <= 14,
+  );
+  const toFillIn = missing.pages.flatMap((p) => p.labels);
   const doneCount = Number(doneRow?.n ?? 0);
-  const answers = env.PORTAL_QUESTIONS_ENABLED === "true" ? await chefAnswers({ chefId: chef.id, now, locale }) : null;
-  const query = await searchParams;
   const flash = FLASHES.find((name) => query[name]);
 
   /* ---------------- render ---------------- */
@@ -588,7 +602,7 @@ export default async function ChefHomePage({
         </section>
       ) : null}
 
-      {/* CHEF-PR7: contextual Help / FAQ — the repeat questions, Bel-Maarten one tap away */}
+      {/* CHEF-PR7: contextual Help / FAQ — the repeat questions, calling the office one tap away */}
       <ChefHelp />
     </div>
   );

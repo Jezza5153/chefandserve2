@@ -4,7 +4,7 @@
  * Score = vakniveau_match × segment_overlap × availability × experience_bonus
  *
  * Returns top N chefs ranked by score for a given shift. Each result includes
- * a reasoning string so Maarten understands WHY a chef is suggested.
+ * a reasoning string so the owner understands WHY a chef is suggested.
  *
  * Phase 9 will plug in an LLM/embedding-based scorer here while keeping the
  * function signature stable — UI never changes when AI ships.
@@ -620,105 +620,102 @@ export async function rankChefsForShift(
   });
   if (!shift) throw new Error(`Shift ${shiftId} not found`);
 
-  // PR-2B: klanttype + tags feed the preference-match reasons.
-  const matchClient = await db.query.clients.findFirst({
-    where: eq(clients.id, shift.clientId),
-  });
+  // Side by side: none of these needs the answer of another.
+  const [matchClient, candidateChefs, confirmedRows, legacyPairRows, alreadyPlaced, rejectedRows] = await Promise.all([
+    // PR-2B: klanttype + tags feed the preference-match reasons.
+    db.query.clients.findFirst({ where: eq(clients.id, shift.clientId) }),
+
+    // 1. Active chefs only (not soft-deleted)
+    db
+      .select()
+      .from(chefs)
+      .where(
+        and(
+          isNull(chefs.deletedAt),
+          or(eq(chefs.status, "active"), eq(chefs.status, "onboarding"))!,
+        ),
+      )
+      // Sorting on the score keeps this order for an equal score: the same list every time.
+      .orderBy(asc(chefs.fullName), asc(chefs.id)),
+
+    // 2. FLYWHEEL: explicit available:true = the chef THEMSELF confirmed this day. The
+    // confirm-strip copy promises "sta je hoger bij het matchen" — this is the read half
+    // that makes that true. A flat +8 with a visible reason: enough to break the dense
+    // score ties (composite quantises to ~60 values), never enough to beat a vakniveau gap.
+    // The date is the Dutch day the shift starts, stored as UTC midnight.
+    db
+      .select({ chefId: chefAvailability.chefId })
+      .from(chefAvailability)
+      .where(
+        and(eq(chefAvailability.date, amsterdamCalendarDayUTC(shift.startsAt)), eq(chefAvailability.available, true)),
+      ),
+
+    // Oude-systeem historie bij DEZE klant. "Die heeft daar al eens gestaan" is the planner's
+    // strongest human signal, and for the 204 migrated chefs it exists nowhere else — our own
+    // `placements` start empty. Same shape as the self-confirm boost: a flat bump big enough
+    // to break score ties, never enough to beat a vakniveau gap, and always with a visible
+    // reason so nobody has to guess why someone moved up.
+    db
+      .select({
+        chefId: chefClientHistory.chefId,
+        minutes: chefClientHistory.legacyMinutes,
+        rating: chefClientHistory.legacyRating,
+        ratingCount: chefClientHistory.legacyRatingCount,
+      })
+      .from(chefClientHistory)
+      .where(eq(chefClientHistory.clientId, shift.clientId)),
+
+    // 3. Exclude chefs already placed on this shift
+    db
+      .select({ chefId: placements.chefId })
+      .from(placements)
+      .where(
+        and(
+          eq(placements.shiftId, shift.id),
+          // a live status — OR a "draft" already placed onto this shift — blocks re-proposal
+          inArray(placements.status, ["draft", "proposed", "accepted", "confirmed", "completed"]),
+        ),
+      ),
+
+    // 3b. Chefs who already REJECTED this shift. The exclusion above only covers ACTIVE
+    // statuses, so a decliner would otherwise be silently re-suggested — in the fill drawer,
+    // the planner, AND the AI "Stel voor" shortlist. We don't hard-exclude (the owner may
+    // re-ask with new info, mirroring how klant-blocked chefs stay sink-visible); instead we
+    // attach a warning below so the choice is informed.
+    db
+      .select({ chefId: placements.chefId })
+      .from(placements)
+      .where(and(eq(placements.shiftId, shift.id), eq(placements.status, "rejected"))),
+  ]);
+  const confirmedSet = new Set(confirmedRows.map((r) => r.chefId));
+  const legacyPair = new Map(legacyPairRows.map((r) => [r.chefId, r]));
+  const placedSet = new Set(alreadyPlaced.map((r) => r.chefId));
+  const rejectedSet = new Set(rejectedRows.map((r) => r.chefId));
 
   // P3b: klant favorite/blocked sets (flag-gated). Empty when off → ordering unchanged.
   const favEnabled = env.MATCHING_FAVORITES_ENABLED === "true";
   const favoriteSet = new Set(favEnabled ? matchClient?.favoriteChefIds ?? [] : []);
   const klantBlockedSet = new Set(favEnabled ? matchClient?.blockedChefIds ?? [] : []);
 
-  // 1. Active chefs only (not soft-deleted)
-  const candidateChefs = await db
-    .select()
-    .from(chefs)
-    .where(
-      and(
-        isNull(chefs.deletedAt),
-        or(eq(chefs.status, "active"), eq(chefs.status, "onboarding"))!,
-      ),
-    )
-    // Sorting on the score keeps this order for an equal score: the same list every time.
-    .orderBy(asc(chefs.fullName), asc(chefs.id));
-
-  // 2. FLYWHEEL: explicit available:true = the chef THEMSELF confirmed this day. The
-  // confirm-strip copy promises "sta je hoger bij het matchen" — this is the read half
-  // that makes that true. A flat +8 with a visible reason: enough to break the dense
-  // score ties (composite quantises to ~60 values), never enough to beat a vakniveau gap.
-  // The date is the Dutch day the shift starts, stored as UTC midnight.
-  const confirmedRows = await db
-    .select({ chefId: chefAvailability.chefId })
-    .from(chefAvailability)
-    .where(
-      and(eq(chefAvailability.date, amsterdamCalendarDayUTC(shift.startsAt)), eq(chefAvailability.available, true)),
-    );
-  const confirmedSet = new Set(confirmedRows.map((r) => r.chefId));
-
-  // Oude-systeem historie bij DEZE klant. "Die heeft daar al eens gestaan" is the planner's
-  // strongest human signal, and for the 204 migrated chefs it exists nowhere else — our own
-  // `placements` start empty. Same shape as the self-confirm boost: a flat bump big enough
-  // to break score ties, never enough to beat a vakniveau gap, and always with a visible
-  // reason so nobody has to guess why someone moved up.
-  const legacyPairRows = await db
-    .select({
-      chefId: chefClientHistory.chefId,
-      minutes: chefClientHistory.legacyMinutes,
-      rating: chefClientHistory.legacyRating,
-      ratingCount: chefClientHistory.legacyRatingCount,
-    })
-    .from(chefClientHistory)
-    .where(eq(chefClientHistory.clientId, shift.clientId));
-  const legacyPair = new Map(legacyPairRows.map((r) => [r.chefId, r]));
-
-  // 3. Exclude chefs already placed on this shift
-  const alreadyPlaced = await db
-    .select({ chefId: placements.chefId })
-    .from(placements)
-    .where(
-      and(
-        eq(placements.shiftId, shift.id),
-        // a live status — OR a "draft" already placed onto this shift — blocks re-proposal
-        inArray(placements.status, ["draft", "proposed", "accepted", "confirmed", "completed"]),
-      ),
-    );
-  const placedSet = new Set(alreadyPlaced.map((r) => r.chefId));
-
-  // 3b. Chefs who already REJECTED this shift. The exclusion above only covers ACTIVE
-  // statuses, so a decliner would otherwise be silently re-suggested — in the fill drawer,
-  // the planner, AND the AI "Stel voor" shortlist. We don't hard-exclude (the owner may
-  // re-ask with new info, mirroring how klant-blocked chefs stay sink-visible); instead we
-  // attach a warning below so the choice is informed.
-  const rejectedRows = await db
-    .select({ chefId: placements.chefId })
-    .from(placements)
-    .where(and(eq(placements.shiftId, shift.id), eq(placements.status, "rejected")));
-  const rejectedSet = new Set(rejectedRows.map((r) => r.chefId));
-
-  // 4. May they work this shift? Somebody who is away or already busy then is no candidate.
-  const checked = await checkPlacement(db, shift.id, candidateChefs.map((c) => c.id), {
-    alsoCount: options.alsoCount ?? ["draft"],
-  });
-
-  // What the office agreed. "Niet meer" and "liever niet" are findings above; "graag" is not.
-  const rules = await rulesInWords(db, candidateChefs.map((c) => c.id), [shift.clientId], shift.startsAt);
+  const candidateIds = candidateChefs.map((c) => c.id);
+  const [checked, rules, reliabilityByChef, chefClientPrefByChef] = await Promise.all([
+    // 4. May they work this shift? Somebody who is away or already busy then is no candidate.
+    checkPlacement(db, shift.id, candidateIds, { alsoCount: options.alsoCount ?? ["draft"] }),
+    // What the office agreed. "Niet meer" and "liever niet" are findings above; "graag" is not.
+    rulesInWords(db, candidateIds, [shift.clientId], shift.startsAt),
+    // CHEF-PR6: batch-load reliability for all candidates in ONE query (flag-gated;
+    // when MATCHING_RELIABILITY_ENABLED is off the map is unused, so skip the query).
+    env.MATCHING_RELIABILITY_ENABLED === "true"
+      ? getReliabilityForChefs(candidateIds)
+      : new Map<string, ChefReliabilitySignal>(),
+    // CHEF-PR1: batch-load each candidate's chef→klant preference for THIS klant
+    // (flag-gated; skip the query when off).
+    env.MATCHING_PREFS_ENABLED === "true"
+      ? getClientPrefsForChefs(shift.clientId, candidateIds)
+      : new Map<string, ChefClientPrefKind>(),
+  ]);
   const ruleByChef = new Map(rules.map((r) => [r.chefId, r]));
   const officeBlocked = new Set(rules.filter((r) => r.effect === "block").map((r) => r.chefId));
-
-  // CHEF-PR6: batch-load reliability for all candidates in ONE query (flag-gated;
-  // when MATCHING_RELIABILITY_ENABLED is off the map is unused, so skip the query).
-  const reliabilityByChef =
-    env.MATCHING_RELIABILITY_ENABLED === "true"
-      ? await getReliabilityForChefs(candidateChefs.map((c) => c.id))
-      : new Map<string, ChefReliabilitySignal>();
-
-  // CHEF-PR1: batch-load each candidate's chef→klant preference for THIS klant
-  // (flag-gated; skip the query when off).
-  const chefClientPrefByChef =
-    env.MATCHING_PREFS_ENABLED === "true"
-      ? await getClientPrefsForChefs(shift.clientId, candidateChefs.map((c) => c.id))
-      : new Map<string, ChefClientPrefKind>();
 
   // 5. Score remaining candidates
   const results: MatchResult[] = [];

@@ -190,23 +190,26 @@ export async function computeEffectivePermissionSet(
   roleKeys: string[],
 ): Promise<Set<string>> {
   const set = new Set<string>();
-  if (roleKeys.length > 0) {
-    const rolePerms = await db
-      .select({ resource: permissions.resource, action: permissions.action })
-      .from(permissions)
-      .innerJoin(rolePermissions, eq(rolePermissions.permissionId, permissions.id))
-      .innerJoin(roles, eq(roles.id, rolePermissions.roleId))
-      .where(inArray(roles.key, roleKeys));
-    for (const p of rolePerms) set.add(`${p.resource}.${p.action}`);
-  }
-  const overrides = await db
-    .select({
-      resource: userPermissions.resource,
-      action: userPermissions.action,
-      effect: userPermissions.effect,
-    })
-    .from(userPermissions)
-    .where(eq(userPermissions.userId, userId));
+  // Side by side: this stands in front of every page of the office.
+  const [rolePerms, overrides] = await Promise.all([
+    roleKeys.length > 0
+      ? db
+          .select({ resource: permissions.resource, action: permissions.action })
+          .from(permissions)
+          .innerJoin(rolePermissions, eq(rolePermissions.permissionId, permissions.id))
+          .innerJoin(roles, eq(roles.id, rolePermissions.roleId))
+          .where(inArray(roles.key, roleKeys))
+      : [],
+    db
+      .select({
+        resource: userPermissions.resource,
+        action: userPermissions.action,
+        effect: userPermissions.effect,
+      })
+      .from(userPermissions)
+      .where(eq(userPermissions.userId, userId)),
+  ]);
+  for (const p of rolePerms) set.add(`${p.resource}.${p.action}`);
   for (const o of overrides) {
     const key = `${o.resource}.${o.action}`;
     if (o.effect === "grant") set.add(key);

@@ -118,6 +118,19 @@ const CHEF_ANSWERS = {
 const chefUrl = (id: string, code: keyof typeof CHEF_ANSWERS) =>
   answerUrl(`/admin/business/chefs/${id}`, CHEF_ANSWERS, code);
 
+/** The days somebody filled in, and the shifts that stand on a day off. */
+async function daysOf(chefId: string, today: string) {
+  const periods = await setPeriods(chefId);
+  const blocked = periods.filter((p) => !p.available);
+  const bookedWhileBlocked = blocked.length
+    ? (await bookedShifts([chefId], today, blocked.at(-1)!.to)).filter(({ startsAt }) => {
+        const day = amsterdamDayKey(startsAt);
+        return blocked.some((p) => p.from <= day && day <= p.to);
+      })
+    : [];
+  return { periods, bookedWhileBlocked };
+}
+
 export default async function ChefDetailPage({
   params,
   searchParams,
@@ -132,56 +145,76 @@ export default async function ChefDetailPage({
   const chef = await db.query.chefs.findFirst({ where: eq(chefs.id, id) });
   if (!chef) notFound();
   const by = { userId: session.user.id, rights: await effectivePermissionKeys(session) };
-  const dossier = await readDossier({ chefId: id }, chef.notes, by.rights);
+  const today = amsterdamDayKey(new Date());
 
-  // PR-KLANT-5: rating summary (admin always sees full picture).
-  const rating = await getChefAverageForAdmin(id);
-  // E1: full per-entity audit trail for this chef.
-  const auditTrail = await entityAuditTrail("chefs", id, 30);
-
-  // PR-CHEF-4 (admin review): chef-submitted profile change requests.
-  const changeRequests = await db
-    .select()
-    .from(profileChangeRequests)
-    .where(eq(profileChangeRequests.chefId, id))
-    .orderBy(desc(profileChangeRequests.createdAt))
-    .limit(25);
-  const pendingChanges = changeRequests.filter((r) => r.status === "pending");
-  const decidedChanges = changeRequests.filter((r) => r.status !== "pending");
-
-  // CV-AI-1: pending AI profile suggestions (from the chef's CV) for owner review.
-  const cvSuggestions = await listPendingSuggestions(id);
-
-  // Load originating submission (if any) for "back to inbox" link
-  const sourceSubmission = chef.sourceSubmissionId
-    ? await db.query.chefSubmissions.findFirst({
-        where: eq(chefSubmissions.id, chef.sourceSubmissionId),
-      })
-    : null;
-
-  // Portal-user link (if invited)
-  const portalUser = chef.userId
-    ? await db.query.users.findFirst({ where: eq(users.id, chef.userId) })
-    : null;
-  const takenBy =
-    sp.err === "login_taken" && chef.email && !chef.userId
-      ? await loginHolder(chef.email, by.rights)
-      : null;
-
-  // PR-1.6: Chef 360 read model (hours from FINAL hours only · feedback from
-  // real ratings · reliability = raw counts).
-  const [workSummary, feedback, recentShifts, reliability, chefSeries, snapshot] = await Promise.all([
+  // Side by side: every query is a trip to the database, and none here needs the answer of another.
+  const [
+    dossier,
+    rating,
+    auditTrail,
+    changeRequests,
+    cvSuggestions,
+    sourceSubmission,
+    portalUser,
+    takenBy,
+    workSummary,
+    feedback,
+    recentShifts,
+    reliability,
+    chefSeries,
+    snapshot,
+    legacyProfile,
+    dataRequests,
+    documents,
+    papersByChef,
+    cvFails,
+    { periods, bookedWhileBlocked },
+  ] = await Promise.all([
+    readDossier({ chefId: id }, chef.notes, by.rights),
+    // PR-KLANT-5: rating summary (admin always sees full picture).
+    getChefAverageForAdmin(id),
+    // E1: full per-entity audit trail for this chef.
+    entityAuditTrail("chefs", id, 30),
+    // PR-CHEF-4 (admin review): chef-submitted profile change requests.
+    db
+      .select()
+      .from(profileChangeRequests)
+      .where(eq(profileChangeRequests.chefId, id))
+      .orderBy(desc(profileChangeRequests.createdAt))
+      .limit(25),
+    // CV-AI-1: pending AI profile suggestions (from the chef's CV) for owner review.
+    listPendingSuggestions(id),
+    // Load originating submission (if any) for "back to inbox" link
+    chef.sourceSubmissionId
+      ? db.query.chefSubmissions.findFirst({
+          where: eq(chefSubmissions.id, chef.sourceSubmissionId),
+        })
+      : null,
+    // Portal-user link (if invited)
+    chef.userId ? db.query.users.findFirst({ where: eq(users.id, chef.userId) }) : null,
+    sp.err === "login_taken" && chef.email && !chef.userId ? loginHolder(chef.email, by.rights) : null,
+    // PR-1.6: Chef 360 read model (hours from FINAL hours only · feedback from
+    // real ratings · reliability = raw counts).
     getChefWorkSummary(id),
     getChefFeedbackSummary(id),
     getChefRecentShifts(id, 8),
     getChefReliability(id),
     getChefDailySeries(id, 90), // KPI-2: 90d of snapshot rows → 8-week trends
     getChefIntelSnapshot(id), // PR-INTEL: brein + patterns + decline signals + reactivation
+    // De overgezette staat van dienst, als CIJFERS (uit chef_client_history) — niet als
+    // tekst in de notities. Zonder dit beweerde "Patronen & relaties" dat er geen
+    // werkpatroon was terwijl er honderden uren historie onder stonden.
+    getLegacyChefProfile(id),
+    // PR-2.1: missing-data request history, for the send-form action.
+    listProfileDataRequests(id),
+    // Documents (with fresh presigned download URLs)
+    listChefDocuments(id),
+    chefPapers([id]),
+    cvKeepsFailing(id),
+    daysOf(id, today),
   ]);
-  // De overgezette staat van dienst, als CIJFERS (uit chef_client_history) — niet als
-  // tekst in de notities. Zonder dit beweerde "Patronen & relaties" dat er geen
-  // werkpatroon was terwijl er honderden uren historie onder stonden.
-  const legacyProfile = await getLegacyChefProfile(id);
+  const pendingChanges = changeRequests.filter((r) => r.status === "pending");
+  const decidedChanges = changeRequests.filter((r) => r.status !== "pending");
   if (!snapshot) notFound();
   // KPI-2: pure trend layer over the snapshot rows (sparklines + noise-guarded deltas
   // + honest churn signal). Rendered alongside the point-in-time numbers below.
@@ -204,9 +237,6 @@ export default async function ChefDetailPage({
     preferences: chef.preferences,
   });
 
-  // PR-2.1: missing-data request history + send-form action.
-  const dataRequests = await listProfileDataRequests(id);
-
   async function doRequestData(formData: FormData) {
     "use server";
     const session = await requirePermission("chefs", "write");
@@ -222,11 +252,8 @@ export default async function ChefDetailPage({
     redirect(chefUrl(id, channel === "email" ? "data_asked" : "data_noted"));
   }
 
-  // Documents (with fresh presigned download URLs)
-  const documents = await listChefDocuments(chef.id);
-
   // PR-KPI: onboarding readiness (payroll/identity data + ID expiry).
-  const papers = (await chefPapers([id])).get(id)!;
+  const papers = papersByChef.get(id)!;
   const onboarding = readinessFor(chef, papers.counting);
   const askFor = [
     ...missingFromChef({ missing: onboarding.missingCritical, idWithOffice: papers.idWithOffice }),
@@ -234,7 +261,6 @@ export default async function ChefDetailPage({
     ...completeness.missingNiceToHave,
   ];
   const r2Ready = r2IsConfigured();
-  const cvFails = await cvKeepsFailing(id);
 
   // Inzetbaarheid (deployability) verdict — the top-of-page "kan deze chef de vloer
   // op?" answer. Pure re-presentation of the onboarding/completeness/reliability
@@ -327,7 +353,7 @@ export default async function ChefDetailPage({
   }
 
   /** Reading by itself stopped after a few tries. Somebody who asks for it gets another one. */
-  async function readCvAgain(_previous: string | null): Promise<string> {
+  async function readCvAgain(): Promise<string> {
     "use server";
     const session = await requirePermission("chefs", "write");
     if (await isImpersonating()) return CHEF_ANSWERS.viewing_as.text;
@@ -342,16 +368,6 @@ export default async function ChefDetailPage({
   }
 
   /* ---------- availability ------------------------------------ */
-  const periods = await setPeriods(id);
-  const today = amsterdamDayKey(new Date());
-  const blocked = periods.filter((p) => !p.available);
-  const bookedWhileBlocked = blocked.length
-    ? (await bookedShifts([id], today, blocked.at(-1)!.to)).filter(({ startsAt }) => {
-        const day = amsterdamDayKey(startsAt);
-        return blocked.some((p) => p.from <= day && day <= p.to);
-      })
-    : [];
-
   async function setDays(_previous: string | null, formData: FormData): Promise<string> {
     "use server";
     const session = await requirePermission("chefs", "write");
@@ -431,7 +447,7 @@ export default async function ChefDetailPage({
     redirect(chefUrl(id, res.ok ? "labels_saved" : "just_changed"));
   }
 
-  // D2: Maarten's own internal ★ for this chef (not a klant rating; never skews the public ★).
+  // D2: the owner's own internal ★ for this chef (not a klant rating; never skews the public ★).
   async function rateChefInternally(formData: FormData) {
     "use server";
     const session = await requirePermission("chefs", "write");
@@ -573,7 +589,7 @@ export default async function ChefDetailPage({
       {/* PR-INTEL: patterns & relationships — when/what/who-with + earnings. */}
       <ChefPatronenCard patterns={snapshot.patterns} legacy={legacyProfile} />
 
-      {/* PR-INTEL: "Maarten's brein" — the editable judgment layer (internal). */}
+      {/* PR-INTEL: "Wat kantoor weet" — the editable judgment layer (internal). */}
       <ChefBreinCard intel={chef.intel} saveAction={saveChefIntel} />
 
       {/* C1: owner-defined free labels (internal-only; filterable in the chef directory). */}
@@ -623,7 +639,7 @@ export default async function ChefDetailPage({
       {/* PR-KLANT-5: rating breakdown (internal — admin only) */}
       <RatingSummary rating={rating} />
 
-      {/* D2: Maarten's own internal beoordeling — separate from the klant ★. */}
+      {/* D2: the internal beoordeling of the office — separate from the klant ★. */}
       <section className="mt-4 rounded-lg border border-ink-200 bg-white p-5">
         <div className="flex items-baseline justify-between gap-3">
           <h2 className="font-ui text-[11px] font-medium uppercase tracking-[0.18em] text-burgundy">Mijn beoordeling</h2>

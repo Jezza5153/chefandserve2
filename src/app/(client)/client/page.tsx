@@ -5,7 +5,7 @@
  *
  * Sections:
  *   - ACTIE NODIG: hours to sign, newly-confirmed chefs (last 7d),
- *     pending portal-submitted requests waiting on Maarten
+ *     pending portal-submitted requests waiting on the owner
  *   - KOMENDE 7 DAGEN: chronological list of accepted/confirmed shifts, from today
  *   - CTA: nieuwe aanvraag + agenda link (PR-CHEF-11 ICS-feed)
  */
@@ -78,140 +78,145 @@ export default async function ClientDashboardPage() {
   const sevenDays = getDutchPeriod(todayKey, addDaysToKey(todayKey, 6));
   const daysAgo = (n: number) => amsterdamMidnightUtc(addDaysToKey(todayKey, -n));
 
-  const toSign = await hoursToSign(client.id);
-
-  // Recently confirmed chefs (last 7d)
-  const recentConfirms = await db
-    .select({
-      p: placements,
-      s: shifts,
-      chef: chefs,
-    })
-    .from(placements)
-    .innerJoin(shifts, eq(shifts.id, placements.shiftId))
-    .innerJoin(chefs, eq(chefs.id, placements.chefId))
-    .where(
-      and(
-        eq(shifts.clientId, client.id),
-        eq(placements.status, "confirmed"),
-        gte(placements.confirmedAt, daysAgo(7)),
+  // Side by side: every query is a trip to the database, and none here needs the answer of another.
+  const [
+    toSign,
+    recentConfirms,
+    myPending,
+    nextShifts,
+    ratingsPending,
+    [upcoming],
+    [completed],
+    [spendRow],
+    [topChef],
+    answers,
+  ] = await Promise.all([
+    hoursToSign(client.id),
+    // Recently confirmed chefs (last 7d)
+    db
+      .select({
+        p: placements,
+        s: shifts,
+        chef: chefs,
+      })
+      .from(placements)
+      .innerJoin(shifts, eq(shifts.id, placements.shiftId))
+      .innerJoin(chefs, eq(chefs.id, placements.chefId))
+      .where(
+        and(
+          eq(shifts.clientId, client.id),
+          eq(placements.status, "confirmed"),
+          gte(placements.confirmedAt, daysAgo(7)),
+        ),
+      )
+      .orderBy(desc(placements.confirmedAt))
+      .limit(5),
+    // Pending portal submissions (klant submitted via portal, not yet acted on).
+    // PR-AUDIT-1: scoped by owner FK (client_id), not the non-unique companyName.
+    db
+      .select()
+      .from(clientSubmissions)
+      .where(
+        and(
+          eq(clientSubmissions.clientId, client.id),
+          eq(clientSubmissions.status, "triaged"),
+        ),
+      )
+      .orderBy(desc(clientSubmissions.createdAt))
+      .limit(10),
+    // Shifts of today and the six days after (accepted/confirmed)
+    db
+      .select({
+        p: placements,
+        s: shifts,
+        chef: chefs,
+        hoursStatus: shiftHours.status,
+      })
+      .from(placements)
+      .innerJoin(shifts, eq(shifts.id, placements.shiftId))
+      .innerJoin(chefs, eq(chefs.id, placements.chefId))
+      .leftJoin(shiftHours, eq(shiftHours.placementId, placements.id))
+      .where(
+        and(
+          eq(shifts.clientId, client.id),
+          inArray(placements.status, ["accepted", "confirmed"]),
+          gte(shifts.startsAt, sevenDays.startUtc),
+          lt(shifts.startsAt, sevenDays.endUtc),
+        ),
+      )
+      .orderBy(shifts.startsAt)
+      .limit(20),
+    // Approved shifts still awaiting klant feedback (PR-KLANT-5).
+    db
+      .select({
+        shiftId: shifts.id,
+        chefName: chefs.fullName,
+        shiftStart: shifts.startsAt,
+      })
+      .from(shiftHours)
+      .innerJoin(placements, eq(placements.id, shiftHours.placementId))
+      .innerJoin(shifts, eq(shifts.id, shiftHours.shiftId))
+      .innerJoin(chefs, eq(chefs.id, placements.chefId))
+      .leftJoin(ratings, eq(ratings.placementId, placements.id))
+      .where(
+        and(
+          eq(shiftHours.clientId, client.id),
+          eq(shiftHours.status, "admin_approved"),
+          isNull(ratings.id),
+        ),
+      )
+      .orderBy(desc(shifts.startsAt))
+      .limit(5),
+    // --- Jouw cijfers (read-only insights, PR-K2-6) — all scoped to client.id ---
+    db
+      .select({ n: count() })
+      .from(placements)
+      .innerJoin(shifts, eq(shifts.id, placements.shiftId))
+      .where(
+        and(
+          eq(shifts.clientId, client.id),
+          eq(placements.status, "confirmed"),
+          gte(shifts.startsAt, now),
+        ),
       ),
-    )
-    .orderBy(desc(placements.confirmedAt))
-    .limit(5);
-
-  // Pending portal submissions (klant submitted via portal, not yet acted on).
-  // PR-AUDIT-1: scoped by owner FK (client_id), not the non-unique companyName.
-  const myPending = await db
-    .select()
-    .from(clientSubmissions)
-    .where(
-      and(
-        eq(clientSubmissions.clientId, client.id),
-        eq(clientSubmissions.status, "triaged"),
+    db
+      .select({ n: count() })
+      .from(placements)
+      .innerJoin(shifts, eq(shifts.id, placements.shiftId))
+      .where(
+        and(eq(shifts.clientId, client.id), eq(placements.status, "completed")),
       ),
-    )
-    .orderBy(desc(clientSubmissions.createdAt))
-    .limit(10);
-
-  // Shifts of today and the six days after (accepted/confirmed)
-  const nextShifts = await db
-    .select({
-      p: placements,
-      s: shifts,
-      chef: chefs,
-      hoursStatus: shiftHours.status,
-    })
-    .from(placements)
-    .innerJoin(shifts, eq(shifts.id, placements.shiftId))
-    .innerJoin(chefs, eq(chefs.id, placements.chefId))
-    .leftJoin(shiftHours, eq(shiftHours.placementId, placements.id))
-    .where(
-      and(
-        eq(shifts.clientId, client.id),
-        inArray(placements.status, ["accepted", "confirmed"]),
-        gte(shifts.startsAt, sevenDays.startUtc),
-        lt(shifts.startsAt, sevenDays.endUtc),
+    // Spend last 30 days = Σ(worked_minutes × client_rate_cents) / 6000 → euros, and the surcharges.
+    // Both stand on the hours row since the approval; only approved/exported count.
+    db
+      .select({
+        raw: sql<string>`coalesce(sum(${shiftHours.workedMinutes}::bigint * ${shiftHours.clientRateCents} + 60 * ${clientSurchargeCents}), 0)`,
+      })
+      .from(shiftHours)
+      .where(
+        and(
+          eq(shiftHours.clientId, client.id),
+          inArray(shiftHours.status, ["admin_approved", "exported"]),
+          gte(shiftHours.adminApprovedAt, daysAgo(30)),
+        ),
       ),
-    )
-    .orderBy(shifts.startsAt)
-    .limit(20);
-
-  // Approved shifts still awaiting klant feedback (PR-KLANT-5).
-  const ratingsPending = await db
-    .select({
-      shiftId: shifts.id,
-      chefName: chefs.fullName,
-      shiftStart: shifts.startsAt,
-    })
-    .from(shiftHours)
-    .innerJoin(placements, eq(placements.id, shiftHours.placementId))
-    .innerJoin(shifts, eq(shifts.id, shiftHours.shiftId))
-    .innerJoin(chefs, eq(chefs.id, placements.chefId))
-    .leftJoin(ratings, eq(ratings.placementId, placements.id))
-    .where(
-      and(
-        eq(shiftHours.clientId, client.id),
-        eq(shiftHours.status, "admin_approved"),
-        isNull(ratings.id),
-      ),
-    )
-    .orderBy(desc(shifts.startsAt))
-    .limit(5);
-
-  // --- Jouw cijfers (read-only insights, PR-K2-6) — all scoped to client.id ---
-  const [upcoming] = await db
-    .select({ n: count() })
-    .from(placements)
-    .innerJoin(shifts, eq(shifts.id, placements.shiftId))
-    .where(
-      and(
-        eq(shifts.clientId, client.id),
-        eq(placements.status, "confirmed"),
-        gte(shifts.startsAt, now),
-      ),
-    );
-
-  const [completed] = await db
-    .select({ n: count() })
-    .from(placements)
-    .innerJoin(shifts, eq(shifts.id, placements.shiftId))
-    .where(
-      and(eq(shifts.clientId, client.id), eq(placements.status, "completed")),
-    );
-
-  // Spend last 30 days = Σ(worked_minutes × client_rate_cents) / 6000 → euros, and the surcharges.
-  // Both stand on the hours row since the approval; only approved/exported count.
-  const [spendRow] = await db
-    .select({
-      raw: sql<string>`coalesce(sum(${shiftHours.workedMinutes}::bigint * ${shiftHours.clientRateCents} + 60 * ${clientSurchargeCents}), 0)`,
-    })
-    .from(shiftHours)
-    .where(
-      and(
-        eq(shiftHours.clientId, client.id),
-        inArray(shiftHours.status, ["admin_approved", "exported"]),
-        gte(shiftHours.adminApprovedAt, daysAgo(30)),
-      ),
-    );
+    db
+      .select({ name: chefs.fullName, n: count() })
+      .from(placements)
+      .innerJoin(shifts, eq(shifts.id, placements.shiftId))
+      .innerJoin(chefs, eq(chefs.id, placements.chefId))
+      .where(
+        and(
+          eq(shifts.clientId, client.id),
+          inArray(placements.status, ["confirmed", "completed"]),
+        ),
+      )
+      .groupBy(chefs.id, chefs.fullName)
+      .orderBy(desc(count()))
+      .limit(1),
+    env.PORTAL_QUESTIONS_ENABLED === "true" ? clientAnswers({ clientId: client.id, now }) : null,
+  ]);
   const spendEur = Number(spendRow?.raw ?? 0) / 6000;
-
-  const [topChef] = await db
-    .select({ name: chefs.fullName, n: count() })
-    .from(placements)
-    .innerJoin(shifts, eq(shifts.id, placements.shiftId))
-    .innerJoin(chefs, eq(chefs.id, placements.chefId))
-    .where(
-      and(
-        eq(shifts.clientId, client.id),
-        inArray(placements.status, ["confirmed", "completed"]),
-      ),
-    )
-    .groupBy(chefs.id, chefs.fullName)
-    .orderBy(desc(count()))
-    .limit(1);
-
-  const answers = env.PORTAL_QUESTIONS_ENABLED === "true" ? await clientAnswers({ clientId: client.id, now }) : null;
 
   const hasActions =
     toSign.length +

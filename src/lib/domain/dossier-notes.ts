@@ -234,7 +234,7 @@ export async function readDossier(
   rights: Rights,
 ): Promise<{ field: string; notes: DossierNote[] }> {
   if (!rights.has(rightTo(about, "read"))) return { field: "", notes: [] };
-  const [notes, copied] = [await listDossierNotes(about, rights), await copiedOf(db, about)];
+  const [notes, copied] = await Promise.all([listDossierNotes(about, rights), copiedOf(db, about)]);
   if (!text || copied.size === 0) return { field: text ?? "", notes };
   const { own, parts } = partsOf(about, text);
   const loose = parts

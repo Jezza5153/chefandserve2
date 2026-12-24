@@ -107,7 +107,60 @@ async function answer(init?: RequestInit): Promise<Response> {
   if (insideTransaction.getStore()) {
     return Response.json({ message: "`db` was used inside withTx: use the handle of the transaction" }, { status: 400 });
   }
-  return takeTurn(() => answerNow(init));
+  const mine = takeTurn(() => answerNow(init));
+  return meter ? meter.together(tablesIn(init), mine) : mine;
+}
+
+/* ----- how long a page waits -------------------------------------------------- */
+
+let meter: { together: <T>(tables: string[], answer: Promise<T>) => Promise<T> } | null = null;
+
+/**
+ * What a piece of work asks of the database. On the server every query is a request of its own, so what
+ * counts is the number of rounds: how often it waits for an answer before it asks the next thing. Queries
+ * that run side by side are one round. A round lists the tables that were asked.
+ */
+export async function measured<T>(work: () => Promise<T>): Promise<{ value: T; rounds: string[][] }> {
+  const rounds: string[][] = [];
+  let now: { answers: Promise<unknown>[]; tables: string[]; open: Promise<void> } | null = null;
+  meter = {
+    async together(tables, answer) {
+      if (!now) {
+        const answers: Promise<unknown>[] = [];
+        now = { answers, tables: [], open: quietMoment(() => answers.length) };
+        rounds.push(now.tables);
+      }
+      const round = now;
+      round.answers.push(answer);
+      round.tables.push(...tables);
+      await round.open;
+      await Promise.allSettled(round.answers);
+      if (now === round) now = null;
+      return answer;
+    },
+  };
+  try {
+    return { value: await work(), rounds };
+  } finally {
+    meter = null;
+  }
+}
+
+/** The first table of every statement in this request. */
+function tablesIn(init?: RequestInit): string[] {
+  const body = JSON.parse(String(init?.body)) as Query | { queries: Query[] };
+  return ("queries" in body ? body.queries : [body]).map(
+    ({ query }) => /(?:from|into|update) "?(\w+)/i.exec(query)?.[1] ?? query.slice(0, 40),
+  );
+}
+
+/** Until nothing was added for a few turns of the event loop: whoever runs side by side has asked by then. */
+async function quietMoment(size: () => number): Promise<void> {
+  for (let still = 0, last = -1; still < 5; ) {
+    await new Promise((next) => setImmediate(next));
+    still = size() === last ? still + 1 : 0;
+    last = size();
+  }
 }
 
 async function answerNow(init?: RequestInit): Promise<Response> {

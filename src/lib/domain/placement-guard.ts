@@ -323,34 +323,32 @@ export async function checkPlacements(
   const asked = await askedShifts(conn, shiftIds);
   if (asked.length === 0) return answer;
 
-  const people = await conn
-    .select({ id: chefs.id, level: chefs.vakniveau, employmentType: chefs.employmentType })
-    .from(chefs)
-    .where(inArray(chefs.id, chefIds));
-  const others = await shiftsOfChefs(conn, chefIds, asked, 8, [
-    "accepted",
-    "confirmed",
-    "completed",
-    ...(opts.alsoCount ?? []),
-  ]);
-  const confirmed = await confirmedOn(conn, shiftIds);
-  const awayDays = await conn
-    .select({ chefId: chefAvailability.chefId, date: chefAvailability.date, source: chefAvailability.source })
-    .from(chefAvailability)
-    .where(
-      and(
-        inArray(chefAvailability.chefId, chefIds),
-        eq(chefAvailability.available, false),
-        inArray(chefAvailability.date, asked.map((s) => amsterdamCalendarDayUTC(s.startsAt))),
+  // Side by side: outside a transaction every query is a trip of its own. Inside one they queue by themselves.
+  const [people, others, confirmed, awayDays, rules, papers] = await Promise.all([
+    conn
+      .select({ id: chefs.id, level: chefs.vakniveau, employmentType: chefs.employmentType })
+      .from(chefs)
+      .where(inArray(chefs.id, chefIds)),
+    shiftsOfChefs(conn, chefIds, asked, 8, ["accepted", "confirmed", "completed", ...(opts.alsoCount ?? [])]),
+    confirmedOn(conn, shiftIds),
+    conn
+      .select({ chefId: chefAvailability.chefId, date: chefAvailability.date, source: chefAvailability.source })
+      .from(chefAvailability)
+      .where(
+        and(
+          inArray(chefAvailability.chefId, chefIds),
+          eq(chefAvailability.available, false),
+          inArray(chefAvailability.date, asked.map((s) => amsterdamCalendarDayUTC(s.startsAt))),
+        ),
       ),
-    );
-  const rules = await rulesInWords(
-    conn,
-    chefIds,
-    [...new Set(asked.map((s) => s.clientId))],
-    new Date(Math.min(...asked.map((s) => s.startsAt.getTime()))),
-  );
-  const papers = env.COMPLIANCE_HARDGATE_ENABLED === "true" ? await assertChefsDeployable(chefIds, conn) : null;
+    rulesInWords(
+      conn,
+      chefIds,
+      [...new Set(asked.map((s) => s.clientId))],
+      new Date(Math.min(...asked.map((s) => s.startsAt.getTime()))),
+    ),
+    env.COMPLIANCE_HARDGATE_ENABLED === "true" ? assertChefsDeployable(chefIds, conn) : null,
+  ]);
   const blockList = env.KLANT_BLACKLIST_GATE_ENABLED === "true";
 
   for (const shift of asked) {

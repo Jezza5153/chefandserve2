@@ -68,12 +68,12 @@ export default async function PlanningPage({
   // Aandacht-rail (wave C1): live planning signals — stale shifts (same engine as the watchdog
   // cron) + unhandled spoed/klacht mail, scoped to THIS viewer's inbox-ACL. Planner-signals only:
   // silent chefs + low ratings stay owner-side by design.
-  const inboxFilter = await viewerInboxFilter(session.user.id, {
+  const inboxFilter = viewerInboxFilter(session.user.id, {
     superAdmin: hasRole(session, "super_admin"),
     owner: hasRole(session, "owner", "super_admin"),
   });
-  const waitingMail = (category: "urgent" | "complaint") =>
-    listInboundAdmin({ unhandledOnly: true, limit: 50, viewer: inboxFilter, category });
+  const waitingMail = async (category: "urgent" | "complaint") =>
+    listInboundAdmin({ unhandledOnly: true, limit: 50, viewer: await inboxFilter, category });
   const [rights, c, report, staleShifts, urgentMail, complaints, demand] = await Promise.all([
     effectivePermissionKeys(session),
     getPlannerCockpit(),

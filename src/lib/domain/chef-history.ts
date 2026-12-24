@@ -147,26 +147,28 @@ export type FeedbackSummary = {
 
 /** Real client feedback only. topTags = frequency over RATING_TAGS keys. */
 export async function getChefFeedbackSummary(chefId: string, limit = 8): Promise<FeedbackSummary> {
-  const rows = await db
-    .select({
-      stars: ratings.stars,
-      tags: ratings.tags,
-      comment: ratings.comment,
-      clientName: clients.companyName,
-      createdAt: ratings.createdAt,
-    })
-    .from(ratings)
-    .leftJoin(clients, eq(clients.id, ratings.clientId))
-    .where(eq(ratings.chefId, chefId))
-    .orderBy(desc(ratings.createdAt))
-    .limit(limit);
+  const [rows, allTagRows] = await Promise.all([
+    db
+      .select({
+        stars: ratings.stars,
+        tags: ratings.tags,
+        comment: ratings.comment,
+        clientName: clients.companyName,
+        createdAt: ratings.createdAt,
+      })
+      .from(ratings)
+      .leftJoin(clients, eq(clients.id, ratings.clientId))
+      .where(eq(ratings.chefId, chefId))
+      .orderBy(desc(ratings.createdAt))
+      .limit(limit),
+    // Count tags across ALL of the chef's ratings (not just the recent page).
+    db
+      .select({ tags: ratings.tags })
+      .from(ratings)
+      .where(eq(ratings.chefId, chefId)),
+  ]);
 
   const tagCounts = new Map<string, number>();
-  // Count tags across ALL of the chef's ratings (not just the recent page).
-  const allTagRows = await db
-    .select({ tags: ratings.tags })
-    .from(ratings)
-    .where(eq(ratings.chefId, chefId));
   for (const r of allTagRows) {
     for (const t of r.tags ?? []) tagCounts.set(t, (tagCounts.get(t) ?? 0) + 1);
   }

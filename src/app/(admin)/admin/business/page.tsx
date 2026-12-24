@@ -116,13 +116,8 @@ export default async function BusinessDashboardPage({
   const invoicesHref = to("invoices.read", "/admin/business/invoices");
   const newShiftHref = to("shifts.write", "/admin/business/shifts/new");
   const papersHref = to("chefs.write", "/admin/business/chefs/documenten");
-  const rosterSettings = await getRosterSettings(session.user.id);
-  const intelSettings = {
-    criticalHours: rosterSettings.criticalHours,
-    labels: rosterSettings.labels,
-  };
 
-  // FLYWHEEL: "Belofte" quick-add — verbal reality captured where Maarten already is.
+  // FLYWHEEL: "Belofte" quick-add — verbal reality captured where the owner already is.
   // Same domain function as the assistant's agenda.remember.
   async function quickBelofte(formData: FormData) {
     "use server";
@@ -190,6 +185,12 @@ export default async function BusinessDashboardPage({
     unapprovedHours,
     openEscalations,
     myButtons,
+    rosterSettings,
+    legacySummary,
+    momentRows,
+    agendaItems,
+    signalStates,
+    aiAvailable,
   ] = await Promise.all([
     db
       .select({
@@ -327,7 +328,21 @@ export default async function BusinessDashboardPage({
     getUnapprovedHours(),
     listOpenEscalations(),
     listSavedSearches(session.user.id, "chef_search"),
+    getRosterSettings(session.user.id),
+    getLegacySummary(),
+    // People moments — same domain function as chefs.momenten (AI) and the briefing.
+    getPeopleMoments(),
+    // FLYWHEEL: today's agenda (intakes, opvolgingen, beloftes) — the same read-model the
+    // assistant's agenda.vandaag uses, so chat and dashboard can never disagree.
+    listAgenda(),
+    loadSignalStates(session.user.id),
+    // Command bar only when the assistant is there for this person.
+    assistantReady(),
   ]);
+  const intelSettings = {
+    criticalHours: rosterSettings.criticalHours,
+    labels: rosterSettings.labels,
+  };
   const activeChefs = activeChefRows.length;
 
   const unbilledCents = unbilledList.reduce((sum, u) => sum + u.totalCents, 0);
@@ -378,7 +393,7 @@ export default async function BusinessDashboardPage({
     chefNamesByShift.get(pl.shiftId)!.push({ id: pl.chefId, name: nm });
   }
 
-  // The bench: who can Maarten CALL today? Active chefs minus everyone already placed
+  // The bench: who can the owner CALL today? Active chefs minus everyone already placed
   // today minus explicit availability blocks. "No row = available" means this can only
   // exclude a real block — an empty chef_availability table simply excludes nobody.
   const workingToday = chefsByDay.get(todayKey) ?? new Set<string>();
@@ -407,10 +422,8 @@ export default async function BusinessDashboardPage({
         a.fullName.localeCompare(b.fullName),
     );
 
-  // People moments — same domain function as chefs.momenten (AI) and the briefing.
   const momentIcon: Record<string, "gift" | "award" | "star"> = { birthday: "gift", anniversary: "award", milestone: "star" };
-  const legacySummary = await getLegacySummary();
-  const peopleMoments = (await getPeopleMoments()).map((m) => ({
+  const peopleMoments = momentRows.map((m) => ({
     chefId: m.chefId,
     name: m.name,
     label: m.label,
@@ -426,9 +439,6 @@ export default async function BusinessDashboardPage({
     ...peopleMoments.map((m) => m.chefId),
   ];
   const chefCards = await getChefCards(cardIds);
-  // FLYWHEEL: today's agenda (intakes, opvolgingen, beloftes) — the same read-model the
-  // assistant's agenda.vandaag uses, so chat and dashboard can never disagree.
-  const agendaItems = await listAgenda();
 
   // Bestand-samenstelling: "hoeveel sous-chefs heb ik eigenlijk" at a glance (Q2).
   const niveauCounts = new Map<string, number>();
@@ -521,7 +531,10 @@ export default async function BusinessDashboardPage({
       tone: kind === "critical_shift" ? "red" : "amber",
       icon: "alert-triangle",
       title: `${s.companyName ?? "Onbekende klant"} · ${dayLabel} ${formatDutchTime(s.startsAt)}`,
-      detail: open > 0 ? `mist ${open} chef${open === 1 ? "" : "s"} · ${cnt}/${s.headcount} bemand` : `${cnt}/${s.headcount} bemand`,
+      // The same count as the roster above it, and next to it who said yes but is not confirmed yet.
+      detail: [open > 0 && `mist ${open} ${plural(open, "chef", "chefs")}`, `${s.filled}/${s.headcount} bevestigd`, cnt > s.filled && `${cnt - s.filled} zei ja`]
+        .filter(Boolean)
+        .join(" · "),
       // DASH-2a: open the "Vul deze dienst" drawer in place (search-param driven) instead of a page jump.
       href: `/admin/business?drawer=open-shift&shiftId=${s.id}`,
       cta: "Vul deze dienst",
@@ -589,9 +602,6 @@ export default async function BusinessDashboardPage({
   // auto-reappears the moment its fingerprint changes). `ranked` is the live, non-hidden
   // set, so every downstream count reflects what actually needs attention now.
   const rankedAll = rankAttentionItems(items);
-  const signalStates = await loadSignalStates(session.user.id);
-  // B3: the owner's own pinned chef-searches → quick-action buttons on the toolbar.
-
   const ranked = rankedAll.filter((it) => !isSignalHidden(signalStates.get(it.signalKey ?? ""), it.fingerprint, now));
   const visible = ranked.slice(0, 6);
 
@@ -612,8 +622,6 @@ export default async function BusinessDashboardPage({
   ].filter(Boolean).join(" · ");
   const fixFirstHref = ranked.find((r) => r.href)?.href;
   const lastUpdated = formatDutchTime(now);
-  // Command bar only when the assistant is there for this person.
-  const aiAvailable = await assistantReady();
 
   // DASH-6a: revenue-at-risk — unfilled slots today+tomorrow × client rate × hours.
   // Honest: only counts shifts with a known client rate (rateless ones can't be valued).
@@ -704,7 +712,7 @@ export default async function BusinessDashboardPage({
           <ToolbarLink href={to("chefs.read", "/admin/business/chefs")} icon="search" label="Chef zoeken" />
           <ToolbarLink href={inboxHref} icon="message" label="Berichten" />
           <ToolbarLink href={to("payroll.read", "/admin/business/payroll")} icon="upload" label="Exporteren" />
-          {/* B3: Maarten's own pinned chef-searches (saved on /chefs via "Bewaar als knop"). */}
+          {/* B3: the owner's own pinned chef-searches (saved on /chefs via "Bewaar als knop"). */}
           {rights.has("chefs.read") && myButtons.map((b) => (
             <Link
               key={b.id}
@@ -1157,7 +1165,7 @@ function DayTable({ title, shifts: dayShifts, namesByShift, cards, rights, accen
                   <p className="text-ink-900">{s.companyName ?? "Onbekende klant"}</p>
                   <p className="text-xs text-ink-500">{formatShiftRole(s.roleNeeded)}{s.city ? ` · ${s.city}` : ""}</p>
                   {/* DASH-PEOPLE: names, not counts — "wie komt er vanavond?" answered from
-                      the row Maarten is already looking at. */}
+                      the row the owner is already looking at. */}
                   {(namesByShift.get(s.id) ?? []).length > 0 && (
                     <p className="mt-0.5 text-xs text-burgundy">
                       {(namesByShift.get(s.id) ?? []).map((c, i) => {
