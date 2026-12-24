@@ -4,7 +4,7 @@ import { createRequire } from "node:module";
 import { join } from "node:path";
 import { test, type TestContext } from "node:test";
 
-import { and, eq } from "drizzle-orm";
+import { and, eq, sql } from "drizzle-orm";
 
 import { db } from "@/lib/db/client";
 import { auditLog, chefs, errorLog, notifications, placements, shiftHours, shifts } from "@/lib/db/schema";
@@ -167,6 +167,9 @@ test("a cancelled shift, one from long ago and one that is not over get no hours
 });
 
 test("a shift with an end before its start does not keep the others from getting hours", async (t) => {
+  // The database refuses such a shift from migration 0090 on. The worker also runs before that.
+  await db.execute(sql`alter table shifts drop constraint shifts_end_after_start`);
+  t.after(() => db.execute(sql`alter table shifts add constraint shifts_end_after_start check (ends_at > starts_at) not valid`));
   const wrong = await ended(5, "confirmed", { startsAt: new Date(Date.now() - 4 * HOUR) });
   const good = await ended(5, "confirmed");
   await runWorker(t);

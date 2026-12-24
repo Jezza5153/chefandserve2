@@ -222,7 +222,10 @@ test("without a period everything is ticked, and one edge of a period is enough"
 test("a shift that starts just after midnight counts for its Dutch day", async () => {
   const chef = await zzpChef();
   const { shift, hours } = await worked(chef, "2026-10-12");
-  await db.update(shifts).set({ startsAt: parseDutchDateTime("2026-11-01", "00:30")! }).where(eq(shifts.id, shift.id));
+  await db
+    .update(shifts)
+    .set({ startsAt: parseDutchDateTime("2026-11-01", "00:30")!, endsAt: parseDutchDateTime("2026-11-01", "08:30")! })
+    .where(eq(shifts.id, shift.id));
   const html = show(await page((await sent(chef, { periodFrom: "2026-11-01", periodTo: "2026-11-30" })).id));
   assert.deepEqual(tickedOn(html), [`hours:${hours.id}=22400`]);
 });

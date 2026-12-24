@@ -56,10 +56,10 @@ export const errorSeverityEnum = pgEnum("error_severity", [
   "critical",
 ]);
 
-/** Submission lifecycle. `new` → triaged by Maarten → converted to chef/client OR rejected. */
+/** Submission lifecycle. `new` → triaged by the owner → converted to chef/client OR rejected. */
 export const submissionStatusEnum = pgEnum("submission_status", [
   "new", // just arrived
-  "triaged", // Maarten has reviewed but not yet acted
+  "triaged", // the owner has reviewed but not yet acted
   "converted", // promoted to a chef or client record
   "rejected", // not pursuing
   "duplicate", // already exists as chef/client
@@ -800,22 +800,22 @@ export const clientSubmissions = pgTable(
  * Master records (Phase 2 — chefs + clients)
  *
  * These are the canonical entities the roster brain operates on. A submission
- * is "converted" into a master record by Maarten via the inbox UI. Master
+ * is "converted" into a master record by the owner via the inbox UI. Master
  * records can also be created manually for chefs/clients that didn't come
  * through Jotform.
  * =========================================================================== */
 
 /**
- * The "Maarten brein" judgment layer for a chef — PR-INTEL. INTERNAL-ONLY (AVG:
+ * The "what the office knows" judgment layer for a chef — PR-INTEL. INTERNAL-ONLY (AVG:
  * never chef- or klant-facing). Professional language only (the editor enforces
- * it with hints): "needs clear brief" not "difficult". Filled by Maarten OR by
- * the AI from his brain-dump; read by the AI to reason over matches.
+ * it with hints): "needs clear brief" not "difficult". Filled by the owner OR by
+ * the AI from their brain-dump; read by the AI to reason over matches.
  */
 export type ChefIntel = {
   bestUsedFor?: string; // best ingezet voor
   notIdealFor?: string; // niet ideaal voor
   motivatedBy?: string; // gemotiveerd door
-  needsFromMaarten?: string; // nodig van Maarten
+  needsFromMaarten?: string; // what they need from the office
   riskIfIgnored?: string; // risico als genegeerd
   nextBestAction?: string; // volgende actie
 };
@@ -886,7 +886,7 @@ export const chefs = pgTable("chefs", {
   employmentType: employmentTypeEnum("employment_type"),
   applyingAs: applyingAsEnum("applying_as"),
 
-  /** PR-INTEL: the "Maarten brein" judgment layer — internal-only, never chef/klant-facing. */
+  /** PR-INTEL: the "what the office knows" judgment layer — internal-only, never chef/klant-facing. */
   intel: jsonb("intel").$type<ChefIntel>(),
 
   /* ----- ratings rollup (PR-KLANT-5) -------------------------------
@@ -937,7 +937,7 @@ export const chefs = pgTable("chefs", {
    * Heartbeat-simple preferences the chef sets themselves. Captured + displayed
    * in PR-1; matching enforcement (radius / avoid-list) lands in a later PR.
    * `chef_availability` ("no row = available") stays the only hard signal —
-   * these never block a chef on their own. Distinct from Maarten's `notes`.
+   * these never block a chef on their own. Distinct from the owner's `notes`.
    */
   /** Max one-way travel the chef wants (km). null = no preference. */
   travelRadiusKm: integer("travel_radius_km"),
@@ -961,7 +961,7 @@ export const chefs = pgTable("chefs", {
   /** The forms.version the chef last answered against (re-base on republish). */
   onboardingFormVersion: integer("onboarding_form_version"),
 
-  /** Maarten's tribal-knowledge notes. `knowledge.search` finds them. */
+  /** The owner's tribal-knowledge notes. `knowledge.search` finds them. */
   notes: text("notes"),
 
   /** C1: owner-defined free labels (e.g. "VIP-vertrouwd", "eigen messen"). Internal-only,
@@ -986,11 +986,15 @@ export const chefs = pgTable("chefs", {
   deletedAt: timestamp("deleted_at", { withTimezone: true }),
 }, (t) => ({
   userIdx: index("chefs_user_idx").on(t.userId),
+  // A page finds its record by the login: two of them for one login would show either.
+  oneLogin: uniqueIndex("chefs_one_login_unique")
+    .on(t.userId)
+    .where(sql`${t.userId} IS NOT NULL AND ${t.deletedAt} IS NULL`),
 }));
 
 /**
- * The "Maarten brein" judgment layer for a klant — PR-INTEL. INTERNAL-ONLY.
- * Professional language only. Filled by Maarten or the AI; read by the AI to
+ * The "what the office knows" judgment layer for a klant — PR-INTEL. INTERNAL-ONLY.
+ * Professional language only. Filled by the owner or the AI; read by the AI to
  * answer "wie stuur ik hierheen?" and "welke klant vraagt aandacht?".
  */
 export type ClientIntel = {
@@ -1070,7 +1074,7 @@ export const clients = pgTable("clients", {
   /** chefs to never send here (HARD exclude in ranking). */
   blockedChefIds: text("blocked_chef_ids").array(),
 
-  /** PR-INTEL: the "Maarten brein" judgment layer — internal-only. */
+  /** PR-INTEL: the "what the office knows" judgment layer — internal-only. */
   intel: jsonb("intel").$type<ClientIntel>(),
 
   /* ----- lifecycle ----- */
@@ -1081,8 +1085,8 @@ export const clients = pgTable("clients", {
 
   /* ----- PR-CLIENT-ONBOARDING: native Stage-2 onboarding (BEDRIJFSGEGEVENS) -----
    * FACTS from the klant — legal/company/workplace. Billing stays with the invoicing
-   * team (billingEmail/paymentTermsDays/payingitClientId above); judgment ("Maarten
-   * brein") lives in `intel` (intel team). Additive, all nullable. */
+   * team (billingEmail/paymentTermsDays/payingitClientId above); judgment ("what the office
+   * knows") lives in `intel` (intel team). Additive, all nullable. */
   // NAW (companyName/email/phone/kvk/btw reused from above)
   handelsnaam: text("handelsnaam"),
   website: text("website"),
@@ -1166,6 +1170,10 @@ export const clients = pgTable("clients", {
   deletedAt: timestamp("deleted_at", { withTimezone: true }),
 }, (t) => ({
   userIdx: index("clients_user_idx").on(t.userId),
+  // A page finds its record by the login: two of them for one login would show either.
+  oneLogin: uniqueIndex("clients_one_login_unique")
+    .on(t.userId)
+    .where(sql`${t.userId} IS NOT NULL AND ${t.deletedAt} IS NULL`),
 }));
 
 /**
@@ -1309,6 +1317,8 @@ export const shifts = pgTable("shifts", {
   startsIdx: index("shifts_starts_idx").on(t.startsAt),
   clientStartsIdx: index("shifts_client_starts_idx").on(t.clientId, t.startsAt),
   statusStartsIdx: index("shifts_status_starts_idx").on(t.status, t.startsAt),
+  endAfterStart: check("shifts_end_after_start", sql`${t.endsAt} > ${t.startsAt}`),
+  someHeadcount: check("shifts_headcount_positive", sql`${t.headcount} > 0`),
 }));
 
 /**
@@ -1639,7 +1649,7 @@ export const placements = pgTable(
       onDelete: "set null",
     }),
     notes: text("notes"),
-    /** Maarten's match-score snapshot at proposal time (0-100). */
+    /** The owner's match-score snapshot at proposal time (0-100). */
     matchScore: integer("match_score"),
     /** PR-INTEL: structured 1-tap reason a chef declined (te_ver/tijd/bezet/keuken/tarief/anders) — feeds preference signals. */
     declineReason: text("decline_reason"),
@@ -1767,7 +1777,7 @@ export type ShiftSignal = typeof shiftSignals.$inferSelect;
 /**
  * Chef×klant pair-memory — PR-INTEL-P4, the "match-intelligence" layer (the
  * relationship the user flagged as the missing piece). One row per (chef, klant):
- * Maarten's note + would-rehire/would-return + the AI's why-it-works/why-it-fails.
+ * The owner's note + would-rehire/would-return + the AI's why-it-works/why-it-fails.
  * INTERNAL-ONLY. The derived facts (worked-together count, ratings) stay LIVE via
  * getChefClientHistory; THIS table holds only the judgment + AI summary you can't
  * derive. AI-readable for "wie past bij Hotel X?" / "waarom kan dit misgaan?".
@@ -1782,13 +1792,13 @@ export const matchIntel = pgTable(
     clientId: text("client_id")
       .notNull()
       .references(() => clients.id, { onDelete: "cascade" }),
-    /** Maarten's free-text note about this specific pairing. */
+    /** The owner's free-text note about this specific pairing. */
     note: text("note"),
     /** Klant would rehire this chef (null = unknown). */
     wouldRehire: boolean("would_rehire"),
     /** Chef would return to this klant (null = unknown; fed by post-shift thumbs). */
     wouldReturn: boolean("would_return"),
-    /** AI-written (or Maarten-edited): why this match works. */
+    /** AI-written (or office-edited): why this match works. */
     aiWhyWorks: text("ai_why_works"),
     /** AI-written: why this match may fail. */
     aiWhyFails: text("ai_why_fails"),
@@ -2167,7 +2177,7 @@ export const notifications = pgTable(
 );
 
 /**
- * Lightweight contact log — when Maarten clicks "Bel chef" / "WhatsApp",
+ * Lightweight contact log — when the owner clicks "Bel chef" / "WhatsApp",
  * a small modal captures the outcome. Builds operational memory.
  */
 export const contactLogs = pgTable("contact_logs", {
@@ -2351,7 +2361,7 @@ export const shiftHourReviews = pgTable(
     workedExtraHours: boolean("worked_extra_hours"), // Q2
     gotBreak: boolean("got_break"), // Q3
     asDescribed: boolean("as_described"), // Q4
-    issueNote: text("issue_note"), // Q5 — free text for Maarten (DATA, not instructions)
+    issueNote: text("issue_note"), // Q5 — free text for the owner (DATA, not instructions)
     wouldReturn: boolean("would_return"), // Q6
     createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
   },
@@ -2365,7 +2375,7 @@ export type ShiftHourReview = typeof shiftHourReviews.$inferSelect;
 /* =============================================================================
  * CHEF-PR9b — chef vacation + expense REQUESTS.
  *
- * A chef asks; Maarten decides — a REQUEST, never an instant mutation (mirrors
+ * A chef asks; the owner decides — a REQUEST, never an instant mutation (mirrors
  * clientShiftChangeRequests). Payroll holds the real ledger, so these are intent
  * records the owner approves/rejects with an audit trail. Free text (note /
  * description) is DATA, not instructions.
@@ -2635,7 +2645,7 @@ export type NewChefInvoiceItem = typeof chefInvoiceItems.$inferInsert;
  * Profile change requests (PR-CHEF-4) — chef requests edits to sensitive fields.
  *
  * Chef can edit phone/city/languages/specialties/segments/photo directly.
- * For rate, vakniveau, name, email — they file a request here and Maarten
+ * For rate, vakniveau, name, email — they file a request here and the owner
  * approves. Prevents surprise payroll/margin bugs from chef-edited rates.
  *
  * Status flow: pending → approved | rejected.
@@ -2796,7 +2806,7 @@ export const pushSubscriptions = pgTable(
 export type PushSubscriptionRow = typeof pushSubscriptions.$inferSelect;
 
 /* =============================================================================
- * Communal board — "Prikbord" (BOARD-1). Maarten + team post announcements /
+ * Communal board — "Prikbord" (BOARD-1). The owner + team post announcements /
  * fun things; chefs read + react. Owner/planner author (RBAC board.write); chefs
  * read via auth (kind:'chef') + the audience filter. Soft-delete; pinned-first.
  * Images live in R2 (board_post_images, presigned like chef documents).
@@ -3184,7 +3194,7 @@ export type NewShiftTemplateException =
  * =========================================================================== */
 
 /** D2: who authored a rating. 'client' = klant after a shift (placement+client bound);
- *  'internal' = Maarten's own assessment (placementId + clientId NULL). The chefs rollup
+ *  'internal' = the owner's own assessment (placementId + clientId NULL). The chefs rollup
  *  (averageRating/ratingCount) stays CLIENT-only so internal scores don't skew the public ★. */
 export const ratingSourceEnum = pgEnum("rating_source", ["client", "internal"]);
 export const ratings = pgTable(
@@ -3980,7 +3990,7 @@ export type NewInvoicePayment = typeof invoicePayments.$inferInsert;
  * =========================================================================== */
 
 export const commentVisibilityEnum = pgEnum("comment_visibility", [
-  "internal", // admin-only — Maarten's private + matching notes
+  "internal", // admin-only — the owner's private + matching notes
   "client_visible", // klant of this shift can see
   "chef_visible", // chef of this placement can see
 ]);
@@ -4107,7 +4117,7 @@ export type ClientContact = typeof clientContacts.$inferSelect;
 export type NewClientContact = typeof clientContacts.$inferInsert;
 
 /* ============================================================================
- * chef_events — PR-CHEF-5. Structured activity signals for Maarten + AI.
+ * chef_events — PR-CHEF-5. Structured activity signals for the owner + AI.
  * Written behind the scenes from normal chef actions (NO chef-facing UI).
  * Surfaced later as gentle nudges + admin/AI analytics.
  * ==========================================================================*/
@@ -4234,7 +4244,7 @@ export type NewClientMetricsDaily = typeof clientMetricsDaily.$inferInsert;
 /* ──────────────────────────────────────────────────────────────────────────
  * Inbound messages (PR-AI-INBOUND) — chef/klant e-mail RECEIVED via Resend inbound.
  * Landed by /api/webhooks/resend-inbound (svix-verified), matched to a chef/klant by sender,
- * heuristically classified, surfaced to Maarten (notification) + the AI (inbound.list tool).
+ * heuristically classified, surfaced to the owner (notification) + the AI (inbound.list tool).
  * IMPORTANT: bodyPreview is UNTRUSTED sender content — it is DATA, never instructions (the AI
  * treats it as quoted material). Separate from the OUTBOUND email_messages/email_events tables.
  * ────────────────────────────────────────────────────────────────────────── */
@@ -4263,7 +4273,7 @@ export const inboundMessages = pgTable(
     /** Internal staff sender (owner/planner mailing the shared planning inbox) — roles ≠ inboxes. */
     matchedUserId: text("matched_user_id").references(() => users.id, { onDelete: "set null" }),
     category: inboundCategoryEnum("category").notNull().default("other"),
-    /** Set when Maarten has dealt with it (clears it from the "needs attention" list). */
+    /** Set when the owner has dealt with it (clears it from the "needs attention" list). */
     handledAt: timestamp("handled_at", { withTimezone: true }),
     createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
   },
@@ -4510,7 +4520,7 @@ export const dashboardSignalState = pgTable("dashboard_signal_state", {
 export type DashboardSignalState = typeof dashboardSignalState.$inferSelect;
 
 /**
- * Saved searches (Phase B2) — Maarten pins his repeated chef-search filter combos as
+ * Saved searches (Phase B2) — the owner pins their repeated chef-search filter combos as
  * one-click buttons. `query` is the chef-directory querystring (e.g.
  * "status=active&niveau=sous_chef&rating=4"); the button deep-links to
  * /admin/business/chefs?<query> and (B3) also renders on the dashboard toolbar.
