@@ -40,7 +40,7 @@ export default async function WhatItDidPage() {
       {!lookingAlong && days.size === 0 ? <p className="mt-6 text-sm text-ink-600">De assistent heeft nog niets voor je gedaan.</p> : null}
       {[...days].map(([day, actions]) => (
         <section key={day} className="mt-6 rounded-lg border border-ink-200 bg-white p-5">
-          <h2 className="font-serif text-lg text-ink-900">{formatDutchDay(day, { weekday: "long", day: "numeric", month: "long" })}</h2>
+          <h2 className="font-serif text-lg text-ink-900 first-letter:uppercase">{formatDutchDay(day, { weekday: "long", day: "numeric", month: "long" })}</h2>
           <ul className="mt-2 divide-y divide-ink-100">
             {actions.map(({ id, at, text, undo }) => (
               <li key={id} className="py-3">

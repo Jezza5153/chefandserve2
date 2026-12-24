@@ -64,10 +64,12 @@ import {
   approvalRefusedText,
   formatEuro,
   formatWorkedMinutes,
+  humanNextAction,
   humanStatus,
   timelineDots,
 } from "@/lib/hours-labels";
 import { isDraftNumber } from "@/lib/invoice-labels";
+import { formatShiftRole } from "@/lib/labels";
 import { hasPermission, requirePermission } from "@/lib/permissions";
 import { typedFields } from "@/lib/typed-fields";
 
@@ -382,13 +384,13 @@ export default async function AdminHoursDetailPage({
         {ctx.chefName} · {ctx.clientName}
       </h1>
       <p className="mt-2 text-sm text-ink-500">
-        {formatDutchDay(ctx.shiftStart, { weekday: "long", day: "numeric", month: "long" })} · {ctx.shiftRole}
+        {formatDutchDay(ctx.shiftStart, { weekday: "long", day: "numeric", month: "long" })} · {formatShiftRole(ctx.shiftRole)}
         {ctx.shiftLocation ? ` · ${ctx.shiftLocation}` : null}
       </p>
 
       <div className="mt-4 flex items-center gap-2">
         <HumanStatusBadge status={ctx.h.status} />
-        <span className="text-sm text-ink-700">{humanStatus(ctx.h.status)}</span>
+        <span className="text-sm text-ink-700">{humanNextAction(ctx.h.status, "admin")}</span>
       </div>
 
       {/* Receipt */}
@@ -523,25 +525,29 @@ export default async function AdminHoursDetailPage({
 
           {/* Change the actual numbers (until the approval). */}
           {canEdit ? (
-            <HoursCorrectForm
-              hoursId={id}
-              editAction={editHours}
-              {...figures}
-              adminNotes={ctx.h.adminNotes ?? ""}
-              signedByClient={status === "client_signed"}
-            />
+            <div>
+              <HoursCorrectForm
+                hoursId={id}
+                editAction={editHours}
+                {...figures}
+                adminNotes={ctx.h.adminNotes ?? ""}
+                signedByClient={status === "client_signed"}
+              />
+            </div>
           ) : null}
 
           {/* Correct approved hours. Fresh after every correction. */}
           {canCorrect ? (
-            <ApprovedHoursForm
-              key={now.lastCorrectionId}
-              hoursId={id}
-              correctAction={correctHours}
-              basedOn={now.lastCorrectionId}
-              whoHears={whoHears}
-              {...figures}
-            />
+            <div>
+              <ApprovedHoursForm
+                key={now.lastCorrectionId}
+                hoursId={id}
+                correctAction={correctHours}
+                basedOn={now.lastCorrectionId}
+                whoHears={whoHears}
+                {...figures}
+              />
+            </div>
           ) : null}
 
           {/* Void (any status except exported/void). */}

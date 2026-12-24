@@ -120,8 +120,9 @@ export function MatchSuggestions({
                     )}
                   </div>
                   <p className="mt-1 text-xs text-ink-500">
-                    {formatChefRole(m.chef.vakniveau)} · {m.chef.city ?? "—"}
-                    {m.chef.yearsExperience ? ` · ${m.chef.yearsExperience}j ervaring` : ""}
+                    {[m.chef.vakniveau && formatChefRole(m.chef.vakniveau), m.chef.city, m.chef.yearsExperience && `${m.chef.yearsExperience}j ervaring`]
+                      .filter(Boolean)
+                      .join(" · ")}
                   </p>
                   {badges.length > 0 && (
                     <div className="mt-2 flex flex-wrap gap-1">

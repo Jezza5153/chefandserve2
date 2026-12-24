@@ -65,10 +65,11 @@ export function getChefCandidateBadges(s: CandidateSignals): Badge[] {
 export function getChefCandidateWarnings(s: CandidateSignals): string[] {
   const w: string[] = [];
   if (!s.availability || s.availability === "unknown") w.push("beschikbaarheid onbekend");
-  if (!(typeof s.rateCents === "number" && s.rateCents > 0)) w.push("geen tarief");
-  if (s.completeness && s.completeness.missingCritical.length > 0) {
-    w.push(`mist: ${s.completeness.missingCritical.join(", ")}`);
-  }
+  const noRate = !(typeof s.rateCents === "number" && s.rateCents > 0);
+  if (noRate) w.push("geen tarief");
+  // The rate has its own line, so it is not said twice.
+  const missing = (s.completeness?.missingCritical ?? []).filter((item) => !(noRate && item === "tarief"));
+  if (missing.length > 0) w.push(`mist: ${missing.join(", ")}`);
   return w;
 }
 

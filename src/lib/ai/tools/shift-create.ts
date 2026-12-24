@@ -1,6 +1,6 @@
 /**
- * shifts.create (wave PR-8) — "maak een dienst aan voor vrijdag bij Okura". Confirm-gated:
- * the model PREPARES the shift, Maarten clicks ja. Wraps the SAME domain createShift() the
+ * shifts.create (wave PR-8) — "maak een dienst aan voor vrijdag bij Hotel Noord". Confirm-gated:
+ * the model PREPARES the shift, a person clicks ja. Wraps the SAME domain createShift() the
  * /admin/business/shifts/new page calls — one verb, one function.
  */
 import { z } from "zod";
@@ -11,6 +11,7 @@ import { createShift, type CreateShiftArgs, SHIFT_ROLE_VALUES, type ShiftRole } 
 import { formatDutchDateTime } from "@/lib/dutch-time";
 import { clientIdField, mustReadTime, showTime, timeField } from "@/lib/ai/tools/fields";
 import { defineTool } from "@/lib/ai/tools/registry";
+import { formatShiftRole } from "@/lib/labels";
 
 export const newShiftFields = z.object({
   clientId: clientIdField,
@@ -75,7 +76,7 @@ export const shiftsCreate = defineTool({
   permission: { resource: "shifts", action: "write" },
   input: newShiftFields,
   describeAction: (i) =>
-    `Nieuwe dienst aanmaken: ${i.roleNeeded}${(i.headcount ?? 1) > 1 ? ` ×${i.headcount}` : ""} van ${showTime(i.startsAt)} tot ${showTime(i.endsAt)} voor klant ${i.clientId}${i.city ? ` (${i.city})` : ""}.` +
+    `Nieuwe dienst aanmaken: ${formatShiftRole(i.roleNeeded)}${(i.headcount ?? 1) > 1 ? ` ×${i.headcount}` : ""} van ${showTime(i.startsAt)} tot ${showTime(i.endsAt)} voor klant ${i.clientId}${i.city ? ` (${i.city})` : ""}.` +
     (i.location ? ` Adres: ${i.location}.` : "") +
     (i.onsiteContactName || i.onsiteContactPhone
       ? ` Melden bij: ${[i.onsiteContactName, i.onsiteContactPhone].filter(Boolean).join(", ")}.`

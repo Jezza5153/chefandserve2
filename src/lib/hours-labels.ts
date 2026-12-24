@@ -145,7 +145,12 @@ export function humanNextAction(status: HoursStatus, viewer: Viewer): string {
     }
     return "Controleer en keur goed.";
   }
-  // Viewer waits on someone else
+  // Viewer waits on someone else. The office reads next to it who it is, so it hears what is still to come.
+  if (viewer === "admin") {
+    if (status === "submitted") return "De klant heeft nog niet getekend.";
+    if (status === "draft") return "De chef heeft de uren nog niet ingediend.";
+    return `${status === "client_rejected" ? "De klant" : "Chef & Serve"} gaf de uren terug. De chef past ze aan.`;
+  }
   if (actor === "chef") return "Wacht op de chef.";
   if (actor === "klant") return "Wacht op de klant.";
   return "Wacht op Chef & Serve.";

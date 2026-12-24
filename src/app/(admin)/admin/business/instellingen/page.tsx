@@ -217,7 +217,7 @@ export default async function BedrijfsinstellingenPage({
           </label>
           <button
             type="submit"
-            className="mt-3 rounded bg-burgundy px-4 py-2 font-ui text-[11px] font-semibold uppercase tracking-[0.12em] text-white hover:bg-burgundy-900"
+            className="mt-4 rounded-full bg-burgundy px-5 py-2 font-ui text-[11px] font-medium uppercase tracking-[0.14em] text-white hover:bg-burgundy-900"
           >
             Opslaan
           </button>

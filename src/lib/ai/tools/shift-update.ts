@@ -26,6 +26,7 @@ import {
   updateShift,
   type ShiftRole,
 } from "@/lib/domain/shifts";
+import { formatShiftRole } from "@/lib/labels";
 
 const euro = (cents: number) => `€${(cents / 100).toLocaleString("nl-NL", { minimumFractionDigits: 2 })}`;
 
@@ -112,7 +113,7 @@ export const shiftsUpdate = defineTool({
     const parts: string[] = [];
     if (i.startsAt) parts.push(`start → ${showTime(i.startsAt)}`);
     if (i.endsAt) parts.push(`eind → ${showTime(i.endsAt)}`);
-    if (i.roleNeeded) parts.push(`rol → ${i.roleNeeded}`);
+    if (i.roleNeeded) parts.push(`rol → ${formatShiftRole(i.roleNeeded)}`);
     if (i.headcount != null) parts.push(`plekken → ${i.headcount}`);
     if (i.clientRateCents != null) parts.push(`klanttarief → ${euro(i.clientRateCents)}`);
     if (i.chefRateCents != null) parts.push(`cheftarief → ${euro(i.chefRateCents)}`);

@@ -24,6 +24,7 @@ import {
 import { clientChangeLabels } from "@/lib/domain/client-changes";
 import { sendEmail } from "@/lib/email";
 import { recordEmailMessage } from "@/lib/integrations";
+import { formatShiftRole } from "@/lib/labels";
 import { recipientsFor } from "@/lib/notifications";
 import { requireAuth } from "@/lib/permissions";
 import {
@@ -225,7 +226,7 @@ export default async function ClientTemplatesPage({
                   })}
                 </p>
                 <p className="mt-0.5 text-sm text-ink-700">
-                  {t.roleNeeded} · {t.headcount} chef{t.headcount === 1 ? "" : "s"}
+                  {formatShiftRole(t.roleNeeded)} · {t.headcount} chef{t.headcount === 1 ? "" : "s"}
                 </p>
                 <p className="mt-1 text-xs text-ink-500">
                   Tariefafspraak: via Chef &amp; Serve · Status: actief

@@ -100,8 +100,9 @@ export function ExistingPlacements({
                   </Link>
                 )}
                 <p className="mt-0.5 text-xs text-ink-500">
-                  {formatChefRole(chef.vakniveau)} · {chef.city ?? "—"}
-                  {placement.matchScore && ` · match-score: ${placement.matchScore}`}
+                  {[chef.vakniveau && formatChefRole(chef.vakniveau), chef.city, placement.matchScore && `match-score: ${placement.matchScore}`]
+                    .filter(Boolean)
+                    .join(" · ")}
                 </p>
                 {expired(placement) ? (
                   <p className="mt-0.5 text-xs text-red-700">

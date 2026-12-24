@@ -32,19 +32,19 @@ export function TrustTimeline({
 }) {
   return (
     <div className="rounded-lg border border-ink-200 bg-white p-4">
-      {/* Desktop: horizontal */}
-      <div className="hidden sm:block">
-        <div className="flex items-center justify-between">
-          {steps.map((step, i) => (
-            <DotWithConnector key={step.key} step={step} isLast={i === steps.length - 1} />
-          ))}
-        </div>
-        <div className="mt-3 flex items-start justify-between gap-2">
-          {steps.map((step) => (
-            <StepLabel key={step.key} step={step} locale={locale} words={words} />
-          ))}
-        </div>
-      </div>
+      {/* Desktop: horizontal. The line runs from the middle of one step to the middle of the next. */}
+      <ol className="hidden sm:flex">
+        {steps.map((step, i) => (
+          <li key={step.key} className="relative flex-1 px-1 text-center">
+            {i === steps.length - 1 ? null : <span aria-hidden className={`absolute left-1/2 top-[11px] h-0.5 w-full ${lineAfter(step)}`} />}
+            <span className="relative inline-flex h-6 items-center bg-white px-1">
+              <Dot state={step.state} />
+            </span>
+            <p className="mt-1 text-[10px] font-medium uppercase tracking-wider text-ink-700">{words[step.key]}</p>
+            <p className="mt-0.5 text-[10px] text-ink-500">{formatStepStatus(step, words, locale)}</p>
+          </li>
+        ))}
+      </ol>
 
       {/* Mobile: vertical */}
       <ol className="space-y-3 sm:hidden">
@@ -66,30 +66,8 @@ export function TrustTimeline({
 
 /* ---------- bits ----------------------------------------------------- */
 
-function DotWithConnector({
-  step,
-  isLast,
-}: {
-  step: TimelineStep;
-  isLast: boolean;
-}) {
-  return (
-    <div className="flex flex-1 items-center">
-      <Dot state={step.state} />
-      {isLast ? null : (
-        <span
-          className={`mx-1 h-0.5 flex-1 ${
-            step.state === "done"
-              ? "bg-burgundy"
-              : step.state === "rejected"
-                ? "bg-burgundy/40"
-                : "bg-ink-200"
-          }`}
-        />
-      )}
-    </div>
-  );
-}
+const lineAfter = (step: TimelineStep) =>
+  step.state === "done" ? "bg-burgundy" : step.state === "rejected" ? "bg-burgundy/40" : "bg-ink-200";
 
 function Dot({
   state,
@@ -111,17 +89,6 @@ function Dot({
     case "future":
       return <span className={`${base} border-ink-300 bg-white`} />;
   }
-}
-
-function StepLabel({ step, locale, words }: { step: TimelineStep; locale?: string; words: Words }) {
-  return (
-    <div className="flex-1 text-center">
-      <p className="text-[10px] font-medium uppercase tracking-wider text-ink-700">
-        {words[step.key]}
-      </p>
-      <p className="mt-0.5 text-[10px] text-ink-500">{formatStepStatus(step, words, locale)}</p>
-    </div>
-  );
 }
 
 function formatStepStatus(step: TimelineStep, words: Words, locale?: string): string {
