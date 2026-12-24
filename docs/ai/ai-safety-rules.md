@@ -198,6 +198,7 @@ write it down here on that day.
 | Pay, make a bank file or a credit invoice, make or export a payroll batch | The office, on the page |
 | Correct hours or set them aside, or approve them without the signature of the client | The office, on the page of those hours. Off: `hours` |
 | Cancel a shift that the client did not ask to cancel | The office, on the page of the shift. Off: `planning` |
+| Move, tick off, open again, hand over or cancel a point in the agenda of the office | The office, on the page of the agenda. Off: `office` |
 | Give the reason with which a chef is planned past a check | Somebody at the office, on the page of the shift |
 | Change a shift a chef counts on: anything once the chef is confirmed; the times, the place, the role or a higher rate once the chef said yes | The office, on the page "Dienst wijzigen" |
 | Agree to a change of a shift a client asked for | The office, by saving the shift on that same page. The assistant can refuse it. A request to cancel it can approve too, on a card |

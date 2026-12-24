@@ -197,6 +197,13 @@ The phone of a chef keeps a copy of the pages of their own shifts that they open
 (`public/sw.js`). The contact person of the client is on it, pay is not. After 7 days it is not shown any more. It is
 emptied when the chef logs out, or when the login no longer works.
 
+A calendar link (`calendar.ics?token=…` for a chef, a client and the office) needs no login: who has the link can read
+it. The app that reads it, for example of Google, Apple or Microsoft, keeps its own copy, also of what is changed later.
+So it holds little: the time, the work, the company and the place. The contact person of a client, with the phone number,
+stands in the calendar of a chef, and the name of a chef in that of a client, only after a yes and while the shift stands. The text about arriving
+never does, and the calendar of the office names no chef. A new link closes the old one, and a login that is
+switched off closes it too. The mails with the week, to a chef and to a client, carry such a calendar as a file.
+
 ---
 
 ## Redaction rules (apply to every export)

@@ -63,7 +63,7 @@ _Last verified against production: 2026-07-26 (flags re-verified after the eveni
 The code for this is finished and not live. Nothing below runs in production until somebody has done these steps.
 
 **Migrations**, by hand and each checked in `information_schema`. All of them can be run twice. `npm run db:migrate`
-would take 0088 along, so do not use it before the release.
+would take 0088 and 0090 along, so do not use it before the release.
 
 | When | File | What it brings |
 | --- | --- | --- |
@@ -72,6 +72,7 @@ would take 0088 along, so do not use it before the release.
 | Before | `0087_invoices_corrections_agreements` | Invoices that are final, credit invoices and payments (`invoice_payments`), corrections of hours, what a chef invoice is for (`chef_invoice_items`), what a client agreed to. First the checks at the top |
 | Before | `0089_round6` | `ai_facts`, `dossier_notes` and `office_reminders`, and columns to put something back as it was, for a reminder about the agenda and for the reason why hours have no signature. First the checks at the top. The pages of a chef and a client, "Wat ik weet", planning and the nightly job use them |
 | After | `0089_round6`, once more from "THE MOVE" on | What people let the assistant remember or put on their own list in the meantime comes along |
+| After | `0090_one_login_sane_shifts` | A login opens one chef and one client, a shift ends after it starts and asks for somebody. First the checks at the top |
 | After | `0088_invoice_period_index` | A client can get more than one invoice for a period. Run too early, it stops the making of invoices |
 
 **Settings and data that cannot wait**
