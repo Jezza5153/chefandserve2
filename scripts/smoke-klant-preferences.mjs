@@ -4,6 +4,7 @@
 // Uses a throwaway client (created + deleted) so it's fully non-destructive.
 // Safe to re-run. Run: node scripts/smoke-klant-preferences.mjs
 
+import "./lib/test-db.mjs";
 import { config } from "dotenv";
 config({ path: ".env.local" });
 

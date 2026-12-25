@@ -10,7 +10,7 @@ export function AiQuickAsk({ items }: { items: { label: string; prompt: string }
   if (items.length === 0) return null;
   return (
     <div className="mt-4 flex flex-wrap items-center gap-2">
-      <span className="font-ui text-[10px] uppercase tracking-[0.18em] text-ink-400">
+      <span className="font-ui text-[10px] uppercase tracking-[0.18em] text-ink-600">
         Vraag de AI
       </span>
       {items.map((it) => (

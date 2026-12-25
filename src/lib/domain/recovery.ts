@@ -8,6 +8,8 @@
  *   4. Sends RecoveryEmail with /recover/<intent>?token=<token>
  *   5. Audit-logs auth.recovery_requested
  *
+ * Steps 3 to 5 come after the answer to the browser, so a known address does not take longer.
+ *
  * Important: NEVER throw for unknown email + NEVER reveal known/unknown via
  * a different return shape. The caller redirects the user to the same /verify
  * page regardless. Email enumeration would let attackers map active internal
@@ -19,11 +21,13 @@
  */
 
 import { eq } from "drizzle-orm";
+import { after } from "next/server";
 
 import { db } from "@/lib/db/client";
 import { recordAuditFromRequest } from "@/lib/audit";
 import { users } from "@/lib/db/schema";
 import { sendEmail } from "@/lib/email";
+import { recordEmailMessage } from "@/lib/integrations";
 import { createIntent, type RecoveryIntentKind } from "@/lib/recovery-intents";
 
 import { RecoveryEmail } from "@/emails/RecoveryEmail";
@@ -65,22 +69,49 @@ export async function requestRecovery(args: {
   }
   if (args.intent === "totp" && !user.totpEnabled) return;
 
-  const token = await createIntent(user.id, args.intent);
-  const path = args.intent === "password" ? "/recover/password" : "/recover/2fa";
-  const recoveryUrl = `${args.origin.replace(/\/+$/, "")}${path}?token=${token}`;
+  const send = () =>
+    sendRecovery(user, args.intent, args.origin).catch((e) =>
+      console.error("[recovery] mail failed:", e instanceof Error ? e.message : "unknown"),
+    );
+  try {
+    after(send);
+  } catch {
+    // Only inside a request of Next, so not in a test.
+    await send();
+  }
+}
+
+async function sendRecovery(
+  user: { id: string; email: string; name: string | null },
+  intent: RecoveryIntentKind,
+  origin: string,
+): Promise<void> {
+  const token = await createIntent(user.id, intent);
+  const path = intent === "password" ? "/recover/password" : "/recover/2fa";
+  const recoveryUrl = `${origin.replace(/\/+$/, "")}${path}?token=${token}`;
 
   const send = await sendEmail({
     to: user.email,
     subject:
-      args.intent === "password"
+      intent === "password"
         ? "Herstel je wachtwoord voor Chef & Serve"
         : "Herstel je 2FA voor Chef & Serve",
     react: RecoveryEmail({
       recipientName: user.name ?? user.email,
-      intent: args.intent,
+      intent,
       recoveryUrl,
     }),
   });
+  if (send.ok) {
+    await recordEmailMessage({
+      providerMessageId: send.id,
+      toEmail: user.email,
+      template: "RecoveryEmail",
+      entityType: "users",
+      entityId: user.id,
+      userId: user.id,
+    });
+  }
 
   // Best-effort audit. We log SUCCESS distinctly from REQUEST so an attacker
   // brute-forcing emails can't tell which got delivered (they only see the
@@ -91,7 +122,7 @@ export async function requestRecovery(args: {
     resource: "users",
     resourceId: user.id,
     after: {
-      intent: args.intent,
+      intent,
       emailSent: send.ok,
       // Keep the email logged purely for forensics on the user's own row.
       targetEmail: user.email,

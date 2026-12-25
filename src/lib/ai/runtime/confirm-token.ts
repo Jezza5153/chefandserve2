@@ -1,11 +1,10 @@
 /**
- * Stateless, forge-proof confirmation tokens.
+ * The signature the gate (execute.ts) asks for before it carries out anything that needs a yes.
  *
- * When the assistant proposes an outbound/financial action it mints a token bound to
- * the exact {tool, inputs, requesting human}. The channel shows the human a confirm
- * gesture (dashboard button / WhatsApp quick-reply / spoken "ja") that echoes the
- * token back. Only the server (holding the secret) can mint a valid token, so the LLM
- * cannot self-approve. No DB row needed — verification recomputes the HMAC.
+ * It is bound to the exact {tool, inputs, person}, and only the server holds the secret, so a model
+ * cannot approve its own action. What waits for a yes is a row in `ai_actions`, shown as a card. When
+ * the person approves it, `runApprovedAction` (assistant.ts) signs the stored inputs and calls the
+ * gate at once: the browser sends the id of the card and never sees a signature.
  */
 import { createHash, createHmac, timingSafeEqual } from "node:crypto";
 

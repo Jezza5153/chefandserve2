@@ -1,44 +1,30 @@
 /**
- * GET /api/cron/deliver-push — drains web_push outbox events to phones (CHEF-14).
+ * GET /api/cron/deliver-push — sends waiting phone messages: web push and WhatsApp.
  *
- * createNotification() (the bell) already fired inline; notifyUser() enqueued a
- * web_push event. This worker route claims the pending batch and sends each to
- * the user's ACTIVE subscriptions via the Web Push protocol (VAPID-signed,
- * payload-encrypted by the `web-push` lib). Dead endpoints (404/410) are pruned.
+ * createNotification() (the bell) already fired inline; notifyUser() put a `web_push` and/or
+ * `whatsapp` row in the outbox. Called every 2 minutes by the worker supervisor. A channel
+ * that is off ends its waiting messages with that reason, so switching it on later does not
+ * send months-old news. Two calls at once are fine: a row is claimed by one of them.
  *
- * Idempotent: the outbox idempotency key (notify.push:<notificationId>) dedups
- * re-enqueues; a claimed-and-sent row is never re-sent. Dark: no-op unless
- * WEB_PUSH_ENABLED=true + VAPID keys present. Auth: Bearer CRON_SECRET.
+ * Auth: Bearer CRON_SECRET.
  */
 import { timingSafeEqual } from "node:crypto";
 
 import { NextResponse } from "next/server";
-import { eq } from "drizzle-orm";
-import webpush from "web-push";
 
-import { db } from "@/lib/db/client";
-import { chefs } from "@/lib/db/schema";
-import { listActiveSubscriptions, pruneDeadSubscription } from "@/lib/domain/push-subscriptions";
-import { claimPendingBatch, markFailed, markSent } from "@/lib/integrations/outbox";
-import { shouldSendToUser } from "@/lib/integrations/prefs";
 import { env } from "@/lib/env";
-import { sendWhatsAppTemplate, whatsAppConfigured } from "@/lib/whatsapp";
-import type { WaTemplateKey } from "@/lib/whatsapp-templates";
+import { skipWaiting } from "@/lib/integrations/outbox";
+import { drainPush, pushSetup } from "@/lib/integrations/push";
+import { drainWhatsApp, whatsAppSetup } from "@/lib/integrations/whatsapp";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
 export const maxDuration = 120;
 
-type PushPayload = {
-  /** single-recipient (notify.push) */
-  userId?: string;
-  /** fan-out (board.new_post) */
-  userIds?: string[];
-  title: string;
-  body?: string;
-  url?: string;
-  type?: string;
-};
+const CHANNELS = [
+  { provider: "web_push", setup: pushSetup, drain: drainPush },
+  { provider: "whatsapp", setup: whatsAppSetup, drain: drainWhatsApp },
+];
 
 function authorized(req: Request): boolean {
   const secret = env.CRON_SECRET;
@@ -56,98 +42,25 @@ export async function GET(req: Request): Promise<Response> {
   }
   if (!authorized(req)) return new NextResponse("Unauthorized", { status: 401 });
 
-  const webPushOn =
-    process.env.WEB_PUSH_ENABLED === "true" &&
-    Boolean(env.VAPID_PUBLIC_KEY && env.VAPID_PRIVATE_KEY && env.VAPID_SUBJECT);
-  const waOn = process.env.CHEF_WHATSAPP_ENABLED === "true" && whatsAppConfigured();
-  if (!webPushOn && !waOn) {
-    return NextResponse.json({ ok: true, skipped: "disabled" }, { status: 200 });
-  }
-
-  const webPush = { sent: 0, skipped: 0, pruned: 0, failed: 0 };
-  const whatsapp = { sent: 0, skipped: 0, failed: 0 };
-
-  // ----- Web Push -----
-  if (webPushOn) {
-    webpush.setVapidDetails(env.VAPID_SUBJECT!, env.VAPID_PUBLIC_KEY!, env.VAPID_PRIVATE_KEY!);
-    const batch = await claimPendingBatch({ provider: "web_push", limit: 50 });
-    for (const row of batch) {
-      const p = row.payloadJson as PushPayload;
-      // notify.push carries one userId; board.new_post fans out to userIds[].
-      const targets = p.userIds ?? (p.userId ? [p.userId] : []);
-      const json = JSON.stringify({ title: p.title, body: p.body ?? "", url: p.url ?? "/chef", tag: p.type });
-      const eventKey = `push:${p.type ?? "all"}`;
-      let anyAttempt = false;
-      let anyOk = false;
-      for (const uid of targets) {
-        if (!(await shouldSendToUser(uid, eventKey))) continue;
-        const subs = await listActiveSubscriptions(uid);
-        for (const s of subs) {
-          anyAttempt = true;
-          try {
-            await webpush.sendNotification({ endpoint: s.endpoint, keys: { p256dh: s.p256dh, auth: s.auth } }, json);
-            anyOk = true;
-          } catch (err) {
-            const code = (err as { statusCode?: number }).statusCode;
-            if (code === 404 || code === 410) {
-              await pruneDeadSubscription(s.endpoint);
-              webPush.pruned++;
-            }
-          }
-        }
-      }
-      if (anyOk || !anyAttempt) {
-        await markSent(row.id); // delivered, or nobody to deliver to (not a failure)
-        if (anyOk) webPush.sent++;
-        else webPush.skipped++;
-      } else {
-        await markFailed(row.id, "web push: no subscription accepted");
-        webPush.failed++;
-      }
+  const channels: Record<string, unknown> = {};
+  const off: string[] = [];
+  const broken: string[] = [];
+  for (const { provider, setup, drain } of CHANNELS) {
+    const now = setup();
+    if (now.state === "on") {
+      channels[provider] = await drain();
+    } else {
+      channels[provider] = { skipped: await skipWaiting(provider, `Niet verstuurd: ${now.reason}.`) };
+      (now.state === "off" ? off : broken).push(now.reason);
     }
   }
 
-  // ----- WhatsApp (CHEF-15) — high-urgency safety net via sent.dm templates -----
-  if (waOn) {
-    const batch = await claimPendingBatch({ provider: "whatsapp", limit: 50 });
-    for (const row of batch) {
-      const p = row.payloadJson as {
-        userId: string;
-        template: string;
-        params: Record<string, string | number>;
-        type?: string;
-      };
-      if (!(await shouldSendToUser(p.userId, `whatsapp:${p.type ?? "all"}`))) {
-        await markSent(row.id);
-        whatsapp.skipped++;
-        continue;
-      }
-      const [chef] = await db
-        .select({ phone: chefs.phone, whatsappEnabled: chefs.whatsappEnabled })
-        .from(chefs)
-        .where(eq(chefs.userId, p.userId))
-        .limit(1);
-      // No phone, or the OWNER turned WhatsApp off for this chef (CHEF-15 —
-      // owner curates recipients; chefs cannot opt out) → nothing to do.
-      if (!chef?.phone || !chef.whatsappEnabled) {
-        await markSent(row.id);
-        whatsapp.skipped++;
-        continue;
-      }
-      const send = await sendWhatsAppTemplate({
-        key: p.template as WaTemplateKey,
-        to: [chef.phone],
-        params: p.params,
-      });
-      if (send.ok) {
-        await markSent(row.id);
-        whatsapp.sent++;
-      } else {
-        await markFailed(row.id, send.error ?? "whatsapp send failed");
-        whatsapp.failed++;
-      }
-    }
+  if (broken.length > 0) {
+    return NextResponse.json({ ok: false, error: broken.join("; "), channels }, { status: 500 });
   }
-
-  return NextResponse.json({ ok: true, webPush, whatsapp }, { status: 200 });
+  return NextResponse.json({
+    ok: true,
+    ...(off.length === CHANNELS.length ? { skipped: off.join("; ") } : {}),
+    channels,
+  });
 }

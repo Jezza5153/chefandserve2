@@ -8,6 +8,7 @@ import { NotificationsPage } from "@/components/NotificationsPage";
 import { PushOptIn } from "@/components/chef/PushOptIn";
 import { subscribePush } from "@/lib/domain/push-subscriptions";
 import { env } from "@/lib/env";
+import { getLocale } from "@/lib/i18n/server";
 import { getUnreadCount, listRecent, markAllRead, markRead } from "@/lib/integrations";
 import { requireAuth } from "@/lib/permissions";
 
@@ -45,9 +46,10 @@ async function subscribePushAction(sub: {
 
 export default async function ChefNotificationsPage() {
   const session = await requireAuth("/chef/notifications");
-  const [rows, unreadCount] = await Promise.all([
+  const [rows, unreadCount, locale] = await Promise.all([
     listRecent(session.user.id, 50),
     getUnreadCount(session.user.id),
+    getLocale(),
   ]);
   const vapidKey =
     env.WEB_PUSH_ENABLED === "true" && env.NEXT_PUBLIC_VAPID_PUBLIC_KEY
@@ -61,6 +63,7 @@ export default async function ChefNotificationsPage() {
         markReadAction={markReadAction}
         markAllReadAction={markAllReadAction}
         unreadCount={unreadCount}
+        locale={locale}
       />
     </>
   );

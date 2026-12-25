@@ -1,178 +1,228 @@
 /**
- * CHEF-PR9a — chef payment status + vacation estimate (read-only).
+ * What a chef gets, and where it stands. "Te ontvangen" on the first page, the page about money and
+ * the assistant all take it from `getChefPaymentStatus`, so they cannot say two amounts.
  *
- * Two questions every chef asks: "wanneer word ik betaald?" and "hoeveel
- * vakantiegeld heb ik opgebouwd?". Both are derived from the hours trust chain
- * (shiftHours), so there is NO new table and NO mutation — auth IS the lookup.
+ * Every amount is what this chef earns, never what the client pays: hours times rate, with the
+ * surcharges stored at the approval, what the office corrected afterwards, and approved claims.
+ * Without a rate there is no amount: such a shift is counted as unknown, never as nothing.
  *
- * Payment status walks the same state machine the UI already labels
- * (humanStatus / humanNextAction), collapsed into a payout pipeline so the chef
- * sees where each shift's money is. Amounts are the chef's own snapshot rate ×
- * worked minutes (the same computeChefAmountCents the hours form uses) — an
- * INDICATIE, never a loonstrook (the office + payroll confirm the final number).
- *
- * Vacation is an ESTIMATE: vakantiegeld accrues on the gross of finalised hours
- * (admin_approved + exported) at MONEY_ASSUMPTIONS.vacationPct. We don't track
- * payouts yet (no requests table in v1), so it's framed as "opgebouwd, schatting
- * tot payroll bevestigt" — same honesty rule as the Money Explainer.
+ * Holiday pay is an ESTIMATE on hours times rate. Without surcharges: whether those count is up to
+ * the payroll party. We do not know what was paid out before, so it says "schatting".
  */
-import { and, eq, inArray } from "drizzle-orm";
+import { and, asc, eq, inArray, isNull, sql } from "drizzle-orm";
 
-import { db } from "@/lib/db/client";
-import { clients, shiftHours, shifts } from "@/lib/db/schema";
-import { computeChefAmountCents } from "@/lib/hours-labels";
 import { getMoneyAssumptions } from "@/lib/business-settings";
+import { db } from "@/lib/db/client";
+import {
+  chefExpenseClaims,
+  chefInvoiceItems,
+  clients,
+  payrollBatchLines,
+  shiftHourCorrections,
+  shiftHours,
+  shifts,
+} from "@/lib/db/schema";
+import { approvedAmountsOf, correctionsAreTold } from "@/lib/domain/hours-corrections";
+import { computeChefAmountCents } from "@/lib/hours-labels";
 
-/** The payout pipeline buckets, in chain order. */
-export type PaymentStage =
-  | "to_submit" // draft — chef still owes their hours
-  | "awaiting_client" // submitted — waiting on klant signature
-  | "awaiting_office" // client_signed — waiting on Chef & Serve approval
-  | "approved" // admin_approved — green-lit, not yet exported
-  | "paid_out" // exported — handed to payroll
-  | "rejected"; // client_rejected / admin_rejected — needs a fix
+/** Where the money is, in the order of the chain. */
+const STAGES = [
+  /** The chef still owes the hours. */
+  "to_submit",
+  "awaiting_client",
+  "awaiting_office",
+  /** Approved, and not passed on yet: this is "Te ontvangen". */
+  "approved",
+  /** On an invoice of the chef that the office approved. */
+  "invoiced",
+  /** Handed to payroll. */
+  "paid_out",
+  /** The chef has to fix something. */
+  "rejected",
+] as const;
+export type PaymentStage = (typeof STAGES)[number];
 
 export type PaymentLine = {
-  placementId: string;
-  shiftId: string;
+  key: string;
+  /** `correction`: what still changes for hours that were passed on before. */
+  kind: "hours" | "correction" | "claim";
+  /** The page of the hours. Null for a claim. */
+  placementId: string | null;
   company: string | null;
   startsAt: Date;
   workedMinutes: number;
-  amountCents: number;
-  stage: PaymentStage;
+  /** Null: nobody filled in a rate yet. */
+  amountCents: number | null;
 };
 
 export type PaymentBucket = {
   stage: PaymentStage;
-  label: string;
-  /** "wat gebeurt er nu?" next-step line. */
-  nextStep: string;
   count: number;
   amountCents: number;
+  /** How many of them have no amount yet. */
+  unknown: number;
+  /** The newest first. */
   lines: PaymentLine[];
 };
 
 export type ChefPaymentStatus = {
+  /** Only the stages with something in them. */
   buckets: PaymentBucket[];
-  /** Money still on its way to the chef (everything except paid_out + rejected). */
-  inFlightCents: number;
-  paidOutCents: number;
+  /** `earlier`: other work was passed on before, so this is not everything the chef worked for. */
+  toReceive: { amountCents: number; unknown: number; earlier: boolean };
 };
 
-const STAGE_META: Record<PaymentStage, { label: string; nextStep: string; order: number }> = {
-  to_submit: {
-    label: "Nog in te dienen",
-    nextStep: "Dien je uren in zodat de klant kan tekenen.",
-    order: 0,
-  },
-  awaiting_client: {
-    label: "Wacht op handtekening klant",
-    nextStep: "De klant moet je uren tekenen. Duurt het lang? Het kantoor stuurt een herinnering.",
-    order: 1,
-  },
-  awaiting_office: {
-    label: "Wacht op goedkeuring kantoor",
-    nextStep: "Chef & Serve controleert en keurt de getekende uren goed.",
-    order: 2,
-  },
-  approved: {
-    label: "Goedgekeurd — wordt uitbetaald",
-    nextStep: "Je uren zijn goedgekeurd en gaan mee in de eerstvolgende payroll-run.",
-    order: 3,
-  },
-  paid_out: {
-    label: "Doorgezet voor uitbetaling",
-    nextStep: "Doorgegeven aan payroll. De uitbetaaldatum hangt af van de loonrun.",
-    order: 4,
-  },
-  rejected: {
-    label: "Teruggezet — actie nodig",
-    nextStep: "Er klopte iets niet. Pas je uren aan of neem contact op met het kantoor.",
-    order: 5,
-  },
+const STAGE_OF: Record<(typeof shiftHours.$inferSelect)["status"], PaymentStage | null> = {
+  draft: "to_submit",
+  submitted: "awaiting_client",
+  client_signed: "awaiting_office",
+  admin_approved: "approved",
+  exported: "paid_out",
+  client_rejected: "rejected",
+  admin_rejected: "rejected",
+  void: null,
 };
 
-function stageOf(status: string): PaymentStage | null {
-  switch (status) {
-    case "draft":
-      return "to_submit";
-    case "submitted":
-      return "awaiting_client";
-    case "client_signed":
-      return "awaiting_office";
-    case "admin_approved":
-      return "approved";
-    case "exported":
-      return "paid_out";
-    case "client_rejected":
-    case "admin_rejected":
-      return "rejected";
-    case "void":
-    default:
-      return null; // void / unknown → not part of the payout view
-  }
-}
+/** One of `shiftHoursId`, `correctionId` and `expenseClaimId`, in payroll or on an invoice. */
+const passedOn = {
+  toPayroll: sql<boolean>`${payrollBatchLines.id} is not null`,
+  onInvoice: sql<boolean>`${chefInvoiceItems.id} is not null`,
+};
+const passedTo = (row: { toPayroll: boolean; onInvoice: boolean }): PaymentStage =>
+  row.toPayroll ? "paid_out" : row.onInvoice ? "invoiced" : "approved";
 
-/**
- * The chef's payout pipeline: every non-void hours row bucketed by where its
- * money is in the chain, newest shift first within each bucket.
- */
+/** Everything this chef worked for, by where the money is. A shift that lapsed is not in it. */
 export async function getChefPaymentStatus(chefId: string): Promise<ChefPaymentStatus> {
-  const rows = await db
+  const byStage = new Map<PaymentStage, PaymentLine[]>();
+  const add = (stage: PaymentStage, line: PaymentLine) => byStage.set(stage, [...(byStage.get(stage) ?? []), line]);
+
+  const hours = await db
     .select({
+      id: shiftHours.id,
       placementId: shiftHours.placementId,
-      shiftId: shiftHours.shiftId,
       status: shiftHours.status,
       workedMinutes: shiftHours.workedMinutes,
-      chefRateCents: shiftHours.chefRateCents,
+      rateCents: shiftHours.chefRateCents,
       company: clients.companyName,
       startsAt: shifts.startsAt,
+      onInvoice: passedOn.onInvoice,
     })
     .from(shiftHours)
     .innerJoin(shifts, eq(shifts.id, shiftHours.shiftId))
     .leftJoin(clients, eq(clients.id, shiftHours.clientId))
-    .where(eq(shiftHours.chefId, chefId));
+    .leftJoin(chefInvoiceItems, eq(chefInvoiceItems.shiftHoursId, shiftHours.id))
+    .where(eq(shiftHours.chefId, chefId))
+    .orderBy(shifts.startsAt, shiftHours.id);
 
-  const byStage = new Map<PaymentStage, PaymentLine[]>();
-  let inFlightCents = 0;
-  let paidOutCents = 0;
+  const corrections = correctionsAreTold()
+    ? await db
+        .select({
+          id: shiftHourCorrections.id,
+          hoursId: shiftHourCorrections.originalShiftHoursId,
+          deltaCents: sql<number>`coalesce(${shiftHourCorrections.deltaChefAmountCents}, 0)`.mapWith(Number),
+          deltaMinutes: sql<number>`coalesce(${shiftHourCorrections.deltaWorkedMinutes}, 0)`.mapWith(Number),
+          rateCents: shiftHourCorrections.newChefRateCents,
+          ...passedOn,
+        })
+        .from(shiftHourCorrections)
+        .innerJoin(shiftHours, eq(shiftHours.id, shiftHourCorrections.originalShiftHoursId))
+        .leftJoin(
+          payrollBatchLines,
+          and(eq(payrollBatchLines.correctionId, shiftHourCorrections.id), eq(payrollBatchLines.status, "exported")),
+        )
+        .leftJoin(chefInvoiceItems, eq(chefInvoiceItems.correctionId, shiftHourCorrections.id))
+        .where(and(eq(shiftHours.chefId, chefId), eq(shiftHourCorrections.status, "approved")))
+        .orderBy(asc(shiftHourCorrections.createdAt), asc(shiftHourCorrections.id))
+    : [];
 
-  for (const r of rows) {
-    const stage = stageOf(r.status);
-    if (!stage) continue;
-    const amountCents = computeChefAmountCents(r.workedMinutes ?? 0, r.chefRateCents ?? 0);
+  const approved = await approvedAmountsOf(hours.map(({ id }) => id));
+  for (const { id, status, onInvoice, rateCents, ...row } of hours) {
+    const own = STAGE_OF[status];
+    if (!own) continue;
+    const stage = own === "approved" && onInvoice ? "invoiced" : own;
     const line: PaymentLine = {
-      placementId: r.placementId,
-      shiftId: r.shiftId,
-      company: r.company,
-      startsAt: r.startsAt,
-      workedMinutes: r.workedMinutes ?? 0,
-      amountCents,
-      stage,
+      key: id,
+      kind: "hours",
+      ...row,
+      amountCents: rateCents ? approved.get(id)!.chefCents : null,
     };
-    const arr = byStage.get(stage) ?? [];
-    arr.push(line);
-    byStage.set(stage, arr);
-
-    if (stage === "paid_out") paidOutCents += amountCents;
-    else if (stage !== "rejected") inFlightCents += amountCents;
+    let after = 0;
+    for (const c of corrections) {
+      if (c.hoursId !== id) continue;
+      // Hours that went out before keep their amount; what changed since then still has to go out.
+      if (passedTo(c) !== "approved" || stage === "approved") {
+        line.amountCents = line.amountCents === null && !c.rateCents ? null : (line.amountCents ?? 0) + c.deltaCents;
+        line.workedMinutes += c.deltaMinutes;
+      } else {
+        after += c.deltaCents;
+      }
+    }
+    add(stage, line);
+    if (after) add("approved", { ...line, key: `${id}:after`, kind: "correction", amountCents: after });
   }
 
-  const buckets: PaymentBucket[] = [...byStage.entries()]
-    .map(([stage, lines]) => {
-      lines.sort((a, b) => b.startsAt.getTime() - a.startsAt.getTime());
-      return {
-        stage,
-        label: STAGE_META[stage].label,
-        nextStep: STAGE_META[stage].nextStep,
-        count: lines.length,
-        amountCents: lines.reduce((s, l) => s + l.amountCents, 0),
-        lines,
-      };
+  const claims = await db
+    .select({
+      id: chefExpenseClaims.id,
+      amountCents: chefExpenseClaims.amountCents,
+      company: clients.companyName,
+      startsAt: sql<Date>`coalesce(${shifts.startsAt}, ${chefExpenseClaims.createdAt})`.mapWith(shifts.startsAt),
+      ...passedOn,
     })
-    .sort((a, b) => STAGE_META[a.stage].order - STAGE_META[b.stage].order);
+    .from(chefExpenseClaims)
+    .leftJoin(shifts, eq(shifts.id, chefExpenseClaims.shiftId))
+    .leftJoin(clients, eq(clients.id, shifts.clientId))
+    .leftJoin(
+      payrollBatchLines,
+      and(eq(payrollBatchLines.expenseClaimId, chefExpenseClaims.id), eq(payrollBatchLines.status, "exported")),
+    )
+    .leftJoin(chefInvoiceItems, eq(chefInvoiceItems.expenseClaimId, chefExpenseClaims.id))
+    // Paid by hand: the chef has that money.
+    .where(
+      and(
+        eq(chefExpenseClaims.chefId, chefId),
+        eq(chefExpenseClaims.status, "approved"),
+        isNull(chefExpenseClaims.settledOutsideAt),
+      ),
+    )
+    .orderBy(chefExpenseClaims.createdAt, chefExpenseClaims.id);
+  for (const c of claims) {
+    add(passedTo(c), {
+      key: c.id,
+      kind: "claim",
+      placementId: null,
+      company: c.company,
+      startsAt: c.startsAt,
+      workedMinutes: 0,
+      amountCents: c.amountCents,
+    });
+  }
 
-  return { buckets, inFlightCents, paidOutCents };
+  const buckets = STAGES.flatMap((stage): PaymentBucket[] => {
+    const lines = byStage.get(stage);
+    if (!lines) return [];
+    lines.sort((a, b) => b.startsAt.getTime() - a.startsAt.getTime());
+    return [
+      {
+        stage,
+        count: lines.length,
+        amountCents: lines.reduce((sum, l) => sum + (l.amountCents ?? 0), 0),
+        unknown: lines.filter((l) => l.amountCents === null).length,
+        lines,
+      },
+    ];
+  });
+  const { amountCents, unknown } = totalOf(buckets, "approved");
+  return { buckets, toReceive: { amountCents, unknown, earlier: byStage.has("invoiced") || byStage.has("paid_out") } };
+}
+
+/** The buckets of these stages together. */
+export function totalOf(buckets: PaymentBucket[], ...stages: PaymentStage[]): { amountCents: number; unknown: number } {
+  const chosen = buckets.filter((b) => stages.includes(b.stage));
+  return {
+    amountCents: chosen.reduce((sum, b) => sum + b.amountCents, 0),
+    unknown: chosen.reduce((sum, b) => sum + b.unknown, 0),
+  };
 }
 
 export type ChefVacationEstimate = {

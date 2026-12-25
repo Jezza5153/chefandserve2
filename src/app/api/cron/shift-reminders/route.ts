@@ -2,24 +2,28 @@
  * GET /api/cron/shift-reminders — CHEF-PR4 shift-relative reminders.
  *
  * Reminds the chef before a CONFIRMED shift at three tiers: ~24h, ~2h, ~15min.
- * Each tier fires at most once per placement (audit_log breadcrumb idempotency —
- * the document-expiry/hours-reminders idiom, no schema change). We only ever send
+ * Each tier fires at most once per placement and start time (audit_log breadcrumb): a shift that
+ * moves gets its reminders again for the new time. We only ever send
  * the MOST-URGENT due tier, so a late-confirmed shift gets the 2h/start reminder,
- * never a stale 24h one. In-app always; push for the 2h + start tiers.
+ * never a stale 24h one; a tier whose moment has passed is skipped. In-app always; push for the
+ * 2h + start tiers.
  *
- * NOTIFY-ONLY, chef-only. Thin Railway ticker: workers/shift-reminders.ts (every
- * 15 min). Dark-launched: no-op unless SHIFT_REMINDERS_ENABLED=true (worker
- * re-checks the same flag). Auth: Bearer CRON_SECRET (503 without secret, 401 mismatch).
+ * NOTIFY-ONLY, chef-only. SHIFT_REMINDERS_ENABLED=true runs it as a trial; reminders go out with
+ * SHIFT_REMINDERS_SEND=true as well (`runReminders`). `?dryRun=1` shows the trial without any flag.
+ * Auth: Bearer CRON_SECRET (503 without secret, 401 mismatch).
  */
 import { timingSafeEqual } from "node:crypto";
 
 import { NextResponse } from "next/server";
-import { and, eq, gt, inArray, lte } from "drizzle-orm";
+import { and, asc, eq, gt, inArray, isNotNull, lte, sql } from "drizzle-orm";
 
 import { db } from "@/lib/db/client";
 import { auditLog, chefs, clients, placements, shifts } from "@/lib/db/schema";
+import { runReminders } from "@/lib/domain/reminder-run";
+import { amsterdamDayKey, formatDutchTime } from "@/lib/dutch-time";
 import { env } from "@/lib/env";
 import { notifyUser } from "@/lib/integrations/notifications";
+import { formatShiftRole } from "@/lib/labels";
 
 export const dynamic = "force-dynamic";
 export const maxDuration = 60;
@@ -27,12 +31,14 @@ export const maxDuration = 60;
 const AUDIT_ACTION = "placement.shift_reminder";
 
 // Tiers ordered earliest → latest (least → most urgent). `hours` = "fire once we're
-// within this many hours of start". `push` = also send a Web Push.
+// within this many hours of start", `until` = "but no later than this". `push` = also send a Web Push.
 const TIERS = [
-  { key: "24h", hours: 24, push: false },
-  { key: "2h", hours: 2, push: true },
-  { key: "start", hours: 0.25, push: true },
+  { key: "24h", hours: 24, until: 18, push: false },
+  { key: "2h", hours: 2, until: 1, push: true },
+  { key: "start", hours: 0.25, until: 0, push: true },
 ] as const;
+
+const MAX_PER_RUN = 100;
 
 function authorized(req: Request): boolean {
   const secret = env.CRON_SECRET;
@@ -43,26 +49,28 @@ function authorized(req: Request): boolean {
   return a.length === b.length && timingSafeEqual(a, b);
 }
 
-const hhmm = (d: Date): string =>
-  new Intl.DateTimeFormat("nl-NL", {
-    timeZone: "Europe/Amsterdam",
-    hour: "2-digit",
-    minute: "2-digit",
-  }).format(d);
-
 export async function GET(req: Request): Promise<Response> {
   if (!env.CRON_SECRET) {
     return NextResponse.json({ ok: false, error: "CRON_SECRET not configured" }, { status: 503 });
   }
   if (!authorized(req)) return new NextResponse("Unauthorized", { status: 401 });
-  if (process.env.SHIFT_REMINDERS_ENABLED !== "true") {
-    return NextResponse.json({ ok: true, skipped: "disabled" }, { status: 200 });
-  }
 
+  const answer = await runReminders({
+    job: "SHIFT_REMINDERS",
+    req,
+    max: MAX_PER_RUN,
+    find: findDue,
+    describe: (r) => ({ id: r.placementId, chef: r.chefName, melding: messageFor(r) }),
+    send: remind,
+  });
+  return NextResponse.json(answer);
+}
+
+type DueReminder = Awaited<ReturnType<typeof findDue>>["due"][number];
+
+/** Confirmed shifts that enter a tier now and did not get that reminder yet, the first shift first. */
+async function findDue() {
   const now = new Date();
-  const horizon = new Date(now.getTime() + 26 * 60 * 60 * 1000); // a touch past 24h
-
-  // Confirmed placements on shifts starting in the next ~26h (future only).
   const rows = await db
     .select({
       placementId: placements.id,
@@ -79,76 +87,81 @@ export async function GET(req: Request): Promise<Response> {
     .where(
       and(
         eq(placements.status, "confirmed"),
+        isNotNull(chefs.userId),
         gt(shifts.startsAt, now),
-        lte(shifts.startsAt, horizon),
+        lte(shifts.startsAt, new Date(now.getTime() + TIERS[0].hours * 3_600_000)),
       ),
+    )
+    .orderBy(asc(shifts.startsAt));
+
+  const sent = new Set<string>();
+  if (rows.length > 0) {
+    const breadcrumbs = await db
+      .select({
+        placementId: auditLog.resourceId,
+        tier: sql<string>`${auditLog.after}->>'tier'`,
+        startsAt: sql<string | null>`${auditLog.after}->>'startsAt'`,
+      })
+      .from(auditLog)
+      .where(and(eq(auditLog.action, AUDIT_ACTION), inArray(auditLog.resourceId, rows.map((r) => r.placementId))));
+    // Without a start: written before the start was kept. That one counts for every time.
+    for (const b of breadcrumbs) sent.add(`${b.placementId}:${b.tier}:${b.startsAt ?? "any"}`);
+  }
+
+  // The most urgent tier each shift is in.
+  const open = rows
+    .map((r) => {
+      const hoursUntil = (r.startsAt.getTime() - now.getTime()) / 3_600_000;
+      const tier = TIERS.findLast((t) => hoursUntil <= t.hours)!;
+      return { ...r, now, tier, late: hoursUntil < tier.until };
+    })
+    .filter((r) =>
+      [r.startsAt.toISOString(), "any"].every((start) => !sent.has(`${r.placementId}:${r.tier.key}:${start}`)),
     );
+  const due = open.filter((r) => !r.late);
+  return { due, tooOld: open.length - due.length };
+}
 
-  if (rows.length === 0) {
-    return NextResponse.json({ ok: true, candidates: 0, sent: 0 }, { status: 200 });
+function messageFor(r: DueReminder): { title: string; body: string } {
+  const where = r.company ?? "een klant";
+  const when = formatDutchTime(r.startsAt);
+  if (r.tier.key === "24h") {
+    return amsterdamDayKey(r.startsAt) === amsterdamDayKey(r.now)
+      ? { title: `Vandaag: ${where}`, body: `${formatShiftRole(r.role)} om ${when}. Tot straks!` }
+      : { title: `Morgen: ${where}`, body: `${formatShiftRole(r.role)} om ${when}. Tot morgen!` };
   }
+  return r.tier.key === "2h"
+    ? { title: `Over ~2 uur: ${where}`, body: `Je shift start om ${when}. Klaar om te gaan?` }
+    : { title: `Bijna tijd — ${where}`, body: `Start om ${when}. Veel succes!` };
+}
 
-  // Batch-load which tiers already fired for these placements (one query).
-  const ids = rows.map((r) => r.placementId);
-  const breadcrumbs = await db
-    .select({ resourceId: auditLog.resourceId, after: auditLog.after })
-    .from(auditLog)
-    .where(and(eq(auditLog.action, AUDIT_ACTION), inArray(auditLog.resourceId, ids)));
-  const sentByPlacement = new Map<string, Set<string>>();
-  for (const b of breadcrumbs) {
-    if (!b.resourceId) continue;
-    const tier = (b.after as { tier?: string } | null)?.tier;
-    if (!tier) continue;
-    const set = sentByPlacement.get(b.resourceId) ?? new Set<string>();
-    set.add(tier);
-    sentByPlacement.set(b.resourceId, set);
-  }
+async function remind(r: DueReminder): Promise<"sent" | "already" | "failed"> {
+  const start = r.startsAt.toISOString();
+  // Written down first, and only if it is not there yet: two schedulers call this route.
+  const claimed = await db.execute(sql`
+    INSERT INTO audit_log (action, resource, resource_id, after)
+    SELECT ${AUDIT_ACTION}, 'placements', ${r.placementId},
+      jsonb_build_object('tier', ${r.tier.key}::text, 'startsAt', ${start}::text)
+    WHERE NOT EXISTS (
+      SELECT 1 FROM audit_log
+      WHERE action = ${AUDIT_ACTION} AND resource_id = ${r.placementId} AND after->>'tier' = ${r.tier.key}
+        AND coalesce(after->>'startsAt', ${start}) = ${start}
+    )
+    RETURNING id`);
+  const [line] = claimed.rows;
+  if (!line) return "already";
 
-  let sent = 0;
-  for (const r of rows) {
-    if (!r.chefUserId) continue;
-    const hoursUntil = (new Date(r.startsAt).getTime() - now.getTime()) / 3_600_000;
-
-    // Most-urgent tier whose window we've entered (highest index with hoursUntil <= hours).
-    let dueIdx = -1;
-    for (let i = 0; i < TIERS.length; i++) if (hoursUntil <= TIERS[i].hours) dueIdx = i;
-    if (dueIdx === -1) continue; // not within 24h yet
-
-    const tier = TIERS[dueIdx];
-    if (sentByPlacement.get(r.placementId)?.has(tier.key)) continue; // already fired
-
-    const where = r.company ?? "een klant";
-    const when = hhmm(new Date(r.startsAt));
-    const { title, body } =
-      tier.key === "24h"
-        ? { title: `Morgen: ${where}`, body: `${r.role} om ${when}. Tot morgen!` }
-        : tier.key === "2h"
-          ? { title: `Over ~2 uur: ${where}`, body: `Je shift start om ${when}. Klaar om te gaan?` }
-          : { title: `Bijna tijd — ${where}`, body: `Start om ${when}. Veel succes!` };
-
-    const res = await notifyUser({
-      userId: r.chefUserId,
-      type: `shift_reminder_${tier.key}`,
-      title,
-      body,
-      actionUrl: `/chef/shifts/${r.placementId}`,
-      entityType: "placement",
-      entityId: r.placementId,
-      push: tier.push,
-    });
-    if (res.ok) {
-      sent++;
-      await db
-        .insert(auditLog)
-        .values({
-          action: AUDIT_ACTION,
-          resource: "placements",
-          resourceId: r.placementId,
-          after: { tier: tier.key },
-        })
-        .catch(() => {});
-    }
-  }
-
-  return NextResponse.json({ ok: true, candidates: rows.length, sent }, { status: 200 });
+  const res = await notifyUser({
+    userId: r.chefUserId!,
+    type: `shift_reminder_${r.tier.key}`,
+    ...messageFor(r),
+    actionUrl: `/chef/shifts/${r.placementId}`,
+    entityType: "placement",
+    entityId: r.placementId,
+    push: r.tier.push,
+  });
+  if (res.ok) return "sent";
+  // Not told, so not written down: the next run tries again while the moment lasts.
+  await db.delete(auditLog).where(eq(auditLog.id, String(line.id)));
+  return "failed";
 }

@@ -7,6 +7,7 @@
  *
  * Run: npx tsx --env-file=.env.local scripts/smoke-client-health-batch.mts
  */
+import "./lib/test-db.mjs";
 import { isNull } from "drizzle-orm";
 
 const { db } = await import("@/lib/db/client");

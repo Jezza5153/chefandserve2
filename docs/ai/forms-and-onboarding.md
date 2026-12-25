@@ -1,9 +1,8 @@
-# Forms, onboarding, reminders & the planner role
+# Forms, onboarding and reminders
 
-> The native replacement for Jotform chef intake. A two-stage funnel feeds the
-> `chefs` record — the central KPI source — plus a form-builder, a configurable
-> reminders engine, and a `planner` role. Shipped as PR-FB-0…5, PR-PLAN, PR-REM-1/2,
-> PR-AVG, PR-KPI. Migration `0033_long_vision.sql`.
+> How a chef applies and fills in their data, how the office changes those forms, and how the reminders work. The flow
+> with every step: [WORKFLOW.md](../../WORKFLOW.md), §1.1 and §1.16. The assistant only reads what is missing
+> (`onboarding.missing`); it does not fill in a form.
 
 ## The funnel (two stages)
 
@@ -16,13 +15,17 @@ Stage 2  /chef/onboarding (authenticated, form chef-onboarding) → chefs + chef
 
 - **Stage 1** is short + fully admin-editable (all custom fields). It only creates a
   `chef_submissions` row — no sensitive PII. `src/lib/domain/applications.ts`.
+  Converting looks first whether somebody like this is already there. Then nobody is made: the office sees the two next
+  to each other and says whether it is the same person. `src/lib/domain/new-people.ts`.
 - **Stage 2** is the full personal-data form (BSN, IBAN, ID, bank, uploads). It writes the
   chef record. `src/lib/domain/onboarding.ts`.
 
 ## Form-builder data model (`src/lib/db/schema.ts`)
 
-- `forms` (slug, title, audience, status, version) — one row per form. Seeded: `chef-onboarding`,
-  `chef-apply` (`src/lib/db/seed-forms.ts`, `npm run db:seed:forms`).
+- `forms` (slug, title, audience, status, version) — one row per form. `npm run db:seed:forms`
+  (`src/lib/db/seed-forms.ts`) makes `chef-apply` and `chef-onboarding`, and for clients `client-request` (the public
+  request form, `/horeca-personeel-aanvragen` → `client_submissions`) and `client-onboarding` (`clients` and
+  `client_documents`, with its own list `src/lib/forms/client-system-bindings.ts`).
 - `form_sections` (form_id, title, sort_order).
 - `form_fields` (form_id, section_id, **kind** system|custom, **system_key**, type, key, label,
   required, is_visible, is_sensitive, options, validation, document_type).
@@ -47,9 +50,19 @@ and run **both** client- and server-side. File fields resolve to `chef_documents
 
 `bsn_encrypted`, `iban_encrypted`, `id_number_encrypted` on `chefs` are **AES-256-GCM** ciphertext via
 `src/lib/crypto.ts` (`encryptPii`/`decryptPii`, key `PII_ENCRYPTION_KEY`). Never plaintext in the DB,
-never logged, never sent to the client (masked `•••• 1234` echo only). The cipher is the same one
-`src/lib/totp.ts` uses (extracted to `crypto.ts`); each cipher binds to its own key via a static getter
+never logged, never sent to the client (masked `•••• 1234` echo only). `src/lib/totp.ts` uses the
+same cipher; each cipher binds to its own key via a static getter
 so the env ref stays inlinable for the edge bundle.
+
+## Checking documents
+
+What a chef uploads waits for the office on "Documenten te controleren" (`/admin/business/chefs/documenten`). Somebody
+looks at it, approves or refuses it, and writes the reason with a refusal.
+
+- `DOCUMENT_REVIEW_REQUIRED`: only a copy of an ID that the office approved counts as there. Without it a copy counts as
+  soon as it is sent and was not refused.
+- `DOCUMENT_CHEF_MESSAGES_ENABLED`: a chef hears that a document was refused, runs out or has run out. Read by the site and
+  by the worker `document-expiry`, so it has to be set in both places.
 
 ## EAV → KPI contract
 
@@ -76,39 +89,31 @@ columns + document presence; surfaced on Chef 360 (`/admin/business/chefs/[id]`)
 - Worker `workers/reminders.ts` (supervisor cron 06:30 Amsterdam) — dark-launched via
   `REMINDERS_ENABLED` (default off). Admin/planner CRUD at `/admin/business/reminders`.
 
-## Planner role + gating
+## Who may change them
 
-- Seeded role `planner` (`src/lib/db/seed.ts`): chefs + shifts/roster + forms + reminders; NOT
-  clients-write / hours-approval / payroll / system.
-- `requireAnyRole(["owner","planner"])` (`src/lib/permissions.ts`) gates chef/shift/roster/template/
-  inbox/forms/reminders surfaces. Super_admins assign roles on `/admin/system/users/[id]` (bumps
-  `permissionsVersion` so the JWT refreshes; refuses to remove the last super_admin).
+Forms need `forms.read` and `forms.write`, reminders `reminders.read` and `reminders.write`. The owner and the planner
+have those (`src/lib/rbac/catalog.ts`). A super_admin gives somebody a role on `/admin/system/users/[id]`.
 
 ## AVG / privacy
 
-- Erasure (`privacy-erasure.ts`) nulls every new PII column + deletes `chef_field_values`; documents
-  purged via the existing chef_documents flow.
+- Erasure (`privacy-erasure.ts`) empties these columns and deletes the answers in `chef_field_values` and the documents.
+  What happens per table is in `src/lib/domain/privacy-register.ts`.
 - Export (`privacy-export.ts`) includes the subject's own onboarding data — the 3 encrypted fields
   **decrypted for the subject** (art. 20), EAV answers (sensitive decrypted) — never to third parties.
-- Consent: Stage-2 submit records `gegevensgebruik_chef_v1` + `verwerking_bijzondere_gegevens_chef_v1`.
-- Full map: `docs/privacy/pii-inventory.md` (§"PR-FB").
+- Consent: sending stage 2 records `gegevensgebruik_chef_v1` + `verwerking_bijzondere_gegevens_chef_v1`.
+- All fields: [pii-inventory.md](../privacy/pii-inventory.md).
 
-## Jotform decommission
+## Jotform
 
-- The chef apply CTA on `/work-with-us` now points to `/sollicitatie` (native). The
-  `site.jotform.chef` constant is unused by our pages.
-- The legacy webhook `POST /api/intake/chef` is left in place as a no-harm receiver (it only writes to
-  `chef_submissions`, same inbox) so a still-configured Jotform integration never 404s. **To fully
-  retire:** disable the chef form in the Jotform dashboard (or remove its webhook URL). The client
-  intake (`site.jotform.client` / `/contact-us`) is intentionally still Jotform — out of scope here.
+The site no longer uses Jotform: its buttons go to our own forms (`site.intake` in `src/lib/site.ts`). The addresses
+`/api/intake/chef` and `/api/intake/client` only take in what a Jotform form sends when it carries the key in
+`JOTFORM_WEBHOOK_SECRET`, in the same inbox. Without that setting they are closed. They can go when somebody has switched
+off those forms in Jotform.
 
-## Deploy checklist
+## What has to be set
 
-1. Merge after the chef/klant/roster branches (migration numbering + `chef_events`).
-2. `npm run db:migrate` (applies `0033`).
-3. `npm run db:seed` (planner role + perms) · `npm run db:seed:forms` (both forms).
-4. Set `PII_ENCRYPTION_KEY` (Vercel + Railway) — `openssl rand -base64 32`. Required before any chef
-   submits onboarding (BSN/IBAN/ID encryption).
-5. Assign the `planner` role to office staff on `/admin/system/users/[id]`.
-6. Verify a birthday rule on `/admin/business/reminders`, then flip `REMINDERS_ENABLED=true` (Railway).
-7. Disable the chef Jotform form once `/sollicitatie` is confirmed live.
+- `PII_ENCRYPTION_KEY` on the site: without it nobody can send in stage 2, because BSN, IBAN and the number of the
+  identity document are stored encrypted.
+- `REMINDERS_ENABLED` for the worker with the reminders, and the two switches for documents above. Whether they are on, is
+  in [MEMORY.md](../../MEMORY.md).
+- `npm run db:seed` for the roles and `npm run db:seed:forms` for the forms, in a new database.

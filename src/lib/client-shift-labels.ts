@@ -17,7 +17,7 @@ export type ClientAllowedAction =
   | "sign_hours" // approve submitted hours
   | "reject_hours" // dispute submitted hours
   | "rate_chef" // leave feedback after approval
-  | "contact"; // contact card available
+  | "contact"; // the page gives the number of the office with it
 
 export type ClientShiftLabel = {
   humanStatus: string;
@@ -25,11 +25,53 @@ export type ClientShiftLabel = {
   allowedActions: ClientAllowedAction[];
 };
 
+/** Live placements first, the furthest along on top. `draft` is missing on purpose: a concept is private. */
+const PLACEMENT_ORDER = ["completed", "confirmed", "accepted", "proposed", "no_show", "cancelled", "rejected"];
+/** Two chefs equally far: show the one who waits for the klant, then the one who is furthest behind. */
+const HOURS_ORDER = [
+  "submitted",
+  "client_rejected",
+  "admin_rejected",
+  "draft",
+  "client_signed",
+  "admin_approved",
+  "exported",
+  "void",
+];
+/** Chefs who no longer work the shift. */
+const ENDED = ["no_show", "cancelled", "rejected"];
+
 /**
- * Inputs are the raw backend statuses. `placementStatus` is the best
- * (most-progressed) placement on the shift; `hoursStatus` is its
- * shift_hours row status if one exists. `hasPlacement=false` means the
- * shift is still open with no chef proposed.
+ * What the klant reads about one shift: the placement that decides it, and the words.
+ * Give every placement its own hours, not the hours of the shift.
+ */
+export function clientShiftStatus<T extends { status: string; hoursStatus?: string | null }>(
+  shiftStatus: string,
+  placements: T[],
+): { best: T | null; label: ClientShiftLabel } {
+  const place = (p: T) =>
+    PLACEMENT_ORDER.indexOf(p.status) * HOURS_ORDER.length +
+    HOURS_ORDER.indexOf(p.hoursStatus ?? "draft");
+  const best =
+    placements
+      .filter((p) => PLACEMENT_ORDER.includes(p.status))
+      .sort((a, b) => place(a) - place(b))[0] ?? null;
+  return {
+    best,
+    label: getClientShiftLabel({
+      shiftStatus,
+      hasPlacement: best !== null,
+      placementStatus: best?.status,
+      hoursStatus: best?.hoursStatus,
+    }),
+  };
+}
+
+/**
+ * Inputs are the raw backend statuses. `placementStatus` is the placement
+ * `clientShiftStatus` picked; `hoursStatus` is its shift_hours row status if
+ * one exists. `hasPlacement=false` means the shift is still open with no chef
+ * proposed.
  */
 export function getClientShiftLabel(args: {
   shiftStatus: string;
@@ -39,8 +81,19 @@ export function getClientShiftLabel(args: {
 }): ClientShiftLabel {
   const { hasPlacement, placementStatus, hoursStatus } = args;
 
-  // Hours lifecycle takes precedence once a chef worked the shift.
-  if (hoursStatus) {
+  if (args.shiftStatus === "cancelled") {
+    return {
+      humanStatus: "Geannuleerd",
+      nextStep: "Deze shift gaat niet door. Toch een chef nodig? Vraag een nieuwe dienst aan.",
+      allowedActions: [],
+    };
+  }
+
+  // Hours lifecycle takes precedence once a chef worked the shift. Hours that a chef who
+  // dropped out never handed in say nothing.
+  const neverComing =
+    ENDED.includes(placementStatus ?? "") && ["draft", "void"].includes(hoursStatus ?? "");
+  if (hoursStatus && !neverComing) {
     switch (hoursStatus) {
       case "submitted":
         return {
@@ -75,7 +128,7 @@ export function getClientShiftLabel(args: {
       case "exported":
         return {
           humanStatus: "Afgerond",
-          nextStep: "Uitbetaald en gefactureerd.",
+          nextStep: "De uren zijn verwerkt. Je hoeft niets meer te doen.",
           allowedActions: ["rate_chef"],
         };
       case "draft":
@@ -83,6 +136,12 @@ export function getClientShiftLabel(args: {
         return {
           humanStatus: "Uren nog niet ingediend",
           nextStep: "De chef vult de uren in na de shift.",
+          allowedActions: ["contact"],
+        };
+      case "void":
+        return {
+          humanStatus: "Uren vervallen",
+          nextStep: "Je hoeft voor deze shift niets te tekenen.",
           allowedActions: ["contact"],
         };
     }
@@ -111,9 +170,9 @@ export function getClientShiftLabel(args: {
         };
       case "cancelled":
         return {
-          humanStatus: "Geannuleerd",
-          nextStep: "Wij zoeken een nieuwe chef of een vervangend voorstel.",
-          allowedActions: [],
+          humanStatus: "Chef valt uit",
+          nextStep: "Chef & Serve zoekt een andere passende chef.",
+          allowedActions: ["cancel_request"],
         };
       case "rejected":
         return {
@@ -137,19 +196,20 @@ export function getClientShiftLabel(args: {
   }
 
   // No placement — shift still open / being planned.
-  if (args.shiftStatus === "cancelled") {
-    return {
-      humanStatus: "Geannuleerd",
-      nextStep: "Deze shift is geannuleerd.",
-      allowedActions: [],
-    };
-  }
   return {
     humanStatus: "Wacht op planning",
     nextStep: "Chef & Serve zoekt een passende chef voor je.",
     allowedActions: ["cancel_request"],
   };
 }
+
+/** What a klant can ask to change on a shift (`proposed_change.topic`). */
+export const SHIFT_CHANGE_TOPICS: Record<string, string> = {
+  datetime: "Datum of tijd",
+  headcount: "Aantal personen",
+  role: "Rol (bijv. sous-chef → chef de partie)",
+  other: "Iets anders",
+};
 
 /** Convenience: is a given action allowed for a label? */
 export function actionAllowed(

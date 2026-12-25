@@ -4,7 +4,7 @@
  * truncated top error messages only — never stack traces or context blobs (they can contain
  * request data), and resolved errors are reported as resolved.
  */
-import { desc, gt, isNull, max, sql } from "drizzle-orm";
+import { desc, gt, max, sql } from "drizzle-orm";
 
 import { db } from "@/lib/db/client";
 import { chefMetricsDaily, errorLog } from "@/lib/db/schema";

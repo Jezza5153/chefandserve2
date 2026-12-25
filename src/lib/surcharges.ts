@@ -7,14 +7,19 @@
  *
  * WHY THE TIMEZONE WORK. A surcharge window like "00:00–06:00" is a LOCAL clock window,
  * but shifts are stored as instants. Doing the arithmetic in UTC quietly shifts every
- * window by an hour for half the year, and on the two DST nights a shift is 23 or 25 hours
- * long — the October night has two 02:00–03:00 hours and both of them are worked. Splitting
- * the shift into local-day segments first is the only way those hours are paid.
+ * window by an hour for half the year, and on the two DST nights a day is 23 or 25 hours
+ * long — the October night has two 02:00–03:00 hours and both of them are worked. So the
+ * shift is split into Dutch days, and each minute is held against what the clock showed.
  *
  * V1 DOES NOT STACK. Per minute the highest-priority matching rule wins. Cao surcharges are
  * normally alternatives — a Sunday night is paid at the Sunday rate, not Sunday plus night —
  * and a stacking engine nobody asked for is a lot of surface to get wrong.
  */
+
+import { addDaysToKey, getDutchDayRange, weekdayOfKey, type DutchPeriod } from "@/lib/dutch-time";
+
+/** "2026-07-28" for an instant, in Amsterdam. */
+export { amsterdamDayKey as amsterdamDagSleutel } from "@/lib/dutch-time";
 
 export type ToeslagRegel = {
   id: string;
@@ -41,39 +46,8 @@ export type ToeslagUitkomst = {
   chefAmountCents: number;
 };
 
-/** Local wall-clock parts of an instant, in Amsterdam. */
-function amsterdamDelen(t: Date): { jaar: number; maand: number; dag: number; minuutVanDag: number; isoWeekdag: number } {
-  const f = new Intl.DateTimeFormat("en-GB", {
-    timeZone: "Europe/Amsterdam",
-    year: "numeric", month: "2-digit", day: "2-digit",
-    hour: "2-digit", minute: "2-digit", hour12: false,
-    weekday: "short",
-  });
-  const d = Object.fromEntries(f.formatToParts(t).map((p) => [p.type, p.value])) as Record<string, string>;
-  const WEEK: Record<string, number> = { Mon: 1, Tue: 2, Wed: 3, Thu: 4, Fri: 5, Sat: 6, Sun: 7 };
-  const uur = Number(d.hour) % 24; // en-GB renders midnight as 24 in some runtimes
-  return {
-    jaar: Number(d.year),
-    maand: Number(d.month),
-    dag: Number(d.day),
-    minuutVanDag: uur * 60 + Number(d.minute),
-    isoWeekdag: WEEK[d.weekday] ?? 1,
-  };
-}
-
-/** "2026-07-28" for an instant, in Amsterdam. */
-export function amsterdamDagSleutel(t: Date): string {
-  const p = amsterdamDelen(t);
-  return `${p.jaar}-${String(p.maand).padStart(2, "0")}-${String(p.dag).padStart(2, "0")}`;
-}
-
-/**
- * Dutch public holidays for a year, as "YYYY-MM-DD" keys.
- *
- * Easter drives four of them, so it is computed (anonymous Gregorian algorithm) rather
- * than hard-coded — a table would silently go stale and start under-paying.
- */
-export function nlFeestdagen(jaar: number): Set<string> {
+/** Easter Sunday of a year, as a "YYYY-MM-DD" key (anonymous Gregorian algorithm). */
+export function eerstePaasdag(jaar: number): string {
   const a = jaar % 19, b = Math.floor(jaar / 100), c = jaar % 100;
   const d = Math.floor(b / 4), e = b % 4, f = Math.floor((b + 8) / 25);
   const g = Math.floor((b - f + 1) / 3), h = (19 * a + b - d - g + 15) % 30;
@@ -81,16 +55,22 @@ export function nlFeestdagen(jaar: number): Set<string> {
   const m = Math.floor((a + 11 * h + 22 * l) / 451);
   const maand = Math.floor((h + l - 7 * m + 114) / 31);
   const dag = ((h + l - 7 * m + 114) % 31) + 1;
-  const pasen = new Date(Date.UTC(jaar, maand - 1, dag));
+  return new Date(Date.UTC(jaar, maand - 1, dag)).toISOString().slice(0, 10);
+}
 
-  const sleutel = (d0: Date) => d0.toISOString().slice(0, 10);
-  const plus = (n: number) => new Date(pasen.getTime() + n * 86_400_000);
-
+/**
+ * Dutch public holidays for a year, as "YYYY-MM-DD" keys.
+ *
+ * Easter drives three of them, so it is computed rather than hard-coded: a table would
+ * silently go stale and start under-paying.
+ */
+export function nlFeestdagen(jaar: number): Set<string> {
+  const pasen = eerstePaasdag(jaar);
   const dagen = new Set<string>([
     `${jaar}-01-01`,                    // Nieuwjaarsdag
-    sleutel(plus(1)),                   // Tweede Paasdag
-    sleutel(plus(39)),                  // Hemelvaartsdag
-    sleutel(plus(50)),                  // Tweede Pinksterdag
+    addDaysToKey(pasen, 1),             // Tweede Paasdag
+    addDaysToKey(pasen, 39),            // Hemelvaartsdag
+    addDaysToKey(pasen, 50),            // Tweede Pinksterdag
     `${jaar}-12-25`,
     `${jaar}-12-26`,
   ]);
@@ -102,37 +82,37 @@ export function nlFeestdagen(jaar: number): Set<string> {
   return dagen;
 }
 
-type Segment = { vanMs: number; totMs: number; dagSleutel: string; isoWeekdag: number; startMinuut: number };
+type Segment = { vanMs: number; totMs: number; dag: DutchPeriod; dagSleutel: string; isoWeekdag: number };
 
-/**
- * Split a worked span into segments that each sit inside one local day.
- *
- * Walks forward from the start, cutting at every local midnight. Because each cut is
- * recomputed from the actual local parts, a DST jump lands where it really is instead of
- * where a fixed 24-hour step would put it.
- */
+/** Split a worked span into segments that each sit inside one Dutch day, of 23, 24 or 25 hours. */
 export function lokaleSegmenten(van: Date, tot: Date): Segment[] {
   const uit: Segment[] = [];
   let cursor = van.getTime();
   const eind = tot.getTime();
-  let bewaking = 0;
-
-  while (cursor < eind && bewaking++ < 400) {
-    const p = amsterdamDelen(new Date(cursor));
-    // Minutes left until local midnight — from the local clock, so DST is included.
-    const totMiddernacht = (1440 - p.minuutVanDag) * 60_000;
-    const segEind = Math.min(cursor + totMiddernacht, eind);
+  while (cursor < eind) {
+    const dag = getDutchDayRange(new Date(cursor));
+    const segEind = Math.min(dag.endUtc.getTime(), eind);
     uit.push({
       vanMs: cursor,
       totMs: segEind,
-      dagSleutel: `${p.jaar}-${String(p.maand).padStart(2, "0")}-${String(p.dag).padStart(2, "0")}`,
-      isoWeekdag: p.isoWeekdag,
-      startMinuut: p.minuutVanDag,
+      dag,
+      dagSleutel: dag.startKey,
+      isoWeekdag: weekdayOfKey(dag.startKey) || 7,
     });
-    if (segEind <= cursor) break; // paranoia: never loop on a zero-length segment
     cursor = segEind;
   }
   return uit;
+}
+
+/**
+ * What the clock shows at this moment of the day, in minutes since 00:00. In the two nights it
+ * changes, that happens at 01:00 UTC; after that it is an hour ahead of, or behind, the time
+ * that has passed since midnight.
+ */
+function minuutOpDeKlok(ms: number, dag: DutchPeriod): number {
+  const verstreken = Math.floor((ms - dag.startUtc.getTime()) / 60_000);
+  const verzet = 1440 - (dag.endUtc.getTime() - dag.startUtc.getTime()) / 60_000;
+  return ms < Date.parse(`${dag.startKey}T01:00:00Z`) ? verstreken : verstreken + verzet;
 }
 
 /** Does this rule cover the given local minute of the given local day? */
@@ -165,6 +145,9 @@ export type BerekenInvoer = {
   regels: ToeslagRegel[];
 };
 
+/** 1250 is "12,5%". */
+export const percentTekst = (bps: number) => `${String(bps / 100).replace(".", ",")}%`;
+
 /**
  * Which rule wins each minute, and what that is worth.
  *
@@ -173,6 +156,9 @@ export type BerekenInvoer = {
  * at the night rate; taking it off the back does the reverse. Proportional is the only
  * split that does not quietly pick a side, and if the cao says otherwise this is the one
  * place to change it.
+ *
+ * Whole minutes first, then the price, so minutes × rate × percentage gives the stored amount.
+ * The rules together never hold more minutes than were paid: the last one gets what is left.
  */
 export function berekenToeslagen(inv: BerekenInvoer): ToeslagUitkomst[] {
   const actief = inv.regels.filter((r) => r.clientPctBps > 0 || r.chefPctBps > 0);
@@ -192,7 +178,7 @@ export function berekenToeslagen(inv: BerekenInvoer): ToeslagUitkomst[] {
   for (const seg of segmenten) {
     const lengte = Math.round((seg.totMs - seg.vanMs) / 60_000);
     for (let i = 0; i < lengte; i++) {
-      const minuutVanDag = (seg.startMinuut + i) % 1440;
+      const minuutVanDag = minuutOpDeKlok(seg.vanMs + i * 60_000, seg.dag);
       let winnaar: ToeslagRegel | null = null;
       for (const r of actief) {
         const spoedMatch = r.kind !== "spoed" || (spoed && inv.leadTimeHours! < (r.leadTimeHours ?? 0));
@@ -208,23 +194,24 @@ export function berekenToeslagen(inv: BerekenInvoer): ToeslagUitkomst[] {
     }
   }
 
-  if (totaalMinuten === 0) return [];
-  const betaaldeFactor = Math.max(0, (totaalMinuten - Math.max(0, inv.pauzeMinuten)) / totaalMinuten);
+  const betaald = Math.max(0, totaalMinuten - Math.max(0, inv.pauzeMinuten));
+  let over = betaald;
 
   return [...perCode.values()]
-    .map(({ regel, minuten }) => {
-      const betaaldeMinuten = minuten * betaaldeFactor;
-      const clientAmountCents = Math.round((betaaldeMinuten / 60) * inv.baseClientRateCents * (regel.clientPctBps / 10_000));
-      const chefAmountCents = Math.round((betaaldeMinuten / 60) * inv.baseChefRateCents * (regel.chefPctBps / 10_000));
+    .map(({ regel, minuten: gewerkt }) => {
+      const minuten = Math.min(Math.round((gewerkt * betaald) / totaalMinuten), over);
+      over -= minuten;
+      // One division, at the end: half a cent stays exactly half a cent and rounds up.
+      const bedrag = (tarief: number, pctBps: number) => Math.round((minuten * tarief * pctBps) / 600_000);
       return {
         regelId: regel.id,
         code: regel.code,
         label: regel.label,
-        minuten: Math.round(betaaldeMinuten),
+        minuten,
         clientPctBps: regel.clientPctBps,
         chefPctBps: regel.chefPctBps,
-        clientAmountCents,
-        chefAmountCents,
+        clientAmountCents: bedrag(inv.baseClientRateCents, regel.clientPctBps),
+        chefAmountCents: bedrag(inv.baseChefRateCents, regel.chefPctBps),
       };
     })
     .filter((u) => u.clientAmountCents !== 0 || u.chefAmountCents !== 0)

@@ -1,7 +1,7 @@
 /**
- * "Maarten's brein" — PR-INTEL. The judgment layer about a klant: the six fields
- * worth more than 100 form inputs, because they're what Maarten knows and the AI
- * reasons over. INTERNAL-ONLY (never chef/klant-facing). Filled by Maarten here,
+ * "Wat kantoor weet" — PR-INTEL. The judgment layer about a klant: the six fields
+ * worth more than 100 form inputs, because they're what the owner knows and the AI
+ * reasons over. INTERNAL-ONLY (never chef/klant-facing). Filled by the owner here,
  * or later auto-suggested by the AI from his brain-dump. Professional language is
  * nudged by the hints — "geeft echt om rust", never "zeurt".
  */
@@ -26,7 +26,7 @@ export function KlantBreinCard({
 }) {
   return (
     <section className="rounded-lg border border-ink-200 bg-white p-5">
-      <h2 className="font-serif text-lg text-ink-900">Maarten&rsquo;s brein</h2>
+      <h2 className="font-serif text-lg text-ink-900">Wat kantoor weet</h2>
       <p className="mt-1 text-xs text-ink-500">
         Intern — wat je over deze klant weet, zodat jij én de AI sneller en slimmer
         plaatsen. Professionele taal: <em>&ldquo;geeft echt om rust&rdquo;</em>,

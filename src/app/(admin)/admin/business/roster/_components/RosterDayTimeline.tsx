@@ -13,6 +13,7 @@ import Link from "next/link";
 
 import type { DayHotel, SlotStatus } from "@/lib/domain/roster-intel";
 import { dayToneOf, type DayTone } from "@/lib/domain/roster-intel";
+import { formatDutchTime } from "@/lib/dutch-time";
 
 const RAIL = 200;
 const ADDCOL = 40;
@@ -45,13 +46,8 @@ const PILL: Record<DayTone, { label: string; dot: string; text: string }> = {
 };
 
 function amsHourFloat(d: Date | string): number {
-  const parts = new Intl.DateTimeFormat("en-GB", { timeZone: "Europe/Amsterdam", hour: "2-digit", minute: "2-digit", hourCycle: "h23" }).formatToParts(d instanceof Date ? d : new Date(d));
-  const h = Number(parts.find((p) => p.type === "hour")?.value ?? 0);
-  const m = Number(parts.find((p) => p.type === "minute")?.value ?? 0);
+  const [h, m] = formatDutchTime(d).split(":").map(Number);
   return h + m / 60;
-}
-function hhmm(d: Date | string): string {
-  return new Intl.DateTimeFormat("nl-NL", { timeZone: "Europe/Amsterdam", hour: "2-digit", minute: "2-digit", hourCycle: "h23" }).format(d instanceof Date ? d : new Date(d));
 }
 function shortName(full: string): string {
   const p = full.trim().split(/\s+/);
@@ -93,8 +89,8 @@ function barsForHotel(hotel: DayHotel, slotsByShift: Record<string, Array<{ name
     const start = amsHourFloat(s.row.startsAt);
     const rawEnd = amsHourFloat(s.row.endsAt);
     const end = rawEnd <= start ? rawEnd + 24 : rawEnd; // overnight unwrap
-    const startLabel = hhmm(s.row.startsAt);
-    const endLabel = hhmm(s.row.endsAt);
+    const startLabel = formatDutchTime(s.row.startsAt);
+    const endLabel = formatDutchTime(s.row.endsAt);
     const filled = slotsByShift[s.row.id] ?? [];
     const empty = s.fill.confirmed === 0;
     for (const slot of filled) {

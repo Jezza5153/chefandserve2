@@ -16,6 +16,7 @@
  *
  *   npx tsx --env-file=.env.local scripts/smoke-chefs-find.ts
  */
+import "./lib/test-db.mjs";
 import { findChefs, type FindChefsInput } from "@/lib/ai/read-model/directory";
 
 let pass = 0;

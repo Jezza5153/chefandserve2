@@ -5,6 +5,7 @@
  */
 import { z } from "zod";
 
+import { clientIdField } from "@/lib/ai/tools/fields";
 import { defineTool } from "@/lib/ai/tools/registry";
 import { clientHistory, clientReachability } from "@/lib/ai/read-model/clients";
 import { clientMyTemplates } from "@/lib/ai/read-model/client-self";
@@ -14,10 +15,10 @@ export const clientsHistory = defineTool({
   name: "clients.history",
   title: "Klant-overzicht (360)",
   description:
-    "Het volledige beeld van één klant: diensten (totaal/afgerond/open/komend), bezettingsgraad, gewerkte uren, besteed bedrag + marge (EUR), vaste vs losse chefs + top-chefs, gegeven beoordelingen, en aftekensnelheid + uren die nog op hun handtekening wachten. Alleen echte cijfers. Gebruik clients.find voor het clientId.",
+    "Eén klant in cijfers: diensten (totaal, afgerond, open, komend), bezetting, gewerkte uren, omzet (wat de klant betaalt) en tariefmarge in euro, vaste en losse chefs met de top, gegeven beoordelingen, en hoe snel ze uren aftekenen. Voor 'hoeveel besteedt klant X / welke chefs werken er / wat verdienen we aan ze'. Niet voor het korte oordeel (clients.health) of wat er over de klant genoteerd is (clients.dossier).",
   risk: "read",
   permission: { resource: "clients", action: "read" },
-  input: z.object({ clientId: z.string().min(1, "clientId is verplicht") }),
+  input: z.object({ clientId: clientIdField }),
   run: async (input) => {
     const data = await clientHistory(input.clientId);
     if (!data) throw new Error("deze klant bestaat niet (meer)");
@@ -34,16 +35,16 @@ export const clientsHealth = defineTool({
   name: "clients.health",
   title: "Is dit een goede klant? (verdict)",
   description:
-    "Een glanceable 'goede klant?'-oordeel voor één klant: sterk / goed / vraagt aandacht, met sterke punten (volume, marge, vaste chefs, snel tekenen) en aandachtspunten (negatieve marge, openstaande handtekeningen, traag tekenen, geen nieuwe diensten, geen feedback). Gebruik clients.find voor het clientId. Read-only.",
+    "Een kort oordeel over één klant: sterk, goed of vraagt aandacht, met de sterke punten (volume, tariefmarge, vaste chefs, snel tekenen) en de aandachtspunten (negatieve tariefmarge, openstaande handtekeningen, geen nieuwe diensten, geen feedback). Voor 'is dit een goede klant'. Niet voor de cijfers zelf (clients.history) of een lijst van klanten die geld kosten (clients.loss_making).",
   risk: "read",
   permission: { resource: "clients", action: "read" },
-  input: z.object({ clientId: z.string().min(1, "clientId is verplicht") }),
+  input: z.object({ clientId: clientIdField }),
   run: async (input) => {
     const data = await getClientHealth(input.clientId);
     if (!data) throw new Error("deze klant bestaat niet (meer)");
     const v = data.verdict;
     return {
-      data: { verdict: v, signals: { completedShifts: data.summary.completedShifts, marginCents: data.summary.marginCents, pendingSignoff: data.summary.pendingSignoff } },
+      data: { verdict: v, signals: { completedShifts: data.summary.completedShifts, tariefmargeEur: Math.round(data.summary.marginCents / 100), pendingSignoff: data.summary.pendingSignoff } },
       summary:
         `${v.headline}. ${v.summary}` +
         (v.watchpoints.length ? ` Aandacht: ${v.watchpoints.join("; ")}.` : "") +
@@ -56,10 +57,10 @@ export const clientsReachability = defineTool({
   name: "clients.reachability",
   title: "Bereikbaarheid van een klant",
   description:
-    "Hoe je een klant kunt bereiken: portaal-account (in-app), web push, en e-mail — als booleans, plus het AANTAL e-mailontvangers waar een algemene mail bij uitkomt (opt-outs meegerekend) en of er een apart factuuradres bekend is. Voor 'krijgt klant X wel mijn mails / hoe bereik ik ze?'. Read-only; geeft GÉÉN e-mailadressen of telefoonnummer terug. Gebruik clients.find voor het clientId.",
+    "Langs welke wegen één klant te bereiken is: portaal, pushbericht en e-mail, elk ja of nee, met het AANTAL adressen waar een algemene mail aankomt en of er een apart factuuradres is. Ook welke mails niet naar deze klant gaan en waarom (zelf uitgezet, geen adres, staat uit voor iedereen) en wat terugkwam. Voor 'krijgt klant X mijn mails wel / waarom kreeg klant X geen mail'. Geeft geen e-mailadressen of telefoonnummer. Niet voor wanneer we ze voor het laatst spraken (contacts.timeline) of of één mail is aangekomen (email.status).",
   risk: "read",
   permission: { resource: "clients", action: "read" },
-  input: z.object({ clientId: z.string().min(1, "clientId is verplicht") }),
+  input: z.object({ clientId: clientIdField }),
   run: async (input) => {
     const r = await clientReachability(input.clientId);
     if (!r) throw new Error("deze klant bestaat niet (meer)");
@@ -67,7 +68,9 @@ export const clientsReachability = defineTool({
       [r.portalAccess && "portaal", r.push && "push", r.email && `e-mail (${r.emailRecipientCount})`]
         .filter(Boolean)
         .join(", ") || "geen kanaal";
-    return { data: r, summary: `${r.client.name} bereikbaar via: ${channels}.` };
+    const missed = r.nietVerstuurd.map(({ mail, waarom }) => `${mail} (${waarom})`).join("; ");
+    const back = r.nietAangekomen.length > 0 ? ` ⚠ ${r.nietAangekomen.length} mail(s) niet aangekomen, de laatste: ${r.nietAangekomen[0]!.mail}.` : "";
+    return { data: r, summary: `${r.client.name} bereikbaar via: ${channels}.${missed && ` Gaat niet: ${missed}.`}${back}` };
   },
 });
 
@@ -75,10 +78,10 @@ export const clientsShiftTemplates = defineTool({
   name: "clients.shift_templates",
   title: "Vaste diensten van een klant",
   description:
-    "De actieve vaste/terugkerende diensten (templates) van één klant: rol, aantal en het patroon (welke dag + tijden). Voor 'welke vaste shifts heeft klant X / wat staat er standaard ingepland?'. Read-only. Gebruik clients.find voor het clientId.",
+    "De vaste diensten van één klant die steeds terugkomen: rol, aantal, welke dag en welke tijden. Voor 'welke vaste diensten heeft klant X'. Niet voor diensten die al op een datum gepland staan (shifts.find).",
   risk: "read",
   permission: { resource: "clients", action: "read" },
-  input: z.object({ clientId: z.string().min(1, "clientId is verplicht") }),
+  input: z.object({ clientId: clientIdField }),
   run: async (input) => {
     const { templates } = await clientMyTemplates(input.clientId);
     const summary =

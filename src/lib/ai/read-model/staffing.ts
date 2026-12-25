@@ -6,19 +6,27 @@
  */
 import { and, desc, eq, inArray, isNull, sql } from "drizzle-orm";
 
+import { chefsOfPlacements, clientsOfShifts } from "@/lib/ai/read-model/ids";
 import { db } from "@/lib/db/client";
 import { chefAvailability, chefs, clients, placements, shifts } from "@/lib/db/schema";
+import { countFacts, type By } from "@/lib/domain/facts";
+import { matchVerdict } from "@/lib/domain/match-verdict";
 import {
-  findMatchesForShift,
+  factsAdjust,
+  rankChefsForShift,
+  fitsLevel,
   scoreChefForShift,
   type MatchResult,
 } from "@/lib/domain/matching";
-import { getPlannerCockpit } from "@/lib/domain/planner-intel";
+import { checkPlacement, officeVerdict, rulesInWords } from "@/lib/domain/placement-guard";
+import { getPlannerCockpit, type UrgentShift } from "@/lib/domain/planner-intel";
 import { estimateMargin } from "@/lib/domain/travel";
 import { getMoneyAssumptions } from "@/lib/business-settings";
+import { parseDutchDateTime } from "@/lib/dutch-time";
 import { formatChefRole, formatShiftRole } from "@/lib/labels";
 
-function shapeMatch(m: MatchResult) {
+function shapeMatch(m: Pick<MatchResult, "chef" | "score" | "reasons" | "warnings" | "findings">) {
+  const check = matchVerdict(m);
   return {
     chefId: m.chef.id,
     chefName: m.chef.fullName,
@@ -32,67 +40,81 @@ function shapeMatch(m: MatchResult) {
     phone: m.chef.phone,
     score: m.score,
     reasons: m.reasons,
-    warnings: m.warnings,
+    // The same words as on the screens, each once, the heaviest first.
+    warnings: [...check.blockers.map((b) => `Staat in de weg: ${b}`), ...check.warnings, ...check.remarks],
   };
 }
 
+const shapeOpen = (s: UrgentShift, clientIds: Map<string, string>) => ({
+  shiftId: s.id,
+  clientId: clientIds.get(s.id),
+  client: s.clientName,
+  role: formatShiftRole(s.roleNeeded),
+  startsAt: s.startsAt,
+  headcount: s.headcount,
+  confirmed: s.confirmed,
+  open: s.open,
+  city: s.city,
+});
+
 export async function plannerCockpit(now: Date) {
   const c = await getPlannerCockpit(now);
+  const queues = [...c.toConfirm, ...c.awaitingChef];
+  const [clientIds, chefIds] = await Promise.all([
+    clientsOfShifts([...c.open48h.map((s) => s.id), ...queues.map((p) => p.shiftId), ...c.pendingChangeRequests.map((r) => r.shiftId)]),
+    chefsOfPlacements(queues.map((p) => p.placementId)),
+  ]);
+  const shapeQueued = (p: (typeof queues)[number]) => ({
+    ...p,
+    chefId: chefIds.get(p.placementId),
+    clientId: clientIds.get(p.shiftId),
+    roleNeeded: formatShiftRole(p.roleNeeded),
+  });
+  const topMatches = c.topMatches.map((tm) => ({
+    shift: shapeOpen(tm.shift, clientIds),
+    suggestions: tm.matches.map(shapeMatch),
+    nietMeerBijDezeKlant: tm.keptOut,
+  }));
   return {
     intake: c.intake,
     acceptedUnconfirmed: c.acceptedUnconfirmed,
     open48hSlots: c.open48hSlots,
     open7dCount: c.open7dCount,
-    open48h: c.open48h.map((s) => ({
-      shiftId: s.id,
-      client: s.clientName,
-      role: formatShiftRole(s.roleNeeded),
-      startsAt: s.startsAt,
-      open: s.open,
-      city: s.city,
-    })),
-    // W1: the cockpit now suggests for the top 3 urgent shifts; the tool surfaces them all
-    // (and keeps `topMatch` as the first entry for prompt/back-compat).
-    topMatches: c.topMatches.map((tm) => ({
-      shift: {
-        shiftId: tm.shift.id,
-        client: tm.shift.clientName,
-        role: formatShiftRole(tm.shift.roleNeeded),
-        startsAt: tm.shift.startsAt,
-        open: tm.shift.open,
-      },
-      suggestions: tm.matches.map(shapeMatch),
-    })),
-    topMatch: c.topMatches[0]
-      ? {
-          shift: {
-            shiftId: c.topMatches[0].shift.id,
-            client: c.topMatches[0].shift.clientName,
-            role: formatShiftRole(c.topMatches[0].shift.roleNeeded),
-            startsAt: c.topMatches[0].shift.startsAt,
-            open: c.topMatches[0].shift.open,
-          },
-          suggestions: c.topMatches[0].matches.map(shapeMatch),
-        }
-      : null,
+    open48h: c.open48h.map((s) => shapeOpen(s, clientIds)),
+    topMatches,
     // W1 work-queues — the assistant can now answer "wat moet ik bevestigen / wie is stil?".
     // Humanized like the rest of this read-model: no raw enum labels reach the model.
-    toConfirm: c.toConfirm.map((p) => ({ ...p, roleNeeded: formatShiftRole(p.roleNeeded) })),
-    awaitingChef: c.awaitingChef.map((p) => ({ ...p, roleNeeded: formatShiftRole(p.roleNeeded) })),
+    toConfirm: c.toConfirm.map(shapeQueued),
+    awaitingChef: c.awaitingChef.map(shapeQueued),
     pendingChangeRequests: c.pendingChangeRequests.map((r) => ({
       ...r,
+      clientId: clientIds.get(r.shiftId),
       kind: r.kind === "cancel" ? "annulering" : "wijziging",
     })),
   };
 }
 
-/** null when the shift doesn't exist — findMatchesForShift throws on a missing shift,
+/** null when the shift doesn't exist — rankChefsForShift throws on a missing shift,
  *  so we guard first and let the tool return a clean "dienst bestaat niet" instead. */
-export async function suggestChefsForShift(shiftId: string, limit: number) {
-  const [shift] = await db.select({ id: shifts.id }).from(shifts).where(eq(shifts.id, shiftId)).limit(1);
+/** One chef on one shift: everything that stands in the way, and everything worth knowing. Null: one of them is gone. */
+export async function chefOnShift(shiftId: string, chefId: string) {
+  const [[chef], [shift]] = await Promise.all([
+    db.select({ name: chefs.fullName }).from(chefs).where(eq(chefs.id, chefId)),
+    db.select({ id: shifts.id }).from(shifts).where(eq(shifts.id, shiftId)),
+  ]);
+  if (!chef || !shift) return null;
+  const { blockers, warnings, final } = officeVerdict((await checkPlacement(db, shiftId, [chefId])).get(chefId) ?? [], null);
+  return { chefId, chefName: chef.name, kan: blockers.length === 0, staatInDeWeg: blockers, letOp: warnings, redenHelpt: blockers.length > 0 && !final };
+}
+
+export async function suggestChefsForShift(shiftId: string, limit: number, reader: By) {
+  const [shift] = await db.select({ clientId: shifts.clientId }).from(shifts).where(eq(shifts.id, shiftId)).limit(1);
   if (!shift) return null;
-  const matches = await findMatchesForShift(shiftId, { limit });
-  return matches.map(shapeMatch);
+  const { matches, keptOut } = await rankChefsForShift(shiftId, { limit });
+  // Only how many: what they say was typed by colleagues, and is read with memory.list.
+  const facts = await countFacts(matches.map((m) => m.chef.id), shift.clientId, reader);
+  const shaped = matches.map((m) => ({ ...shapeMatch(m), ...(facts.chefs.has(m.chef.id) && { afspraken: facts.chefs.get(m.chef.id) }) }));
+  return { matches: shaped, aboutClient: facts.client, keptOut: keptOut.map((chef) => ({ chefId: chef.id, chefName: chef.fullName })) };
 }
 
 /** Shift profitability: revenue (client rate) − chef cost over the shift's duration, per
@@ -108,6 +130,7 @@ export async function shiftMargin(shiftId: string) {
       endsAt: shifts.endsAt,
       clientRateCents: shifts.clientRateCents,
       chefRateCents: shifts.chefRateCents,
+      clientId: shifts.clientId,
       companyName: clients.companyName,
     })
     .from(shifts)
@@ -124,6 +147,7 @@ export async function shiftMargin(shiftId: string) {
   const shift = {
     id: s.id,
     role: formatShiftRole(s.roleNeeded),
+    clientId: s.clientId,
     client: s.companyName,
     headcount: s.headcount,
     hoursPerChef: Math.round(hoursPerChef * 10) / 10,
@@ -179,7 +203,7 @@ export async function shiftMargin(shiftId: string) {
  * chefs.match_requirement — rank chefs against a REQUIREMENT, with no shift row.
  *
  * findMatchesForShift(shiftId) was the only scored entry point, so the assistant could
- * only rank chefs for work that already existed in the database. Maarten exploring
+ * only rank chefs for work that already existed in the database. Somebody exploring
  * ("wie kan zaterdag in Rotterdam patisserie?") had no tool at all and fell back to a
  * rating-sorted substring list.
  *
@@ -188,7 +212,7 @@ export async function shiftMargin(shiftId: string) {
  * exact same weights, reasons and warnings the shift path produces.
  *
  * The other half is the near-miss tier. findMatchesForShift discards excluded candidates
- * inside its loop, so "geen passende chefs" dead-ends and Maarten has to guess which
+ * inside its loop, so "geen passende chefs" dead-ends and a planner has to guess which
  * constraint to drop. Here every exclusion is recorded WITH its cause and returned, so the
  * answer can be "0 voldoen aan alles; 3 behalve beschikbaarheid".
  * ========================================================================== */
@@ -204,7 +228,7 @@ export type ChefRequirement = {
   languageRequired?: string;
   maxRateCents?: number;
   skillTags?: string[];
-  /** Applies this klant's favourite/blocked lists and their venue coordinates. */
+  /** Applies this klant's favourite/blocked lists, what the office agreed about it and their venue coordinates. */
   clientId?: string;
   limit?: number;
 };
@@ -214,6 +238,7 @@ export type NearMiss = { chefId: string; chefName: string; blockedBy: string };
 
 const REASON_LABEL: Record<string, string> = {
   vakniveau: "verkeerd vakniveau",
+  noLevel: "geen vakniveau ingevuld",
   city: "woont niet in de gevraagde plaats",
   skills: "mist de gevraagde vaardigheid",
   availability: "die dag geblokkeerd",
@@ -264,7 +289,8 @@ export async function matchChefsToRequirement(req: ChefRequirement): Promise<{
   const candidates = await db
     .select()
     .from(chefs)
-    .where(and(isNull(chefs.deletedAt), sql`${chefs.status} in ('active', 'onboarding')`));
+    .where(and(isNull(chefs.deletedAt), sql`${chefs.status} in ('active', 'onboarding')`))
+    .orderBy(chefs.fullName, chefs.id);
   if (candidates.length === 0) {
     return { matches: [], nearMisses: [], notes: ["Er zijn geen inzetbare chefs in het bestand."] };
   }
@@ -272,6 +298,7 @@ export async function matchChefsToRequirement(req: ChefRequirement): Promise<{
   // Availability + double-booking only mean anything once we know the day.
   const blockedSet = new Set<string>();
   const conflictSet = new Set<string>();
+  const conceptSet = new Set<string>();
   const day = req.date?.slice(0, 10);
   if (day && /^\d{4}-\d{2}-\d{2}$/.test(day)) {
     const blocked = await db
@@ -280,19 +307,20 @@ export async function matchChefsToRequirement(req: ChefRequirement): Promise<{
       .where(and(sql`${chefAvailability.date} = ${day}::date`, eq(chefAvailability.available, false)));
     for (const r of blocked) blockedSet.add(r.chefId);
 
-    // Whole-day overlap: we have no clock times on a bare requirement, so any live
-    // placement that day counts as a conflict. Deliberately conservative.
+    // Whole-day overlap: we have no clock times on a bare requirement, so any yes that day
+    // counts as a conflict. Deliberately conservative. A concept is only something to know:
+    // nobody promised that shift yet.
     const conflicts = await db
-      .select({ chefId: placements.chefId })
+      .select({ chefId: placements.chefId, status: placements.status })
       .from(placements)
       .innerJoin(shifts, eq(shifts.id, placements.shiftId))
       .where(
         and(
           inArray(placements.status, ["draft", "accepted", "confirmed"]),
-          sql`${shifts.startsAt}::date = ${day}::date`,
+          sql`(${shifts.startsAt} at time zone 'Europe/Amsterdam')::date = ${day}::date`,
         ),
       );
-    for (const r of conflicts) conflictSet.add(r.chefId);
+    for (const r of conflicts) (r.status === "draft" ? conceptSet : conflictSet).add(r.chefId);
 
     notes.push(
       "Beschikbaarheid sluit alleen chefs uit die die dag zélf geblokkeerd hebben — géén blokkade betekent 'niet bekend', niet 'zeker vrij'.",
@@ -314,17 +342,34 @@ export async function matchChefsToRequirement(req: ChefRequirement): Promise<{
 
   const favourite = new Set(client?.favoriteChefIds ?? []);
   const blockedByKlant = new Set(client?.blockedChefIds ?? []);
+  const rules = req.clientId
+    ? await rulesInWords(db, candidates.map((c) => c.id), [req.clientId], (day && parseDutchDateTime(day, "12:00")) || new Date())
+    : [];
+  const ruleByChef = new Map(rules.map((r) => [r.chefId, r]));
 
   const scored: { chef: (typeof candidates)[number]; score: number; reasons: string[]; warnings: string[] }[] = [];
   const nearMisses: NearMiss[] = [];
+  /** Another trade or no level is not nearly right, so these come after the others. */
+  const wrongLevel: NearMiss[] = [];
 
   for (const chef of candidates) {
+    const miss = (blockedBy: string): NearMiss => ({ chefId: chef.id, chefName: chef.fullName, blockedBy });
     const drop = (why: keyof typeof REASON_LABEL) => {
-      nearMisses.push({ chefId: chef.id, chefName: chef.fullName, blockedBy: REASON_LABEL[why] });
+      nearMisses.push(miss(REASON_LABEL[why]));
     };
 
+    // The same gate as findMatchesForShift.
+    if (!fitsLevel(chef.vakniveau, req.roleNeeded)) {
+      wrongLevel.push(miss(chef.vakniveau ? REASON_LABEL.vakniveau : REASON_LABEL.noLevel));
+      continue;
+    }
     if (blockedByKlant.has(chef.id)) {
-      nearMisses.push({ chefId: chef.id, chefName: chef.fullName, blockedBy: "door deze klant geblokkeerd" });
+      nearMisses.push(miss("door deze klant geblokkeerd"));
+      continue;
+    }
+    const rule = ruleByChef.get(chef.id);
+    if (rule?.effect === "block") {
+      nearMisses.push(miss(rule.named));
       continue;
     }
     if (blockedSet.has(chef.id)) { drop("availability"); continue; }
@@ -361,14 +406,16 @@ export async function matchChefsToRequirement(req: ChefRequirement): Promise<{
     }
 
     const { score, reasons, warnings } = scoreChefForShift(chef, scorable);
-    // score 0 means the vakniveau gate rejected them — same rule findMatchesForShift uses.
-    if (score <= 0) { drop("vakniveau"); continue; }
-
     scored.push({
       chef,
-      score: favourite.has(chef.id) ? Math.min(100, Math.round(score * 1.1)) : score,
-      reasons,
-      warnings: unverified.length ? [...warnings, `Niet te toetsen: ${unverified.join(', ')}`] : warnings,
+      score: factsAdjust(favourite.has(chef.id) ? Math.min(100, Math.round(score * 1.1)) : score, rule),
+      reasons: rule?.effect === "boost" ? [rule.named, ...reasons] : reasons,
+      warnings: [
+        ...(rule?.effect === "penalty" ? [rule.named] : []),
+        ...(conceptSet.has(chef.id) ? ["staat die dag als concept op een andere dienst"] : []),
+        ...warnings,
+        ...(unverified.length ? [`Niet te toetsen: ${unverified.join(', ')}`] : []),
+      ],
     });
   }
 
@@ -379,8 +426,9 @@ export async function matchChefsToRequirement(req: ChefRequirement): Promise<{
   }
 
   return {
-    matches: scored.slice(0, limit).map((m) => shapeMatch({ chef: m.chef, score: m.score, reasons: m.reasons, warnings: m.warnings } as MatchResult)),
-    nearMisses: nearMisses.slice(0, 12),
+    // Without a shift there is nothing to check: what is known about the day stands above.
+    matches: scored.slice(0, limit).map((m) => shapeMatch({ ...m, findings: [] })),
+    nearMisses: [...nearMisses, ...wrongLevel].slice(0, 12),
     notes,
   };
 }

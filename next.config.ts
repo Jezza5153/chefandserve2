@@ -1,5 +1,7 @@
 import type { NextConfig } from "next";
 
+import { redirects } from "./src/lib/seo-redirects";
+
 const nextConfig: NextConfig = {
   reactStrictMode: true,
   poweredByHeader: false,
@@ -15,15 +17,15 @@ const nextConfig: NextConfig = {
       { protocol: "https", hostname: "chefandserve.nl", pathname: "/wp-content/uploads/**" },
     ],
   },
-  // 301 redirects from the old WP site (preserves SEO equity)
+  // Next would first drop the slash at the end of an address and only then look at the
+  // redirects below: two steps for every old address, because WordPress ended them all with
+  // a slash. Here the slash comes last. The price: <Link> no longer drops it for us, so
+  // write internal links without one.
+  skipTrailingSlashRedirect: true,
   async redirects() {
     return [
-      { source: "/blog", destination: "/", permanent: true },
-      { source: "/blog/:path*", destination: "/", permanent: true },
-      { source: "/horecapersoneel-amsterdam", destination: "/horeca-personeel-inhuren", permanent: true },
-      { source: "/tijdelijk-personeel-horeca", destination: "/tijdelijk-horeca-personeel", permanent: true },
-      // Legacy WP /index.php/ paths
-      { source: "/index.php/:path*", destination: "/:path*", permanent: true },
+      ...redirects.map(({ from, to }) => ({ source: from, destination: to, permanent: true })),
+      { source: "/:path+/", destination: "/:path+", permanent: true },
     ];
   },
   async headers() {
@@ -62,6 +64,15 @@ const nextConfig: NextConfig = {
     ].join("; ");
 
     return [
+      {
+        // Only the real address belongs in a search engine. The visited host decides, not a
+        // setting: the test address and the real one are served by the same deployment, and
+        // NEXT_PUBLIC_SITE_URL and VERCEL_ENV are the same on both. Do not block these hosts
+        // in robots.txt as well: a crawler that may not fetch a page never sees this header.
+        source: "/(.*)",
+        missing: [{ type: "host", value: "(www\\.)?chefandserve\\.nl" }],
+        headers: [{ key: "X-Robots-Tag", value: "noindex" }],
+      },
       {
         source: "/(.*)",
         headers: [

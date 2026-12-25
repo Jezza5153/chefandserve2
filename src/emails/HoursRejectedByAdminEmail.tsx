@@ -1,6 +1,8 @@
 import { Heading, Link, Section, Text } from "@react-email/components";
 import * as React from "react";
 
+import { formatShiftDay } from "@/lib/hours-labels";
+
 import { EmailLayout, styles } from "./_layout";
 
 /**
@@ -21,15 +23,11 @@ export function HoursRejectedByAdminEmail({
   recipientRole: "chef" | "klant";
   chefName: string;
   clientName: string;
-  shiftDate: string;
+  shiftDate: Date | string;
   adminNote: string;
   editUrl?: string;
 }): React.ReactElement {
-  const dateLabel = new Date(shiftDate).toLocaleDateString("nl-NL", {
-    weekday: "long",
-    day: "numeric",
-    month: "long",
-  });
+  const dateLabel = formatShiftDay(shiftDate);
 
   const isChef = recipientRole === "chef";
   const preview = isChef

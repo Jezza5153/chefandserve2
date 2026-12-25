@@ -1,14 +1,14 @@
+import Link from "next/link";
+
 import { fieldClass } from "@/components/forms/Fields";
 import type { clientChangeRequests } from "@/lib/db/schema";
+import { requestedTemplateId } from "@/lib/domain/client-changes";
 
 /**
- * Wijzigingsverzoeken — portal-submitted profile/billing change requests with
- * approve/reject. ACTION-BEARING: the `approveClientChange` / `rejectClientChange`
- * server actions stay in clients/[id]/page.tsx (they close over `id` and call the
- * shared `decideClientChange`) and are passed in as props. `clientChangeFieldLabel`
- * is also kept in page.tsx (the decide action uses it for the outcome email) and
- * passed in as a same-name prop. The section markup is relocated verbatim from
- * page.tsx; closures (`pendingChanges`, `decidedChanges`) are now same-name props.
+ * Wijzigingsverzoeken — portal-submitted change requests with approve/reject. The
+ * `approveClientChange` / `rejectClientChange` server actions stay in clients/[id]/page.tsx
+ * (they close over `id`). Company data is applied on approval; a recurring shift is not,
+ * so the card says so before the office decides.
  */
 type ChangeRequest = typeof clientChangeRequests.$inferSelect;
 
@@ -29,8 +29,9 @@ export function ChangeRequestsSection({
     <section className="mt-8 rounded-lg border border-ink-200 bg-white p-6">
       <h2 className="font-serif text-lg text-ink-900">Wijzigingsverzoeken</h2>
       <p className="mt-1 text-sm text-ink-700">
-        Bedrijfs- en facturatiegegevens die de klant via het portaal heeft
-        aangevraagd. Goedkeuren voert de wijziging direct door.
+        Wat de klant via het portaal heeft aangevraagd. Bij bedrijfs- en
+        facturatiegegevens voert goedkeuren de wijziging direct door. Bij een
+        vaste dienst verandert er niets vanzelf.
       </p>
 
       {pendingChanges.length === 0 ? (
@@ -53,14 +54,20 @@ export function ChangeRequestsSection({
                 </span>
               </div>
               <div className="mt-2 grid gap-1 text-sm text-ink-900">
-                <p>
-                  <span className="text-ink-500">Huidig:</span>{" "}
-                  {formatChangeValue(r.currentValue)}
-                </p>
-                <p>
-                  <span className="text-ink-500">Voorgesteld:</span>{" "}
-                  <strong>{formatChangeValue(r.proposedValue)}</strong>
-                </p>
+                {requestedTemplateId(r.field) ? (
+                  <PatternByHand templateId={requestedTemplateId(r.field)!} />
+                ) : (
+                  <>
+                    <p>
+                      <span className="text-ink-500">Huidig:</span>{" "}
+                      {formatChangeValue(r.currentValue)}
+                    </p>
+                    <p>
+                      <span className="text-ink-500">Voorgesteld:</span>{" "}
+                      <strong>{formatChangeValue(r.proposedValue)}</strong>
+                    </p>
+                  </>
+                )}
                 {r.reason ? (
                   <p className="text-xs text-ink-500">
                     Toelichting klant: {r.reason}
@@ -81,7 +88,7 @@ export function ChangeRequestsSection({
                     type="submit"
                     className="rounded-full bg-emerald-600 px-5 py-2 font-ui text-[11px] font-medium uppercase tracking-[0.18em] text-white hover:bg-emerald-700"
                   >
-                    Goedkeuren
+                    {requestedTemplateId(r.field) ? "Akkoord geven" : "Goedkeuren"}
                   </button>
                   <button
                     type="submit"
@@ -109,8 +116,8 @@ export function ChangeRequestsSection({
                 className="flex items-baseline justify-between gap-3 border-b border-ink-200 pb-2"
               >
                 <span className="text-ink-900">
-                  {clientChangeFieldLabel(r.field)} →{" "}
-                  {formatChangeValue(r.proposedValue)}
+                  {clientChangeFieldLabel(r.field)}
+                  {requestedTemplateId(r.field) ? "" : ` → ${formatChangeValue(r.proposedValue)}`}
                 </span>
                 <span
                   className={`shrink-0 rounded-full px-2 py-0.5 font-ui text-[9px] uppercase tracking-wider ${
@@ -119,7 +126,11 @@ export function ChangeRequestsSection({
                       : "bg-bg-gray text-ink-500"
                   }`}
                 >
-                  {r.status === "approved" ? "Doorgevoerd" : "Afgewezen"}
+                  {r.status !== "approved"
+                    ? "Afgewezen"
+                    : requestedTemplateId(r.field)
+                      ? "Akkoord gegeven"
+                      : "Doorgevoerd"}
                 </span>
               </li>
             ))}
@@ -127,6 +138,24 @@ export function ChangeRequestsSection({
         </details>
       ) : null}
     </section>
+  );
+}
+
+/** A pattern cannot be edited, so approving is only an answer to the klant. */
+function PatternByHand({ templateId }: { templateId: string }) {
+  return (
+    <p className="rounded bg-white px-3 py-2 text-xs text-ink-700">
+      Akkoord geven verandert niets aan de vaste dienst. De klant leest: “Akkoord, wij
+      passen het aan.” Dat doe je daarna zelf. Pauzeer het patroon, annuleer de diensten die
+      al klaarstaan en niet meer kloppen, en maak een nieuw patroon. Gaat het om losse
+      datums? Zet die bij het patroon als uitzondering en annuleer de diensten op die datums.{" "}
+      <Link
+        href={`/admin/business/templates/${templateId}`}
+        className="text-burgundy underline-offset-4 hover:underline"
+      >
+        Open het patroon
+      </Link>
+    </p>
   );
 }
 

@@ -6,6 +6,7 @@
  * client-history. Seeds a throwaway chef + client + shifts; self-cleaning.
  */
 
+import "./lib/test-db.mjs";
 import { config } from "dotenv";
 config({ path: ".env.local" });
 

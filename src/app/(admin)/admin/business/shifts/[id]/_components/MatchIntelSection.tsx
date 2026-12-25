@@ -1,11 +1,10 @@
 /**
- * Pair-intel (PR-INTEL-P5) — Maarten's chef×klant memory, captured where a chef
- * and a klant actually co-occur (this dienst). DICTATE: a freeform note + a
- * "klant neemt deze chef weer" verdict → match_intel. Internal-only; never
- * chef/klant-facing. Feeds the AI's `match.intel` tool so the brain can judge a
- * pairing before a voorstel. Mirrors the "Maarten's brein" card pattern.
+ * What the office knows about a chef at one client, written down where the two meet: this shift.
+ * A note and whether the client wants the chef back → match_intel. Only for the office. The
+ * assistant reads it through the tool `match.intel` before it suggests a chef.
  */
 import { fieldClass } from "@/components/forms/Fields";
+import { SubmitButton } from "@/components/forms/SubmitButton";
 
 export type PairChef = { chefId: string; chefName: string };
 export type PairValue = { note: string | null; wouldRehire: boolean | null };
@@ -33,12 +32,12 @@ export function MatchIntelSection({
   return (
     <section className="mt-12 rounded-lg border border-ink-200 bg-white p-6">
       <h2 className="font-serif text-lg text-ink-900">
-        Pair-intel · chef × {clientName}
+        Deze chef bij {clientName}
       </h2>
       <p className="mt-1 text-xs text-ink-500">
-        Intern — wat jij weet over deze chef <em>bij deze klant</em>. Voedt de AI
-        (<code>match.intel</code>) zodat je de bewezen match stuurt. Professionele
-        taal: <em>&ldquo;klant vroeg expliciet naar hem&rdquo;</em>.
+        Alleen voor kantoor: wat weet je over deze chef <em>bij deze klant</em>? De assistent
+        gebruikt het bij het voorstellen van chefs. Schrijf het zoals de chef en de klant het
+        zouden mogen lezen: <em>&ldquo;de klant vroeg zelf naar deze chef&rdquo;</em>.
       </p>
       <div className="mt-4 space-y-4">
         {placedChefs.map((pc) => {
@@ -63,7 +62,7 @@ export function MatchIntelSection({
                   name="note"
                   rows={2}
                   defaultValue={pair?.note ?? ""}
-                  placeholder="bijv. 'klant vroeg expliciet naar hem — rustig, past bij hun gasten'"
+                  placeholder="bijv. 'klant vroeg zelf naar deze chef: rustig, past bij hun gasten'"
                   className={`${fieldClass} placeholder-ink-400`}
                 />
               </label>
@@ -91,12 +90,11 @@ export function MatchIntelSection({
                     </label>
                   );
                 })}
-                <button
-                  type="submit"
+                <SubmitButton
                   className="ml-auto rounded-full bg-burgundy px-5 py-2 font-ui text-[11px] font-medium uppercase tracking-[0.18em] text-white hover:bg-burgundy-900"
                 >
                   Opslaan
-                </button>
+                </SubmitButton>
               </div>
             </form>
           );

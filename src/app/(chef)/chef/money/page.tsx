@@ -48,10 +48,7 @@ export default async function ChefMoneyPage() {
 
       <MoneyCalculator assumptions={assumptions} />
 
-      {/* CHEF-PR8: money FAQ. ChefHelp is shared with the dashboard and not yet
-          localised (deferred to the dashboard i18n pass) → keep the NL title so it
-          matches the still-NL FAQ content rather than showing a half-translated block. */}
-      <ChefHelp topics={["geld", "algemeen"]} title="Vragen over geld" />
+      <ChefHelp topics={["geld", "algemeen"]} />
 
       <p className="text-[11px] leading-relaxed text-ink-400">
         {fill(t.money.assumptionsFooter, { date: assumptions.lastUpdated, source: assumptions.source })}

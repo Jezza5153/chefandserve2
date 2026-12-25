@@ -2,12 +2,8 @@ import type { Metadata } from "next";
 import { Prata, Roboto, Poppins } from "next/font/google";
 import { ChromeShell } from "@/components/ChromeShell";
 import { JsonLd } from "@/components/JsonLd";
-import {
-  buildGraph,
-  organizationNode,
-  personMaartenNode,
-  websiteNode,
-} from "@/lib/schema";
+import { founderNode, organizationNode, websiteNode } from "@/lib/jsonld";
+import { buildGraph } from "@/lib/schema";
 import { site } from "@/lib/site";
 import "./globals.css";
 
@@ -45,40 +41,21 @@ export const metadata: Metadata = {
     "kok inhuren",
     "horeca uitzendbureau amsterdam",
     "payroll horeca",
-    "wet dba 2026",
+    "wet dba",
     "loondienst horeca",
   ],
   authors: [{ name: site.founder.name }],
   creator: site.name,
   publisher: site.name,
-  alternates: {
-    canonical: "/",
-    languages: {
-      "nl-NL": "/",
-      "x-default": "/",
-    },
-  },
+  // Every page inherits this. So no canonical, title, description or address here: a page
+  // without its own would present itself as the home page. Next fills title and description
+  // from the page, and the image from opengraph-image.jpg.
   openGraph: {
     type: "website",
     locale: site.locale,
-    url: site.url,
     siteName: site.name,
-    title: `${site.name} — Premium Horeca Uitzendbureau Amsterdam`,
-    description: site.description,
-    images: [
-      {
-        url: "/images/logo.png",
-        width: 1200,
-        height: 630,
-        alt: site.name,
-      },
-    ],
   },
-  twitter: {
-    card: "summary_large_image",
-    title: `${site.name} — Premium Horeca Uitzendbureau Amsterdam`,
-    description: site.description,
-  },
+  twitter: { card: "summary_large_image" },
   robots: {
     index: true,
     follow: true,
@@ -108,14 +85,14 @@ export default function RootLayout({
   // marketing pages STATICALLY pre-rendered.
   const siteGraph = buildGraph(
     organizationNode(),
-    personMaartenNode(),
+    founderNode(),
     websiteNode(),
   );
 
   return (
     <html
       lang={site.language}
-      className={`${prata.variable} ${roboto.variable} ${poppins.variable}`}
+      className={`${prata.variable} ${roboto.variable} ${poppins.variable} has-[#mobiel-menu[open]]:overflow-hidden`}
     >
       <body className="flex min-h-screen flex-col">
         <ChromeShell jsonLd={<JsonLd data={siteGraph} />}>{children}</ChromeShell>

@@ -38,9 +38,11 @@ const DESTRUCTIVE_WRITE_PREFIXES = [
   // Integration token / webhook-secret / outbox changes.
   // → src/app/(admin)/admin/business/integrations/{page,outbox}
   "/admin/business/integrations",
-  // Future billing / invoicing surfaces — denied preemptively (no route yet).
-  "/admin/business/billing",
+  // Invoices to clients, invoices from chefs, and paying chefs.
   "/admin/business/invoices",
+  "/admin/business/bedrijfsgegevens",
+  "/admin/business/chef-invoices",
+  "/admin/business/betalingen",
   // AVG self-service privacy flows (consent withdrawal, data requests).
   // → src/app/(chef)/chef/privacy/page.tsx, src/app/(client)/client/privacy/page.tsx
   "/chef/privacy",
@@ -54,6 +56,10 @@ const DESTRUCTIVE_WRITE_PREFIXES = [
 const EXPORT_DOWNLOAD_MATCHERS: RegExp[] = [
   // → src/app/(admin)/admin/business/payroll/[id]/export.csv/route.ts
   /\/payroll\/[^/]+\/export\.csv$/,
+  // → src/app/(admin)/admin/business/betalingen/[id]/sepa.xml/route.ts
+  /\/betalingen\/[^/]+\/sepa\.xml$/,
+  // → src/app/(admin)/admin/business/invoices/export.csv/route.ts
+  /\/invoices\/export\.csv$/,
   // → src/app/(admin)/admin/system/privacy-requests/[id]/download/route.ts
   /\/privacy-requests\/[^/]+\/download$/,
 ];

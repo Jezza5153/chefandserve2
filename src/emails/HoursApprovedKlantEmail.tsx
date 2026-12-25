@@ -1,36 +1,37 @@
 import { Heading, Section, Text } from "@react-email/components";
 import * as React from "react";
 
+import { formatShiftDay } from "@/lib/hours-labels";
+
+import { mailEuro, SurchargeRows, surchargeTotal, type SurchargeRow } from "./_amounts";
 import { EmailLayout, styles } from "./_layout";
 
 /**
  * Sent to the client when admin has given the final approval on chef hours
- * for one of their shifts. The invoice follows within 5 working days.
+ * for one of their shifts. When the invoice comes is an open rule: COMPANY_RULES.invoiceMoment.
  */
 export function HoursApprovedKlantEmail({
   recipientName,
   chefName,
   shiftDate,
   workedHoursLabel,
-  clientAmountEur,
+  amountExVatEur,
+  surcharges = [],
 }: {
   recipientName: string;
   chefName: string;
-  shiftDate: string;
+  shiftDate: Date | string;
   workedHoursLabel: string;
-  clientAmountEur: number;
+  /** Everything together, surcharges included. */
+  amountExVatEur: number;
+  surcharges?: SurchargeRow[];
 }): React.ReactElement {
   const firstName = recipientName.split(" ")[0] || "daar";
-  const dateLabel = new Date(shiftDate).toLocaleDateString("nl-NL", {
-    weekday: "long",
-    day: "numeric",
-    month: "long",
-  });
-  const amountLabel = `€${clientAmountEur.toFixed(2).replace(".", ",")}`;
+  const dateLabel = formatShiftDay(shiftDate);
 
   return (
     <EmailLayout
-      preview={`Uren afgerond voor ${dateLabel} — factuur volgt`}
+      preview={`Uren afgerond voor ${dateLabel}`}
     >
       <Heading as="h1" style={styles.h1}>
         Uren zijn afgerond
@@ -53,12 +54,21 @@ export function HoursApprovedKlantEmail({
           {workedHoursLabel}
         </Text>
         <Text style={styles.detailRow}>
-          <span style={styles.detailLabel}>Bedrag</span> {amountLabel}
+          <span style={styles.detailLabel}>Bedrag excl. btw</span>{" "}
+          {mailEuro(amountExVatEur - surchargeTotal(surcharges))}
         </Text>
+        {surcharges.length > 0 ? (
+          <>
+            <SurchargeRows rows={surcharges} label="Toeslag excl. btw" />
+            <Text style={styles.detailRow}>
+              <span style={styles.detailLabel}>Samen excl. btw</span> {mailEuro(amountExVatEur)}
+            </Text>
+          </>
+        ) : null}
       </Section>
 
       <Text style={styles.para}>
-        De factuur volgt binnen 5 werkdagen via de normale route.
+        We factureren de goedgekeurde uren. Je hoeft nu niets te doen.
       </Text>
 
       <Text style={styles.small}>

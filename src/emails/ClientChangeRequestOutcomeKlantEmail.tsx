@@ -6,6 +6,7 @@ import { EmailLayout, styles } from "./_layout";
 /**
  * Sent to the klant when Chef & Serve decides on their shift change-/cancel-
  * request (PR-KLANT-2). Plain Dutch, always ends with a clear next step.
+ * An approved change has been made: `changes` says what, the old and the new.
  */
 export function ClientChangeRequestOutcomeKlantEmail({
   contactName,
@@ -14,6 +15,7 @@ export function ClientChangeRequestOutcomeKlantEmail({
   outcome,
   shiftWhen,
   shiftRole,
+  changes = [],
   decisionNotes,
   shiftUrl,
 }: {
@@ -23,6 +25,8 @@ export function ClientChangeRequestOutcomeKlantEmail({
   outcome: "approved" | "rejected";
   shiftWhen: string;
   shiftRole: string;
+  /** What is different, a sentence each: "Tijd: was …, wordt …." Never a rate. */
+  changes?: string[];
   decisionNotes?: string | null;
   shiftUrl: string;
 }) {
@@ -31,10 +35,7 @@ export function ClientChangeRequestOutcomeKlantEmail({
     : "Geachte heer/mevrouw,";
   const kindWord = kind === "cancel" ? "annulering" : "wijziging";
   const outcomeWord = outcome === "approved" ? "goedgekeurd" : "afgewezen";
-  const headline =
-    outcome === "approved"
-      ? `Je ${kindWord} is doorgevoerd`
-      : `Je ${kindWord} is niet doorgevoerd`;
+  const headline = `Uw ${kindWord} is ${outcome === "approved" ? "" : "niet "}doorgevoerd`;
 
   return (
     <EmailLayout preview={`${headline} — ${shiftWhen}`}>
@@ -44,6 +45,7 @@ export function ClientChangeRequestOutcomeKlantEmail({
       <Text style={styles.lead}>{greeting}</Text>
       <Text style={styles.para}>
         Uw {kindWord}-verzoek voor {companyName} is {outcomeWord}.
+        {outcome === "approved" && kind === "change" ? " De dienst staat nu zoals hieronder." : ""}
       </Text>
 
       <Text style={styles.detailLabel}>Dienst</Text>
@@ -63,13 +65,18 @@ export function ClientChangeRequestOutcomeKlantEmail({
         </Text>
       </Section>
 
+      {changes.map((line) => (
+        <Text key={line} style={styles.para}>
+          {line}
+        </Text>
+      ))}
+
       {decisionNotes ? (
         <Text style={styles.para}>Toelichting: {decisionNotes}</Text>
       ) : null}
 
       <Text style={styles.para}>
-        Bekijk de details in het portaal. Daar ziet u ook wat dit betekent voor
-        de planning.
+        Bekijk de details in het portaal. Daar ziet u ook wat dit betekent voor de planning.
       </Text>
 
       <Text style={styles.para}>

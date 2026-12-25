@@ -15,6 +15,7 @@
  *
  *   npx tsx scripts/smoke-hours-reminders.mts
  */
+import "./lib/test-db.mjs";
 import { config } from "dotenv";
 config({ path: ".env.local" });
 import { execSync } from "node:child_process";

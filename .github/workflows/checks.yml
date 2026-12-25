@@ -1,0 +1,62 @@
+# Runs on every pull request. Needs no secret: tests use invented settings and a Postgres
+# that lives inside the test process (see tests/_support).
+name: checks
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+concurrency:
+  group: checks-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  app:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - run: npm run type-check
+      - run: npm run lint
+      - run: npm test
+      # Invented values in the right shape, for the check in src/lib/env.ts. Nothing connects to them.
+      - run: npm run build
+        env:
+          AUTH_SECRET: ci-dummy-secret-0123456789abcdef0123456789abcdef
+          AUTH_URL: https://ci.example.com
+          DATABASE_URL: postgresql://ci:ci@db.example.com/ci
+          DATABASE_URL_UNPOOLED: postgresql://ci:ci@db.example.com/ci
+          RESEND_API_KEY: re_ci_dummy_key
+          RESEND_FROM_EMAIL: ci@example.com
+          JEZZA_EMAIL: ci-admin@example.com
+          MAARTEN_EMAIL: ci-owner@example.com
+          GINA_EMAIL: ci-owner2@example.com
+          NEXT_PUBLIC_SITE_URL: https://ci.example.com
+          NEXT_PUBLIC_APP_URL: https://ci.example.com
+
+  workers:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: |
+            package-lock.json
+            workers/package-lock.json
+      - run: npm ci
+      - run: npm ci
+        working-directory: workers
+      - run: npx tsc --noEmit
+        working-directory: workers

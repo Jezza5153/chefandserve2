@@ -1,19 +1,12 @@
 /**
- * Notification preferences — PR-CHEF-6.
+ * What somebody does not want to hear: `notification_prefs`, one row per person.
  *
- * V1: every transactional email/notification is always-on. The seam exists
- * via this helper so V2 can ship a /chef/settings + /client/settings UI
- * without changing every call site.
- *
- * Usage at call sites (V2-ready):
- *   if (await shouldSendToUser(userId, 'hours_approved')) {
- *     await sendEmail(...)
- *   }
- *
- * Default behavior with no row: return true (always-on).
+ * The keys: a client's own mails (`CLIENT_NOTIFICATION_PREFS`), `push:<type>` and `whatsapp:<type>`
+ * for the phone, and the events of the office, which `src/lib/notifications.ts` reads itself.
+ * No row, or a key that is not in it: the message is sent.
  */
 
-import { eq } from "drizzle-orm";
+import { eq, sql } from "drizzle-orm";
 
 import { db } from "@/lib/db/client";
 import { notificationPrefs } from "@/lib/db/schema";
@@ -33,23 +26,13 @@ export async function shouldSendToUser(
   return prefs[eventKey] !== false;
 }
 
-export async function setPref(args: {
-  userId: string;
-  eventKey: string;
-  enabled: boolean;
-}): Promise<void> {
-  const [existing] = await db
-    .select({ prefs: notificationPrefs.prefs })
-    .from(notificationPrefs)
-    .where(eq(notificationPrefs.userId, args.userId))
-    .limit(1);
-  const prefs = (existing?.prefs ?? {}) as Record<string, boolean>;
-  prefs[args.eventKey] = args.enabled;
+/** One statement, and only these switches: whatever else is saved at the same moment stays. */
+export async function setPrefs(userId: string, switches: Record<string, boolean>): Promise<void> {
   await db
     .insert(notificationPrefs)
-    .values({ userId: args.userId, prefs: prefs as never })
+    .values({ userId, prefs: switches })
     .onConflictDoUpdate({
       target: notificationPrefs.userId,
-      set: { prefs: prefs as never, updatedAt: new Date() },
+      set: { prefs: sql`${notificationPrefs.prefs} || excluded.prefs`, updatedAt: new Date() },
     });
 }

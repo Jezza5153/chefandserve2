@@ -15,9 +15,14 @@
 
 import { db } from "@/lib/db/client";
 import { clientSubmissions } from "@/lib/db/schema";
+import { keptApart, tellPrivacyAboutReturn } from "@/lib/domain/erased-resubmission";
 import { flattenFields, getPublishedForm } from "@/lib/domain/forms";
+import { confirmLeadToSender, mailOfficeAboutLead, type Lead } from "@/lib/domain/lead-mail";
+import { requestRoleLabel } from "@/lib/domain/request-role";
 import type { FormSubmitValue } from "@/lib/forms/types";
 import { validateForm } from "@/lib/forms/validation";
+import { recipientsForForm } from "@/lib/notifications";
+import { cleanOrigin } from "@/lib/origin";
 
 export const CLIENT_REQUEST_FORM_SLUG = "client-request";
 
@@ -38,6 +43,8 @@ function toHeadcount(v: FormSubmitValue): number | null {
 
 export async function submitClientRequest(args: {
   values: Record<string, FormSubmitValue>;
+  /** Where the visitor came from, as the browser sent it. */
+  origin?: unknown;
 }): Promise<
   | { ok: true; submissionId: string }
   | { ok: false; error: string; fieldErrors?: Record<string, string> }
@@ -64,6 +71,9 @@ export async function submitClientRequest(args: {
           : val;
   }
 
+  const email = str(args.values.email)?.toLowerCase() ?? null;
+  const apart = await keptApart(email);
+
   const [row] = await db
     .insert(clientSubmissions)
     .values({
@@ -72,7 +82,7 @@ export async function submitClientRequest(args: {
       rawPayload: sanitized,
       companyName: str(args.values.company),
       contactName: str(args.values.full_name),
-      email: str(args.values.email)?.toLowerCase() ?? null,
+      email,
       phone: str(args.values.phone),
       roleRequested: str(args.values.role_sought),
       segment: str(args.values.segment),
@@ -80,41 +90,42 @@ export async function submitClientRequest(args: {
       headcount: toHeadcount(args.values.headcount),
       location: str(args.values.city),
       notes: str(args.values.message),
+      origin: cleanOrigin(args.origin),
       status: "new",
+      ...apart,
     })
     .returning({ id: clientSubmissions.id });
 
-  // Best-effort office notification (mirrors the Jotform webhook notify).
-  try {
-    const { recipientsForForm } = await import("@/lib/notifications");
-    const to = await recipientsForForm("client-request", "client_submission_received");
-    if (to.length > 0) {
-      const { sendEmail } = await import("@/lib/email");
-      const { createElement } = await import("react");
-      const company = str(args.values.company) ?? str(args.values.full_name) ?? "onbekend";
-      await sendEmail({
-        to,
-        subject: `🏨 Nieuwe klant-aanvraag: ${company}`,
-        react: createElement(
-          "div",
-          null,
-          createElement("p", null, "Nieuwe aanvraag via /horeca-personeel-aanvragen."),
-          createElement("p", null, `Bedrijf: ${company}`),
-          createElement("p", null, `Contact: ${str(args.values.full_name) ?? "—"}`),
-          createElement("p", null, `E-mail: ${str(args.values.email) ?? "—"}`),
-          createElement("p", null, `Telefoon: ${str(args.values.phone) ?? "—"}`),
-          createElement(
-            "p",
-            null,
-            `Zoekt: ${str(args.values.role_sought) ?? "—"} · ${str(args.values.headcount) ?? "?"} pers.`,
-          ),
-          createElement("p", null, "Bekijk + triageer in de inbox (/admin/business/inbox)."),
-        ),
-      });
-    }
-  } catch {
-    // best-effort — the submission already lives in the inbox
+  // The sender sees the same page as everybody: it does not tell who was erased.
+  if (apart) {
+    await tellPrivacyAboutReturn({ kind: "client", submissionId: row.id, source: "/horeca-personeel-aanvragen" });
+    return { ok: true, submissionId: row.id };
   }
+
+  const fullName = str(args.values.full_name);
+  const company = str(args.values.company) ?? fullName ?? "onbekend";
+  const lead: Lead = {
+    kind: "client",
+    submissionId: row.id,
+    name: company,
+    source: "/horeca-personeel-aanvragen",
+  };
+  await mailOfficeAboutLead({
+    lead,
+    recipients: () => recipientsForForm(CLIENT_REQUEST_FORM_SLUG, "client_submission_received"),
+    subject: `🏨 Nieuwe klant-aanvraag: ${company}`,
+    lines: [
+      "Nieuwe aanvraag via /horeca-personeel-aanvragen.",
+      `Bedrijf: ${company}`,
+      `Contact: ${fullName ?? "—"}`,
+      `E-mail: ${email ?? "—"}`,
+      `Telefoon: ${str(args.values.phone) ?? "—"}`,
+      `Zoekt: ${requestRoleLabel(str(args.values.role_sought))} · ${str(args.values.headcount) ?? "?"} pers.`,
+      "Bekijk + triageer in de inbox (/admin/business/inbox).",
+    ],
+    eventKey: "client_submission_received",
+  });
+  await confirmLeadToSender({ lead, email, fullName });
 
   return { ok: true, submissionId: row.id };
 }

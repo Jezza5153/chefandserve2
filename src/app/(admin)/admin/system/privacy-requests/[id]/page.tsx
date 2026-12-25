@@ -14,7 +14,7 @@ import Link from "next/link";
 import { notFound, redirect } from "next/navigation";
 
 import { db } from "@/lib/db/client";
-import { privacyRequestMessages, privacyRequests, users } from "@/lib/db/schema";
+import { privacyErasureTombstones, privacyRequestMessages, privacyRequests, users } from "@/lib/db/schema";
 import {
   applyCorrection,
   claimPrivacyRequest,
@@ -32,8 +32,10 @@ import {
   previewUserDataExport,
 } from "@/lib/domain/privacy-export";
 import { eraseUserData, previewUserErasure } from "@/lib/domain/privacy-erasure";
-import { resolveSubject } from "@/lib/domain/privacy-subject";
+import { resolveSubject, type DataSubject } from "@/lib/domain/privacy-subject";
+import { formatDutchDay, formatDutchStamp, parseDutchDateTime } from "@/lib/dutch-time";
 import { requirePermission } from "@/lib/permissions";
+import { CORRECTION_FIELD_LABELS, PRIVACY_TYPE_LABELS } from "@/lib/privacy-labels";
 
 export const metadata = { title: "Privacyverzoek" };
 export const dynamic = "force-dynamic";
@@ -45,7 +47,7 @@ const OPEN = ["pending", "in_progress"];
 
 function fmtDate(d: Date | string | null): string {
   if (!d) return "—";
-  return new Date(d).toLocaleDateString("nl-NL", { dateStyle: "long" });
+  return formatDutchDay(d, { dateStyle: "long" });
 }
 
 export default async function PrivacyRequestDetailPage({
@@ -76,15 +78,17 @@ export default async function PrivacyRequestDetailPage({
 
   // Resolve the data subject (drives export / correction / erasure panels).
   const subject = await resolveSubject(r);
-  const subjectName = subject.displayName ?? requesterLabel;
+  const subjectName = nameToConfirm(subject);
   const confirmPhrase = `VERWIJDER ${subjectName}`;
 
   const showExport = r.type === "access" || r.type === "export";
   const showCorrection = r.type === "correction";
   const showErasure = r.type === "deletion";
+  // The data is gone, only files are left: no need to type the name again, and no address to write to.
+  const erasureStarted = showErasure && open && (await isErasureStarted(id));
 
   const exportPreview = showExport && open ? await previewUserDataExport(subject) : null;
-  const erasurePreview = showErasure && open ? await previewUserErasure(subject) : null;
+  const erasurePreview = showErasure && open && !erasureStarted ? await previewUserErasure(subject) : null;
   const correctionTable: CorrectableTable | null =
     subject.kind === "chef" ? "chefs" : subject.kind === "klant" ? "clients" : null;
   const correctionEntityId = subject.kind === "chef" ? subject.chefId : subject.clientId;
@@ -136,10 +140,11 @@ export default async function PrivacyRequestDetailPage({
   async function doExtendSla(formData: FormData) {
     "use server";
     const s = await requirePermission("privacy", "process", "/admin/system/privacy-requests");
-    const dateStr = String(formData.get("newDueDate") ?? "");
+    // The last day still counts.
+    const newDueDate = parseDutchDateTime(String(formData.get("newDueDate") ?? ""), "23:59");
     const reason = String(formData.get("reason") ?? "");
-    if (dateStr && reason.trim()) {
-      await extendSla({ requestId: id, actorId: s.user.id, reason, newDueDate: new Date(dateStr) });
+    if (newDueDate && reason.trim()) {
+      await extendSla({ requestId: id, actorId: s.user.id, reason, newDueDate });
     }
     redirect(`/admin/system/privacy-requests/${id}`);
   }
@@ -193,10 +198,10 @@ export default async function PrivacyRequestDetailPage({
     const fresh = await db.query.privacyRequests.findFirst({ where: eq(privacyRequests.id, id) });
     if (!fresh) notFound();
     const subj = await resolveSubject(fresh);
-    const expected = `VERWIJDER ${subj.displayName ?? "ONBEKEND"}`;
+    const expected = `VERWIJDER ${nameToConfirm(subj)}`;
     const typed = String(formData.get("confirm") ?? "");
     const idConfirmed = formData.get("idconfirm") === "on";
-    if (!idConfirmed || typed !== expected) {
+    if (!(await isErasureStarted(id)) && (!idConfirmed || typed !== expected)) {
       redirect(`/admin/system/privacy-requests/${id}?err=${encodeURIComponent("Bevestiging klopt niet — niets verwijderd.")}`);
     }
     const res = await eraseUserData({
@@ -218,7 +223,7 @@ export default async function PrivacyRequestDetailPage({
       </Link>
       <h1 className="mt-2 font-serif text-3xl text-ink-900">{requesterLabel}</h1>
       <p className="mt-1 text-sm text-ink-700">
-        {TYPE_LABELS[r.type] ?? r.type} · kanaal {r.originalChannel} · status {r.status}
+        verzoek: {PRIVACY_TYPE_LABELS[r.type]} · kanaal {CHANNEL_LABELS[r.originalChannel]} · status {STATUS_LABELS[r.status]}
       </p>
       <p className="mt-1 text-xs text-ink-500">
         Uiterlijk: {fmtDate(r.dueDate)}
@@ -242,7 +247,7 @@ export default async function PrivacyRequestDetailPage({
           Exportpakket gegenereerd. Maak hieronder een tijdelijke downloadlink.
         </p>
       ) : null}
-      {sp.ok === "erased" ? (
+      {sp.ok === "erased" && !open ? (
         <p className="mt-4 rounded border border-emerald-300 bg-emerald-50 px-3 py-2 text-sm text-emerald-800">
           Verwijdering uitgevoerd. Zie de afhandeling hieronder.
         </p>
@@ -298,7 +303,7 @@ export default async function PrivacyRequestDetailPage({
               <li key={m.id} className="rounded border border-ink-200 bg-white px-3 py-2 text-sm">
                 <p className="text-ink-900 whitespace-pre-wrap">{m.body}</p>
                 <p className="mt-1 text-[11px] text-ink-500">
-                  {m.direction} · {m.channel} · {new Date(m.createdAt).toLocaleString("nl-NL")}
+                  {DIRECTION_LABELS[m.direction]} · {CHANNEL_LABELS[m.channel]} · {formatDutchStamp(m.createdAt)}
                 </p>
               </li>
             ))}
@@ -341,7 +346,7 @@ export default async function PrivacyRequestDetailPage({
                     <li className="text-ink-500">Geen gekoppelde gegevens gevonden.</li>
                   ) : (
                     exportPreview.tablesIncluded.map((t) => (
-                      <li key={t}>{t}: {exportPreview.rowCounts[t] ?? 0}</li>
+                      <li key={t}>{exportPreview.labels[t] ?? t}: {exportPreview.rowCounts[t] ?? 0}</li>
                     ))
                   )}
                 </ul>
@@ -351,7 +356,7 @@ export default async function PrivacyRequestDetailPage({
                   <p className={labelCls}>Wordt bewaard (wettelijke plicht)</p>
                   <ul className="list-disc pl-5 text-ink-700">
                     {exportPreview.legalHolds.map((h) => (
-                      <li key={h.entityType}>{h.entityType} ({h.count}) — tot {fmtDate(h.retainUntil)}</li>
+                      <li key={h.entityType}>{h.label} ({h.count}) — tot {fmtDate(h.retainUntil)}</li>
                     ))}
                   </ul>
                 </div>
@@ -415,7 +420,7 @@ export default async function PrivacyRequestDetailPage({
                     <span className={labelCls}>Veld</span>
                     <select name="field" className={inputCls}>
                       {correctableFields(correctionTable).map((f) => (
-                        <option key={f} value={f}>{f}</option>
+                        <option key={f} value={f}>{CORRECTION_FIELD_LABELS[f]}</option>
                       ))}
                     </select>
                   </label>
@@ -436,6 +441,21 @@ export default async function PrivacyRequestDetailPage({
       {/* 3c. Erasure (art. 17) */}
       {showErasure && open ? (
         <Section title="3 · Verwijdering (art. 17)">
+          {erasureStarted ? (
+            <form action={doErase} className="space-y-3 text-sm">
+              <p className="rounded border border-red-300 bg-red-50 px-3 py-2 text-red-800">
+                De gegevens zijn gewist, maar nog niet alle bestanden.
+              </p>
+              <p className="text-xs text-ink-500">{r.decisionNotes}</p>
+              <p className="text-ink-700">
+                Probeer het later opnieuw. Het verzoek blijft open en sluit vanzelf als ook de laatste bestanden weg zijn.
+                Lukt het na een dag nog niet, geef het dan door aan de beheerder.
+              </p>
+              <button type="submit" className="rounded-full bg-red-600 px-5 py-2 font-ui text-[11px] font-medium uppercase tracking-[0.18em] text-white hover:bg-red-700">
+                Opnieuw proberen
+              </button>
+            </form>
+          ) : null}
           {erasurePreview ? (
             <div className="space-y-3 text-sm">
               <div>
@@ -445,9 +465,10 @@ export default async function PrivacyRequestDetailPage({
                     <li className="text-ink-500">Niets gevonden om te verwijderen.</li>
                   ) : (
                     erasurePreview.willErase.map((it) => (
-                      <li key={it.table}>{it.table} ({it.count}) — {it.action}</li>
+                      <li key={it.table}>{it.label} ({it.count}) — {it.action}</li>
                     ))
                   )}
+                  {erasurePreview.documentCount > 0 ? <li>Bestanden in de opslag ({erasurePreview.documentCount}) — verwijderen</li> : null}
                 </ul>
               </div>
               {erasurePreview.willRetain.length > 0 ? (
@@ -455,7 +476,17 @@ export default async function PrivacyRequestDetailPage({
                   <p className={labelCls}>Blijft bewaard (wettelijke plicht)</p>
                   <ul className="list-disc pl-5 text-ink-700">
                     {erasurePreview.willRetain.map((h) => (
-                      <li key={h.entityType}>{h.entityType} ({h.count}) — {h.reason} (tot {fmtDate(h.retainUntil)})</li>
+                      <li key={h.entityType}>{h.label} ({h.count}) — {h.reason} (tot {fmtDate(h.retainUntil)})</li>
+                    ))}
+                  </ul>
+                </div>
+              ) : null}
+              {erasurePreview.alsoKept.length > 0 ? (
+                <div>
+                  <p className={labelCls}>Blijft ook bewaard</p>
+                  <ul className="list-disc pl-5 text-ink-700">
+                    {erasurePreview.alsoKept.map((k) => (
+                      <li key={k.label}>{k.label} — {k.why}</li>
                     ))}
                   </ul>
                 </div>
@@ -466,7 +497,7 @@ export default async function PrivacyRequestDetailPage({
             </div>
           ) : null}
 
-          {!identityVerified ? (
+          {erasureStarted ? null : !identityVerified ? (
             <p className="mt-3 rounded bg-amber-50 px-3 py-2 text-xs text-amber-800">
               Verifieer eerst de identiteit (stap 1) — verwijdering is geblokkeerd.
             </p>
@@ -489,7 +520,7 @@ export default async function PrivacyRequestDetailPage({
       ) : null}
 
       {/* 4. Decision / SLA / withdraw */}
-      {open ? (
+      {erasureStarted ? null : open ? (
         <Section title="4 · Afhandelen">
           {r.status === "pending" ? (
             <form action={doClaim} className="mb-4">
@@ -541,7 +572,7 @@ export default async function PrivacyRequestDetailPage({
       ) : (
         <Section title="Afgesloten">
           <p className="text-sm text-ink-700">
-            Status: {r.status}. {r.decisionNotes ? `Toelichting: ${r.decisionNotes}` : ""}
+            Status: {STATUS_LABELS[r.status]}. {r.decisionNotes ? `Toelichting: ${r.decisionNotes}` : ""}
           </p>
           {r.responseFileKey ? (
             <a
@@ -557,6 +588,17 @@ export default async function PrivacyRequestDetailPage({
   );
 }
 
+const nameToConfirm = (subject: DataSubject) => subject.displayName ?? subject.email ?? "onbekend";
+
+async function isErasureStarted(requestId: string): Promise<boolean> {
+  const [row] = await db
+    .select({ id: privacyErasureTombstones.id })
+    .from(privacyErasureTombstones)
+    .where(eq(privacyErasureTombstones.privacyRequestId, requestId))
+    .limit(1);
+  return row !== undefined;
+}
+
 function Section({ title, children }: { title: string; children: React.ReactNode }) {
   return (
     <section className="mt-6 rounded-lg border border-ink-200 bg-white p-5">
@@ -566,8 +608,15 @@ function Section({ title, children }: { title: string; children: React.ReactNode
   );
 }
 
-const TYPE_LABELS: Record<string, string> = {
-  access: "Inzage", export: "Export", correction: "Correctie", deletion: "Verwijdering", other: "Overig",
+const STATUS_LABELS: Record<string, string> = {
+  pending: "nieuw", in_progress: "in behandeling", fulfilled: "afgehandeld",
+  partially_fulfilled: "deels afgehandeld", rejected: "afgewezen", withdrawn: "ingetrokken",
+};
+const CHANNEL_LABELS: Record<string, string> = {
+  portal: "portaal", email: "e-mail", phone: "telefoon", whatsapp: "WhatsApp", letter: "brief",
+};
+const DIRECTION_LABELS: Record<string, string> = {
+  inbound: "van de aanvrager", outbound: "aan de aanvrager", internal_note: "interne notitie",
 };
 const IDENTITY_LABELS: Record<string, string> = {
   not_started: "Niet gestart", requested: "Bewijs gevraagd", verified: "Geverifieerd", failed: "Mislukt",

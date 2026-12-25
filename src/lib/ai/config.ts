@@ -1,8 +1,11 @@
 /**
- * Runtime configuration accessors for the owner AI assistant. Centralizes the env
- * reads so the rest of the AI code never touches `process.env` directly, and so the
- * "switch it on" surface is a single, obvious file.
+ * The settings of the assistant, read in one place: is it switched on, for whom, which supplier and
+ * model answer, what may a day cost and what runs by itself at night. It only reads; whether a
+ * question can be answered right now is `aiReady()` in read-model/assistant-ready.ts.
+ *
+ * A wrong value here stops the assistant, never the site: `assistantSetupProblem()` names it.
  */
+import { providerOfModel, type AiProvider } from "@/lib/ai/prices";
 import { env } from "@/lib/env";
 
 /** Master switch — true once the assistant surfaces are live. */
@@ -10,67 +13,104 @@ export function aiEnabled(): boolean {
   return env.AI_ENABLED === "true";
 }
 
-/** True once a model key is present (the gate before any LLM call or embedding job). */
-export function aiHasModelKey(): boolean {
-  return Boolean(env.OPENAI_API_KEY);
+/**
+ * What runs by itself at night. Off until the setting says "true". Straight from the process, because
+ * `env` does not know all four of these names.
+ */
+const switchedOn = (name: string) => process.env[name] === "true";
+
+/** Reads new CVs and proposes what goes on the profile (also chefs.enrich_from_cv in the chat). */
+export const cvProfilingEnabled = () => switchedOn("CV_AI_PROFILING_ENABLED");
+/** Proposes what to remember from what an owner typed, and shows those proposals on /admin/assistant. */
+export const memoryMiningEnabled = () => switchedOn("AI_MEMORY_MINING_ENABLED");
+/** Tells the office about shifts that stay open, silent chefs and low ratings. */
+export const watchdogEnabled = () => switchedOn("AI_WATCHDOG_ENABLED");
+/** Fills the open places of the coming week as concepts. */
+export const preplanEnabled = () => switchedOn("AI_PREPLAN_ENABLED");
+
+export type Audience = "owner" | "planner" | "chef" | "client";
+
+/** Who gets the assistant: AI_AUDIENCE, a list such as "owner,planner". Not set: only the owner. */
+export function hasAssistant(audience: Audience | null): boolean {
+  const list = (env.AI_AUDIENCE || "owner").split(",").map((word) => word.trim());
+  return audience !== null && list.includes(audience);
 }
+
+/** Which of the four groups somebody belongs to. The administrator counts as the owner. */
+export function audienceOf(user: { kind: string; roles: readonly string[] }): Audience | null {
+  if (user.kind === "chef" || user.kind === "client") return user.kind;
+  if (user.roles.includes("owner") || user.roles.includes("super_admin")) return "owner";
+  return user.roles.includes("planner") ? "planner" : null;
+}
+
+const PROVIDERS: readonly string[] = ["openai", "anthropic", "fake"] satisfies AiProvider[];
+
+/** The supplier that answers, or null when AI_PROVIDER holds something else. */
+export function aiProvider(): AiProvider | null {
+  const name = env.AI_PROVIDER || "openai";
+  return PROVIDERS.includes(name) ? (name as AiProvider) : null;
+}
+
+export type AiJob = "office" | "portal" | "cv" | "fallback";
 
 /**
- * Chef-facing AI chat (portal AssistantWidget). DEFAULT OFF — chefs get AI help
- * only indirectly (CV-driven profile suggestions + completeness nudges). Gated
- * separately from aiEnabled() so the owner/klant assistant surfaces stay live.
+ * Does Claude look up the tools it seldom needs (AI_TOOL_SEARCH_ENABLED), instead of getting all of
+ * them with every question? Only for the office: a portal has a handful.
  */
-export function chefAiChatEnabled(): boolean {
-  return env.CHEF_AI_CHAT_ENABLED === "true";
-}
+export const searchesTools = (audience: Audience): boolean =>
+  env.AI_TOOL_SEARCH_ENABLED === "true" && aiProvider() === "anthropic" && (audience === "owner" || audience === "planner");
 
-/** CV-driven profile enrichment (chefs.enrich_from_cv tool + nightly sweep). Default off. */
-export function cvProfilingEnabled(): boolean {
-  return env.CV_AI_PROFILING_ENABLED === "true";
-}
-
-/** The model id used for the OWNER chat/agent brain. Embeddings use OPENAI_API_KEY directly. */
-export function aiModel(): string {
-  return env.OPENAI_MODEL ?? "gpt-4o";
-}
-
-/**
- * The model id for the chef/klant PORTAL assistants. They route only 4-6 scoped tools, so a
- * cheaper tier (e.g. gpt-5.4-mini) is indistinguishable in quality and ~3.3x cheaper + faster
- * (AI system audit, 2026-06). Set OPENAI_PORTAL_MODEL to activate; defaults to the owner model
- * so this is behaviour-neutral until flipped (dark-launch). The owner brain stays on aiModel().
- */
-export function portalModel(): string {
-  return env.OPENAI_PORTAL_MODEL ?? aiModel();
-}
-
-export type AiPrice = { inputPer1M: number; outputPer1M: number; currency: string };
-
-/**
- * Built-in per-1M-token rates (USD) for the models we run, from the OpenAI pricing docs.
- * STANDARD (uncached) input rate; OpenAI prompt-caching makes the real bill a bit lower, so
- * the card's cost is a slight upper bound. Update here if OpenAI changes pricing, or override
- * per-account with OPENAI_PRICE_*_PER_1M.
- *   gpt-5.4:      $2.50 in / $15.00 out (cached input $0.25) — developers.openai.com, 2026-06.
- *   gpt-5.4-mini: $0.75 in / $4.50 out — ~3.3x cheaper; the portal-assistant tier.
- */
-const MODEL_PRICING: Record<string, AiPrice> = {
-  "gpt-5.4": { inputPer1M: 2.5, outputPer1M: 15, currency: "USD" },
-  "gpt-5.4-mini": { inputPer1M: 0.75, outputPer1M: 4.5, currency: "USD" },
-};
-
-/**
- * Prices for the active model. Env (OPENAI_PRICE_*_PER_1M, optional currency) wins so an
- * account-specific or EUR rate can override; else the built-in rate for the model id; null
- * if neither is known (the AI-tokens card then shows tokens only, no cost).
- */
-export function aiPricing(): AiPrice | null {
-  const inputPer1M = env.OPENAI_PRICE_INPUT_PER_1M;
-  const outputPer1M = env.OPENAI_PRICE_OUTPUT_PER_1M;
-  if (inputPer1M != null && outputPer1M != null) {
-    return { inputPer1M, outputPer1M, currency: env.OPENAI_PRICE_CURRENCY ?? "USD" };
+/** The model for a kind of work. Null: there is no second model to fall back on. */
+export function modelFor(job: AiJob): string | null {
+  switch (aiProvider()) {
+    case "anthropic":
+      if (job === "office") return env.AI_MODEL_OWNER || "claude-opus-5-6";
+      if (job === "fallback") return env.AI_FALLBACK_MODEL || "claude-sonnet-5-6";
+      return env.AI_MODEL_LIGHT || "claude-haiku-5-5";
+    case "fake":
+      return job === "fallback" ? null : "fake";
+    default:
+      if (job === "fallback") return env.OPENAI_FALLBACK_MODEL || null;
+      return (job === "portal" && env.OPENAI_PORTAL_MODEL) || aiModel();
   }
-  return MODEL_PRICING[aiModel()] ?? null;
+}
+
+/** The OpenAI model of the office chat. */
+export function aiModel(): string {
+  return env.OPENAI_MODEL || "gpt-4o";
+}
+
+/** The key of the chosen supplier. */
+export function aiKey(): string | null {
+  return (aiProvider() === "anthropic" ? env.ANTHROPIC_API_KEY : env.OPENAI_API_KEY) ?? null;
+}
+
+/** What one day may cost in dollars. AI_DAILY_BUDGET is the older name of the same setting. */
+export function dailyBudgetUsd(): number {
+  return Number(env.AI_DAILY_BUDGET_USD || env.AI_DAILY_BUDGET || 10);
+}
+
+/** Why the assistant cannot start with these settings, for whoever manages them. Null: it can. */
+export function assistantSetupProblem(): string | null {
+  if (!aiEnabled()) return "De assistent staat uit (AI_ENABLED).";
+  const provider = aiProvider();
+  if (!provider) return "AI_PROVIDER kent alleen openai, anthropic en fake.";
+  if (provider === "fake" && (env.APP_ENV || env.VERCEL_ENV) === "production") {
+    return "AI_PROVIDER staat op fake. Dat mag niet op de echte site.";
+  }
+  for (const job of ["office", "portal", "cv", "fallback"] as const) {
+    const model = modelFor(job);
+    if (model && providerOfModel(model) !== provider) return `Het model "${model}" staat niet in de prijslijst.`;
+  }
+  if (provider !== "fake") {
+    const key = aiKey();
+    if (!key) return "Er is geen sleutel voor het taalmodel ingesteld.";
+    const maker = key.startsWith("sk-ant-") ? "anthropic" : key.startsWith("sk-") ? "openai" : null;
+    if (maker !== provider) return "De ingestelde sleutel hoort niet bij AI_PROVIDER.";
+  }
+  if (!env.AI_CONFIRM_SECRET) return "AI_CONFIRM_SECRET ontbreekt. Zonder dat kan niemand een actie goedkeuren.";
+  if (!(dailyBudgetUsd() > 0)) return "AI_DAILY_BUDGET_USD moet een bedrag boven nul zijn.";
+  return null;
 }
 
 /**

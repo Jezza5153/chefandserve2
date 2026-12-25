@@ -9,13 +9,14 @@
  * same style as `domain/hours.ts`. Page-level server actions wrap these.
  */
 
-import { and, eq, inArray } from "drizzle-orm";
+import { and, eq, inArray, notExists } from "drizzle-orm";
 
 import { db } from "@/lib/db/client";
 import { recordAuditFromRequest } from "@/lib/audit";
 import {
   chefs,
   clients,
+  privacyErasureTombstones,
   privacyRequestMessages,
   privacyRequests,
   users,
@@ -23,9 +24,14 @@ import {
 import { PrivacyRequestExtensionEmail } from "@/emails/PrivacyRequestExtensionEmail";
 import { PrivacyRequestOutcomeEmail } from "@/emails/PrivacyRequestOutcomeEmail";
 import { PrivacyRequestReceivedAdminEmail } from "@/emails/PrivacyRequestReceivedAdminEmail";
+import { addDaysToKey, amsterdamDayKey, formatDutchDay, parseDutchDateTime } from "@/lib/dutch-time";
 import { sendEmail } from "@/lib/email";
 import { recordEmailMessage } from "@/lib/integrations";
 import { recipientsFor } from "@/lib/notifications";
+import { CORRECTION_FIELD_LABELS, PRIVACY_TYPE_LABELS } from "@/lib/privacy-labels";
+
+import { ringForPrivacy } from "./erased-resubmission";
+import { isErasedMail } from "./privacy-subject";
 
 const APP_URL = process.env.NEXT_PUBLIC_APP_URL ?? "";
 const SLA_DAYS = 30;
@@ -36,7 +42,7 @@ type RequesterKind = "chef" | "klant" | "unknown" | "external";
 type IdentityStatus = "not_started" | "requested" | "verified" | "failed";
 
 function fmtDate(d: Date): string {
-  return d.toLocaleDateString("nl-NL", { day: "numeric", month: "long", year: "numeric" });
+  return formatDutchDay(d, { day: "numeric", month: "long", year: "numeric" });
 }
 
 /** Resolve who to email for outcome/extension notices (account or off-portal). */
@@ -51,7 +57,7 @@ async function resolveRequesterContact(req: {
       .from(users)
       .where(eq(users.id, req.userId))
       .limit(1);
-    if (u?.email) return { email: u.email, name: u.name ?? req.requesterName };
+    if (u?.email && !isErasedMail(u.email)) return { email: u.email, name: u.name ?? req.requesterName };
   }
   return { email: req.requesterEmail, name: req.requesterName };
 }
@@ -69,7 +75,7 @@ export async function createPrivacyRequest(args: {
   identityStatus?: IdentityStatus;
   actorId?: string | null;
 }): Promise<{ ok: true; id: string } | { ok: false; error: string }> {
-  const dueDate = new Date(Date.now() + SLA_DAYS * 24 * 60 * 60 * 1000);
+  const dueDate = parseDutchDateTime(addDaysToKey(amsterdamDayKey(new Date()), SLA_DAYS), "23:59")!;
   const [row] = await db
     .insert(privacyRequests)
     .values({
@@ -98,6 +104,7 @@ export async function createPrivacyRequest(args: {
 
   // Notify the privacy-routable admins.
   const to = await recipientsFor("privacy_request");
+  let mailed = false;
   if (to.length > 0) {
     const label =
       args.requesterName ??
@@ -105,15 +112,16 @@ export async function createPrivacyRequest(args: {
       (args.userId ? `account ${args.userId}` : "onbekend");
     const send = await sendEmail({
       to,
-      subject: `Privacyverzoek (${args.type}) — ${label}`,
+      subject: `Privacyverzoek (${PRIVACY_TYPE_LABELS[args.type]}) — ${label}`,
       react: PrivacyRequestReceivedAdminEmail({
         requesterLabel: label,
-        type: args.type,
+        type: PRIVACY_TYPE_LABELS[args.type]!,
         channel: args.originalChannel,
         dueDate: fmtDate(dueDate),
         adminUrl: `${APP_URL}/admin/system/privacy-requests/${row.id}`,
       }),
     });
+    mailed = send.ok;
     if (send.ok) {
       for (const addr of to) {
         await recordEmailMessage({
@@ -127,9 +135,32 @@ export async function createPrivacyRequest(args: {
       }
     }
   }
+  // The law gives a month for an answer, so somebody hears it anyway. No name in it: only where to look.
+  if (!mailed) {
+    await ringForPrivacy({
+      title: `Nieuw privacyverzoek (${PRIVACY_TYPE_LABELS[args.type]})`,
+      body: `Antwoord uiterlijk ${fmtDate(dueDate)}. Hierover ging geen mail.`,
+      actionUrl: `/admin/system/privacy-requests/${row.id}`,
+      entityType: "privacy_requests",
+      entityId: row.id,
+    });
+  }
 
   return { ok: true, id: row.id };
 }
+
+/** Still open for a decision. Once the erasure has begun only the erasure itself closes the request. */
+const undecided = (requestId: string) =>
+  and(
+    eq(privacyRequests.id, requestId),
+    inArray(privacyRequests.status, ["pending", "in_progress"]),
+    notExists(
+      db
+        .select({ id: privacyErasureTombstones.id })
+        .from(privacyErasureTombstones)
+        .where(eq(privacyErasureTombstones.privacyRequestId, requestId)),
+    ),
+  );
 
 export async function claimPrivacyRequest(args: {
   requestId: string;
@@ -276,12 +307,7 @@ export async function withdrawRequest(args: {
   const updated = await db
     .update(privacyRequests)
     .set({ status: "withdrawn", decisionNotes: args.notes ?? null, updatedAt: new Date() })
-    .where(
-      and(
-        eq(privacyRequests.id, args.requestId),
-        inArray(privacyRequests.status, ["pending", "in_progress"]),
-      ),
-    )
+    .where(undecided(args.requestId))
     .returning({ id: privacyRequests.id });
   if (updated.length === 0) return { ok: false };
   await recordAuditFromRequest({
@@ -309,12 +335,7 @@ export async function decidePrivacyRequest(args: {
       decisionNotes: args.decisionNotes ?? null,
       updatedAt: new Date(),
     })
-    .where(
-      and(
-        eq(privacyRequests.id, args.requestId),
-        inArray(privacyRequests.status, ["pending", "in_progress"]),
-      ),
-    )
+    .where(undecided(args.requestId))
     .returning({
       id: privacyRequests.id,
       type: privacyRequests.type,
@@ -337,10 +358,10 @@ export async function decidePrivacyRequest(args: {
   if (contact.email) {
     const send = await sendEmail({
       to: contact.email,
-      subject: `Privacyverzoek (${req.type}) — uitkomst`,
+      subject: `Privacyverzoek (${PRIVACY_TYPE_LABELS[req.type]}) — uitkomst`,
       react: PrivacyRequestOutcomeEmail({
         requesterName: contact.name,
-        type: req.type,
+        type: PRIVACY_TYPE_LABELS[req.type]!,
         outcome: args.outcome,
         decisionNotes: args.decisionNotes,
         retainedExplanation: args.retainedExplanation,
@@ -438,12 +459,7 @@ export async function applyCorrection(args: {
       handledBy: args.actorId,
       updatedAt: new Date(),
     })
-    .where(
-      and(
-        eq(privacyRequests.id, args.requestId),
-        inArray(privacyRequests.status, ["pending", "in_progress"]),
-      ),
-    )
+    .where(undecided(args.requestId))
     .returning({
       id: privacyRequests.id,
       userId: privacyRequests.userId,
@@ -469,9 +485,9 @@ export async function applyCorrection(args: {
       subject: "Privacyverzoek (correctie) — uitkomst",
       react: PrivacyRequestOutcomeEmail({
         requesterName: contact.name,
-        type: "correction",
+        type: PRIVACY_TYPE_LABELS.correction!,
         outcome: "fulfilled",
-        decisionNotes: `Het veld "${args.field}" is gecorrigeerd.`,
+        decisionNotes: `We hebben uw ${CORRECTION_FIELD_LABELS[args.field]} aangepast.`,
         retainedExplanation: null,
       }),
     });

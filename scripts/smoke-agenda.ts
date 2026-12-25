@@ -4,6 +4,7 @@
  * the module (pulls in env), so run with an env file:
  *   npx tsx --env-file=.env.local scripts/smoke-agenda.ts
  */
+import "./lib/test-db.mjs";
 import { eq } from "drizzle-orm";
 
 import {
@@ -15,7 +16,7 @@ import {
 import {
   createAgendaEvent,
   setAgendaEventStatus,
-  toggleChecklistItem,
+  setChecklistItem,
   parseChecklist,
   agendaEventLabel,
 } from "@/lib/domain/agenda-events";
@@ -145,20 +146,20 @@ async function liveRoundTrip() {
     assert("read → manual event appears in window", Boolean(found));
     assert("read → type manual", found?.type === "manual");
 
-    const toggled = await toggleChecklistItem(createdId, 0);
-    assert("toggle → returns true", toggled === true);
+    const toggled = await setChecklistItem({ id: createdId, index: 0, done: true, actorUserId: u.id });
+    assert("toggle → returns the row", Boolean(toggled));
     const afterToggle = (await getAgendaEvents({ from, to })).find((e) => e.manual?.eventId === createdId);
     assert("toggle → item 0 now done", afterToggle?.manual?.checklist?.[0].done === true);
     assert("toggle → item 1 still undone", afterToggle?.manual?.checklist?.[1].done === false);
-    const badToggle = await toggleChecklistItem(createdId, 99);
-    assert("toggle → out-of-range returns false", badToggle === false);
+    const badToggle = await setChecklistItem({ id: createdId, index: 99, done: true, actorUserId: u.id });
+    assert("toggle → out-of-range returns null", badToggle === null);
 
-    const done = await setAgendaEventStatus(createdId, "done");
+    const done = await setAgendaEventStatus({ id: createdId, status: "done", actorUserId: u.id });
     assert("complete → returns row", Boolean(done));
-    const doneAgain = await setAgendaEventStatus(createdId, "done");
+    const doneAgain = await setAgendaEventStatus({ id: createdId, status: "done", actorUserId: u.id });
     assert("complete → re-complete is a no-op (null)", doneAgain === null);
 
-    const cancelled = await setAgendaEventStatus(createdId, "cancelled");
+    const cancelled = await setAgendaEventStatus({ id: createdId, status: "cancelled", actorUserId: u.id });
     assert("cancel → returns row", Boolean(cancelled));
     const afterCancel = (await getAgendaEvents({ from, to })).find((e) => e.manual?.eventId === createdId);
     assert("cancel → drops out of the agenda window", afterCancel === undefined);

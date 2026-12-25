@@ -10,6 +10,7 @@
  *
  *   npx tsx --env-file=.env.local scripts/smoke-chef-valt-uit.ts
  */
+import "./lib/test-db.mjs";
 import { and, eq } from "drizzle-orm";
 
 import { db } from "@/lib/db/client";
@@ -60,6 +61,9 @@ async function main() {
       expectedStatus: "confirmed",
     });
     ok("transition succeeds and reports changed", res.ok && "changed" in res && res.changed === true);
+    // With the switches off nobody hears it, and then the office has to know that.
+    const heard = res.ok && res.news ? [...res.news.told, ...res.news.notTold].map((p) => p.kind).sort() : [];
+    ok("the result says of the chef and the client whether they heard it", heard.join() === "chef,client", heard.join());
 
     const [after] = await db
       .select({ status: placements.status, cancelledAt: placements.cancelledAt })

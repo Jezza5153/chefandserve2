@@ -5,18 +5,23 @@
  * Amsterdam to hear about it in one action, not thirty.
  *
  * The screen is deliberately two steps. You filter and SEE the list — names, how many, who
- * cannot be reached — and only then does a send button appear, carrying the number you were
+ * cannot be reached — and only then does a send button appear, carrying the group you were
  * shown. If the group changed in between, the domain refuses. A message to the wrong people
  * cannot be recalled, so the confirmation is part of the feature rather than a nicety.
  *
  * Dark-launched: with BULK_MESSAGE_ENABLED unset the page still previews, so the selection
  * can be tried out safely, but sending is refused.
  */
+import { revalidatePath } from "next/cache";
 import { redirect } from "next/navigation";
 
+import { AnswerForm } from "@/components/forms/AnswerForm";
+import { btnClass, fieldClass } from "@/components/forms/Fields";
+import { vakniveauEnum } from "@/lib/db/schema";
 import {
   MAX_ONTVANGERS,
   bulkMessageEnabled,
+  chefNaam,
   previewBulkMessage,
   sendBulkMessage,
 } from "@/lib/domain/bulk-message";
@@ -26,12 +31,7 @@ import { requirePermission } from "@/lib/permissions";
 export const metadata = { title: "Bericht aan een groep chefs" };
 export const dynamic = "force-dynamic";
 
-const NIVEAUS = [
-  "keukenhulp", "commis", "chef_de_partie", "sous_chef", "chef_de_cuisine",
-  "executive_chef", "patissier", "banqueting", "bediening",
-];
-
-type Zoek = { q?: string; city?: string; vakniveau?: string; verzonden?: string; error?: string; aantal?: string };
+type Zoek = { q?: string; city?: string; vakniveau?: string; verzonden?: string; aantal?: string; app?: string; gemist?: string; wie?: string };
 
 function filterUit(sp: Zoek) {
   return {
@@ -42,7 +42,7 @@ function filterUit(sp: Zoek) {
   };
 }
 
-async function versturen(formData: FormData) {
+async function versturen(_previous: string | null, formData: FormData): Promise<string> {
   "use server";
   const session = await requirePermission("chefs", "write");
   const sp: Zoek = {
@@ -50,22 +50,29 @@ async function versturen(formData: FormData) {
     city: String(formData.get("city") ?? "") || undefined,
     vakniveau: String(formData.get("vakniveau") ?? "") || undefined,
   };
-  const terug = new URLSearchParams();
-  for (const [k, v] of Object.entries(sp)) if (v) terug.set(k, v);
-
   const res = await sendBulkMessage({
     filter: filterUit(sp),
     onderwerp: String(formData.get("onderwerp") ?? ""),
     bericht: String(formData.get("bericht") ?? ""),
     verwachtAantal: Number(formData.get("verwachtAantal") ?? -1),
+    groep: String(formData.get("groep") ?? ""),
     actorUserId: session.user.id,
   });
 
-  if (res.ok) {
-    terug.set("verzonden", "1");
-    terug.set("aantal", String(res.verstuurd));
-  } else {
-    terug.set("error", res.error);
+  if (!res.ok) {
+    // Shows the group as it is now, next to the text that is still in the form. A group of nobody or of
+    // too many has no form: then the page stays as it is, or that text would be gone.
+    const nu = await previewBulkMessage(filterUit(sp));
+    if (nu.ontvangers.length > 0 && !nu.teGroot) revalidatePath("/admin/business/chefs/bericht");
+    return res.error;
+  }
+
+  const terug = new URLSearchParams({ verzonden: "1", aantal: String(res.verstuurd) });
+  for (const [k, v] of Object.entries(sp)) if (v) terug.set(k, v);
+  if (res.alleenInApp) terug.set("app", String(res.alleenInApp));
+  if (res.nietBereikt.length) {
+    terug.set("gemist", String(res.nietBereikt.length));
+    terug.set("wie", res.nietBereikt.slice(0, 20).join(","));
   }
   redirect(`/admin/business/chefs/bericht?${terug.toString()}`);
 }
@@ -76,6 +83,8 @@ export default async function GroepsberichtPage({ searchParams }: { searchParams
   const heeftFilter = Boolean(sp.q || sp.city || sp.vakniveau);
   const voorbeeld = heeftFilter ? await previewBulkMessage(filterUit(sp)) : null;
   const aanstaan = bulkMessageEnabled();
+  const gemistIds = (sp.wie ?? "").split(",").filter((id) => /^[0-9a-f-]{36}$/.test(id)).slice(0, 20);
+  const gemisteNamen = (await Promise.all(gemistIds.map(chefNaam))).filter(Boolean);
 
   return (
     <div className="mx-auto max-w-3xl">
@@ -88,17 +97,23 @@ export default async function GroepsberichtPage({ searchParams }: { searchParams
       </header>
 
       {sp.verzonden ? (
-        <p className="mt-4 rounded-lg border border-emerald-300 bg-emerald-50/60 px-4 py-2.5 text-sm text-emerald-900">
+        <p role="status" className="mt-4 rounded-lg border border-emerald-300 bg-emerald-50/60 px-4 py-2.5 text-sm text-emerald-900">
           ✓ Verstuurd naar {sp.aantal} {Number(sp.aantal) === 1 ? "chef" : "chefs"}.
         </p>
       ) : null}
-      {sp.error ? (
-        <p className="mt-4 rounded-lg border border-red-300 bg-red-50/60 px-4 py-2.5 text-sm text-red-900">{sp.error}</p>
+      {Number(sp.gemist) > 0 || Number(sp.app) > 0 ? (
+        <p role="alert" className="mt-2 rounded-lg border border-amber-300 bg-amber-50/60 px-4 py-2.5 text-sm text-amber-900">
+          Niet elke mail is verstuurd.
+          {Number(sp.gemist) > 0 ? ` ${sp.gemist} ${Number(sp.gemist) === 1 ? "chef kreeg" : "chefs kregen"} niets.` : null}
+          {Number(sp.app) > 0 ? ` ${sp.app} ${Number(sp.app) === 1 ? "chef ziet" : "chefs zien"} het bericht alleen in de app.` : null}
+          {gemisteNamen.length > 0
+            ? ` Niets gekregen: ${gemisteNamen.join(", ")}${Number(sp.gemist) > gemisteNamen.length ? " en anderen" : ""}. Bel hen als het haast heeft.`
+            : null}
+        </p>
       ) : null}
       {!aanstaan ? (
         <p className="mt-4 rounded-lg border border-amber-300 bg-amber-50/60 px-4 py-2.5 text-sm text-amber-900">
-          Groepsberichten staan nog uit. Je kunt de selectie hier wel uitproberen; versturen lukt pas als{" "}
-          <code>BULK_MESSAGE_ENABLED</code> aanstaat.
+          Groepsberichten staan nog uit. Je kunt hier wel zien wie het bericht zou krijgen, maar nog niets versturen.
         </p>
       ) : null}
 
@@ -116,7 +131,7 @@ export default async function GroepsberichtPage({ searchParams }: { searchParams
           <span className="font-ui text-[10px] uppercase tracking-wider text-ink-500">Vakniveau</span>
           <select name="vakniveau" defaultValue={sp.vakniveau ?? ""} className="rounded border border-ink-300 px-2 py-1.5 text-sm">
             <option value="">alle</option>
-            {NIVEAUS.map((n) => (
+            {vakniveauEnum.enumValues.map((n) => (
               <option key={n} value={n}>{formatChefRole(n)}</option>
             ))}
           </select>
@@ -153,34 +168,35 @@ export default async function GroepsberichtPage({ searchParams }: { searchParams
             </section>
 
             {/* Stap 3 — het bericht */}
-            <form action={versturen} className="mt-6 rounded-lg border border-ink-200 bg-white p-4">
+            <AnswerForm action={versturen} className="mt-6 space-y-4 rounded-lg border border-ink-200 bg-white p-4">
               <input type="hidden" name="q" value={sp.q ?? ""} />
               <input type="hidden" name="city" value={sp.city ?? ""} />
               <input type="hidden" name="vakniveau" value={sp.vakniveau ?? ""} />
-              {/* Het aantal dat je op dit scherm zag; de domeinlaag weigert als de groep intussen wijzigde. */}
+              {/* De groep die je op dit scherm zag; de domeinlaag weigert als er intussen iemand anders in zit. */}
               <input type="hidden" name="verwachtAantal" value={voorbeeld.ontvangers.length} />
+              <input type="hidden" name="groep" value={voorbeeld.groep} />
 
               <label className="flex flex-col gap-1">
                 <span className="font-ui text-[10px] uppercase tracking-wider text-ink-500">Onderwerp</span>
-                <input name="onderwerp" required placeholder="Wie kan vanavond 17:00 in Amsterdam?" className="rounded border border-ink-300 px-2 py-1.5 text-sm" />
+                <input name="onderwerp" required placeholder="Wie kan vanavond 17:00 in Amsterdam?" className={fieldClass} />
               </label>
-              <label className="mt-3 flex flex-col gap-1">
+              <label className="flex flex-col gap-1">
                 <span className="font-ui text-[10px] uppercase tracking-wider text-ink-500">Bericht</span>
-                <textarea name="bericht" required rows={5} placeholder="Schrijf hier wat je wilt vragen of melden." className="rounded border border-ink-300 px-2 py-1.5 text-sm" />
+                <textarea name="bericht" required rows={5} placeholder="Schrijf hier wat je wilt vragen of melden." className={fieldClass} />
               </label>
 
               <button
                 type="submit"
                 disabled={!aanstaan}
-                className="mt-4 rounded-full bg-burgundy px-5 py-2.5 font-ui text-[11px] font-medium uppercase tracking-[0.15em] text-white hover:bg-burgundy-900 disabled:cursor-not-allowed disabled:opacity-50"
+                className={btnClass}
               >
                 Versturen naar {voorbeeld.ontvangers.length} {voorbeeld.ontvangers.length === 1 ? "chef" : "chefs"}
               </button>
-              <p className="mt-2 text-xs text-ink-500">
+              <p className="text-xs text-ink-500">
                 Iedereen krijgt hetzelfde bericht, per e-mail en in het portaal. Wat je verstuurt wordt vastgelegd in de
                 audit-log.
               </p>
-            </form>
+            </AnswerForm>
           </>
         )
       ) : (

@@ -21,6 +21,7 @@
  *
  * Idempotent on (chefId, clientId): re-running updates the numbers, never duplicates.
  */
+import "./lib/ops-db.mjs";
 import { readFileSync } from "node:fs";
 
 import { isNull, sql } from "drizzle-orm";

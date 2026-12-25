@@ -30,8 +30,11 @@ export function SplitSection({
 
   const eyebrowClass = bg === "ink" ? "text-cream" : "text-burgundy";
   const titleClass = bg === "ink" ? "text-white" : "text-ink-900";
+  // `prose-cs` colours its text for a light background, so on the dark one each part needs its own.
   const bodyClass =
-    bg === "ink" ? "text-white/80" : "text-ink-700";
+    bg === "ink"
+      ? "text-white/80 [&_p]:text-white/80 [&_li]:!text-white/80 [&_strong]:text-white [&_a]:text-cream"
+      : "text-ink-700";
 
   return (
     <section className={`${bgClass} py-20 md:py-28`}>
@@ -39,7 +42,7 @@ export function SplitSection({
         <div className={reverse ? "md:order-2" : ""}>
           {eyebrow && (
             <p
-              className={`mb-4 font-ui text-[11px] uppercase tracking-[0.3em] ${eyebrowClass}`}
+              className={`mb-4 font-ui text-xs uppercase tracking-[0.3em] ${eyebrowClass}`}
             >
               {eyebrow}
             </p>

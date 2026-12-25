@@ -1,23 +1,29 @@
 import Link from "next/link";
-import { and, eq, inArray, sql } from "drizzle-orm";
+import { and, eq, sql } from "drizzle-orm";
 
 import { db } from "@/lib/db/client";
 import { chefs, clients, placements, shifts } from "@/lib/db/schema";
-import { findMatchesForShift } from "@/lib/domain/matching";
+import { rankChefsForShift } from "@/lib/domain/matching";
+import { standsInTheWay } from "@/lib/domain/placement-guard";
 import {
   summarizePendingProposals,
   noResponseThresholdMin,
 } from "@/lib/domain/proposal-wait";
+import { formatDutchDay, formatDutchTime } from "@/lib/dutch-time";
 import { shiftOpsStatus, type OpsTone } from "@/lib/shift-ops-status";
-import { assertChefsDeployable, type DeployabilityGate } from "@/lib/domain/chef-deployability-gate";
+import { matchVerdict } from "@/lib/domain/match-verdict";
 import { estimateTravel, estimateMargin, eur, type MarginEstimate, type TransportMode } from "@/lib/domain/travel";
 import { summarizeFillBlockers } from "@/lib/domain/fill-blockers";
 import { env } from "@/lib/env";
-import { aiEnabled } from "@/lib/ai/config";
+import { assistantReady } from "@/lib/ai/read-model/assistant-ready";
 import { formatShiftRole } from "@/lib/labels";
-import { OverrideDeployabilityBlock } from "@/components/OverrideDeployabilityBlock";
+import { hasPermission, requireAuth } from "@/lib/permissions";
+import { whatsAppLink } from "@/lib/phone";
+import { KeptOut } from "@/components/KeptOut";
+import { LetOp, OverrideDeployabilityBlock } from "@/components/OverrideDeployabilityBlock";
 import { AiQuickAsk } from "@/components/ai/AiQuickAsk";
 import { proposeFromDashboard, logChefContactFromDashboard } from "@/app/(admin)/admin/business/_actions";
+import { ToldLine } from "./JustHappened";
 
 /**
  * "Vul deze dienst" — the lean fill view for an open/critical/underfilled shift.
@@ -25,7 +31,7 @@ import { proposeFromDashboard, logChefContactFromDashboard } from "@/app/(admin)
  * proposePlacement) → Confirmation (the action redirects to ?done=). The full,
  * intel-rich match list (travel/pair-memory) stays on the shift-detail page, linked at
  * the bottom — this drawer is the quick one-click fill. P3c optionally surfaces per-
- * candidate marge here too (MATCHING_MARGIN_GUARD_ENABLED) so the financial signal is at
+ * candidate tariefmarge here too (MATCHING_MARGIN_GUARD_ENABLED) so the financial signal is at
  * the fill moment.
  */
 export async function OpenShiftDrawer({ shiftId }: { shiftId: string }) {
@@ -38,6 +44,7 @@ export async function OpenShiftDrawer({ shiftId }: { shiftId: string }) {
       headcount: shifts.headcount,
       city: shifts.city,
       status: shifts.status,
+      clientId: shifts.clientId,
       companyName: clients.companyName,
       // P3c margin guard inputs (only read when MATCHING_MARGIN_GUARD_ENABLED).
       clientRateCents: shifts.clientRateCents,
@@ -53,6 +60,12 @@ export async function OpenShiftDrawer({ shiftId }: { shiftId: string }) {
   if (!shift) {
     return <p className="text-sm text-ink-700">Deze dienst bestaat niet (meer).</p>;
   }
+  if (shift.status === "cancelled") {
+    return <p className="rounded-lg bg-bg-gray px-3 py-4 text-sm text-ink-700">Deze dienst is geannuleerd. Er is geen chef meer nodig.</p>;
+  }
+  const session = await requireAuth();
+  const mayPlan = await hasPermission(session, "shifts", "write");
+  const mayOpenChef = await hasPermission(session, "chefs", "write");
 
   // One grouped count → confirmed / accepted / proposed separately, so the ops-status line
   // (below) can tell "wacht op reactie" from "chef gevonden" from "bemand". `filled` keeps
@@ -63,9 +76,10 @@ export async function OpenShiftDrawer({ shiftId }: { shiftId: string }) {
     .where(eq(placements.shiftId, shiftId))
     .groupBy(placements.status);
   const countBy = new Map(statusCounts.map((r) => [r.status, r.n]));
-  const confirmedN = countBy.get("confirmed") ?? 0;
+  // As filledPlaces in report-definitions.ts: confirmed, or already worked.
+  const confirmedN = (countBy.get("confirmed") ?? 0) + (countBy.get("completed") ?? 0);
   const acceptedN = countBy.get("accepted") ?? 0;
-  // Open slots are measured against CONFIRMED placements only, so this line agrees with the
+  // Open slots are measured against these places only, so this line agrees with the
   // ops-status chip (which is confirmed-based). Accepted-but-unconfirmed is shown separately
   // below — counting it as "bemand" would overstate staffing (the slot isn't locked yet).
   const openConfirmed = Math.max(shift.headcount - confirmedN, 0);
@@ -97,16 +111,19 @@ export async function OpenShiftDrawer({ shiftId }: { shiftId: string }) {
     thresholdMin: noResponseThresholdMin(hoursToStart),
   });
 
-  const matches = await findMatchesForShift(shiftId, { limit: 6 });
-  // P3a: per-candidate deployability (flag-gated, one batched read). When off the Map is
-  // empty → every chef renders the normal one-click propose, behaviour unchanged.
-  const gateByChef: Map<string, DeployabilityGate> =
-    env.COMPLIANCE_HARDGATE_ENABLED === "true"
-      ? await assertChefsDeployable(matches.map((m) => m.chef.id))
-      : new Map();
+  // Who can have heard that a chef dropped out: the client, and everybody who was on the shift.
+  const onShift = await db
+    .select({ id: placements.id, name: chefs.fullName })
+    .from(placements)
+    .innerJoin(chefs, eq(chefs.id, placements.chefId))
+    .where(eq(placements.shiftId, shiftId))
+    .orderBy(chefs.fullName, placements.id);
+
+  const ranked = await rankChefsForShift(shiftId, { limit: 6 });
+  const matches = ranked.matches.map((m) => ({ ...m, check: matchVerdict(m) }));
   const startTxt = startLabel(shift.startsAt, shift.endsAt);
 
-  // P3c margin guard (flag-gated): per-candidate marge (revenue − loon − reis) surfaced
+  // P3c margin guard (flag-gated): per-candidate tariefmarge minus travel surfaced
   // at the choice moment, so the fill-drawer carries the financial signal the shift-detail
   // page already shows. Pure compute on already-loaded data (chef rate/lat/lng live on
   // m.chef) — no extra query. Off → empty Map → drawer unchanged + no compute.
@@ -138,20 +155,25 @@ export async function OpenShiftDrawer({ shiftId }: { shiftId: string }) {
   }
 
   // P3 blocker explanation: WHY is a shift WITH candidates still hard to fill? Aggregates
-  // the gate signals the drawer already computed (P3a compliance · P3c margin) + the
-  // matching travel/klant-block warnings. Rich when the matching flags are on; empty when
+  // the signals the drawer already has (the check · P3c margin) + the travel warning of
+  // matching. Rich when the matching flags are on; empty when
   // the candidates are simply fine (then the shift is just open, no blocker line).
   const fillBlockers = summarizeFillBlockers(
     matches.map((m) => ({
-      complianceBlocked: gateByChef.get(m.chef.id)?.deployable === false,
+      complianceBlocked: m.findings.some((f) => f.kind === "papers"),
       marginNegative: marginByChef.get(m.chef.id)?.tone === "negative",
       outOfRadius: m.warnings.some((w) => w.startsWith("Buiten reisafstand")),
-      klantBlocked: m.warnings.includes("door klant geblokkeerd"),
+      klantBlocked: m.findings.some((f) => f.kind === "client_blocked"),
     })),
   );
+  const byOffice = matches.filter((m) => m.findings.some((f) => f.kind === "office_rule" && standsInTheWay(f))).length;
+  if (byOffice > 0) {
+    fillBlockers.push(`${byOffice} ${byOffice === 1 ? "kandidaat" : "kandidaten"} niet meer bij deze klant (afspraak van kantoor)`);
+  }
 
   return (
     <div className="space-y-4">
+      <ToldLine people={[...onShift, { id: shift.clientId, name: shift.companyName ?? "de klant" }]} />
       {/* Header / context */}
       <div className="rounded-lg border border-ink-200 bg-white p-4">
         <p className="font-serif text-base text-ink-900">{shift.companyName ?? "Onbekende klant"}</p>
@@ -173,7 +195,7 @@ export async function OpenShiftDrawer({ shiftId }: { shiftId: string }) {
         <p className="mt-1 text-xs text-ink-500">Wat gebeurt er nu? {ops.nextStep}</p>
         {/* P5a: shift-context AI quick-asks → hand the prompt to the assistant (it answers
             via the confirm-gated tools: shortlist, belvolgorde, klantbericht). */}
-        {aiEnabled() && (
+        {(await assistantReady()) && (
           <AiQuickAsk
             items={[
               { label: "Wie kan dit?", prompt: aiCtx("Wie kan deze dienst doen", shift) + " Geef een korte shortlist met redenen en een aanrader." },
@@ -211,7 +233,7 @@ export async function OpenShiftDrawer({ shiftId }: { shiftId: string }) {
       )}
 
       {/* Blocker line (why not solved instantly) — zero matches, OR candidates exist but
-          the gates flag why it's hard (compliance / klant-block / reisafstand / marge). */}
+          the gates flag why it's hard (compliance / klant-block / reisafstand / tariefmarge). */}
       {matches.length === 0 ? (
         <div className="rounded-lg border border-amber-300 bg-amber-50 px-4 py-3 text-sm text-amber-800">
           <span className="font-medium">Waarom nog niet opgelost?</span> Geen beschikbare match gevonden — verbreed de
@@ -236,12 +258,16 @@ export async function OpenShiftDrawer({ shiftId }: { shiftId: string }) {
               <div className="flex items-start justify-between gap-3">
                 <div className="min-w-0 flex-1">
                   <div className="flex flex-wrap items-center gap-2">
-                    <Link
-                      href={`/admin/business/chefs/${m.chef.id}`}
-                      className="font-serif text-sm text-ink-900 hover:text-burgundy hover:underline"
-                    >
-                      {m.chef.fullName}
-                    </Link>
+                    {mayOpenChef ? (
+                      <Link
+                        href={`/admin/business/chefs/${m.chef.id}`}
+                        className="font-serif text-sm text-ink-900 hover:text-burgundy hover:underline"
+                      >
+                        {m.chef.fullName}
+                      </Link>
+                    ) : (
+                      <span className="font-serif text-sm text-ink-900">{m.chef.fullName}</span>
+                    )}
                     <span className={`rounded-full px-2 py-0.5 font-ui text-[10px] font-medium uppercase tracking-wider ${scoreTone(m.score)}`}>
                       {m.score}
                     </span>
@@ -254,11 +280,11 @@ export async function OpenShiftDrawer({ shiftId }: { shiftId: string }) {
                       <span className="text-amber-700"> · ★ {Number(m.chef.averageRating).toFixed(1)} ({m.chef.ratingCount})</span>
                     ) : null}
                   </p>
-                  {/* P3c: marge at the choice moment (negative = red guard). */}
+                  {/* P3c: tariefmarge at the choice moment (negative = red guard). */}
                   {marginByChef.has(m.chef.id) && (
                     <p className="mt-1">
                       <span className={`rounded-full px-2 py-0.5 text-[10px] font-medium ${marginTone(marginByChef.get(m.chef.id)!.tone)}`}>
-                        marge {eur(marginByChef.get(m.chef.id)!.marginCents)}
+                        {marginText(marginByChef.get(m.chef.id)!)}
                         {marginByChef.get(m.chef.id)!.tone === "negative"
                           ? " — negatief"
                           : marginByChef.get(m.chef.id)!.tone === "low"
@@ -274,18 +300,19 @@ export async function OpenShiftDrawer({ shiftId }: { shiftId: string }) {
                       ))}
                     </ul>
                   )}
-                  {m.warnings.length > 0 && (
+                  {m.check.remarks.length > 0 && (
                     <ul className="mt-1 flex flex-wrap gap-1">
-                      {m.warnings.slice(0, 3).map((w) => (
+                      {m.check.remarks.slice(0, 3).map((w) => (
                         <li key={w} className="rounded bg-amber-50 px-1.5 py-0.5 text-[10px] text-amber-700">⚠ {w}</li>
                       ))}
                     </ul>
                   )}
+                  <LetOp warnings={m.check.warnings} />
                 </div>
-                {/* Blocked (P3a/klant-blacklist) or negative-margin (P3c-2) chefs lose the
-                    one-click button → the matching override-with-reason panel renders below. */}
-                {gateByChef.get(m.chef.id)?.deployable === false ||
-                m.warnings.includes("door klant geblokkeerd") ||
+                {/* A chef with something in the way or a negative margin (P3c-2) loses the
+                    one-click button → the panel with a reason renders below. */}
+                {!mayPlan ||
+                m.check.blockers.length > 0 ||
                 marginByChef.get(m.chef.id)?.tone === "negative" ? null : (
                   <form action={proposeFromDashboard}>
                     <input type="hidden" name="shiftId" value={shift.id} />
@@ -301,38 +328,31 @@ export async function OpenShiftDrawer({ shiftId }: { shiftId: string }) {
                 )}
               </div>
 
-              {/* Hard-gates (P3a compliance + klant-blacklist): blocked chef → red blocker
-                  chips + override-with-reason. One merged panel; the reason posts as
-                  overrideReason, which is what BOTH gates in proposePlacement read. */}
-              {(gateByChef.get(m.chef.id)?.deployable === false ||
-                m.warnings.includes("door klant geblokkeerd")) && (
+              {m.check.blockers.length > 0 && (
                 <div className="mt-2">
                   <OverrideDeployabilityBlock
-                    action={proposeFromDashboard}
+                    step="Voorstellen"
+                    action={mayPlan ? proposeFromDashboard : undefined}
                     hidden={{ shiftId: shift.id, chefId: m.chef.id, matchScore: m.score }}
-                    blockers={[
-                      ...(gateByChef.get(m.chef.id)?.deployable === false ? gateByChef.get(m.chef.id)!.blockers : []),
-                      ...(m.warnings.includes("door klant geblokkeerd") ? ["door deze klant geblokkeerd"] : []),
-                    ]}
-                    cta="Stel voor"
+                    blockers={m.check.blockers}
+                    final={m.check.final}
                   />
                 </div>
               )}
 
-              {/* P3c-2 margin guard: negative-margin candidate (not gate-blocked) → justify
-                  the deliberate loss with a reason (audited placements.margin_override).
-                  A gate-blocked chef gets the gate panel above instead — its overrideReason
-                  is the field the hard-gates actually read (marginOverrideReason is not). */}
-              {gateByChef.get(m.chef.id)?.deployable !== false &&
-                !m.warnings.includes("door klant geblokkeerd") &&
+              {/* P3c-2 margin guard: negative-margin candidate with nothing else in the way →
+                  justify the deliberate loss with a reason (audited placements.margin_override).
+                  Otherwise the panel above: the check only reads its overrideReason. */}
+              {mayPlan &&
+                m.check.blockers.length === 0 &&
                 marginByChef.get(m.chef.id)?.tone === "negative" && (
                   <div className="mt-2">
                     <OverrideDeployabilityBlock
                       action={proposeFromDashboard}
                       hidden={{ shiftId: shift.id, chefId: m.chef.id, matchScore: m.score }}
-                      blockers={["marge " + eur(marginByChef.get(m.chef.id)!.marginCents)]}
-                      cta="Stel voor"
-                      heading="Marge negatief — toch voorstellen met reden"
+                      step="Voorstellen"
+                      blockers={[marginText(marginByChef.get(m.chef.id)!)]}
+                      heading="Tariefmarge negatief — toch voorstellen met reden"
                       reasonField="marginOverrideReason"
                       placeholder="Bijv. ‘sleutelklant, accepteren we dit deze keer’"
                     />
@@ -345,9 +365,9 @@ export async function OpenShiftDrawer({ shiftId }: { shiftId: string }) {
                     Bel
                   </a>
                 )}
-                {m.chef.phone && (
+                {whatsAppLink(m.chef.phone) && (
                   <a
-                    href={`https://wa.me/${m.chef.phone.replace(/\D/g, "")}`}
+                    href={whatsAppLink(m.chef.phone)!}
                     target="_blank"
                     rel="noopener noreferrer"
                     className="rounded-full border border-ink-200 bg-white px-2.5 py-1 font-ui text-[10px] font-medium uppercase tracking-[0.12em] text-ink-700 hover:border-burgundy hover:text-burgundy"
@@ -363,38 +383,43 @@ export async function OpenShiftDrawer({ shiftId }: { shiftId: string }) {
                     Mail
                   </a>
                 )}
-                <form action={logChefContactFromDashboard} className="flex items-center gap-1">
-                  <input type="hidden" name="shiftId" value={shift.id} />
-                  <input type="hidden" name="chefId" value={m.chef.id} />
-                  <input type="hidden" name="channel" value="phone" />
-                  <select name="outcome" aria-label="Contactresultaat" className="rounded border border-ink-200 bg-white px-1.5 py-1 text-[10px] text-ink-700">
-                    <option value="spoken">Gesproken</option>
-                    <option value="no_answer">Geen gehoor</option>
-                    <option value="callback_requested">Teruggebeld</option>
-                    <option value="not_suitable">Niet passend</option>
-                    <option value="note_only">Notitie</option>
-                  </select>
-                  <input name="note" aria-label="Notitie bij contact" placeholder="notitie" className="w-20 rounded border border-ink-200 bg-white px-1.5 py-1 text-[10px] text-ink-700 placeholder-ink-400" />
-                  <button
-                    type="submit"
-                    className="rounded-full border border-burgundy/40 bg-white px-2.5 py-1 font-ui text-[10px] font-medium uppercase tracking-[0.12em] text-burgundy hover:bg-burgundy/5"
-                  >
-                    Log
-                  </button>
-                </form>
+                {mayPlan && (
+                  <form action={logChefContactFromDashboard} className="flex items-center gap-1">
+                    <input type="hidden" name="shiftId" value={shift.id} />
+                    <input type="hidden" name="chefId" value={m.chef.id} />
+                    <input type="hidden" name="channel" value="phone" />
+                    <select name="outcome" aria-label="Contactresultaat" className="rounded border border-ink-200 bg-white px-1.5 py-1 text-[10px] text-ink-700">
+                      <option value="spoken">Gesproken</option>
+                      <option value="no_answer">Geen gehoor</option>
+                      <option value="callback_requested">Wil teruggebeld worden</option>
+                      <option value="not_suitable">Niet passend</option>
+                      <option value="note_only">Notitie</option>
+                    </select>
+                    <input name="note" aria-label="Notitie bij contact" placeholder="notitie" className="w-20 rounded border border-ink-200 bg-white px-1.5 py-1 text-[10px] text-ink-700 placeholder-ink-400" />
+                    <button
+                      type="submit"
+                      className="rounded-full border border-burgundy/40 bg-white px-2.5 py-1 font-ui text-[10px] font-medium uppercase tracking-[0.12em] text-burgundy hover:bg-burgundy/5"
+                    >
+                      Log
+                    </button>
+                  </form>
+                )}
               </div>
             </li>
           ))}
         </ul>
       )}
+      <KeptOut names={ranked.keptOut.map((c) => c.fullName)} />
 
       <div className="flex flex-wrap items-center gap-4 pt-1">
-        <Link
-          href={`/admin/business/shifts/${shift.id}`}
-          className="inline-flex items-center gap-1 font-ui text-[11px] font-medium uppercase tracking-[0.14em] text-burgundy hover:underline"
-        >
-          Volledige matchlijst &amp; dienstdetail →
-        </Link>
+        {mayPlan && (
+          <Link
+            href={`/admin/business/shifts/${shift.id}`}
+            className="inline-flex items-center gap-1 font-ui text-[11px] font-medium uppercase tracking-[0.14em] text-burgundy hover:underline"
+          >
+            Volledige matchlijst &amp; dienstdetail →
+          </Link>
+        )}
         <Link
           href={`/admin/business?drawer=timeline&shiftId=${shift.id}`}
           className="inline-flex items-center gap-1 font-ui text-[11px] font-medium uppercase tracking-[0.14em] text-ink-600 hover:text-burgundy hover:underline"
@@ -402,23 +427,21 @@ export async function OpenShiftDrawer({ shiftId }: { shiftId: string }) {
           Tijdlijn
         </Link>
         {/* Client-update entry point — the full in-drawer flow (geruststellen / goedkeuring) lands in P4 */}
-        <Link
-          href={`/admin/business/shifts/${shift.id}`}
-          className="inline-flex items-center gap-1 font-ui text-[11px] font-medium uppercase tracking-[0.14em] text-ink-600 hover:text-burgundy hover:underline"
-        >
-          Klant bijwerken
-        </Link>
+        {mayPlan && (
+          <Link
+            href={`/admin/business/shifts/${shift.id}`}
+            className="inline-flex items-center gap-1 font-ui text-[11px] font-medium uppercase tracking-[0.14em] text-ink-600 hover:text-burgundy hover:underline"
+          >
+            Klant bijwerken
+          </Link>
+        )}
       </div>
     </div>
   );
 }
 
 function startLabel(startsAt: Date | string, endsAt: Date | string): string {
-  const s = new Date(startsAt);
-  const e = new Date(endsAt);
-  const day = s.toLocaleDateString("nl-NL", { weekday: "short", day: "numeric", month: "short", timeZone: "Europe/Amsterdam" });
-  const t = (d: Date) => d.toLocaleTimeString("nl-NL", { hour: "2-digit", minute: "2-digit", timeZone: "Europe/Amsterdam" });
-  return `${day} ${t(s)}–${t(e)}`;
+  return `${formatDutchDay(startsAt)} ${formatDutchTime(startsAt)}–${formatDutchTime(endsAt)}`;
 }
 
 /** P5a: a shift-context AI prompt — klant · role · when · city · id, so the assistant
@@ -446,6 +469,11 @@ function opsTone(tone: OpsTone): string {
     default:
       return "bg-ink-100 text-ink-700";
   }
+}
+
+/** The travel costs are only known when the shift and the chef both have a place on the map. */
+function marginText(m: MarginEstimate): string {
+  return `tariefmarge${m.travelCents > 0 ? " na reiskosten" : ""} ${eur(m.marginCents)}`;
 }
 
 function marginTone(tone: MarginEstimate["tone"]): string {

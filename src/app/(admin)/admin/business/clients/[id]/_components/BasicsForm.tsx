@@ -1,26 +1,33 @@
+import type { AnswerAction } from "@/components/forms/AnswerForm";
 import { fieldClass } from "@/components/forms/Fields";
-import type { clients } from "@/lib/db/schema";
+import { type clients, clientStatusEnum } from "@/lib/db/schema";
+import type { MailRoute } from "@/lib/domain/client-contacts";
+import { SHARED_EMAIL_ASK, SHARED_EMAIL_FIELD } from "@/lib/domain/shared-email";
+import { formatClientStatus } from "@/lib/labels";
+
+import { SharedEmailForm } from "../../../SharedEmailForm";
 
 /**
- * Bedrijfsgegevens (basics) editor. ACTION-BEARING: the `updateBasics` server
- * action stays in clients/[id]/page.tsx (it closes over `id`) and is passed in
- * as a same-name prop — mirrors the action-as-prop pattern in
- * chefs/[id]/_components/DocumentUploader.tsx. The form markup is relocated
- * verbatim from page.tsx; the closures `client` and `updateBasics` are now
- * same-name props.
+ * Bedrijfsgegevens (basics) editor. `updateBasics` stays in page.tsx (it closes over `id`) and
+ * arrives as a prop; the check of every field is in `updateClientBasics`. `invoices` is where an
+ * invoice goes now: with a contact for invoices that is not the address in this form.
  */
 type Client = typeof clients.$inferSelect;
 
 export function BasicsForm({
   client,
   updateBasics,
+  invoices,
 }: {
   client: Client;
-  updateBasics: (formData: FormData) => Promise<void>;
+  updateBasics: AnswerAction;
+  invoices: MailRoute | undefined;
 }) {
   return (
-    <form
+    <SharedEmailForm
       action={updateBasics}
+      ask={SHARED_EMAIL_ASK}
+      field={SHARED_EMAIL_FIELD}
       className="mt-8 grid gap-4 rounded-lg border border-ink-200 bg-white p-6 md:grid-cols-2"
     >
       <Field label="Bedrijfsnaam" name="companyName" defaultValue={client.companyName} required />
@@ -29,12 +36,7 @@ export function BasicsForm({
         name="status"
         as="select"
         defaultValue={client.status}
-        options={[
-          { value: "prospect", label: "Prospect" },
-          { value: "active", label: "Actief" },
-          { value: "paused", label: "Gepauzeerd" },
-          { value: "archived", label: "Gearchiveerd" },
-        ]}
+        options={clientStatusEnum.enumValues.map((value) => ({ value, label: formatClientStatus(value) }))}
       />
       <Field label="Contactpersoon" name="contactName" defaultValue={client.contactName ?? ""} />
       <Field label="E-mail" name="email" type="email" defaultValue={client.email ?? ""} />
@@ -45,21 +47,28 @@ export function BasicsForm({
       </div>
       <Field label="KvK-nummer" name="kvk" defaultValue={client.kvk ?? ""} />
       <Field label="Btw / VAT" name="btw" defaultValue={client.btw ?? ""} />
-      <Field
-        label="Factuur-e-mail"
-        name="billingEmail"
-        type="email"
-        defaultValue={client.billingEmail ?? ""}
-      />
+      <div>
+        <Field
+          label="Factuur-e-mail"
+          name="billingEmail"
+          type="email"
+          defaultValue={client.billingEmail ?? ""}
+        />
+        {invoices?.because === "contact" ? (
+          <p className="mt-1 text-xs text-amber-800">
+            Let op: facturen gaan nu naar {invoices.to.join(" en ")}, want er is een contactpersoon voor facturen.
+          </p>
+        ) : null}
+      </div>
       <Field
         label="Betalingstermijn (dagen)"
         name="paymentTermsDays"
-        type="number"
+        inputMode="numeric"
         defaultValue={(client.paymentTermsDays ?? 14).toString()}
       />
       <div className="md:col-span-2">
         <Field
-          label="Notities (Maarten's tribal knowledge)"
+          label="Notities van kantoor"
           name="notes"
           as="textarea"
           defaultValue={client.notes ?? ""}
@@ -73,7 +82,7 @@ export function BasicsForm({
           Opslaan
         </button>
       </div>
-    </form>
+    </SharedEmailForm>
   );
 }
 
@@ -81,6 +90,7 @@ type FieldProps = {
   label: string;
   name: string;
   type?: string;
+  inputMode?: "numeric";
   defaultValue?: string;
   required?: boolean;
   as?: "input" | "textarea" | "select";
@@ -91,6 +101,7 @@ function Field({
   label,
   name,
   type = "text",
+  inputMode,
   defaultValue = "",
   required,
   as = "input",
@@ -121,6 +132,7 @@ function Field({
       ) : (
         <input
           type={type}
+          inputMode={inputMode}
           name={name}
           defaultValue={defaultValue}
           required={required}

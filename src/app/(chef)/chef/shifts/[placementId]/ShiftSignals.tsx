@@ -2,6 +2,7 @@
 
 import { useState } from "react";
 
+import { SubmitButton } from "@/components/forms/SubmitButton";
 import { useT } from "@/lib/i18n/LocaleProvider";
 import { type Dict } from "@/lib/i18n/get-dict";
 
@@ -89,7 +90,7 @@ export function ShiftSignals({
       <div className="mt-4 space-y-2">
         {SIGNALS.map((s) => {
           const base =
-            "w-full rounded-full px-5 py-3 text-left font-ui text-[12px] font-medium uppercase tracking-[0.12em] transition-colors";
+            "min-h-11 w-full rounded-full px-5 py-3 text-left font-ui text-[12px] font-medium uppercase tracking-[0.12em] transition-colors";
           const tone = s.urgent
             ? s.kind === "onveilig"
               ? "border border-burgundy bg-burgundy text-white hover:bg-burgundy-900"
@@ -103,9 +104,9 @@ export function ShiftSignals({
                 <input type="hidden" name="placementId" value={placementId} />
                 <input type="hidden" name="kind" value={s.kind} />
                 <input type="hidden" name="detail" value="" />
-                <button type="submit" className={`${base} ${tone}`}>
+                <SubmitButton busyText={t.common.busy} className={`${base} ${tone}`}>
                   {s.label}
-                </button>
+                </SubmitButton>
               </form>
             );
           }
@@ -130,12 +131,12 @@ export function ShiftSignals({
                       <input type="hidden" name="placementId" value={placementId} />
                       <input type="hidden" name="kind" value={s.kind} />
                       <input type="hidden" name="detail" value={o.key} />
-                      <button
-                        type="submit"
+                      <SubmitButton
+                        busyText={t.common.busy}
                         className="w-full rounded-full border border-ink-200 bg-bg-gray/50 px-4 py-2 text-left text-sm text-ink-800 hover:bg-bg-gray"
                       >
                         {o.label}
-                      </button>
+                      </SubmitButton>
                     </form>
                   ))}
                 </div>

@@ -1,0 +1,54 @@
+<!doctype html>
+<html lang="nl">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="robots" content="noindex" />
+    <title>Geen verbinding · Chef &amp; Serve</title>
+    <style>
+      body { margin: 0; background: #f6f5f3; color: #1c1917; font: 16px/1.5 system-ui, sans-serif; overflow-wrap: break-word; }
+      main { max-width: 32rem; margin: 0 auto; padding: 2rem 1rem; }
+      h1 { margin: 0; font: 1.75rem/1.2 Georgia, serif; }
+      h2 { margin: 2rem 0 0; font-size: 1rem; }
+      ul { margin: 0.75rem 0 0; padding: 0; list-style: none; }
+      a, button { box-sizing: border-box; display: inline-flex; min-height: 44px; align-items: center; color: #801b2b; font: inherit; }
+      li a { width: 100%; margin-bottom: 0.5rem; padding: 0.5rem 1rem; border: 1px solid #d6d3d1; border-radius: 0.5rem; background: #fff; }
+      button { margin-top: 1rem; padding: 0.5rem 1.25rem; border: 0; border-radius: 999px; background: #801b2b; color: #fff; }
+      [lang="en"] { color: #57534e; }
+    </style>
+  </head>
+  <body>
+    <main>
+      <h1>Geen verbinding</h1>
+      <p>Deze pagina kan nu niet worden geladen. Ga ergens staan waar je bereik hebt en probeer het opnieuw.</p>
+      <p lang="en">No connection. This page cannot be loaded now. Find a place with a signal and try again.</p>
+      <button type="button" onclick="location.reload()">Probeer opnieuw / Try again</button>
+
+      <section id="kept" hidden>
+        <h2>Deze diensten staan op je telefoon <span lang="en">/ These shifts are on your phone</span></h2>
+        <ul></ul>
+      </section>
+
+      <h2>Haast? <span lang="en">/ In a hurry?</span></h2>
+      <a href="tel:+31625182359">Bel kantoor / Call the office: +31 6 25 18 23 59</a>
+    </main>
+    <script>
+      // The shift pages that sw.js kept, with the label it wrote down for each.
+      (async () => {
+        const list = document.querySelector("#kept ul");
+        for (const name of (await caches.keys()).filter((name) => name.startsWith("cs-chef-"))) {
+          const store = await caches.open(name);
+          for (const request of await store.keys()) {
+            const label = (await store.match(request)).headers.get("x-label");
+            if (!label) continue;
+            const link = document.createElement("a");
+            link.href = new URL(request.url).pathname;
+            link.textContent = decodeURIComponent(label);
+            list.appendChild(document.createElement("li")).appendChild(link);
+            document.getElementById("kept").hidden = false;
+          }
+        }
+      })().catch(() => {});
+    </script>
+  </body>
+</html>

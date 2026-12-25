@@ -1,4 +1,4 @@
-import { desc, eq } from "drizzle-orm";
+import { and, desc, eq, ne } from "drizzle-orm";
 import Link from "next/link";
 
 import { db } from "@/lib/db/client";
@@ -8,10 +8,11 @@ import {
   placements,
   shifts,
 } from "@/lib/db/schema";
-import { formatShiftRole } from "@/lib/labels";
+import { formatDutchRange } from "@/lib/dutch-time";
 import { getI18n } from "@/lib/i18n/server";
-import { INTL_TAG, type Locale } from "@/lib/i18n/locales";
+import { INTL_TAG } from "@/lib/i18n/locales";
 import { type Dict } from "@/lib/i18n/get-dict";
+import { roleIn } from "@/lib/i18n/in-words";
 import { requireAuth } from "@/lib/permissions";
 
 export const metadata = { title: "Mijn shifts" };
@@ -33,7 +34,7 @@ export default async function ChefShiftsPage() {
     .from(placements)
     .innerJoin(shifts, eq(shifts.id, placements.shiftId))
     .innerJoin(clients, eq(clients.id, shifts.clientId))
-    .where(eq(placements.chefId, chef.id))
+    .where(and(eq(placements.chefId, chef.id), ne(placements.status, "draft")))
     .orderBy(desc(shifts.startsAt));
 
   return (
@@ -57,13 +58,13 @@ export default async function ChefShiftsPage() {
                 href={`/chef/shifts/${placement.id}`}
                 className="block rounded-lg border border-ink-200 bg-white p-4 hover:border-burgundy/40 hover:shadow-sm"
               >
-                <div className="flex items-start justify-between gap-3">
+                <div className="flex flex-wrap items-start justify-between gap-3">
                   <div className="min-w-0">
                     <h3 className="font-serif text-base text-ink-900">
-                      {formatShiftRole(shift.roleNeeded)} · {clientName}
+                      {roleIn(t, shift.roleNeeded)} · {clientName}
                     </h3>
                     <p className="mt-0.5 text-xs text-ink-500">
-                      {formatRange(shift.startsAt, shift.endsAt, locale)}
+                      {formatDutchRange(shift.startsAt, shift.endsAt, undefined, INTL_TAG[locale])}
                       {shift.city && ` · ${shift.city}`}
                     </p>
                   </div>
@@ -76,17 +77,6 @@ export default async function ChefShiftsPage() {
       )}
     </div>
   );
-}
-
-function formatRange(start: Date, end: Date, locale: Locale): string {
-  const tag = INTL_TAG[locale];
-  const s = new Date(start);
-  const e = new Date(end);
-  return `${s.toLocaleDateString(tag, {
-    weekday: "short",
-    day: "numeric",
-    month: "short",
-  })} · ${s.toLocaleTimeString(tag, { hour: "2-digit", minute: "2-digit" })}–${e.toLocaleTimeString(tag, { hour: "2-digit", minute: "2-digit" })}`;
 }
 
 function StatusBadge({ status, t }: { status: string; t: Dict }) {

@@ -3,6 +3,7 @@ import Link from "next/link";
 
 import { db } from "@/lib/db/client";
 import { clients, shifts } from "@/lib/db/schema";
+import { formatDutchRange } from "@/lib/dutch-time";
 import { formatShiftRole } from "@/lib/labels";
 import { requirePermission } from "@/lib/permissions";
 
@@ -140,7 +141,7 @@ export default async function ShiftsListPage({
                       href={`/admin/business/shifts/${r.id}`}
                       className="text-ink-900 hover:text-burgundy hover:underline"
                     >
-                      {formatDateRange(r.startsAt, r.endsAt)}
+                      {formatDutchRange(r.startsAt, r.endsAt)}
                     </Link>
                   </td>
                   <td className="px-4 py-3 text-xs text-ink-700">
@@ -228,14 +229,4 @@ function StatusBadge({ status }: { status: string }) {
       {labels[status] ?? status}
     </span>
   );
-}
-
-function formatDateRange(start: Date, end: Date): string {
-  const s = new Date(start);
-  const e = new Date(end);
-  return `${s.toLocaleDateString("nl-NL", {
-    weekday: "short",
-    day: "numeric",
-    month: "short",
-  })} · ${s.toLocaleTimeString("nl-NL", { hour: "2-digit", minute: "2-digit" })}–${e.toLocaleTimeString("nl-NL", { hour: "2-digit", minute: "2-digit" })}`;
 }

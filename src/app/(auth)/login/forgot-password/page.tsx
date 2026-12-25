@@ -20,6 +20,7 @@ import { headers } from "next/headers";
 import Link from "next/link";
 import { redirect } from "next/navigation";
 
+import { CallOffice } from "@/components/CallOffice";
 import { TurnstileWidget } from "@/components/auth/TurnstileWidget";
 import { db } from "@/lib/db/client";
 import { recordAuditFromRequest } from "@/lib/audit";
@@ -117,12 +118,13 @@ export default async function ForgotPasswordPage({
           : null;
 
   return (
-    <div className="mx-auto w-full max-w-md rounded-lg border border-burgundy/15 bg-white p-8 md:p-10">
+    <div className="mx-auto w-full max-w-md rounded-lg border border-burgundy/15 bg-white p-6 sm:p-8 md:p-10">
       <p className="font-ui text-[11px] uppercase tracking-[0.18em] text-burgundy">
         Account herstel
       </p>
-      <h1 className="mt-3 font-serif text-3xl text-ink-900 md:text-4xl">
-        Wachtwoord vergeten?
+      {/* With large letters on a phone these words do not fit on one line. */}
+      <h1 className="mt-3 hyphens-auto break-words font-serif text-2xl text-ink-900 sm:text-3xl md:text-4xl">
+        Wacht&shy;woord vergeten?
       </h1>
       <p className="mt-4 text-sm leading-relaxed text-ink-700">
         Vul je e-mailadres in. We sturen je een herstellink. In de
@@ -168,7 +170,7 @@ export default async function ForgotPasswordPage({
 
         <button
           type="submit"
-          className="w-full rounded-full bg-burgundy px-6 py-3 font-ui text-[11px] font-medium uppercase tracking-[0.18em] text-white transition-colors hover:bg-burgundy-900"
+          className="min-h-11 w-full rounded-full bg-burgundy px-6 py-3 font-ui text-[11px] font-medium uppercase tracking-[0.18em] text-white transition-colors hover:bg-burgundy-900"
         >
           Stuur herstellink
         </button>
@@ -181,6 +183,10 @@ export default async function ForgotPasswordPage({
         >
           ← Terug naar inloggen
         </Link>
+      </p>
+
+      <p className="mt-6 text-sm text-ink-700">
+        Lukt het niet? <CallOffice />
       </p>
     </div>
   );

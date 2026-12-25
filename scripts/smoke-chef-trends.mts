@@ -5,6 +5,7 @@
  * Pins: 8-week sparkline bucketing, noise-guarded deltas (arrow/plain/hidden), the
  * history gate, and every churn-risk branch (none/low/watch/elevated) with a fixed `today`.
  */
+import "./lib/test-db.mjs";
 import { config } from "dotenv";
 config({ path: ".env.local" });
 

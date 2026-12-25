@@ -4,8 +4,10 @@
  * Klant mail-preferences (PR-K2-7). Dumb client component — the server page
  * passes the category list (from client-recipients.ts) + current values, so this
  * never imports server-only modules. Toggles map to notification_prefs via the
- * page's setPref server action.
+ * page's server action (setPrefs).
  */
+
+import { SubmitButton } from "@/components/forms/SubmitButton";
 
 type Category = { event: string; label: string; description: string };
 
@@ -46,12 +48,9 @@ export function ClientNotificationPrefs({
             </span>
           </label>
         ))}
-        <button
-          type="submit"
-          className="mt-1 rounded-full bg-burgundy px-6 py-2.5 font-ui text-[11px] font-medium uppercase tracking-[0.18em] text-white hover:bg-burgundy-900"
-        >
+        <SubmitButton className="mt-1 rounded-full bg-burgundy px-6 py-2.5 font-ui text-[11px] font-medium uppercase tracking-[0.18em] text-white hover:bg-burgundy-900">
           Voorkeuren opslaan
-        </button>
+        </SubmitButton>
       </form>
     </section>
   );

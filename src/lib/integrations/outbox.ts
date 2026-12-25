@@ -9,20 +9,19 @@
  *      (ON CONFLICT (idempotency_key) DO NOTHING).
  *   3. A worker (Railway cron) picks pending rows by (provider, nextAttemptAt)
  *      and delivers externally.
- *   4. On success: status='sent', sentAt=now(). On failure: attempts+=1,
- *      nextAttemptAt = now() + backoff, lastError = msg.
+ *   4. Every row ends in a final state: 'sent', 'skipped' (nobody to deliver to, channel
+ *      off, too old) or 'failed' (out of attempts). The last two carry a reason in lastError.
  *
  * Why outside the tx: external APIs (Payingit, accounting, calendar, push)
  * fail, time out, or rate-limit. Doing them inside the DB transaction would
- * make every hours-approval fragile. Outbox decouples the user's "Goedkeuren"
- * click from third-party reliability.
+ * make every such action fragile. Outbox decouples the user's click from
+ * third-party reliability.
  *
  * Idempotency key format: `<eventType>:<entityId>[:<version>]`
- *   - hours.approved:abc-123             — one canonical event per row
  *   - chef.updated:def-456:v3            — version bump if same chef updated again
  */
 
-import { and, eq, lte, sql } from "drizzle-orm";
+import { and, eq, inArray, lt, lte, or, sql } from "drizzle-orm";
 
 import { db } from "@/lib/db/client";
 import { integrationOutbox } from "@/lib/db/schema";
@@ -77,97 +76,119 @@ export async function enqueueIntegrationEvent(
   } catch (err) {
     // Don't surface to caller — caller's business state is already saved.
     // Log + return error so callers can choose to alert if they want.
-    const msg = err instanceof Error ? err.message : "unknown enqueue error";
-    console.error("[outbox] enqueue failed:", msg, args);
-    return { ok: false, error: msg };
+    // The message of the database repeats every value, so the text of a push too: only which event it was.
+    const code = (err as { code?: string; cause?: { code?: string } } | null)?.cause?.code ?? (err as { code?: string } | null)?.code;
+    const error = `not stored${code ? ` (${code})` : ""}`;
+    console.error(`[outbox] enqueue failed: ${error}, ${args.provider} ${args.eventType} for ${args.entityType} ${args.entityId}`);
+    return { ok: false, error };
   }
 }
 
+type OutboxRow = typeof integrationOutbox.$inferSelect;
+
+/** A claim holds this long. After that the worker is taken to have died and the row is free. */
+const LEASE_MINUTES = 10;
+/** Wait after attempt 1, 2, 3… When the list is used up the row stays 'failed'. */
+const BACKOFF_MINUTES = [1, 5, 15, 30, 60];
+const MAX_ATTEMPTS = BACKOFF_MINUTES.length + 1;
+
+const minutes = (n: number) => sql`make_interval(mins => ${n}::int)`;
+
 /**
- * Worker-side: fetch the next batch of pending rows for a provider.
- * Atomically claim them by flipping status='processing' so two workers
- * don't double-deliver.
+ * Worker-side: claim the next batch of due rows for a provider in one statement, so two
+ * workers never get the same row. Claiming counts as an attempt: a row that kills its worker
+ * runs out of attempts too. `nextAttemptAt` doubles as the end of the claim.
  */
 export async function claimPendingBatch(args: {
   provider: string;
   limit?: number;
-}): Promise<typeof integrationOutbox.$inferSelect[]> {
-  const limit = args.limit ?? 50;
-  const claimed = await db.execute(sql`
-    WITH due AS (
-      SELECT id FROM integration_outbox
-      WHERE provider = ${args.provider}
-        AND status = 'pending'
-        AND next_attempt_at <= now()
-      ORDER BY next_attempt_at ASC
-      LIMIT ${limit}
-      FOR UPDATE SKIP LOCKED
-    )
-    UPDATE integration_outbox
-    SET status = 'processing'
-    FROM due
-    WHERE integration_outbox.id = due.id
-    RETURNING integration_outbox.*
-  `);
-  const rows = Array.isArray(claimed)
-    ? claimed
-    : ((claimed as unknown as { rows?: unknown[] }).rows ?? []);
-  return rows as typeof integrationOutbox.$inferSelect[];
+}): Promise<OutboxRow[]> {
+  const due = db.$with("due").as(
+    db
+      .select({ id: integrationOutbox.id })
+      .from(integrationOutbox)
+      .where(
+        and(
+          eq(integrationOutbox.provider, args.provider),
+          lte(integrationOutbox.nextAttemptAt, sql`now()`),
+          or(
+            eq(integrationOutbox.status, "pending"),
+            and(
+              eq(integrationOutbox.status, "processing"),
+              lt(integrationOutbox.attempts, MAX_ATTEMPTS),
+            ),
+          ),
+        ),
+      )
+      .orderBy(integrationOutbox.nextAttemptAt)
+      .limit(args.limit ?? 50)
+      .for("update", { skipLocked: true }),
+  );
+  return db
+    .with(due)
+    .update(integrationOutbox)
+    .set({
+      status: "processing",
+      attempts: sql`${integrationOutbox.attempts} + 1`,
+      nextAttemptAt: sql`now() + ${minutes(LEASE_MINUTES)}`,
+    })
+    .where(inArray(integrationOutbox.id, db.select({ id: due.id }).from(due)))
+    .returning();
 }
 
 /** Mark a claimed row as delivered. */
 export async function markSent(outboxId: string): Promise<void> {
   await db
     .update(integrationOutbox)
-    .set({ status: "sent", sentAt: new Date() })
+    .set({ status: "sent", sentAt: new Date(), lastError: null })
     .where(eq(integrationOutbox.id, outboxId));
 }
 
-/**
- * Mark a claimed row as failed; schedule next attempt with exponential
- * backoff capped at 1 hour.
- *
- *   attempt 1 → +1 min
- *   attempt 2 → +5 min
- *   attempt 3 → +15 min
- *   attempt 4 → +30 min
- *   attempt 5+ → +60 min
- *
- * After 10 attempts, status stays at 'failed' without further auto-retry.
- * Admin retries manually from /admin/business/integrations/outbox.
- */
+/** Close a claimed row that has nobody to go to. Not a failure, and not a delivery either. */
+export async function markSkipped(outboxId: string, reason: string): Promise<void> {
+  await db
+    .update(integrationOutbox)
+    .set({ status: "skipped", lastError: reason })
+    .where(eq(integrationOutbox.id, outboxId));
+}
+
+/** Put a claimed row back for a later attempt, or end it as 'failed' after the last one. */
 export async function markFailed(
-  outboxId: string,
+  row: Pick<OutboxRow, "id" | "attempts">,
   error: string,
 ): Promise<void> {
-  const [row] = await db
-    .select({ attempts: integrationOutbox.attempts })
-    .from(integrationOutbox)
-    .where(eq(integrationOutbox.id, outboxId))
-    .limit(1);
-  const nextAttempts = (row?.attempts ?? 0) + 1;
-  const backoffMin =
-    nextAttempts === 1
-      ? 1
-      : nextAttempts === 2
-        ? 5
-        : nextAttempts === 3
-          ? 15
-          : nextAttempts === 4
-            ? 30
-            : 60;
-  const final = nextAttempts >= 10;
+  const wait = BACKOFF_MINUTES[row.attempts - 1];
   await db
     .update(integrationOutbox)
     .set({
-      status: final ? "failed" : "pending",
-      attempts: nextAttempts,
+      status: wait ? "pending" : "failed",
       lastError: error,
-      nextAttemptAt: final
-        ? new Date()
-        : new Date(Date.now() + backoffMin * 60 * 1000),
+      nextAttemptAt: sql`now() + ${minutes(wait ?? 0)}`,
     })
-    .where(eq(integrationOutbox.id, outboxId));
+    .where(eq(integrationOutbox.id, row.id));
+}
+
+/**
+ * End due rows without sending them: the channel is off, or (with `overdueMinutes`) they
+ * waited so long that the message is no longer true.
+ */
+export async function skipWaiting(
+  provider: string,
+  reason: string,
+  overdueMinutes = 0,
+): Promise<number> {
+  const closed = await db
+    .update(integrationOutbox)
+    .set({ status: "skipped", lastError: reason })
+    .where(
+      and(
+        eq(integrationOutbox.provider, provider),
+        inArray(integrationOutbox.status, ["pending", "processing"]),
+        lte(integrationOutbox.nextAttemptAt, sql`now() - ${minutes(overdueMinutes)}`),
+      ),
+    )
+    .returning({ id: integrationOutbox.id });
+  return closed.length;
 }
 
 /** Admin "retry now" — reset a failed row to pending immediately. */
@@ -187,17 +208,38 @@ export async function retryRow(outboxId: string): Promise<void> {
     );
 }
 
-/** Retention helper — called from workers/retention.ts. */
-export async function pruneSent(olderThanDays: number = 90): Promise<number> {
-  const cutoff = new Date(Date.now() - olderThanDays * 24 * 60 * 60 * 1000);
-  const result = await db
-    .delete(integrationOutbox)
-    .where(
-      and(
-        eq(integrationOutbox.status, "sent"),
-        lte(integrationOutbox.sentAt, cutoff),
-      ),
-    )
-    .returning({ id: integrationOutbox.id });
-  return result.length;
+/** One row of a claimed batch: what became of it. */
+export type Delivery = { result: "sent" } | { result: "skipped" | "failed"; reason: string };
+
+/** Messages are about a shift that is close or a spot that is still free. After this they mislead. */
+const TOO_LATE_MINUTES = 120;
+
+/**
+ * Deliver everything that is due on one channel. Rows go out side by side and each one gets
+ * its own ending, so a message that breaks never holds up the rest.
+ */
+export async function drainChannel(
+  provider: string,
+  deliver: (row: OutboxRow) => Promise<Delivery>,
+): Promise<Record<Delivery["result"], number>> {
+  const counts = { sent: 0, skipped: 0, failed: 0 };
+  counts.skipped += await skipWaiting(
+    provider,
+    "Niet verstuurd: het bericht was meer dan 2 uur te laat.",
+    TOO_LATE_MINUTES,
+  );
+  const batch = await claimPendingBatch({ provider });
+  // A row whose ending could not be saved keeps its claim, and is free again when that runs out.
+  await Promise.allSettled(
+    batch.map(async (row) => {
+      const done = await deliver(row).catch(
+        (err): Delivery => ({ result: "failed", reason: err instanceof Error ? err.message : "onbekende fout" }),
+      );
+      if (done.result === "sent") await markSent(row.id);
+      else if (done.result === "skipped") await markSkipped(row.id, done.reason);
+      else await markFailed(row, done.reason);
+      counts[done.result]++;
+    }),
+  );
+  return counts;
 }

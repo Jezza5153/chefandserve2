@@ -8,6 +8,7 @@
  *   node scripts/seed-retention-policies.mjs
  */
 
+import "./lib/ops-db.mjs";
 import { config } from "dotenv";
 config({ path: ".env.local" });
 
@@ -20,6 +21,11 @@ const DEFAULTS = [
   ["payroll_batches", "7 years", "Fiscale bewaarplicht (art. 52 AWR)", "Loon-/facturatie-export. Legal hold."],
   ["payroll_batch_lines", "7 years", "Fiscale bewaarplicht (art. 52 AWR)", "Loonregels. Legal hold."],
   ["shift_hour_corrections", "7 years", "Fiscale bewaarplicht (art. 52 AWR)", "Correcties op loonregels. Legal hold."],
+  ["invoices", "7 years", "Fiscale bewaarplicht (art. 52 AWR)", "Facturen aan klanten, met hun regels. Legal hold."],
+  ["invoice_payments", "7 years", "Fiscale bewaarplicht (art. 52 AWR)", "Betalingen op facturen. Legal hold."],
+  ["chef_invoices", "7 years", "Fiscale bewaarplicht (art. 52 AWR)", "Facturen van zzp-chefs. Legal hold."],
+  ["chef_invoice_items", "7 years", "Fiscale bewaarplicht (art. 52 AWR)", "Voor welk werk een factuur van een zzp-chef is. Legal hold."],
+  ["chef_expense_claims", "7 years", "Fiscale bewaarplicht (art. 52 AWR)", "Declaraties met de bon. Legal hold."],
   ["chefs", "7 years", "Administratie / opslagbeperking", "Geanonimiseerd bij vertrek; rij pas verwijderd na bewaartermijn als geen hold."],
   ["clients", "7 years", "Administratie (facturatie)", "Contactpersoon geanonimiseerd; bedrijfs-/factuurgegevens onder administratie."],
   ["chef_documents", "2 years", "Opslagbeperking (art. 5(1)(e))", "Soft-deleted documenten + R2-bytes opgeruimd na bewaartermijn."],
@@ -29,6 +35,11 @@ const DEFAULTS = [
   ["webhooks_received", "90 days", "Opslagbeperking (art. 5(1)(e))", "Ruwe inkomende payloads — replay/forensics-venster."],
   ["email_events", "90 days", "Opslagbeperking (art. 5(1)(e))", "Provider-webhook events."],
   ["notifications", "1 year", "Opslagbeperking (art. 5(1)(e))", "In-app meldingen."],
+  ["integration_outbox", "90 days", "Opslagbeperking (art. 5(1)(e))", "Berichten naar buiten die klaar zijn: verstuurd, mislukt of overgeslagen. Wat nog wacht blijft."],
+  ["ai_threads", "90 days", "Opslagbeperking (art. 5(1)(e))", "Gesprekken van kantoor met de assistent, geteld vanaf het laatste gebruik."],
+  ["ai_threads_portal", "30 days", "Opslagbeperking (art. 5(1)(e))", "Gesprekken van chefs en klanten met de assistent, geteld vanaf het laatste gebruik."],
+  ["ai_facts", "1 year", "Opslagbeperking (art. 5(1)(e))", "Wat kantoor liet onthouden en niet meer telt: afgewezen, vervangen, ingetrokken of verlopen."],
+  ["office_reminders", "1 year", "Opslagbeperking (art. 5(1)(e))", "Eigen herinneringen van kantoor, vanaf het afvinken. Een open herinnering blijft."],
   ["rate_limits", "7 days", "Opslagbeperking (art. 5(1)(e))", "Pseudonieme rate-limit sleutels."],
 ];
 

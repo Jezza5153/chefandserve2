@@ -3,7 +3,7 @@
  *
  * Visibility rules are ENCODED here, not just documented:
  *   - getChefAverageForAdmin → full average + count + recent feedback (always)
- *   - getChefSummaryForChef  → averageRating NULL until ratingCount >= 5
+ *   - getChefSummaryForChef  → averageRating NULL until ratingCount >= CHEF_AVERAGE_MIN_COUNT
  *   - getChefPreviewForKlant → NO rating data at all (internal-only V1)
  *
  * submitRating recomputes chefs.averageRating + ratingCount in the SAME tx as
@@ -100,7 +100,7 @@ export async function submitRating(args: {
 export type SubmitInternalRatingResult = { ok: true; id: string } | { ok: false; error: "invalid" | "db" };
 
 /**
- * D2: Maarten's OWN internal assessment of a chef — not tied to a placement or klant.
+ * D2: the owner's OWN internal assessment of a chef — not tied to a placement or klant.
  * source='internal', placementId/clientId NULL. Deliberately does NOT touch the client
  * rollup (chefs.averageRating stays klant-only); the internal aggregate is read on demand
  * by getChefAverageForAdmin. Owner-only; createdBy is the session user.
@@ -136,7 +136,7 @@ export async function submitInternalRating(args: {
   }
 }
 
-/** Admin: full picture, always — klant ★ (the rollup) PLUS Maarten's own internal ★. */
+/** Admin: full picture, always — klant ★ (the rollup) PLUS the owner's own internal ★. */
 export async function getChefAverageForAdmin(chefId: string): Promise<{
   averageRating: number | null;
   ratingCount: number;

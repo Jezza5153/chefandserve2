@@ -9,6 +9,7 @@
  * Throwaway client + chef (email=null, so publish sends NO mail) + shifts, all
  * marked + torn down in finally. Needs DB env (.env.local = dev branch).
  */
+import "./lib/test-db.mjs";
 import { config } from "dotenv";
 config({ path: ".env.local" });
 
@@ -122,8 +123,8 @@ try {
     assert("conflicting concept stays 'draft'", p?.status === "draft", String(p?.status));
 
     // 7. removeDraft removes a draft, but can NEVER touch a published row
-    assert("removeDraft removes a draft", (await removeDraftPlacement(d2.placementId)).removed === true);
-    assert("removeDraft refuses a published row", (await removeDraftPlacement(d1.placementId)).removed === false);
+    assert("removeDraft removes a draft", (await removeDraftPlacement({ placementId: d2.placementId, actorUserId })).length === 1);
+    assert("removeDraft refuses a published row", (await removeDraftPlacement({ placementId: d1.placementId, actorUserId })).length === 0);
   }
 
   // 8. autofill — fill far-future open slots with concepts (isolated window, so
@@ -180,8 +181,9 @@ try {
     const res = await clearDraftsForPeriod({
       startUtc: new Date(Date.now() + FUT3 - DAY),
       endUtc: new Date(Date.now() + FUT3 + DAY),
+      actorUserId,
     });
-    assert("clearDrafts removed the concept", res.removed >= 1, String(res.removed));
+    assert("clearDrafts removed the concept", res.length >= 1, String(res.length));
     const left = await db
       .select({ id: placements.id })
       .from(placements)

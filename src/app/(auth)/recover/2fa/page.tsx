@@ -27,6 +27,7 @@ import { headers } from "next/headers";
 import Link from "next/link";
 import { redirect } from "next/navigation";
 
+import { CallOffice } from "@/components/CallOffice";
 import { db } from "@/lib/db/client";
 import { recordAuditFromRequest } from "@/lib/audit";
 import { userRecoveryCodes, users } from "@/lib/db/schema";
@@ -180,6 +181,10 @@ export default async function Recover2FAPage({
             ← Nieuwe herstellink aanvragen
           </Link>
         </p>
+
+        <p className="mt-6 text-sm text-ink-700">
+          Lukt het niet? <CallOffice />
+        </p>
       </div>
     );
   }
@@ -245,6 +250,10 @@ export default async function Recover2FAPage({
         Na het herstellen log je opnieuw in via een eenmalige inloglink
         (magic-link). Tijdens je eerste login wordt je naar de setup-wizard
         gestuurd om opnieuw een authenticator in te stellen.
+      </p>
+
+      <p className="mt-6 text-sm text-ink-700">
+        Lukt het niet? <CallOffice />
       </p>
     </div>
   );

@@ -14,6 +14,7 @@
  *    with a fixed `today`.
  * Seeds throwaway rows on a fixed date; self-cleaning; safe to re-run.
  */
+import "./lib/test-db.mjs";
 import { spawn } from "node:child_process";
 import { config } from "dotenv";
 config({ path: ".env.local" });

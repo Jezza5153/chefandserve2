@@ -11,6 +11,8 @@ import Link from "next/link";
 import { redirect } from "next/navigation";
 
 import { fieldClass } from "@/components/forms/Fields";
+import { SubmitButton } from "@/components/forms/SubmitButton";
+import { TypedForm } from "@/components/forms/TypedForm";
 import { db } from "@/lib/db/client";
 import { recordAuditFromRequest } from "@/lib/audit";
 import {
@@ -19,8 +21,10 @@ import {
   shiftTemplateExceptions,
   shiftTemplates,
 } from "@/lib/db/schema";
+import { clientChangeLabels } from "@/lib/domain/client-changes";
 import { sendEmail } from "@/lib/email";
 import { recordEmailMessage } from "@/lib/integrations";
+import { formatShiftRole } from "@/lib/labels";
 import { recipientsFor } from "@/lib/notifications";
 import { requireAuth } from "@/lib/permissions";
 import {
@@ -80,23 +84,24 @@ async function requestTemplateChange(formData: FormData) {
     after: { templateId, reason },
   });
 
+  const what = (await clientChangeLabels([`template:${templateId}`])).get(`template:${templateId}`);
   const adminEmails = await recipientsFor("client_portal_request");
   if (adminEmails.length > 0) {
     const send = await sendEmail({
       to: adminEmails,
-      subject: `Template-wijziging aangevraagd door ${c.companyName}`,
+      subject: `Wijziging van een vaste dienst aangevraagd door ${c.companyName}`,
       react: (
         <div>
-          <h1>{`${c.companyName} wil een vaste-shift template wijzigen`}</h1>
+          <h1>{`${c.companyName} wil een vaste dienst wijzigen`}</h1>
           <p>
-            <strong>Template:</strong> {templateId}
+            {what}
             <br />
             <strong>Reden:</strong> {reason}
           </p>
           <p>
             Open in admin:{" "}
             <a href={`${process.env.NEXT_PUBLIC_APP_URL}/admin/business/templates/${templateId}`}>
-              template-detail
+              de vaste dienst
             </a>
             .
           </p>
@@ -221,7 +226,7 @@ export default async function ClientTemplatesPage({
                   })}
                 </p>
                 <p className="mt-0.5 text-sm text-ink-700">
-                  {t.roleNeeded} · {t.headcount} chef{t.headcount === 1 ? "" : "s"}
+                  {formatShiftRole(t.roleNeeded)} · {t.headcount} chef{t.headcount === 1 ? "" : "s"}
                 </p>
                 <p className="mt-1 text-xs text-ink-500">
                   Tariefafspraak: via Chef &amp; Serve · Status: actief
@@ -236,7 +241,7 @@ export default async function ClientTemplatesPage({
                   <summary className="cursor-pointer font-ui text-[10px] uppercase tracking-[0.15em] text-burgundy hover:underline">
                     Wijziging aanvragen
                   </summary>
-                  <form action={requestTemplateChange} className="mt-2">
+                  <TypedForm action={requestTemplateChange} className="mt-2">
                     <input type="hidden" name="templateId" value={t.id} />
                     <textarea
                       name="reason"
@@ -246,13 +251,10 @@ export default async function ClientTemplatesPage({
                       placeholder="Bijv. ‘graag 30 min later starten’ of ‘pauzeren in juli’"
                       className={`${fieldClass} placeholder-ink-500`}
                     />
-                    <button
-                      type="submit"
-                      className="mt-2 rounded-full bg-burgundy px-5 py-2 font-ui text-[11px] font-medium uppercase tracking-[0.18em] text-white hover:bg-burgundy-900"
-                    >
+                    <SubmitButton className="mt-2 rounded-full bg-burgundy px-5 py-2 font-ui text-[11px] font-medium uppercase tracking-[0.18em] text-white hover:bg-burgundy-900">
                       Verzoek versturen
-                    </button>
-                  </form>
+                    </SubmitButton>
+                  </TypedForm>
                 </details>
               </li>
             );

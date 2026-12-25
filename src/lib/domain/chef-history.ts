@@ -19,6 +19,8 @@ import { and, desc, eq, gt, inArray, sql } from "drizzle-orm";
 
 import { db } from "@/lib/db/client";
 import { clients, placements, ratings, shiftHours, shifts } from "@/lib/db/schema";
+import { rulesInWords, type SaidRule } from "@/lib/domain/placement-guard";
+import { countNoShows } from "@/lib/domain/platform-rollups";
 
 /** shift_hours statuses that count as actually-worked, paid-grade hours. */
 const FINAL_HOURS_STATUSES = ["admin_approved", "exported"] as const;
@@ -30,7 +32,7 @@ export type WorkSummary = {
   proposedCount: number;
   acceptedCount: number;
   declinedCount: number; // rejected by chef
-  cancelledCount: number;
+  cancelledCount: number; // without the no-shows
   noShowCount: number;
   averageRating: number | null; // from real ratings; null if none
   ratingCount: number;
@@ -50,6 +52,7 @@ export async function getChefWorkSummary(chefId: string): Promise<WorkSummary> {
     topSegments,
     topClientTypes,
     [rating],
+    noShowCount,
   ] = await Promise.all([
     db
       .select({ minutes: sql<number>`coalesce(sum(${shiftHours.workedMinutes}), 0)::int` })
@@ -103,6 +106,7 @@ export async function getChefWorkSummary(chefId: string): Promise<WorkSummary> {
       })
       .from(ratings)
       .where(eq(ratings.chefId, chefId)),
+    countNoShows(new Date(0), new Date(), chefId),
   ]);
 
   const byStatus = new Map(statusRows.map((r) => [r.status, r.n]));
@@ -113,8 +117,8 @@ export async function getChefWorkSummary(chefId: string): Promise<WorkSummary> {
     proposedCount: byStatus.get("proposed") ?? 0,
     acceptedCount: byStatus.get("accepted") ?? 0,
     declinedCount: byStatus.get("rejected") ?? 0,
-    cancelledCount: byStatus.get("cancelled") ?? 0,
-    noShowCount: byStatus.get("no_show") ?? 0,
+    cancelledCount: (byStatus.get("cancelled") ?? 0) + (byStatus.get("no_show") ?? 0) - noShowCount,
+    noShowCount,
     averageRating: rating?.avg != null ? Number(rating.avg) : null,
     ratingCount: rating?.n ?? 0,
     lastWorkedAt: last?.at ?? null,
@@ -143,26 +147,28 @@ export type FeedbackSummary = {
 
 /** Real client feedback only. topTags = frequency over RATING_TAGS keys. */
 export async function getChefFeedbackSummary(chefId: string, limit = 8): Promise<FeedbackSummary> {
-  const rows = await db
-    .select({
-      stars: ratings.stars,
-      tags: ratings.tags,
-      comment: ratings.comment,
-      clientName: clients.companyName,
-      createdAt: ratings.createdAt,
-    })
-    .from(ratings)
-    .leftJoin(clients, eq(clients.id, ratings.clientId))
-    .where(eq(ratings.chefId, chefId))
-    .orderBy(desc(ratings.createdAt))
-    .limit(limit);
+  const [rows, allTagRows] = await Promise.all([
+    db
+      .select({
+        stars: ratings.stars,
+        tags: ratings.tags,
+        comment: ratings.comment,
+        clientName: clients.companyName,
+        createdAt: ratings.createdAt,
+      })
+      .from(ratings)
+      .leftJoin(clients, eq(clients.id, ratings.clientId))
+      .where(eq(ratings.chefId, chefId))
+      .orderBy(desc(ratings.createdAt))
+      .limit(limit),
+    // Count tags across ALL of the chef's ratings (not just the recent page).
+    db
+      .select({ tags: ratings.tags })
+      .from(ratings)
+      .where(eq(ratings.chefId, chefId)),
+  ]);
 
   const tagCounts = new Map<string, number>();
-  // Count tags across ALL of the chef's ratings (not just the recent page).
-  const allTagRows = await db
-    .select({ tags: ratings.tags })
-    .from(ratings)
-    .where(eq(ratings.chefId, chefId));
   for (const r of allTagRows) {
     for (const t of r.tags ?? []) tagCounts.set(t, (tagCounts.get(t) ?? 0) + 1);
   }
@@ -219,6 +225,8 @@ export type ChefClientHistory = {
   averageRatingForClient: number | null;
   isFavorite: boolean; // PR-2B wires clients.favorite_chef_ids
   isBlocked: boolean; // PR-2B wires clients.blocked_chef_ids
+  /** What the office agreed about this pair and counts today. `named` says who and when. */
+  officeRule: Pick<SaidRule, "effect" | "named"> | null;
 };
 
 /** Canonical "worked here before" signal (PR-3.1 ranking reuses this). */
@@ -226,7 +234,7 @@ export async function getChefClientHistory(
   chefId: string,
   clientId: string,
 ): Promise<ChefClientHistory> {
-  const [[hist], [rating], [client]] = await Promise.all([
+  const [[hist], [rating], [client], [rule]] = await Promise.all([
     db
       .select({
         completed: sql<number>`count(*) filter (where ${placements.status} = 'completed')::int`,
@@ -244,6 +252,7 @@ export async function getChefClientHistory(
       .from(clients)
       .where(eq(clients.id, clientId))
       .limit(1),
+    rulesInWords(db, [chefId], [clientId], new Date()),
   ]);
 
   return {
@@ -252,5 +261,6 @@ export async function getChefClientHistory(
     averageRatingForClient: rating?.avg != null ? Number(rating.avg) : null,
     isFavorite: (client?.fav ?? []).includes(chefId), // PR-2B
     isBlocked: (client?.blk ?? []).includes(chefId), // PR-2B
+    officeRule: rule ? { effect: rule.effect, named: rule.named } : null,
   };
 }

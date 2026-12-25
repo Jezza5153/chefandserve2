@@ -8,6 +8,7 @@ import { z } from "zod";
 
 import { defineTool } from "@/lib/ai/tools/registry";
 import type { ToolContext } from "@/lib/ai/types";
+import { CHEF_AVERAGE_MIN_COUNT } from "@/lib/rating-tags";
 import { chefMyShifts, chefMyHours, chefMyProfile, chefMyAvailability } from "@/lib/ai/read-model/chef-self";
 
 function requireChefId(ctx: ToolContext): string {
@@ -21,7 +22,7 @@ export const chefMyShiftsTool = defineTool({
   name: "mijn.diensten",
   title: "Mijn diensten",
   description:
-    "Jouw aankomende diensten: voorstellen die nog op jouw antwoord wachten, geaccepteerde/bevestigde diensten en je eerstvolgende dienst (klant, rol, wanneer, waar). Read-only — alleen jouw eigen diensten.",
+    "Jouw aankomende diensten: voorstellen die nog op jouw antwoord wachten, geaccepteerde/bevestigde diensten en je eerstvolgende dienst (klant, rol, wanneer, tot hoe laat, waar). Heb je ja gezegd, dan ook naar wie je vraagt op locatie en op welk nummer. Alleen jouw eigen diensten.",
   risk: "read",
   permission: null,
   input: z.object({}),
@@ -41,7 +42,7 @@ export const chefMyHoursTool = defineTool({
   name: "mijn.uren",
   title: "Mijn uren",
   description:
-    "Jouw uren: welke uurbriefjes je nog moet invullen, welke zijn afgekeurd (actie nodig), en je geldoverzicht (te ontvangen / in controle / afgekeurd). Read-only — alleen jouw eigen uren.",
+    "Jouw uren: welke uurbriefjes je nog moet invullen, welke zijn afgekeurd (actie nodig), en je geldoverzicht (te ontvangen / in controle / afgekeurd). Bij 'wanneer krijg ik mijn geld?' staat het antwoord in 'wanneer'; een dag weet alleen kantoor. Alleen jouw eigen uren.",
   risk: "read",
   permission: null,
   input: z.object({}),
@@ -59,7 +60,7 @@ export const chefMyAvailabilityTool = defineTool({
   name: "mijn.beschikbaarheid",
   title: "Mijn beschikbaarheid",
   description:
-    "Jouw doorgegeven beschikbaarheid: hoeveel dagen je vooruit hebt ingevuld, je eerstvolgende beschikbare dag, en of je de komende 2 weken al hebt doorgegeven. Read-only — alleen jouw eigen beschikbaarheid.",
+    "Jouw doorgegeven beschikbaarheid: hoeveel dagen je vooruit hebt ingevuld, je eerstvolgende beschikbare dag, en of je de komende 2 weken al hebt doorgegeven. Alleen jouw eigen beschikbaarheid.",
   risk: "read",
   permission: null,
   input: z.object({}),
@@ -78,7 +79,7 @@ export const chefMyProfileTool = defineTool({
   name: "mijn.profiel",
   title: "Mijn profiel & onboarding",
   description:
-    "De status van jouw profiel en onboarding: vakniveau, stad, of je onboarding af is, en wat er nog ontbreekt (IBAN/BSN/ID) zodat je ingepland en uitbetaald kunt worden. Read-only — alleen jouw eigen profiel.",
+    "De status van jouw profiel en onboarding: vakniveau, stad, of je onboarding af is, wat jij nog moet insturen om te kunnen werken en betaald te worden (missing), wat je in je profiel kunt aanvullen (toAdd) en wat bij kantoor ligt (withOffice). Dezelfde lijst als op 'Maak je profiel compleet'. Alleen jouw eigen profiel.",
   risk: "read",
   permission: null,
   input: z.object({}),
@@ -87,9 +88,7 @@ export const chefMyProfileTool = defineTool({
     if (!data) throw new Error("Geen gekoppeld chef-profiel.");
     return {
       data,
-      summary:
-        `Onboarding: ${data.onboarding}.` +
-        (data.missing.length ? ` Nog nodig: ${data.missing.join(", ")}.` : " Alle gegevens compleet."),
+      summary: data.antwoord,
     };
   },
 });
@@ -98,7 +97,7 @@ export const chefMyDocumentsTool = defineTool({
   name: "mijn.documenten",
   title: "Mijn documenten",
   description:
-    "Jouw eigen documenten (ID-kopie, certificaten, CV): wat staat er, is het geverifieerd en wanneer verloopt iets? Gebruik dit bij 'wanneer verloopt m'n certificaat / is m'n ID-kopie binnen?'. Read-only, alleen je eigen documenten.",
+    "Jouw eigen documenten (ID-kopie, certificaten, CV): wat staat er, is het geverifieerd en wanneer verloopt iets? Gebruik dit bij 'wanneer verloopt m'n certificaat / is m'n ID-kopie binnen?'. Alleen je eigen documenten.",
   risk: "read",
   permission: null,
   input: z.object({}),
@@ -118,7 +117,7 @@ export const chefMyRatingTool = defineTool({
   name: "mijn.beoordeling",
   title: "Mijn beoordeling",
   description:
-    "Je eigen gemiddelde beoordeling. Het gemiddelde wordt pas zichtbaar vanaf 5 beoordelingen (huisregel); individuele beoordelingen of opmerkingen zie je niet. Read-only.",
+    `Je eigen gemiddelde beoordeling. Het gemiddelde wordt pas zichtbaar vanaf ${CHEF_AVERAGE_MIN_COUNT} beoordelingen (huisregel); individuele beoordelingen of opmerkingen zie je niet.`,
   risk: "read",
   permission: null,
   input: z.object({}),
@@ -130,7 +129,7 @@ export const chefMyRatingTool = defineTool({
       summary:
         r.average != null
           ? `Je gemiddelde beoordeling is ${r.average}★ over ${r.count} beoordelingen.`
-          : `Nog te weinig beoordelingen voor een gemiddelde (${r.count} van 5).`,
+          : `Nog te weinig beoordelingen voor een gemiddelde (${r.count} van ${CHEF_AVERAGE_MIN_COUNT}).`,
     };
   },
 });

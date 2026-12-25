@@ -41,7 +41,8 @@ export async function getShiftTimeline(shiftId: string): Promise<TimelineEvent[]
     })
     .from(placements)
     .leftJoin(chefs, eq(chefs.id, placements.chefId))
-    .where(eq(placements.shiftId, shiftId));
+    .where(eq(placements.shiftId, shiftId))
+    .orderBy(chefs.fullName, placements.id);
 
   const placementIds = pls.map((p) => p.id);
   for (const p of pls) {
@@ -61,7 +62,8 @@ export async function getShiftTimeline(shiftId: string): Promise<TimelineEvent[]
       adminApprovedAt: shiftHours.adminApprovedAt,
     })
     .from(shiftHours)
-    .where(eq(shiftHours.shiftId, shiftId));
+    .where(eq(shiftHours.shiftId, shiftId))
+    .orderBy(shiftHours.id);
   for (const h of hrs) {
     push(events, h.submittedAt, "Uren ingediend");
     push(events, h.clientSignedAt, "Klant tekende de uren");
@@ -73,7 +75,8 @@ export async function getShiftTimeline(shiftId: string): Promise<TimelineEvent[]
     const comments = await db
       .select({ createdAt: placementComments.createdAt, authorKind: placementComments.authorKind, body: placementComments.body })
       .from(placementComments)
-      .where(inArray(placementComments.placementId, placementIds));
+      .where(inArray(placementComments.placementId, placementIds))
+      .orderBy(placementComments.id);
     for (const c of comments) {
       push(events, c.createdAt, `Notitie (${c.authorKind}): ${snippet(c.body)}`);
     }
@@ -90,7 +93,7 @@ export async function getShiftTimeline(shiftId: string): Promise<TimelineEvent[]
     .select({ createdAt: contactLogs.createdAt, channel: contactLogs.channel, outcome: contactLogs.outcome, note: contactLogs.note })
     .from(contactLogs)
     .where(targets)
-    .orderBy(desc(contactLogs.createdAt))
+    .orderBy(desc(contactLogs.createdAt), contactLogs.id)
     .limit(500);
   for (const ct of contacts) {
     const tail = [ct.outcome, ct.note ? `"${snippet(ct.note)}"` : null].filter(Boolean).join(" · ");

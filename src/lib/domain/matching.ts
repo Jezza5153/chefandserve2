@@ -4,15 +4,16 @@
  * Score = vakniveau_match × segment_overlap × availability × experience_bonus
  *
  * Returns top N chefs ranked by score for a given shift. Each result includes
- * a reasoning string so Maarten understands WHY a chef is suggested.
+ * a reasoning string so the owner understands WHY a chef is suggested.
  *
  * Phase 9 will plug in an LLM/embedding-based scorer here while keeping the
  * function signature stable — UI never changes when AI ships.
  */
 
-import { and, eq, inArray, isNull, ne, or, sql } from "drizzle-orm";
+import { and, asc, eq, inArray, isNull, lte, or, sql } from "drizzle-orm";
 
 import { db } from "@/lib/db/client";
+import { withTx, type TxConn } from "@/lib/db/tx";
 import {
   chefAvailability,
   chefs,
@@ -24,40 +25,42 @@ import {
 } from "@/lib/db/schema";
 import { getReliabilityForChefs, type ChefReliabilitySignal } from "@/lib/chef-events";
 import { recordAuditCore } from "@/lib/audit";
-import { assertChefDeployable } from "@/lib/domain/chef-deployability-gate";
+import { BEDIENING_LADDER, VAKNIVEAU_LADDER } from "@/lib/domain/chef-level";
 import { recipientsForClient } from "@/lib/domain/client-recipients";
+import { keptAnswer } from "@/lib/domain/concept-rows";
+import {
+  checkPlacement,
+  lockForPlacement,
+  officeVerdict,
+  overrideReason,
+  programPassesOver,
+  rulesInWords,
+  type CheckOptions,
+  type Finding,
+  type SaidRule,
+} from "@/lib/domain/placement-guard";
 import { skillTagLabel, skillTagOverlap } from "@/lib/domain/skill-tags";
 import { getClientPrefsForChefs, type ChefClientPrefKind } from "@/lib/domain/chef-client-prefs";
 import { type LatLng } from "@/lib/domain/geo";
-import { amsterdamCalendarDayUTC } from "@/lib/tz-day";
+import { answerBefore, offerExpiresAt } from "@/lib/domain/offer-deadline";
+import { amsterdamCalendarDayUTC } from "@/lib/dutch-time";
 import { estimateTravel } from "@/lib/domain/travel";
 import { sendEmail, formatShiftWhen } from "@/lib/email";
 import { env } from "@/lib/env";
+import { formatChefRole, formatSegment, formatShiftRole } from "@/lib/labels";
 import { createNotification, notifyUser, recordEmailMessage } from "@/lib/integrations";
 import { ChefProposedKlantEmail } from "@/emails/ChefProposedKlantEmail";
 import { ShiftProposedEmail } from "@/emails/ShiftProposedEmail";
 
-/* ----- ladder (used for vakniveau scoring) -------------------------- */
-/** Higher index = more senior. Same level = perfect match. */
-const VAKNIVEAU_LADDER = [
-  "keukenhulp",
-  "commis",
-  "chef_de_partie",
-  "sous_chef",
-  "chef_de_cuisine",
-  "executive_chef",
-] as const;
+/* ----- scoring helpers --------------------------------------------- */
 
-const BEDIENING_LADDER = ["runner", "host", "bediening"] as const;
-
+/** Only for their own role, so no ladder. */
 const SPECIALISTS = [
   "patissier",
   "banqueting",
   "breakfast",
   "roomservice",
 ] as const;
-
-/* ----- scoring helpers --------------------------------------------- */
 
 function vakniveauScore(chefLevel: string | null, shiftLevel: string): number {
   if (!chefLevel) return 0;
@@ -71,23 +74,25 @@ function vakniveauScore(chefLevel: string | null, shiftLevel: string): number {
   const bIdxChef = BEDIENING_LADDER.indexOf(chefLevel as typeof BEDIENING_LADDER[number]);
   const bIdxShift = BEDIENING_LADDER.indexOf(shiftLevel as typeof BEDIENING_LADDER[number]);
   if (bIdxChef !== -1 && bIdxShift !== -1) {
-    const gap = Math.abs(bIdxChef - bIdxShift);
-    return gap === 0 ? 1.0 : gap === 1 ? 0.7 : 0.4;
+    const gap = bIdxChef - bIdxShift;
+    return gap === 1 ? 0.7 : gap === -1 ? 0.5 : 0.4;
   }
 
   // Chef ladder
   const cIdxChef = VAKNIVEAU_LADDER.indexOf(chefLevel as typeof VAKNIVEAU_LADDER[number]);
   const cIdxShift = VAKNIVEAU_LADDER.indexOf(shiftLevel as typeof VAKNIVEAU_LADDER[number]);
   if (cIdxChef !== -1 && cIdxShift !== -1) {
-    const gap = cIdxShift - cIdxChef; // positive = chef is junior to shift need
-    if (gap === 0) return 1.0;
-    if (gap === 1) return 0.7; // overqualified by 1
-    if (gap === -1) return 0.5; // chef is 1 level more senior — usually still ok
+    const gap = cIdxChef - cIdxShift;
+    if (gap === 1) return 0.7; // one level above what is asked: can do the job
+    if (gap === -1) return 0.5; // one level below: possible, second choice
     return 0.2;
   }
 
   return 0;
 }
+
+/** Can this chef be ranked for this level at all? Another trade or no level filled in: no. */
+export const fitsLevel = (chefLevel: string | null, shiftLevel: string): boolean => vakniveauScore(chefLevel, shiftLevel) > 0;
 
 function segmentScore(
   chefSegments: string[] | null,
@@ -301,6 +306,15 @@ function chefClientPrefAdjust(
 }
 
 /**
+ * What the office agreed about this chef at this client, in points: "liever niet" weighs the same
+ * for everybody. "Niet meer" takes no points, it puts the chef at the end of the list.
+ */
+export function factsAdjust(base: number, rule: Pick<SaidRule, "effect"> | undefined): number {
+  const points = rule?.effect === "penalty" ? -20 : rule?.effect === "boost" ? 10 : 0;
+  return Math.max(0, Math.min(100, base + points));
+}
+
+/**
  * CHEF-PR5: SOFT, flag-gated skill-tag adjustment. When the chef's curated skill
  * tags overlap the client's requirement tags, nudge the score up and add a
  * klant-safe reason ("matcht klantwensen: …"). Default OFF (MATCHING_TAGS_ENABLED)
@@ -351,18 +365,23 @@ function buildReasonsAndWarnings(
   const reasons: string[] = [];
   const warnings: string[] = [];
 
+  const [has, asked] = [formatChefRole(chef.vakniveau), formatChefRole(shift.roleNeeded)];
   if (chef.vakniveau === shift.roleNeeded) {
-    reasons.push(`Exacte match: ${chef.vakniveau}`);
+    reasons.push(`Precies het gevraagde niveau: ${has}`);
   } else if (v >= 0.7) {
-    reasons.push(`Aansluitend niveau (${chef.vakniveau} ↔ ${shift.roleNeeded})`);
-  } else if (v < 0.5) {
-    warnings.push(`Vakniveau-gap: chef is ${chef.vakniveau}, shift vraagt ${shift.roleNeeded}`);
+    reasons.push(`Eén niveau hoger dan gevraagd: ${has} (gevraagd: ${asked})`);
+  } else if (v === 0.5) {
+    warnings.push(`Eén niveau lager dan gevraagd: ${has} (gevraagd: ${asked})`);
+  } else if (chef.vakniveau) {
+    warnings.push(`Ander niveau dan gevraagd: ${has} (gevraagd: ${asked})`);
+  } else {
+    warnings.push("Vakniveau is nog niet ingevuld");
   }
 
   if (s === 1.0 && shift.segment) {
-    reasons.push(`Segment-ervaring: ${shift.segment}`);
+    reasons.push(`Segment-ervaring: ${formatSegment(shift.segment)}`);
   } else if (s < 0.5 && shift.segment) {
-    warnings.push(`Niet eerder in segment ${shift.segment}`);
+    warnings.push(`Niet eerder in segment ${formatSegment(shift.segment)}`);
   }
 
   if (chef.yearsExperience && chef.yearsExperience >= 5) {
@@ -546,6 +565,8 @@ export type MatchResult = {
   };
   reasons: string[];
   warnings: string[];
+  /** What `checkPlacement` says about this chef on this shift. */
+  findings: Finding[];
 };
 
 /**
@@ -570,17 +591,28 @@ export function applyFavoriteBlockedOrder<T extends { chef: { id: string }; scor
 /**
  * Find the best chefs for a shift. Filters out:
  *   - Inactive / archived / soft-deleted chefs
- *   - Chefs explicitly blocked on shift date (chef_availability.available=false)
+ *   - Chefs who cannot work on the day of the shift, or are on another shift at that time.
+ *     A concept there only warns. A program that plans asks for more with `alsoCount`: then what
+ *     it counts leaves a chef out, concepts included.
  *   - Chefs already placed on this shift (no double-rows)
- *   - Chefs with conflicting placements on the same day (overlap detection)
+ *
+ * Everything else the check finds stays in the list, with a warning.
  *
  * Ranks remaining chefs by composite score (P3b: klant favorites up / blocked down when
- * MATCHING_FAVORITES_ENABLED). Returns top `limit` (default 10).
+ * MATCHING_FAVORITES_ENABLED). A chef the office does not want at this client any more comes last,
+ * whatever the switch. Returns top `limit` (default 10).
  */
-export async function findMatchesForShift(
+export async function findMatchesForShift(shiftId: string, options: MatchOptions = {}): Promise<MatchResult[]> {
+  return (await rankChefsForShift(shiftId, options)).matches;
+}
+
+type MatchOptions = { limit?: number; includeOverqualified?: boolean } & CheckOptions;
+
+/** With `keptOut`: who would be in this list without a rule of the office, the best first. A screen that cuts its list names them. */
+export async function rankChefsForShift(
   shiftId: string,
-  options: { limit?: number; includeOverqualified?: boolean } = {},
-): Promise<MatchResult[]> {
+  options: MatchOptions = {},
+): Promise<{ matches: MatchResult[]; keptOut: Chef[] }> {
   const limit = options.limit ?? 10;
 
   const shift = await db.query.shifts.findFirst({
@@ -588,120 +620,109 @@ export async function findMatchesForShift(
   });
   if (!shift) throw new Error(`Shift ${shiftId} not found`);
 
-  // PR-2B: klanttype + tags feed the preference-match reasons.
-  const matchClient = await db.query.clients.findFirst({
-    where: eq(clients.id, shift.clientId),
-  });
+  // Side by side: none of these needs the answer of another.
+  const [matchClient, candidateChefs, confirmedRows, legacyPairRows, alreadyPlaced, rejectedRows] = await Promise.all([
+    // PR-2B: klanttype + tags feed the preference-match reasons.
+    db.query.clients.findFirst({ where: eq(clients.id, shift.clientId) }),
+
+    // 1. Active chefs only (not soft-deleted)
+    db
+      .select()
+      .from(chefs)
+      .where(
+        and(
+          isNull(chefs.deletedAt),
+          or(eq(chefs.status, "active"), eq(chefs.status, "onboarding"))!,
+        ),
+      )
+      // Sorting on the score keeps this order for an equal score: the same list every time.
+      .orderBy(asc(chefs.fullName), asc(chefs.id)),
+
+    // 2. FLYWHEEL: explicit available:true = the chef THEMSELF confirmed this day. The
+    // confirm-strip copy promises "sta je hoger bij het matchen" — this is the read half
+    // that makes that true. A flat +8 with a visible reason: enough to break the dense
+    // score ties (composite quantises to ~60 values), never enough to beat a vakniveau gap.
+    // The date is the Dutch day the shift starts, stored as UTC midnight.
+    db
+      .select({ chefId: chefAvailability.chefId })
+      .from(chefAvailability)
+      .where(
+        and(eq(chefAvailability.date, amsterdamCalendarDayUTC(shift.startsAt)), eq(chefAvailability.available, true)),
+      ),
+
+    // Oude-systeem historie bij DEZE klant. "Die heeft daar al eens gestaan" is the planner's
+    // strongest human signal, and for the 204 migrated chefs it exists nowhere else — our own
+    // `placements` start empty. Same shape as the self-confirm boost: a flat bump big enough
+    // to break score ties, never enough to beat a vakniveau gap, and always with a visible
+    // reason so nobody has to guess why someone moved up.
+    db
+      .select({
+        chefId: chefClientHistory.chefId,
+        minutes: chefClientHistory.legacyMinutes,
+        rating: chefClientHistory.legacyRating,
+        ratingCount: chefClientHistory.legacyRatingCount,
+      })
+      .from(chefClientHistory)
+      .where(eq(chefClientHistory.clientId, shift.clientId)),
+
+    // 3. Exclude chefs already placed on this shift
+    db
+      .select({ chefId: placements.chefId })
+      .from(placements)
+      .where(
+        and(
+          eq(placements.shiftId, shift.id),
+          // a live status — OR a "draft" already placed onto this shift — blocks re-proposal
+          inArray(placements.status, ["draft", "proposed", "accepted", "confirmed", "completed"]),
+        ),
+      ),
+
+    // 3b. Chefs who already REJECTED this shift. The exclusion above only covers ACTIVE
+    // statuses, so a decliner would otherwise be silently re-suggested — in the fill drawer,
+    // the planner, AND the AI "Stel voor" shortlist. We don't hard-exclude (the owner may
+    // re-ask with new info, mirroring how klant-blocked chefs stay sink-visible); instead we
+    // attach a warning below so the choice is informed.
+    db
+      .select({ chefId: placements.chefId })
+      .from(placements)
+      .where(and(eq(placements.shiftId, shift.id), eq(placements.status, "rejected"))),
+  ]);
+  const confirmedSet = new Set(confirmedRows.map((r) => r.chefId));
+  const legacyPair = new Map(legacyPairRows.map((r) => [r.chefId, r]));
+  const placedSet = new Set(alreadyPlaced.map((r) => r.chefId));
+  const rejectedSet = new Set(rejectedRows.map((r) => r.chefId));
 
   // P3b: klant favorite/blocked sets (flag-gated). Empty when off → ordering unchanged.
   const favEnabled = env.MATCHING_FAVORITES_ENABLED === "true";
   const favoriteSet = new Set(favEnabled ? matchClient?.favoriteChefIds ?? [] : []);
   const klantBlockedSet = new Set(favEnabled ? matchClient?.blockedChefIds ?? [] : []);
 
-  // 1. Active chefs only (not soft-deleted)
-  const candidateChefs = await db
-    .select()
-    .from(chefs)
-    .where(
-      and(
-        isNull(chefs.deletedAt),
-        or(eq(chefs.status, "active"), eq(chefs.status, "onboarding"))!,
-      ),
-    );
-
-  // 2. Exclude chefs blocked on this date. Match the chef's LOCAL (Amsterdam) calendar day
-  // — chefAvailability.date is stored as UTC-midnight of the local day, so truncating the
-  // shift's instant to its UTC day silently missed blocks for past-midnight / very-early
-  // shifts (local date ≠ UTC date).
-  const shiftDate = amsterdamCalendarDayUTC(shift.startsAt);
-  const availabilityRows = await db
-    .select({ chefId: chefAvailability.chefId, available: chefAvailability.available })
-    .from(chefAvailability)
-    .where(eq(chefAvailability.date, shiftDate));
-  const blockedSet = new Set(availabilityRows.filter((r) => !r.available).map((r) => r.chefId));
-  // FLYWHEEL: explicit available:true = the chef THEMSELF confirmed this day. The
-  // confirm-strip copy promises "sta je hoger bij het matchen" — this is the read half
-  // that makes that true. A flat +8 with a visible reason: enough to break the dense
-  // score ties (composite quantises to ~60 values), never enough to beat a vakniveau gap.
-  const confirmedSet = new Set(availabilityRows.filter((r) => r.available).map((r) => r.chefId));
-
-  // Oude-systeem historie bij DEZE klant. "Die heeft daar al eens gestaan" is the planner's
-  // strongest human signal, and for the 204 migrated chefs it exists nowhere else — our own
-  // `placements` start empty. Same shape as the self-confirm boost: a flat bump big enough
-  // to break score ties, never enough to beat a vakniveau gap, and always with a visible
-  // reason so nobody has to guess why someone moved up.
-  const legacyPairRows = await db
-    .select({
-      chefId: chefClientHistory.chefId,
-      minutes: chefClientHistory.legacyMinutes,
-      rating: chefClientHistory.legacyRating,
-      ratingCount: chefClientHistory.legacyRatingCount,
-    })
-    .from(chefClientHistory)
-    .where(eq(chefClientHistory.clientId, shift.clientId));
-  const legacyPair = new Map(legacyPairRows.map((r) => [r.chefId, r]));
-
-  // 3. Exclude chefs already placed on this shift
-  const alreadyPlaced = await db
-    .select({ chefId: placements.chefId })
-    .from(placements)
-    .where(
-      and(
-        eq(placements.shiftId, shift.id),
-        // a live status — OR a "draft" already placed onto this shift — blocks re-proposal
-        inArray(placements.status, ["draft", "proposed", "accepted", "confirmed", "completed"]),
-      ),
-    );
-  const placedSet = new Set(alreadyPlaced.map((r) => r.chefId));
-
-  // 3b. Chefs who already REJECTED this shift. The exclusion above only covers ACTIVE
-  // statuses, so a decliner would otherwise be silently re-suggested — in the fill drawer,
-  // the planner, AND the AI "Stel voor" shortlist. We don't hard-exclude (the owner may
-  // re-ask with new info, mirroring how klant-blocked chefs stay sink-visible); instead we
-  // attach a warning below so the choice is informed.
-  const rejectedRows = await db
-    .select({ chefId: placements.chefId })
-    .from(placements)
-    .where(and(eq(placements.shiftId, shift.id), eq(placements.status, "rejected")));
-  const rejectedSet = new Set(rejectedRows.map((r) => r.chefId));
-
-  // 4. Exclude chefs with conflicting confirmed placements that overlap in time
-  const conflictRows = await db
-    .select({ chefId: placements.chefId })
-    .from(placements)
-    .innerJoin(shifts, eq(shifts.id, placements.shiftId))
-    .where(
-      and(
-        ne(placements.shiftId, shift.id),
-        // PR-PLANBORD-1: a "draft" tentatively occupies the chef's time too, so an
-        // overlapping concept excludes them from suggestions (no self-double-booking).
-        inArray(placements.status, ["draft", "accepted", "confirmed"]),
-        // shift overlap: not (other.endsAt <= this.startsAt OR other.startsAt >= this.endsAt)
-        sql`NOT (${shifts.endsAt} <= ${shift.startsAt} OR ${shifts.startsAt} >= ${shift.endsAt})`,
-      ),
-    );
-  const conflictSet = new Set(conflictRows.map((r) => r.chefId));
-
-  // CHEF-PR6: batch-load reliability for all candidates in ONE query (flag-gated;
-  // when MATCHING_RELIABILITY_ENABLED is off the map is unused, so skip the query).
-  const reliabilityByChef =
+  const candidateIds = candidateChefs.map((c) => c.id);
+  const [checked, rules, reliabilityByChef, chefClientPrefByChef] = await Promise.all([
+    // 4. May they work this shift? Somebody who is away or already busy then is no candidate.
+    checkPlacement(db, shift.id, candidateIds, { alsoCount: options.alsoCount ?? ["draft"] }),
+    // What the office agreed. "Niet meer" and "liever niet" are findings above; "graag" is not.
+    rulesInWords(db, candidateIds, [shift.clientId], shift.startsAt),
+    // CHEF-PR6: batch-load reliability for all candidates in ONE query (flag-gated;
+    // when MATCHING_RELIABILITY_ENABLED is off the map is unused, so skip the query).
     env.MATCHING_RELIABILITY_ENABLED === "true"
-      ? await getReliabilityForChefs(candidateChefs.map((c) => c.id))
-      : new Map<string, ChefReliabilitySignal>();
-
-  // CHEF-PR1: batch-load each candidate's chef→klant preference for THIS klant
-  // (flag-gated; skip the query when off).
-  const chefClientPrefByChef =
+      ? getReliabilityForChefs(candidateIds)
+      : new Map<string, ChefReliabilitySignal>(),
+    // CHEF-PR1: batch-load each candidate's chef→klant preference for THIS klant
+    // (flag-gated; skip the query when off).
     env.MATCHING_PREFS_ENABLED === "true"
-      ? await getClientPrefsForChefs(shift.clientId, candidateChefs.map((c) => c.id))
-      : new Map<string, ChefClientPrefKind>();
+      ? getClientPrefsForChefs(shift.clientId, candidateIds)
+      : new Map<string, ChefClientPrefKind>(),
+  ]);
+  const ruleByChef = new Map(rules.map((r) => [r.chefId, r]));
+  const officeBlocked = new Set(rules.filter((r) => r.effect === "block").map((r) => r.chefId));
 
   // 5. Score remaining candidates
   const results: MatchResult[] = [];
   for (const chef of candidateChefs) {
-    if (blockedSet.has(chef.id)) continue;
     if (placedSet.has(chef.id)) continue;
-    if (conflictSet.has(chef.id)) continue;
+    const findings = checked.get(chef.id) ?? [];
+    if (findings.some((f) => f.kind === "away" || (f.kind === "overlap" && (!f.concept || options.alsoCount)))) continue;
 
     const v = vakniveauScore(chef.vakniveau, shift.roleNeeded);
     const s = segmentScore(chef.segments, shift.segment);
@@ -754,13 +775,16 @@ export async function findMatchesForShift(
     const pairHours = pair ? Math.round(pair.minutes / 60) : 0;
     const pairRated = pair && pair.ratingCount > 0 ? Number(pair.rating) : 0;
     const legacyBoost = pairHours > 0 ? (pairRated >= 8 ? 10 : 6) : 0;
+    const rule = ruleByChef.get(chef.id);
     results.push({
       chef,
-      score: Math.min(100, ccp.score + (selfConfirmed ? 8 : 0) + legacyBoost),
+      // Last, so the other points cannot fill up what "liever niet" takes off.
+      score: factsAdjust(Math.min(100, ccp.score + (selfConfirmed ? 8 : 0) + legacyBoost), rule),
       scoreBreakdown: { vakniveau: v, segment: s, experience: e },
       // P3b annotations match the existing Dutch strings so the shift-detail
       // allWarnings Set dedupes "door klant geblokkeerd" against staffing-intelligence.
       reasons: [
+        ...(rule?.effect === "boost" ? [rule.named] : []),
         ...reasons,
         ...adj.reasons,
         ...rel.reasons,
@@ -777,6 +801,12 @@ export async function findMatchesForShift(
           : []),
       ],
       warnings: [
+        // The level and the block list have their own words below, and a full shift says
+        // nothing about this chef.
+        ...findings
+          .filter((f) => !["level", "full"].includes(f.kind))
+          .filter((f) => f.kind !== "client_blocked" || !klantBlockedSet.has(chef.id))
+          .map((f) => f.label),
         ...warnings,
         ...adj.warnings,
         ...rel.warnings,
@@ -784,14 +814,34 @@ export async function findMatchesForShift(
         ...(klantBlockedSet.has(chef.id) ? ["door klant geblokkeerd"] : []),
         ...(rejectedSet.has(chef.id) ? ["heeft deze dienst eerder afgewezen"] : []),
       ],
+      findings,
     });
   }
 
-  // P3b: favorites up / klant-blocked down (sink-visible) when flagged; else score-only.
-  const ordered = favEnabled
-    ? applyFavoriteBlockedOrder(results, favoriteSet, klantBlockedSet, rejectedSet)
-    : results.sort((a, b) => b.score - a.score);
-  return ordered.slice(0, limit);
+  // P3b: favorites up / klant-blocked down (sink-visible) when flagged; else score-only. A favorite
+  // the office would rather not send stands where the points put him: on top they would count for nothing.
+  const first = new Set([...favoriteSet].filter((id) => ruleByChef.get(id)?.effect !== "penalty"));
+  const declined = favEnabled ? rejectedSet : new Set<string>();
+  const inOrder = (last: Set<string>) => applyFavoriteBlockedOrder(results, first, klantBlockedSet, last).slice(0, limit);
+  const matches = inOrder(new Set([...declined, ...officeBlocked]));
+  const shown = new Set(matches.map((m) => m.chef.id));
+  const keptOut = inOrder(declined).filter((m) => officeBlocked.has(m.chef.id) && !shown.has(m.chef.id));
+  return { matches, keptOut: keptOut.map((m) => m.chef) };
+}
+
+/**
+ * Chefs who could work but have no level on file. They cannot be ranked, so
+ * `findMatchesForShift` leaves them out; show them next to the list so the office can
+ * fill in the level.
+ */
+export async function chefsWithoutLevel(): Promise<{ id: string; fullName: string }[]> {
+  return db
+    .select({ id: chefs.id, fullName: chefs.fullName })
+    .from(chefs)
+    .where(
+      and(isNull(chefs.deletedAt), isNull(chefs.vakniveau), inArray(chefs.status, ["active", "onboarding"])),
+    )
+    .orderBy(chefs.fullName);
 }
 
 /**
@@ -815,36 +865,24 @@ export async function chefIsInActiveShift(chefId: string, at: Date = new Date())
   return !!row;
 }
 
-/**
- * Is this chef on the klant-blacklist of the shift's klant? The blocklist was a
- * ranking-time filter only — audit finding: a blocked chef could still be proposed,
- * drafted-and-published, or AI-proposed at the klant that blocked them. This is the
- * shared guard for those seams.
- */
-export async function isChefBlockedByShiftClient(shiftId: string, chefId: string): Promise<boolean> {
-  const [row] = await db
-    .select({ blocked: clients.blockedChefIds })
-    .from(shifts)
-    .innerJoin(clients, eq(clients.id, shifts.clientId))
-    .where(eq(shifts.id, shiftId))
-    .limit(1);
-  return (row?.blocked ?? []).includes(chefId);
-}
-
 /** Outcome of {@link proposePlacement}. `already_proposed` means a live
- * (proposed/accepted/confirmed) row already exists — nothing changed, no
+ * (proposed/accepted/confirmed) or finished row already exists — nothing changed, no
  * second notification fires. `proposed` covers a fresh row AND a re-proposal
- * that reset a prior rejected/cancelled row back to `proposed`. */
+ * that reset a prior rejected/cancelled/expired row back to `proposed`. */
 export type ProposeResult =
-  | { placementId: string; status: "proposed" | "already_proposed" }
-  /** P3a: the chef is not deployable (hard blockers) and no valid override was given.
-   *  No placement was created. `blockers` are PII-free Dutch labels. */
+  /** `warnings`: what the office should know but need not solve, in Dutch. */
+  | { placementId: string; status: "proposed"; warnings: string[] }
+  | { placementId: string; status: "already_proposed" }
+  /** Something stands in the way (see `checkPlacement`) and no valid override was given, or no
+   *  reason helps. No placement was created. `blockers` are Dutch labels for the office. */
   | { status: "blocked"; blockers: string[] };
 
-/** P3a override: a human explicitly proposes a non-deployable chef WITH a reason
- *  (audited). overriddenBy is the auth-resolved actor — NEVER from form data. */
+/** P3a override: the office goes on anyway WITH a reason (audited).
+ *  overriddenBy is the auth-resolved actor — NEVER from form data. */
 export type ProposeOverride = { overriddenBy: string; reason: string };
-const OVERRIDE_MIN_REASON = 10;
+
+/** Only these may be turned into a new offer or a new draft. */
+const REOPENABLE: (typeof placements.$inferSelect)["status"][] = ["draft", "rejected", "cancelled"];
 
 /**
  * Propose a chef for a shift. IDEMPOTENT against the
@@ -855,6 +893,7 @@ const OVERRIDE_MIN_REASON = 10;
  *   - Prior rejected/cancelled row → RESET it back to `proposed` (clear the
  *     responded/confirmed/cancelled stamps, refresh proposedAt/proposedBy/
  *     matchScore/notes) via `onConflictDoUpdate`.
+ *   - Offer past its deadline → the same: the chef can no longer accept the old one.
  *   - Prior active row (proposed/accepted/confirmed) → no-op, returns
  *     `already_proposed` so the caller can show a friendly "al voorgesteld"
  *     message instead of throwing on the unique constraint.
@@ -868,7 +907,7 @@ export async function proposePlacement(
     proposedBy: string;
     matchScore?: number;
     notes?: string;
-    /** P3a compliance override (hard-gate). */
+    /** The office goes on although something stands in the way. */
     override?: ProposeOverride;
     /** P3c-2 margin override: a human knowingly proposes a NEGATIVE-margin placement WITH
      *  a reason. Audit-only (margin is a business prompt, not a security gate) — recorded
@@ -878,136 +917,126 @@ export async function proposePlacement(
 ): Promise<ProposeResult> {
   // Friendly guard: a still-active row means the chef is already on the table
   // for this shift. Don't reset it, don't notify twice — just report it back.
-  const existing = await db
-    .select({ id: placements.id, status: placements.status })
-    .from(placements)
-    .where(and(eq(placements.shiftId, shiftId), eq(placements.chefId, chefId)))
-    .limit(1);
-  if (
-    existing.length > 0 &&
-    ["proposed", "accepted", "confirmed"].includes(existing[0].status)
-  ) {
-    return { placementId: existing[0].id, status: "already_proposed" };
-  }
-
-  // P3a compliance HARD-GATE (dark-launched). A chef whose deployability verdict is
-  // 'blocked' (archived/inactive · ID verlopen · missing payroll-identity) can't be
-  // proposed unless a human overrides WITH a reason (audited below). Flag default off →
-  // no extra query, behaviour unchanged.
-  let overrodeBlock = false;
-  let overrideBlockers: string[] = [];
-  if (env.COMPLIANCE_HARDGATE_ENABLED === "true") {
-    const gate = await assertChefDeployable(chefId);
-    if (!gate.deployable) {
-      const reason = options.override?.reason?.trim() ?? "";
-      if (!options.override || reason.length < OVERRIDE_MIN_REASON) {
-        return { status: "blocked", blockers: gate.blockers };
-      }
-      overrodeBlock = true;
-      overrideBlockers = gate.blockers;
-    }
-  }
-
-  // Klant-blacklist HARD-GATE: same override contract as P3a — a human may push
-  // through WITH a reason (audited); the AI propose-tool passes no override and can
-  // therefore never bypass it.
-  if (env.KLANT_BLACKLIST_GATE_ENABLED === "true" && (await isChefBlockedByShiftClient(shiftId, chefId))) {
-    const reason = options.override?.reason?.trim() ?? "";
-    if (!options.override || reason.length < OVERRIDE_MIN_REASON) {
-      return { status: "blocked", blockers: ["door deze klant geblokkeerd"] };
-    }
-    overrodeBlock = true;
-    overrideBlockers = [...overrideBlockers, "door deze klant geblokkeerd"];
-  }
-
   const now = new Date();
-  // CHEF-PR2 offer lifecycle: the proposal stays open for OFFER_EXPIRY_HOURS
-  // (default 24); past that while still 'proposed' it reads as "verlopen".
-  const expiryHours = Math.max(1, Number(env.OFFER_EXPIRY_HOURS) || 24); // never instant-expired
-  const expiresAt = new Date(now.getTime() + expiryHours * 3_600_000);
-  // Insert-or-reset on the unique (chefId, shiftId) target. A prior
-  // rejected/cancelled row is reset to a clean `proposed` state; concurrent
-  // inserts converge on the same row instead of throwing 23505.
-  const [placement] = await db
-    .insert(placements)
-    .values({
-      shiftId,
-      chefId,
-      status: "proposed",
-      proposedBy: options.proposedBy,
-      matchScore: options.matchScore ?? null,
-      notes: options.notes ?? null,
-      expiresAt,
-    })
-    .onConflictDoUpdate({
-      target: [placements.chefId, placements.shiftId],
-      set: {
+  const current = async (conn: typeof db | TxConn) => {
+    const [row] = await conn
+      .select({ id: placements.id, status: placements.status, expiresAt: placements.expiresAt })
+      .from(placements)
+      .where(and(eq(placements.shiftId, shiftId), eq(placements.chefId, chefId)))
+      .limit(1);
+    const expired = row?.status === "proposed" && row.expiresAt !== null && row.expiresAt <= now;
+    return row && !expired && !REOPENABLE.includes(row.status) ? row.id : null;
+  };
+  const existing = await current(db);
+  if (existing) return { placementId: existing, status: "already_proposed" };
+
+  // A human may push through WITH a reason (audited); the AI propose-tool passes no
+  // override and can therefore never bypass a check.
+  const reason = overrideReason(options.override);
+  // Past this, while still 'proposed', it reads as "verlopen" and can no longer be accepted.
+  const expiresAt = offerExpiresAt(now);
+  const result = await withTx(async (tx): Promise<ProposeResult> => {
+    await lockForPlacement(tx, { chefId, shiftId });
+    const [shift] = await tx.select({ status: shifts.status }).from(shifts).where(eq(shifts.id, shiftId)).limit(1);
+    // Nobody works a cancelled shift, so no reason gets past this one.
+    if (shift?.status === "cancelled") return { status: "blocked", blockers: ["dienst is geannuleerd"] };
+    const { refused, blockers, warnings } = officeVerdict(
+      (await checkPlacement(tx, shiftId, [chefId])).get(chefId) ?? [],
+      reason,
+    );
+    if (refused) return { status: "blocked", blockers };
+
+    // Insert-or-reset on the unique (chefId, shiftId) target. A prior
+    // rejected/cancelled/expired row is reset to a clean `proposed` state.
+    const [placement] = await tx
+      .insert(placements)
+      .values({
+        shiftId,
+        chefId,
         status: "proposed",
-        proposedAt: now,
         proposedBy: options.proposedBy,
         matchScore: options.matchScore ?? null,
         notes: options.notes ?? null,
-        // Clear the prior lifecycle stamps so the timeline restarts cleanly.
-        respondedAt: null,
-        confirmedAt: null,
-        cancelledAt: null,
-        completedAt: null,
-        // A fresh offer is unseen again, with a fresh deadline.
-        seenAt: null,
         expiresAt,
-        updatedAt: now,
-      },
-    })
-    .returning({ id: placements.id });
+      })
+      .onConflictDoUpdate({
+        target: [placements.chefId, placements.shiftId],
+        set: {
+          status: "proposed",
+          proposedAt: now,
+          proposedBy: options.proposedBy,
+          matchScore: options.matchScore ?? null,
+          notes: options.notes ?? null,
+          // Clear the prior lifecycle stamps so the timeline restarts cleanly.
+          respondedAt: null,
+          confirmedAt: null,
+          cancelledAt: null,
+          completedAt: null,
+          // A fresh offer is unseen again, with a fresh deadline, and there is nothing it differs from.
+          seenAt: null,
+          expiresAt,
+          changedFrom: null,
+          beforeDraft: null,
+          updatedAt: now,
+        },
+        setWhere: or(
+          inArray(placements.status, REOPENABLE),
+          and(eq(placements.status, "proposed"), lte(placements.expiresAt, now)),
+        ),
+      })
+      .returning({ id: placements.id });
+    // Somebody else was first: the row went live after the check above.
+    if (!placement) return { placementId: (await current(tx))!, status: "already_proposed" };
 
-  // P3a: record the compliance override (a human proposed a blocked chef with a
-  // reason). A second audit row alongside the normal propose trail — never on the AI
-  // path (AI tools can't supply an override). Labels only, no PII.
-  if (overrodeBlock && options.override) {
-    await recordAuditCore({
-      userId: options.override.overriddenBy,
-      action: "placements.compliance_override",
-      resource: "placements",
-      resourceId: placement.id,
-      after: { reason: options.override.reason.trim(), blockers: overrideBlockers, phase: "propose" },
-    }).catch((e) => console.error("[propose] override audit failed:", e));
-  }
+    // Why the office went on anyway, next to the normal propose trail. Labels only, no PII.
+    if (blockers.length > 0) {
+      await recordAuditCore(
+        {
+          userId: options.override!.overriddenBy,
+          action: "placements.compliance_override",
+          resource: "placements",
+          resourceId: placement.id,
+          after: { reason, blockers, phase: "propose" },
+        },
+        tx,
+      );
+    }
+    // Move shift to "open" if it was still in "request"
+    await tx
+      .update(shifts)
+      .set({ status: "open", updatedAt: now })
+      .where(and(eq(shifts.id, shiftId), eq(shifts.status, "request")));
+    return { placementId: placement.id, status: "proposed", warnings };
+  });
+  if (result.status !== "proposed") return result;
+  const { placementId } = result;
 
   // P3c-2: record a margin override (a human knowingly proposed at negative margin with a
   // reason). Audit-only — margin is a business judgement, not a hard gate; the propose
   // already happened. Creates the deliberate-loss trail. No PII.
-  if (options.marginOverride && options.marginOverride.reason.trim().length >= OVERRIDE_MIN_REASON) {
+  if (options.marginOverride && overrideReason(options.marginOverride)) {
     await recordAuditCore({
       userId: options.marginOverride.overriddenBy,
       action: "placements.margin_override",
       resource: "placements",
-      resourceId: placement.id,
+      resourceId: placementId,
       after: { reason: options.marginOverride.reason.trim(), phase: "propose" },
     }).catch((e) => console.error("[propose] margin override audit failed:", e));
   }
 
-  // Move shift to "open" if it was still in "request"
-  await db
-    .update(shifts)
-    .set({ status: "open", updatedAt: new Date() })
-    .where(and(eq(shifts.id, shiftId), eq(shifts.status, "request")));
-
-  // Best-effort notifications, extracted to sendProposalNotifications() so the
-  // planbord "Publiceer" path fires the EXACT same chef + klant mails on publish.
-  await sendProposalNotifications(placement.id).catch((e) =>
+  await sendProposalNotifications(placementId).catch((e) =>
     console.error("[propose] notification(s) failed:", e),
   );
 
-  return { placementId: placement.id, status: "proposed" };
+  return result;
 }
 
 /**
  * Fire the proposal notifications for ONE placement: the chef's invitation mail,
  * the klant's "voorgestelde chef" mail (via recipientsForClient), and the klant
- * in-app notification — each tracked with recordEmailMessage. Extracted from
- * proposePlacement so the planbord "Publiceer" path (publishDraftsForPeriod) sends
- * the IDENTICAL mails when a draft flips → proposed. Best-effort: callers wrap in
- * `.catch` — a mail failure must never roll back the placement.
+ * in-app notification — each tracked with recordEmailMessage. Publishing a week does not come
+ * here: `publishDraftsForPeriod` sends one mail per chef and per klant for the whole week.
+ * Best-effort: callers wrap in `.catch` — a mail failure must never roll back the placement.
  */
 export async function sendProposalNotifications(placementId: string): Promise<void> {
   const placement = await db.query.placements.findFirst({ where: eq(placements.id, placementId) });
@@ -1016,21 +1045,24 @@ export async function sendProposalNotifications(placementId: string): Promise<vo
   const shift = await db.query.shifts.findFirst({ where: eq(shifts.id, placement.shiftId) });
   if (!shift) return;
   const client = await db.query.clients.findFirst({ where: eq(clients.id, shift.clientId) });
+  const role = formatShiftRole(shift.roleNeeded);
+  const rateCents = placement.chefRateCents ?? shift.chefRateCents;
 
   // 1. Chef email
   if (chef?.email) {
     const placementUrl = `${env.NEXT_PUBLIC_APP_URL}/chef/shifts/${placementId}`;
     const send = await sendEmail({
       to: chef.email,
-      subject: `Nieuwe shift bij ${client?.companyName ?? "een klant"} — ${shift.roleNeeded}`,
+      subject: `Nieuwe shift bij ${client?.companyName ?? "een klant"} — ${role}`,
       react: ShiftProposedEmail({
         chefName: chef.fullName,
         clientName: client?.companyName ?? "Onze klant",
         shiftWhen: formatShiftWhen(shift.startsAt, shift.endsAt),
-        shiftRole: shift.roleNeeded,
+        shiftRole: role,
         shiftCity: shift.city,
-        shiftRateEur: shift.chefRateCents ? shift.chefRateCents / 100 : null,
-        shiftNotes: shift.notes,
+        shiftRateEur: rateCents ? rateCents / 100 : null,
+        shiftNotes: shift.chefVisibleNotes,
+        answerBefore: answerBefore(placement.expiresAt, shift.startsAt),
         placementUrl,
       }),
     });
@@ -1060,7 +1092,7 @@ export async function sendProposalNotifications(placementId: string): Promise<vo
       userId: chef.userId,
       type: "shift_proposed",
       title: `Nieuwe shift bij ${client?.companyName ?? "een klant"}`,
-      body: `${shift.roleNeeded} — ${formatShiftWhen(shift.startsAt, shift.endsAt)}`,
+      body: `${role} — ${formatShiftWhen(shift.startsAt, shift.endsAt)}`,
       actionUrl: `/chef/shifts/${placementId}`,
       entityType: "placements",
       entityId: placementId,
@@ -1088,15 +1120,15 @@ export async function sendProposalNotifications(placementId: string): Promise<vo
     if (to.length > 0 && chef) {
       const send = await sendEmail({
         to,
-        subject: `Voorgestelde chef voor ${shift.roleNeeded} — ${formatShiftWhen(shift.startsAt, shift.endsAt)}`,
+        subject: `Voorgestelde chef voor ${role} — ${formatShiftWhen(shift.startsAt, shift.endsAt)}`,
         react: ChefProposedKlantEmail({
           contactName: client.contactName,
           companyName: client.companyName,
           chefName: chef.fullName,
-          chefVakniveau: chef.vakniveau,
+          chefVakniveau: chef.vakniveau && formatChefRole(chef.vakniveau),
           chefYears: chef.yearsExperience,
           shiftWhen: formatShiftWhen(shift.startsAt, shift.endsAt),
-          shiftRole: shift.roleNeeded,
+          shiftRole: role,
           hubUrl,
         }),
       });
@@ -1117,7 +1149,7 @@ export async function sendProposalNotifications(placementId: string): Promise<vo
       await createNotification({
         userId: client.userId,
         type: "chef_proposed",
-        title: `Voorgestelde chef voor ${shift.roleNeeded}`,
+        title: `Voorgestelde chef voor ${role}`,
         body: "Bekijk het voorstel en stuur eventueel een opmerking.",
         actionUrl: `/client/shifts/${shift.id}`,
         entityType: "placements",
@@ -1132,51 +1164,91 @@ export async function sendProposalNotifications(placementId: string): Promise<vo
  * Same idempotent conflict-safety as proposePlacement (the unique (chefId,
  * shiftId) index) but: status = 'draft', NO notifications, NO shift recompute —
  * a draft is invisible to chef + klant and to shift-status until "Publiceer".
- * Refuses to overwrite a live (proposed/accepted/confirmed) row.
+ * Refuses to overwrite a live or finished row.
+ *
+ * A person may draft anything that a reason could allow: the findings come back, and
+ * publishing asks again. A program may not: `pickedByProgram` keeps out every chef
+ * somebody should look at first. It also leaves a concept that is there alone, and adds
+ * nobody to a shift that has a chef for every place (`no_place`), also when two people
+ * fill the same week at the same moment. `onlyIfFree` is that last part for a person.
+ *
+ * An older refusal or cancellation in the same row is kept: see `concept-rows.ts`.
  */
-export type DraftResult = { placementId: string; status: "draft" | "already_active" };
+export type DraftResult =
+  | { placementId: string; status: "draft"; findings: Finding[] }
+  | { placementId: string; status: "already_active" }
+  | { placementId: null; status: "shift_cancelled" | "no_place" }
+  | { placementId: null; status: "refused"; findings: Finding[] };
 
 export async function draftPlacement(
   shiftId: string,
   chefId: string,
-  options: { proposedBy: string; matchScore?: number; notes?: string },
+  options: { proposedBy: string; matchScore?: number; notes?: string; pickedByProgram?: boolean; onlyIfFree?: boolean },
 ): Promise<DraftResult> {
-  const existing = await db
-    .select({ id: placements.id, status: placements.status })
-    .from(placements)
-    .where(and(eq(placements.shiftId, shiftId), eq(placements.chefId, chefId)))
-    .limit(1);
-  if (existing.length > 0 && ["proposed", "accepted", "confirmed"].includes(existing[0].status)) {
-    return { placementId: existing[0].id, status: "already_active" };
-  }
+  const onlyIfFree = options.onlyIfFree || options.pickedByProgram;
+  return withTx(async (tx): Promise<DraftResult> => {
+    const current = () =>
+      tx
+        .select({ id: placements.id, status: placements.status })
+        .from(placements)
+        .where(and(eq(placements.shiftId, shiftId), eq(placements.chefId, chefId)));
+    await lockForPlacement(tx, { chefId, shiftId });
+    const [shift] = await tx
+      .select({ status: shifts.status, headcount: shifts.headcount })
+      .from(shifts)
+      .where(eq(shifts.id, shiftId))
+      .limit(1);
+    if (shift?.status === "cancelled") return { placementId: null, status: "shift_cancelled" };
 
-  const now = new Date();
-  const [placement] = await db
-    .insert(placements)
-    .values({
-      shiftId,
-      chefId,
-      status: "draft",
-      proposedBy: options.proposedBy,
-      matchScore: options.matchScore ?? null,
-      notes: options.notes ?? null,
-    })
-    .onConflictDoUpdate({
-      target: [placements.chefId, placements.shiftId],
-      set: {
+    const [existing] = await current();
+    if (existing && (!REOPENABLE.includes(existing.status) || (onlyIfFree && existing.status === "draft"))) {
+      return { placementId: existing.id, status: "already_active" };
+    }
+    if (onlyIfFree && shift) {
+      const taken = await tx.$count(
+        placements,
+        and(eq(placements.shiftId, shiftId), inArray(placements.status, ["draft", "proposed", "accepted", "confirmed"])),
+      );
+      if (taken >= shift.headcount) return { placementId: null, status: "no_place" };
+    }
+
+    const checked = await checkPlacement(tx, shiftId, [chefId], { alsoCount: ["draft", "proposed"] });
+    const findings = checked.get(chefId) ?? [];
+    const refuses = options.pickedByProgram ? programPassesOver : (f: Finding) => f.weight === "stop";
+    if (findings.some(refuses)) return { placementId: null, status: "refused", findings };
+
+    const now = new Date();
+    const [placement] = await tx
+      .insert(placements)
+      .values({
+        shiftId,
+        chefId,
         status: "draft",
         proposedBy: options.proposedBy,
         matchScore: options.matchScore ?? null,
         notes: options.notes ?? null,
-        // Re-drafting a prior rejected/cancelled row clears its lifecycle stamps.
-        respondedAt: null,
-        confirmedAt: null,
-        cancelledAt: null,
-        completedAt: null,
-        updatedAt: now,
-      },
-    })
-    .returning({ id: placements.id });
-
-  return { placementId: placement.id, status: "draft" };
+      })
+      .onConflictDoUpdate({
+        target: [placements.chefId, placements.shiftId],
+        set: {
+          status: "draft",
+          proposedBy: options.proposedBy,
+          matchScore: options.matchScore ?? null,
+          notes: options.notes ?? null,
+          // Re-drafting a prior rejected/cancelled row clears its lifecycle stamps.
+          respondedAt: null,
+          confirmedAt: null,
+          cancelledAt: null,
+          completedAt: null,
+          changedFrom: null,
+          beforeDraft: keptAnswer,
+          updatedAt: now,
+        },
+        setWhere: inArray(placements.status, REOPENABLE),
+      })
+      .returning({ id: placements.id });
+    // Between the check and this write the chef got a live offer: leave that alone.
+    if (!placement) return { placementId: (await current())[0]!.id, status: "already_active" };
+    return { placementId: placement.id, status: "draft", findings };
+  });
 }

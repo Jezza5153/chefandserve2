@@ -14,7 +14,7 @@
  * empty. This is intentionally permissive — webhooks are append-only-source,
  * we'd rather store messy than lose data.
  *
- * Maarten can edit + re-categorise via the inbox UI later.
+ * The owner can edit + re-categorise via the inbox UI later.
  */
 
 import type { NewChefSubmission, NewClientSubmission } from "@/lib/db/schema";

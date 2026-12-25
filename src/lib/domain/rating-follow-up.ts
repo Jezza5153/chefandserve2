@@ -12,11 +12,11 @@
 import { and, eq } from "drizzle-orm";
 
 import { db } from "@/lib/db/client";
-import { agendaEvents, users } from "@/lib/db/schema";
-import { addDaysToKey, amsterdamDayKey, amsterdamMidnightUtc } from "@/lib/roster-format";
-import { env } from "@/lib/env";
+import { agendaEvents } from "@/lib/db/schema";
 import { createAgendaEvent } from "@/lib/domain/agenda-events";
-import { createNotification } from "@/lib/integrations";
+import { addDaysToKey, amsterdamDayKey, parseDutchDateTime } from "@/lib/dutch-time";
+import { createNotificationsFanOut } from "@/lib/integrations";
+import { firstOwner, officeUserIds } from "@/lib/notifications";
 
 export async function createLowRatingFollowUp(args: {
   clientId: string;
@@ -35,14 +35,10 @@ export async function createLowRatingFollowUp(args: {
   // The follow-up is an OWNER work item. If the owner cannot be resolved we skip and
   // log — an internal agenda row must NEVER be created/assigned under the klant's user
   // (it would leak the internal follow-through into their audit trail).
-  const ownerEmail = env.MAARTEN_EMAIL?.trim().toLowerCase();
-  const [owner] = ownerEmail
-    ? await db.select({ id: users.id }).from(users).where(eq(users.email, ownerEmail)).limit(1)
-    : [];
-  if (!owner?.id) {
-    console.error("[rating-follow-up] owner not resolvable (MAARTEN_EMAIL) — follow-up skipped");
-    return;
-  }
+  // With the bell for this event switched off officeIds is empty; the call still has to be made.
+  const officeIds = await officeUserIds("client_signal");
+  const ownerId = officeIds[0] ?? (await firstOwner())?.id;
+  if (!ownerId) return;
 
   // Idempotent per shift: one open follow-up, however many low ratings arrive.
   const [existing] = await db
@@ -58,10 +54,8 @@ export async function createLowRatingFollowUp(args: {
     .limit(1);
   if (existing) return;
 
-  // Tomorrow 09:00 Amsterdam, DST-correct.
-  const startsAt = new Date(
-    amsterdamMidnightUtc(addDaysToKey(amsterdamDayKey(new Date()), 1)).getTime() + 9 * 3600e3,
-  );
+  const tomorrow = addDaysToKey(amsterdamDayKey(new Date()), 1);
+  const startsAt = parseDutchDateTime(tomorrow, "09:00")!;
 
   const row = await createAgendaEvent({
     type: "follow_up",
@@ -71,18 +65,15 @@ export async function createLowRatingFollowUp(args: {
     linkedClientId: args.clientId,
     linkedChefId: args.chefId,
     linkedShiftId: args.shiftId,
-    assignedTo: owner.id,
-    createdBy: owner.id,
+    assignedTo: ownerId,
+    createdBy: ownerId,
   });
 
-  {
-    await createNotification({
-      userId: owner.id,
-      type: "rating_follow_up",
-      title: `${args.companyName ?? "Een klant"} gaf ${args.stars}★ — even nabellen`,
-      body: args.chefName ? `Over ${args.chefName}. Staat op je agenda voor morgenochtend.` : "Staat op je agenda voor morgenochtend.",
-      actionUrl: `/admin/business/shifts/${args.shiftId}`,
-    }).catch(() => {});
-  }
+  await createNotificationsFanOut(officeIds, {
+    type: "rating_follow_up",
+    title: `${args.companyName ?? "Een klant"} gaf ${args.stars}★ — even nabellen`,
+    body: `${args.chefName ? `Over ${args.chefName}. ` : ""}Staat op de agenda voor morgenochtend.`,
+    actionUrl: `/admin/business/shifts/${args.shiftId}`,
+  });
   void row;
 }

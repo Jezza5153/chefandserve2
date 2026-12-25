@@ -1,65 +1,95 @@
 import type { Metadata } from "next";
 import Link from "next/link";
 import { ClosingCTA } from "@/components/ClosingCTA";
+import { FAQAccordion } from "@/components/FAQAccordion";
+import { IntakeButton } from "@/components/forms/IntakeCta";
 import { JsonLd } from "@/components/JsonLd";
 import { PageHero, SectionLabel } from "@/components/PageHero";
-import { SplitSection } from "@/components/SplitSection";
 import { TrustBanner } from "@/components/TrustBanner";
+import type { FAQ } from "@/lib/faqs";
 import {
   articleNode,
   breadcrumbNode,
   buildGraph,
+  faqPageNode,
   webpageNode,
 } from "@/lib/schema";
+import { publicPages } from "@/lib/seo-pages";
 import { site } from "@/lib/site";
 
 const SLUG = "over-chef-and-serve-horeca-uitzendbureau-amsterdam";
-const TITLE = "Over Chef & Serve — Horeca Uitzendbureau Amsterdam";
+const TITLE = "Van JUSTHORECA naar een nieuw uitzendbureau";
 const DESCRIPTION =
-  "Chef & Serve is een Amsterdams horeca uitzendbureau in 100% loondienst. Opgericht door Maarten Hogeveen, 200+ koks in netwerk, Wet DBA 2026 compliant.";
+  "Hoe Chef & Serve in 2025 ontstond: van de keuken naar JUSTHORECA, waarom dat stopte en wat er daarna begon. Met de bedrijfsgegevens erbij.";
 
 export const metadata: Metadata = {
   title: TITLE,
   description: DESCRIPTION,
-  alternates: { canonical: `/${SLUG}/` },
+  alternates: { canonical: `/${SLUG}` },
 };
 
-const services = [
-  "Executive chef, chef de cuisine, sous chef, chef de partie",
-  "Commis, kok en keukenhulp",
-  "Banqueting chef, breakfast chef, roomservice kok, patissier",
-  "Maître d'hôtel, host, gastvrouw, runner, ervaren bediening",
-  "Eventcoördinatie en complete brigades voor catering",
-  "Werving & selectie voor vaste posities",
-];
-
-const clients = [
-  "4- en 5-sterren hotels in Amsterdam en de Randstad",
-  "Fine-dining en casual-dining restaurants",
-  "Catering-bedrijven en eventlocaties",
-  "Banqueting- en bruiloftslocaties",
-  "Corporate horeca (kantoor-restaurants, hospitality-suites)",
-  "Hotels en restaurants met seizoenspieken",
-];
-
-const process = [
-  { n: "01", t: "Briefing", b: "Rol, periode, segment, bijzonderheden — via mail, telefoon of formulier." },
-  { n: "02", t: "Match", b: `Handmatige selectie uit ${site.network.chefs}+ pros, wekelijks groeiend.` },
-  { n: "03", t: "Bevestiging", b: "Naam, profiel en afspraken binnen 4-24 uur." },
-  { n: "04", t: "Inzet", b: "Onze pro op uw locatie. Wij blijven juridisch werkgever." },
-  { n: "05", t: "Opvolging", b: "Bij vragen, ziekte of nieuwe behoefte zijn wij direct bereikbaar." },
+const history = [
+  {
+    when: "Eerst",
+    title: "De keuken",
+    body: (
+      <>
+        Oprichter Maarten Hogeveen was kok in keukens in en rond Amsterdam. Lees{" "}
+        <Link href="/over-maarten" className="text-burgundy underline underline-offset-4">
+          in welke keukens hij werkte
+        </Link>
+        .
+      </>
+    ),
+  },
+  {
+    when: "2017",
+    title: "JUSTHORECA begint",
+    body: "Keukens zochten koks, en veel koks wilden liever op verschillende plekken werken dan in één vast huis. JUSTHORECA bracht ze bij elkaar, vooral met koks die als zelfstandige werkten.",
+  },
+  {
+    when: "2025",
+    title: "De controle komt terug",
+    body: (
+      <>
+        Sinds 1 januari 2025 controleert de Belastingdienst weer gewoon of een zelfstandige
+        eigenlijk een werknemer is. Juist in een keuken is dat een lastig punt: een kok draait
+        mee in uw rooster en krijgt aanwijzingen van uw chef, net als uw eigen mensen. Voor
+        Maarten was dat de reden om met JUSTHORECA te stoppen.
+      </>
+    ),
+  },
+  {
+    when: "2025",
+    title: "Chef & Serve begint",
+    body: "Een nieuw bedrijf met een eigen inschrijving bij de Kamer van Koophandel. Het werk is hetzelfde: koks en bediening vinden voor hotels, restaurants, cateraars en evenementen.",
+  },
 ];
 
 const legal = [
   `Geregistreerd bij Kamer van Koophandel onder nummer ${site.kvk}`,
   `Gevestigd op ${site.address.street}, ${site.address.postalCode} ${site.address.locality}`,
   "100% loondienst-model — geen ZZP-tussenkomst",
-  "Compliant met Wet DBA, handhaving 2026 en latere wetgeving",
-  "Eigen loonadministratie en arbeidsrechtelijke contracten",
+  "Compliant met de Wet DBA",
+];
+
+const FAQS: FAQ[] = [
+  {
+    q: "Is Chef & Serve hetzelfde bedrijf als JUSTHORECA?",
+    a: "Nee. JUSTHORECA begon in 2017 en stopte in 2025. Chef & Serve begon in 2025 en heeft een eigen nummer in het Handelsregister. Wat ze delen, is Maarten Hogeveen.",
+  },
+  {
+    q: "Werkt Chef & Serve alleen voor grote hotels?",
+    a: "Nee. In het aanvraagformulier kiest u zelf wat voor zaak u heeft: een brasserie, fine dining, een hotel, catering, een evenement of een bedrijfsrestaurant. Ook voor één kok op één avond kunt u een aanvraag doen.",
+  },
+  {
+    q: "Welke voorwaarden gelden er als ik personeel inhuur?",
+    a: "Onze algemene voorwaarden, die op deze site staan. Daarin leest u over tarieven, afzeggen, uren, ziekte en aansprakelijkheid. Voor uw opdracht krijgt u daarnaast een schriftelijke bevestiging.",
+  },
 ];
 
 export default function Page() {
-  const url = `${site.url}/${SLUG}/`;
+  const url = `${site.url}/${SLUG}`;
   const pageGraph = buildGraph(
     webpageNode({ url, name: TITLE, description: DESCRIPTION }),
     articleNode({
@@ -67,12 +97,13 @@ export default function Page() {
       headline: TITLE,
       description: DESCRIPTION,
       datePublished: "2025-12-01",
-      dateModified: "2026-05-26",
+      dateModified: publicPages["/over-chef-and-serve-horeca-uitzendbureau-amsterdam"],
     }),
     breadcrumbNode([
       { name: "Home", url: `${site.url}/` },
       { name: "Over Chef & Serve", url },
     ]),
+    faqPageNode({ url, faqs: FAQS }),
   );
 
   return (
@@ -81,16 +112,19 @@ export default function Page() {
 
       <PageHero
         eyebrow="Over Chef & Serve"
-        title="Horeca uitzendbureau in Amsterdam"
+        title="Hoe Chef & Serve is ontstaan"
         intro={
           <p>
-            Premium hospitality-staffing voor hotels, restaurants, catering en
-            evenementen. 100% in loondienst, opgericht door Maarten Hogeveen.
+            Chef &amp; Serve bestaat sinds 2025. Oprichter Maarten Hogeveen was eerst kok
+            en werkte daarna acht jaar aan een ander uitzendbureau, JUSTHORECA. Dit is hoe
+            het een in het ander overging.
           </p>
         }
         image="/images/restaurant-interior.jpg"
-        imageAlt="Chef & Serve restaurant interior"
-      />
+        imageAlt="Medewerker maakt een restauranttafel klaar"
+      >
+        <IntakeButton light />
+      </PageHero>
 
       <section className="bg-white py-12">
         <div className="mx-auto max-w-container px-4">
@@ -98,140 +132,47 @@ export default function Page() {
         </div>
       </section>
 
-      {/* Wat doet Chef & Serve */}
-      <SplitSection
-        eyebrow="Wat doen wij?"
-        title="De verbinding tussen pro en plek"
-        body={
-          <>
-            <p>
-              Wij verbinden hospitality-professionals met de werkgevers die hen
-              nodig hebben. Het verschil met de meeste uitzendbureaus:
-            </p>
-            <ul>
-              <li>
-                <strong>Wij zijn juridisch werkgever</strong> van iedereen die
-                wij plaatsen — geen ZZP-constructies, geen freelance-contract.
-              </li>
-              <li>
-                <strong>Wij doen persoonlijke matching</strong> — Maarten kent
-                de Amsterdamse horeca-scene van binnenuit.
-              </li>
-              <li>
-                <strong>Wij dragen het risico</strong> — bij ziekte, uitval of
-                juridische problemen is dat ons probleem, niet dat van de
-                horecazaak.
-              </li>
-            </ul>
-          </>
-        }
-        image="/images/service-werving.jpg"
-        imageAlt="Chef plating in Amsterdam restaurant"
-      />
-
-      {/* Voor wie + welke rollen — twee kolommen lijst */}
-      <section className="bg-bg-gray py-20 md:py-28">
-        <div className="mx-auto max-w-container px-4">
-          <div className="grid gap-12 md:grid-cols-2 lg:gap-20">
-            <div>
-              <SectionLabel>Voor wie werken wij?</SectionLabel>
-              <h2 className="mt-3 font-serif text-3xl text-ink-900 md:text-4xl">
-                Onze klanten
-              </h2>
-              <ul className="mt-6 space-y-3">
-                {clients.map((c) => (
-                  <li key={c} className="flex gap-3 text-ink-700">
-                    <span className="text-burgundy">—</span>
-                    {c}
-                  </li>
-                ))}
-              </ul>
-            </div>
-            <div>
-              <SectionLabel>Welke rollen leveren wij?</SectionLabel>
-              <h2 className="mt-3 font-serif text-3xl text-ink-900 md:text-4xl">
-                Ons aanbod
-              </h2>
-              <ul className="mt-6 space-y-3">
-                {services.map((s) => (
-                  <li key={s} className="flex gap-3 text-ink-700">
-                    <span className="text-burgundy">—</span>
-                    {s}
-                  </li>
-                ))}
-              </ul>
-            </div>
-          </div>
-        </div>
-      </section>
-
-      {/* Process */}
-      <section className="bg-white py-20 md:py-28">
-        <div className="mx-auto max-w-container px-4">
-          <div className="mb-12">
-            <SectionLabel>Hoe wij werken</SectionLabel>
-            <h2 className="mt-3 max-w-3xl font-serif text-3xl text-ink-900 md:text-5xl">
-              Onze service in vijf stappen
-            </h2>
-          </div>
-
-          <ol className="grid gap-10 md:grid-cols-2 lg:grid-cols-5">
-            {process.map((s) => (
-              <li key={s.n}>
-                <div className="font-serif text-5xl text-burgundy md:text-6xl">
-                  {s.n}
+      {/* History */}
+      <section className="bg-white pb-20 md:pb-28">
+        <div className="mx-auto max-w-3xl px-4">
+          <h2 className="font-serif text-3xl text-ink-900 md:text-5xl">Van keuken naar bureau</h2>
+          <ol className="mt-12 space-y-12">
+            {history.map((h) => (
+              <li key={h.title} className="gap-10 md:flex">
+                <p className="shrink-0 font-serif text-3xl text-burgundy md:w-28">{h.when}</p>
+                <div>
+                  <h3 className="mt-2 font-serif text-xl text-ink-900 md:mt-0 md:text-2xl">{h.title}</h3>
+                  <p className="mt-3 leading-relaxed text-ink-700">{h.body}</p>
                 </div>
-                <h3 className="mt-4 font-serif text-xl text-ink-900">{s.t}</h3>
-                <p className="mt-3 text-sm leading-relaxed text-ink-700">{s.b}</p>
               </li>
             ))}
           </ol>
+          <p className="mt-12 text-sm text-ink-700">
+            Bronnen over de controle:{" "}
+            <a
+              href="https://www.belastingdienst.nl/wps/wcm/connect/nl/arbeidsrelaties/content/handhaving"
+              className="text-burgundy underline underline-offset-4"
+            >
+              Belastingdienst
+            </a>{" "}
+            en{" "}
+            <a
+              href="https://khn.nl/nieuws/zzp-en-schijnzelfstandigheid-waarop-moet-je-als-horecaondernemer-letten"
+              className="text-burgundy underline underline-offset-4"
+            >
+              Koninklijke Horeca Nederland
+            </a>
+            , gelezen op 22 december 2026.
+          </p>
         </div>
       </section>
 
-      {/* Geschiedenis */}
-      <SplitSection
-        reverse
-        bg="ink"
-        eyebrow="Onze geschiedenis"
-        title="Van JUSTHORECA naar Chef & Serve"
-        body={
-          <>
-            <p>
-              Chef &amp; Serve is opgericht in 2025 door Maarten Hogeveen, na
-              8 jaar JUSTHORECA (2017-2025). Toen de Belastingdienst in 2025
-              handhaving op de Wet DBA aankondigde voor de horeca, was
-              JUSTHORECA's ZZP-model niet langer compliant.
-            </p>
-            <p>
-              Maarten heeft het bedrijf gesloten en herbouwd onder de naam
-              Chef &amp; Serve — met dezelfde mensen en kennis, maar nu
-              volledig in loondienst.
-            </p>
-            <p>
-              <Link
-                href="/over-maarten/"
-                className="font-ui text-[11px] uppercase tracking-[0.18em] text-cream underline-offset-4 hover:underline"
-              >
-                Lees over Maarten →
-              </Link>
-            </p>
-          </>
-        }
-        image="/images/maarten-portrait.jpg"
-        imageAlt="Maarten Hogeveen"
-      />
-
-      {/* Juridische basis */}
+      {/* Company details */}
       <section className="bg-bg-gray py-20 md:py-28">
-        <div className="mx-auto max-w-container px-4">
-          <div className="mb-12 text-center">
-            <SectionLabel>Juridische basis</SectionLabel>
-            <h2 className="mx-auto mt-3 max-w-3xl font-serif text-3xl text-ink-900 md:text-5xl">
-              Zonder verrassingen
-            </h2>
-          </div>
-          <ul className="mx-auto max-w-2xl space-y-4 text-center">
+        <div className="mx-auto max-w-3xl px-4">
+          <SectionLabel>Juridische basis</SectionLabel>
+          <h2 className="mt-3 font-serif text-3xl text-ink-900 md:text-5xl">De bedrijfsgegevens</h2>
+          <ul className="mt-6 space-y-3">
             {legal.map((l) => (
               <li key={l} className="text-ink-700">
                 {l}
@@ -241,10 +182,13 @@ export default function Page() {
         </div>
       </section>
 
-      <ClosingCTA
-        heading="Personeel nodig of vragen?"
-        body="Stuur een mail of bel direct. Wij reageren binnen een uur tijdens werkdagen voor een korte briefing en de juiste match."
-      />
+      <section className="bg-white py-12 md:py-20">
+        <div className="mx-auto max-w-3xl px-4">
+          <FAQAccordion faqs={FAQS} heading="Vragen over het bedrijf" />
+        </div>
+      </section>
+
+      <ClosingCTA heading="Personeel nodig of vragen?" />
     </>
   );
 }

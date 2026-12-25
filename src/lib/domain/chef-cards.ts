@@ -1,7 +1,7 @@
 /**
- * ChefCard data — everything Maarten should know the instant a chef's name appears.
+ * ChefCard data — everything the owner should know the instant a chef's name appears.
  *
- * The intimacy contract (his words: "even if we get big, a chef never feels like a
+ * The intimacy contract (their words: "even if we get big, a chef never feels like a
  * number"): face, tenure, lifetime hours, rating, last worked, what they're best used
  * for, and whether their birthday is coming. All of that already existed — scattered
  * over Chef360, the AI read-model and the metrics snapshots. This is the ONE loader
@@ -15,6 +15,8 @@ import { and, eq, inArray, isNull, sql } from "drizzle-orm";
 
 import { db } from "@/lib/db/client";
 import { chefDocuments, chefMetricsDaily, chefs } from "@/lib/db/schema";
+import { nextOccurrence, wholeYearsSince } from "@/lib/domain/people-moments";
+import { amsterdamDayKey, daysBetweenKeys } from "@/lib/dutch-time";
 import { legacyHistory } from "@/lib/legacy-notes";
 import { CHEF_AVERAGE_MIN_COUNT } from "@/lib/rating-tags";
 
@@ -35,7 +37,7 @@ export type ChefCardData = {
   lastWorkedDaysAgo: number | null;
   /** Whole years with us; 0 for the first year. */
   tenureYears: number;
-  /** Maarten's own judgment line (intel.bestUsedFor) — internal only. */
+  /** The owner's own judgment line (intel.bestUsedFor) — internal only. */
   bestUsedFor: string | null;
   /** Days until the next birthday when within 30; null otherwise or unknown DOB. */
   birthdayInDays: number | null;
@@ -43,21 +45,6 @@ export type ChefCardData = {
    *  veteran must never render as "nieuw in het bestand". Null when no history. */
   legacyHours: number | null;
 };
-
-const isLeapYear = (y: number) => (y % 4 === 0 && y % 100 !== 0) || y % 400 === 0;
-
-/** Days from today (UTC calendar) to the next occurrence of month/day.
- *  Feb-29 celebrates on Feb-28 in common years — same rule as workers/reminders.ts. */
-function daysUntilNext(month: number, day: number, from = new Date()): number {
-  const ty = from.getUTCFullYear();
-  const base = Date.UTC(ty, from.getUTCMonth(), from.getUTCDate());
-  for (let y = ty; y <= ty + 1; y++) {
-    const d = month === 2 && day === 29 && !isLeapYear(y) ? 28 : day;
-    const diff = Math.round((Date.UTC(y, month - 1, d) - base) / 864e5);
-    if (diff >= 0) return diff;
-  }
-  return 999;
-}
 
 /** Batched: 3 queries total regardless of how many ids. Unknown ids are simply absent. */
 export async function getChefCards(chefIds: string[]): Promise<Map<string, ChefCardData>> {
@@ -112,21 +99,17 @@ export async function getChefCards(chefIds: string[]): Promise<Map<string, ChefC
     if (!cur || ph.createdAt > cur.createdAt) newestPhoto.set(ph.chefId, { id: ph.id, createdAt: ph.createdAt });
   }
   const life = new Map(lifeRows.map((r) => [r.chefId, r]));
-  const now = new Date();
+  const today = amsterdamDayKey(new Date());
 
   for (const c of rows) {
     const l = life.get(c.id);
     let birthdayInDays: number | null = null;
     if (c.dateOfBirth) {
-      const [, bm, bd] = c.dateOfBirth.split("-").map(Number);
-      const n = daysUntilNext(bm!, bd!, now);
+      const { inDays: n } = nextOccurrence(c.dateOfBirth, today);
       birthdayInDays = n <= 30 ? n : null;
     }
-    let lastWorkedDaysAgo: number | null = null;
-    if (l?.lastWorked) {
-      lastWorkedDaysAgo = Math.max(0, Math.round((now.getTime() - new Date(l.lastWorked).getTime()) / 864e5));
-    }
-    const tenureYears = Math.max(0, Math.floor((now.getTime() - new Date(c.joinedAt).getTime()) / (365.25 * 864e5)));
+    const lastWorkedDaysAgo = l?.lastWorked ? Math.max(0, daysBetweenKeys(l.lastWorked, today)) : null;
+    const tenureYears = Math.max(0, wholeYearsSince(amsterdamDayKey(c.joinedAt), today));
 
     out.set(c.id, {
       id: c.id,

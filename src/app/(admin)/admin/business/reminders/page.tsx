@@ -3,17 +3,19 @@ import { desc } from "drizzle-orm";
 import { db } from "@/lib/db/client";
 import { reminderRules } from "@/lib/db/schema";
 import type { ReminderRule } from "@/lib/db/schema";
+import { formatDutchStamp } from "@/lib/dutch-time";
 import { requirePermission } from "@/lib/permissions";
+import { shownAnswer } from "@/lib/portal-answers";
+import { AnswerForm } from "@/components/forms/AnswerForm";
 import { fieldClass as INPUT, btnClass as BTN } from "@/components/forms/Fields";
 
-import { createRule, deleteRule, toggleRule, updateRule } from "./actions";
+import { AnswerNote } from "../AnswerNote";
+import { REMINDER_ANSWERS } from "../answers";
+import { createRule, deleteRule, switchRule, updateRule } from "./actions";
+import { REMINDER_CHANNELS, REMINDER_ROLES, REMINDER_TRIGGERS } from "./choices";
 
 export const metadata = { title: "Herinneringen", robots: { index: false } };
 export const dynamic = "force-dynamic";
-
-const TRIGGERS = ["chef_birthday", "id_document_expiry", "certificate_expiry", "chef_inactivity"] as const;
-const CHANNELS = ["email", "in_app", "both"] as const;
-const ROLE_OPTS = ["owner", "planner", "super_admin"] as const;
 
 const TRIGGER_LABEL: Record<string, string> = {
   chef_birthday: "Verjaardag chef",
@@ -22,14 +24,6 @@ const TRIGGER_LABEL: Record<string, string> = {
   chef_inactivity: "Chef inactief",
 };
 const CHANNEL_LABEL: Record<string, string> = { email: "E-mail", in_app: "In-app", both: "Beide" };
-const FLASH: Record<string, string> = {
-  created: "✓ Herinnering aangemaakt.",
-  saved: "✓ Herinnering opgeslagen.",
-  deleted: "✓ Herinnering verwijderd.",
-  invalid: "Controleer naam, trigger en kanaal.",
-  "bad-email": "Eén of meer e-mailadressen kloppen niet.",
-};
-
 
 export default async function RemindersPage({
   searchParams,
@@ -39,8 +33,6 @@ export default async function RemindersPage({
   await requirePermission("reminders", "write", "/admin/business");
   const sp = await searchParams;
   const rules = await db.select().from(reminderRules).orderBy(desc(reminderRules.createdAt));
-  const flash = sp.ok ? FLASH[sp.ok] : sp.err ? FLASH[sp.err] : null;
-  const tone = sp.ok ? "border-emerald-200 bg-emerald-50 text-emerald-800" : "border-burgundy/30 bg-burgundy/5 text-burgundy";
 
   return (
     <div className="max-w-3xl">
@@ -51,17 +43,17 @@ export default async function RemindersPage({
         het aantal dagen vooraf, het kanaal en de ontvangers in.
       </p>
 
-      {flash ? <p className={`mt-4 rounded border px-4 py-2 text-sm ${tone}`}>{flash}</p> : null}
+      <AnswerNote answer={shownAnswer(REMINDER_ANSWERS, sp)} />
 
       {/* New rule */}
       <details className="mt-6 rounded-lg border border-ink-200 bg-white p-5">
         <summary className="cursor-pointer font-ui text-[11px] uppercase tracking-[0.18em] text-burgundy">
           + Nieuwe herinnering
         </summary>
-        <form action={createRule} className="mt-4">
+        <AnswerForm action={createRule} className="mt-4 space-y-4">
           <RuleFields />
-          <button className={`${BTN} mt-4`}>Aanmaken</button>
-        </form>
+          <button className={BTN}>Aanmaken</button>
+        </AnswerForm>
       </details>
 
       {/* Existing rules */}
@@ -82,11 +74,11 @@ export default async function RemindersPage({
                   </p>
                   <p className="mt-1 text-xs text-ink-500">
                     Ontvangers: {r.recipients.length ? r.recipients.join(", ") : "—"}
-                    {r.recipientRoles.length ? ` · rollen: ${r.recipientRoles.join(", ")}` : ""}
+                    {r.recipientRoles.length ? ` · rollen: ${r.recipientRoles.map((role) => REMINDER_ROLES[role] ?? role).join(", ")}` : ""}
                     {r.notifySubjectChef ? " · ook de chef zelf" : ""}
                   </p>
                   <p className="mt-0.5 text-[11px] text-ink-400">
-                    {r.lastRunAt ? `Laatst uitgevoerd: ${new Date(r.lastRunAt).toLocaleString("nl-NL")}` : "Nog niet uitgevoerd"}
+                    {r.lastRunAt ? `Laatst uitgevoerd: ${formatDutchStamp(r.lastRunAt)}` : "Nog niet uitgevoerd"}
                   </p>
                 </div>
                 <div className="flex shrink-0 items-center gap-2">
@@ -97,7 +89,7 @@ export default async function RemindersPage({
                   >
                     {r.enabled ? "Aan" : "Uit"}
                   </span>
-                  <form action={toggleRule.bind(null, r.id)}>
+                  <form action={switchRule.bind(null, r.id, !r.enabled)}>
                     <button className="rounded-full border border-ink-200 px-3 py-1 font-ui text-[10px] uppercase tracking-[0.15em] text-ink-700 hover:border-burgundy/40">
                       {r.enabled ? "Uitzetten" : "Aanzetten"}
                     </button>
@@ -109,17 +101,14 @@ export default async function RemindersPage({
                 <summary className="cursor-pointer font-ui text-[10px] uppercase tracking-[0.15em] text-ink-500 hover:text-burgundy">
                   Bewerken
                 </summary>
-                <form action={updateRule.bind(null, r.id)} className="mt-3">
+                <AnswerForm action={updateRule.bind(null, r.id)} className="mt-3 space-y-4">
                   <RuleFields rule={r} />
-                  <div className="mt-4 flex gap-2">
-                    <button className={BTN}>Opslaan</button>
-                    <button
-                      formAction={deleteRule.bind(null, r.id)}
-                      className="rounded-full border border-red-300 bg-white px-4 py-2 font-ui text-[10px] font-medium uppercase tracking-[0.15em] text-red-700 hover:bg-red-50"
-                    >
-                      Verwijderen
-                    </button>
-                  </div>
+                  <button className={BTN}>Opslaan</button>
+                </AnswerForm>
+                <form action={deleteRule.bind(null, r.id)} className="mt-3">
+                  <button className="rounded-full border border-red-300 bg-white px-4 py-2 font-ui text-[10px] font-medium uppercase tracking-[0.15em] text-red-700 hover:bg-red-50">
+                    Verwijderen
+                  </button>
                 </form>
               </details>
             </section>
@@ -136,11 +125,11 @@ function RuleFields({ rule }: { rule?: ReminderRule }) {
     <div className="grid gap-3">
       <div className="grid gap-3 md:grid-cols-2">
         <Labelled label="Naam">
-          <input name="name" defaultValue={rule?.name ?? ""} placeholder="Verjaardag-mail naar Maarten" className={INPUT} required />
+          <input name="name" defaultValue={rule?.name ?? ""} placeholder="Verjaardagsmail naar de eigenaar" className={INPUT} required />
         </Labelled>
         <Labelled label="Trigger">
           <select name="triggerType" defaultValue={rule?.triggerType ?? "chef_birthday"} className={INPUT}>
-            {TRIGGERS.map((t) => (
+            {REMINDER_TRIGGERS.map((t) => (
               <option key={t} value={t}>
                 {TRIGGER_LABEL[t]}
               </option>
@@ -148,11 +137,11 @@ function RuleFields({ rule }: { rule?: ReminderRule }) {
           </select>
         </Labelled>
         <Labelled label="Dagen vooraf">
-          <input type="number" name="leadDays" min={0} max={365} defaultValue={rule?.leadDays ?? 7} className={INPUT} />
+          <input name="leadDays" inputMode="numeric" defaultValue={rule?.leadDays ?? 7} className={INPUT} />
         </Labelled>
         <Labelled label="Kanaal">
           <select name="channel" defaultValue={rule?.channel ?? "email"} className={INPUT}>
-            {CHANNELS.map((c) => (
+            {REMINDER_CHANNELS.map((c) => (
               <option key={c} value={c}>
                 {CHANNEL_LABEL[c]}
               </option>
@@ -161,12 +150,12 @@ function RuleFields({ rule }: { rule?: ReminderRule }) {
         </Labelled>
       </div>
       <Labelled label="Ontvangers (e-mail, komma-gescheiden)">
-        <input name="recipients" defaultValue={rule?.recipients.join(", ") ?? ""} placeholder="maarten@chefandserve.nl" className={INPUT} />
+        <input name="recipients" defaultValue={rule?.recipients.join(", ") ?? ""} placeholder="naam@bedrijf.nl" className={INPUT} />
       </Labelled>
       <div>
         <span className="font-ui text-[11px] uppercase tracking-[0.18em] text-ink-500">Stuur ook naar rollen</span>
         <div className="mt-1.5 flex flex-wrap gap-3">
-          {ROLE_OPTS.map((role) => (
+          {Object.entries(REMINDER_ROLES).map(([role, label]) => (
             <label key={role} className="flex items-center gap-2 text-sm text-ink-700">
               <input
                 type="checkbox"
@@ -175,7 +164,7 @@ function RuleFields({ rule }: { rule?: ReminderRule }) {
                 defaultChecked={rule?.recipientRoles.includes(role) ?? false}
                 className="h-4 w-4 rounded border-ink-300 text-burgundy"
               />
-              {role}
+              {label}
             </label>
           ))}
         </div>
@@ -191,7 +180,7 @@ function RuleFields({ rule }: { rule?: ReminderRule }) {
         </label>
         <label className="flex items-center gap-2 text-sm text-ink-700">
           Inactief na (dagen)
-          <input type="number" name="thresholdDays" min={0} max={365} defaultValue={params.thresholdDays ?? 0} className="w-20 rounded border border-ink-200 bg-white px-2 py-1 text-sm" />
+          <input name="thresholdDays" inputMode="numeric" placeholder="60" defaultValue={params.thresholdDays ?? ""} className="w-20 rounded border border-ink-200 bg-white px-2 py-1 text-sm" />
         </label>
       </div>
     </div>

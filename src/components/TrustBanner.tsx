@@ -1,6 +1,6 @@
 /**
  * Trust banner — the burgundy-bordered strip on every service post.
- * Communicates: 100% payroll, Wet DBA 2026, 200+ chefs, 24-hour delivery.
+ * Communicates: 100% payroll, Wet DBA, 200+ chefs, 24-hour delivery.
  *
  * Used at the very top of service / pillar pages.
  */
@@ -12,9 +12,9 @@ export function TrustBanner() {
       aria-label="Belangrijkste pluspunten"
     >
       <span className="font-semibold">✓ 100% Loondienst</span> — geen ZZP-risico voor uw hotel,
-      restaurant of evenement · <span className="font-semibold">Wet DBA 2026 compliant</span> ·{" "}
-      <span className="font-semibold">200+ koks &amp; chefs</span> in actief netwerk, wekelijks
-      groeiend · <span className="font-semibold">Binnen 24 uur</span> inzetbaar in Amsterdam en
+      restaurant of evenement · <span className="font-semibold">Wet DBA compliant</span> ·{" "}
+      <span className="font-semibold">200+ koks &amp; chefs</span> in actief netwerk ·{" "}
+      <span className="font-semibold">Binnen 24 uur</span> inzetbaar in Amsterdam en
       de Randstad
     </div>
   );

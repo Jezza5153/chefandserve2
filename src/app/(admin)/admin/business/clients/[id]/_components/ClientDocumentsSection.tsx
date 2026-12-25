@@ -5,6 +5,7 @@
  * from clients.onboardingStatus + whether an RI&E document is on file.
  */
 import type { ClientDocumentType } from "@/lib/domain/client-documents";
+import { formatDutchDay } from "@/lib/dutch-time";
 
 type ClientDoc = {
   id: string;
@@ -68,7 +69,7 @@ export function ClientDocumentsSection({
                 <p className="truncate text-sm text-ink-900">{d.filename}</p>
                 <p className="mt-0.5 text-xs text-ink-500">
                   {DOC_TYPE_LABEL[(d.type as ClientDocumentType)] ?? d.type} ·{" "}
-                  {new Date(d.createdAt).toLocaleDateString("nl-NL", { dateStyle: "medium" })}
+                  {formatDutchDay(d.createdAt, { dateStyle: "medium" })}
                 </p>
               </div>
               {d.downloadUrl ? (

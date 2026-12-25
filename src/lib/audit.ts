@@ -22,15 +22,10 @@
  * `// AUDIT_DIRECT_ALLOWED: <reason>`.
  */
 
-import { cookies } from "next/headers";
-
 import { db } from "@/lib/db/client";
 import type { TxConn } from "@/lib/db/tx";
 import { auditLog } from "@/lib/db/schema";
-
-// Mirror of the cookie names in src/lib/domain/impersonation.ts (server-set only).
-const IMPERSONATE_ACTOR_COOKIE = "cs_impersonate_actor";
-const IMPERSONATE_SID_COOKIE = "cs_impersonate_sid";
+import { viewingAs } from "@/lib/viewing-as";
 
 export type AuditValues = {
   userId?: string | null;
@@ -73,24 +68,12 @@ export async function recordAuditCore(
  * the mutation. Outside a request scope the cookie reads no-op (no stamp).
  */
 export async function stampFromRequest(values: AuditValues): Promise<AuditValues> {
-  let impersonatorUserId: string | null = null;
-  let sessionId: string | null = null;
-  try {
-    const store = await cookies();
-    impersonatorUserId = store.get(IMPERSONATE_ACTOR_COOKIE)?.value ?? null;
-    sessionId = store.get(IMPERSONATE_SID_COOKIE)?.value ?? null;
-  } catch {
-    // No request scope (e.g. called from a worker) — leave both null.
-  }
-
+  const viewing = await viewingAs();
   // Only stamp `after._imp` while genuinely impersonating, so normal writes
   // keep a clean `after` payload (matrix item 19).
-  const after =
-    impersonatorUserId && sessionId
-      ? stampImpersonationSession(values.after, sessionId)
-      : values.after;
+  const after = viewing?.sessionId ? stampImpersonationSession(values.after, viewing.sessionId) : values.after;
 
-  return { ...values, after, impersonatorUserId };
+  return { ...values, after, impersonatorUserId: viewing?.actorUserId ?? null };
 }
 
 /**

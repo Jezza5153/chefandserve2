@@ -1,19 +1,19 @@
-import { fieldClass } from "@/components/forms/Fields";
-import { chefs } from "@/lib/db/schema";
-import { formatChefRole, formatSegment } from "@/lib/labels";
+import type { ReactNode } from "react";
+
+import type { AnswerAction } from "@/components/forms/AnswerForm";
+import { fieldClass, MoneyInput } from "@/components/forms/Fields";
+import { chefs, chefStatusEnum } from "@/lib/db/schema";
+import { formatChefRole, formatChefStatus, formatSegment } from "@/lib/labels";
+import { SHARED_EMAIL_ASK, SHARED_EMAIL_FIELD } from "@/lib/domain/shared-email";
 import { skillTagsByCategory } from "@/lib/domain/skill-tags";
+
+import { SharedEmailForm } from "../../../SharedEmailForm";
 
 type ChefRow = typeof chefs.$inferSelect;
 
 /**
- * Chef basics editor. Action-bearing — `updateBasics` stays in page.tsx (it closes
- * over the route `id`) and arrives as a prop. The whole `<form>` IS the card here
- * (not a <section>), so DetailSection does not apply; the form markup, including its
- * `mt-8 grid gap-4 rounded-lg border border-ink-200 bg-white p-6 md:grid-cols-2`
- * chrome, is relocated verbatim.
- *
- * `VAKNIVEAU_OPTIONS` / `SEGMENT_OPTIONS` are passed in (same names) because the
- * page's updateBasics action also depends on VAKNIVEAU_OPTIONS' literal type.
+ * Chef basics editor. `updateBasics` stays in page.tsx (it closes over the route `id`) and arrives
+ * as a prop; the check of every field is in `updateChefBasics`. The whole form is the card.
  */
 export function BasicsForm({
   chef,
@@ -22,14 +22,15 @@ export function BasicsForm({
   SEGMENT_OPTIONS,
 }: {
   chef: ChefRow;
-  updateBasics: (formData: FormData) => Promise<void>;
+  updateBasics: AnswerAction;
   VAKNIVEAU_OPTIONS: readonly string[];
   SEGMENT_OPTIONS: readonly string[];
 }) {
   return (
-    /* @verbatim-start */
-    <form
+    <SharedEmailForm
       action={updateBasics}
+      ask={SHARED_EMAIL_ASK}
+      field={SHARED_EMAIL_FIELD}
       className="mt-8 grid gap-4 rounded-lg border border-ink-200 bg-white p-6 md:grid-cols-2"
     >
       <Field label="Volledige naam" name="fullName" defaultValue={chef.fullName} required />
@@ -38,13 +39,7 @@ export function BasicsForm({
         name="status"
         as="select"
         defaultValue={chef.status}
-        options={[
-          { value: "onboarding", label: "Onboarding" },
-          { value: "active", label: "Actief" },
-          { value: "paused", label: "Gepauzeerd" },
-          { value: "inactive", label: "Inactief" },
-          { value: "archived", label: "Gearchiveerd" },
-        ]}
+        options={chefStatusEnum.enumValues.map((value) => ({ value, label: formatChefStatus(value) }))}
       />
       <Field label="E-mail" name="email" type="email" defaultValue={chef.email ?? ""} />
       <Field label="Telefoon" name="phone" defaultValue={chef.phone ?? ""} />
@@ -52,7 +47,7 @@ export function BasicsForm({
       <Field
         label="Jaren ervaring"
         name="yearsExperience"
-        type="number"
+        inputMode="numeric"
         defaultValue={chef.yearsExperience?.toString() ?? ""}
       />
 
@@ -68,48 +63,31 @@ export function BasicsForm({
       />
 
       <div className="md:col-span-2">
-        <label className="block">
+        <div role="group" aria-label="Segmenten">
           <span className="mb-2 block font-ui text-[10px] uppercase tracking-[0.2em] text-ink-500">
             Segmenten (waar werkt deze chef?)
           </span>
           <div className="flex flex-wrap gap-2">
-            {SEGMENT_OPTIONS.map((s) => {
-              const checked = (chef.segments ?? []).includes(s);
-              return (
-                <label
-                  key={s}
-                  className={`flex cursor-pointer items-center gap-2 rounded-full border px-3 py-1.5 font-ui text-[11px] uppercase tracking-[0.15em] ${
-                    checked
-                      ? "border-burgundy bg-burgundy text-white"
-                      : "border-ink-200 bg-white text-ink-700 hover:border-burgundy/40"
-                  }`}
-                >
-                  <input
-                    type="checkbox"
-                    name="segments"
-                    value={s}
-                    defaultChecked={checked}
-                    className="sr-only"
-                  />
-                  {formatSegment(s)}
-                </label>
-              );
-            })}
+            {SEGMENT_OPTIONS.map((s) => (
+              <Pill key={s} name="segments" value={s} checked={(chef.segments ?? []).includes(s)}>
+                {formatSegment(s)}
+              </Pill>
+            ))}
           </div>
-        </label>
+        </div>
       </div>
 
       {/* CHEF-PR5 skill tags. Previously only the chef could set these (on their own
           availability page), so the column was empty across the roster and the matcher's
           tag scoring had nothing to work with. Same pill pattern as segments above. */}
       <div className="md:col-span-2">
-        <label className="block">
+        <div role="group" aria-label="Vaardigheden">
           <span className="font-ui text-[10px] uppercase tracking-[0.15em] text-ink-500">
             Vaardigheden — waar kun je deze chef op inzetten?
           </span>
           <span className="mt-1 block text-[11px] text-ink-500">
             Dit is de gestructureerde lijst waar de matching en de assistent op zoeken.
-            Specialties hierboven is vrije tekst en telt niet mee in de score.
+            Specialties hieronder is vrije tekst en telt niet mee in de score.
           </span>
           <div className="mt-3 space-y-3">
             {skillTagsByCategory().map((group) => (
@@ -118,33 +96,16 @@ export function BasicsForm({
                   {group.label}
                 </span>
                 <div className="mt-1.5 flex flex-wrap gap-2">
-                  {group.tags.map((t) => {
-                    const checked = (chef.skillTags ?? []).includes(t.key);
-                    return (
-                      <label
-                        key={t.key}
-                        className={`flex cursor-pointer items-center gap-2 rounded-full border px-3 py-1.5 font-ui text-[11px] uppercase tracking-[0.15em] ${
-                          checked
-                            ? "border-burgundy bg-burgundy text-white"
-                            : "border-ink-200 bg-white text-ink-700 hover:border-burgundy/40"
-                        }`}
-                      >
-                        <input
-                          type="checkbox"
-                          name="skillTags"
-                          value={t.key}
-                          defaultChecked={checked}
-                          className="sr-only"
-                        />
-                        {t.label}
-                      </label>
-                    );
-                  })}
+                  {group.tags.map((t) => (
+                    <Pill key={t.key} name="skillTags" value={t.key} checked={(chef.skillTags ?? []).includes(t.key)}>
+                      {t.label}
+                    </Pill>
+                  ))}
                 </div>
               </div>
             ))}
           </div>
-        </label>
+        </div>
       </div>
 
       <div className="md:col-span-2">
@@ -178,36 +139,18 @@ export function BasicsForm({
       <Field
         label="Max reisafstand (km, enkele reis)"
         name="travelRadiusKm"
-        type="number"
+        inputMode="numeric"
         defaultValue={chef.travelRadiusKm != null ? String(chef.travelRadiusKm) : ""}
       />
 
       <div />
 
-      <Field
-        label="Tarief van (€/uur)"
-        name="hourlyRateMinEur"
-        type="number"
-        defaultValue={
-          chef.hourlyRateMinCents
-            ? (chef.hourlyRateMinCents / 100).toString()
-            : ""
-        }
-      />
-      <Field
-        label="Tarief tot (€/uur)"
-        name="hourlyRateMaxEur"
-        type="number"
-        defaultValue={
-          chef.hourlyRateMaxCents
-            ? (chef.hourlyRateMaxCents / 100).toString()
-            : ""
-        }
-      />
+      <Rate label="Tarief van (€/uur)" name="hourlyRateMinEur" cents={chef.hourlyRateMinCents} />
+      <Rate label="Tarief tot (€/uur)" name="hourlyRateMaxEur" cents={chef.hourlyRateMaxCents} />
 
       <div className="md:col-span-2">
         <Field
-          label="Notities (Maarten's tribal knowledge)"
+          label="Notities van kantoor"
           name="notes"
           as="textarea"
           defaultValue={chef.notes ?? ""}
@@ -221,17 +164,38 @@ export function BasicsForm({
           Opslaan
         </button>
       </div>
-    </form>
-    /* @verbatim-end */
+    </SharedEmailForm>
   );
 }
 
-/* ----- helpers (relocated verbatim from page.tsx) ----- */
+/* ----- helpers ----- */
+
+const labelClass = "mb-1 block font-ui text-[10px] uppercase tracking-[0.2em] text-ink-500";
+
+function Rate({ label, name, cents }: { label: string; name: string; cents: number | null }) {
+  return (
+    <label className="block">
+      <span className={labelClass}>{label}</span>
+      <MoneyInput name={name} cents={cents} placeholder="42,50" />
+    </label>
+  );
+}
+
+/** Its color follows the click, not only what was saved. */
+function Pill({ name, value, checked, children }: { name: string; value: string; checked: boolean; children: ReactNode }) {
+  return (
+    <label className="flex cursor-pointer items-center gap-2 rounded-full border border-ink-200 bg-white px-3 py-1.5 font-ui text-[11px] uppercase tracking-[0.15em] text-ink-700 hover:border-burgundy/40 has-[:checked]:border-burgundy has-[:checked]:bg-burgundy has-[:checked]:text-white has-[:focus-visible]:ring-2 has-[:focus-visible]:ring-burgundy has-[:focus-visible]:ring-offset-2">
+      <input type="checkbox" name={name} value={value} defaultChecked={checked} className="sr-only" />
+      {children}
+    </label>
+  );
+}
 
 type FieldProps = {
   label: string;
   name: string;
   type?: string;
+  inputMode?: "numeric";
   defaultValue?: string;
   required?: boolean;
   as?: "input" | "textarea" | "select";
@@ -242,6 +206,7 @@ function Field({
   label,
   name,
   type = "text",
+  inputMode,
   defaultValue = "",
   required,
   as = "input",
@@ -250,9 +215,7 @@ function Field({
   const baseClass = `${fieldClass} placeholder-ink-500`;
   return (
     <label className="block">
-      <span className="mb-1 block font-ui text-[10px] uppercase tracking-[0.2em] text-ink-500">
-        {label}
-      </span>
+      <span className={labelClass}>{label}</span>
       {as === "textarea" ? (
         <textarea
           name={name}
@@ -262,7 +225,8 @@ function Field({
           className={baseClass}
         />
       ) : as === "select" ? (
-        <select name={name} defaultValue={defaultValue} className={baseClass}>
+        // Uploading a document redraws the page. An open select only takes over the new value with a new key.
+        <select key={defaultValue} name={name} defaultValue={defaultValue} className={baseClass}>
           {options?.map((o) => (
             <option key={o.value} value={o.value}>
               {o.label}
@@ -272,6 +236,7 @@ function Field({
       ) : (
         <input
           type={type}
+          inputMode={inputMode}
           name={name}
           defaultValue={defaultValue}
           required={required}

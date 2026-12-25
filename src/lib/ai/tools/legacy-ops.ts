@@ -17,15 +17,32 @@ import {
   getLegacyMonths,
   getLegacySameMonth,
   getLegacySummary,
+  type LegacyClientStatus,
 } from "@/lib/domain/legacy-ops";
+import { partOf } from "@/lib/domain/part-of-list";
+import { amsterdamDayKey, formatDutchDay } from "@/lib/dutch-time";
 
-const MONTH_NL = ["januari","februari","maart","april","mei","juni","juli","augustus","september","oktober","november","december"];
+/** "2026-07" or "2026-07-01" → "juli 2026" */
+export const maandNl = (month: string) => formatDutchDay(`${month.slice(0, 7)}-01`, { month: "long", year: "numeric" });
+
+/** The archive is a copy and stops on the day it was made, so no answer goes without that day. */
+export const kopieVan = (day: string | null) =>
+  day ? `kopie van ${formatDutchDay(day, { day: "numeric", month: "long", year: "numeric" })}` : "kopie zonder datum";
+
+const NA_DE_KOPIE = "Wat er na die dag gebeurde, staat er niet in.";
+
+const STATUS_NL: Record<LegacyClientStatus, string> = {
+  in_dit_systeem: "staat hier als klant",
+  nog_niet_overgezet: "boekte nog toen de kopie werd gemaakt, heeft hier geen account",
+  opgevolgd: "ging verder onder een nieuwe naam",
+  weggevallen: "boekte al maanden niet toen de kopie werd gemaakt",
+};
 
 export const opsHistory = defineTool({
   name: "ops.history",
   title: "Historie uit het oude systeem",
   description:
-    'De operationele cijfers uit het OUDE systeem (2022 tot nu): hoeveel diensten en gewerkte uren per maand, de bezettingsgraad, en welke klanten hoeveel boekten. Gebruik dit bij vragen over VROEGER of over wat NORMAAL is: "hoe druk is juli normaal", "hoeveel diensten deden we vorig jaar", "welke klant boekte het meest", "welke klanten zijn we kwijt", "is dit een normale week". Twee dingen om nooit door elkaar te halen: (1) het oude systeem draait NOG — het boekt door, dus een klant die daar staat en hier niet is meestal nog niet overgezet in plaats van kwijt (view per_klant geeft per klant de status); (2) tel deze cijfers NOOIT op bij die van dit systeem, noem ze apart. Read-only.',
+    "Cijfers uit het OUDE systeem, vanaf 2022: diensten en gewerkte uren per maand, bezetting, en welke klanten hoeveel boekten. Het is een KOPIE die stopt op de dag dat hij gemaakt is: noem die datum altijd. Voor vroeger en voor wat normaal is: 'hoe druk is juli normaal', 'hoeveel diensten deden we vorig jaar'. Bij 'welke klanten zijn we kwijt' laat per_klant alleen zien wie toen al maanden niet boekte, niet wie er weg is: het oude systeem liep daarna door. Tel deze cijfers NOOIT op bij die van dit systeem, noem ze apart. Niet voor de cijfers van dit systeem (business.overview, reports.platform_kpi).",
   risk: "read",
   permission: { resource: "shifts", action: "read" },
   input: z.object({
@@ -34,7 +51,7 @@ export const opsHistory = defineTool({
       .optional()
       .describe("samenvatting (standaard) · per_maand (laatste maanden) · zelfde_maand (deze maand in eerdere jaren) · per_klant (wie boekte het meest)"),
     maand: z.number().int().min(1).max(12).optional().describe("Voor view=zelfde_maand: 1-12. Standaard de huidige maand."),
-    limit: z.number().int().min(1).max(36).optional(),
+    limit: z.number().int().min(1).max(36).optional().describe("Bij per_maand: hoeveel maanden, standaard 12. Bij per_klant: hoeveel klanten, standaard 15"),
   }),
   run: async (input) => {
     const view = input.view ?? "samenvatting";
@@ -45,59 +62,75 @@ export const opsHistory = defineTool({
         summary: "Er staat nog geen historie uit het oude systeem in het archief.",
       };
     }
+    const kopie = kopieVan(summary.bijgewerkt);
+    const bron = `oude systeem, ${kopie}`;
 
     if (view === "per_maand") {
-      const months = await getLegacyMonths(input.limit ?? 12);
-      // The newest rows are forward bookings for a month that has not happened yet; quoting
-      // one as "meest recent" turns three days of bookings into a fake collapse.
-      const laatsteVolle = months.find((m) => m.afgerond);
-      const lopend = months.filter((m) => !m.afgerond);
+      const limit = input.limit ?? 12;
+      const { rows: maanden, total } = partOf(await getLegacyMonths(limit + 1), limit);
+      const vol = maanden.find((m) => m.afgerond);
+      const half = maanden.filter((m) => !m.afgerond);
       return {
-        data: { bron: "oude systeem", periode: `${summary.van} t/m ${summary.tot}`, maanden: months },
+        data: { bron, maanden },
+        lists: [{ field: "maanden", total }],
         summary:
-          `Oude systeem, laatste ${months.length} maanden. Laatste AFGERONDE maand (${laatsteVolle?.month}): ${laatsteVolle?.diensten ?? 0} diensten, ${laatsteVolle?.urenGewerkt ?? 0} uur, bezetting ${laatsteVolle?.bezettingPct ?? "-"}%.` +
-          (lopend.length
-            ? ` ${lopend.map((m) => m.month).join(" en ")} ${lopend.length > 1 ? "zijn" : "is"} nog niet afgerond (alleen wat al geboekt staat) — vergelijk die niet met een volle maand.`
+          `Oude systeem (${kopie}), laatste ${maanden.length} maanden. ` +
+          (vol
+            ? `Laatste volledige maand is ${maandNl(vol.month)}: ${vol.diensten} diensten, ${vol.urenGewerkt} uur, bezetting ${vol.bezettingPct ?? "-"}%.`
+            : "Er zit geen volledige maand bij.") +
+          (half.length
+            ? ` ${half.map((m) => maandNl(m.month)).join(" en ")}: ${half[0]!.opmerking}. Vergelijk dat niet met een volle maand.`
             : ""),
       };
     }
 
     if (view === "zelfde_maand") {
-      const m = input.maand ?? new Date().getMonth() + 1;
-      const rows = await getLegacySameMonth(m);
-      const vol = rows.filter((r) => r.afgerond);
+      const m = input.maand ?? Number(amsterdamDayKey(new Date()).slice(5, 7));
+      const maand = formatDutchDay(`2000-${String(m).padStart(2, "0")}-01`, { month: "long" });
+      const jaren = await getLegacySameMonth(m);
+      const vol = jaren.filter((r) => r.afgerond);
+      const half = jaren.filter((r) => !r.afgerond);
       const gem = vol.length ? Math.round(vol.reduce((a, r) => a + r.diensten, 0) / vol.length) : 0;
-      const lopend = rows.filter((r) => !r.afgerond);
       return {
-        data: { bron: "oude systeem", maand: MONTH_NL[m - 1], jaren: rows },
-        summary: vol.length
-          ? `${MONTH_NL[m - 1]} in het oude systeem: gemiddeld ${gem} diensten per jaar over ${vol.length} afgeronde ${vol.length === 1 ? "jaar" : "jaren"} (${vol.map((r) => `${r.month.slice(0, 4)}: ${r.diensten}`).join(", ")}).` +
-            (lopend.length
-              ? ` ${lopend.map((r) => `${r.month.slice(0, 4)}: ${r.diensten}`).join(", ")} telt niet mee — die maand loopt nog.`
-              : "")
-          : `Geen afgeronde ${MONTH_NL[m - 1]} in het archief.`,
+        data: { bron, maand, jaren },
+        summary:
+          (vol.length
+            ? `${maand} in het oude systeem (${kopie}): gemiddeld ${gem} diensten per jaar over ${vol.length} volledige ${vol.length === 1 ? "maand" : "maanden"} (${vol.map((r) => `${r.month.slice(0, 4)}: ${r.diensten}`).join(", ")}).`
+            : `Geen volledige ${maand} in het oude systeem (${kopie}).`) +
+          (half.length ? ` ${half.map((r) => r.month.slice(0, 4)).join(" en ")} telt niet mee, ${half[0]!.opmerking}.` : ""),
       };
     }
 
     if (view === "per_klant") {
       const { klanten, totalen, teMigreren } = await getLegacyClientDemand(input.limit ?? 15);
+      const shape = ({ status, ...k }: (typeof klanten)[number]) => ({ ...k, status: STATUS_NL[status] });
       return {
-        data: { bron: "oude systeem", klanten, totalen, nogOverzetten: teMigreren },
+        data: {
+          bron,
+          klanten: klanten.map(shape),
+          aantallen: Object.fromEntries(Object.entries(totalen).map(([status, n]) => [STATUS_NL[status as LegacyClientStatus], n])),
+          nogOverzetten: teMigreren.map(shape),
+        },
+        lists: [
+          { field: "klanten", total: Object.values(totalen).reduce((a, n) => a + n, 0) },
+          { field: "nogOverzetten", total: teMigreren.length },
+        ],
         summary:
-          `Oude systeem, top ${klanten.length} klanten: ${klanten.slice(0, 3).map((r) => `${r.klant} (${r.diensten})`).join(", ")}.` +
-          ` Over het HELE archief: ${totalen.in_dit_systeem} staan hier als klant, ${totalen.opgevolgd} zijn onder een nieuwe naam voortgezet, ${totalen.nog_niet_overgezet} boeken daar nog zonder account hier, ${totalen.weggevallen} boeken al langer niet meer.` +
+          `Oude systeem (${kopie}), top ${klanten.length} klanten: ${klanten.slice(0, 3).map((r) => `${r.klant} (${r.diensten})`).join(", ")}.` +
+          ` Alle klanten daar: ${totalen.in_dit_systeem} hier als klant, ${totalen.opgevolgd} verder onder een nieuwe naam, ${totalen.nog_niet_overgezet} boekte toen nog en heeft hier geen account, ${totalen.weggevallen} boekte toen al maanden niet.` +
           (teMigreren.length
-            ? ` Om over te zetten: ${teMigreren.slice(0, 5).map((r) => `${r.klant} (${r.diensten})`).join(", ")} — dat zijn GEEN verloren klanten.`
+            ? ` Om over te zetten: ${teMigreren.slice(0, 5).map((r) => `${r.klant} (${r.diensten})`).join(", ")}.`
             : "") +
-          ` Alleen de laatste groep is verlies, en ook daarvan geldt: "geen klant hier onder deze naam" is geen bewijs dat ze weg zijn.`,
+          ` ${NA_DE_KOPIE} Zeg dus van geen klant dat die weg is.`,
       };
     }
 
     return {
-      data: { bron: "oude systeem", ...summary },
+      data: { bron, ...summary },
       summary:
-        `Oude systeem (${summary.van} t/m ${summary.tot}, incl. wat daar al vooruit geboekt staat): ${summary.diensten.toLocaleString("nl-NL")} diensten, ${summary.uren.toLocaleString("nl-NL")} gewerkte uren, gemiddelde bezetting ${summary.bezettingPct ?? "-"}%. Dit staat LOS van de cijfers van dit systeem.` +
-        (summary.bijgewerkt ? ` Momentopname van ${summary.bijgewerkt} — zeg dat erbij als het antwoord over "nu" gaat.` : ""),
+        summary.van && summary.tot
+          ? `Oude systeem (${kopie}), ${maandNl(summary.van)} t/m ${maandNl(summary.tot)}, alleen volledige maanden: ${summary.diensten.toLocaleString("nl-NL")} diensten, ${summary.uren.toLocaleString("nl-NL")} gewerkte uren, gemiddelde bezetting ${summary.bezettingPct ?? "-"}%. ${NA_DE_KOPIE} Dit staat LOS van de cijfers van dit systeem.`
+          : `Er zit nog geen volledige maand in het oude systeem (${kopie}).`,
     };
   },
 });

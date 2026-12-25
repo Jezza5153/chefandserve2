@@ -4,6 +4,7 @@
  * Composes the existing point-in-time KPIs (platform-rollups, planner-report,
  * leaderboards) AND adds the time dimension the other pages lack: revenue /
  * margin / fill bucketed weekly (≈13 wk) or monthly (12 mo), toggled via ?range.
+ * What each figure means is in report-definitions.ts and stands next to it on the screen.
  */
 import Link from "next/link";
 
@@ -14,19 +15,21 @@ import { TrendChart } from "@/components/dashboard/TrendChart";
 import { getLeaderboards } from "@/lib/domain/leaderboards";
 import { getPlatformRollups } from "@/lib/domain/platform-rollups";
 import { getPlannerReport } from "@/lib/domain/planner-intel";
-import { getUnbilledHoursByClient } from "@/lib/domain/invoicing";
+import { getUnbilledByClient } from "@/lib/domain/invoicing";
 import {
-  getPlatformIntelKpis,
   getReactivationChefs,
   getQuietClients,
   getMatchHealthKpis,
   getProvenMatchOpportunities,
 } from "@/lib/domain/intel";
+import { DEFINITIONS } from "@/lib/domain/report-definitions";
 import {
   detectSwing,
+  getActivityKpis,
   getChefRevenueBreakdown,
   getClientRevenueBreakdown,
   getPlatformTimeSeries,
+  getUnapprovedHours,
   type EntityRevenue,
 } from "@/lib/domain/reporting";
 import { formatEuro } from "@/lib/hours-labels";
@@ -55,7 +58,8 @@ export default async function ReportingPage({
     clientBreakdown,
     chefBreakdown,
     unbilled,
-    intelKpis,
+    unapproved,
+    activity,
     reactivationChefs,
     quietClients,
     matchHealth,
@@ -67,8 +71,9 @@ export default async function ReportingPage({
     getLeaderboards(rangeDays, 5),
     getClientRevenueBreakdown(rangeDays, { limit: 10 }),
     getChefRevenueBreakdown(rangeDays, { limit: 10 }),
-    getUnbilledHoursByClient(),
-    getPlatformIntelKpis(),
+    getUnbilledByClient(),
+    getUnapprovedHours(),
+    getActivityKpis(),
     getReactivationChefs(),
     getQuietClients(),
     getMatchHealthKpis(),
@@ -79,7 +84,9 @@ export default async function ReportingPage({
   const revenueSwing = detectSwing(series.points, "revenueCents");
   const bucketWord = bucket === "week" ? "week" : "maand";
 
-  const windowLabel = bucket === "week" ? "laatste 13 weken" : "laatste 12 maanden";
+  const windowLabel =
+    bucket === "week" ? "12 weken en de lopende week" : "11 maanden en de lopende maand";
+  const rangeLabel = `laatste ${rangeDays} dagen`;
   const revenuePoints = series.points.map((p) => ({ label: p.label, value: p.revenueCents }));
   const marginPoints = series.points.map((p) => ({ label: p.label, value: p.marginCents }));
   const fillPoints = series.points.map((p) => ({
@@ -92,8 +99,8 @@ export default async function ReportingPage({
       <p className="font-ui text-[11px] uppercase tracking-[0.18em] text-burgundy">Operations</p>
       <h1 className="mt-3 font-serif text-4xl text-ink-900 md:text-5xl">Rapportage</h1>
       <p className="mt-4 max-w-prose text-sm leading-relaxed text-ink-700">
-        Het bedrijf over tijd: omzet, marge en bezetting per periode, plus de
-        ranglijsten. Cijfers komen uit afgeronde uren — concepten tellen nooit mee.
+        Het bedrijf over tijd: omzet, tariefmarge en bezetting per periode, plus de
+        ranglijsten. Bedragen komen uit goedgekeurde uren, tot en met gisteren.
       </p>
 
       {/* Anomaly nudge — noise-guarded week/maand swing */}
@@ -105,16 +112,16 @@ export default async function ReportingPage({
               : "border-emerald-200 bg-emerald-50 text-emerald-800"
           }`}
         >
-          {revenueSwing.direction === "down" ? "↓" : "↑"} Omzet deze {bucketWord} is{" "}
+          {revenueSwing.direction === "down" ? "↓" : "↑"} Omzet in {revenueSwing.lastLabel} was{" "}
           <strong>
             {revenueSwing.pct}% {revenueSwing.direction === "down" ? "lager" : "hoger"}
           </strong>{" "}
-          dan de vorige {bucketWord} ({formatEuro(revenueSwing.prevCents)} →{" "}
+          dan in {revenueSwing.prevLabel} ({formatEuro(revenueSwing.prevCents)} →{" "}
           {formatEuro(revenueSwing.lastCents)}).
         </p>
       ) : null}
 
-      {/* Insight → action: approved hours waiting to be invoiced */}
+      {/* Insight → action: what waits to be invoiced */}
       {unbilledTotal > 0 ? (
         <Link
           href="/admin/business/invoices"
@@ -122,7 +129,7 @@ export default async function ReportingPage({
         >
           <span className="text-sm text-ink-700">
             <strong className="text-ink-900">{formatEuro(unbilledTotal)}</strong> aan goedgekeurde
-            uren wacht op een factuur ({unbilled.length}{" "}
+            uren en kosten wacht op een factuur ({unbilled.length}{" "}
             {unbilled.length === 1 ? "klant" : "klanten"}).
           </span>
           <span className="shrink-0 font-ui text-[10px] uppercase tracking-[0.18em] text-burgundy">
@@ -133,10 +140,10 @@ export default async function ReportingPage({
 
       {/* Headline money */}
       <div className="mt-8">
-        <MoneyStrip week={rollups.week} month={rollups.month} ytd={rollups.ytd} />
+        <MoneyStrip week={rollups.week} month={rollups.month} ytd={rollups.ytd} unapproved={unapproved} />
       </div>
 
-      {/* Maarten's daglijst — proactive relationship signals (PR-INTEL-P7) */}
+      {/* Daglijst — proactive relationship signals (PR-INTEL-P7) */}
       <div className="mt-8">
         <DaglijstCard
           opportunities={opportunities}
@@ -168,32 +175,37 @@ export default async function ReportingPage({
           <TrendChart points={revenuePoints} format={formatEuro} />
         </ChartCard>
         <ChartCard
-          title="Marge"
+          title="Tariefmarge"
           headline={formatEuro(series.totals.marginCents)}
           sub={windowLabel}
         >
           <TrendChart points={marginPoints} format={formatEuro} />
         </ChartCard>
         <ChartCard
-          title="Bezettingsgraad"
+          title="Bezetting"
           headline={pct(series.totals.fillRate)}
           sub={`gemiddeld · ${windowLabel}`}
         >
           <TrendChart points={fillPoints} format={(v) => `${Math.round(v)}%`} />
         </ChartCard>
       </section>
+      <p className="mt-2 max-w-prose text-[11px] text-ink-500">
+        De laatste balk is de lopende {bucketWord}, tot en met gisteren. Een {bucketWord} zonder
+        diensten staat bij bezetting op 0%. {DEFINITIONS.filled}
+      </p>
 
       {/* Planner KPIs */}
       <section className="mt-8 grid gap-4 sm:grid-cols-3">
         <StatTile
-          label="Intake (7 dagen)"
+          label="Aanmeldingen (7 dagen)"
           value={String(planner.intakeThis7d)}
-          sub={`vorige week: ${planner.intakePrev7d}`}
+          sub={`chefs en klanten samen · 7 dagen daarvoor: ${planner.intakePrev7d}`}
         />
         <StatTile
-          label="Bezetting (30 dagen)"
-          value={pct(planner.fillRate30d)}
-          sub={`${planner.fillFilled}/${planner.fillSlots} plekken gevuld`}
+          label={`Bezetting (${rollups.fillWindowDays} dagen)`}
+          value={pct(rollups.overallFill.rate)}
+          sub={`${rollups.overallFill.filled}/${rollups.overallFill.slots} plekken gevuld · ${rollups.cancelledShifts} ${rollups.cancelledShifts === 1 ? "dienst" : "diensten"} geannuleerd (telt niet mee) · ${rollups.noShows} niet komen opdagen`}
+          title={`${DEFINITIONS.filled} ${DEFINITIONS.noShows}`}
         />
         <StatTile
           label="Mediane reactietijd"
@@ -202,22 +214,27 @@ export default async function ReportingPage({
         />
       </section>
 
-      {/* Intel KPIs — relaties + responsiviteit */}
-      <section className="mt-4 grid gap-4 sm:grid-cols-3">
+      {/* Hoe snel uren rond zijn, en wie er werkte */}
+      <section className="mt-4 grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
         <StatTile
-          label="Gem. tekensnelheid klant"
-          value={intelKpis.avgSigningHours != null ? `${intelKpis.avgSigningHours} u` : "—"}
-          sub="uren indienen → akkoord · 90 dagen"
+          label="Akkoord door klant"
+          value={activity.clientSignHours != null ? `${activity.clientSignHours} u` : "—"}
+          sub="uren ingediend → klant akkoord · gemiddeld, 90 dagen"
         />
         <StatTile
-          label="Actieve chefs"
-          value={String(intelKpis.activeChefs30d)}
-          sub="met een afgeronde dienst · 30 dagen"
+          label="Goedkeuring door kantoor"
+          value={activity.officeApproveHours != null ? `${activity.officeApproveHours} u` : "—"}
+          sub="klant akkoord → goedgekeurd · gemiddeld, 90 dagen"
         />
         <StatTile
-          label="Actieve klanten"
-          value={String(intelKpis.activeKlanten30d)}
-          sub="met een dienst · 30 dagen"
+          label="Chefs die werkten"
+          value={String(activity.workedChefs)}
+          sub="met een gewerkte dienst · 30 dagen"
+        />
+        <StatTile
+          label="Klanten met een chef"
+          value={String(activity.servedClients)}
+          sub="met een gewerkte dienst · 30 dagen"
         />
       </section>
 
@@ -247,13 +264,13 @@ export default async function ReportingPage({
       {/* Leaderboards */}
       <section className="mt-8 grid gap-4 md:grid-cols-2">
         <LeaderboardCard
-          title="Best verdienende chefs"
+          title={`Best verdienende chefs · ${rangeLabel}`}
           icon="wallet"
           entries={leaders.topEarners}
-          emptyHint="Nog geen afgeronde uren in deze periode."
+          emptyHint="Nog geen goedgekeurde uren in deze periode."
         />
         <LeaderboardCard
-          title="Grootste klanten"
+          title={`Grootste klanten · ${rangeLabel}`}
           icon="building"
           entries={leaders.topClients}
           emptyHint="Nog geen omzet in deze periode."
@@ -263,14 +280,14 @@ export default async function ReportingPage({
       {/* Omzet per klant / per chef over de gekozen periode */}
       <section className="mt-8 grid gap-4 md:grid-cols-2">
         <BreakdownTable
-          title="Omzet per klant"
+          title={`Omzet per klant · ${rangeLabel}`}
           rows={clientBreakdown}
           empty="Nog geen omzet in deze periode."
         />
         <BreakdownTable
-          title="Omzet per chef"
+          title={`Omzet per chef · ${rangeLabel}`}
           rows={chefBreakdown}
-          empty="Nog geen afgeronde uren in deze periode."
+          empty="Nog geen goedgekeurde uren in deze periode."
         />
       </section>
     </div>
@@ -298,7 +315,7 @@ function BreakdownTable({
               <div className="min-w-0">
                 <p className="truncate text-sm text-ink-900">{r.name}</p>
                 <p className="text-[11px] text-ink-500">
-                  {r.detail} · marge {formatEuro(r.marginCents)}
+                  {r.detail} · tariefmarge {formatEuro(r.marginCents)}
                 </p>
               </div>
               <span className="shrink-0 font-mono text-sm text-ink-900">
@@ -357,9 +374,9 @@ function ChartCard({
   );
 }
 
-function StatTile({ label, value, sub }: { label: string; value: string; sub: string }) {
+function StatTile({ label, value, sub, title }: { label: string; value: string; sub: string; title?: string }) {
   return (
-    <div className="rounded-lg border border-ink-200 bg-white p-5">
+    <div title={title} className="rounded-lg border border-ink-200 bg-white p-5">
       <p className="font-ui text-[10px] uppercase tracking-[0.18em] text-ink-500">{label}</p>
       <p className="mt-1 text-2xl font-semibold text-ink-900">{value}</p>
       <p className="text-xs text-ink-500">{sub}</p>

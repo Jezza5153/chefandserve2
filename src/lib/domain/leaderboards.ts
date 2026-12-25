@@ -7,6 +7,9 @@
  * "highest rated" board is gated at ratingCount ≥ 5 (no 1-review chefs topping the
  * list), and "most reliable" needs a real proposal base (≥ 5) before a rate is shown.
  * Soft-deleted / erased chefs+clients are excluded (deletedAt IS NULL).
+ *
+ * What the boards measure: `mostReliable` is only how often a chef says yes to a proposal,
+ * and `highestRated` counts stars from clients and from the office alike.
  */
 import { and, desc, eq, gte, isNull, sql } from "drizzle-orm";
 

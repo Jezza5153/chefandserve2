@@ -3,25 +3,33 @@ import Link from "next/link";
 import { notFound, redirect } from "next/navigation";
 
 import { db } from "@/lib/db/client";
-import { revalidatePath } from "next/cache";
-
-import { recordAuditFromRequest } from "@/lib/audit";
 import {
   chefSubmissions,
   chefs,
   profileChangeRequests,
+  segmentEnum,
   users,
+  vakniveauEnum,
 } from "@/lib/db/schema";
 import {
   listChefDocuments,
+  reopenChefDocument,
   requestChefDocumentUpload,
+  reviewChefDocument,
   softDeleteChefDocument,
   type DocumentType,
 } from "@/lib/domain/chef-documents";
+import type { REFUSALS } from "@/lib/domain/chef-papers";
+import { bookedShifts, PERIOD_PROBLEMS, setChefDays, setPeriods } from "@/lib/domain/chef-availability";
+import { changeChef, chefBasics, JUDGEMENT, readChefForm, updateChefBasics } from "@/lib/domain/chef-edit";
+import { copyWhatWasTyped, readDossier } from "@/lib/domain/dossier-notes";
+import { isImpersonating } from "@/lib/domain/impersonation";
+import { originText } from "@/lib/domain/origin-label";
 import {
   activatePortalUser,
   disablePortalUser,
   inviteChefToPortal,
+  loginHolder,
 } from "@/lib/domain/portal-invites";
 import {
   getChefFeedbackSummary,
@@ -30,7 +38,9 @@ import {
 } from "@/lib/domain/chef-history";
 import { getChefDailySeries } from "@/lib/domain/metrics-history";
 import { buildChefTrends } from "@/lib/domain/chef-trends";
-import { getOnboardingReadiness, getProfileCompleteness } from "@/lib/domain/profile-completeness";
+import { countFailedCv, cvKeepsFailing, extractChefProfileFromCv } from "@/lib/ai/read-model/chef-cv-extract";
+import { chefPapers, missingFromChef, readinessFor } from "@/lib/ai/read-model/onboarding";
+import { getProfileCompleteness } from "@/lib/domain/profile-completeness";
 import { computeChefInzetbaarheid } from "@/lib/domain/chef-inzetbaarheid";
 import { getChefIntelSnapshot } from "@/lib/domain/intel";
 import { latestLegacyNoteLine } from "@/lib/legacy-notes";
@@ -40,20 +50,39 @@ import { getChefReliability } from "@/lib/chef-events";
 import {
   createProfileDataRequest,
   listProfileDataRequests,
+  settleDataRequests,
 } from "@/lib/domain/profile-data-requests";
 import { decideChefProfileChange } from "@/lib/domain/chef-profile-changes";
 import {
   acceptSuggestion,
   dismissSuggestion,
   listPendingSuggestions,
+  writeCvSuggestions,
 } from "@/lib/domain/profile-suggestions";
 import { getChefAverageForAdmin, submitInternalRating } from "@/lib/domain/ratings";
 import { entityAuditTrail } from "@/lib/domain/audit-trail";
-import { requirePermission } from "@/lib/permissions";
+import { amsterdamDayKey, formatDutchDateTime, formatDutchDay } from "@/lib/dutch-time";
+import { effectivePermissionKeys, requirePermission } from "@/lib/permissions";
+import {
+  activatedAnswer,
+  answerUrl,
+  INVITE_REFUSED,
+  PORTAL_ANSWERS,
+  shownAnswer,
+  type Answer,
+} from "@/lib/portal-answers";
 import { r2IsConfigured } from "@/lib/r2";
-import { sanitizeSkillTags } from "@/lib/domain/skill-tags";
+import { DossierNotes } from "@/components/dashboard/DossierNotes";
+import { OfficeFacts } from "@/components/dashboard/OfficeFacts";
+import { AnswerForm } from "@/components/forms/AnswerForm";
+import { btnSecondaryClass } from "@/components/forms/Fields";
+import { SubmitButton } from "@/components/forms/SubmitButton";
+import { formatChefStatus } from "@/lib/labels";
 import { DetailShell } from "@/components/ui/DetailShell";
 
+import { AnswerNote } from "../../AnswerNote";
+import { GiveAccessBack } from "../../GiveAccessBack";
+import { AvailabilityCard } from "./_components/AvailabilityCard";
 import { RatingSummary } from "./_components/RatingSummary";
 import { ChangeRequests } from "./_components/ChangeRequests";
 import { CvSuggestions } from "./_components/CvSuggestions";
@@ -68,100 +97,124 @@ import { ChefSnapshotCard } from "./_components/ChefSnapshotCard";
 
 export const metadata = { title: "Chef" };
 
-const DOC_TYPE_LABELS: Record<string, string> = {
-  cv: "CV",
-  photo: "Foto",
-  certificate: "Certificaat",
-  id_document: "ID-bewijs",
-  other: "Overig",
-};
+const CHEF_ANSWERS = {
+  ...PORTAL_ANSWERS,
+  data_no_login: { tone: "refused", text: "De vraag is niet verstuurd: deze chef kan nog niet inloggen. Nodig hem eerst uit." },
+  data_nothing: { tone: "refused", text: "Er is niets gevraagd: deze chef hoeft zelf niets aan te vullen." },
+  document_approved: { tone: "done", text: "Document goedgekeurd." },
+  document_refused: { tone: "attention", text: "Document afgekeurd. De chef krijgt hier geen bericht van. Bel of mail zelf." },
+  document_refused_told: { tone: "done", text: "Document afgekeurd. De chef heeft een mail gekregen met de reden." },
+  document_reopened: {
+    tone: "attention",
+    text: "Dit document staat weer op 'Te controleren'. Was het een ID-bewijs? Dan blijft de vervaldatum bij de chef staan tot je het opnieuw goedkeurt.",
+  },
+  days_blocked: { tone: "done", text: "Opgeslagen: de chef kan deze dagen niet werken." },
+  days_freed: { tone: "done", text: "Opgeslagen: deze dagen zijn weer vrijgegeven." },
+  days_same: { tone: "attention", text: "Er is niets veranderd: deze dagen stonden al zo." },
+  cv_read: { tone: "done", text: "Het cv is gelezen. Wat eruit kwam, staat onder 'AI-voorstellen uit CV'." },
+  cv_read_nothing: { tone: "attention", text: "Het cv is gelezen. Er stond niets nieuws in voor dit profiel." },
+} as const satisfies Record<string, Answer>;
 
-const VAKNIVEAU_OPTIONS = [
-  "keukenhulp",
-  "bediening",
-  "host",
-  "runner",
-  "commis",
-  "chef_de_partie",
-  "sous_chef",
-  "chef_de_cuisine",
-  "executive_chef",
-  "patissier",
-  "banqueting",
-  "breakfast",
-  "roomservice",
-  "other",
-] as const;
+const chefUrl = (id: string, code: keyof typeof CHEF_ANSWERS) =>
+  answerUrl(`/admin/business/chefs/${id}`, CHEF_ANSWERS, code);
 
-const SEGMENT_OPTIONS = [
-  "casual",
-  "fine_dining",
-  "hotel",
-  "banqueting",
-  "catering",
-  "event",
-  "corporate",
-  "michelin",
-] as const;
+/** The days somebody filled in, and the shifts that stand on a day off. */
+async function daysOf(chefId: string, today: string) {
+  const periods = await setPeriods(chefId);
+  const blocked = periods.filter((p) => !p.available);
+  const bookedWhileBlocked = blocked.length
+    ? (await bookedShifts([chefId], today, blocked.at(-1)!.to)).filter(({ startsAt }) => {
+        const day = amsterdamDayKey(startsAt);
+        return blocked.some((p) => p.from <= day && day <= p.to);
+      })
+    : [];
+  return { periods, bookedWhileBlocked };
+}
 
 export default async function ChefDetailPage({
   params,
   searchParams,
 }: {
   params: Promise<{ id: string }>;
-  searchParams: Promise<{ portal?: string; reason?: string }>;
+  searchParams: Promise<{ ok?: string; err?: string }>;
 }) {
-  await requirePermission("chefs", "write");
+  const session = await requirePermission("chefs", "write");
   const { id } = await params;
   const sp = await searchParams;
 
   const chef = await db.query.chefs.findFirst({ where: eq(chefs.id, id) });
   if (!chef) notFound();
+  const by = { userId: session.user.id, rights: await effectivePermissionKeys(session) };
+  const today = amsterdamDayKey(new Date());
 
-  // PR-KLANT-5: rating summary (admin always sees full picture).
-  const rating = await getChefAverageForAdmin(id);
-  // E1: full per-entity audit trail for this chef.
-  const auditTrail = await entityAuditTrail("chefs", id, 30);
-
-  // PR-CHEF-4 (admin review): chef-submitted profile change requests.
-  const changeRequests = await db
-    .select()
-    .from(profileChangeRequests)
-    .where(eq(profileChangeRequests.chefId, id))
-    .orderBy(desc(profileChangeRequests.createdAt))
-    .limit(25);
-  const pendingChanges = changeRequests.filter((r) => r.status === "pending");
-  const decidedChanges = changeRequests.filter((r) => r.status !== "pending");
-
-  // CV-AI-1: pending AI profile suggestions (from the chef's CV) for owner review.
-  const cvSuggestions = await listPendingSuggestions(id);
-
-  // Load originating submission (if any) for "back to inbox" link
-  const sourceSubmission = chef.sourceSubmissionId
-    ? await db.query.chefSubmissions.findFirst({
-        where: eq(chefSubmissions.id, chef.sourceSubmissionId),
-      })
-    : null;
-
-  // Portal-user link (if invited)
-  const portalUser = chef.userId
-    ? await db.query.users.findFirst({ where: eq(users.id, chef.userId) })
-    : null;
-
-  // PR-1.6: Chef 360 read model (hours from FINAL hours only · feedback from
-  // real ratings · reliability = raw counts).
-  const [workSummary, feedback, recentShifts, reliability, chefSeries, snapshot] = await Promise.all([
+  // Side by side: every query is a trip to the database, and none here needs the answer of another.
+  const [
+    dossier,
+    rating,
+    auditTrail,
+    changeRequests,
+    cvSuggestions,
+    sourceSubmission,
+    portalUser,
+    takenBy,
+    workSummary,
+    feedback,
+    recentShifts,
+    reliability,
+    chefSeries,
+    snapshot,
+    legacyProfile,
+    dataRequests,
+    documents,
+    papersByChef,
+    cvFails,
+    { periods, bookedWhileBlocked },
+  ] = await Promise.all([
+    readDossier({ chefId: id }, chef.notes, by.rights),
+    // PR-KLANT-5: rating summary (admin always sees full picture).
+    getChefAverageForAdmin(id),
+    // E1: full per-entity audit trail for this chef.
+    entityAuditTrail("chefs", id, 30),
+    // PR-CHEF-4 (admin review): chef-submitted profile change requests.
+    db
+      .select()
+      .from(profileChangeRequests)
+      .where(eq(profileChangeRequests.chefId, id))
+      .orderBy(desc(profileChangeRequests.createdAt))
+      .limit(25),
+    // CV-AI-1: pending AI profile suggestions (from the chef's CV) for owner review.
+    listPendingSuggestions(id),
+    // Load originating submission (if any) for "back to inbox" link
+    chef.sourceSubmissionId
+      ? db.query.chefSubmissions.findFirst({
+          where: eq(chefSubmissions.id, chef.sourceSubmissionId),
+        })
+      : null,
+    // Portal-user link (if invited)
+    chef.userId ? db.query.users.findFirst({ where: eq(users.id, chef.userId) }) : null,
+    sp.err === "login_taken" && chef.email && !chef.userId ? loginHolder(chef.email, by.rights) : null,
+    // PR-1.6: Chef 360 read model (hours from FINAL hours only · feedback from
+    // real ratings · reliability = raw counts).
     getChefWorkSummary(id),
     getChefFeedbackSummary(id),
     getChefRecentShifts(id, 8),
     getChefReliability(id),
     getChefDailySeries(id, 90), // KPI-2: 90d of snapshot rows → 8-week trends
     getChefIntelSnapshot(id), // PR-INTEL: brein + patterns + decline signals + reactivation
+    // De overgezette staat van dienst, als CIJFERS (uit chef_client_history) — niet als
+    // tekst in de notities. Zonder dit beweerde "Patronen & relaties" dat er geen
+    // werkpatroon was terwijl er honderden uren historie onder stonden.
+    getLegacyChefProfile(id),
+    // PR-2.1: missing-data request history, for the send-form action.
+    listProfileDataRequests(id),
+    // Documents (with fresh presigned download URLs)
+    listChefDocuments(id),
+    chefPapers([id]),
+    cvKeepsFailing(id),
+    daysOf(id, today),
   ]);
-  // De overgezette staat van dienst, als CIJFERS (uit chef_client_history) — niet als
-  // tekst in de notities. Zonder dit beweerde "Patronen & relaties" dat er geen
-  // werkpatroon was terwijl er honderden uren historie onder stonden.
-  const legacyProfile = await getLegacyChefProfile(id);
+  const pendingChanges = changeRequests.filter((r) => r.status === "pending");
+  const decidedChanges = changeRequests.filter((r) => r.status !== "pending");
   if (!snapshot) notFound();
   // KPI-2: pure trend layer over the snapshot rows (sparklines + noise-guarded deltas
   // + honest churn signal). Rendered alongside the point-in-time numbers below.
@@ -184,9 +237,6 @@ export default async function ChefDetailPage({
     preferences: chef.preferences,
   });
 
-  // PR-2.1: missing-data request history + send-form action.
-  const dataRequests = await listProfileDataRequests(id);
-
   async function doRequestData(formData: FormData) {
     "use server";
     const session = await requirePermission("chefs", "write");
@@ -195,34 +245,21 @@ export default async function ChefDetailPage({
       .map((s) => s.trim())
       .filter(Boolean);
     const channel = String(formData.get("channel") ?? "email") as "email" | "whatsapp" | "phone";
-    await createProfileDataRequest({ chefId: id, requestedFields: fields, channel, createdBy: session.user.id });
-    redirect(`/admin/business/chefs/${id}`);
+    const res = await createProfileDataRequest({ chefId: id, requestedFields: fields, channel, createdBy: session.user.id });
+    if (!res.ok) {
+      redirect(chefUrl(id, res.reason === "no_login" ? "data_no_login" : res.reason === "nothing_asked" ? "data_nothing" : "data_not_sent"));
+    }
+    redirect(chefUrl(id, channel === "email" ? "data_asked" : "data_noted"));
   }
 
-  // Documents (with fresh presigned download URLs)
-  const documents = await listChefDocuments(chef.id);
-
   // PR-KPI: onboarding readiness (payroll/identity data + ID expiry).
-  const hasIdFront = documents.some((d) => d.type === "id_copy_front");
-  const hasIdBack = documents.some((d) => d.type === "id_copy_back");
-  const onboarding = getOnboardingReadiness({
-    firstName: chef.firstName,
-    surname: chef.surname,
-    dateOfBirth: chef.dateOfBirth,
-    bsnFilled: !!chef.bsnEncrypted,
-    ibanFilled: !!chef.ibanEncrypted,
-    bankAccountHolderName: chef.bankAccountHolderName,
-    idType: chef.idType,
-    idNumberFilled: !!chef.idNumberEncrypted,
-    idExpiresAt: chef.idExpiresAt,
-    street: chef.street,
-    houseNumber: chef.houseNumber,
-    postcode: chef.postcode,
-    applyingAs: chef.applyingAs,
-    employmentType: chef.employmentType,
-    hasIdFront,
-    hasIdBack,
-  });
+  const papers = papersByChef.get(id)!;
+  const onboarding = readinessFor(chef, papers.counting);
+  const askFor = [
+    ...missingFromChef({ missing: onboarding.missingCritical, idWithOffice: papers.idWithOffice }),
+    ...completeness.missingCritical,
+    ...completeness.missingNiceToHave,
+  ];
   const r2Ready = r2IsConfigured();
 
   // Inzetbaarheid (deployability) verdict — the top-of-page "kan deze chef de vloer
@@ -266,44 +303,109 @@ export default async function ChefDetailPage({
     const session = await requirePermission("chefs", "write");
     const documentId = String(formData.get("documentId") ?? "");
     if (!documentId) return;
-    await softDeleteChefDocument(documentId, session.user.id);
-    redirect(`/admin/business/chefs/${id}`);
+    const res = await softDeleteChefDocument(documentId, session.user.id);
+    redirect(chefUrl(id, res.ok ? "document_deleted" : "document_gone"));
+  }
+
+  async function approveDocument(_previous: string | null, formData: FormData): Promise<string> {
+    "use server";
+    const session = await requirePermission("chefs", "write");
+    if (await isImpersonating()) return CHEF_ANSWERS.viewing_as.text;
+    const validUntil = String(formData.get("validUntil") ?? "").trim();
+    const noEnd = formData.has("noEnd");
+    if (noEnd && validUntil) return "Kies een datum of 'Geen einddatum', niet allebei.";
+    const res = await reviewChefDocument({
+      chefId: id,
+      documentId: String(formData.get("documentId") ?? ""),
+      actorUserId: session.user.id,
+      verdict: { ok: true, validUntil: noEnd ? null : validUntil },
+    });
+    if (!res.ok) return res.error;
+    redirect(chefUrl(id, "document_approved"));
+  }
+
+  async function refuseDocument(_previous: string | null, formData: FormData): Promise<string> {
+    "use server";
+    const session = await requirePermission("chefs", "write");
+    if (await isImpersonating()) return CHEF_ANSWERS.viewing_as.text;
+    const res = await reviewChefDocument({
+      chefId: id,
+      documentId: String(formData.get("documentId") ?? ""),
+      actorUserId: session.user.id,
+      verdict: {
+        ok: false,
+        why: String(formData.get("why") ?? "") as keyof typeof REFUSALS,
+        explanation: String(formData.get("explanation") ?? ""),
+      },
+    });
+    if (!res.ok) return res.error;
+    redirect(chefUrl(id, res.told ? "document_refused_told" : "document_refused"));
+  }
+
+  async function reopenDocument(_previous: string | null, formData: FormData): Promise<string> {
+    "use server";
+    const session = await requirePermission("chefs", "write");
+    if (await isImpersonating()) return CHEF_ANSWERS.viewing_as.text;
+    const documentId = String(formData.get("documentId") ?? "");
+    const res = await reopenChefDocument({ chefId: id, documentId, actorUserId: session.user.id });
+    if (!res.ok) return res.error;
+    redirect(chefUrl(id, "document_reopened"));
+  }
+
+  /** Reading by itself stopped after a few tries. Somebody who asks for it gets another one. */
+  async function readCvAgain(): Promise<string> {
+    "use server";
+    const session = await requirePermission("chefs", "write");
+    if (await isImpersonating()) return CHEF_ANSWERS.viewing_as.text;
+    const extract = await extractChefProfileFromCv(id, { again: true });
+    if (!extract.ok) return extract.message;
+    const { written } = await writeCvSuggestions(id, extract, session.user.id).catch(async (err: unknown) => {
+      // The answer was paid for and is lost, so this was a try too.
+      await countFailedCv(id, extract.documentId);
+      throw err;
+    });
+    redirect(chefUrl(id, written > 0 ? "cv_read" : "cv_read_nothing"));
+  }
+
+  /* ---------- availability ------------------------------------ */
+  async function setDays(_previous: string | null, formData: FormData): Promise<string> {
+    "use server";
+    const session = await requirePermission("chefs", "write");
+    if (await isImpersonating()) return CHEF_ANSWERS.viewing_as.text;
+    const from = String(formData.get("from") ?? "").trim();
+    const to = String(formData.get("to") ?? "").trim() || from;
+    const state = formData.get("state") === "free" ? "free" : "blocked";
+    const res = await setChefDays({ chefId: id, from, to, state, source: "office", actorUserId: session.user.id });
+    if (!res.ok) return PERIOD_PROBLEMS[res.error];
+    if (to < amsterdamDayKey(new Date())) return PERIOD_PROBLEMS.past;
+    redirect(chefUrl(id, res.days === 0 ? "days_same" : state === "free" ? "days_freed" : "days_blocked"));
   }
 
   /* ---------- server actions ----------------------------------- */
   async function doInviteToPortal() {
     "use server";
     const session = await requirePermission("chefs", "write");
-    const result = await inviteChefToPortal(id, session.user.id);
-    if (!result.ok) {
-      redirect(`/admin/business/chefs/${id}?portal=invite_failed&reason=${encodeURIComponent(result.error)}`);
-    }
+    if (await isImpersonating()) redirect(chefUrl(id, "viewing_as"));
+    const invited = await inviteChefToPortal(id, session.user.id);
+    if (!invited.ok) redirect(chefUrl(id, INVITE_REFUSED[invited.code ?? "gone"]));
     // Account created — but NO email yet (two-step by design). Guide to the activate step.
-    redirect(`/admin/business/chefs/${id}?portal=invited`);
+    redirect(chefUrl(id, invited.alreadyActive ? "already_active" : "invited"));
   }
 
   async function doActivatePortal() {
     "use server";
     const session = await requirePermission("chefs", "write");
-    if (!chef!.userId) throw new Error("Chef has no portal user yet");
-    const res = await activatePortalUser(chef!.userId, session.user.id);
-    if (!res.ok) {
-      redirect(`/admin/business/chefs/${id}?portal=activate_failed&reason=${encodeURIComponent(res.error)}`);
-    }
-    if (res.emailSent) {
-      redirect(`/admin/business/chefs/${id}?portal=activated_sent`);
-    }
-    redirect(
-      `/admin/business/chefs/${id}?portal=activated_no_email&reason=${encodeURIComponent(res.emailError ?? "onbekend")}`,
-    );
+    if (await isImpersonating()) redirect(chefUrl(id, "viewing_as"));
+    if (!chef!.userId) redirect(chefUrl(id, "activate_failed"));
+    redirect(chefUrl(id, activatedAnswer(await activatePortalUser(chef!.userId, session.user.id))));
   }
 
   async function doDisablePortal() {
     "use server";
     const session = await requirePermission("chefs", "write");
-    if (!chef!.userId) return;
-    await disablePortalUser(chef!.userId, session.user.id);
-    redirect(`/admin/business/chefs/${id}`);
+    if (await isImpersonating()) redirect(chefUrl(id, "viewing_as"));
+    if (chef!.userId) await disablePortalUser(chef!.userId, session.user.id);
+    redirect(chefUrl(id, "disabled"));
   }
 
   // One-click: create the portal account AND activate it (+ welcome mail) in a single step,
@@ -311,181 +413,58 @@ export default async function ChefDetailPage({
   async function doInviteAndActivate() {
     "use server";
     const session = await requirePermission("chefs", "write");
+    if (await isImpersonating()) redirect(chefUrl(id, "viewing_as"));
     const invited = await inviteChefToPortal(id, session.user.id);
-    if (!invited.ok) {
-      redirect(`/admin/business/chefs/${id}?portal=invite_failed&reason=${encodeURIComponent(invited.error)}`);
-    }
-    const res = await activatePortalUser(invited.userId, session.user.id);
-    if (!res.ok) {
-      redirect(`/admin/business/chefs/${id}?portal=activate_failed&reason=${encodeURIComponent(res.error)}`);
-    }
-    redirect(
-      res.emailSent
-        ? `/admin/business/chefs/${id}?portal=activated_sent`
-        : `/admin/business/chefs/${id}?portal=activated_no_email&reason=${encodeURIComponent(res.emailError ?? "onbekend")}`,
-    );
+    if (!invited.ok) redirect(chefUrl(id, INVITE_REFUSED[invited.code ?? "gone"]));
+    redirect(chefUrl(id, activatedAnswer(await activatePortalUser(invited.userId, session.user.id))));
   }
 
   /* ---------- server actions ----------------------------------- */
   async function saveChefIntel(formData: FormData) {
     "use server";
-    await requirePermission("chefs", "write");
-    const f = (k: string) => String(formData.get(k) ?? "").trim() || undefined;
-    const intel = {
-      bestUsedFor: f("bestUsedFor"),
-      notIdealFor: f("notIdealFor"),
-      motivatedBy: f("motivatedBy"),
-      needsFromMaarten: f("needsFromMaarten"),
-      riskIfIgnored: f("riskIfIgnored"),
-      nextBestAction: f("nextBestAction"),
-    };
-    await db.update(chefs).set({ intel, updatedAt: new Date() }).where(eq(chefs.id, id));
-    await recordAuditFromRequest({ action: "chefs.intel_updated", resource: "chefs", resourceId: id });
-    revalidatePath(`/admin/business/chefs/${id}`);
+    const session = await requirePermission("chefs", "write");
+    const { set } = readChefForm(formData, JUDGEMENT);
+    const res = await changeChef({ chefId: id, set, editorUserId: session.user.id, action: "chefs.intel_updated" });
+    redirect(chefUrl(id, res.ok ? "saved" : "just_changed"));
   }
 
   // CHEF-15: owner-controlled WhatsApp recipient toggle (chefs cannot opt out).
   async function toggleWhatsapp(formData: FormData) {
     "use server";
     const session = await requirePermission("chefs", "write");
-    const enable = String(formData.get("enable") ?? "") === "true";
-    await db.update(chefs).set({ whatsappEnabled: enable, updatedAt: new Date() }).where(eq(chefs.id, id));
-    await recordAuditFromRequest({
-      userId: session.user.id,
-      action: "chefs.whatsapp_toggled",
-      resource: "chefs",
-      resourceId: id,
-      after: { whatsappEnabled: enable },
-    });
-    revalidatePath(`/admin/business/chefs/${id}`);
+    const whatsappEnabled = String(formData.get("enable") ?? "") === "true";
+    const res = await changeChef({ chefId: id, set: { whatsappEnabled }, editorUserId: session.user.id, action: "chefs.whatsapp_toggled" });
+    if (!res.ok) redirect(chefUrl(id, "just_changed"));
+    redirect(chefUrl(id, whatsappEnabled ? "whatsapp_on" : "whatsapp_off"));
   }
 
   // C1: owner-defined free labels (internal-only). Comma-separated → de-duped array.
   async function saveOwnerTags(formData: FormData) {
     "use server";
     const session = await requirePermission("chefs", "write");
-    const tags = [
-      ...new Set(
-        String(formData.get("ownerTags") ?? "")
-          .split(",")
-          .map((s) => s.trim())
-          .filter(Boolean)
-          .slice(0, 40)
-          .map((s) => s.slice(0, 40)),
-      ),
-    ];
-    await db.update(chefs).set({ ownerTags: tags.length ? tags : null, updatedAt: new Date() }).where(eq(chefs.id, id));
-    await recordAuditFromRequest({
-      userId: session.user.id,
-      action: "chefs.owner_tags_updated",
-      resource: "chefs",
-      resourceId: id,
-      after: { ownerTags: tags },
-    });
-    revalidatePath(`/admin/business/chefs/${id}`);
+    const { set } = readChefForm(formData, ["ownerTags"]);
+    const res = await changeChef({ chefId: id, set, editorUserId: session.user.id, action: "chefs.owner_tags_updated" });
+    redirect(chefUrl(id, res.ok ? "labels_saved" : "just_changed"));
   }
 
-  // D2: Maarten's own internal ★ for this chef (not a klant rating; never skews the public ★).
+  // D2: the owner's own internal ★ for this chef (not a klant rating; never skews the public ★).
   async function rateChefInternally(formData: FormData) {
     "use server";
     const session = await requirePermission("chefs", "write");
     const stars = Number(formData.get("stars"));
     const comment = String(formData.get("comment") ?? "").trim() || null;
-    if (Number.isInteger(stars) && stars >= 1 && stars <= 5) {
-      await submitInternalRating({ chefId: id, createdBy: session.user.id, stars, comment });
-    }
-    revalidatePath(`/admin/business/chefs/${id}`);
+    const res = await submitInternalRating({ chefId: id, createdBy: session.user.id, stars, comment });
+    redirect(chefUrl(id, res.ok ? "rated" : "not_rated"));
   }
 
-  async function updateBasics(formData: FormData) {
+  const opened = chefBasics(chef);
+  async function updateBasics(_previous: string | null, formData: FormData): Promise<string> {
     "use server";
     const session = await requirePermission("chefs", "write");
-    const fullName = String(formData.get("fullName") ?? "").trim();
-    const email = String(formData.get("email") ?? "").trim().toLowerCase() || null;
-    const phone = String(formData.get("phone") ?? "").trim() || null;
-    const city = String(formData.get("city") ?? "").trim() || null;
-    const yearsExperience = formData.get("yearsExperience")
-      ? Number(formData.get("yearsExperience"))
-      : null;
-    const notes = String(formData.get("notes") ?? "").trim() || null;
-    const status = String(formData.get("status") ?? "onboarding") as
-      | "onboarding"
-      | "active"
-      | "paused"
-      | "inactive"
-      | "archived";
-
-    // Vakniveau editor fields
-    const vakniveau =
-      (String(formData.get("vakniveau") ?? "") || null) as
-        | (typeof VAKNIVEAU_OPTIONS)[number]
-        | null;
-    // segments is multi-select — formData.getAll returns string[]
-    const segments = formData
-      .getAll("segments")
-      .map((s) => String(s))
-      .filter(Boolean);
-    const specialties =
-      String(formData.get("specialties") ?? "").trim() || null;
-    const languages = String(formData.get("languages") ?? "")
-      .split(",")
-      .map((s) => s.trim())
-      .filter(Boolean);
-    // CHEF-PR5 skill tags. Until now the ONLY writer was the chef's own availability
-    // page, so Maarten could not tag a chef himself and the column sat empty on the whole
-    // roster — which meant the matcher's tag scoring had nothing to score. sanitizeSkillTags
-    // drops anything outside the curated vocabulary, so a stale checkbox can't poison it.
-    const skillTags = sanitizeSkillTags(formData.getAll("skillTags").map(String));
-    // Address feeds scripts/geocode-backfill.mts (postcode + house number → PDOK), which is
-    // the only way chefs.latitude/longitude ever gets filled.
-    const street = String(formData.get("street") ?? "").trim() || null;
-    const houseNumber = String(formData.get("houseNumber") ?? "").trim() || null;
-    // Normalise to the Dutch "1011 AB" shape so the geocoder gets a consistent input.
-    const rawPostcode = String(formData.get("postcode") ?? "").trim().toUpperCase();
-    const pcMatch = rawPostcode.replace(/\s+/g, "").match(/^(\d{4})([A-Z]{2})$/);
-    const postcode = pcMatch ? `${pcMatch[1]} ${pcMatch[2]}` : rawPostcode || null;
-    const travelRadiusRaw = String(formData.get("travelRadiusKm") ?? "").trim();
-    const travelRadiusKm = travelRadiusRaw ? Math.max(0, Math.round(Number(travelRadiusRaw))) : null;
-    const hourlyRateMin = formData.get("hourlyRateMinEur")
-      ? Math.round(Number(formData.get("hourlyRateMinEur")) * 100)
-      : null;
-    const hourlyRateMax = formData.get("hourlyRateMaxEur")
-      ? Math.round(Number(formData.get("hourlyRateMaxEur")) * 100)
-      : null;
-
-    await db
-      .update(chefs)
-      .set({
-        fullName,
-        email,
-        phone,
-        city,
-        yearsExperience,
-        notes,
-        status,
-        vakniveau,
-        segments: segments.length > 0 ? segments : null,
-        specialties,
-        skillTags: skillTags.length > 0 ? skillTags : null,
-        street,
-        houseNumber,
-        postcode,
-        travelRadiusKm: Number.isFinite(travelRadiusKm as number) ? travelRadiusKm : null,
-        languages: languages.length > 0 ? languages : null,
-        hourlyRateMinCents: hourlyRateMin,
-        hourlyRateMaxCents: hourlyRateMax,
-        updatedAt: new Date(),
-      })
-      .where(eq(chefs.id, id));
-
-    await recordAuditFromRequest({
-      userId: session.user.id,
-      action: "chefs.update",
-      resource: "chefs",
-      resourceId: id,
-    });
-
-    redirect(`/admin/business/chefs/${id}`);
+    const res = await updateChefBasics({ chefId: id, form: formData, opened, editorUserId: session.user.id });
+    if (!res.ok) return res.error;
+    await copyWhatWasTyped({ chefId: id }, session.user.id);
+    redirect(chefUrl(id, "saved"));
   }
 
   /* ---------- PR-CHEF-4 admin review: decide profile change requests ----- */
@@ -507,10 +486,8 @@ export default async function ChefDetailPage({
       decisionNotes,
       expectChefId: id,
     });
-    if (!res.ok) {
-      redirect(`/admin/business/chefs/${id}?err=${res.reason}`);
-    }
-    redirect(`/admin/business/chefs/${id}?ok=change-${decision}`);
+    await settleDataRequests(id);
+    redirect(chefUrl(id, res.ok ? `change-${decision}` : res.reason));
   }
 
   async function approveProfileChange(formData: FormData) {
@@ -532,16 +509,19 @@ export default async function ChefDetailPage({
       decidedBy: session.user.id,
       actorKind: "owner",
     });
-    redirect(`/admin/business/chefs/${id}?ok=cv-${res.ok ? res.applied : "gone"}`);
+    await settleDataRequests(id);
+    redirect(chefUrl(id, `cv-${res.ok ? res.applied : "gone"}`));
   }
   async function dismissCvSuggestion(formData: FormData) {
     "use server";
     const session = await requirePermission("chefs", "write");
     const suggestionId = String(formData.get("suggestionId") ?? "");
     if (!suggestionId) return;
-    await dismissSuggestion({ suggestionId, decidedBy: session.user.id });
-    redirect(`/admin/business/chefs/${id}?ok=cv-dismissed`);
+    const res = await dismissSuggestion({ suggestionId, decidedBy: session.user.id });
+    redirect(chefUrl(id, res.ok ? "cv-dismissed" : "cv-gone"));
   }
+
+  const cameFrom = originText(chef.origin);
 
   /* ---------- view --------------------------------------------- */
   return (
@@ -557,9 +537,7 @@ export default async function ChefDetailPage({
           "Toegevoegd … via inbox" line is rendered here, just under the header. */}
       <p className="mt-1 text-xs text-ink-500">
         Toegevoegd{" "}
-        {new Date(chef.joinedAt).toLocaleDateString("nl-NL", {
-          dateStyle: "long",
-        })}
+        {formatDutchDay(chef.joinedAt, { dateStyle: "long" })}
         {sourceSubmission && (
           <>
             {" · "}
@@ -571,29 +549,10 @@ export default async function ChefDetailPage({
             </Link>
           </>
         )}
+        {cameFrom ? <> · Kwam binnen via: {cameFrom}</> : null}
       </p>
 
-      {sp.portal && (
-        <div
-          className={`mt-3 rounded-lg border p-3 text-sm ${
-            sp.portal === "activated_sent"
-              ? "border-green-300 bg-green-50 text-green-900"
-              : sp.portal === "invited"
-                ? "border-blue-300 bg-blue-50 text-blue-900"
-                : sp.portal === "activated_no_email"
-                  ? "border-amber-300 bg-amber-50 text-amber-900"
-                  : "border-red-300 bg-red-50 text-red-900"
-          }`}
-        >
-          {sp.portal === "invited" &&
-            "Portaal-account aangemaakt. Klik nu hieronder op 'Activeer (stuur welkom-mail)' om de chef toegang te geven en de welkomstmail te versturen."}
-          {sp.portal === "activated_sent" && "Geactiveerd - de welkomstmail is verstuurd."}
-          {sp.portal === "activated_no_email" &&
-            `Geactiveerd, maar de welkomstmail kon NIET verzonden worden${sp.reason ? `: ${sp.reason}` : ""}. Controleer het e-mailadres en de Resend-domeinverificatie (RESEND_FROM_EMAIL moet een geverifieerd domein zijn).`}
-          {sp.portal === "invite_failed" && `Uitnodigen mislukt${sp.reason ? `: ${sp.reason}` : ""}.`}
-          {sp.portal === "activate_failed" && `Activeren mislukt${sp.reason ? `: ${sp.reason}` : ""}.`}
-        </div>
-      )}
+      <AnswerNote answer={shownAnswer(CHEF_ANSWERS, sp)} more={takenBy ? `Die is van ${takenBy}.` : null} />
 
       {/* Inzetbaarheid — top-of-page "kan deze chef de vloer op?" verdict + the
           consolidated actions (portal invite/activate, mail, bel, spring-naar-bewerken).
@@ -614,19 +573,23 @@ export default async function ChefDetailPage({
         doActivatePortal={doActivatePortal}
       />
 
+      <AvailabilityCard periods={periods} booked={bookedWhileBlocked} today={today} setDays={setDays} />
+
       {/* PR-INTEL-P2: the "voor je belt" glance — composed from the snapshot; falls
           back to the newest oude-systeem notitie so the card never claims ignorance
           about a chef whose notes are filled. */}
       <ChefSnapshotCard snapshot={snapshot} legacyHeadline={latestLegacyNoteLine(chef.notes)} />
 
-      {/* Kennis & notities — the injected ShiftManager cards + eigen notities,
-          read-first and high on the page (the edit-textarea stays in Bewerken). */}
-      <KnowledgeNotesCard notes={chef.notes} editHref="#bewerken" />
+      {/* Kennis & notities — what the field says and no note does yet: all of it until the old block
+          was copied. Read-first and high on the page (the edit-textarea stays in Bewerken). */}
+      <KnowledgeNotesCard notes={dossier.field} editHref="#bewerken" />
+      <DossierNotes page="chef" id={id} notes={dossier.notes} />
+      <OfficeFacts page="chef" id={id} by={by} />
 
       {/* PR-INTEL: patterns & relationships — when/what/who-with + earnings. */}
       <ChefPatronenCard patterns={snapshot.patterns} legacy={legacyProfile} />
 
-      {/* PR-INTEL: "Maarten's brein" — the editable judgment layer (internal). */}
+      {/* PR-INTEL: "Wat kantoor weet" — the editable judgment layer (internal). */}
       <ChefBreinCard intel={chef.intel} saveAction={saveChefIntel} />
 
       {/* C1: owner-defined free labels (internal-only; filterable in the chef directory). */}
@@ -661,8 +624,8 @@ export default async function ChefDetailPage({
         chef={chef}
         legacy={legacyProfile}
         onboarding={onboarding}
-        hasIdFront={hasIdFront}
-        hasIdBack={hasIdBack}
+        idWithOffice={papers.idWithOffice}
+        askFor={askFor}
         completeness={completeness}
         dataRequests={dataRequests}
         workSummary={workSummary}
@@ -676,7 +639,7 @@ export default async function ChefDetailPage({
       {/* PR-KLANT-5: rating breakdown (internal — admin only) */}
       <RatingSummary rating={rating} />
 
-      {/* D2: Maarten's own internal beoordeling — separate from the klant ★. */}
+      {/* D2: the internal beoordeling of the office — separate from the klant ★. */}
       <section className="mt-4 rounded-lg border border-ink-200 bg-white p-5">
         <div className="flex items-baseline justify-between gap-3">
           <h2 className="font-ui text-[11px] font-medium uppercase tracking-[0.18em] text-burgundy">Mijn beoordeling</h2>
@@ -715,7 +678,7 @@ export default async function ChefDetailPage({
                 <span className="text-ink-800">{e.label}</span>
                 <span className="shrink-0 font-ui text-[11px] text-ink-500">
                   {e.who ? `${e.who} · ` : ""}
-                  {e.at.toLocaleString("nl-NL", { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit", timeZone: "Europe/Amsterdam" })}
+                  {formatDutchDateTime(e.at, { day: "numeric", month: "short" })}
                 </span>
               </li>
             ))}
@@ -723,15 +686,27 @@ export default async function ChefDetailPage({
         )}
       </section>
 
-      {/* Documents */}
-      <DocumentsSection
-        chef={chef}
-        documents={documents}
-        DOC_TYPE_LABELS={DOC_TYPE_LABELS}
-        deleteDocument={deleteDocument}
-        uploadRequest={uploadRequest}
-        r2Ready={r2Ready}
-      />
+      {/* Documents: the list of papers to check links to this spot. */}
+      <div id="documenten" className="scroll-mt-6">
+        {cvFails ? (
+          <section role="status" className="mt-6 rounded-lg border border-amber-300 bg-amber-50 p-5 text-sm text-ink-900">
+            <p>Dit cv lukt niet. Open het zelf, of vraag om een ander bestand.</p>
+            <AnswerForm action={readCvAgain} className="mt-3 grid justify-items-start gap-3">
+              <SubmitButton className={btnSecondaryClass}>Probeer opnieuw</SubmitButton>
+            </AnswerForm>
+          </section>
+        ) : null}
+        <DocumentsSection
+          chef={chef}
+          documents={documents}
+          approveDocument={approveDocument}
+          refuseDocument={refuseDocument}
+          reopenDocument={reopenDocument}
+          deleteDocument={deleteDocument}
+          uploadRequest={uploadRequest}
+          r2Ready={r2Ready}
+        />
+      </div>
 
       {/* Bewerken — pushed below the overview; anchor target for the verdict card's
           "Gegevens bewerken ↓" link. */}
@@ -739,8 +714,8 @@ export default async function ChefDetailPage({
         <BasicsForm
           chef={chef}
           updateBasics={updateBasics}
-          VAKNIVEAU_OPTIONS={VAKNIVEAU_OPTIONS}
-          SEGMENT_OPTIONS={SEGMENT_OPTIONS}
+          VAKNIVEAU_OPTIONS={vakniveauEnum.enumValues}
+          SEGMENT_OPTIONS={segmentEnum.enumValues}
         />
       </div>
 
@@ -798,6 +773,7 @@ export default async function ChefDetailPage({
         doActivatePortal={doActivatePortal}
         doDisablePortal={doDisablePortal}
       />
+      <GiveAccessBack record={chef} login={portalUser} giveBack={doActivatePortal} />
     </DetailShell>
   );
 }
@@ -811,18 +787,11 @@ function StatusBadge({ status }: { status: string }) {
         : status === "paused"
           ? "bg-blue-100 text-blue-700"
           : "bg-bg-gray text-ink-500";
-  const labels: Record<string, string> = {
-    onboarding: "Onboarding",
-    active: "Actief",
-    paused: "Gepauzeerd",
-    inactive: "Inactief",
-    archived: "Gearchiveerd",
-  };
   return (
     <span
       className={`rounded-full px-3 py-1 font-ui text-[10px] font-medium uppercase tracking-wider ${tone}`}
     >
-      {labels[status] ?? status}
+      {formatChefStatus(status)}
     </span>
   );
 }

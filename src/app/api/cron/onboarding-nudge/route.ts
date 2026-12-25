@@ -3,12 +3,12 @@
  *
  * Sweeps incomplete CHEF + CLIENT onboarding (read-model/onboarding + read-model/client-onboarding,
  * which return MISSING FIELD LABELS only — never PII), nudges each one in-app to finish, and sends
- * Maarten a "wie mist wat" summary. In-app notifications ONLY (no outbound email) — safe to
+ * the office a "wie mist wat" summary. In-app notifications ONLY (no outbound email) — safe to
  * dark-launch. Per-user throttle (6 days) so re-runs or a manual hit never spam the same person.
  *
  * WHY app-side (not a pure Railway worker): it reuses the shared read-models behind the `@/` alias,
- * which the standalone workers/ deploy can't import (same reason as daily-briefing / rag-ingest).
- * The scheduler is a thin ticker (workers/onboarding-nudge.ts) that POSTs this endpoint weekly.
+ * which the standalone workers/ deploy can't import (same reason as daily-briefing).
+ * The scheduler is workers/supervisor.ts, which calls this endpoint weekly.
  *
  * Dark-launched: no-op unless ONBOARDING_NUDGE_ENABLED=true. Auth: Bearer CRON_SECRET (→ 401/503).
  */
@@ -18,11 +18,12 @@ import { NextResponse } from "next/server";
 import { and, eq, gt, inArray } from "drizzle-orm";
 
 import { sweepClientOnboarding } from "@/lib/ai/read-model/client-onboarding";
-import { sweepChefOnboarding } from "@/lib/ai/read-model/onboarding";
+import { missingFromChef, sweepChefOnboarding, type ChefOnboardingStatus } from "@/lib/ai/read-model/onboarding";
 import { db } from "@/lib/db/client";
-import { chefs, clients, notifications, users } from "@/lib/db/schema";
+import { chefs, clients, notifications } from "@/lib/db/schema";
 import { env } from "@/lib/env";
 import { createNotification } from "@/lib/integrations/notifications";
+import { officeUserIds, tellOffice } from "@/lib/notifications";
 
 export const dynamic = "force-dynamic";
 export const maxDuration = 60;
@@ -40,6 +41,30 @@ function authorized(req: Request): boolean {
   const a = Buffer.from(header);
   const b = Buffer.from(expected);
   return a.length === b.length && timingSafeEqual(a, b);
+}
+
+/** What an ID that ran out leaves open. The chef sends a copy, and the office reads the date from it. */
+const NEW_ID = ["ID-kopie", "ID-vervaldatum"];
+
+/** What to ask the chef, or null when there is nothing to do. */
+function chefMessage(c: ChefOnboardingStatus) {
+  const missing = missingFromChef(c);
+  if (missing.length === 0) return null;
+  const newId = c.idExpired && missing.includes("ID-kopie");
+  if (newId && missing.every((field) => NEW_ID.includes(field))) {
+    // The old copies still count: this message is about the date alone, with the switch of those about papers.
+    if (c.score === 100 && env.DOCUMENT_CHEF_MESSAGES_ENABLED !== "true") return null;
+    return {
+      title: "Je ID-bewijs is verlopen",
+      body: "Zet een nieuw exemplaar bij Mijn documenten, dan kunnen we je weer inplannen.",
+      actionUrl: "/chef/documenten",
+    };
+  }
+  return {
+    title: "Maak je profiel compleet",
+    body: `Je mist nog: ${missing.join(", ")}. Vul deze aan zodat we je kunnen inplannen én uitbetalen.${newId ? " Je ID-bewijs is verlopen." : ""}`,
+    actionUrl: "/chef/onboarding",
+  };
 }
 
 /** userIds that already received a notification of `type` within the throttle window. */
@@ -85,13 +110,12 @@ export async function GET(req: Request): Promise<Response> {
     const skip = await recentlyNudged(targets, CHEF_NUDGE);
     for (const c of chefSweep) {
       const userId = userByChef.get(c.chefId);
-      if (!userId || skip.has(userId)) continue;
+      const message = chefMessage(c);
+      if (!userId || skip.has(userId) || !message) continue;
       const res = await createNotification({
         userId,
         type: CHEF_NUDGE,
-        title: "Maak je profiel compleet",
-        body: `Je mist nog: ${c.missing.join(", ")}. Vul deze aan zodat we je kunnen inplannen én uitbetalen.`,
-        actionUrl: "/chef/onboarding",
+        ...message,
         entityType: "chefs",
         entityId: c.chefId,
       });
@@ -128,35 +152,30 @@ export async function GET(req: Request): Promise<Response> {
     }
   }
 
-  // --- OWNER: a "wie mist wat" summary for Maarten (throttled like the rest) ---
+  // --- OFFICE: a "wie mist wat" summary (throttled like the rest) ---
   let ownerNotified = false;
-  if (env.MAARTEN_EMAIL && (chefSweep.length || clientSweep.length)) {
-    const [owner] = await db
-      .select({ id: users.id })
-      .from(users)
-      .where(eq(users.email, env.MAARTEN_EMAIL))
-      .limit(1);
-    if (owner) {
-      const skip = await recentlyNudged([owner.id], OWNER_SUMMARY);
-      if (!skip.has(owner.id)) {
-        const parts: string[] = [];
-        if (chefSweep.length) parts.push(`${chefSweep.length} chef(s)`);
-        if (clientSweep.length) parts.push(`${clientSweep.length} klant(en)`);
-        const detail = [
-          chefSweep[0] ? `minst compleet: ${chefSweep[0].chef}` : "",
-          clientSweep[0] ? `klant: ${clientSweep[0].client}` : "",
-        ]
-          .filter(Boolean)
-          .join(" · ");
-        const res = await createNotification({
-          userId: owner.id,
-          type: OWNER_SUMMARY,
-          title: "Onboarding: openstaande gegevens",
-          body: `${parts.join(" en ")} missen nog verplichte gegevens${detail ? ` (${detail})` : ""}.`,
-          actionUrl: "/admin/business",
-        });
-        ownerNotified = res.ok;
-      }
+  if (chefSweep.length || clientSweep.length) {
+    const skip = await recentlyNudged(await officeUserIds("client_signal"), OWNER_SUMMARY);
+    if (skip.size === 0) {
+      const parts: string[] = [];
+      if (chefSweep.length) parts.push(`${chefSweep.length} chef(s)`);
+      if (clientSweep.length) parts.push(`${clientSweep.length} klant(en)`);
+      const detail = [
+        chefSweep[0] ? `minst compleet: ${chefSweep[0].chef}` : "",
+        clientSweep[0] ? `klant: ${clientSweep[0].client}` : "",
+      ]
+        .filter(Boolean)
+        .join(" · ");
+      const expired = chefSweep.filter((c) => c.idExpired).map((c) => c.chef);
+      const more = expired.length > 3 ? ` en nog ${expired.length - 3}` : "";
+      const expiredIds =
+        expired.length === 0 ? "" : ` Bij ${expired.slice(0, 3).join(", ")}${more} is het ID-bewijs verlopen.`;
+      ownerNotified = await tellOffice("client_signal", {
+        type: OWNER_SUMMARY,
+        title: "Onboarding: openstaande gegevens",
+        body: `${parts.join(" en ")} missen nog verplichte gegevens${detail ? ` (${detail})` : ""}.${expiredIds}`,
+        actionUrl: "/admin/business",
+      });
     }
   }
 

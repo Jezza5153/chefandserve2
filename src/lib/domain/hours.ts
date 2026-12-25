@@ -1,5 +1,5 @@
 /**
- * Hours domain helpers — PR-CHEF-1 + PR-CHEF-3 + PR-CHEF-7 (corrections).
+ * Hours domain helpers — PR-CHEF-1 + PR-CHEF-3. Changing hours that are approved: `hours-corrections.ts`.
  *
  * Centralizes the state-machine writes + email cascade so chef portal,
  * klant portal, admin detail, and admin bulk-approve all share the same
@@ -14,10 +14,11 @@
  * Auth is the CALLER's responsibility — these helpers do not check roles.
  */
 
-import { and, eq, inArray } from "drizzle-orm";
+import { and, asc, eq, inArray, ne, sql } from "drizzle-orm";
 
 import { db } from "@/lib/db/client";
 import { recordAuditCore, stampFromRequest } from "@/lib/audit";
+import { diffMinutes, recordChefEvent } from "@/lib/chef-events";
 import { withTx } from "@/lib/db/tx";
 import { berekenEnBewaarToeslagen } from "@/lib/domain/surcharges";
 import {
@@ -25,90 +26,259 @@ import {
   clients,
   shiftHours,
   shifts,
+  type ShiftHours,
 } from "@/lib/db/schema";
 import { recipientsForClient } from "@/lib/domain/client-recipients";
+import { formatDutchTime } from "@/lib/dutch-time";
 import { sendEmail } from "@/lib/email";
 import {
+  approvalRefusedText,
+  chefPaymentStep,
   computeChefAmountCents,
-  formatEuro,
+  formatShiftDay,
   formatWorkedMinutes,
+  type ApprovalRefusal,
   type HoursStatus,
 } from "@/lib/hours-labels";
 import {
   createNotification,
-  notifyUser,
   enqueueIntegrationEvent,
+  notifyUser,
   recordEmailMessage,
 } from "@/lib/integrations";
 
 import { HoursApprovedChefEmail } from "@/emails/HoursApprovedChefEmail";
 import { HoursApprovedKlantEmail } from "@/emails/HoursApprovedKlantEmail";
 import { HoursRejectedByAdminEmail } from "@/emails/HoursRejectedByAdminEmail";
+import { HoursSubmittedKlantEmail } from "@/emails/HoursSubmittedKlantEmail";
 import { RatingPendingKlantEmail } from "@/emails/RatingPendingKlantEmail";
 
-/**
- * Bulk-approve eligibility rules.
- *
- * Returns true when a `client_signed` row is safe to one-click approve:
- *   - worked time is within scheduled ±30 min
- *   - no chef or klant notes (anything weird → manual review)
- *   - both rates are set
- *
- * These rules are deliberately strict. Anything ambiguous routes to the
- * detail page where Maarten reviews + approves manually.
- */
-export function isMagicApproveEligible(row: {
-  status: string;
-  startedAt: Date | string;
-  endedAt: Date | string;
-  breakMinutes: number;
-  chefRateCents: number;
-  clientRateCents: number;
-  chefNotes: string | null;
-  clientNotes: string | null;
-  shiftStart: Date | string;
-  shiftEnd: Date | string;
-}): boolean {
-  if (row.status !== "client_signed") return false;
-  if (row.chefNotes && row.chefNotes.trim()) return false;
-  if (row.clientNotes && row.clientNotes.trim()) return false;
-  if (!row.chefRateCents || !row.clientRateCents) return false;
+type HoursOnShift = Pick<ShiftHours, "startedAt" | "endedAt" | "breakMinutes"> & { shiftStart: Date; shiftEnd: Date };
+type HoursToReview = HoursOnShift & Pick<ShiftHours, "chefRateCents" | "clientRateCents" | "chefNotes" | "clientNotes">;
 
-  const scheduledMin =
-    (new Date(row.shiftEnd).getTime() - new Date(row.shiftStart).getTime()) /
-    60000;
-  const actualMin =
-    (new Date(row.endedAt).getTime() - new Date(row.startedAt).getTime()) /
-      60000 -
-    row.breakMinutes;
-  return Math.abs(actualMin - scheduledMin) <= 30;
+/**
+ * Where the hours differ so much from the planning that a person has to look: the start or the end
+ * more than half an hour, or a break of more than an hour. In words; empty when it is close enough.
+ */
+export function deviations(row: HoursOnShift): string[] {
+  const apart = (what: string, worked: Date, planned: Date) => {
+    const minutes = Math.round((worked.getTime() - planned.getTime()) / 60000);
+    if (Math.abs(minutes) <= 30) return [];
+    return [`${what} ${Math.abs(minutes)} min ${minutes > 0 ? "later" : "eerder"} dan gepland`];
+  };
+  return [
+    ...apart("begin", row.startedAt, row.shiftStart),
+    ...apart("einde", row.endedAt, row.shiftEnd),
+    ...(row.breakMinutes > 60 ? [`pauze van ${row.breakMinutes} min`] : []),
+  ];
 }
 
 /**
+ * What a person has to look at before these hours may be approved; null when
+ * nothing stands out. Only rows without a remark can be approved from the queue
+ * in one click or in bulk, the rest goes through the detail page.
+ */
+export function hoursRemark(
+  row: HoursToReview,
+): "no_rate" | "deviates" | "chef_note" | "client_note" | null {
+  if (!row.chefRateCents || !row.clientRateCents) return "no_rate";
+  if (deviations(row).length > 0) return "deviates";
+  if (row.chefNotes?.trim()) return "chef_note";
+  if (row.clientNotes?.trim()) return "client_note";
+  return null;
+}
+
+/**
+ * Tell the client that a chef's hours are waiting for a signature: bell and mail.
+ * The amount is the client price. What the chef earns never goes to a client.
+ */
+export async function announceHoursToSign(hoursId: string): Promise<void> {
+  const [row] = await db
+    .select({
+      clientId: shiftHours.clientId,
+      shiftId: shiftHours.shiftId,
+      startedAt: shiftHours.startedAt,
+      endedAt: shiftHours.endedAt,
+      breakMinutes: shiftHours.breakMinutes,
+      workedMinutes: shiftHours.workedMinutes,
+      clientRateCents: shiftHours.clientRateCents,
+      chefName: chefs.fullName,
+      clientName: clients.companyName,
+      clientUserId: clients.userId,
+      shiftStart: shifts.startsAt,
+      shiftEnd: shifts.endsAt,
+    })
+    .from(shiftHours)
+    .innerJoin(chefs, eq(chefs.id, shiftHours.chefId))
+    .innerJoin(clients, eq(clients.id, shiftHours.clientId))
+    .innerJoin(shifts, eq(shifts.id, shiftHours.shiftId))
+    .where(eq(shiftHours.id, hoursId))
+    .limit(1);
+  if (!row) return;
+
+  const path = `/client/shifts/${row.shiftId}/hours`;
+  if (row.clientUserId) {
+    await createNotification({
+      userId: row.clientUserId,
+      type: "hours_to_sign",
+      title: `Uren te ondertekenen — ${row.chefName}`,
+      body: `Even controleren en akkoord geven.`,
+      actionUrl: path,
+      entityType: "shift_hours",
+      entityId: hoursId,
+    });
+  }
+
+  const to = await recipientsForClient(row.clientId, "hours_ready_to_sign");
+  if (to.length === 0) return;
+  const send = await sendEmail({
+    to,
+    subject: `Uren te ondertekenen — ${row.chefName} op ${formatShiftDay(row.shiftStart)}`,
+    react: HoursSubmittedKlantEmail({
+      recipientName: row.clientName,
+      chefName: row.chefName,
+      shiftDate: row.shiftStart,
+      scheduledStart: formatDutchTime(row.shiftStart),
+      scheduledEnd: formatDutchTime(row.shiftEnd),
+      actualStart: formatDutchTime(row.startedAt),
+      actualEnd: formatDutchTime(row.endedAt),
+      breakMinutes: row.breakMinutes,
+      workedHoursLabel: formatWorkedMinutes(row.workedMinutes),
+      amountExVatEur: row.clientRateCents
+        ? computeChefAmountCents(row.workedMinutes, row.clientRateCents) / 100
+        : null,
+      signUrl: `${process.env.NEXT_PUBLIC_APP_URL ?? ""}${path}`,
+    }),
+  });
+  if (!send.ok) return;
+  for (const addr of to) {
+    await recordEmailMessage({
+      providerMessageId: send.id,
+      toEmail: addr,
+      template: "HoursSubmittedKlantEmail",
+      eventKey: "hours_submitted",
+      entityType: "shift_hours",
+      entityId: hoursId,
+      userId: row.clientUserId ?? undefined,
+    });
+  }
+}
+
+export type HoursNotSent = "not-found" | "not-ended" | "bad-times" | "break-too-long" | "stale";
+
+/**
+ * Hand in the hours of one shift: the client gets them to sign. The chef comes from the login, so hours
+ * of somebody else do not exist here. Only hours that are with the chef can be sent: whatever way they
+ * are sent a second time, it is "stale" and nobody hears of it again.
+ */
+export async function submitHours(args: {
+  chefUserId: string;
+  placementId: string;
+  startedAt: Date;
+  endedAt: Date;
+  breakMinutes: number;
+  notes: string | null;
+}): Promise<{ ok: true } | { ok: false; reason: HoursNotSent }> {
+  const { placementId, startedAt, endedAt, breakMinutes } = args;
+  const [row] = await db
+    .select({
+      id: shiftHours.id,
+      chefId: shiftHours.chefId,
+      chefRateCents: shiftHours.chefRateCents,
+      shiftStart: shifts.startsAt,
+      shiftEnd: shifts.endsAt,
+    })
+    .from(shiftHours)
+    .innerJoin(chefs, eq(chefs.id, shiftHours.chefId))
+    .innerJoin(shifts, eq(shifts.id, shiftHours.shiftId))
+    .where(and(eq(shiftHours.placementId, placementId), eq(chefs.userId, args.chefUserId)))
+    .limit(1);
+  if (!row) return { ok: false, reason: "not-found" };
+
+  const now = new Date();
+  if (endedAt <= startedAt) return { ok: false, reason: "bad-times" };
+  if (row.shiftEnd > now || endedAt > now) return { ok: false, reason: "not-ended" };
+  const workedMinutes = Math.floor((endedAt.getTime() - startedAt.getTime()) / 60000) - breakMinutes;
+  if (workedMinutes <= 0) return { ok: false, reason: "break-too-long" };
+
+  const audit = await stampFromRequest({
+    userId: args.chefUserId,
+    action: "shift_hours.submit",
+    resource: "shift_hours",
+    resourceId: row.id,
+    after: { workedMinutes, breakMinutes, chefRateCents: row.chefRateCents, via: "chef-portal" },
+  });
+  const sent = await withTx(async (tx) => {
+    const updated = await tx
+      .update(shiftHours)
+      .set({
+        startedAt,
+        endedAt,
+        breakMinutes,
+        workedMinutes,
+        chefNotes: args.notes?.trim() || null,
+        status: "submitted",
+        submittedAt: now,
+        clientRejectedAt: null,
+        adminRejectedAt: null,
+        updatedAt: now,
+      })
+      .where(
+        and(eq(shiftHours.id, row.id), inArray(shiftHours.status, ["draft", "client_rejected", "admin_rejected"])),
+      )
+      .returning({ id: shiftHours.id });
+    if (updated.length === 0) return false;
+    await recordAuditCore(audit, tx);
+    return true;
+  });
+  if (!sent) return { ok: false, reason: "stale" };
+
+  // Hours that came back are sent again: that is an event of its own.
+  await enqueueIntegrationEvent({
+    provider: "internal",
+    eventType: "hours.submitted",
+    entityType: "shift_hours",
+    entityId: row.id,
+    payload: { placementId, workedMinutes, chefRateCents: row.chefRateCents },
+    idempotencyKey: `hours.submitted:${row.id}:${now.getTime()}`,
+  });
+  await announceHoursToSign(row.id);
+  await recordChefEvent({
+    chefId: row.chefId,
+    eventType: "hours_submitted",
+    entityType: "shift_hours",
+    entityId: row.id,
+    delayFromShiftEndMin: diffMinutes(row.shiftEnd, now),
+    workedVsScheduledMin: workedMinutes - diffMinutes(row.shiftStart, row.shiftEnd),
+    payload: { workedMinutes, breakMinutes, chefRateCents: row.chefRateCents },
+  });
+  return { ok: true };
+}
+
+/** Not signed by the client, and not final either. */
+export const UNSIGNED: readonly HoursStatus[] = ["draft", "submitted", "client_rejected", "admin_rejected"];
+
+/**
  * Approve a single shift_hours row. Atomic. Idempotent on outbox.
- *
- * Returns { ok: true, alreadyApproved?: true } on success, or
- * { ok: false, reason } when the status transition fails.
+ * Every approve button uses this, so every approval has the same checks and mails.
+ * Throws, with nothing approved, when the audit row or a surcharge cannot be stored.
  */
 export async function approveHoursRow(args: {
   hoursId: string;
   approverUserId: string;
   /**
-   * Source statuses the row may be in to approve. Default: only `client_signed`
-   * (the normal flow). Admin finalize/override widens this so a row that never
-   * went through chef-submit + client-sign can still be approved (admin enters
-   * the hours on the chef's behalf). All side-effects stay identical.
+   * Why the hours are approved although the client did not sign. Without it only signed hours can be
+   * approved. The rest goes the same. It is kept with the hours, unless the client did sign.
    */
-  fromStatuses?: readonly HoursStatus[];
-}): Promise<{ ok: true } | { ok: false; reason: string }> {
-  const allowedFrom: HoursStatus[] = args.fromStatuses
-    ? [...args.fromStatuses]
-    : ["client_signed"];
+  unsignedReason?: string;
+}): Promise<{ ok: true } | { ok: false; reason: "no_rate" | "no_reason" | "stale" }> {
+  const unsignedReason = args.unsignedReason?.trim();
+  if (unsignedReason !== undefined && unsignedReason.length < 5) return { ok: false, reason: "no_reason" };
+  const allowedFrom: HoursStatus[] = ["client_signed", ...(unsignedReason ? UNSIGNED : [])];
 
-  // K3 money guard: rates are snapshotted on the row at submit and don't change.
-  // Approving a row with a missing/zero chef OR client rate would book €0 to
-  // payroll + invoicing — refuse it (the rate must be fixed first). Pre-read is
-  // safe (rates are immutable here); the atomic transition below still guards status.
+  // K3 money guard: approving a row with a missing/zero chef OR client rate would book
+  // €0 to payroll + invoicing — refuse it (the rate must be fixed first). The office can
+  // correct rates at any moment, so the atomic transition below checks them once more.
   const [rateRow] = await db
     .select({
       chefRateCents: shiftHours.chefRateCents,
@@ -121,26 +291,29 @@ export async function approveHoursRow(args: {
     return { ok: false, reason: "no_rate" };
   }
 
-  // Atomic: the status transition + its audit row commit together (withTx).
+  // Atomic: the status transition, its audit row and the surcharges commit together (withTx).
   // Side effects (outbox/notifications/emails) stay post-commit, below.
   const auditBase = await stampFromRequest({
     userId: args.approverUserId,
     action: "shift_hours.admin_approved",
     resource: "shift_hours",
   });
-  const updated = await withTx(async (tx) => {
-    const u = await tx
+  const approved = await withTx(async (tx) => {
+    const [row] = await tx
       .update(shiftHours)
       .set({
         status: "admin_approved",
         adminApprovedAt: new Date(),
         adminApprovedBy: args.approverUserId,
+        ...(unsignedReason && { unsignedReason: sql`case when ${shiftHours.status} = 'client_signed' then null else ${unsignedReason}::text end` }),
         updatedAt: new Date(),
       })
       .where(
         and(
           eq(shiftHours.id, args.hoursId),
           inArray(shiftHours.status, allowedFrom),
+          ne(shiftHours.chefRateCents, 0),
+          ne(shiftHours.clientRateCents, 0),
         ),
       )
       .returning({
@@ -148,41 +321,24 @@ export async function approveHoursRow(args: {
         chefId: shiftHours.chefId,
         clientId: shiftHours.clientId,
         shiftId: shiftHours.shiftId,
+        startedAt: shiftHours.startedAt,
+        endedAt: shiftHours.endedAt,
+        breakMinutes: shiftHours.breakMinutes,
         workedMinutes: shiftHours.workedMinutes,
         chefRateCents: shiftHours.chefRateCents,
         clientRateCents: shiftHours.clientRateCents,
+        unsignedReason: shiftHours.unsignedReason,
       });
-    if (u.length === 0) return u; // stale — no audit, commit a no-op tx
-    await recordAuditCore({ ...auditBase, resourceId: u[0].id }, tx);
-    return u;
+    if (!row) return null; // stale — no audit, commit a no-op tx
+    const why = row.unsignedReason && { unsignedReason: row.unsignedReason };
+    await recordAuditCore({ ...auditBase, resourceId: row.id, ...(why && { after: { ...(auditBase.after as object), ...why } }) }, tx);
+    return { row, surcharges: await berekenEnBewaarToeslagen(tx, row) };
   });
 
-  if (updated.length === 0) {
+  if (!approved) {
     return { ok: false, reason: "stale" };
   }
-  const row = updated[0];
-
-  // Surcharges are frozen HERE, right after approval, and never recomputed afterwards: an
-  // approved hour gets invoiced and paid out, so a rule edited in March must not restate
-  // what was billed in January. With no rules switched on this is a no-op and every amount
-  // stays exactly what it was. It must not be able to break an approval that already
-  // committed, hence the catch.
-  await bewaarToeslagenVoorGoedgekeurdeUren(row.id).catch((e) => {
-    console.error("toeslagberekening mislukt (goedkeuring staat wel)", row.id, e);
-  });
-
-  await enqueueIntegrationEvent({
-    provider: "payroll",
-    eventType: "hours.approved",
-    entityType: "shift_hours",
-    entityId: row.id,
-    payload: {
-      workedMinutes: row.workedMinutes,
-      chefRateCents: row.chefRateCents,
-      clientRateCents: row.clientRateCents,
-    },
-    idempotencyKey: `hours.approved:${row.id}`,
-  });
+  const { row, surcharges } = approved;
 
   // Load contact info + send emails + notifications.
   const [ctx] = await db
@@ -190,6 +346,7 @@ export async function approveHoursRow(args: {
       chefName: chefs.fullName,
       chefEmail: chefs.email,
       chefUserId: chefs.userId,
+      employmentType: chefs.employmentType,
       clientName: clients.companyName,
       clientUserId: clients.userId,
       shiftStart: shifts.startsAt,
@@ -203,23 +360,26 @@ export async function approveHoursRow(args: {
 
   if (!ctx) return { ok: true };
 
-  const shiftDate = new Date(ctx.shiftStart).toLocaleDateString("nl-NL", {
-    weekday: "long",
-    day: "numeric",
-    month: "long",
-  });
-  const chefAmount =
-    computeChefAmountCents(row.workedMinutes, row.chefRateCents) / 100;
-  const clientAmount =
-    computeChefAmountCents(row.workedMinutes, row.clientRateCents) / 100;
+  const payment = chefPaymentStep(ctx.employmentType);
+  /** Hours × rate plus the surcharges of this side. A rule can hold for one side only. */
+  const amountFor = (rateCents: number, side: "chefAmountCents" | "clientAmountCents") => {
+    const own = surcharges.filter((s) => s[side] !== 0);
+    const hoursCents = computeChefAmountCents(row.workedMinutes, rateCents);
+    return {
+      totalEur: own.reduce((sum, s) => sum + s[side], hoursCents) / 100,
+      surcharges: own.map((s) => ({ label: s.label, amountEur: s[side] / 100 })),
+    };
+  };
+  const forChef = amountFor(row.chefRateCents, "chefAmountCents");
+  const forClient = amountFor(row.clientRateCents, "clientAmountCents");
 
   if (ctx.chefUserId) {
     await createNotification({
       userId: ctx.chefUserId,
       type: "hours_approved",
       title: "Je uren zijn goedgekeurd",
-      body: "Wordt uitbetaald via payroll.",
-      actionUrl: "/chef/hours",
+      body: payment.next,
+      actionUrl: ctx.employmentType === "zzp" ? "/chef/facturen" : "/chef/hours",
       entityType: "shift_hours",
       entityId: row.id,
     });
@@ -227,13 +387,15 @@ export async function approveHoursRow(args: {
   if (ctx.chefEmail) {
     const send = await sendEmail({
       to: ctx.chefEmail,
-      subject: "Uren goedgekeurd — wordt uitbetaald",
+      subject: payment.subject,
       react: HoursApprovedChefEmail({
         recipientName: ctx.chefName,
         clientName: ctx.clientName,
-        shiftDate,
+        shiftDate: ctx.shiftStart,
         workedHoursLabel: formatWorkedMinutes(row.workedMinutes),
-        expectedAmountEur: chefAmount,
+        expectedAmountEur: forChef.totalEur,
+        surcharges: forChef.surcharges,
+        nextStep: payment.next,
       }),
     });
     if (send.ok) {
@@ -255,13 +417,14 @@ export async function approveHoursRow(args: {
     if (to.length > 0) {
       const send = await sendEmail({
         to,
-        subject: `Uren afgerond voor ${shiftDate} — factuur volgt`,
+        subject: `Uren afgerond voor ${formatShiftDay(ctx.shiftStart)}`,
         react: HoursApprovedKlantEmail({
           recipientName: ctx.clientName,
           chefName: ctx.chefName,
-          shiftDate,
+          shiftDate: ctx.shiftStart,
           workedHoursLabel: formatWorkedMinutes(row.workedMinutes),
-          clientAmountEur: clientAmount,
+          amountExVatEur: forClient.totalEur,
+          surcharges: forClient.surcharges,
         }),
       });
       if (send.ok) {
@@ -301,7 +464,7 @@ export async function approveHoursRow(args: {
         react: RatingPendingKlantEmail({
           companyName: ctx.clientName,
           chefName: ctx.chefName,
-          shiftDate,
+          shiftDate: formatShiftDay(ctx.shiftStart),
           rateUrl: `${process.env.NEXT_PUBLIC_APP_URL}/client/shifts/${row.shiftId}/rate`,
         }),
       });
@@ -320,9 +483,64 @@ export async function approveHoursRow(args: {
     }
   }
 
-  // Side-effect markers — helps debug.
-  void formatEuro; // utility may be unused depending on tree-shaking
   return { ok: true };
+}
+
+export type BulkApproval = {
+  approved: number;
+  skipped: { hoursId: string; what: string; why: string }[];
+};
+
+/**
+ * Approve several rows, one transaction each. Rows that need a look are left alone,
+ * and the caller gets back which ones and why.
+ */
+export async function approveHoursBulk(args: {
+  hoursIds: string[];
+  approverUserId: string;
+}): Promise<BulkApproval> {
+  const result: BulkApproval = { approved: 0, skipped: [] };
+  if (args.hoursIds.length === 0) return result;
+
+  const rows = await db
+    .select({
+      h: shiftHours,
+      chefName: chefs.fullName,
+      clientName: clients.companyName,
+      shiftStart: shifts.startsAt,
+      shiftEnd: shifts.endsAt,
+    })
+    .from(shiftHours)
+    .innerJoin(chefs, eq(chefs.id, shiftHours.chefId))
+    .innerJoin(clients, eq(clients.id, shiftHours.clientId))
+    .innerJoin(shifts, eq(shifts.id, shiftHours.shiftId))
+    .where(inArray(shiftHours.id, args.hoursIds))
+    .orderBy(asc(shifts.startsAt));
+
+  for (const { h, chefName, clientName, shiftStart, shiftEnd } of rows) {
+    let refused: ApprovalRefusal | null =
+      h.status === "client_signed" ? hoursRemark({ ...h, shiftStart, shiftEnd }) : "stale";
+    if (!refused) {
+      try {
+        const res = await approveHoursRow({ hoursId: h.id, approverUserId: args.approverUserId });
+        if (!res.ok) refused = res.reason;
+      } catch (e) {
+        // One broken row must not stop the rows after it.
+        console.error("approveHoursBulk: row failed", h.id, e);
+        refused = "failed";
+      }
+    }
+    if (refused) {
+      result.skipped.push({
+        hoursId: h.id,
+        what: `${chefName} · ${clientName} · ${formatShiftDay(shiftStart)}`,
+        why: approvalRefusedText(refused),
+      });
+    } else {
+      result.approved++;
+    }
+  }
+  return result;
 }
 
 /**
@@ -390,11 +608,6 @@ export async function rejectHoursRow(args: {
 
   if (!ctx) return { ok: true };
 
-  const shiftDate = new Date(ctx.shiftStart).toLocaleDateString("nl-NL", {
-    weekday: "long",
-    day: "numeric",
-    month: "long",
-  });
   const editUrl = `${process.env.NEXT_PUBLIC_APP_URL ?? ""}/chef/hours/${ctx.placementId}`;
 
   if (ctx.chefUserId) {
@@ -429,7 +642,7 @@ export async function rejectHoursRow(args: {
         recipientRole: "chef",
         chefName: ctx.chefName,
         clientName: ctx.clientName,
-        shiftDate,
+        shiftDate: ctx.shiftStart,
         adminNote: args.adminNotes.trim(),
         editUrl,
       }),
@@ -453,13 +666,13 @@ export async function rejectHoursRow(args: {
     if (to.length > 0) {
       const send = await sendEmail({
         to,
-        subject: `Uren-correctie voor ${ctx.chefName} op ${shiftDate}`,
+        subject: `Uren-correctie voor ${ctx.chefName} op ${formatShiftDay(ctx.shiftStart)}`,
         react: HoursRejectedByAdminEmail({
           recipientName: ctx.clientName,
           recipientRole: "klant",
           chefName: ctx.chefName,
           clientName: ctx.clientName,
-          shiftDate,
+          shiftDate: ctx.shiftStart,
           adminNote: args.adminNotes.trim(),
         }),
       });
@@ -480,46 +693,4 @@ export async function rejectHoursRow(args: {
   }
 
   return { ok: true };
-}
-
-/**
- * Compute and freeze the surcharges for an approved hours row.
- *
- * Reads the times off the SHIFT rather than the hours row, because a surcharge window is
- * about when the work actually happened. `leadTimeHours` comes from when the shift was
- * created versus when it starts — that is what makes a booking "spoed".
- *
- * Separate function so it can be smoked on its own, and so a failure here is visibly a
- * surcharge failure rather than an approval failure.
- */
-export async function bewaarToeslagenVoorGoedgekeurdeUren(hoursId: string): Promise<void> {
-  const [rij] = await db
-    .select({
-      startedAt: shiftHours.startedAt,
-      endedAt: shiftHours.endedAt,
-      breakMinutes: shiftHours.breakMinutes,
-      chefRateCents: shiftHours.chefRateCents,
-      clientRateCents: shiftHours.clientRateCents,
-      shiftStart: shifts.startsAt,
-      shiftCreated: shifts.createdAt,
-    })
-    .from(shiftHours)
-    .innerJoin(shifts, eq(shifts.id, shiftHours.shiftId))
-    .where(eq(shiftHours.id, hoursId))
-    .limit(1);
-  if (!rij?.startedAt || !rij?.endedAt) return;
-
-  const leadTimeHours = rij.shiftCreated
-    ? Math.max(0, Math.round((new Date(rij.shiftStart).getTime() - new Date(rij.shiftCreated).getTime()) / 3_600_000))
-    : null;
-
-  await berekenEnBewaarToeslagen({
-    shiftHoursId: hoursId,
-    van: new Date(rij.startedAt),
-    tot: new Date(rij.endedAt),
-    pauzeMinuten: rij.breakMinutes ?? 0,
-    baseClientRateCents: rij.clientRateCents,
-    baseChefRateCents: rij.chefRateCents,
-    leadTimeHours,
-  });
 }

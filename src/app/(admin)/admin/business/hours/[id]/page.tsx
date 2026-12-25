@@ -4,55 +4,74 @@
  * PR-CHEF-1. Minimal end-to-end: shows trust timeline + margin + approve/
  * reject buttons. The bulk-approve queue + dispute UX is PR-CHEF-3.
  *
- * Server actions:
- *   approve(id) — atomic UPDATE … WHERE status='client_signed' → 'admin_approved'
- *   reject(id, adminNotes) — atomic UPDATE … WHERE status='client_signed' → 'admin_rejected'
- *
- * Both fan out: outbox event, notification, emails.
- * Approve also enqueues 'hours.approved' for the future payroll worker.
+ * The server actions only check the right and pick the message. The work is in
+ * `domain/hours.ts` and `domain/hours-admin.ts`, shared with the queue and the assistant.
+ * Approved hours are corrected through `domain/hours-corrections.ts`.
  */
 
-import { and, eq } from "drizzle-orm";
+import { eq, inArray } from "drizzle-orm";
 import Link from "next/link";
 import { notFound, redirect } from "next/navigation";
 
 import { HumanStatusBadge } from "@/components/hours/HumanStatusBadge";
 import { TrustTimeline } from "@/components/hours/TrustTimeline";
+import { readTypedTime } from "../../typed-time";
 import { AdminRejectForm } from "./AdminRejectForm";
-import { HoursCorrectForm, HoursVoidForm } from "./HoursOpsForms";
+import { ApprovedHoursForm, HoursCorrectForm, HoursFinalizeForm, HoursVoidForm, type CorrectionAnswer } from "./HoursOpsForms";
 import { db } from "@/lib/db/client";
-import { recordAuditCore, stampFromRequest } from "@/lib/audit";
-import { withTx } from "@/lib/db/tx";
-import { recipientsForClient } from "@/lib/domain/client-recipients";
-import { approveHoursRow } from "@/lib/domain/hours";
+import { approveHoursRow, rejectHoursRow } from "@/lib/domain/hours";
 import {
   adminEditHours,
+  findHoursClaim,
   voidHours as voidHoursRow,
+  type SignedChoice,
 } from "@/lib/domain/hours-admin";
 import {
+  correctApprovedHours,
+  creditedCents,
+  currentHours,
+  listCorrections,
+  previewCorrection,
+  type CurrentHours,
+} from "@/lib/domain/hours-corrections";
+import {
+  chefGetsIt,
+  claimText,
+  CORRECTION_REFUSED,
+  creditedText,
+  paidSoFarFields,
+  type PaidSoFar,
+  previewText,
+  stillOpenForChef,
+  whoHearsOf,
+} from "@/lib/domain/hours-in-words";
+import { berekenToeslagenVoorUren, getToeslagenVoorUren } from "@/lib/domain/surcharges";
+import {
+  chefInvoiceItems,
   chefs,
   clients,
   shiftHours,
   shifts,
 } from "@/lib/db/schema";
-import { sendEmail } from "@/lib/email";
 import {
-  createNotification,
-  enqueueIntegrationEvent,
-  recordEmailMessage,
-} from "@/lib/integrations";
+  dutchInputValue,
+  formatDutchDateTime,
+  formatDutchDay,
+  formatDutchTime,
+  parseDutchDateTime,
+} from "@/lib/dutch-time";
 import {
-  computeChefAmountCents,
+  approvalRefusedText,
   formatEuro,
   formatWorkedMinutes,
+  humanNextAction,
   humanStatus,
   timelineDots,
 } from "@/lib/hours-labels";
-import { requirePermission } from "@/lib/permissions";
-
-import { HoursApprovedChefEmail } from "@/emails/HoursApprovedChefEmail";
-import { HoursApprovedKlantEmail } from "@/emails/HoursApprovedKlantEmail";
-import { HoursRejectedByAdminEmail } from "@/emails/HoursRejectedByAdminEmail";
+import { isDraftNumber } from "@/lib/invoice-labels";
+import { formatShiftRole } from "@/lib/labels";
+import { hasPermission, requirePermission } from "@/lib/permissions";
+import { typedFields } from "@/lib/typed-fields";
 
 export const metadata = { title: "Uren keuren", robots: { index: false } };
 export const dynamic = "force-dynamic";
@@ -64,12 +83,8 @@ async function loadFull(id: string) {
     .select({
       h: shiftHours,
       chefName: chefs.fullName,
-      chefEmail: chefs.email,
-      chefUserId: chefs.userId,
+      ...paidSoFarFields,
       clientName: clients.companyName,
-      clientEmail: clients.email,
-      clientUserId: clients.userId,
-      clientId: clients.id,
       shiftStart: shifts.startsAt,
       shiftEnd: shifts.endsAt,
       shiftRole: shifts.roleNeeded,
@@ -84,12 +99,20 @@ async function loadFull(id: string) {
   return row;
 }
 
-function shiftDateLabel(d: Date | string): string {
-  return new Date(d).toLocaleDateString("nl-NL", {
-    weekday: "long",
-    day: "numeric",
-    month: "long",
-  });
+const NOT_SETTLED = {
+  payroll: "nog niet in een payroll-batch.",
+  "next-invoice": "nog niet verrekend, de chef stuurt zelf een factuur.",
+  "own-invoice": "de chef stuurt zelf een factuur.",
+  "with-hours": "nog niet in een payroll-batch.",
+};
+
+/** Which of these corrections stand on an invoice of the chef that is approved. */
+async function approvedOnChefInvoice(correctionIds: string[]): Promise<Set<string | null>> {
+  const rows = await db
+    .select({ id: chefInvoiceItems.correctionId })
+    .from(chefInvoiceItems)
+    .where(inArray(chefInvoiceItems.correctionId, correctionIds));
+  return new Set(rows.map((row) => row.id));
 }
 
 /* -------- server actions ----------------------------------------------- */
@@ -100,126 +123,14 @@ async function approve(formData: FormData) {
   const id = String(formData.get("hoursId") ?? "");
   if (!id) return;
 
-  const auditBase = await stampFromRequest({
-    userId: session.user.id,
-    action: "shift_hours.admin_approved",
-    resource: "shift_hours",
-    resourceId: id,
+  const result = await approveHoursRow({
+    hoursId: id,
+    approverUserId: session.user.id,
+  }).catch((e: unknown) => {
+    console.error("approveHoursRow failed", id, e);
+    return { ok: false as const, reason: "failed" as const };
   });
-  // Atomic: status transition + audit. Redirects + side effects stay OUTSIDE
-  // the callback (a redirect() throws and would roll the tx back).
-  const updated = await withTx(async (tx) => {
-    const u = await tx
-      .update(shiftHours)
-      .set({
-        status: "admin_approved",
-        adminApprovedAt: new Date(),
-        adminApprovedBy: session.user.id,
-        updatedAt: new Date(),
-      })
-      .where(
-        and(eq(shiftHours.id, id), eq(shiftHours.status, "client_signed")),
-      )
-      .returning({
-        id: shiftHours.id,
-        chefId: shiftHours.chefId,
-        clientId: shiftHours.clientId,
-        workedMinutes: shiftHours.workedMinutes,
-        chefRateCents: shiftHours.chefRateCents,
-        clientRateCents: shiftHours.clientRateCents,
-      });
-    if (u.length === 0) return u;
-    await recordAuditCore(auditBase, tx);
-    return u;
-  });
-
-  if (updated.length === 0) {
-    redirect(`/admin/business/hours/${id}?error=stale`);
-  }
-
-  await enqueueIntegrationEvent({
-    provider: "payroll",
-    eventType: "hours.approved",
-    entityType: "shift_hours",
-    entityId: id,
-    payload: {
-      workedMinutes: updated[0].workedMinutes,
-      chefRateCents: updated[0].chefRateCents,
-      clientRateCents: updated[0].clientRateCents,
-    },
-    idempotencyKey: `hours.approved:${id}`,
-  });
-
-  const ctx = await loadFull(id);
-  if (ctx?.chefUserId) {
-    await createNotification({
-      userId: ctx.chefUserId,
-      type: "hours_approved",
-      title: "Je uren zijn goedgekeurd",
-      body: "Wordt uitbetaald via payroll.",
-      actionUrl: "/chef/hours",
-      entityType: "shift_hours",
-      entityId: id,
-    });
-  }
-  if (ctx?.chefEmail && ctx?.shiftStart) {
-    const send = await sendEmail({
-      to: ctx.chefEmail,
-      subject: "Uren goedgekeurd — wordt uitbetaald",
-      react: HoursApprovedChefEmail({
-        recipientName: ctx.chefName,
-        clientName: ctx.clientName,
-        shiftDate: shiftDateLabel(ctx.shiftStart),
-        workedHoursLabel: formatWorkedMinutes(ctx.h.workedMinutes),
-        expectedAmountEur:
-          computeChefAmountCents(ctx.h.workedMinutes, ctx.h.chefRateCents) / 100,
-      }),
-    });
-    if (send.ok) {
-      await recordEmailMessage({
-        providerMessageId: send.id,
-        toEmail: ctx.chefEmail,
-        template: "HoursApprovedChefEmail",
-        eventKey: "hours_approved",
-        entityType: "shift_hours",
-        entityId: id,
-        userId: ctx.chefUserId ?? undefined,
-      });
-    }
-  }
-  // PR-AUDIT-2: route via recipientsForClient (single seam + billing/contact
-  // routing). Operational invoice notice → "generic" (always sends).
-  const klantApprovedTo =
-    ctx?.shiftStart && ctx.clientId
-      ? await recipientsForClient(ctx.clientId, "generic")
-      : [];
-  if (klantApprovedTo.length > 0 && ctx?.shiftStart) {
-    const send = await sendEmail({
-      to: klantApprovedTo,
-      subject: `Uren afgerond voor ${shiftDateLabel(ctx.shiftStart)} — factuur volgt`,
-      react: HoursApprovedKlantEmail({
-        recipientName: ctx.clientName,
-        chefName: ctx.chefName,
-        shiftDate: shiftDateLabel(ctx.shiftStart),
-        workedHoursLabel: formatWorkedMinutes(ctx.h.workedMinutes),
-        clientAmountEur:
-          computeChefAmountCents(ctx.h.workedMinutes, ctx.h.clientRateCents) / 100,
-      }),
-    });
-    if (send.ok) {
-      for (const to of klantApprovedTo) {
-        await recordEmailMessage({
-          providerMessageId: send.id,
-          toEmail: to,
-          template: "HoursApprovedKlantEmail",
-          eventKey: "hours_approved",
-          entityType: "shift_hours",
-          entityId: id,
-          userId: ctx.clientUserId ?? undefined,
-        });
-      }
-    }
-  }
+  if (!result.ok) redirect(`/admin/business/hours/${id}?error=${result.reason}`);
 
   redirect("/admin/business/hours?ok=approved");
 }
@@ -228,134 +139,16 @@ async function reject(formData: FormData) {
   "use server";
   const session = await requirePermission("hours", "approve");
   const id = String(formData.get("hoursId") ?? "");
-  const adminNotes = String(formData.get("adminNotes") ?? "").trim();
   if (!id) return;
-  if (adminNotes.length < 5) {
-    redirect(`/admin/business/hours/${id}?error=reason-required`);
-  }
 
-  // Reject → row goes back to 'draft' so chef can re-submit. We use a
-  // distinct status 'admin_rejected' so the chef UI shows the warning.
-  const auditBase = await stampFromRequest({
-    userId: session.user.id,
-    action: "shift_hours.admin_rejected",
-    resource: "shift_hours",
-    resourceId: id,
-    after: { adminNotes },
+  const result = await rejectHoursRow({
+    hoursId: id,
+    rejecterUserId: session.user.id,
+    adminNotes: String(formData.get("adminNotes") ?? ""),
   });
-  const updated = await withTx(async (tx) => {
-    const u = await tx
-      .update(shiftHours)
-      .set({
-        status: "admin_rejected",
-        adminRejectedAt: new Date(),
-        adminNotes,
-        updatedAt: new Date(),
-      })
-      .where(
-        and(eq(shiftHours.id, id), eq(shiftHours.status, "client_signed")),
-      )
-      .returning({ id: shiftHours.id });
-    if (u.length === 0) return u;
-    await recordAuditCore(auditBase, tx);
-    return u;
-  });
-
-  if (updated.length === 0) {
-    redirect(`/admin/business/hours/${id}?error=stale`);
-  }
-
-  const ctx = await loadFull(id);
-  if (!ctx) redirect("/admin/business/hours");
-
-  // Notify both chef + klant
-  if (ctx.chefUserId) {
-    await createNotification({
-      userId: ctx.chefUserId,
-      type: "hours_rejected_by_admin",
-      title: "Chef & Serve heeft je uren teruggezet",
-      body: adminNotes,
-      actionUrl: "/chef/hours",
-      entityType: "shift_hours",
-      entityId: id,
-    });
-  }
-  if (ctx.clientUserId) {
-    await createNotification({
-      userId: ctx.clientUserId,
-      type: "hours_rejected_by_admin",
-      title: `Chef & Serve heeft uren van ${ctx.chefName} teruggezet`,
-      body: "Wij coördineren met de chef — je hoeft niets te doen.",
-      entityType: "shift_hours",
-      entityId: id,
-    });
-  }
-
-  const placement = await db.query.shiftHours.findFirst({
-    where: eq(shiftHours.id, id),
-  });
-  const editUrl = placement?.placementId
-    ? `${process.env.NEXT_PUBLIC_APP_URL ?? ""}/chef/hours/${placement.placementId}`
-    : undefined;
-
-  if (ctx.chefEmail && ctx.shiftStart) {
-    const send = await sendEmail({
-      to: ctx.chefEmail,
-      subject: "Chef & Serve heeft je uren teruggezet",
-      react: HoursRejectedByAdminEmail({
-        recipientName: ctx.chefName,
-        recipientRole: "chef",
-        chefName: ctx.chefName,
-        clientName: ctx.clientName,
-        shiftDate: shiftDateLabel(ctx.shiftStart),
-        adminNote: adminNotes,
-        editUrl,
-      }),
-    });
-    if (send.ok) {
-      await recordEmailMessage({
-        providerMessageId: send.id,
-        toEmail: ctx.chefEmail,
-        template: "HoursRejectedByAdminEmail",
-        eventKey: "hours_admin_rejected",
-        entityType: "shift_hours",
-        entityId: id,
-        userId: ctx.chefUserId ?? undefined,
-      });
-    }
-  }
-  // PR-AUDIT-2: route via recipientsForClient. Operational correction notice
-  // → "generic" (always sends; not opt-out-able).
-  const klantRejectedTo =
-    ctx.shiftStart && ctx.clientId
-      ? await recipientsForClient(ctx.clientId, "generic")
-      : [];
-  if (klantRejectedTo.length > 0 && ctx.shiftStart) {
-    const send = await sendEmail({
-      to: klantRejectedTo,
-      subject: `Uren-correctie voor ${ctx.chefName} op ${shiftDateLabel(ctx.shiftStart)}`,
-      react: HoursRejectedByAdminEmail({
-        recipientName: ctx.clientName,
-        recipientRole: "klant",
-        chefName: ctx.chefName,
-        clientName: ctx.clientName,
-        shiftDate: shiftDateLabel(ctx.shiftStart),
-        adminNote: adminNotes,
-      }),
-    });
-    if (send.ok) {
-      for (const to of klantRejectedTo) {
-        await recordEmailMessage({
-          providerMessageId: send.id,
-          toEmail: to,
-          template: "HoursRejectedByAdminEmail",
-          eventKey: "hours_admin_rejected",
-          entityType: "shift_hours",
-          entityId: id,
-          userId: ctx.clientUserId ?? undefined,
-        });
-      }
-    }
+  if (!result.ok) {
+    const error = result.reason === "reason-too-short" ? "reason-required" : "stale";
+    redirect(`/admin/business/hours/${id}?error=${error}`);
   }
 
   redirect("/admin/business/hours?ok=rejected");
@@ -363,29 +156,35 @@ async function reject(formData: FormData) {
 
 /* -------- hours-ops actions (correct / finalize / void) ---------------- */
 
-// Correct the actual numbers on a row (admin). Recomputes worked-minutes in
-// the domain layer; keeps the current status. Blocked for exported/void.
-async function editHours(formData: FormData) {
+// Change the actual numbers on a row that is not approved yet (admin). Recomputes
+// worked-minutes in the domain layer. Signed hours go back to the client, or not: `signed`.
+async function editHours(_previous: string | null, formData: FormData): Promise<string> {
   "use server";
   const session = await requirePermission("hours", "approve");
   const id = String(formData.get("hoursId") ?? "");
-  if (!id) return;
+  const row = id ? await loadFull(id) : undefined;
+  if (!row) return approvalRefusedText("stale");
 
-  const startedAt = new Date(String(formData.get("startedAt") ?? ""));
-  const endedAt = new Date(String(formData.get("endedAt") ?? ""));
-  if (Number.isNaN(startedAt.getTime()) || Number.isNaN(endedAt.getTime())) {
-    redirect(`/admin/business/hours/${id}?error=invalid-dates`);
+  const started = readTypedTime("Begin", String(formData.get("startedAt") ?? ""), row.h.startedAt);
+  if (!started.at) return started.error;
+  const ended = readTypedTime("Einde", String(formData.get("endedAt") ?? ""), row.h.endedAt);
+  if (!ended.at) return ended.error;
+
+  const typed = typedFields(formData);
+  const reason = typed.required("reason", "Reden");
+  const breakMinutes = typed.whole("breakMinutes", "Pauze (minuten)", 0, 24 * 60) ?? 0;
+  const chefRateCents = typed.rate("chefRateEur", "Cheftarief per uur") ?? undefined;
+  const clientRateCents = typed.rate("clientRateEur", "Klanttarief per uur") ?? undefined;
+  const signed: SignedChoice =
+    typed.text("signed") === "agreed"
+      ? { kind: "client-agreed", who: typed.required("agreedBy", "Wie is akkoord"), when: typed.required("agreedOn", "Op welke dag") }
+      : { kind: "sign-again" };
+  if (signed.kind === "client-agreed" && signed.when) {
+    const agreedAt = parseDutchDateTime(signed.when, "00:00");
+    if (!agreedAt || agreedAt > new Date()) typed.refuse("Op welke dag", "kies vandaag of een dag die geweest is.");
   }
-  const breakMinutes = parseInt(String(formData.get("breakMinutes") ?? "0"), 10);
-
-  const chefRateRaw = String(formData.get("chefRateEur") ?? "").trim();
-  const clientRateRaw = String(formData.get("clientRateEur") ?? "").trim();
-  const chefRateCents = chefRateRaw
-    ? Math.round(Number(chefRateRaw) * 100)
-    : undefined;
-  const clientRateCents = clientRateRaw
-    ? Math.round(Number(clientRateRaw) * 100)
-    : undefined;
+  const problem = typed.problem();
+  if (problem) return problem;
 
   const adminNotesRaw = String(formData.get("adminNotes") ?? "").trim();
   const adminNotes = adminNotesRaw.length > 0 ? adminNotesRaw : null;
@@ -393,76 +192,115 @@ async function editHours(formData: FormData) {
   const result = await adminEditHours({
     hoursId: id,
     actorUserId: session.user.id,
-    startedAt,
-    endedAt,
-    breakMinutes: Number.isNaN(breakMinutes) ? 0 : breakMinutes,
+    startedAt: started.at,
+    endedAt: ended.at,
+    breakMinutes,
     chefRateCents,
     clientRateCents,
     adminNotes,
+    reason,
+    signed,
   });
 
   if (!result.ok) {
-    if (result.reason === "end-before-start") {
-      redirect(`/admin/business/hours/${id}?error=end-before-start`);
-    }
-    redirect(`/admin/business/hours/${id}?error=stale`);
+    return result.reason === "stale-or-locked" ? approvalRefusedText("stale") : CORRECTION_REFUSED[result.reason];
   }
 
-  redirect(`/admin/business/hours/${id}?ok=edited`);
+  redirect(`/admin/business/hours/${id}?ok=${result.signAgain ? "sign-again" : "edited"}`);
 }
 
-// Manual finalize/override: approve a row that never went through client-sign.
-// Reuses the full payroll/notify/email cascade via approveHoursRow.
-async function finalizeHours(formData: FormData) {
+// Approved hours: "Reken uit" shows what a change does, "Leg vast" records it as a correction.
+async function correctHours(_previous: CorrectionAnswer, formData: FormData): Promise<CorrectionAnswer> {
+  "use server";
+  const session = await requirePermission("hours", "approve");
+  const refuse = (error: string, preview: NonNullable<CorrectionAnswer>["preview"] = null) => ({ error, preview });
+  const typed = typedFields(formData);
+  const id = typed.text("hoursId");
+  const row = id ? await loadFull(id) : undefined;
+  const now = row ? await currentHours(id) : null;
+  if (!row || !now) return refuse(CORRECTION_REFUSED["not-approved"]);
+  const basedOn = typed.text("basedOn") || null;
+  if (now.lastCorrectionId !== basedOn) {
+    return refuse("Iemand anders heeft deze uren intussen gecorrigeerd. Ververs de pagina en begin met de nieuwe stand.");
+  }
+
+  const started = readTypedTime("Begin", typed.text("startedAt"), now.startedAt);
+  if (!started.at) return refuse(started.error);
+  const ended = readTypedTime("Einde", typed.text("endedAt"), now.endedAt);
+  if (!ended.at) return refuse(ended.error);
+  const change = {
+    hoursId: id,
+    startedAt: started.at,
+    endedAt: ended.at,
+    breakMinutes: typed.whole("breakMinutes", "Pauze (minuten)", 0, 24 * 60) ?? 0,
+    chefRateCents: typed.rate("chefRateEur", "Cheftarief per uur") ?? 0,
+    clientRateCents: typed.rate("clientRateEur", "Klanttarief per uur") ?? 0,
+    notWorked: formData.has("notWorked"),
+  };
+  const problem = typed.problem();
+  if (problem) return refuse(problem);
+
+  const worked = await previewCorrection(change);
+  if (!worked.ok) return refuse(CORRECTION_REFUSED[worked.reason]);
+  const shown = previewText(worked.preview, row, await stillOpenForChef(row.h));
+  if (typed.text("step") !== "save") return { error: null, preview: shown };
+
+  const result = await correctApprovedHours({
+    ...change,
+    basedOn,
+    reason: typed.text("reason"),
+    seen: { chefDeltaCents: Number(typed.text("seenChef")), clientDeltaCents: Number(typed.text("seenClient")) },
+    actorUserId: session.user.id,
+  });
+  if (!result.ok) return refuse(CORRECTION_REFUSED[result.reason], shown);
+  redirect(`/admin/business/hours/${id}?ok=corrected`);
+}
+
+// Approve hours that the client did not sign. The office says why.
+async function finalizeHours(_previous: string | null, formData: FormData): Promise<string> {
   "use server";
   const session = await requirePermission("hours", "approve");
   const id = String(formData.get("hoursId") ?? "");
-  if (!id) return;
 
   const result = await approveHoursRow({
     hoursId: id,
     approverUserId: session.user.id,
-    fromStatuses: [
-      "draft",
-      "submitted",
-      "client_signed",
-      "client_rejected",
-      "admin_rejected",
-    ],
+    unsignedReason: String(formData.get("reason") ?? ""),
+  }).catch((e: unknown) => {
+    console.error("approveHoursRow failed", id, e);
+    redirect(`/admin/business/hours/${id}?error=failed`);
   });
-
-  if (!result.ok) {
-    redirect(`/admin/business/hours/${id}?error=stale`);
-  }
-
+  if (!result.ok) return approvalRefusedText(result.reason);
   redirect("/admin/business/hours?ok=approved");
 }
 
-// Void a row (no-show / cancelled after completion). Blocked for exported.
-async function voidHours(formData: FormData) {
+// Void a row (no-show / cancelled after completion). Blocked for exported, billed or paid.
+async function voidHours(_previous: string | null, formData: FormData): Promise<string> {
   "use server";
   const session = await requirePermission("hours", "approve");
   const id = String(formData.get("hoursId") ?? "");
-  if (!id) return;
-  const reason = String(formData.get("reason") ?? "").trim();
 
   const result = await voidHoursRow({
     hoursId: id,
     actorUserId: session.user.id,
-    reason,
+    reason: String(formData.get("reason") ?? ""),
   });
+  if (result.ok) redirect("/admin/business/hours?ok=voided");
 
-  if (!result.ok) {
-    if (result.reason === "reason-too-short") {
-      redirect(`/admin/business/hours/${id}?error=reason-too-short`);
-    }
-    redirect(`/admin/business/hours/${id}?error=stale`);
-  }
-
-  redirect("/admin/business/hours?ok=voided");
+  if (result.reason === "reason-too-short") return "Geef een reden van minimaal 3 tekens waarom de uren vervallen.";
+  const claim = await findHoursClaim(id);
+  const row = await loadFull(id);
+  return claim && row ? `De uren zijn niet vervallen. ${claimText(claim, row)}` : approvalRefusedText("stale");
 }
 
 /* -------- page --------------------------------------------------------- */
+
+const SAVED: Record<string, string> = {
+  edited: "Uren bijgewerkt.",
+  "sign-again": "Uren bijgewerkt. De klant moet opnieuw tekenen en krijgt daar bericht van.",
+  approved: "Uren goedgekeurd.",
+  voided: "Uren gemarkeerd als vervallen.",
+};
 
 export default async function AdminHoursDetailPage({
   params,
@@ -471,33 +309,28 @@ export default async function AdminHoursDetailPage({
   params: Promise<{ id: string }>;
   searchParams: Promise<{ error?: string; ok?: string }>;
 }) {
-  await requirePermission("hours", "approve");
+  const session = await requirePermission("hours", "approve");
   const { id } = await params;
   const sp = await searchParams;
   const ctx = await loadFull(id);
   if (!ctx) notFound();
 
-  const chefCost = computeChefAmountCents(
-    ctx.h.workedMinutes,
-    ctx.h.chefRateCents,
-  );
-  const clientRev = computeChefAmountCents(
-    ctx.h.workedMinutes,
-    ctx.h.clientRateCents,
-  );
-  const margin = clientRev - chefCost;
+  const now = (await currentHours(id))!;
+  const corrections = await listCorrections(id);
+  const onChefInvoice = await approvedOnChefInvoice(corrections.map((c) => c.id));
   const status = ctx.h.status;
   // Existing approve/reject path — ONLY from client_signed (unchanged).
   const canApprove = status === "client_signed";
   // Hours-ops gating:
   const isLocked = status === "exported" || status === "void";
-  // Correct: any status EXCEPT exported/void AND not admin_approved. An
-  // approved row is read-only in place — post-approval corrections need the
-  // future shift_hour_corrections subsystem (PR-CHEF-7), so hide the form.
+  // Change in place: until the approval. After that the row is read-only and a
+  // change is a correction next to it.
   const canEdit = !isLocked && status !== "admin_approved";
+  const canCorrect = status === "admin_approved" || status === "exported";
   // Void: any status except exported/void (an approved row can still be voided
-  // e.g. a no-show discovered after approval).
+  // e.g. a no-show discovered after approval), unless it is already billed or paid.
   const canVoid = !isLocked;
+  const claim = canVoid ? await findHoursClaim(id) : null;
   // Manual finalize/override: rows that never went through client-sign and
   // aren't already final. (client_signed uses the existing Approve button.)
   const canFinalize =
@@ -506,34 +339,32 @@ export default async function AdminHoursDetailPage({
     status === "client_rejected" ||
     status === "admin_rejected";
   // Any action controls at all → show the action section; else "Geen actie".
-  const hasActions = canApprove || canEdit || canVoid || canFinalize;
+  const hasActions = canApprove || canEdit || canCorrect || canVoid || canFinalize;
 
   const errorMsg =
     sp.error === "reason-required"
       ? "Geef een reden (minimaal 5 tekens) waarom je terugzet."
-      : sp.error === "reason-too-short"
-        ? "Geef een reden (minimaal 3 tekens) waarom de uren vervallen."
-        : sp.error === "end-before-start"
-          ? "Het einde moet ná het begin liggen."
-          : sp.error === "invalid-dates"
-            ? "Begin- en eindtijd zijn ongeldig."
-            : sp.error === "stale"
-              ? "Status is in de tussentijd veranderd."
-              : null;
-  const okMsg =
-    sp.ok === "edited"
-      ? "Uren bijgewerkt."
-      : sp.ok === "approved"
-        ? "Uren goedgekeurd."
-        : sp.ok === "voided"
-          ? "Uren gemarkeerd als vervallen."
+      : sp.error === "no_rate" || sp.error === "stale"
+        ? approvalRefusedText(sp.error)
+        : sp.error === "failed"
+          ? canCorrect
+            ? "De uren zijn goedgekeurd, maar daarna ging er iets mis. Misschien heeft niet iedereen een mail gekregen."
+            : "Goedkeuren is niet gelukt: de toeslag of de regel in het logboek kon niet worden opgeslagen. Er is niets goedgekeurd en er is geen mail verstuurd. Probeer het nog een keer. Blijft dit gebeuren, meld het dan bij de beheerder."
           : null;
+  const whoHears = canCorrect ? await whoHearsOf(id, ctx.creditedForGood) : "";
+  const okMsg = sp.ok === "corrected" ? `Correctie vastgelegd. ${whoHears}` : SAVED[sp.ok ?? ""];
 
-  // Prefill values for the correction form (local wall-clock + euros).
-  const startedAtLocal = toDatetimeLocal(ctx.h.startedAt);
-  const endedAtLocal = toDatetimeLocal(ctx.h.endedAt);
-  const chefRateEur = (ctx.h.chefRateCents / 100).toFixed(2);
-  const clientRateEur = (ctx.h.clientRateCents / 100).toFixed(2);
+  // Prefill values for the forms (Dutch wall-clock).
+  const figures = {
+    startedAtLocal: dutchInputValue(now.startedAt),
+    endedAtLocal: dutchInputValue(now.endedAt),
+    breakMinutes: now.breakMinutes,
+    chefRateCents: now.chefRateCents,
+    clientRateCents: now.clientRateCents,
+  };
+  const surcharge = await surchargeText(now, canEdit);
+  const credited = await creditedNotes(now, ctx);
+  const mayOpenInvoice = claim?.kind === "invoice" && (await hasPermission(session, "invoices", "read"));
 
   return (
     <div className="mx-auto max-w-3xl">
@@ -553,24 +384,27 @@ export default async function AdminHoursDetailPage({
         {ctx.chefName} · {ctx.clientName}
       </h1>
       <p className="mt-2 text-sm text-ink-500">
-        {shiftDateLabel(ctx.shiftStart)} · {ctx.shiftRole}
+        {formatDutchDay(ctx.shiftStart, { weekday: "long", day: "numeric", month: "long" })} · {formatShiftRole(ctx.shiftRole)}
         {ctx.shiftLocation ? ` · ${ctx.shiftLocation}` : null}
       </p>
 
       <div className="mt-4 flex items-center gap-2">
         <HumanStatusBadge status={ctx.h.status} />
-        <span className="text-sm text-ink-700">{humanStatus(ctx.h.status)}</span>
+        <span className="text-sm text-ink-700">{humanNextAction(ctx.h.status, "admin")}</span>
       </div>
 
       {/* Receipt */}
       <div className="mt-8 rounded-lg border border-ink-200 bg-white p-6">
         <h2 className="font-serif text-lg text-ink-900">Ingevulde uren</h2>
         <dl className="mt-4 grid gap-2 text-sm sm:grid-cols-2">
-          <Row label="Gepland" value={`${formatTime(ctx.shiftStart)} – ${formatTime(ctx.shiftEnd)}`} />
-          <Row label="Ingevuld" value={`${formatTime(ctx.h.startedAt)} – ${formatTime(ctx.h.endedAt)}`} />
+          <Row label="Gepland" value={`${formatDutchTime(ctx.shiftStart)} – ${formatDutchTime(ctx.shiftEnd)}`} />
+          <Row label="Ingevuld" value={`${formatDutchTime(ctx.h.startedAt)} – ${formatDutchTime(ctx.h.endedAt)}`} />
           <Row label="Pauze" value={`${ctx.h.breakMinutes} min`} />
           <Row label="Totaal" value={formatWorkedMinutes(ctx.h.workedMinutes)} />
         </dl>
+        {ctx.h.unsignedReason ? (
+          <p className="mt-3 text-sm text-ink-700">Goedgekeurd zonder handtekening van de klant. Reden: {ctx.h.unsignedReason}</p>
+        ) : null}
         {ctx.h.chefNotes ? (
           <p className="mt-3 rounded border border-ink-200 bg-bg-gray px-3 py-2 text-xs italic text-ink-700">
             Chef-notitie: {ctx.h.chefNotes}
@@ -587,11 +421,66 @@ export default async function AdminHoursDetailPage({
       <div className="mt-6 rounded-lg border border-ink-200 bg-white p-6">
         <h2 className="font-serif text-lg text-ink-900">Bedragen</h2>
         <dl className="mt-4 grid gap-2 text-sm sm:grid-cols-3">
-          <Row label="Chef kost" value={formatEuro(chefCost)} />
-          <Row label="Klant omzet" value={formatEuro(clientRev)} />
-          <Row label="Marge" value={formatEuro(margin)} bold />
+          <Row label="Chef kost" value={formatEuro(now.chefCents)} />
+          <Row label="Klant omzet" value={formatEuro(now.clientCents)} />
+          <Row label="Tariefmarge" value={formatEuro(now.clientCents - now.chefCents)} bold />
         </dl>
+        {surcharge ? <p className="mt-3 text-xs text-ink-700">{surcharge}</p> : null}
+        {corrections.length > 0 ? (
+          <p className="mt-3 text-xs text-ink-700">Dit zijn de bedragen na de laatste correctie.</p>
+        ) : null}
+        {credited.map((note) => (
+          <p key={note} className="mt-3 text-xs text-ink-700">
+            {note}
+          </p>
+        ))}
       </div>
+
+      {/* Corrections */}
+      {corrections.length > 0 ? (
+        <div className="mt-6 rounded-lg border border-ink-200 bg-white p-6">
+          <h2 className="font-serif text-lg text-ink-900">Correcties na goedkeuring</h2>
+          <p className="mt-1 text-xs text-ink-500">
+            Hierboven bij ‘Ingevulde uren’ staat wat is goedgekeurd. De onderste correctie geldt nu.
+          </p>
+          <ul className="mt-4 space-y-4 text-sm text-ink-700">
+            {corrections.map((c) => (
+              <li key={c.id} className="border-t border-ink-100 pt-3">
+                <p className="text-ink-900">
+                  {formatDutchDateTime(c.madeAt)} · {c.madeBy ?? "kantoor"} · {c.reason}
+                </p>
+                <p className="mt-1">
+                  {c.workedMinutes === 0
+                    ? "Er is niet gewerkt."
+                    : `${formatDutchTime(c.startedAt!)} – ${formatDutchTime(c.endedAt!)}, ${c.breakMinutes} min pauze, ${formatWorkedMinutes(c.workedMinutes!)}, per uur ${formatEuro(c.chefRateCents!)} voor de chef en ${formatEuro(c.clientRateCents!)} voor de klant.`}
+                </p>
+                <p className="mt-1">
+                  Verschil voor de chef {formatEuro(c.chefDeltaCents)}:{" "}
+                  {c.chefDeltaCents === 0
+                    ? "niets te verrekenen."
+                    : c.batchId
+                      ? "zit in een payroll-batch."
+                      : onChefInvoice.has(c.id)
+                        ? "staat op een goedgekeurde factuur van de chef."
+                        : NOT_SETTLED[chefGetsIt(ctx)]}
+                </p>
+                <p className="mt-1">
+                  Verschil voor de klant {formatEuro(c.clientDeltaCents)}:{" "}
+                  {c.clientDeltaCents === 0
+                    ? "niets te verrekenen."
+                    : !c.invoiceNumber
+                      ? ctx.creditedForGood
+                        ? "komt niet op een factuur, want deze uren zijn definitief gecrediteerd."
+                        : "nog niet op een factuur."
+                      : isDraftNumber(c.invoiceNumber)
+                        ? "staat op een conceptfactuur."
+                        : `staat op factuur ${c.invoiceNumber}.`}
+                </p>
+              </li>
+            ))}
+          </ul>
+        </div>
+      ) : null}
 
       {/* Timeline */}
       <div className="mt-6">
@@ -629,42 +518,51 @@ export default async function AdminHoursDetailPage({
             </div>
           ) : null}
 
-          {/* Manual finalize/override — approves a row that skipped client-sign. */}
+          {/* Approves a row that the client did not sign. */}
           {canFinalize ? (
+            <HoursFinalizeForm hoursId={id} finalizeAction={finalizeHours} />
+          ) : null}
+
+          {/* Change the actual numbers (until the approval). */}
+          {canEdit ? (
             <div>
-              <form action={finalizeHours} className="inline">
-                <input type="hidden" name="hoursId" value={id} />
-                <button
-                  type="submit"
-                  className="rounded-full bg-emerald-600 px-6 py-3 font-ui text-[11px] font-medium uppercase tracking-[0.18em] text-white hover:bg-emerald-700"
-                >
-                  ✓ Goedkeuren (handmatig)
-                </button>
-              </form>
-              <p className="mt-2 text-xs text-ink-500">
-                Keurt deze uren direct goed — ook zonder akkoord van de klant.
-                Zet payroll, notificaties en mails in gang zoals een normale
-                goedkeuring.
-              </p>
+              <HoursCorrectForm
+                hoursId={id}
+                editAction={editHours}
+                {...figures}
+                adminNotes={ctx.h.adminNotes ?? ""}
+                signedByClient={status === "client_signed"}
+              />
             </div>
           ) : null}
 
-          {/* Correct the actual numbers (any status except exported/void). */}
-          {canEdit ? (
-            <HoursCorrectForm
-              hoursId={id}
-              editAction={editHours}
-              startedAtLocal={startedAtLocal}
-              endedAtLocal={endedAtLocal}
-              breakMinutes={ctx.h.breakMinutes}
-              chefRateEur={chefRateEur}
-              clientRateEur={clientRateEur}
-              adminNotes={ctx.h.adminNotes ?? ""}
-            />
+          {/* Correct approved hours. Fresh after every correction. */}
+          {canCorrect ? (
+            <div>
+              <ApprovedHoursForm
+                key={now.lastCorrectionId}
+                hoursId={id}
+                correctAction={correctHours}
+                basedOn={now.lastCorrectionId}
+                whoHears={whoHears}
+                {...figures}
+              />
+            </div>
           ) : null}
 
           {/* Void (any status except exported/void). */}
-          {canVoid ? <HoursVoidForm hoursId={id} voidAction={voidHours} /> : null}
+          {claim ? (
+            <p className="text-sm text-ink-700">
+              {claimText(claim, ctx)}{" "}
+              {mayOpenInvoice && claim.kind === "invoice" ? (
+                <Link href={`/admin/business/invoices/${claim.invoiceId}`} className="text-burgundy underline">
+                  Open de factuur
+                </Link>
+              ) : null}
+            </p>
+          ) : canVoid ? (
+            <HoursVoidForm hoursId={id} voidAction={voidHours} />
+          ) : null}
         </section>
       ) : (
         <section className="mt-8 rounded-lg border border-ink-200 bg-white p-4 text-sm text-ink-700">
@@ -673,6 +571,44 @@ export default async function AdminHoursDetailPage({
       )}
     </div>
   );
+}
+
+/** The surcharge in the amounts on the page or, before the approval, the one that is still to come. */
+async function surchargeText(now: CurrentHours, open: boolean): Promise<string | null> {
+  const amounts = (chef: number, client: number) => `voor de chef ${formatEuro(chef)}, voor de klant ${formatEuro(client)}`;
+  if (open) {
+    const expected = await berekenToeslagenVoorUren(now);
+    const chef = expected.reduce((sum, t) => sum + t.chefAmountCents, 0);
+    const client = expected.reduce((sum, t) => sum + t.clientAmountCents, 0);
+    if (!chef && !client) return null;
+    return `Bij het goedkeuren komt er met de regels van nu toeslag bij: ${amounts(chef, client)} (${expected.map((t) => `${t.label}, ${t.minuten} min`).join("; ")}).`;
+  }
+  if (!now.chefSurchargeCents && !now.clientSurchargeCents) return null;
+  const inside = `Hierin zit toeslag: ${amounts(now.chefSurchargeCents, now.clientSurchargeCents)}`;
+  if (now.lastCorrectionId) return `${inside}. Bij de correctie is de toeslag opnieuw uitgerekend.`;
+  const stored = (await getToeslagenVoorUren([now.hoursId])).get(now.hoursId) ?? [];
+  return `${inside} (${stored.map((t) => `${t.label}, ${t.minuten} min`).join("; ")}).`;
+}
+
+/** What the client does not pay of the amount on the page, because a credit invoice took it back for good. */
+async function creditedNotes(now: CurrentHours, { creditedForGood }: PaidSoFar): Promise<string[]> {
+  if (creditedForGood) return ["Deze uren zijn definitief gecrediteerd. De klant betaalt ze niet."];
+  const credited = creditedCents(now);
+  if (credited === 0) return [];
+  const notes = [`${creditedText(credited)} De klant betaalt ${formatEuro(now.clientCents - credited)}.`];
+  // First corrected and then credited: the credit invoice took back the whole line, and the correction a part of it.
+  const notWorked = now.workedMinutes === 0;
+  const same = now.lastCorrectionId ? await previewCorrection({ ...now, notWorked }) : null;
+  if (same?.ok && same.preview.chefDeltaCents === 0 && same.preview.clientDeltaCents > 0) {
+    notes.push(
+      `De klant krijgt ${formatEuro(same.preview.clientDeltaCents)} dubbel terug: met een correctie en met een creditfactuur. ${
+        notWorked
+          ? "Zet hieronder het vinkje bij ‘Er is niet gewerkt’ en leg dat nog een keer vast"
+          : "Corrigeer de uren hieronder zonder iets te veranderen"
+      }, dan komt dat bedrag weer op de volgende factuur.`,
+    );
+  }
+  return notes;
 }
 
 function Row({ label, value, bold }: { label: string; value: string; bold?: boolean }) {
@@ -685,22 +621,5 @@ function Row({ label, value, bold }: { label: string; value: string; bold?: bool
         {value}
       </p>
     </div>
-  );
-}
-
-function formatTime(d: Date | string): string {
-  return new Date(d).toLocaleTimeString("nl-NL", {
-    hour: "2-digit",
-    minute: "2-digit",
-  });
-}
-
-/** Date → local wall-clock "YYYY-MM-DDTHH:mm" for a datetime-local input. */
-function toDatetimeLocal(d: Date | string): string {
-  const dt = new Date(d);
-  const pad = (n: number) => String(n).padStart(2, "0");
-  return (
-    `${dt.getFullYear()}-${pad(dt.getMonth() + 1)}-${pad(dt.getDate())}` +
-    `T${pad(dt.getHours())}:${pad(dt.getMinutes())}`
   );
 }

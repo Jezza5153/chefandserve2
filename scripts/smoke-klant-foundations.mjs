@@ -2,6 +2,7 @@
 // client_contacts table, clients address split, against the production DB.
 // Cleans up after itself. Safe to re-run.
 
+import "./lib/test-db.mjs";
 import { config } from "dotenv";
 config({ path: ".env.local" });
 

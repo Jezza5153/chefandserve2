@@ -1,17 +1,17 @@
+-- NOT IN USE ANY MORE: nothing fills or reads this table. A new database does not need it.
+-- On an older one, the nightly clean-up and an erasure still delete from it until it is dropped.
+--
 -- RAG Stage 2 — chunked notes-RAG store (`ai_embeddings`).
 --
 -- INTENTIONALLY manually-written (Drizzle doesn't model pgvector). Pairs with
--- docs/ai/rag-ingestion-contract.md (§Storage shape) + rag-source-catalog.md
--- (§Visibility enum). Apply with:
---   npx tsx --env-file=.env.local scripts/apply-ai-embeddings.mts
--- (or paste into Neon SQL editor). Idempotent: IF NOT EXISTS throughout.
+-- nothing in the code. Was applied with:
+--   the SQL editor of Neon. Idempotent: IF NOT EXISTS throughout.
 --
 -- One row = one redacted, embedded text chunk from an Access-filtered source
 -- (chef/client/shift notes, contact logs). PII is redacted at INDEX time
 -- (src/lib/ai/rag/redact.ts) so the vectors + chunk_text never carry
 -- email/phone/BSN/IBAN/card/DOB. Retrieval filters by the caller's
--- tenant_scope + visibility BEFORE the LLM ever sees a chunk
--- (src/lib/ai/rag/access.ts + retrieve.ts).
+-- tenant_scope + visibility BEFORE the LLM ever sees a chunk.
 --
 -- Soft-supersede on reindex (set superseded_at, never DELETE) — keeps the
 -- audit trail; a retention worker prunes superseded rows >30 days old (future).

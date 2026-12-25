@@ -7,19 +7,21 @@
  *   - Live total worked time + verwachte vergoeding (client-side calc)
  *   - One Submit button. After submit → klant gets email + sees in their portal.
  *
- * Server action `submitHours(formData)` does the trust chain:
- *   - Atomic UPDATE shift_hours WHERE status IN ('draft','client_rejected','admin_rejected')
- *   - Audit
- *   - Enqueue outbox event 'hours.submitted'
- *   - Create notification for klant user
- *   - Send HoursSubmittedKlantEmail + record email message
+ * Hours that nobody sent yet can also go in one tap, "Precies volgens planning": then the chef only
+ * says how long the break was. Both forms send with `submitHours` of `src/lib/domain/hours.ts`.
  */
 
-import { and, eq, inArray } from "drizzle-orm";
+import { and, eq } from "drizzle-orm";
 import Link from "next/link";
 import { notFound, redirect } from "next/navigation";
 
+import { AsPlannedForm, PLANNED_BREAKS } from "./AsPlannedForm";
 import { HoursForm } from "./HoursForm";
+import { readWorkedTime } from "./worked-time";
+import { CallOffice } from "@/components/CallOffice";
+import { fieldClass } from "@/components/forms/Fields";
+import { SubmitButton } from "@/components/forms/SubmitButton";
+import { TypedForm } from "@/components/forms/TypedForm";
 import { db } from "@/lib/db/client";
 import {
   chefs,
@@ -27,230 +29,83 @@ import {
   shiftHourReviews,
   shiftHours,
   shifts,
-  users,
 } from "@/lib/db/schema";
 import { submitClockOutReview } from "@/lib/domain/clock-out-review";
-import { recordAuditFromRequest } from "@/lib/audit";
-import { sendEmail } from "@/lib/email";
-import {
-  createNotification,
-  enqueueIntegrationEvent,
-  recordEmailMessage,
-} from "@/lib/integrations";
-import {
-  computeChefAmountCents,
-  formatWorkedMinutes,
-  humanNextAction,
-  humanStatus,
-} from "@/lib/hours-labels";
-import { recordChefEvent, diffMinutes } from "@/lib/chef-events";
+import { submitHours as sendHours } from "@/lib/domain/hours";
+import { approvedAmountsOf, correctedHoursOf } from "@/lib/domain/hours-corrections";
+import { dutchInputValue, formatDutchDay, formatDutchTime } from "@/lib/dutch-time";
+import { formatEuro } from "@/lib/hours-labels";
 import { getI18n } from "@/lib/i18n/server";
-import { INTL_TAG } from "@/lib/i18n/locales";
+import { fill, INTL_TAG } from "@/lib/i18n/locales";
+import { workedIn } from "@/lib/i18n/in-words";
 import { requireAuth } from "@/lib/permissions";
-
-import { HoursSubmittedKlantEmail } from "@/emails/HoursSubmittedKlantEmail";
 
 export const metadata = { title: "Uren indienen", robots: { index: false } };
 export const dynamic = "force-dynamic";
 
-async function submitHours(formData: FormData) {
-  "use server";
+/** The hours of the chef who is logged in for the shift on the form. Without those there is no form. */
+async function hoursOnForm(formData: FormData) {
   const session = await requireAuth();
   const placementId = String(formData.get("placementId") ?? "");
   if (!placementId) redirect("/chef/hours");
-
-  // Resolve chef by session — auth IS the lookup.
-  const chef = await db.query.chefs.findFirst({
-    where: eq(chefs.userId, session.user.id),
-  });
+  const chef = await db.query.chefs.findFirst({ where: eq(chefs.userId, session.user.id) });
   if (!chef) redirect("/chef");
-
-  // Load the hours row + ownership check.
-  const [existing] = await db
+  const [row] = await db
     .select({
-      id: shiftHours.id,
-      chefId: shiftHours.chefId,
-      shiftId: shiftHours.shiftId,
-      clientId: shiftHours.clientId,
-      status: shiftHours.status,
-      chefRateCents: shiftHours.chefRateCents,
-      clientRateCents: shiftHours.clientRateCents,
-    })
-    .from(shiftHours)
-    .where(eq(shiftHours.placementId, placementId))
-    .limit(1);
-  if (!existing) redirect("/chef/hours");
-  if (existing.chefId !== chef.id) redirect("/chef/hours");
-
-  // Validate inputs.
-  const startedAtStr = String(formData.get("startedAt") ?? "");
-  const endedAtStr = String(formData.get("endedAt") ?? "");
-  const breakMinutesStr = String(formData.get("breakMinutes") ?? "0");
-  const chefNotes = String(formData.get("chefNotes") ?? "").trim() || null;
-
-  const startedAt = new Date(startedAtStr);
-  const endedAt = new Date(endedAtStr);
-  const breakMinutes = Math.max(0, Math.min(480, Number(breakMinutesStr) || 0));
-
-  if (
-    !startedAtStr ||
-    !endedAtStr ||
-    isNaN(startedAt.getTime()) ||
-    isNaN(endedAt.getTime()) ||
-    endedAt <= startedAt
-  ) {
-    redirect(`/chef/hours/${placementId}?error=bad-times`);
-  }
-
-  const totalMinutes = Math.floor(
-    (endedAt.getTime() - startedAt.getTime()) / 60000,
-  );
-  if (breakMinutes >= totalMinutes) {
-    redirect(`/chef/hours/${placementId}?error=break-too-long`);
-  }
-  const workedMinutes = totalMinutes - breakMinutes;
-
-  // Atomic state transition.
-  const updated = await db
-    .update(shiftHours)
-    .set({
-      startedAt,
-      endedAt,
-      breakMinutes,
-      workedMinutes,
-      chefNotes,
-      status: "submitted",
-      submittedAt: new Date(),
-      // Reset rejection timestamps if this is a re-submit after reject
-      clientRejectedAt: null,
-      adminRejectedAt: null,
-      updatedAt: new Date(),
-    })
-    .where(
-      and(
-        eq(shiftHours.id, existing.id),
-        inArray(shiftHours.status, ["draft", "client_rejected", "admin_rejected"]),
-      ),
-    )
-    .returning({ id: shiftHours.id });
-
-  if (updated.length === 0) {
-    redirect(`/chef/hours/${placementId}?error=stale`);
-  }
-
-  await recordAuditFromRequest({
-    userId: session.user.id,
-    action: "shift_hours.submit",
-    resource: "shift_hours",
-    resourceId: existing.id,
-    after: {
-      workedMinutes,
-      breakMinutes,
-      chefRateCents: existing.chefRateCents,
-      via: "chef-portal",
-    },
-  });
-
-  // Outbox event — future Payingit/accounting hooks subscribe to this.
-  await enqueueIntegrationEvent({
-    provider: "internal",
-    eventType: "hours.submitted",
-    entityType: "shift_hours",
-    entityId: existing.id,
-    payload: { placementId, workedMinutes, chefRateCents: existing.chefRateCents },
-    idempotencyKey: `hours.submitted:${existing.id}:${Date.now()}`,
-  });
-
-  // Find klant user + shift info for the email + notification.
-  const [klant] = await db
-    .select({
-      clientUserId: users.id,
-      clientEmail: clients.email,
-      clientName: clients.companyName,
+      startedAt: shiftHours.startedAt,
+      endedAt: shiftHours.endedAt,
+      chefNotes: shiftHours.chefNotes,
       shiftStart: shifts.startsAt,
       shiftEnd: shifts.endsAt,
-      shiftId: shifts.id,
     })
-    .from(clients)
-    .innerJoin(shifts, eq(shifts.id, existing.shiftId))
-    .leftJoin(users, eq(users.id, clients.userId))
-    .where(eq(clients.id, existing.clientId))
+    .from(shiftHours)
+    .innerJoin(shifts, eq(shifts.id, shiftHours.shiftId))
+    .where(and(eq(shiftHours.placementId, placementId), eq(shiftHours.chefId, chef.id)))
     .limit(1);
+  if (!row) redirect("/chef/hours");
+  return { ...row, chefUserId: session.user.id, placementId };
+}
 
-  if (klant?.clientUserId) {
-    await createNotification({
-      userId: klant.clientUserId,
-      type: "hours_to_sign",
-      title: `Uren te ondertekenen — ${chef.fullName}`,
-      body: `Even controleren en akkoord geven.`,
-      actionUrl: `/client/shifts/${klant.shiftId}/hours`,
-      entityType: "shift_hours",
-      entityId: existing.id,
-    });
-  }
+async function submitHours(formData: FormData) {
+  "use server";
+  const { chefUserId, placementId, ...existing } = await hoursOnForm(formData);
+  const start = String(formData.get("startedAt") ?? "");
+  const end = String(formData.get("endedAt") ?? "");
+  const breakMinutes = Math.max(0, Math.min(480, Number(formData.get("breakMinutes")) || 0));
+  const back = (error: string) =>
+    redirect(`/chef/hours/${placementId}?${new URLSearchParams({ error, start, end })}`);
 
-  if (klant?.clientEmail) {
-    const send = await sendEmail({
-      to: klant.clientEmail,
-      subject: `Uren te ondertekenen — ${chef.fullName} op ${new Date(klant.shiftStart).toLocaleDateString("nl-NL", { day: "numeric", month: "long" })}`,
-      react: HoursSubmittedKlantEmail({
-        recipientName: klant.clientName,
-        chefName: chef.fullName,
-        shiftDate: new Date(klant.shiftStart).toLocaleDateString("nl-NL", {
-          weekday: "long",
-          day: "numeric",
-          month: "long",
-        }),
-        scheduledStart: formatTime(klant.shiftStart),
-        scheduledEnd: formatTime(klant.shiftEnd),
-        actualStart: formatTime(startedAt),
-        actualEnd: formatTime(endedAt),
-        breakMinutes,
-        workedHoursLabel: formatWorkedMinutes(workedMinutes),
-        expectedAmountEur:
-          computeChefAmountCents(workedMinutes, existing.chefRateCents) / 100,
-        signUrl: `${process.env.NEXT_PUBLIC_APP_URL ?? ""}/client/shifts/${klant.shiftId}/hours`,
-      }),
-    });
-    if (send.ok) {
-      await recordEmailMessage({
-        providerMessageId: send.id,
-        toEmail: klant.clientEmail,
-        template: "HoursSubmittedKlantEmail",
-        eventKey: "hours_submitted",
-        entityType: "shift_hours",
-        entityId: existing.id,
-        userId: klant.clientUserId ?? undefined,
-      });
-    }
-  }
-
-  // PR-CHEF-5 — structured signal for Maarten/AI (best-effort, never blocks).
-  if (klant) {
-    const submittedNow = new Date();
-    const scheduledMin = Math.round(
-      (new Date(klant.shiftEnd).getTime() - new Date(klant.shiftStart).getTime()) /
-        60000,
-    );
-    await recordChefEvent({
-      chefId: chef.id,
-      eventType: "hours_submitted",
-      entityType: "shift_hours",
-      entityId: existing.id,
-      delayFromShiftEndMin: diffMinutes(new Date(klant.shiftEnd), submittedNow),
-      workedVsScheduledMin: workedMinutes - scheduledMin,
-      payload: { workedMinutes, breakMinutes, chefRateCents: existing.chefRateCents },
-    });
-  }
-
+  const typed = readWorkedTime(start, end, breakMinutes, existing);
+  if (!typed.ok) return back(typed.error);
+  const sent = await sendHours({
+    chefUserId,
+    placementId,
+    startedAt: typed.startedAt,
+    endedAt: typed.endedAt,
+    breakMinutes,
+    notes: String(formData.get("chefNotes") ?? ""),
+  });
+  if (!sent.ok) return back(sent.reason);
   redirect("/chef/hours?ok=submitted");
 }
 
-function formatTime(d: Date | string): string {
-  return new Date(d).toLocaleTimeString("nl-NL", {
-    hour: "2-digit",
-    minute: "2-digit",
+/** The planned times come from the shift, not from the form. The break is the one thing the chef says. */
+async function submitAsPlanned(_previous: string | null, formData: FormData): Promise<null> {
+  "use server";
+  const { chefUserId, placementId, shiftStart, shiftEnd, chefNotes } = await hoursOnForm(formData);
+  const breakMinutes = PLANNED_BREAKS.find((minutes) => String(minutes) === formData.get("breakMinutes"));
+  const back = (error: string) => redirect(`/chef/hours/${placementId}?error=${error}&planned=1`);
+  if (breakMinutes === undefined) return back("no-break");
+  const sent = await sendHours({
+    chefUserId,
+    placementId,
+    startedAt: shiftStart,
+    endedAt: shiftEnd,
+    breakMinutes,
+    notes: chefNotes,
   });
+  if (!sent.ok) return back(sent.reason);
+  redirect("/chef/hours?ok=submitted");
 }
 
 /** CHEF-PR4: capture the 6-question clock-out review (post-shift). */
@@ -264,7 +119,7 @@ async function submitReview(formData: FormData) {
     const v = String(formData.get(k) ?? "");
     return v === "ja" ? true : v === "nee" ? false : null;
   };
-  await submitClockOutReview({
+  const saved = await submitClockOutReview({
     chefId: chef.id,
     placementId,
     answers: {
@@ -276,7 +131,7 @@ async function submitReview(formData: FormData) {
       wouldReturn: tri("wouldReturn"),
     },
   });
-  redirect(`/chef/hours/${placementId}?ok=review`);
+  redirect(`/chef/hours/${placementId}?${saved.ok ? "ok=review" : "error=review"}`);
 }
 
 export default async function ChefHoursFormPage({
@@ -284,7 +139,7 @@ export default async function ChefHoursFormPage({
   searchParams,
 }: {
   params: Promise<{ placementId: string }>;
-  searchParams: Promise<{ error?: string; ok?: string }>;
+  searchParams: Promise<{ error?: string; ok?: string; start?: string; end?: string; planned?: string }>;
 }) {
   const session = await requireAuth();
   const { locale, dict: t } = await getI18n();
@@ -334,14 +189,31 @@ export default async function ChefHoursFormPage({
         ? t.hours.errBreakTooLong
         : sp.error === "stale"
           ? t.hours.errStale
-          : null;
+          : sp.error === "not-ended"
+            ? t.hours.errNotEnded
+            : sp.error === "no-break"
+              ? t.hours.errNoBreak
+              : sp.error === "review"
+                ? t.hours.errReview
+                : null;
+  const asPlanned = row.h.status === "draft" && row.shift.endsAt <= new Date();
+  const errorAsPlanned = asPlanned && sp.planned ? errorMsg : null;
+
+  // How the hours stand. A draft holds the planned times: nobody worked those yet.
+  const corrected = (await correctedHoursOf([row.h.id], "chefCents")).get(row.h.id);
+  const worked = corrected ?? row.h;
+  const pay = corrected
+    ? formatEuro(corrected.chefCents)
+    : row.h.chefRateCents
+      ? formatEuro((await approvedAmountsOf([row.h.id])).get(row.h.id)!.chefCents)
+      : t.hours.rateUnknown;
 
   return (
     <div>
       <div className="mb-4">
         <Link
           href="/chef/hours"
-          className="font-ui text-[11px] uppercase tracking-[0.18em] text-burgundy hover:underline"
+          className="inline-flex min-h-11 items-center font-ui text-[11px] uppercase tracking-[0.18em] text-burgundy hover:underline"
         >
           {t.hours.backLink}
         </Link>
@@ -351,17 +223,17 @@ export default async function ChefHoursFormPage({
         {row.clientName}
       </p>
       <h1 className="mt-2 font-serif text-2xl text-ink-900 md:text-3xl">
-        {t.hours.detailTitle}
+        {isEditable ? t.hours.detailTitle : t.hours.detailTitleDone}
       </h1>
       <p className="mt-2 text-sm text-ink-700">
-        {new Date(row.shift.startsAt).toLocaleDateString(INTL_TAG[locale], {
-          weekday: "long",
-          day: "numeric",
-          month: "long",
-        })}
+        {formatDutchDay(
+          row.shift.startsAt,
+          { weekday: "long", day: "numeric", month: "long" },
+          INTL_TAG[locale],
+        )}
       </p>
       <p className="mt-1 text-sm text-ink-500">
-        {t.hours.scheduledLabel} {formatTime(row.shift.startsAt)} – {formatTime(row.shift.endsAt)}
+        {t.hours.scheduledLabel} {formatDutchTime(row.shift.startsAt)} – {formatDutchTime(row.shift.endsAt)}
       </p>
 
       {/* Rejection callout */}
@@ -389,41 +261,87 @@ export default async function ChefHoursFormPage({
       ) : null}
 
       {!isEditable ? (
-        <div className="mt-8 rounded-lg border border-ink-200 bg-white p-6">
-          <p className="font-ui text-[10px] uppercase tracking-[0.18em] text-burgundy">
-            {t.hours.statusHeading}
-          </p>
-          <p className="mt-2 text-sm text-ink-900">{humanStatus(row.h.status)}</p>
-          <p className="mt-2 text-sm text-ink-700">
-            {humanNextAction(row.h.status, "chef")}
-          </p>
-        </div>
+        <>
+          {errorMsg ? (
+            <p role="alert" className="mt-6 rounded border border-burgundy/30 bg-burgundy/5 px-4 py-2 text-sm text-burgundy">
+              {errorMsg}
+            </p>
+          ) : null}
+          {corrected ? (
+            <div className="mt-6 rounded-lg border border-amber-300 bg-amber-50 p-4 text-sm text-ink-900">
+              <h2 className="font-serif text-lg">{t.hours.corrected.heading}</h2>
+              <p className="mt-1">
+                {t.hours.corrected.body} <CallOffice locale={locale} />
+              </p>
+            </div>
+          ) : null}
+          <div className="mt-8 rounded-lg border border-ink-200 bg-white p-6">
+            <p className="font-ui text-[10px] uppercase tracking-[0.18em] text-burgundy">
+              {t.hours.statusHeading}
+            </p>
+            <p className="mt-2 text-sm text-ink-900">{t.hours.statusWords[row.h.status]}</p>
+            <p className="mt-2 text-sm text-ink-700">
+              {t.hours.nextStep[row.h.status]}
+            </p>
+            {row.h.status === "void" ? null : (
+              <>
+                <p className="mt-4 text-sm text-ink-900">
+                  {t.hours.worked}{" "}
+                  {worked.workedMinutes === 0
+                    ? t.hours.workedNone
+                    : fill(t.hours.workedValue, {
+                        start: formatDutchTime(worked.startedAt),
+                        end: formatDutchTime(worked.endedAt),
+                        break: worked.breakMinutes,
+                        total: workedIn(t, worked.workedMinutes),
+                      })}
+                </p>
+                <p className="mt-1 text-sm text-ink-900">
+                  {t.hours.pay} {pay}
+                </p>
+              </>
+            )}
+          </div>
+        </>
       ) : (
-        <HoursForm
-          placementId={placementId}
-          defaultStart={toDatetimeLocal(row.h.startedAt)}
-          defaultEnd={toDatetimeLocal(row.h.endedAt)}
-          defaultBreakMinutes={row.h.breakMinutes}
-          defaultNotes={row.h.chefNotes ?? ""}
-          chefRateCents={row.h.chefRateCents}
-          submitAction={submitHours}
-          errorMsg={errorMsg}
-        />
+        <>
+          {asPlanned ? (
+            <AsPlannedForm
+              t={t}
+              placementId={placementId}
+              start={row.shift.startsAt}
+              end={row.shift.endsAt}
+              action={submitAsPlanned}
+              errorMsg={errorAsPlanned}
+            />
+          ) : null}
+          <HoursForm
+            placementId={placementId}
+            defaultStart={sp.start ?? dutchInputValue(row.h.startedAt)}
+            defaultEnd={sp.end ?? dutchInputValue(row.h.endedAt)}
+            was={{ startedAt: row.h.startedAt, endedAt: row.h.endedAt }}
+            defaultBreakMinutes={row.h.breakMinutes}
+            defaultNotes={row.h.chefNotes ?? ""}
+            chefRateCents={row.h.chefRateCents}
+            submitAction={submitHours}
+            errorMsg={errorAsPlanned ? null : errorMsg}
+          />
+        </>
       )}
 
       {/* CHEF-PR4: clock-out review — offered once the hours are in */}
       {reviewable &&
         (existingReview || sp.ok === "review" ? (
-          <div className="mt-8 rounded-lg border border-emerald-200 bg-emerald-50 p-4 text-sm text-emerald-800">
+          <p role="status" className="mt-8 rounded-lg border border-emerald-200 bg-emerald-50 p-4 text-sm text-emerald-800">
             {t.hours.reviewThanks}
-          </div>
+          </p>
         ) : (
           <section className="mt-8 rounded-lg border border-ink-200 bg-white p-6">
             <p className="font-ui text-[11px] uppercase tracking-[0.18em] text-burgundy">
               {t.hours.reviewHeading}
             </p>
             <p className="mt-1 text-xs text-ink-500">{t.hours.reviewSubtext}</p>
-            <form action={submitReview} className="mt-4 space-y-4">
+            <TypedForm action={submitReview} className="mt-4 space-y-4">
               <input type="hidden" name="placementId" value={placementId} />
               {(
                 [
@@ -440,7 +358,7 @@ export default async function ChefHoursFormPage({
                     {["ja", "nee"].map((v) => (
                       <label
                         key={v}
-                        className="cursor-pointer rounded-full border border-ink-200 px-3 py-1 text-xs text-ink-700 has-[:checked]:border-burgundy has-[:checked]:bg-burgundy has-[:checked]:text-white"
+                        className="inline-flex min-h-11 min-w-11 cursor-pointer items-center justify-center rounded-full border border-ink-200 px-4 text-sm text-ink-700 has-[:checked]:border-burgundy has-[:checked]:bg-burgundy has-[:checked]:text-white"
                       >
                         <input type="radio" name={key} value={v} className="sr-only" />
                         {v === "ja" ? t.hours.reviewYes : t.hours.reviewNo}
@@ -456,22 +374,18 @@ export default async function ChefHoursFormPage({
                   rows={2}
                   maxLength={1000}
                   placeholder={t.hours.reviewIssuePlaceholder}
-                  className="mt-1 w-full rounded-md border border-ink-200 px-3 py-2 text-sm"
+                  className={`${fieldClass} mt-1`}
                 />
               </label>
-              <button className="rounded-full bg-burgundy px-5 py-2.5 font-ui text-[11px] font-medium uppercase tracking-[0.15em] text-white hover:bg-burgundy/90">
+              <SubmitButton
+                busyText={t.common.busy}
+                className="rounded-full bg-burgundy px-5 py-2.5 font-ui text-[11px] font-medium uppercase tracking-[0.15em] text-white hover:bg-burgundy/90"
+              >
                 {t.hours.reviewSubmit}
-              </button>
-            </form>
+              </SubmitButton>
+            </TypedForm>
           </section>
         ))}
     </div>
   );
-}
-
-function toDatetimeLocal(d: Date | string): string {
-  const dt = typeof d === "string" ? new Date(d) : d;
-  // datetime-local input expects YYYY-MM-DDTHH:mm without seconds or tz
-  const pad = (n: number) => String(n).padStart(2, "0");
-  return `${dt.getFullYear()}-${pad(dt.getMonth() + 1)}-${pad(dt.getDate())}T${pad(dt.getHours())}:${pad(dt.getMinutes())}`;
 }

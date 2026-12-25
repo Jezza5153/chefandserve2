@@ -10,16 +10,18 @@
  * and ADD custom fields in the builder; they cannot delete/retype system fields.
  *
  * Idempotency: deterministic text IDs + onConflictDoNothing on the PK. Re-running
- * never duplicates and never clobbers planner edits made in the builder.
+ * never duplicates and never clobbers planner edits made in the builder: a question or part that
+ * the office removed stays away. To improve a standard text or list of answers, put the old one in
+ * `earlier`: a form that still has exactly that gets the new one.
  */
 
-import { config } from "dotenv";
+import "../../../scripts/lib/ops-db.mjs";
+
+import { and, eq, inArray, isNull } from "drizzle-orm";
 import { drizzle } from "drizzle-orm/neon-http";
 import { neon } from "@neondatabase/serverless";
 
-config({ path: ".env.local" });
-
-import { formFields, formSections, forms } from "./schema";
+import { auditLog, formFields, formSections, forms } from "./schema";
 import type { FieldOption, FieldType, FieldValidation } from "@/lib/forms/types";
 
 type SeedField = {
@@ -34,9 +36,16 @@ type SeedField = {
   options?: FieldOption[];
   validation?: FieldValidation;
   documentType?: string;
+  earlier?: { label?: string; placeholder?: string; options?: FieldOption[] };
 };
 
-type SeedSection = { id: string; title: string; description?: string; fields: SeedField[] };
+type SeedSection = {
+  id: string;
+  title: string;
+  description?: string;
+  fields: SeedField[];
+  earlier?: { title: string };
+};
 
 const FORM = {
   id: "form_chef_onboarding",
@@ -242,6 +251,7 @@ type FormDef = {
   audience: string;
   status: "draft" | "published" | "archived";
   version: number;
+  earlier?: { description: string };
 };
 
 /** Stage-1: the SHORT public apply form. Fully admin-editable (custom fields).
@@ -308,16 +318,35 @@ const CLIENT_REQUEST_FORM: FormDef = {
   slug: "client-request",
   title: "Horecapersoneel aanvragen",
   description:
-    "Laat weten wat je zoekt — we koppelen je binnen 4 werkuren aan de juiste chefs, koks of bediening.",
+    "Laat weten wie u zoekt. Maarten of Gina kijkt er binnen 4 werkuren naar en neemt contact met u op.",
   audience: "client",
   status: "published",
   version: 1,
+  earlier: {
+    description:
+      "Laat weten wat je zoekt — we koppelen je binnen 4 werkuren aan de juiste chefs, koks of bediening.",
+  },
 };
+
+/** Answers to "Wat zoekt u?": a role of `vakniveauEnum`, or a word that `requestRoleLabel` knows. */
+const ROLE_SOUGHT: FieldOption[] = [
+  { value: "chef", label: "Chef / kok" },
+  { value: "sous_chef", label: "Sous-chef" },
+  { value: "chef_de_partie", label: "Chef de partie" },
+  { value: "commis", label: "Commis" },
+  { value: "keukenhulp", label: "Keukenhulp" },
+  { value: "bediening", label: "Bediening / service" },
+  { value: "host", label: "Host(ess)" },
+  { value: "runner", label: "Runner" },
+  { value: "recruitment", label: "Werving & selectie" },
+  { value: "anders", label: "Anders / weet ik nog niet" },
+];
 
 const CLIENT_REQUEST_SECTIONS: SeedSection[] = [
   {
     id: "sec_cr_1",
-    title: "Jouw aanvraag",
+    title: "Uw aanvraag",
+    earlier: { title: "Jouw aanvraag" },
     fields: [
       { key: "full_name", type: "text", label: "Naam", required: true },
       { key: "company", type: "text", label: "Bedrijf / locatie", required: true },
@@ -327,18 +356,13 @@ const CLIENT_REQUEST_SECTIONS: SeedSection[] = [
       {
         key: "role_sought",
         type: "select",
-        label: "Wat zoek je?",
+        label: "Wat zoekt u?",
+        earlier: {
+          label: "Wat zoek je?",
+          options: ROLE_SOUGHT.filter((o) => o.value !== "keukenhulp" && o.value !== "host"),
+        },
         required: true,
-        options: [
-          { value: "chef", label: "Chef / kok" },
-          { value: "sous_chef", label: "Sous-chef" },
-          { value: "chef_de_partie", label: "Chef de partie" },
-          { value: "commis", label: "Commis" },
-          { value: "bediening", label: "Bediening / service" },
-          { value: "runner", label: "Runner" },
-          { value: "recruitment", label: "Werving & selectie" },
-          { value: "anders", label: "Anders / weet ik nog niet" },
-        ],
+        options: ROLE_SOUGHT,
       },
       {
         key: "segment",
@@ -353,7 +377,13 @@ const CLIENT_REQUEST_SECTIONS: SeedSection[] = [
           { value: "corporate", label: "Corporate / bedrijfsrestaurant" },
         ],
       },
-      { key: "date_needed", type: "date", label: "Wanneer heb je iemand nodig?" },
+      {
+        key: "date_needed",
+        type: "date",
+        label: "Wanneer heeft u iemand nodig?",
+        validation: { notPast: true },
+        earlier: { label: "Wanneer heb je iemand nodig?" },
+      },
       {
         key: "headcount",
         type: "number",
@@ -364,7 +394,10 @@ const CLIENT_REQUEST_SECTIONS: SeedSection[] = [
         key: "message",
         type: "textarea",
         label: "Toelichting",
-        placeholder: "Vertel kort wat je zoekt, voor welke dagen/uren, en eventuele wensen.",
+        placeholder: "Vertel kort wat u zoekt, voor welke dagen/uren, en eventuele wensen.",
+        earlier: {
+          placeholder: "Vertel kort wat je zoekt, voor welke dagen/uren, en eventuele wensen.",
+        },
       },
     ],
   },
@@ -549,9 +582,26 @@ async function seedFormDef(
       version: def.version,
     })
     .onConflictDoNothing({ target: forms.id });
+  if (def.earlier) {
+    await dbClient
+      .update(forms)
+      .set({ description: def.description })
+      .where(and(eq(forms.id, def.id), eq(forms.description, def.earlier.description)));
+  }
+
+  const removals = await dbClient
+    .select({ id: auditLog.resourceId })
+    .from(auditLog)
+    .where(inArray(auditLog.action, ["forms.field_deleted", "forms.section_deleted"]));
+  const removed = new Set(removals.map((r) => r.id));
+  // Removed once and there again: a seed before this rule put it back. It is in use, so keep it up to date.
+  const partsNow = await dbClient.select({ id: formSections.id }).from(formSections).where(eq(formSections.formId, def.id));
+  const questionsNow = await dbClient.select({ id: formFields.id }).from(formFields).where(eq(formFields.formId, def.id));
+  for (const { id } of [...partsNow, ...questionsNow]) removed.delete(id);
 
   let sectionOrder = 0;
   for (const section of sections) {
+    if (removed.has(section.id)) continue;
     await dbClient
       .insert(formSections)
       .values({
@@ -562,13 +612,21 @@ async function seedFormDef(
         sortOrder: sectionOrder++,
       })
       .onConflictDoNothing({ target: formSections.id });
+    if (section.earlier) {
+      await dbClient
+        .update(formSections)
+        .set({ title: section.title })
+        .where(and(eq(formSections.id, section.id), eq(formSections.title, section.earlier.title)));
+    }
 
     let fieldOrder = 0;
     for (const f of section.fields) {
+      const id = `fld_${def.idPrefix}_${f.key}`;
+      if (removed.has(id)) continue;
       await dbClient
         .insert(formFields)
         .values({
-          id: `fld_${def.idPrefix}_${f.key}`,
+          id,
           formId: def.id,
           sectionId: section.id,
           kind,
@@ -587,6 +645,31 @@ async function seedFormDef(
           documentType: (f.documentType ?? null) as never,
         })
         .onConflictDoNothing({ target: formFields.id });
+      for (const text of ["label", "placeholder"] as const) {
+        const old = f.earlier?.[text];
+        if (!old) continue;
+        await dbClient
+          .update(formFields)
+          .set({ [text]: f[text] })
+          .where(and(eq(formFields.id, id), eq(formFields[text], old)));
+      }
+      if (f.options && f.earlier?.options) {
+        const standard = await dbClient
+          .update(formFields)
+          .set({ options: f.options })
+          .where(and(eq(formFields.id, id), inArray(formFields.options, [f.options, f.earlier.options])))
+          .returning({ id: formFields.id });
+        if (standard.length === 0) {
+          console.log(`• ${def.slug}: the office changed the answers to "${f.label}", so they stay as they are.`);
+        }
+      }
+      // The builder cannot set a rule, so a field without one is from before the rule existed.
+      if (f.validation) {
+        await dbClient
+          .update(formFields)
+          .set({ validation: f.validation })
+          .where(and(eq(formFields.id, id), isNull(formFields.validation)));
+      }
     }
   }
 }

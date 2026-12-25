@@ -11,11 +11,14 @@
  * permission changes take effect immediately (paired with permissionsVersion).
  */
 
+import { headers } from "next/headers";
 import { redirect } from "next/navigation";
 import { cache } from "react";
 import { eq, inArray } from "drizzle-orm";
 
 import { auth } from "@/lib/auth";
+import { setupComplete } from "@/lib/auth-guard";
+import { consentMissing } from "@/lib/consent";
 import { db } from "@/lib/db/client";
 import { permissions, rolePermissions, roles, userPermissions } from "@/lib/db/schema";
 import { CATALOG } from "@/lib/rbac/catalog";
@@ -56,18 +59,53 @@ export function hasRole(
 }
 
 /**
+ * The login check, once per page view: the layout, the page and its parts all ask. React's
+ * `cache()` lives as long as one render on the server. A next request, an action and an API route
+ * always check again.
+ */
+export const loggedIn = cache(() => auth());
+
+/** The person whose pages these are, and whether they still have to agree to the privacy text. */
+const currentPerson = cache(async () => {
+  const real = await loggedIn();
+  if (!real?.user) return null;
+  // Phase B: overlay impersonation (no-op unless a super_admin is actively
+  // impersonating). Safe fallback to `real` on any failure.
+  const session = (await applyImpersonation(real)) ?? real;
+  return { session, mustAgree: await consentMissing(session.user) };
+});
+
+/**
  * Server helper — get the current session or redirect to /login.
  * Use in any server component that requires auth.
  */
 export async function requireAuth(nextPath = "/admin"): Promise<Session> {
-  const real = await auth();
-  if (!real?.user) {
-    redirect(`/login?next=${encodeURIComponent(nextPath)}`);
+  const person = await currentPerson();
+  if (!person) redirect(`/login?next=${encodeURIComponent(nextPath)}`);
+  if (person.mustAgree) await toPrivacyPage(person.session);
+  return person.session;
+}
+
+/**
+ * With AVG_CONSENT_ENFORCED on, a chef or klant who has not agreed yet can only use
+ * the privacy page of the portal; the layout asks for the agreement there. Logging
+ * out and stopping "Bekijk als" do not come through here, so they always work.
+ */
+async function toPrivacyPage(session: Session): Promise<void> {
+  const privacyPage = `/${session.user.kind}/privacy`;
+  const path = (await headers()).get("x-cs-pathname"); // set by the middleware
+  if (path === privacyPage) return;
+  redirect(path ? `${privacyPage}?next=${encodeURIComponent(path)}` : privacyPage);
+}
+
+/**
+ * Colleagues first set a password and 2FA, on pages that only ask for `requireAuth`.
+ * Under "Bekijk als" the real person has done that, not necessarily the other one.
+ */
+function requireSetup(session: Session): void {
+  if (!session.user.impersonator && !setupComplete(session.user)) {
+    redirect("/admin/account/setup");
   }
-  // Phase B: overlay impersonation (no-op unless a super_admin is actively
-  // impersonating). Safe fallback to `real` on any failure.
-  const session = await applyImpersonation(real);
-  return session ?? real;
 }
 
 /**
@@ -85,6 +123,7 @@ export async function requireRole(
   options: { strict?: boolean } = {},
 ): Promise<Session> {
   const session = await requireAuth(nextPath);
+  requireSetup(session);
   const allowed =
     hasRole(session, required) ||
     (!options.strict && hasRole(session, "super_admin"));
@@ -105,6 +144,7 @@ export async function requireAnyRole(
   options: { strict?: boolean } = {},
 ): Promise<Session> {
   const session = await requireAuth(nextPath);
+  requireSetup(session);
   const allowed =
     hasRole(session, ...required) ||
     (!options.strict && hasRole(session, "super_admin"));
@@ -129,50 +169,10 @@ export async function requirePermission(
   nextPath = "/admin",
 ): Promise<Session> {
   const session = await requireAuth(nextPath);
+  requireSetup(session);
   if (hasRole(session, "super_admin")) return session; // bypass — holds all
   if (await hasPermission(session, resource, action)) return session;
   redirect(defaultLandingFor(session.user.roles));
-}
-
-/**
- * Fence 4 — assert that an internal user has completed the setup wizard
- * before allowing a server action / API route to proceed.
- *
- * Middleware already redirects pages, but server actions and API routes
- * bypass page render entirely. Call this at the top of any admin-only
- * server action that mutates state.
- *
- * Behavior:
- *   - Non-internal users → pass-through (chefs/clients have no wizard).
- *   - Internal user with hasPassword + totpEnabled → pass-through.
- *   - Internal user missing either → throws an Error that the caller
- *     should redirect on, AND writes auth.setup_incomplete_blocked audit.
- *
- * Throws so callers can use it as a guard at the top of an action.
- */
-export async function assertSetupComplete(session: Session): Promise<void> {
-  if (session.user.kind !== "internal") return;
-  if (session.user.hasPassword && session.user.totpEnabled) return;
-
-  // Block + audit. Importing db here would create a circular dep, so we
-  // use a lazy import.
-  const { db } = await import("@/lib/db/client");
-  const { auditLog } = await import("@/lib/db/schema");
-  await db
-    .insert(auditLog)
-    .values({
-      userId: session.user.id,
-      action: "auth.setup_incomplete_blocked",
-      resource: "users",
-      resourceId: session.user.id,
-      after: {
-        hasPassword: session.user.hasPassword,
-        totpEnabled: session.user.totpEnabled,
-      },
-    })
-    .catch(() => {});
-
-  throw new Error("SETUP_INCOMPLETE");
 }
 
 /**
@@ -190,23 +190,26 @@ export async function computeEffectivePermissionSet(
   roleKeys: string[],
 ): Promise<Set<string>> {
   const set = new Set<string>();
-  if (roleKeys.length > 0) {
-    const rolePerms = await db
-      .select({ resource: permissions.resource, action: permissions.action })
-      .from(permissions)
-      .innerJoin(rolePermissions, eq(rolePermissions.permissionId, permissions.id))
-      .innerJoin(roles, eq(roles.id, rolePermissions.roleId))
-      .where(inArray(roles.key, roleKeys));
-    for (const p of rolePerms) set.add(`${p.resource}.${p.action}`);
-  }
-  const overrides = await db
-    .select({
-      resource: userPermissions.resource,
-      action: userPermissions.action,
-      effect: userPermissions.effect,
-    })
-    .from(userPermissions)
-    .where(eq(userPermissions.userId, userId));
+  // Side by side: this stands in front of every page of the office.
+  const [rolePerms, overrides] = await Promise.all([
+    roleKeys.length > 0
+      ? db
+          .select({ resource: permissions.resource, action: permissions.action })
+          .from(permissions)
+          .innerJoin(rolePermissions, eq(rolePermissions.permissionId, permissions.id))
+          .innerJoin(roles, eq(roles.id, rolePermissions.roleId))
+          .where(inArray(roles.key, roleKeys))
+      : [],
+    db
+      .select({
+        resource: userPermissions.resource,
+        action: userPermissions.action,
+        effect: userPermissions.effect,
+      })
+      .from(userPermissions)
+      .where(eq(userPermissions.userId, userId)),
+  ]);
+  for (const p of rolePerms) set.add(`${p.resource}.${p.action}`);
   for (const o of overrides) {
     const key = `${o.resource}.${o.action}`;
     if (o.effect === "grant") set.add(key);

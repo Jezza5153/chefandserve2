@@ -9,6 +9,7 @@
  * Imports the real tool chain (loads env.ts), so pass --env-file:
  *   npx tsx --env-file=.env.local scripts/smoke-ai-safety.mts
  */
+import "./lib/test-db.mjs";
 import type { AiActor, AiAuditEvent, ToolContext } from "@/lib/ai/types";
 
 const { buildRegistry } = await import("@/lib/ai/tools/index");
@@ -66,8 +67,6 @@ const SAMPLE: Record<string, unknown> = {
   "clients.reachability": { clientId: "x" },
   "clients.shift_templates": { clientId: "x" },
   "shifts.suggest_chefs": { shiftId: "x" },
-  "chefs.semantic_search": { query: "test" },
-  "clients.semantic_search": { query: "test" },
   "shifts.margin": { shiftId: "x" },
   "contacts.timeline": { targetType: "chef", targetId: "x" },
   "knowledge.search": { query: "test" },
@@ -87,8 +86,6 @@ const SAMPLE: Record<string, unknown> = {
   "chefs.pending_cv_suggestions": { chefId: "x" },
   "shifts.interested_chefs": { shiftId: "x" },
   "board.recent": {},
-  "inboxes.grant_access": { inboxId: "x", userEmail: "test@example.nl" },
-  "inboxes.revoke_access": { inboxId: "x", userEmail: "test@example.nl" },
   "shifts.create": {
     clientId: "x",
     startsAt: "2026-07-01T10:00:00Z",

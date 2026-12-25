@@ -7,56 +7,40 @@
  *   - On every JWT use we re-check permissionsVersion against DB to invalidate
  *     stale tokens after role changes (no waiting for token expiry)
  *   - signIn event writes to audit_log
+ *
+ * The decisions themselves live in `auth-guard.ts`.
  */
 
 import { DrizzleAdapter } from "@auth/drizzle-adapter";
-import { eq } from "drizzle-orm";
-import NextAuth from "next-auth";
+import NextAuth, { CredentialsSignin } from "next-auth";
 import type { NextAuthConfig } from "next-auth";
 import Credentials from "next-auth/providers/credentials";
-import { Resend } from "resend";
 
+import {
+  loadUserWithRoles,
+  mayGetLoginMail,
+  passwordLogin,
+  recheckToken,
+  setupComplete,
+} from "@/lib/auth-guard";
 import { db } from "@/lib/db/client";
 import {
   authAccounts,
   authSessions,
   authVerificationTokens,
   auditLog,
-  roles,
-  userRoles,
   users,
 } from "@/lib/db/schema";
 import { env } from "@/lib/env";
-import { verifyPassword } from "@/lib/passwords";
-import { verifyAndConsume } from "@/lib/recovery-codes";
-import { decryptSecret, verifyCode } from "@/lib/totp";
+import { sendLoginMail } from "@/lib/login-mail";
+import { extractClientIp } from "@/lib/rate-limit";
 
-import { MagicLinkEmail } from "@/emails/MagicLinkEmail";
-
-const resend = new Resend(env.RESEND_API_KEY);
-
-/* ---------- helpers --------------------------------------------------- */
-
-async function loadUserWithRoles(email: string) {
-  const lowered = email.trim().toLowerCase();
-  const [user] = await db
-    .select()
-    .from(users)
-    .where(eq(users.email, lowered))
-    .limit(1);
-
-  if (!user) return null;
-
-  const roleRows = await db
-    .select({ key: roles.key })
-    .from(userRoles)
-    .innerJoin(roles, eq(roles.id, userRoles.roleId))
-    .where(eq(userRoles.userId, user.id));
-
-  return {
-    ...user,
-    roles: roleRows.map((r) => r.key),
-  };
+/** Too many tries. `code` tells the login page how long to wait. */
+class LoginPaused extends CredentialsSignin {
+  constructor(retryAfterSec: number) {
+    super();
+    this.code = `wait-${retryAfterSec}`;
+  }
 }
 
 /* ---------- config ---------------------------------------------------- */
@@ -75,60 +59,16 @@ export const authConfig: NextAuthConfig = {
         password: { label: "Password", type: "password" },
         totp: { label: "2FA code", type: "text" },
       },
-      authorize: async (credentials) => {
-        const email = String(credentials?.email ?? "").trim().toLowerCase();
-        const password = String(credentials?.password ?? "");
-        const totpRaw = String(credentials?.totp ?? "").trim();
-
-        if (!email || !password || !totpRaw) return null;
-
-        const dbUser = await loadUserWithRoles(email);
-        if (!dbUser) return null;
-        if (dbUser.status !== "active") return null;
-        if (!dbUser.passwordHash || !dbUser.totpSecretEncrypted) return null;
-
-        // 1. Verify password (bcrypt, constant-time-ish)
-        const pwOk = await verifyPassword(password, dbUser.passwordHash);
-        if (!pwOk) return null;
-
-        // 2. Verify TOTP. Try numeric code first, fall back to recovery code.
-        let totpOk = false;
-        let factorType: "totp" | "recovery" = "totp";
-        const cleaned = totpRaw.replace(/\s+/g, "");
-        if (/^\d{6}$/.test(cleaned)) {
-          try {
-            const secret = await decryptSecret(dbUser.totpSecretEncrypted);
-            totpOk = verifyCode(secret, cleaned);
-          } catch {
-            totpOk = false;
-          }
-        }
-        if (!totpOk) {
-          // Recovery code path — atomic single-use consume
-          totpOk = await verifyAndConsume(dbUser.id, totpRaw);
-          if (totpOk) factorType = "recovery";
-        }
-        if (!totpOk) return null;
-
-        // Audit (best-effort) — record the factor so a recovery-code login (the
-        // "lost authenticator" escape hatch) is visible in the trail, matching
-        // what /verify-2fa records.
-        await db
-          .insert(auditLog)
-          .values({
-            userId: dbUser.id,
-            action: "auth.password_signin",
-            resource: "users",
-            resourceId: dbUser.id,
-            after: { factorType },
-          })
-          .catch(() => {});
-
-        return {
-          id: dbUser.id,
-          email: dbUser.email,
-          name: dbUser.name ?? null,
-        };
+      authorize: async (credentials, request) => {
+        const result = await passwordLogin({
+          email: String(credentials?.email ?? ""),
+          password: String(credentials?.password ?? ""),
+          code: String(credentials?.totp ?? "").trim(),
+          address: extractClientIp(request.headers),
+        });
+        if (result.ok) return result.user;
+        if (result.retryAfterSec) throw new LoginPaused(result.retryAfterSec);
+        return null;
       },
     }),
     {
@@ -137,36 +77,8 @@ export const authConfig: NextAuthConfig = {
       type: "email",
       maxAge: 60 * 15, // 15-minute token lifetime
       from: env.RESEND_FROM_EMAIL,
-      sendVerificationRequest: async ({ identifier, url }) => {
-        // Pre-send gate: only send if the address belongs to an active
-        // seeded user. Prevents (a) leaking which emails exist via
-        // delivery vs no-delivery, and (b) burning Resend quota on spam.
-        // The token is still saved in DB by the adapter — that's fine,
-        // it's useless without the email link, and signIn callback would
-        // reject it anyway.
-        const dbUser = await loadUserWithRoles(identifier);
-        if (!dbUser || dbUser.status !== "active") {
-          // Silent skip — DO NOT throw. Caller still gets a clean redirect
-          // to /verify, so the UI feedback is identical for known vs unknown
-          // emails (no enumeration).
-          return;
-        }
-
-        const result = await resend.emails.send({
-          from: env.RESEND_FROM_EMAIL,
-          to: identifier,
-          subject: "Je inloglink voor Chef & Serve",
-          react: MagicLinkEmail({
-            url,
-            recipientEmail: identifier,
-          }),
-        });
-        if (result.error) {
-          throw new Error(
-            `Resend failed to send magic link: ${result.error.message}`,
-          );
-        }
-      },
+      // Only reached for an address that may log in: see the signIn callback.
+      sendVerificationRequest: sendLoginMail,
     },
   ],
 
@@ -190,15 +102,22 @@ export const authConfig: NextAuthConfig = {
 
   callbacks: {
     /**
-     * Gatekeeper. Auth.js calls this AFTER the user clicks the magic link
-     * and the email is verified, but BEFORE we issue a session. Returning
-     * false aborts the sign-in.
+     * Gatekeeper. Auth.js calls this twice for a magic link: when the link is
+     * asked for, and AFTER the user clicks it but BEFORE we issue a session.
+     * Returning false aborts the sign-in; a string only sends the visitor there.
      *
-     * Rule: only seeded `internal` users with status='active' may log in.
-     * Unknown emails and 'invited'/'disabled' users are rejected.
+     * Rule: only known users with status='active' may log in. Unknown emails and
+     * 'invited'/'disabled' users are rejected. When asking for a link that must not
+     * show, so they go where Auth.js sends everybody else: "check your e-mail".
      */
-    async signIn({ user }) {
+    async signIn({ user, email }) {
       if (!user.email) return false;
+      if (email?.verificationRequest) {
+        return (
+          (await mayGetLoginMail(user.email)) ||
+          "/api/auth/verify-request?provider=resend&type=email"
+        );
+      }
       const dbUser = await loadUserWithRoles(user.email);
       if (!dbUser) return false; // unknown email — block, no auto-create
       if (dbUser.status !== "active") return false; // invited/disabled — block
@@ -234,49 +153,7 @@ export const authConfig: NextAuthConfig = {
         return token;
       }
 
-      // Existing JWT — verify it's still valid by checking permissionsVersion
-      if (token.userId && typeof token.userId === "string") {
-        const [current] = await db
-          .select({
-            permissionsVersion: users.permissionsVersion,
-            status: users.status,
-            totpEnabled: users.totpEnabled,
-            passwordHash: users.passwordHash,
-            totpEnrolledAt: users.totpEnrolledAt,
-          })
-          .from(users)
-          .where(eq(users.id, token.userId))
-          .limit(1);
-
-        // User gone, disabled, or permissions changed → invalidate token
-        if (
-          !current ||
-          current.status !== "active" ||
-          current.permissionsVersion !== token.permissionsVersion
-        ) {
-          return null; // forces re-login
-        }
-        // Keep the gate flags fresh on every JWT read so setup-completion
-        // and 2FA toggles reflect without waiting for a permissionsVersion bump.
-        token.totpEnabled = Boolean(current.totpEnabled);
-        token.hasPassword = Boolean(current.passwordHash);
-        token.totpEnrolledAtMs = current.totpEnrolledAt
-          ? new Date(current.totpEnrolledAt).getTime()
-          : null;
-      }
-
-      // refresh user data periodically
-      if (trigger === "update" && token.email && typeof token.email === "string") {
-        const refreshed = await loadUserWithRoles(token.email);
-        if (refreshed) {
-          token.roles = refreshed.roles;
-          token.permissionsVersion = refreshed.permissionsVersion;
-          token.totpEnabled = Boolean(refreshed.totpEnabled);
-          token.hasPassword = Boolean(refreshed.passwordHash);
-        }
-      }
-
-      return token;
+      return recheckToken(token, trigger === "update");
     },
 
     /**
@@ -307,6 +184,9 @@ export const authConfig: NextAuthConfig = {
             : null;
         session.user.loginMethod =
           typeof token.loginMethod === "string" ? token.loginMethod : null;
+        // No rights at all before the setup is done. This also covers API routes,
+        // which the middleware does not see.
+        if (!setupComplete(session.user)) session.user.roles = [];
       }
       return session;
     },

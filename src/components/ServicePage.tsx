@@ -1,23 +1,19 @@
 import { ClosingCTA } from "@/components/ClosingCTA";
 import { FAQAccordion } from "@/components/FAQAccordion";
+import { IntakeButton } from "@/components/forms/IntakeCta";
 import { JsonLd } from "@/components/JsonLd";
 import { PageHero, SectionLabel } from "@/components/PageHero";
 import { PricingTiles, type ServiceOffer as PricingOffer } from "@/components/PricingTiles";
 import { TrustBanner } from "@/components/TrustBanner";
 import type { FAQ } from "@/lib/faqs";
-import {
-  breadcrumbNode,
-  buildGraph,
-  faqPageNode,
-  serviceNode,
-  webpageNode,
-} from "@/lib/schema";
+import { serviceNode } from "@/lib/jsonld";
+import { breadcrumbNode, buildGraph, faqPageNode, webpageNode } from "@/lib/schema";
 import { site } from "@/lib/site";
 
 export type ServiceOffer = PricingOffer;
 
 export type ServicePageData = {
-  slug: string;
+  slug: string; // Address without slashes
   title: string; // Full h1
   description: string; // Meta description + intro paragraph (lead)
   intro: React.ReactNode; // Lead paragraph (HTML — can include <strong>)
@@ -25,21 +21,25 @@ export type ServicePageData = {
   body: React.ReactNode; // Main page body (h2/h3/p/ul/ol/table)
   faqs?: FAQ[];
   faqHeading?: string;
+  /** Price tiles. "vanaf" and "excl. btw" are added; without a price the tile shows the name only */
   offers?: ServiceOffer[];
+  /** Own words above the request form at the end; the standard text says how fast we answer */
   cta?: {
-    heading: string;
-    body: string;
+    heading?: string;
+    body?: string;
   };
-  /** Optional pillar link to inject above the FAQ */
-  pillarLink?: React.ReactNode;
   /** Optional hero image override (defaults to service-werving.jpg) */
   heroImage?: string;
   /** Optional eyebrow (defaults to a contextual label derived from breadcrumbLabel) */
   heroEyebrow?: string;
 };
 
+/**
+ * A page about one service or city, for clients. The button to the request form comes by itself,
+ * in the hero and at the end, just like the structured data.
+ */
 export function ServicePage({ data }: { data: ServicePageData }) {
-  const url = `${site.url}/${data.slug}/`;
+  const url = `${site.url}/${data.slug}`;
   const heroImage = data.heroImage ?? "/images/service-werving.jpg";
   const heroEyebrow = data.heroEyebrow ?? "Premium hospitality staffing";
 
@@ -52,6 +52,7 @@ export function ServicePage({ data }: { data: ServicePageData }) {
     serviceNode({
       url,
       name: data.title,
+      type: data.breadcrumbLabel,
       description: data.description,
       offers: data.offers,
     }),
@@ -73,7 +74,9 @@ export function ServicePage({ data }: { data: ServicePageData }) {
         image={heroImage}
         imageAlt={data.breadcrumbLabel}
         size="compact"
-      />
+      >
+        <IntakeButton light />
+      </PageHero>
 
       {/* Body content */}
       <section className="bg-white py-20 md:py-24">
@@ -84,10 +87,6 @@ export function ServicePage({ data }: { data: ServicePageData }) {
             <div className="prose-cs">{data.intro}</div>
             <div className="prose-cs mt-8">{data.body}</div>
           </div>
-
-          {data.pillarLink && (
-            <div className="mx-auto mt-12 max-w-3xl">{data.pillarLink}</div>
-          )}
         </div>
       </section>
 
@@ -116,38 +115,8 @@ export function ServicePage({ data }: { data: ServicePageData }) {
       {/* Closing CTA */}
       <ClosingCTA
         heading={data.cta?.heading ?? "Klaar om in te huren?"}
-        body={
-          data.cta?.body ??
-          "Stuur een mail of bel direct. Wij nemen binnen een uur contact op voor een korte briefing."
-        }
+        body={data.cta?.body}
       />
     </>
-  );
-}
-
-/** Helper: standard "Lees ook" pillar link blocks for service pages */
-import { PillarLinkBlock, InlineLink } from "@/components/PillarLinkBlock";
-
-export function HotelPillarLink() {
-  return (
-    <PillarLinkBlock>
-      Specifiek voor hotels: lees onze complete gids over{" "}
-      <InlineLink href="/chef-inhuren-hotel-amsterdam/">
-        chef inhuren voor uw hotel in Amsterdam
-      </InlineLink>{" "}
-      — met payroll-only model, Wet DBA 2026 compliant, inclusief transparante
-      tarieven per rol.
-    </PillarLinkBlock>
-  );
-}
-
-export function PayrollPillarLink() {
-  return (
-    <PillarLinkBlock variant="burgundy">
-      Specifiek voor koks via payroll: onze{" "}
-      <InlineLink href="/payroll-chef-inhuren/">payroll chef inhuren gids</InlineLink>{" "}
-      behandelt het waarom, hoe en wat-het-kost voor compliant kok-inzet in
-      Amsterdam.
-    </PillarLinkBlock>
   );
 }

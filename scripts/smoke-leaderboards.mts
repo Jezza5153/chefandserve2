@@ -8,6 +8,7 @@
  * scale; small seeded data won't trigger an index scan, so EXPLAIN is logged, not
  * asserted). Seeds snapshot rows directly; self-cleaning.
  */
+import "./lib/test-db.mjs";
 import { config } from "dotenv";
 config({ path: ".env.local" });
 

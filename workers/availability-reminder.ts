@@ -5,7 +5,7 @@
  *
  * GATED (PR-SET-1 style): OFF unless business_settings['availability_reminders'].enabled
  * is true; AVAILABILITY_REMINDERS_ENABLED="false" is an ops hard kill-switch. Default OFF
- * (no flag row → disabled), so deploying this is a no-op until Maarten flips it on.
+ * (no flag row → disabled), so deploying this is a no-op until the owner flips it on.
  *
  * Idempotent: skips any chef who already got an 'availability_reminder' notification in the
  * last 6 days, so a re-run (or a Thursday firing + a manual run) never double-sends within a
@@ -92,6 +92,7 @@ async function main() {
   }
 
   log(`availability-reminder: done — ${sent} sent, ${failed} failed`);
+  if (failed > 0 && sent === 0) throw new Error("geen enkele mail kon weg");
 }
 
 main()

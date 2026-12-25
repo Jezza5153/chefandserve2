@@ -8,7 +8,6 @@
     "supervisor": "tsx supervisor.ts",
     "weekly-digest": "tsx weekly-digest.ts",
     "payingit-sync": "tsx payingit-sync.ts",
-    "embedding-refresh": "tsx embedding-refresh.ts",
     "error-digest": "tsx error-digest.ts"
   },
   "dependencies": {

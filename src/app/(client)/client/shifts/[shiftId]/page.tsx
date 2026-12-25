@@ -7,7 +7,7 @@
  *   3. Chefs voor deze shift (proposed/confirmed/cancelled cards)
  *   4. Uren (link + status)
  *   5. Feedback (link when applicable)
- *   6. Acties (Wijziging / Annulering aanvragen — always available)
+ *   6. Acties (Wijziging / Annulering aanvragen, until the shift begins)
  *   7. Berichten (client_visible placement_comments)
  *
  * PR-KLANT-0 ships the skeleton + real status/chefs/hours/comments. The
@@ -17,6 +17,7 @@
  */
 
 import { and, desc, eq, gte, inArray, isNotNull, isNull } from "drizzle-orm";
+import { revalidatePath } from "next/cache";
 import Link from "next/link";
 import { notFound, redirect } from "next/navigation";
 
@@ -24,28 +25,41 @@ import { ChangeRequestModal } from "./ChangeRequestModal";
 import { CancelRequestModal } from "./CancelRequestModal";
 import { ChefAvatar } from "./ChefAvatar";
 import { ChefFeedbackForm } from "./ChefFeedbackForm";
+import { CallOffice } from "@/components/CallOffice";
+import { SubmitButton } from "@/components/forms/SubmitButton";
 import { WhatHappensNext } from "@/components/client/WhatHappensNext";
 import { db } from "@/lib/db/client";
 import { recordAuditFromRequest } from "@/lib/audit";
 import {
   chefDocuments,
-  chefs,
   clients,
   clientShiftChangeRequests,
   placements,
   ratings,
-  shiftHours,
   shifts,
 } from "@/lib/db/schema";
-import { actionAllowed, getClientShiftLabel } from "@/lib/client-shift-labels";
-import { formatChefRole } from "@/lib/labels";
+import { actionAllowed, clientShiftStatus } from "@/lib/client-shift-labels";
+import { COMPANY_RULES } from "@/lib/company-rules";
+import { formatDutchDay, formatDutchRange } from "@/lib/dutch-time";
+import { formatChefRole, formatSegment } from "@/lib/labels";
+import {
+  cancelCostsShown,
+  cancellationCostForShift,
+  cancellationCostText,
+  costChangedText,
+  OFFICE_CONFIRMS,
+  readShownCost,
+} from "@/lib/domain/cancellation-cost";
+import { clientAgreement, clientPlacements, isAgreed } from "@/lib/domain/client-shifts";
 import { addPlacementComment, listVisibleComments } from "@/lib/domain/comments";
 import { getMatchReasonsForPlacement } from "@/lib/domain/matching";
 import { createShiftChangeRequest } from "@/lib/domain/shift-change-requests";
 import { sendEmail } from "@/lib/email";
 import { recordEmailMessage } from "@/lib/integrations";
+import { lendingNotice } from "@/lib/lending-notice";
 import { recipientsFor } from "@/lib/notifications";
 import { requireAuth } from "@/lib/permissions";
+import { TERMS } from "@/lib/terms";
 
 export const metadata = { title: "Shift", robots: { index: false } };
 export const dynamic = "force-dynamic";
@@ -71,7 +85,7 @@ export default async function ClientShiftHubPage({
   params: Promise<{ shiftId: string }>;
   searchParams: Promise<{ ok?: string; err?: string; fav?: string }>;
 }) {
-  const { client, session } = await requireClientSelf();
+  const { client } = await requireClientSelf();
   const { shiftId } = await params;
   const sp = await searchParams;
   // RATING-LOOP: the favoriet offer derives from the STORED >=4 rating (never the URL).
@@ -87,17 +101,26 @@ export default async function ClientShiftHubPage({
     ratedHighChefId = r?.chefId ?? null;
   }
 
+  // By name: the row also holds the rate of the chef and the notes of the office.
   const [shift] = await db
-    .select()
+    .select({
+      status: shifts.status,
+      startsAt: shifts.startsAt,
+      endsAt: shifts.endsAt,
+      roleNeeded: shifts.roleNeeded,
+      segment: shifts.segment,
+      location: shifts.location,
+    })
     .from(shifts)
-    .where(eq(shifts.id, shiftId))
+    .where(and(eq(shifts.id, shiftId), eq(shifts.clientId, client.id)))
     .limit(1);
   if (!shift) notFound();
-  if (shift.clientId !== client.id) notFound();
 
-  // Server action: file a change OR cancel request (kind from the form).
+  // Server action: file a change OR cancel request (kind from the form). Who sends it is looked up
+  // again: the page can still be open after logging out.
   async function requestShiftChangeAction(formData: FormData) {
     "use server";
+    const { client, session } = await requireClientSelf();
     const kind = String(formData.get("kind") ?? "") === "cancel" ? "cancel" : "change";
     const reason = String(formData.get("reason") ?? "");
     const topic = String(formData.get("topic") ?? "") || null;
@@ -114,6 +137,27 @@ export default async function ClientShiftHubPage({
         ? `/client/shifts/${shiftId}?ok=${kind}`
         : `/client/shifts/${shiftId}?err=${res.error}`,
     );
+  }
+
+  // The cancel form that shows what it costs. Nothing is sent when that has changed since the page
+  // was opened: the sentence then says what it costs now.
+  async function requestCancelAction(_previous: string | null, formData: FormData): Promise<string | null> {
+    "use server";
+    const { client, session } = await requireClientSelf();
+    const res = await createShiftChangeRequest({
+      shiftId,
+      clientId: client.id,
+      requestedBy: session.user.id,
+      kind: "cancel",
+      reason: String(formData.get("reason") ?? ""),
+      shownCost: readShownCost(formData),
+    });
+    if (!res.ok && res.error === "invalid") return "Vul een reden in van minstens 5 tekens.";
+    if (!res.ok && res.error === "cost_changed") {
+      revalidatePath(`/client/shifts/${shiftId}`);
+      return costChangedText(res.cost);
+    }
+    redirect(`/client/shifts/${shiftId}?${res.ok ? "ok=cancel" : `err=${res.error}`}`);
   }
 
   // Server action: klant sends an opmerking about a proposed chef. Writes a
@@ -140,7 +184,7 @@ export default async function ClientShiftHubPage({
       )
       .orderBy(desc(ratings.createdAt))
       .limit(1);
-    if (!rated?.chefId) redirect(`/client/shifts/${shiftId}`);
+    if (!rated?.chefId) redirect(`/client/shifts/${shiftId}?err=favoriet`);
 
     const [row] = await db
       .select({ fav: clients.favoriteChefIds, blocked: clients.blockedChefIds })
@@ -148,7 +192,7 @@ export default async function ClientShiftHubPage({
       .where(eq(clients.id, client.id))
       .limit(1);
     // Never let a favorite override an (admin-set) block, and cap the list.
-    if ((row?.blocked ?? []).includes(rated!.chefId)) redirect(`/client/shifts/${shiftId}`);
+    if ((row?.blocked ?? []).includes(rated!.chefId)) redirect(`/client/shifts/${shiftId}?err=favoriet`);
     const next = [...new Set([...(row?.fav ?? []), rated!.chefId])].slice(0, 50);
     await db.update(clients).set({ favoriteChefIds: next }).where(eq(clients.id, client.id));
     await recordAuditFromRequest({
@@ -163,9 +207,10 @@ export default async function ClientShiftHubPage({
 
   async function sendChefComment(formData: FormData) {
     "use server";
+    const { client, session } = await requireClientSelf();
     const placementId = String(formData.get("placementId") ?? "");
     const body = String(formData.get("body") ?? "");
-    if (!placementId) redirect(`/client/shifts/${shiftId}`);
+    if (!placementId) redirect(`/client/shifts/${shiftId}?err=comment`);
 
     // Ownership: the placement must be on THIS shift, owned by THIS client.
     const [own] = await db
@@ -248,39 +293,20 @@ export default async function ClientShiftHubPage({
   const hasOpenChange = openRequests.some((r) => r.kind === "change");
   const hasOpenCancel = openRequests.some((r) => r.kind === "cancel");
 
-  // All placements on this shift + chef + hours
-  const placementRows = await db
-    .select({
-      p: placements,
-      chefName: chefs.fullName,
-      chefVakniveau: chefs.vakniveau,
-      chefYears: chefs.yearsExperience,
-      chefPhone: chefs.phone,
-    })
-    .from(placements)
-    .innerJoin(chefs, eq(chefs.id, placements.chefId))
-    .where(eq(placements.shiftId, shiftId))
-    .orderBy(desc(placements.createdAt));
-
-  // Hours rows for this shift (one per placement at most)
-  const hoursRows = await db
-    .select({ placementId: shiftHours.placementId, status: shiftHours.status })
-    .from(shiftHours)
-    .where(eq(shiftHours.shiftId, shiftId));
-  const hoursByPlacement = new Map(hoursRows.map((h) => [h.placementId, h.status]));
+  const placementRows = (await clientPlacements([shiftId])).get(shiftId) ?? [];
 
   // "Waarom voorgesteld?" reasons — only for proposed placements (klant-safe).
-  const proposedPlacements = placementRows.filter((r) => r.p.status === "proposed");
+  const proposedPlacements = placementRows.filter((p) => p.status === "proposed");
   const reasonsEntries = await Promise.all(
     proposedPlacements.map(
-      async (r) => [r.p.id, await getMatchReasonsForPlacement(r.p.id)] as const,
+      async (p) => [p.id, await getMatchReasonsForPlacement(p.id)] as const,
     ),
   );
   const reasonsByPlacement = new Map(reasonsEntries);
 
   // clientVisible + verified photo doc per chef on this shift (PR-KLANT-3 /
   // photo authz). The /api/chef-photo route enforces the same gate server-side.
-  const chefIds = [...new Set(placementRows.map((r) => r.p.chefId))];
+  const chefIds = [...new Set(placementRows.map((p) => p.chefId))];
   const photoRows = chefIds.length
     ? await db
         .select({ chefId: chefDocuments.chefId, id: chefDocuments.id })
@@ -299,29 +325,28 @@ export default async function ClientShiftHubPage({
   const photoByChef = new Map<string, string>();
   for (const p of photoRows) if (!photoByChef.has(p.chefId)) photoByChef.set(p.chefId, p.id);
 
-  // Best (most-progressed) placement for the headline status
-  const rank = (s: string) =>
-    ["proposed", "accepted", "confirmed", "completed", "cancelled", "rejected", "no_show"].indexOf(s);
-  const best = [...placementRows].sort((a, b) => rank(b.p.status) - rank(a.p.status))[0];
-  const bestHours = best ? hoursByPlacement.get(best.p.id) ?? null : null;
+  const { best, label } = clientShiftStatus(shift.status, placementRows);
+  const cancelled = shift.status === "cancelled";
+  // Why there is nothing left to change or cancel, if so.
+  const closed = cancelled
+    ? "Deze shift is geannuleerd, dus er valt niets meer te wijzigen."
+    : shift.startsAt.getTime() <= Date.now()
+      ? "Deze shift is al begonnen of voorbij. Wijzigen of annuleren kan niet meer via het portaal. Moet er toch iets gebeuren?"
+      : null;
 
-  const label = getClientShiftLabel({
-    shiftStatus: shift.status,
-    hasPlacement: Boolean(best),
-    placementStatus: best?.p.status ?? null,
-    hoursStatus: bestHours,
-  });
+  const cancelCost =
+    closed || !cancelCostsShown() ? null : await cancellationCostForShift(shiftId, client.id, new Date());
 
   // Comments visible to the klant across all placements on this shift
   const commentBlocks = await Promise.all(
-    placementRows.map((r) =>
-      listVisibleComments(r.p.id, { kind: "client" }),
+    placementRows.map((p) =>
+      listVisibleComments(p.id, { kind: "client" }),
     ),
   );
   const clientComments = commentBlocks.flat();
 
   return (
-    <div>
+    <div className="break-words">
       <div className="mb-4">
         <Link
           href="/client/shifts"
@@ -336,36 +361,40 @@ export default async function ClientShiftHubPage({
         Shift
       </p>
       <h1 className="mt-2 font-serif text-3xl text-ink-900 md:text-4xl">
-        {shift.roleNeeded}
-        {shift.segment ? <span className="text-ink-500"> · {shift.segment}</span> : null}
+        {formatChefRole(shift.roleNeeded)}
+        {shift.segment ? (
+          <span className="text-ink-500"> · {formatSegment(shift.segment)}</span>
+        ) : null}
       </h1>
-      <p className="mt-2 text-sm text-ink-700">{formatRange(shift.startsAt, shift.endsAt)}</p>
+      <p className="mt-2 text-sm text-ink-700">
+        {formatDutchRange(shift.startsAt, shift.endsAt, { weekday: "long", day: "numeric", month: "long" }).replace(
+          " · ",
+          ", ",
+        )}
+      </p>
       {shift.location ? (
         <p className="mt-1 text-sm text-ink-500">{shift.location}</p>
       ) : null}
 
-      {sp.ok === "change" || sp.ok === "cancel" ? (
-        <p className="mt-4 rounded border border-emerald-200 bg-emerald-50 px-4 py-2 text-sm text-emerald-800">
+      {(sp.ok === "change" && hasOpenChange) || (sp.ok === "cancel" && hasOpenCancel) ? (
+        <p role="status" className="mt-4 rounded border border-emerald-200 bg-emerald-50 px-4 py-2 text-sm text-emerald-800">
           ✓ Je {sp.ok === "cancel" ? "annulerings" : "wijzigings"}verzoek is
           verstuurd. Chef &amp; Serve neemt contact met je op.
         </p>
       ) : null}
       {sp.ok === "comment" ? (
-        <p className="mt-4 rounded border border-emerald-200 bg-emerald-50 px-4 py-2 text-sm text-emerald-800">
+        <p role="status" className="mt-4 rounded border border-emerald-200 bg-emerald-50 px-4 py-2 text-sm text-emerald-800">
           ✓ Je opmerking is verstuurd. Chef &amp; Serve neemt die mee.
         </p>
       ) : null}
       {sp.ok === "rated" ? (
         <div className="mt-4 rounded border border-emerald-200 bg-emerald-50 px-4 py-3 text-sm text-emerald-800">
-          <p>✓ Bedankt voor je feedback over de chef. Chef &amp; Serve neemt die mee.</p>
+          <p role="status">✓ Bedankt voor je feedback over de chef. Chef &amp; Serve neemt die mee.</p>
           {ratedHighChefId ? (
             <form action={setFavoriteChefAction} className="mt-2">
-              <button
-                type="submit"
-                className="rounded-full border border-emerald-600 bg-white px-3.5 py-1.5 font-ui text-[11px] font-medium uppercase tracking-[0.12em] text-emerald-800 hover:bg-emerald-100"
-              >
+              <SubmitButton className="rounded-full border border-emerald-600 bg-white px-3.5 py-1.5 font-ui text-[11px] font-medium uppercase tracking-[0.12em] text-emerald-800 hover:bg-emerald-100">
                 ★ Zet deze chef als vaste favoriet
-              </button>
+              </SubmitButton>
               <span className="ml-2 text-xs text-emerald-700">
                 Favorieten krijgen voorrang bij het inplannen voor jullie.
               </span>
@@ -374,20 +403,29 @@ export default async function ClientShiftHubPage({
         </div>
       ) : null}
       {sp.ok === "favoriet" ? (
-        <p className="mt-4 rounded border border-emerald-200 bg-emerald-50 px-4 py-2 text-sm text-emerald-800">
+        <p role="status" className="mt-4 rounded border border-emerald-200 bg-emerald-50 px-4 py-2 text-sm text-emerald-800">
           ★ Vastgelegd — deze chef krijgt voorrang bij jullie volgende aanvragen.
         </p>
       ) : null}
       {sp.err === "duplicate" ? (
-        <p className="mt-4 rounded border border-amber-300 bg-amber-50 px-4 py-2 text-sm text-amber-800">
+        <p role="alert" className="mt-4 rounded border border-amber-300 bg-amber-50 px-4 py-2 text-sm text-amber-800">
           Je hebt al een verzoek van dit type openstaan voor deze shift. We
           nemen dit mee en koppelen z.s.m. terug.
         </p>
       ) : null}
-      {sp.err && sp.err !== "duplicate" ? (
-        <p className="mt-4 rounded border border-burgundy/30 bg-burgundy/5 px-4 py-2 text-sm text-burgundy">
-          Er ging iets mis bij het versturen. Probeer het opnieuw of bel het
-          kantoor.
+      {sp.err === "closed" && closed ? (
+        <p role="alert" className="mt-4 rounded border border-amber-300 bg-amber-50 px-4 py-2 text-sm text-amber-800">
+          Je verzoek is niet verstuurd. {closed} {cancelled ? null : <CallOffice />}
+        </p>
+      ) : null}
+      {sp.err && sp.err !== "duplicate" && !(sp.err === "closed" && closed) ? (
+        <p role="alert" className="mt-4 rounded border border-burgundy/30 bg-burgundy/5 px-4 py-2 text-sm text-burgundy">
+          {sp.err === "invalid"
+            ? "Je verzoek is niet verstuurd. Vul een reden in van minstens 5 tekens."
+            : sp.err === "favoriet"
+              ? "Er is niets veranderd: deze chef kun je hier niet als favoriet zetten."
+              : "Er ging iets mis bij het versturen. Probeer het opnieuw. Lukt het niet?"}{" "}
+          {sp.err === "invalid" ? null : <CallOffice />}
         </p>
       ) : null}
 
@@ -405,6 +443,11 @@ export default async function ClientShiftHubPage({
                 : "neutral"
           }
         />
+        {actionAllowed(label, "contact") ? (
+          <p className="mt-3 text-sm text-ink-700">
+            Vragen? <CallOffice />
+          </p>
+        ) : null}
       </div>
 
       {/* 3. Chefs */}
@@ -414,11 +457,13 @@ export default async function ClientShiftHubPage({
         </h2>
         {placementRows.length === 0 ? (
           <p className="mt-3 rounded-lg border border-ink-200 bg-white p-5 text-sm text-ink-500">
-            Nog geen chef voorgesteld. Chef &amp; Serve zoekt een match.
+            {cancelled
+              ? "Er stond geen chef op deze shift."
+              : "Nog geen chef voorgesteld. Chef & Serve zoekt een match."}
           </p>
         ) : (
           <ul className="mt-3 space-y-3">
-            {placementRows.map(({ p, chefName, chefVakniveau, chefYears }) => (
+            {placementRows.map(({ chefName, chefVakniveau, chefYears, ...p }) => (
               <li
                 key={p.id}
                 className={`rounded-lg border p-5 ${
@@ -427,13 +472,13 @@ export default async function ClientShiftHubPage({
                     : "border-ink-200 bg-white"
                 }`}
               >
-                <div className="flex items-start justify-between gap-3">
-                  <div className="flex items-start gap-3">
+                <div className="flex flex-wrap items-start justify-between gap-3">
+                  <div className="flex min-w-0 items-start gap-3">
                     <ChefAvatar
                       photoId={photoByChef.get(p.chefId) ?? null}
                       name={chefName}
                     />
-                    <div>
+                    <div className="min-w-0 break-words">
                       <h3 className="font-serif text-lg text-ink-900">{chefName}</h3>
                       <p className="mt-0.5 text-sm text-ink-500">
                         {formatChefRole(chefVakniveau)}
@@ -443,6 +488,12 @@ export default async function ClientShiftHubPage({
                   </div>
                   <PlacementPill status={p.status} />
                 </div>
+                <AgreementLines agreement={clientAgreement(p)} />
+                {isAgreed(p) ? (
+                  <LendingLine
+                    text={lendingNotice({ startsAt: shift.startsAt, employmentType: p.chefEmploymentType })}
+                  />
+                ) : null}
                 {p.status === "proposed" ? (
                   <div className="mt-3">
                     <p className="text-xs text-ink-500">
@@ -482,7 +533,7 @@ export default async function ClientShiftHubPage({
         <h2 className="font-ui text-[11px] uppercase tracking-[0.18em] text-burgundy">
           Uren
         </h2>
-        {bestHours ? (
+        {placementRows.some((p) => p.hoursStatus && !["draft", "void"].includes(p.hoursStatus)) ? (
           <Link
             href={`/client/shifts/${shiftId}/hours`}
             className="mt-3 flex items-center justify-between rounded-lg border border-ink-200 bg-white p-4 hover:border-burgundy/40"
@@ -494,7 +545,9 @@ export default async function ClientShiftHubPage({
           </Link>
         ) : (
           <p className="mt-3 rounded-lg border border-ink-200 bg-bg-gray p-4 text-sm text-ink-500">
-            Nog geen uren ingediend. De chef vult dit in na de shift.
+            {cancelled || best?.hoursStatus === "void"
+              ? "Er zijn geen uren voor deze shift."
+              : "Nog geen uren ingediend. De chef vult dit in na de shift."}
           </p>
         )}
       </section>
@@ -522,21 +575,38 @@ export default async function ClientShiftHubPage({
         </section>
       ) : null}
 
-      {/* 6. Acties — always present so the hub never traps the klant */}
+      {/* 6. Acties */}
       <section className="mt-8">
         <h2 className="font-ui text-[11px] uppercase tracking-[0.18em] text-burgundy">
           Acties
         </h2>
-        <div className="mt-3 flex flex-wrap items-start gap-2">
-          <ChangeRequestModal
-            action={requestShiftChangeAction}
-            hasOpenRequest={hasOpenChange}
-          />
-          <CancelRequestModal
-            action={requestShiftChangeAction}
-            hasOpenRequest={hasOpenCancel}
-          />
-        </div>
+        {closed ? (
+          <p className="mt-3 text-sm text-ink-500">
+            {closed} {cancelled ? null : <CallOffice />}
+          </p>
+        ) : (
+          <div className="mt-3 flex flex-wrap items-start gap-2">
+            <ChangeRequestModal
+              action={requestShiftChangeAction}
+              hasOpenRequest={hasOpenChange}
+            />
+            <CancelRequestModal
+              action={requestShiftChangeAction}
+              hasOpenRequest={hasOpenCancel}
+              cost={
+                cancelCost && {
+                  text: cancellationCostText(cancelCost),
+                  rule: COMPANY_RULES.clientCancels.text,
+                  confirms: OFFICE_CONFIRMS,
+                  termsPath: TERMS.path,
+                  percent: cancelCost.percent,
+                  cents: cancelCost.cents,
+                  send: requestCancelAction,
+                }
+              }
+            />
+          </div>
+        )}
         {hasOpenChange || hasOpenCancel ? (
           <p className="mt-2 text-xs text-ink-500">
             Je hebt al een verzoek openstaan voor deze shift. We koppelen z.s.m.
@@ -546,7 +616,7 @@ export default async function ClientShiftHubPage({
             </Link>
             .
           </p>
-        ) : (
+        ) : closed ? null : (
           <p className="mt-2 text-xs text-ink-500">
             Iets wijzigen of de shift annuleren? Dien een verzoek in — Chef &amp;
             Serve stemt het af met de ingeplande chef.
@@ -569,7 +639,7 @@ export default async function ClientShiftHubPage({
                 <p className="text-ink-900">{c.body}</p>
                 <p className="mt-1 text-[11px] text-ink-500">
                   {c.authorKind === "admin" ? "Chef & Serve" : "Jij"} ·{" "}
-                  {new Date(c.createdAt).toLocaleDateString("nl-NL", {
+                  {formatDutchDay(c.createdAt, {
                     day: "numeric",
                     month: "short",
                     hour: "2-digit",
@@ -585,14 +655,28 @@ export default async function ClientShiftHubPage({
   );
 }
 
-function formatRange(start: Date | string, end: Date | string): string {
-  const s = new Date(start);
-  const e = new Date(end);
-  return `${s.toLocaleDateString("nl-NL", {
-    weekday: "long",
-    day: "numeric",
-    month: "long",
-  })}, ${s.toLocaleTimeString("nl-NL", { hour: "2-digit", minute: "2-digit" })}–${e.toLocaleTimeString("nl-NL", { hour: "2-digit", minute: "2-digit" })}`;
+function AgreementLines({ agreement }: { agreement: ReturnType<typeof clientAgreement> }) {
+  if (!agreement) return null;
+  const { rate, confirmedOn, termsVersion, termsPath } = agreement;
+  return (
+    <div className="mt-3 space-y-0.5 text-sm text-ink-700">
+      {rate ? <p>Tarief {rate}</p> : null}
+      {confirmedOn ? <p>Bevestigd op {confirmedOn}</p> : null}
+      {termsVersion && termsPath ? (
+        <p>
+          <Link href={termsPath} className="text-burgundy hover:underline">
+            Algemene voorwaarden versie {termsVersion}
+          </Link>
+        </p>
+      ) : termsVersion ? (
+        <p>Algemene voorwaarden versie {termsVersion}. Vraag kantoor om de tekst van deze versie.</p>
+      ) : null}
+    </div>
+  );
+}
+
+function LendingLine({ text }: { text: string | null }) {
+  return text ? <p className="mt-3 text-xs text-ink-500">{text}</p> : null;
 }
 
 function PlacementPill({ status }: { status: string }) {

@@ -5,7 +5,11 @@ import { Column, DataTable } from "@/components/ui/DataTable";
 import { StatusBadge, StatusTone } from "@/components/ui/StatusBadge";
 import { db } from "@/lib/db/client";
 import { auditLog, roles, userRoles, users } from "@/lib/db/schema";
+import { formatDutchDay } from "@/lib/dutch-time";
 import { requirePermission } from "@/lib/permissions";
+import { PORTAL_ANSWERS, shownAnswer } from "@/lib/portal-answers";
+
+import { AnswerNote } from "../../business/AnswerNote";
 
 export const metadata = { title: "Users" };
 
@@ -19,8 +23,9 @@ const STATUS_TONE: Record<string, StatusTone> = {
  * User listing. super_admin only.
  * Read-only in Phase 0. Edit + role assignment in a later phase.
  */
-export default async function UsersPage() {
+export default async function UsersPage({ searchParams }: { searchParams: Promise<{ err?: string }> }) {
   await requirePermission("users", "read");
+  const refused = shownAnswer(PORTAL_ANSWERS, await searchParams);
 
   const userRows = await db
     .select({
@@ -82,11 +87,7 @@ export default async function UsersPage() {
     if (hours < 24) return `${hours} u geleden`;
     const days = Math.floor(hours / 24);
     if (days < 30) return `${days} d geleden`;
-    return d.toLocaleDateString("nl-NL", {
-      day: "numeric",
-      month: "short",
-      year: "numeric",
-    });
+    return formatDutchDay(d, { day: "numeric", month: "short", year: "numeric" });
   }
 
   type UserRow = (typeof userRows)[number];
@@ -143,7 +144,7 @@ export default async function UsersPage() {
             className="text-emerald-700"
             title={
               u.totpEnrolledAt
-                ? `sinds ${new Date(u.totpEnrolledAt).toLocaleDateString("nl-NL")}`
+                ? `sinds ${formatDutchDay(u.totpEnrolledAt, {})}`
                 : undefined
             }
           >
@@ -214,6 +215,8 @@ export default async function UsersPage() {
         een interne collega uit te nodigen — ze krijgen een mail en lopen bij
         hun eerste login door de setup-wizard.
       </p>
+
+      <AnswerNote answer={refused} />
 
       <DataTable
         className="mt-8"

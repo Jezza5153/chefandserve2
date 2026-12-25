@@ -1,7 +1,7 @@
 /**
  * P3 blocker explanation — "Waarom is dit nog niet opgelost?" (matures the P1-stubbed
  * DashboardCard.blocker). PURE: given the per-candidate gate signals the fill-drawer
- * already computes (compliance deployability from P3a, marge from P3c, the matching
+ * already computes (compliance deployability from P3a, tariefmarge from P3c, the matching
  * travel/klant-block warnings), it summarises WHY a shift with candidates is still hard
  * to fill — so the owner sees the reason at the fill moment, not just an empty list.
  *
@@ -38,6 +38,6 @@ export function summarizeFillBlockers(candidates: FillCandidateSignal[]): string
   if (compliance > 0) out.push(`${nChef(compliance)} niet inzetbaar (VOG/ID/contract)`);
   if (klant > 0) out.push(`${nChef(klant)} door klant geblokkeerd`);
   if (radius > 0) out.push(`${nChef(radius)} buiten reisafstand`);
-  if (margin > 0) out.push(`marge negatief bij ${nChef(margin)}`);
+  if (margin > 0) out.push(`tariefmarge negatief bij ${nChef(margin)}`);
   return out;
 }

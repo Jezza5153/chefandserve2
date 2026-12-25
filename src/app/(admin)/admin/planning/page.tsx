@@ -11,39 +11,56 @@ import { redirect } from "next/navigation";
 import { AutoRefresh } from "@/components/admin/AutoRefresh";
 import { Icon } from "@/components/admin/icons";
 import { AiQuickAsk } from "@/components/ai/AiQuickAsk";
+import { MyReminders } from "@/components/dashboard/MyReminders";
 import { OpsCard } from "@/components/dashboard/OpsCard";
-import { aiEnabled } from "@/lib/ai/config";
+import { PreparedWork } from "@/components/dashboard/PreparedWork";
+import { KeptOut } from "@/components/KeptOut";
+import { LetOp, OverrideDeployabilityBlock } from "@/components/OverrideDeployabilityBlock";
+import { assistantReady } from "@/lib/ai/read-model/assistant-ready";
 import { buildDemandForecast } from "@/lib/ai/read-model/demand-forecast";
+import { chefsOfPlacements } from "@/lib/ai/read-model/ids";
 import { findStaleOpenShifts } from "@/lib/ai/read-model/watchdog";
+import { db } from "@/lib/db/client";
 import { listInboundAdmin } from "@/lib/domain/inbound";
-import { matchesViewer, viewerInboxFilter } from "@/lib/domain/inboxes";
+import { viewerInboxFilter } from "@/lib/domain/inboxes";
+import { matchVerdict } from "@/lib/domain/match-verdict";
 import { proposePlacement } from "@/lib/domain/matching";
+import { checkPlacements, officeVerdict } from "@/lib/domain/placement-guard";
 import { transitionPlacement } from "@/lib/domain/placement-transition";
-import { autofillWeek } from "@/lib/domain/roster-autofill";
+import { autofillWeek, type PassedOver } from "@/lib/domain/roster-autofill";
 import { getPlannerCockpit, getPlannerReport } from "@/lib/domain/planner-intel";
+import { addDaysToKey, amsterdamDayKey, amsterdamMidnightUtc, formatDutchDateTime, formatDutchDay } from "@/lib/dutch-time";
 import { formatChefRole } from "@/lib/labels";
-import { hasRole, requirePermission } from "@/lib/permissions";
+import { effectivePermissionKeys, hasRole, requirePermission } from "@/lib/permissions";
+import { answerUrl, shownAnswer } from "@/lib/portal-answers";
+import { passedOverText } from "@/lib/publish-skip-label";
+
+import { AnswerNote } from "../business/AnswerNote";
+import { PLANNING_ANSWERS } from "../business/answers";
+import { refusedUrl } from "../business/shifts/[id]/shift-page-answers";
 
 export const metadata = { title: "Planning", robots: { index: false } };
 export const dynamic = "force-dynamic";
 
+const planningUrl = (code: keyof typeof PLANNING_ANSWERS) => answerUrl("/admin/planning", PLANNING_ANSWERS, code);
+
 /** Display-cap for the critical list — the full set stays one click away in the roster. */
 const CRITICAL_LIST_CAP = 20;
+const STALE_LIST_CAP = 5;
 
-const fmtWhen = (d: Date) =>
-  new Intl.DateTimeFormat("nl-NL", {
-    weekday: "short",
-    day: "numeric",
-    month: "short",
-    hour: "2-digit",
-    minute: "2-digit",
-    timeZone: "Europe/Amsterdam",
-  }).format(new Date(d));
+/** "away.2-overlap.1", as the action that fills a week writes it. */
+const passedOverIn = (query: unknown): PassedOver =>
+  typeof query === "string"
+    ? Object.fromEntries(query.split("-").map((part) => part.split(".")).map(([kind, n]) => [kind, Number(n) || 0]))
+    : {};
+
+/** The figures that look back count whole Dutch days. */
+const UNTIL_YESTERDAY = { text: "tot en met gisteren", tone: "muted" as const };
 
 export default async function PlanningPage({
   searchParams,
 }: {
-  searchParams: Promise<{ ok?: string; f?: string; o?: string }>;
+  searchParams: Promise<{ ok?: string; err?: string; f?: string; o?: string; over?: string }>;
 }) {
   const session = await requirePermission("planning", "read");
   const sp = await searchParams;
@@ -51,20 +68,29 @@ export default async function PlanningPage({
   // Aandacht-rail (wave C1): live planning signals — stale shifts (same engine as the watchdog
   // cron) + unhandled spoed/klacht mail, scoped to THIS viewer's inbox-ACL. Planner-signals only:
   // silent chefs + low ratings stay owner-side by design.
-  const inboxFilter = await viewerInboxFilter(session.user.id, {
+  const inboxFilter = viewerInboxFilter(session.user.id, {
     superAdmin: hasRole(session, "super_admin"),
     owner: hasRole(session, "owner", "super_admin"),
   });
-  const [c, report, staleShifts, inboundRows, demand] = await Promise.all([
+  const waitingMail = async (category: "urgent" | "complaint") =>
+    listInboundAdmin({ unhandledOnly: true, limit: 50, viewer: await inboxFilter, category });
+  const [rights, c, report, staleShifts, urgentMail, complaints, demand] = await Promise.all([
+    effectivePermissionKeys(session),
     getPlannerCockpit(),
     getPlannerReport(),
     findStaleOpenShifts(new Date()),
-    listInboundAdmin({ unhandledOnly: true, limit: 50 }),
+    waitingMail("urgent"),
+    waitingMail("complaint"),
     buildDemandForecast(new Date(), 2),
   ]);
-  const flaggedInbound = inboundRows.filter(
-    (r) => (r.category === "urgent" || r.category === "complaint") && matchesViewer(r.toEmail, inboxFilter),
-  );
+  const flaggedInbound = [...urgentMail, ...complaints].sort((a, b) => b.createdAt.getTime() - a.createdAt.getTime());
+
+  const chefOf = await chefsOfPlacements(c.toConfirm.map((p) => p.placementId));
+  const found = await checkPlacements(db, c.toConfirm.map((p) => p.shiftId), [...new Set(chefOf.values())]);
+  const toConfirm = c.toConfirm.map((p) => ({
+    ...p,
+    check: officeVerdict(found.get(p.shiftId)?.get(chefOf.get(p.placementId) ?? "") ?? [], null),
+  }));
 
   // Inline propose (PR-A1): the SAME domain path as shift detail — one click from the cockpit.
   async function proposeFromCockpit(formData: FormData) {
@@ -78,8 +104,8 @@ export default async function PlanningPage({
     const overrideReason = String(formData.get("overrideReason") ?? "").trim();
     const override = overrideReason ? { overriddenBy: session.user.id, reason: overrideReason } : undefined;
     const res = await proposePlacement(shiftId, chefId, { proposedBy: session.user.id, matchScore, override });
-    if (res.status === "blocked") redirect("/admin/planning?ok=geblokkeerd");
-    redirect(`/admin/planning?ok=${res.status === "already_proposed" ? "al-voorgesteld" : "voorstel"}`);
+    if (res.status === "blocked") redirect(refusedUrl(shiftId, chefId));
+    redirect(planningUrl(res.status === "already_proposed" ? "al-voorgesteld" : "voorstel"));
   }
 
   // Inline confirm (workbench W1): the SAME atomic transition the shift-detail page and the
@@ -99,8 +125,8 @@ export default async function PlanningPage({
       expectedStatus: "accepted", // house rule: stale/double clicks become a clean no-op, never a duplicate mail-cascade
       override,
     });
-    if (!res.ok && res.reason === "blocked") redirect("/admin/planning?ok=geblokkeerd");
-    redirect(`/admin/planning?ok=${res.ok && res.changed ? "bevestigd" : "niet-bevestigd"}`);
+    if (!res.ok && res.reason === "blocked") redirect(planningUrl("geblokkeerd"));
+    redirect(planningUrl(res.ok && res.changed ? "bevestigd" : "niet-bevestigd"));
   }
 
   // Scale (wave W3): one click and the SAME matching brain pre-fills every open slot of the
@@ -112,20 +138,21 @@ export default async function PlanningPage({
     const start = new Date();
     const res = await autofillWeek({
       startUtc: start,
-      endUtc: new Date(start.getTime() + 7 * 24 * 3600 * 1000),
+      endUtc: amsterdamMidnightUtc(addDaysToKey(amsterdamDayKey(start), 7)),
       actorUserId: session.user.id,
     });
-    redirect(`/admin/planning?ok=voorgevuld&f=${res.filled}&o=${res.openSlotsBefore}`);
+    const over = Object.entries(res.passedOver).map(([kind, n]) => `${kind}.${n}`);
+    redirect(`${planningUrl("voorgevuld")}&f=${res.filled}&o=${res.openSlotsBefore}&over=${over.join("-")}`);
   }
   const d = report.intakeDelta;
   const intakeLine =
     d.mode === "arrow"
       ? d.dir === "flat"
-        ? "gelijk aan vorige week"
-        : `${d.dir === "up" ? "▲" : "▼"} ${Math.abs(d.diff)} vs vorige week`
+        ? "gelijk aan de 7 dagen ervoor"
+        : `${d.dir === "up" ? "▲" : "▼"} ${Math.abs(d.diff)} vs 7 dagen ervoor`
       : d.mode === "plain"
-        ? `vorige week: ${d.previous}`
-        : "nieuw deze week";
+        ? `7 dagen ervoor: ${d.previous}`
+        : "nieuwe aanvragen";
 
   return (
     <div className="max-w-5xl">
@@ -135,49 +162,33 @@ export default async function PlanningPage({
         Je werkdag in één oogopslag — wat binnenkomt, wat bevestigd moet worden, en waar koks tekortkomen.
       </p>
 
-      {sp.ok ? (
-        <p
-          className={`mt-4 rounded border px-4 py-2 text-sm ${
-            sp.ok === "niet-bevestigd" || sp.ok === "geblokkeerd"
-              ? "border-amber-300 bg-amber-50 text-amber-800"
-              : "border-emerald-200 bg-emerald-50 text-emerald-800"
-          }`}
-        >
-          {sp.ok === "geblokkeerd" ? (
-            "Niet doorgevoerd — deze kok is geblokkeerd (inzetbaarheid of klant-blacklist). Open de dienst-pagina: daar staat het rode paneel om met reden vrij te geven of de blokkade op te lossen."
-          ) : sp.ok === "al-voorgesteld" ? (
-            "Deze kok was al voorgesteld voor die dienst — geen dubbel voorstel verstuurd."
-          ) : sp.ok === "bevestigd" ? (
-            "✓ Plaatsing bevestigd — chef en klant zijn op de hoogte gebracht."
-          ) : sp.ok === "niet-bevestigd" ? (
-            "Niet bevestigd — deze plaatsing is intussen gewijzigd of al bevestigd (de lijst is ververst)."
-          ) : sp.ok === "voorgevuld" ? (
+      <AnswerNote
+        answer={shownAnswer(PLANNING_ANSWERS, sp)}
+        more={
+          sp.ok === "voorgevuld" ? (
             <>
-              ⚡ {sp.f ?? 0} van {sp.o ?? 0} open plekken als concept voorgevuld — onzichtbaar voor
-              chef & klant tot jij publiceert.{" "}
+              {Number(sp.f) || 0} van {Number(sp.o) || 0} open plekken hebben nu een concept.
+              {passedOverText(passedOverIn(sp.over))}{" "}
               <Link href="/admin/business/roster/planbord" className="font-medium underline underline-offset-2">
                 Review & publiceer in het planbord
               </Link>
             </>
-          ) : (
-            "✓ Voorstel gestuurd — de kok krijgt bericht en jij ziet de reactie bij 'Te bevestigen'."
-          )}
-        </p>
-      ) : null}
+          ) : null
+        }
+      />
       <AutoRefresh seconds={60} clearParam="ok" />
-      {(() => {
+      {await (async () => {
         // Quick-ask chips — only when this viewer actually has the assistant (same gate as the
         // layout) and only prompts whose tools sit inside the viewer's scoped registry.
         const isOwner = hasRole(session, "owner", "super_admin");
-        const plannerAi = process.env.PLANNER_AI_ENABLED === "true" && hasRole(session, "planner");
-        if (!aiEnabled() || (!isOwner && !plannerAi)) return null;
+        if (!(await assistantReady())) return null;
         const urgent = c.open48h[0];
         const items = [
           ...(urgent
             ? [
                 {
                   label: "Voorstel voor de urgentste dienst",
-                  prompt: `Wie kan ik voorstellen voor de ${formatChefRole(urgent.roleNeeded)}-dienst bij ${urgent.clientName ?? "de klant"} op ${fmtWhen(urgent.startsAt)}?`,
+                  prompt: `Wie kan ik voorstellen voor de ${formatChefRole(urgent.roleNeeded)}-dienst bij ${urgent.clientName ?? "de klant"} op ${formatDutchDateTime(urgent.startsAt)}?`,
                 },
               ]
             : []),
@@ -194,7 +205,7 @@ export default async function PlanningPage({
         <section className="mt-6 rounded-lg border border-red-200 bg-red-50/50 p-4">
           <h2 className="font-ui text-[11px] uppercase tracking-[0.18em] text-red-800">Aandacht</h2>
           <ul className="mt-2 space-y-1.5">
-            {staleShifts.slice(0, 5).map((s) => (
+            {staleShifts.slice(0, STALE_LIST_CAP).map((s) => (
               <li key={s.shiftId} className="flex items-center justify-between gap-3">
                 <p className="min-w-0 truncate text-sm text-ink-900">
                   ⏳ {formatChefRole(s.role)} bij {s.client} staat al {s.openForHours}u open ({s.openSlots} plek
@@ -229,17 +240,36 @@ export default async function PlanningPage({
                   {m.fromName ?? m.fromEmail}
                   {m.subject ? ` — "${m.subject}"` : ""}
                 </p>
-                <Link
-                  href="/admin/business/berichten"
-                  className="shrink-0 rounded-full border border-red-300 px-3 py-1 font-ui text-[10px] font-medium uppercase tracking-[0.14em] text-red-800 hover:bg-red-100"
-                >
-                  Lees & handel af
-                </Link>
+                {rights.has("clients.read") ? (
+                  <Link
+                    href="/admin/business/berichten"
+                    className="shrink-0 rounded-full border border-red-300 px-3 py-1 font-ui text-[10px] font-medium uppercase tracking-[0.14em] text-red-800 hover:bg-red-100"
+                  >
+                    Lees & handel af
+                  </Link>
+                ) : (
+                  <span className="shrink-0 text-xs text-ink-600">De eigenaar handelt dit af</span>
+                )}
               </li>
             ))}
           </ul>
         </section>
       ) : null}
+
+      {/* Whoever has Vandaag reads it there. */}
+      {rights.has("cockpit.read") ? null : (
+        <PreparedWork
+          userId={session.user.id}
+          rights={rights}
+          page="/admin/planning"
+          alreadyShown={[
+            ...staleShifts.slice(0, STALE_LIST_CAP).map((s) => `open_shift:${s.shiftId}`),
+            ...c.open48h.slice(0, CRITICAL_LIST_CAP).map((s) => `open_shift:${s.id}`),
+          ]}
+          className="mt-6"
+        />
+      )}
+      <MyReminders userId={session.user.id} page="/admin/planning" className="mt-6" />
 
       <div className="mt-6 grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
         <OpsCard
@@ -283,16 +313,16 @@ export default async function PlanningPage({
         />
         <OpsCard
           icon="calendar-days"
-          label="Open · 7 dagen"
+          label="Open · komende 7 dagen"
           value={c.open7dCount}
           href="/admin/business/shifts"
           cta="Diensten"
           lines={[
-            { text: "onderbezette diensten deze week", tone: "muted" },
+            { text: "onderbezette diensten, vandaag telt mee", tone: "muted" },
             ...(demand.shortfalls.length > 0
               ? [
                   {
-                    text: `vooruit: ${demand.shortfalls
+                    text: `tekort t/m ${formatDutchDay(demand.to, { day: "numeric", month: "short" })}: ${demand.shortfalls
                       .slice(0, 2)
                       .map((s) => `wk ${s.weekNo} ${s.open}× ${s.role}`)
                       .join(" · ")}`,
@@ -308,27 +338,27 @@ export default async function PlanningPage({
       <div className="mt-6 grid gap-3 sm:grid-cols-3">
         <OpsCard
           icon="inbox"
-          label="Intake · deze week"
+          label="Intake · laatste 7 dagen"
           value={report.intakeThis7d}
           href="/admin/business/inbox"
           cta="Inbox"
-          lines={[{ text: intakeLine, tone: "muted" }]}
+          lines={[{ text: intakeLine, tone: "muted" }, UNTIL_YESTERDAY]}
         />
         <OpsCard
           icon="check-circle"
-          label="Bezetting · 30 dagen"
+          label="Bezetting · laatste 30 dagen"
           value={report.fillRate30d != null ? `${Math.round(report.fillRate30d * 100)}%` : "—"}
           href="/admin/business/roster?view=week"
           cta="Rooster"
-          lines={[{ text: `${report.fillFilled}/${report.fillSlots} plekken bevestigd`, tone: "muted" }]}
+          lines={[{ text: `${report.fillFilled}/${report.fillSlots} plekken gevuld`, tone: "muted" }, UNTIL_YESTERDAY]}
         />
         <OpsCard
           icon="clock"
-          label="Mediane reactietijd"
+          label="Mediane reactietijd · laatste 30 dagen"
           value={report.medianResponseMin != null ? `${report.medianResponseMin} min` : "—"}
           href="/admin/business/chefs"
           cta="Chefs"
-          lines={[{ text: "chef-reactie op voorstellen (30d)", tone: "muted" }]}
+          lines={[{ text: "chefs op een voorstel", tone: "muted" }, UNTIL_YESTERDAY]}
         />
       </div>
 
@@ -357,7 +387,7 @@ export default async function PlanningPage({
                       {s.clientName ?? "—"} · {formatChefRole(s.roleNeeded)}
                     </p>
                     <p className="text-[11px] text-ink-500">
-                      {fmtWhen(s.startsAt)}
+                      {formatDutchDateTime(s.startsAt)}
                       {s.city ? ` · ${s.city}` : ""}
                     </p>
                   </div>
@@ -388,47 +418,63 @@ export default async function PlanningPage({
         )}
       </section>
 
-      {c.toConfirm.length > 0 ? (
+      {toConfirm.length > 0 ? (
         <section className="mt-6 rounded-lg border border-amber-200 bg-white p-6">
           <h2 className="font-serif text-lg text-ink-900">Te bevestigen · chef zei ja</h2>
           <p className="mt-1 text-[11px] text-ink-500">
             Eén klik en chef + klant krijgen hun bevestiging — daarna staat de dienst vast.
           </p>
           <ul className="mt-3 divide-y divide-ink-100">
-            {c.toConfirm.map((p) => (
-              <li key={p.placementId} className="flex items-center justify-between gap-3 py-2">
-                <div className="min-w-0">
-                  <p className="truncate text-sm text-ink-900">
-                    {p.chefName} → {p.clientName ?? "—"} · {formatChefRole(p.roleNeeded)}
-                  </p>
-                  <p className="text-[11px] text-ink-500">{fmtWhen(p.startsAt)}</p>
-                </div>
-                <div className="flex shrink-0 items-center gap-2">
-                  <Link
-                    href={`/admin/business/shifts/${p.shiftId}`}
-                    className="rounded-full border border-ink-200 px-3 py-1 font-ui text-[10px] font-medium uppercase tracking-[0.14em] text-ink-600 hover:border-burgundy/40"
-                  >
-                    Detail
-                  </Link>
-                  <form action={confirmFromCockpit}>
-                    <input type="hidden" name="placementId" value={p.placementId} />
-                    <button
-                      type="submit"
-                      className="rounded-full bg-burgundy px-3 py-1 font-ui text-[10px] font-medium uppercase tracking-[0.14em] text-white hover:bg-burgundy-900"
+            {toConfirm.map((p) => (
+              <li key={p.placementId} className="py-2">
+                <div className="flex items-center justify-between gap-3">
+                  <div className="min-w-0">
+                    <p className="truncate text-sm text-ink-900">
+                      {p.chefName} → {p.clientName ?? "—"} · {formatChefRole(p.roleNeeded)}
+                    </p>
+                    <p className="text-[11px] text-ink-500">{formatDutchDateTime(p.startsAt)}</p>
+                    <LetOp warnings={p.check.warnings} />
+                  </div>
+                  <div className="flex shrink-0 items-center gap-2">
+                    <Link
+                      href={`/admin/business/shifts/${p.shiftId}`}
+                      className="rounded-full border border-ink-200 px-3 py-1 font-ui text-[10px] font-medium uppercase tracking-[0.14em] text-ink-600 hover:border-burgundy/40"
                     >
-                      Bevestig
-                    </button>
-                  </form>
+                      Detail
+                    </Link>
+                    {p.check.blockers.length === 0 && (
+                      <form action={confirmFromCockpit}>
+                        <input type="hidden" name="placementId" value={p.placementId} />
+                        <button
+                          type="submit"
+                          className="rounded-full bg-burgundy px-3 py-1 font-ui text-[10px] font-medium uppercase tracking-[0.14em] text-white hover:bg-burgundy-900"
+                        >
+                          Bevestig
+                        </button>
+                      </form>
+                    )}
+                  </div>
                 </div>
+                {p.check.blockers.length > 0 && (
+                  <div className="mt-2">
+                    <OverrideDeployabilityBlock
+                      step="Bevestigen"
+                      action={confirmFromCockpit}
+                      hidden={{ placementId: p.placementId }}
+                      blockers={p.check.blockers}
+                      final={p.check.final}
+                    />
+                  </div>
+                )}
               </li>
             ))}
           </ul>
-          {c.acceptedUnconfirmed > c.toConfirm.length ? (
+          {c.acceptedUnconfirmed > toConfirm.length ? (
             <Link
               href="/admin/business/shifts?tab=open"
               className="mt-3 inline-flex items-center gap-1 font-ui text-[11px] font-medium text-burgundy hover:underline"
             >
-              +{c.acceptedUnconfirmed - c.toConfirm.length} meer te bevestigen{" "}
+              +{c.acceptedUnconfirmed - toConfirm.length} meer te bevestigen{" "}
               <Icon name="arrow-right" className="h-3.5 w-3.5" />
             </Link>
           ) : null}
@@ -449,7 +495,7 @@ export default async function PlanningPage({
                   <p className="truncate text-sm text-ink-900">
                     {p.chefName} → {p.clientName ?? "—"} · {formatChefRole(p.roleNeeded)}
                   </p>
-                  <p className="text-[11px] text-ink-500">dienst: {fmtWhen(p.startsAt)}</p>
+                  <p className="text-[11px] text-ink-500">dienst: {formatDutchDateTime(p.startsAt)}</p>
                 </div>
                 <div className="flex shrink-0 items-center gap-2">
                   <span
@@ -483,10 +529,10 @@ export default async function PlanningPage({
             Best passende koks per urgente dienst — stel direct voor, of open het rooster.
           </p>
           <div className="mt-3 space-y-4">
-            {c.topMatches.map(({ shift, matches }) => (
+            {c.topMatches.map(({ shift, matches, keptOut }) => (
               <div key={shift.id}>
                 <p className="font-ui text-[11px] uppercase tracking-[0.14em] text-ink-500">
-                  {shift.clientName ?? "dienst"} · {formatChefRole(shift.roleNeeded)} · {fmtWhen(shift.startsAt)} ·{" "}
+                  {shift.clientName ?? "dienst"} · {formatChefRole(shift.roleNeeded)} · {formatDutchDateTime(shift.startsAt)} ·{" "}
                   {shift.open} open
                 </p>
                 {matches.length === 0 ? (
@@ -495,33 +541,52 @@ export default async function PlanningPage({
                   </p>
                 ) : (
                   <ul className="mt-1.5 space-y-2">
-                    {matches.map((m) => (
-                      <li key={`${shift.id}-${m.chef.id}`} className="flex items-center justify-between gap-3">
-                        <div className="min-w-0">
-                          <p className="truncate text-sm text-ink-900">{m.chef.fullName}</p>
-                          {m.reasons[0] ? <p className="text-[11px] text-ink-500">{m.reasons[0]}</p> : null}
-                          {m.warnings[0] ? <p className="text-[11px] text-amber-700">⚠ {m.warnings[0]}</p> : null}
+                    {matches.map((match) => ({ ...match, check: matchVerdict(match) })).map((m) => (
+                      <li key={`${shift.id}-${m.chef.id}`}>
+                        <div className="flex items-center justify-between gap-3">
+                          <div className="min-w-0">
+                            <p className="truncate text-sm text-ink-900">{m.chef.fullName}</p>
+                            {m.reasons[0] ? <p className="text-[11px] text-ink-500">{m.reasons[0]}</p> : null}
+                            {m.check.remarks[0] ? (
+                              <p className="text-[11px] text-amber-700">⚠ {m.check.remarks[0]}</p>
+                            ) : null}
+                            <LetOp warnings={m.check.warnings} />
+                          </div>
+                          <div className="flex shrink-0 items-center gap-2">
+                            <span className="rounded-full bg-bg-gray px-2.5 py-1 text-[11px] font-medium text-ink-700">
+                              match {m.score}
+                            </span>
+                            {m.check.blockers.length === 0 && (
+                              <form action={proposeFromCockpit}>
+                                <input type="hidden" name="shiftId" value={shift.id} />
+                                <input type="hidden" name="chefId" value={m.chef.id} />
+                                <input type="hidden" name="matchScore" value={m.score} />
+                                <button
+                                  type="submit"
+                                  className="rounded-full bg-burgundy px-3 py-1 font-ui text-[10px] font-medium uppercase tracking-[0.14em] text-white hover:bg-burgundy-900"
+                                >
+                                  Voorstel
+                                </button>
+                              </form>
+                            )}
+                          </div>
                         </div>
-                        <div className="flex shrink-0 items-center gap-2">
-                          <span className="rounded-full bg-bg-gray px-2.5 py-1 text-[11px] font-medium text-ink-700">
-                            match {m.score}
-                          </span>
-                          <form action={proposeFromCockpit}>
-                            <input type="hidden" name="shiftId" value={shift.id} />
-                            <input type="hidden" name="chefId" value={m.chef.id} />
-                            <input type="hidden" name="matchScore" value={m.score} />
-                            <button
-                              type="submit"
-                              className="rounded-full bg-burgundy px-3 py-1 font-ui text-[10px] font-medium uppercase tracking-[0.14em] text-white hover:bg-burgundy-900"
-                            >
-                              Voorstel
-                            </button>
-                          </form>
-                        </div>
+                        {m.check.blockers.length > 0 && (
+                          <div className="mt-2">
+                            <OverrideDeployabilityBlock
+                              step="Voorstellen"
+                              action={proposeFromCockpit}
+                              hidden={{ shiftId: shift.id, chefId: m.chef.id, matchScore: m.score }}
+                              blockers={m.check.blockers}
+                              final={m.check.final}
+                            />
+                          </div>
+                        )}
                       </li>
                     ))}
                   </ul>
                 )}
+                <KeptOut names={keptOut} />
               </div>
             ))}
           </div>

@@ -4,6 +4,7 @@
  */
 import { z } from "zod";
 
+import { chefIdField, clientIdField } from "@/lib/ai/tools/fields";
 import { defineTool } from "@/lib/ai/tools/registry";
 import { chefHistoryAtClientForAi } from "@/lib/ai/read-model/chef-client-history";
 
@@ -11,12 +12,12 @@ export const chefsHistoryAtClient = defineTool({
   name: "chefs.history_at_client",
   title: "Chef-historie bij een klant",
   description:
-    "De staat van dienst van één chef bij één specifieke klant: hoe vaak eerder gewerkt, in welke rollen, wanneer voor het laatst, no-shows/annuleringen, en de interne beoordeling (gemiddelde ster + tags + opmerkingen) — PLUS de historie uit het oude systeem (gewerkte uren, uitnodigingen en de beoordeling op hun 1..10-schaal), want voor de overgezette chefs staat dáár hun hele trackrecord. Voor de plaatsingsbeslissing: 'zal ik chef X wéér naar klant Y sturen / hoe ging het de vorige keren?'. Read-only — beoordelingen zijn intern. Gebruik chefs.find + clients.find voor de id's.",
+    "De staat van dienst van één chef bij één klant: hoe vaak gewerkt, in welke rollen, wanneer voor het laatst, no-shows en annuleringen, en de interne beoordeling (sterren, tags, opmerkingen). Ook de historie uit het oude systeem staat erbij (uren, uitnodigingen, cijfer op een schaal van 1 tot 10): voor overgezette chefs zit het hele trackrecord daar. Voor 'hoe ging het de vorige keren / kan ik chef X weer naar klant Y sturen'. Niet voor het hele oordeel over de koppeling, met duimen en notities (match.intel).",
   risk: "read",
   permission: { resource: "chefs", action: "read" },
   input: z.object({
-    chefId: z.string().min(1, "chefId is verplicht"),
-    clientId: z.string().min(1, "clientId is verplicht"),
+    chefId: chefIdField,
+    clientId: clientIdField,
   }),
   run: async (input) => {
     const d = await chefHistoryAtClientForAi(input.chefId, input.clientId);

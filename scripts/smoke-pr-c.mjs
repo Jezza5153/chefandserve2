@@ -1,4 +1,5 @@
 // Smoke test for PR-C migration. Delete after verification.
+import "./lib/test-db.mjs";
 import { config } from "dotenv";
 config({ path: ".env.local" });
 const { neon } = await import("@neondatabase/serverless");

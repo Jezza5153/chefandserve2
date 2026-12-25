@@ -10,12 +10,12 @@
 import Link from "next/link";
 import { and, desc, gte, inArray, isNull, sql } from "drizzle-orm";
 
+import { daysLeft, isDueSoon } from "./privacy-requests/days-left";
 import { Icon, type IconName } from "@/components/admin/icons";
 import { OpsCard } from "@/components/dashboard/OpsCard";
 import { db } from "@/lib/db/client";
 import {
   auditLog,
-  backupRuns,
   contactLogs,
   emailMessages,
   errorLog,
@@ -25,17 +25,20 @@ import {
   webhooksReceived,
 } from "@/lib/db/schema";
 import {
+  healthItems,
+  PART_STATE_NL,
   rankSystemItems,
   systemHealthRollup,
   type SystemAttentionItem,
   type SystemTone,
 } from "@/lib/domain/system-intel";
+import { formatDutchDateTime, formatDutchDay } from "@/lib/dutch-time";
 import { env } from "@/lib/env";
 import { getIntegrationHealth } from "@/lib/integrations";
+import { getSystemHealth } from "@/lib/integrations/health-report";
 import { getAiFeedbackSummary } from "@/lib/ai/read-model/ai-feedback-summary";
 import { getAiToolUsage, getAiUsageSummary } from "@/lib/ai/read-model/ai-usage";
 import { requirePermission } from "@/lib/permissions";
-import { r2IsConfigured } from "@/lib/r2";
 
 export const metadata = { title: "Systeem" };
 export const dynamic = "force-dynamic";
@@ -52,7 +55,7 @@ export default async function SystemDashboardPage() {
   const since30d = new Date(now.getTime() - 30 * DAY);
 
   const [
-    dbOk,
+    parts,
     health,
     [{ usersTotal }],
     [{ usersActive }],
@@ -64,13 +67,12 @@ export default async function SystemDashboardPage() {
     openPrivacy,
     [{ auditCount24h }],
     [{ webhookFailures7d }],
-    [latestBackup],
     [latestPayroll],
     aiUsage,
     aiToolUsage,
     aiFeedback,
   ] = await Promise.all([
-    db.execute(sql`SELECT 1`).then(() => true).catch(() => false),
+    getSystemHealth(),
     getIntegrationHealth(),
     db.select({ usersTotal: sql<number>`count(*)::int` }).from(users),
     db.select({ usersActive: sql<number>`count(*)::int` }).from(users).where(sql`${users.status} = 'active'`),
@@ -85,26 +87,19 @@ export default async function SystemDashboardPage() {
     db.select({ dueDate: privacyRequests.dueDate }).from(privacyRequests).where(inArray(privacyRequests.status, ["pending", "in_progress"])),
     db.select({ auditCount24h: sql<number>`count(*)::int` }).from(auditLog).where(gte(auditLog.createdAt, since24h)),
     db.select({ webhookFailures7d: sql<number>`count(*)::int` }).from(webhooksReceived).where(and(gte(webhooksReceived.createdAt, since7d), sql`${webhooksReceived.processingError} IS NOT NULL`)),
-    db.select().from(backupRuns).orderBy(desc(backupRuns.startedAt)).limit(1),
     db.select({ exportedAt: payrollBatches.exportedAt, createdAt: payrollBatches.createdAt }).from(payrollBatches).orderBy(desc(payrollBatches.createdAt)).limit(1),
     getAiUsageSummary({ now }),
     getAiToolUsage({ now }),
     getAiFeedbackSummary({ now }),
   ]);
 
-  /* ---- health components (reuse /api/health primitives directly) ---- */
-  const components: { label: string; status: "ok" | "missing" | "error" }[] = [
-    { label: "Database", status: dbOk ? "ok" : "error" },
-    { label: "E-mail", status: env.RESEND_API_KEY ? "ok" : "missing" },
-    { label: "Opslag (R2)", status: r2IsConfigured() ? "ok" : "missing" },
-    { label: "Auth", status: env.AUTH_SECRET ? "ok" : "missing" },
-  ];
-  const healthDown = components.some((c) => c.status !== "ok");
-
-  /* ---- backup: only alarm when backups exist and the latest is bad/stale ---- */
-  const hasBackups = !!latestBackup;
-  const backupAge = latestBackup ? now.getTime() - new Date(latestBackup.startedAt).getTime() : 0;
-  const backupStale = hasBackups && (latestBackup!.status !== "ok" || backupAge > 8 * DAY);
+  /* ---- what works, on evidence (same source as the health page and the alarm) ---- */
+  const services = parts.filter((p) => !p.key.startsWith("job:"));
+  const jobs = parts.filter((p) => p.key.startsWith("job:"));
+  const jobsRunning = jobs.filter((p) => p.state === "ok").length;
+  const jobsOff = jobs.filter((p) => p.state === "off").length;
+  const backup = parts.find((p) => p.key === "backup");
+  const attentionParts = healthItems(parts);
 
   /* ---- e-mail 30d ---- */
   const emailBy = new Map<string, number>(emailRows.map((r) => [r.status as string, r.n]));
@@ -120,11 +115,8 @@ export default async function SystemDashboardPage() {
 
   /* ---- privacy SLA ---- */
   const openPrivacyCount = openPrivacy.length;
-  const privacyOverdue = openPrivacy.filter((r) => new Date(r.dueDate) < now).length;
-  const privacyDueSoon = openPrivacy.filter((r) => {
-    const d = new Date(r.dueDate).getTime();
-    return d >= now.getTime() && d <= now.getTime() + 7 * DAY;
-  }).length;
+  const privacyOverdue = openPrivacy.filter((r) => daysLeft(r.dueDate) < 0).length;
+  const privacyDueSoon = openPrivacy.filter((r) => isDueSoon(daysLeft(r.dueDate))).length;
 
   /* ---- build + rank the Aandacht-nodig queue ---- */
   const items: SystemAttentionItem[] = [];
@@ -134,22 +126,20 @@ export default async function SystemDashboardPage() {
     items.push({ kind: "failed_outbox", tone: "amber", icon: "refresh-cw", title: `${health.outboxFailed} outbox-event${health.outboxFailed === 1 ? "" : "s"} mislukt`, detail: "levering aan een provider faalde", href: "/admin/business/integrations", cta: "Replay" });
   if (privacyOverdue > 0)
     items.push({ kind: "privacy_overdue", tone: "red", icon: "shield-check", title: `${privacyOverdue} privacyverzoek${privacyOverdue === 1 ? "" : "en"} over tijd`, detail: "SLA-deadline (AVG art. 12) verstreken", href: "/admin/system/privacy-requests", cta: "Behandel" });
-  if (backupStale)
-    items.push({ kind: "backup_failed", tone: "red", icon: "clock", title: "Laatste backup mislukt of verouderd", detail: latestBackup ? `status: ${latestBackup.status}` : undefined, href: "/admin/system/retention", cta: "Bekijk" });
-  if (healthDown)
-    items.push({ kind: "health_failing", tone: "red", icon: "activity", title: "Health check meldt een probleem", detail: components.filter((c) => c.status !== "ok").map((c) => c.label).join(", "), href: "/admin/system/health", cta: "Bekijk" });
+  items.push(...attentionParts);
   if (health.emailBouncesLast7d >= BOUNCE_SPIKE)
     items.push({ kind: "email_bounce_spike", tone: "amber", icon: "mail", title: `${health.emailBouncesLast7d} e-mail bounces (7d)`, detail: "controleer afzender/domein-reputatie", href: "/admin/system/emails", cta: "Bekijk" });
   if (webhookFailures7d > 0)
     items.push({ kind: "webhook_failure", tone: "amber", icon: "arrow-right", title: `${webhookFailures7d} webhook-fout${webhookFailures7d === 1 ? "" : "en"} (7d)`, href: "/admin/system/webhooks", cta: "Bekijk" });
   if (privacyDueSoon > 0)
-    items.push({ kind: "privacy_due_soon", tone: "blue", icon: "shield-check", title: `${privacyDueSoon} privacyverzoek${privacyDueSoon === 1 ? "" : "en"} deze week`, detail: "binnen SLA, maar plan in", href: "/admin/system/privacy-requests", cta: "Plan" });
+    items.push({ kind: "privacy_due_soon", tone: "blue", icon: "shield-check", title: `${privacyDueSoon} privacyverzoek${privacyDueSoon === 1 ? "" : "en"} binnen 7 dagen`, detail: "binnen SLA, maar plan in", href: "/admin/system/privacy-requests", cta: "Plan" });
 
   const ranked = rankSystemItems(items);
   const rollup = systemHealthRollup({
     criticalErrors: criticalOpen,
-    healthDown,
-    backupFailedOrStale: backupStale,
+    healthDown: parts.some((p) => p.alarm && p.key !== "backup"),
+    backupFailedOrStale: backup?.alarm ?? false,
+    attention: attentionParts.length > 0,
     outboxFailed: health.outboxFailed,
     webhookFailures: webhookFailures7d,
     privacyOverdue,
@@ -166,7 +156,7 @@ export default async function SystemDashboardPage() {
     ranked.length > 0
       ? `${ranked.length} ${ranked.length === 1 ? "ding vraagt" : "dingen vragen"} aandacht — pak deze eerst.`
       : "Kern operationeel. Geen urgente systeemproblemen.";
-  const dateLabel = cap(now.toLocaleDateString("nl-NL", { weekday: "long", day: "numeric", month: "long", year: "numeric", timeZone: "Europe/Amsterdam" }));
+  const dateLabel = cap(formatDutchDay(now, { weekday: "long", day: "numeric", month: "long", year: "numeric" }));
 
   return (
     <div className="-mx-6 -my-10 md:-mx-10 md:-my-12">
@@ -201,7 +191,7 @@ export default async function SystemDashboardPage() {
               <Icon name={rollup === "operationeel" ? "check-circle" : "alert-triangle"} className={`h-5 w-5 ${rm.text}`} />
             </div>
             <p className="mt-2 font-serif text-xl text-ink-900">{rm.label}</p>
-            <p className="text-xs text-ink-500">{components.map((c) => `${c.label} ${c.status === "ok" ? "✓" : c.status}`).join(" · ")}</p>
+            <p className="text-xs text-ink-500">{services.map((p) => `${p.label} ${p.state === "ok" ? "✓" : PART_STATE_NL[p.state].toLowerCase()}`).join(" · ")}</p>
           </div>
           <div className={`rounded-xl border p-4 ${health.outboxFailed > 0 ? "border-amber-300 bg-amber-50/50" : "border-ink-200 bg-white"}`}>
             <div className="flex items-center justify-between">
@@ -216,8 +206,8 @@ export default async function SystemDashboardPage() {
               <p className="font-ui text-[11px] font-semibold uppercase tracking-[0.16em] text-ink-700">Jobs &amp; backup</p>
               <Icon name="clock" className="h-5 w-5 text-ink-500" />
             </div>
-            <p className="mt-2 font-serif text-xl text-ink-900">{!hasBackups ? "Niet geconfigureerd" : backupStale ? "Aandacht" : "Op schema"}</p>
-            <p className="text-xs text-ink-500">{hasBackups ? `laatste backup ${fmtDate(latestBackup!.startedAt)} · ${latestBackup!.status}` : "nog geen backup-run geregistreerd"}</p>
+            <p className="mt-2 font-serif text-xl text-ink-900">{jobs.length === 0 ? "Geen taken bekend" : `${jobsRunning} van ${jobs.length} taken lopen`}</p>
+            <p className="text-xs text-ink-500">{jobsOff} niet ingeschakeld · {backup?.lastOkAt ? `laatste goede backup ${fmtDate(backup.lastOkAt)}` : "nog nooit een backup gemaakt"}</p>
           </div>
         </section>
 
@@ -228,7 +218,7 @@ export default async function SystemDashboardPage() {
             <span className="font-ui text-[11px] text-ink-500">laatste 30 dagen · kosten volgen zodra tarieven bekend zijn</span>
           </div>
           <div className="mt-4 grid gap-4 md:grid-cols-3">
-            <VerbruikCard icon="mail" title="E-mail" badge={{ text: "Live · 30d", tone: "green" }} value={emailTotal30.toLocaleString("nl-NL")} unit="verzonden"
+            <VerbruikCard icon="mail" title="E-mail" badge={{ text: "Live · 30d", tone: "green" }} value={(emailTotal30 - emailFailed).toLocaleString("nl-NL")} unit="verzonden"
               lines={[emailDeliveredPct != null ? `${emailDeliveredPct}% bezorgd · ${emailBounced30} bounces · ${emailFailed} mislukt` : "nog geen verzonden e-mail"]} href="/admin/system/emails" linkLabel="E-mail log" />
             <VerbruikCard icon="message-circle" title="WhatsApp" badge={{ text: "Handmatig", tone: "amber" }} value={whatsapp30d.toLocaleString("nl-NL")} unit="berichten gestart"
               lines={["via deep-link · API binnenkort"]} href="/admin/business/chefs" linkLabel="Contactlog" />
@@ -295,7 +285,7 @@ export default async function SystemDashboardPage() {
               {ranked.length === 0 ? (
                 <div className="mt-3 rounded-lg bg-bg-gray px-3 py-4">
                   <p className="text-sm text-ink-900">Geen urgente acties.</p>
-                  <p className="mt-0.5 text-xs text-ink-500">Alle systemen draaien zonder gemelde problemen.</p>
+                  <p className="mt-0.5 text-xs text-ink-500">Er zijn geen problemen gemeld.</p>
                 </div>
               ) : (
                 <div className="mt-3 divide-y divide-ink-100">
@@ -335,14 +325,14 @@ export default async function SystemDashboardPage() {
           <OpsCard icon="list" label="Audit" value={auditCount24h} href="/admin/system/audit" cta="Naar audit" lines={[{ text: "events (24u)" }]} />
           <OpsCard icon="arrow-right" label="Webhooks" value={webhookFailures7d} href="/admin/system/webhooks" cta="Naar webhooks" lines={[{ text: "fouten (7d)" }, webhookFailures7d > 0 ? { text: "controleer", tone: "amber" } : { text: "ok", tone: "muted" }]} />
           <OpsCard icon="mail" label="E-mail" value={deliveredPct7 != null ? `${deliveredPct7}%` : "—"} href="/admin/system/emails" cta="Naar e-mail" lines={[{ text: "bezorgd (7d)" }, health.emailBouncesLast7d > 0 ? { text: `${health.emailBouncesLast7d} bounces`, tone: "amber" } : { text: "geen bounces", tone: "muted" }]} />
-          <OpsCard icon="shield-check" label="Privacy" value={openPrivacyCount} href="/admin/system/privacy-requests" cta="Naar verzoeken" lines={[{ text: "open verzoeken" }, privacyOverdue > 0 ? { text: `${privacyOverdue} over tijd`, tone: "red" } : privacyDueSoon > 0 ? { text: `${privacyDueSoon} deze week`, tone: "amber" } : { text: "binnen SLA", tone: "muted" }]} />
+          <OpsCard icon="shield-check" label="Privacy" value={openPrivacyCount} href="/admin/system/privacy-requests" cta="Naar verzoeken" lines={[{ text: "open verzoeken" }, privacyOverdue > 0 ? { text: `${privacyOverdue} over tijd`, tone: "red" } : privacyDueSoon > 0 ? { text: `${privacyDueSoon} binnen 7 dagen`, tone: "amber" } : { text: "binnen SLA", tone: "muted" }]} />
         </div>
 
         {/* Footer */}
         <div className="mt-6 flex flex-wrap items-center gap-x-5 gap-y-1 border-t border-ink-200 pt-4 font-ui text-[11px] text-ink-500">
           <span className={`flex items-center gap-1.5 ${rm.text}`}><span className={`h-1.5 w-1.5 rounded-full ${rm.dot}`} /> {rm.label}</span>
           <span>Omgeving: {env.VERCEL_ENV}</span>
-          {hasBackups && <span>Backup {fmtDate(latestBackup!.startedAt)} · {latestBackup!.status}</span>}
+          {backup?.lastOkAt && <span>Backup {fmtDate(backup.lastOkAt)}</span>}
           {latestPayroll?.exportedAt && <span>Payroll-export {fmtDate(latestPayroll.exportedAt)}</span>}
           <Link href="/admin/business/integrations" className="ml-auto text-burgundy hover:underline">Alle integraties →</Link>
         </div>
@@ -404,8 +394,8 @@ function cap(s: string): string {
   return s.charAt(0).toUpperCase() + s.slice(1);
 }
 function fmtDate(d: Date | string): string {
-  return new Date(d).toLocaleDateString("nl-NL", { day: "numeric", month: "short", timeZone: "Europe/Amsterdam" });
+  return formatDutchDay(d, { day: "numeric", month: "short" });
 }
 function fmtDateTime(d: Date | string): string {
-  return new Date(d).toLocaleString("nl-NL", { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit", timeZone: "Europe/Amsterdam" });
+  return formatDutchDateTime(d, { day: "numeric", month: "short" });
 }

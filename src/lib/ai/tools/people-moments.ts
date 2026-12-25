@@ -13,13 +13,13 @@ import { getPeopleMomentsDetailed } from "@/lib/domain/people-moments";
 
 export const chefsMomenten = defineTool({
   name: "chefs.momenten",
-  title: "Verjaardagen, jubilea en mijlpalen",
+  title: "Wie er jarig is of een jubileum heeft",
   description:
-    'Wie is er binnenkort jarig, wie heeft een werkjubileum en wie nadert een mijlpaal (bijv. 100e dienst)? Voor "is er iemand jarig / wie moet ik feliciteren / speciale momenten deze maand". Standaard 14 dagen vooruit, maximaal 62. Read-only, intern.',
+    "Welke actieve chefs binnenkort jarig zijn, een werkjubileum hebben of bijna een mijlpaal halen (bijvoorbeeld de 100e dienst). Voor 'is er iemand jarig / wie heeft een jubileum / wie moet ik feliciteren'. Niet voor afspraken en beloftes (agenda.vandaag).",
   risk: "read",
   permission: { resource: "chefs", action: "read" },
   input: z.object({
-    windowDays: z.number().int().min(1).max(62).optional().describe("Hoeveel dagen vooruit (standaard 14)."),
+    windowDays: z.number().int().min(1).max(62).optional().describe("Hoeveel dagen vooruit. Standaard 14"),
   }),
   run: async (input) => {
     const { moments, chefsWithDob, activeChefs } = await getPeopleMomentsDetailed({ windowDays: input.windowDays });

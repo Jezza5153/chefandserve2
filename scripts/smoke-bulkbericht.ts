@@ -1,12 +1,14 @@
 /**
  * Smoke for the group message (src/lib/domain/bulk-message.ts).
  *
- *   scripts/with-prod-env.sh scripts/smoke-bulkbericht.ts
+ *   npx tsx --env-file=.env.local scripts/smoke-bulkbericht.ts
  *
  * Sends NOTHING. Every assert here is about the guards, because that is where the risk is:
  * a message to the wrong group cannot be recalled. The flag is checked first so that even
  * if this smoke were ever run somewhere careless, the send path refuses on its own.
  */
+import "./lib/test-db.mjs";
+
 export {};
 
 let ok = 0;
@@ -44,35 +46,36 @@ async function main() {
 
   const leeg = await sendBulkMessage({
     filter: { city: "Zzzzz-bestaat-niet" }, onderwerp: "Test", bericht: "Dit is een testbericht van voldoende lengte.",
-    verwachtAantal: 0, actorUserId: "smoke",
+    verwachtAantal: 0, groep: onzin.groep, actorUserId: "smoke",
   });
   check("een lege selectie verstuurt niets", !leeg.ok);
 
   const zonderOnderwerp = await sendBulkMessage({
     filter: {}, onderwerp: "  ", bericht: "Dit is een testbericht van voldoende lengte.",
-    verwachtAantal: alle.ontvangers.length, actorUserId: "smoke",
+    verwachtAantal: alle.ontvangers.length, groep: alle.groep, actorUserId: "smoke",
   });
   check("zonder onderwerp verstuurt hij niets", !zonderOnderwerp.ok);
 
   const kort = await sendBulkMessage({
     filter: {}, onderwerp: "Test", bericht: "kort",
-    verwachtAantal: alle.ontvangers.length, actorUserId: "smoke",
+    verwachtAantal: alle.ontvangers.length, groep: alle.groep, actorUserId: "smoke",
   });
   check("een bericht van vier tekens wordt geweigerd", !kort.ok);
 
-  // De kernbescherming: het aantal moet exact zijn wat op het scherm stond.
-  const verkeerdAantal = await sendBulkMessage({
+  // De kernbescherming: het moeten precies de chefs zijn die op het scherm stonden.
+  // Geef hier nooit alle.groep mee: het aantal houdt niets tegen, dus dan zou dit echt versturen.
+  const andereGroep = await sendBulkMessage({
     filter: {}, onderwerp: "Test", bericht: "Dit is een testbericht van voldoende lengte.",
-    verwachtAantal: alle.ontvangers.length + 7, actorUserId: "smoke",
+    verwachtAantal: alle.ontvangers.length, groep: onzin.groep, actorUserId: "smoke",
   });
   check(
     "een groep die niet klopt met het voorbeeld wordt geweigerd",
-    !verkeerdAantal.ok,
-    verkeerdAantal.ok ? "VERSTUURD!" : verkeerdAantal.error.slice(0, 90),
+    !andereGroep.ok,
+    andereGroep.ok ? "VERSTUURD!" : andereGroep.error.slice(0, 90),
   );
   if (uit) {
     check("met de vlag uit is de reden altijd de vlag",
-      !verkeerdAantal.ok && /staan uit/i.test(verkeerdAantal.error));
+      !andereGroep.ok && /staan uit/i.test(andereGroep.error));
   }
 
   console.log("\n— het voorbeeld mag niet stilletjes afkappen —");

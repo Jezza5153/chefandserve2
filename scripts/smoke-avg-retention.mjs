@@ -1,5 +1,5 @@
 /**
- * PR-AVG-3 smoke — retention worker three-state gate + tombstone replay.
+ * PR-AVG-3 smoke — retention worker three-state gate.
  *
  *   node scripts/smoke-avg-retention.mjs
  *
@@ -8,13 +8,13 @@
  *   - disabled  (no flags)        → worker exits "disabled", fixture survives
  *   - dry-run   (ENABLED only)    → reports candidates, deletes nothing
  *   - live      (ENABLED+!DRY)    → fixture row is purged
- * Then seeds a tombstone + a "resurrected" user and asserts the backup-replay
- * script re-anonymises it. Self-cleaning. Safe to re-run.
+ * Self-cleaning. Safe to re-run. The replay after a restore: tests/db/erasure-replay.test.ts.
  *
  * The live step is GUARDED: it only runs if the ONLY expired candidates are our
  * fixture (true for this fresh app), so it can never delete real data.
  */
 
+import "./lib/test-db.mjs";
 import { execFileSync } from "node:child_process";
 import { config } from "dotenv";
 config({ path: ".env.local" });
@@ -45,8 +45,6 @@ const ts = Date.now();
 const uuid = () => crypto.randomUUID();
 const chefId = uuid();
 const docId = uuid();
-const replayUserId = uuid();
-let tombId = null;
 
 console.log("=== PR-AVG-3 retention + replay smoke ===\n");
 
@@ -91,29 +89,10 @@ try {
     console.log(`  ⚠ skipping live deletion — other expired candidates present (docs=${docs}, chefs=${chefsN}, clients=${clientsN}) to protect real data`);
     assert("live deletion test skipped safely (not a failure)", true);
   }
-
-  // ── tombstone replay ──
-  console.log("\n── backup-replay: re-anonymise a resurrected user ──");
-  // a user that "came back" via a restore (NOT anonymised) + a tombstone for it
-  await sql`INSERT INTO users (id, email, name, kind, status) VALUES (${replayUserId}, ${`smoke-replay-${ts}@example.com`}, 'SMOKE Resurrected', 'chef', 'active')`;
-  const [tomb] = await sql`INSERT INTO privacy_erasure_tombstones (original_user_id, hashed_email, reason) VALUES (${replayUserId}, ${`smoke-hash-${ts}`}, 'SMOKE replay') RETURNING id`;
-  tombId = tomb.id;
-
-  const outReplay = execFileSync("node", ["scripts/replay-erasure-tombstones.mjs"], { encoding: "utf8", env: process.env });
-  assert("replay script ran", /re-anonymised/.test(outReplay), outReplay.slice(-200));
-  const [replayed] = await sql`SELECT email, status FROM users WHERE id=${replayUserId}`;
-  assert("resurrected user re-anonymised", replayed.email === `deleted-${replayUserId}@erased.invalid` && replayed.status === "disabled", replayed?.email);
-
-  // idempotent second run
-  const outReplay2 = execFileSync("node", ["scripts/replay-erasure-tombstones.mjs", "--dry-run"], { encoding: "utf8", env: process.env });
-  assert("replay is idempotent (dry-run shows 0 to re-anonymise users)", /users=0/.test(outReplay2), outReplay2.slice(-200));
 } finally {
   console.log("\n── cleanup ──");
   await sql`DELETE FROM chef_documents WHERE id=${docId}`;
   await sql`DELETE FROM chefs WHERE id=${chefId}`;
-  if (tombId) await sql`DELETE FROM privacy_erasure_tombstones WHERE id=${tombId}`;
-  await sql`DELETE FROM privacy_erasure_tombstones WHERE original_user_id=${replayUserId}`;
-  await sql`DELETE FROM users WHERE id=${replayUserId}`;
   await sql`DELETE FROM audit_log WHERE resource='chef_documents' AND resource_id=${docId}`;
   await sql`DELETE FROM audit_log WHERE resource='chefs' AND resource_id=${chefId}`;
   const [gone] = await sql`SELECT id FROM chefs WHERE id=${chefId}`;

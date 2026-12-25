@@ -13,10 +13,25 @@
  * because that eval never executes a tool. Always go through `arrayText()` below, and keep
  * scripts/smoke-chefs-find.ts green — it RUNS the query.
  */
-import { and, asc, desc, eq, ilike, isNull, or, sql, type SQL } from "drizzle-orm";
+import { and, asc, desc, eq, ilike, inArray, isNotNull, isNull, notInArray, or, sql, type SQL, type SQLWrapper } from "drizzle-orm";
 
+import { PLACEMENT_STATUS_NL } from "@/lib/ai/read-model/shift-detail";
 import { db } from "@/lib/db/client";
-import { chefAvailability, chefs, clients, shifts } from "@/lib/db/schema";
+import {
+  chefAvailability,
+  chefs,
+  clients,
+  placements,
+  shifts,
+  vakniveauEnum,
+  type chefStatusEnum,
+  type clientStatusEnum,
+  type segmentEnum,
+} from "@/lib/db/schema";
+import { guessNames } from "@/lib/domain/name-guess";
+import { countAll } from "@/lib/domain/part-of-list";
+import { plainColumn, plainWords, textArray } from "@/lib/domain/plain-text";
+import { formatShiftRole } from "@/lib/labels";
 import { CHEF_AVERAGE_MIN_COUNT } from "@/lib/rating-tags";
 
 /**
@@ -30,6 +45,59 @@ const clampLimit = (n: number | undefined, max = 25): number => Math.min(Math.ma
 
 /** A text[] column flattened for substring search. See the array warning above. */
 const arrayText = (col: unknown): SQL => sql`array_to_string(coalesce(${col}, '{}'), ' ')`;
+
+/* ----- looking for what somebody typed ---------------------------------------- */
+
+/**
+ * One typed word. It may stand anywhere, and it may be two words here: "annemarie" is Anne-Marie,
+ * "vandenberg" is Van den Berg. Then it starts where a word starts, because Anne van Dijk is not
+ * called Eva. One or two letters are always the start of a word: the J of J. Jansen.
+ */
+function wordPattern(word: string): string {
+  if (word === "vd") return "\\mv(an)?[-./ ]*d";
+  const inParts = `\\m${[...word].join("[-'’. ]?")}`;
+  return word.length < 3 ? inParts : `${word}|${inParts}`;
+}
+
+/** The furthest a hit can be: no word of it is in the name. */
+const ELSEWHERE = 3;
+
+/**
+ * Every word has to stand somewhere, in any order and without accents. `names` are the columns with a
+ * name: who is called that comes before who has the word in another field.
+ */
+function wordSearch(names: SQLWrapper[], others: SQLWrapper[]) {
+  const called = plainColumn(sql`concat_ws(' ', ${sql.join(names, sql`, `)})`);
+  const all = plainColumn(sql`concat_ws(' ', ${sql.join([...names, ...others], sql`, `)})`);
+  return (words: string[] | null): { found: SQL | undefined; nearest: SQL<number> } => {
+    // With its type: a bare 0 in ORDER BY is the number of a column.
+    if (!words?.length) return { found: words ? sql`false` : undefined, nearest: sql<number>`0::int` };
+    const parts = textArray(words.map(wordPattern));
+    const whole = textArray(words.map((word) => `\\m${word}\\M`));
+    return {
+      found: sql`${all} ~ all(${parts})`,
+      nearest: sql<number>`case when ${called} ~ all(${whole}) then 0 when ${called} ~ all(${parts}) then 1
+        when ${called} ~ any(${parts}) then 2 else ${ELSEWHERE}::int end`,
+    };
+  };
+}
+
+/** Null: nothing was typed, so everybody. "v.d." and "v/d" are "vd", short for "van der" and "van den". */
+const typedWords = (q: string | undefined): string[] | null =>
+  q?.trim() ? plainWords(q.replace(/\bv[./ ]*d\b/gi, "vd")) : null;
+
+/** Somebody who may be meant. Without an id: only a yes of the person who asked makes this the right one. */
+export type NameGuess<Status> = { name: string; city: string | null; status: Status };
+type ChefStatus = (typeof chefStatusEnum.enumValues)[number];
+type ClientStatus = (typeof clientStatusEnum.enumValues)[number];
+
+/** The roles somebody means with a word: "sous chef", "Sous-chef" and "sous_chef" are the same. */
+const rolesLike = (word: string) => {
+  const plain = (text: string) => text.toLowerCase().replace(/[\s_-]/g, "");
+  const meant = plain(word);
+  if (!meant) return [];
+  return vakniveauEnum.enumValues.filter((role) => [role, formatShiftRole(role)].some((name) => plain(name).includes(meant)));
+};
 
 export type ChefHit = {
   id: string;
@@ -52,8 +120,10 @@ export type ChefHit = {
 };
 
 export type FindChefsInput = {
-  /** Free text over name, city, specialties, recent venues, and the tag arrays. */
+  /** Free text over name, city, specialties, recent venues, notes and the tag arrays. */
   q?: string;
+  /** For somebody who may not read the notes of a chef (`chefs.write`): `q` does not look in them. */
+  withoutNotes?: boolean;
   city?: string;
   vakniveau?: string;
   segment?: string;
@@ -82,33 +152,39 @@ export type FindChefsInput = {
  * say "ik kon niet filteren op X" instead of returning a confidently wrong set. A silently
  * dropped constraint is worse than no answer — it looks like an answer.
  */
-export type FindChefsResult = { chefs: ChefHit[]; notes: string[] };
+export type FindChefsResult = {
+  chefs: ChefHit[];
+  /** How many chefs there are without the limit. */
+  totalMatched: number;
+  notes: string[];
+  /** Only when nobody was found: names that look like what was typed, of chefs who left too. */
+  guesses: NameGuess<ChefStatus>[];
+  /** Nobody is called what was typed: these chefs have it in their profile or in the notes. */
+  elsewhere: boolean;
+};
+
+const CHEF_PROFILE = [
+  chefs.city,
+  chefs.specialties,
+  chefs.recentVenues,
+  arrayText(chefs.segments),
+  arrayText(chefs.skillTags),
+  arrayText(chefs.languages),
+  arrayText(chefs.ownerTags),
+];
+/**
+ * MATCH-only on the notes blob (oude-systeem kennis: venues, tarieven, talen, vervoer). The notes text
+ * itself is deliberately NOT in the returned row — this tool serves all portals' routing; the content
+ * stays owner-surface-only. A match tells something about the note too, hence the search without them.
+ */
+const chefSearch = wordSearch([chefs.fullName], [...CHEF_PROFILE, chefs.notes]);
+const profileSearch = wordSearch([chefs.fullName], CHEF_PROFILE);
 
 export async function findChefs(opts: FindChefsInput): Promise<FindChefsResult> {
   const where: SQL[] = [isNull(chefs.deletedAt)];
   const notes: string[] = [];
 
   if (!opts.includeInactive) where.push(sql`${chefs.status} in ('active', 'onboarding')`);
-
-  const q = opts.q?.trim();
-  if (q) {
-    const like = `%${q}%`;
-    const m = or(
-      ilike(chefs.fullName, like),
-      ilike(chefs.city, like),
-      ilike(chefs.specialties, like),
-      ilike(chefs.recentVenues, like),
-      // MATCH-only on the notes blob (oude-systeem kennis: venues, tarieven, talen,
-      // vervoer). The notes text itself is deliberately NOT in the returned row —
-      // this tool serves all portals' routing; the content stays owner-surface-only.
-      ilike(chefs.notes, like),
-      sql`${arrayText(chefs.segments)} ilike ${like}`,
-      sql`${arrayText(chefs.skillTags)} ilike ${like}`,
-      sql`${arrayText(chefs.languages)} ilike ${like}`,
-      sql`${arrayText(chefs.ownerTags)} ilike ${like}`,
-    );
-    if (m) where.push(m);
-  }
 
   if (opts.city?.trim()) where.push(ilike(chefs.city, `%${opts.city.trim()}%`));
   if (opts.vakniveau?.trim()) where.push(sql`${chefs.vakniveau} = ${opts.vakniveau.trim()}`);
@@ -163,35 +239,52 @@ export async function findChefs(opts: FindChefsInput): Promise<FindChefsResult> 
     }
   }
 
+  const typed = (opts.withoutNotes ? profileSearch : chefSearch)(typedWords(opts.q));
+  if (typed.found) where.push(typed.found);
+  const hit = {
+    id: chefs.id,
+    fullName: chefs.fullName,
+    vakniveau: chefs.vakniveau,
+    segments: chefs.segments,
+    skillTags: chefs.skillTags,
+    languages: chefs.languages,
+    specialties: chefs.specialties,
+    recentVenues: chefs.recentVenues,
+    city: chefs.city,
+    yearsExperience: chefs.yearsExperience,
+    hourlyRateMinCents: chefs.hourlyRateMinCents,
+    averageRating: chefs.averageRating,
+    ratingCount: chefs.ratingCount,
+    status: chefs.status,
+  };
   const rows = await db
-    .select({
-      id: chefs.id,
-      fullName: chefs.fullName,
-      vakniveau: chefs.vakniveau,
-      segments: chefs.segments,
-      skillTags: chefs.skillTags,
-      languages: chefs.languages,
-      specialties: chefs.specialties,
-      recentVenues: chefs.recentVenues,
-      city: chefs.city,
-      yearsExperience: chefs.yearsExperience,
-      hourlyRateMinCents: chefs.hourlyRateMinCents,
-      averageRating: chefs.averageRating,
-      ratingCount: chefs.ratingCount,
-      status: chefs.status,
-    })
+    .select({ hit, nearest: typed.nearest, total: countAll })
     .from(chefs)
     .where(and(...where))
     .orderBy(
+      typed.nearest,
       // Volume before average: a single 5.0 must not outrank a 4.8 earned over 40 shifts.
       sql`case when ${chefs.ratingCount} >= ${CHEF_AVERAGE_MIN_COUNT} then 0 else 1 end`,
       sql`${chefs.averageRating} desc nulls last`,
       desc(chefs.ratingCount),
-      chefs.fullName, // deterministic tail — the same query returns the same order
+      chefs.fullName,
+      chefs.id, // the same query gives the same order
     )
     .limit(clampLimit(opts.limit, opts.maxLimit));
+  const found = rows.map((row) => row.hit);
+  const totalMatched = rows[0]?.total ?? 0;
+  const elsewhere = rows[0]?.nearest === ELSEWHERE;
+  if (!opts.q?.trim() || (rows.length && !elsewhere)) return { chefs: found, totalMatched, notes, guesses: [], elsewhere };
 
-  return { chefs: rows as ChefHit[], notes };
+  const known = await db
+    .select({ name: chefs.fullName, city: chefs.city, status: chefs.status })
+    .from(chefs)
+    .where(isNull(chefs.deletedAt))
+    .orderBy(chefs.fullName, chefs.id);
+  const guesses = guessNames(opts.q, known.map((chef) => ({ value: chef, name: chef.name })));
+  if (!found.length) return { chefs: [], totalMatched, notes, guesses, elsewhere };
+  if (guesses.length) notes.push(`Geen van deze chefs heet zo. De naam lijkt wel op: ${guesses.map((chef) => chef.name).join(", ")}.`);
+  return { chefs: found, totalMatched, notes, guesses: [], elsewhere };
 }
 
 export type ClientHit = {
@@ -206,20 +299,28 @@ export type ClientHit = {
   // clients.health / clients.reachability for deeper detail.
 };
 
-export async function findClients(opts: { q?: string; limit?: number }): Promise<ClientHit[]> {
-  const q = opts.q?.trim();
-  const like = q ? `%${q}%` : null;
-  const where: SQL | undefined = like
-    ? and(
-        isNull(clients.deletedAt),
-        or(
-          ilike(clients.companyName, like),
-          ilike(clients.contactName, like),
-          ilike(clients.city, like),
-        ),
-      )
-    : isNull(clients.deletedAt);
+export type FindClientsInput = {
+  /** Free text over company name, contact person and city. */
+  q?: string;
+  segment?: (typeof segmentEnum.enumValues)[number];
+  /** A value of CLIENT_TYPE_OPTIONS. */
+  clientType?: string;
+  status?: ClientStatus;
+  /** For somebody who plans but may not open a client (`clients.read`): the name and the town, nothing else. */
+  nameOnly?: boolean;
+  limit?: number;
+};
 
+const clientSearch = wordSearch([clients.companyName, clients.contactName], [clients.city]);
+const clientNameSearch = wordSearch([clients.companyName], [clients.city]);
+
+type ClientName = Pick<ClientHit, "id" | "companyName" | "city">;
+
+/** `guesses`: only when nothing was found, names that look like what was typed. */
+export async function findClients(
+  opts: FindClientsInput,
+): Promise<{ clients: (ClientHit | ClientName)[]; totalMatched: number; guesses: NameGuess<ClientStatus>[] }> {
+  const typed = (opts.nameOnly ? clientNameSearch : clientSearch)(typedWords(opts.q));
   const rows = await db
     .select({
       id: clients.id,
@@ -229,19 +330,50 @@ export async function findClients(opts: { q?: string; limit?: number }): Promise
       segment: clients.segment,
       clientType: clients.clientType,
       status: clients.status,
+      total: countAll,
     })
     .from(clients)
-    .where(where)
-    .orderBy(clients.companyName)
+    .where(
+      and(
+        isNull(clients.deletedAt),
+        opts.segment && eq(clients.segment, opts.segment),
+        opts.clientType ? eq(clients.clientType, opts.clientType) : undefined,
+        opts.status && eq(clients.status, opts.status),
+        typed.found,
+      ),
+    )
+    .orderBy(typed.nearest, clients.companyName, clients.id)
     .limit(clampLimit(opts.limit));
+  if (rows.length || !opts.q?.trim()) {
+    const found = rows.map(({ total: _, ...hit }) =>
+      opts.nameOnly ? { id: hit.id, companyName: hit.companyName, city: hit.city } : hit,
+    );
+    return { clients: found, totalMatched: rows[0]?.total ?? 0, guesses: [] };
+  }
 
-  return rows as ClientHit[];
+  const known = await db
+    .select({ name: clients.companyName, contactName: clients.contactName, city: clients.city, status: clients.status })
+    .from(clients)
+    .where(isNull(clients.deletedAt))
+    .orderBy(clients.companyName, clients.id);
+  const q = opts.q;
+  const looksLike = (name: string) => guessNames(q, [{ value: name, name }]).length > 0;
+  const guesses = guessNames(
+    q,
+    known.flatMap((client) =>
+      [client.name, opts.nameOnly ? null : client.contactName].flatMap((name) => (name ? [{ value: client, name }] : [])),
+    ),
+  ).map(({ contactName, ...client }) =>
+    contactName && !looksLike(client.name) ? { ...client, name: `${contactName} van ${client.name}` } : client,
+  );
+  return { clients: [], totalMatched: 0, guesses };
 }
 
 export type ShiftStatus = "request" | "open" | "filled" | "completed" | "cancelled";
 
 export type ShiftHit = {
   id: string;
+  clientId: string;
   client: string | null;
   roleNeeded: string;
   startsAt: Date;
@@ -250,6 +382,9 @@ export type ShiftHit = {
   city: string | null;
   headcount: number;
   status: string;
+  /** Only with `chefId`: that chef on this shift. */
+  placementId?: string;
+  chefStatus?: string;
 };
 
 export async function findShifts(opts: {
@@ -259,12 +394,16 @@ export async function findShifts(opts: {
   from?: string;
   /** ISO date (YYYY-MM-DD), inclusive — shifts starting on/before this Amsterdam day. */
   to?: string;
+  /** Only the shifts this chef is asked for or stands on. An offer that was refused or withdrawn is no shift of his. */
+  chefId?: string;
+  clientId?: string;
   limit?: number;
 }): Promise<{ shifts: ShiftHit[]; totalMatched: number }> {
   const q = opts.q?.trim();
   const like = q ? `%${q}%` : null;
   const conds: SQL[] = [];
   if (opts.status) conds.push(eq(shifts.status, opts.status));
+  if (opts.clientId) conds.push(eq(shifts.clientId, opts.clientId));
   // Date questions were the largest "confidently wrong" class: without a range this
   // returned the 25 furthest-future shifts and the model picked plausible rows out of
   // them. from/to filter on the AMSTERDAM calendar day of startsAt.
@@ -278,7 +417,7 @@ export async function findShifts(opts: {
   if (like) {
     const m = or(
       ilike(clients.companyName, like),
-      ilike(shifts.roleNeeded, like),
+      inArray(shifts.roleNeeded, rolesLike(q!)),
       ilike(shifts.location, like),
       ilike(shifts.city, like),
     );
@@ -288,6 +427,7 @@ export async function findShifts(opts: {
   const rows = await db
     .select({
       id: shifts.id,
+      clientId: shifts.clientId,
       client: clients.companyName,
       roleNeeded: shifts.roleNeeded,
       startsAt: shifts.startsAt,
@@ -296,21 +436,28 @@ export async function findShifts(opts: {
       city: shifts.city,
       headcount: shifts.headcount,
       status: shifts.status,
+      placementId: placements.id,
+      placementStatus: placements.status,
+      total: countAll,
     })
     .from(shifts)
     .leftJoin(clients, eq(shifts.clientId, clients.id))
-    .where(conds.length ? and(...conds) : undefined)
+    .leftJoin(
+      placements,
+      opts.chefId
+        ? and(eq(placements.shiftId, shifts.id), eq(placements.chefId, opts.chefId), notInArray(placements.status, ["rejected", "cancelled"]))
+        : sql`false`,
+    )
+    .where(and(...conds, opts.chefId ? isNotNull(placements.id) : undefined))
     // A future range reads chronologically; the no-range default stays newest-first.
-    .orderBy(dayOk(opts.from) ? asc(shifts.startsAt) : desc(shifts.startsAt))
+    .orderBy(dayOk(opts.from) ? asc(shifts.startsAt) : desc(shifts.startsAt), shifts.id)
     .limit(clampLimit(opts.limit));
 
-  // Total matched alongside the capped rows, so truncation is visible instead of
-  // silently passing as "the answer".
-  const [{ n }] = (await db
-    .select({ n: sql<number>`count(*)::int` })
-    .from(shifts)
-    .leftJoin(clients, eq(shifts.clientId, clients.id))
-    .where(conds.length ? and(...conds) : undefined)) as { n: number }[];
-
-  return { shifts: rows as ShiftHit[], totalMatched: n };
+  return {
+    shifts: rows.map(({ total: _, placementId, placementStatus, ...shift }) => ({
+      ...shift,
+      ...(placementId && placementStatus ? { placementId, chefStatus: PLACEMENT_STATUS_NL[placementStatus] } : {}),
+    })),
+    totalMatched: rows[0]?.total ?? 0,
+  };
 }

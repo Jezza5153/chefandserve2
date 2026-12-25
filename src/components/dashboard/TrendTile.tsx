@@ -1,5 +1,5 @@
 /**
- * TrendTile — KPI-2/3 shared. A single KPI trend tile: the real "this week" number,
+ * TrendTile — KPI-2/3 shared. A single KPI trend tile: the last 7 full days,
  * a noise-guarded delta (▲/▼ only when the baseline is meaningful — see
  * noiseGuardedDelta), and an 8-week sparkline of shape. Used on Chef 360 + Klant 360.
  */
@@ -38,7 +38,7 @@ export function TrendTile({
         <span className="text-lg font-semibold leading-none text-ink-900">{value}</span>
         <Sparkline values={spark} ariaLabel={`${label} trend over ${spark.length} weken`} />
       </div>
-      <span className="mt-1 block text-[10px] text-ink-400">deze week</span>
+      <span className="mt-1 block text-[10px] text-ink-400">laatste 7 dagen</span>
     </div>
   );
 }

@@ -36,7 +36,7 @@ export function PasswordLogin({
           setOpen(next);
           if (next) setTimeout(() => pwRef.current?.focus(), 0);
         }}
-        className="flex w-full items-center justify-between gap-2 font-ui text-[11px] uppercase tracking-[0.18em] text-burgundy hover:underline"
+        className="-my-1 flex min-h-11 w-full items-center justify-between gap-2 font-ui text-[11px] uppercase tracking-[0.18em] text-burgundy hover:underline"
       >
         <span>Heb je al een wachtwoord ingesteld?</span>
         <span aria-hidden>{open ? "▾" : "▸"}</span>
@@ -61,7 +61,7 @@ export function PasswordLogin({
               id="password"
               name="password"
               autoComplete="current-password"
-              className="w-full rounded border border-ink-200 bg-white px-3 py-2 font-mono text-base text-ink-900 focus:border-burgundy focus:outline-none focus:ring-1 focus:ring-burgundy"
+              className="min-h-11 w-full rounded border border-ink-200 bg-white px-3 py-2 font-mono text-base text-ink-900 focus:border-burgundy focus:outline-none focus:ring-1 focus:ring-burgundy"
             />
           </div>
           <div>
@@ -79,13 +79,13 @@ export function PasswordLogin({
               maxLength={16}
               autoComplete="one-time-code"
               placeholder="123 456 of ABCD-EFGH-IJKL"
-              className="w-full rounded border border-ink-200 bg-white px-3 py-2 font-mono text-base tracking-wider text-ink-900 focus:border-burgundy focus:outline-none focus:ring-1 focus:ring-burgundy"
+              className="min-h-11 w-full rounded border border-ink-200 bg-white px-3 py-2 font-mono text-base tracking-wider text-ink-900 focus:border-burgundy focus:outline-none focus:ring-1 focus:ring-burgundy"
             />
           </div>
           <button
             type="submit"
             formAction={passwordAction}
-            className="w-full rounded-full bg-burgundy px-6 py-3 font-ui text-[11px] font-medium uppercase tracking-[0.18em] text-white transition-colors hover:bg-burgundy-900"
+            className="min-h-11 w-full rounded-full bg-burgundy px-6 py-3 font-ui text-[11px] font-medium uppercase tracking-[0.18em] text-white transition-colors hover:bg-burgundy-900"
           >
             Inloggen met wachtwoord + 2FA
           </button>

@@ -1,19 +1,21 @@
 import { Heading, Link, Section, Text } from "@react-email/components";
 import * as React from "react";
 
+import { COMPANY_RULES } from "@/lib/company-rules";
+
 import { EmailLayout, styles } from "./_layout";
 
 /**
  * Sent to klant when a chef cancels an accepted/confirmed placement.
- * Maarten also gets a routable notification — this email is to the klant
- * so they're not surprised.
+ * The office gets its own mail — this one is to the klant so they're not
+ * surprised. No reason in it: why a chef cannot work (often illness) is
+ * between the chef and the office.
  */
 export function ShiftCancelledByChefClientEmail({
   clientContactName,
   companyName,
   chefName,
   shiftWhen,
-  reason,
   hoursUntilShift,
   hubUrl,
 }: {
@@ -21,19 +23,12 @@ export function ShiftCancelledByChefClientEmail({
   companyName: string;
   chefName: string;
   shiftWhen: string;
-  reason: string;
   hoursUntilShift: number;
   hubUrl?: string;
 }) {
   const greeting = clientContactName
     ? `Hallo ${clientContactName.split(" ")[0]},`
     : `Hallo ${companyName},`;
-  const urgencyLine =
-    hoursUntilShift < 24
-      ? "We zoeken direct naar een passende oplossing en houden u vandaag op de hoogte via het portaal."
-      : hoursUntilShift < 48
-        ? "We zoeken direct naar een passende oplossing en houden u via het portaal op de hoogte."
-        : "We zoeken direct naar een passende oplossing en houden u ruim op tijd op de hoogte via het portaal.";
   return (
     <EmailLayout preview={`Annulering: ${chefName} op ${shiftWhen}`}>
       <Heading as="h1" style={styles.h1}>
@@ -41,25 +36,15 @@ export function ShiftCancelledByChefClientEmail({
       </Heading>
       <Text style={styles.lead}>{greeting}</Text>
       <Text style={styles.para}>
-        <strong>{chefName}</strong> heeft de dienst bij {companyName} op{" "}
-        {shiftWhen} geannuleerd.
+        <strong>{chefName}</strong> is verhinderd en kan de dienst bij{" "}
+        {companyName} op {shiftWhen} niet werken.
       </Text>
 
-      <Section
-        style={{
-          margin: "24px 0",
-          padding: "16px",
-          backgroundColor: "#F7F8FA",
-          borderRadius: "6px",
-        }}
-      >
-        <Text style={styles.detailRow}>
-          <span style={styles.detailLabel}>Reden</span> {reason}
-        </Text>
-      </Section>
-
       <Text style={styles.para}>
-        De dienst start over {hoursUntilShift} uur. {urgencyLine}
+        {hoursUntilShift >= 1
+          ? `De dienst start over ${Math.round(hoursUntilShift)} uur. `
+          : ""}
+        {COMPANY_RULES.replacement.text} In het portaal ziet u hoe het ervoor staat.
       </Text>
 
       {hubUrl && (

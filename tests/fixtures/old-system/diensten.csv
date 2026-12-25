@@ -1,0 +1,4 @@
+dienst;klantnummer;klant;datum;van;tot;functie;aantal;klanttarief;cheftarief;stad;locatie
+5001;101;Hotel De Blauwe Reiger;2027-01-11;08:00;16:30;Sous-chef;2;45,50;28,00;Voorbeeldstad;Achteringang
+5002;101;Hotel De Blauwe Reiger;2027-01-11;22:00;06:00;Keukenhulp;1;32,00;19,50;;
+5003;102;Zonsteen;12-1-2027;7:00;15:00;Ontbijtkok;1;38;24,5;;

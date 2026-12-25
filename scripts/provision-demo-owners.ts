@@ -18,6 +18,7 @@
  *
  * Demo-only: the password is intentionally simple. Rotate (or reset 2FA) before launch.
  */
+import "./lib/ops-db.mjs";
 import { eq } from "drizzle-orm";
 import * as OTPAuth from "otpauth";
 

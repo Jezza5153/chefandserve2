@@ -3,6 +3,7 @@
 // columns, and the one-open-request-per-shift-per-kind partial unique index.
 // Cleans up after itself. Safe to re-run.
 
+import "./lib/test-db.mjs";
 import { config } from "dotenv";
 config({ path: ".env.local" });
 

@@ -1,7 +1,7 @@
 /**
  * /admin/business/integrations/outbox — pending + failed outbox rows.
  *
- * PR-CHEF-0. Lets Maarten retry a failed delivery (or inspect what's queued).
+ * PR-CHEF-0. Lets the owner retry a failed delivery (or inspect what's queued).
  * Super_admin only.
  */
 
@@ -10,6 +10,7 @@ import { revalidatePath } from "next/cache";
 
 import { recordAuditFromRequest } from "@/lib/audit";
 
+import { formatDutchDateTime } from "@/lib/dutch-time";
 import {
   invalidateHealthCache,
   listPendingOutbox,
@@ -117,12 +118,7 @@ export default async function OutboxPage() {
                   <td className="px-3 py-2 text-xs text-ink-700">{r.attempts}</td>
                   <td className="px-3 py-2 text-xs text-ink-500">
                     {r.nextAttemptAt
-                      ? new Date(r.nextAttemptAt).toLocaleString("nl-NL", {
-                          day: "numeric",
-                          month: "short",
-                          hour: "2-digit",
-                          minute: "2-digit",
-                        })
+                      ? formatDutchDateTime(r.nextAttemptAt, { day: "numeric", month: "short" })
                       : "—"}
                     {r.lastError ? (
                       <div className="mt-1 max-w-xs truncate text-burgundy">

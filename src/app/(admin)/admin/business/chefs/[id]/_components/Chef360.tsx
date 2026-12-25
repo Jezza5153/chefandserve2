@@ -15,8 +15,9 @@ import {
   getOnboardingReadiness,
   getProfileCompleteness,
 } from "@/lib/domain/profile-completeness";
+import { formatDutchDay } from "@/lib/dutch-time";
 import { RATING_TAG_LABELS, type RatingTag } from "@/lib/rating-tags";
-import { formatShiftRole } from "@/lib/labels";
+import { formatPlacementStatus, formatShiftRole } from "@/lib/labels";
 
 type ChefRow = typeof chefs.$inferSelect;
 
@@ -28,6 +29,10 @@ const PREF_LABELS: Record<string, string> = {
   early_shifts: "Vroege diensten", hotels: "Hotels", restaurants: "Restaurants",
   michelin: "Michelin", flexible: "Flexibel",
 };
+const REQ_TYPE_LABELS: Record<string, string> = {
+  profile_update: "Gegevens aanvullen", availability: "Beschikbaarheid", documents: "Documenten",
+};
+const REQ_CHANNEL_LABELS: Record<string, string> = { email: "e-mail", whatsapp: "WhatsApp", phone: "telefoon" };
 const REQ_STATUS_LABELS: Record<string, string> = {
   draft: "concept", sent: "verzonden", completed: "ingevuld", expired: "verlopen", failed: "mislukt",
 };
@@ -45,8 +50,8 @@ export function Chef360({
   chef,
   legacy,
   onboarding,
-  hasIdFront,
-  hasIdBack,
+  idWithOffice,
+  askFor,
   completeness,
   dataRequests,
   workSummary,
@@ -60,8 +65,10 @@ export function Chef360({
   /** The chef's record in the OLD system — a fallback for the counters we start at zero. */
   legacy?: { urenGewerkt: number; uitnodigingen: number; beoordeling: number | null; klanten: number } | null;
   onboarding: ReturnType<typeof getOnboardingReadiness>;
-  hasIdFront: boolean;
-  hasIdBack: boolean;
+  /** A copy of the ID waits for the office. */
+  idWithOffice: boolean;
+  /** The data the chef can still be asked for. */
+  askFor: string[];
   completeness: ReturnType<typeof getProfileCompleteness>;
   dataRequests: Awaited<ReturnType<typeof listProfileDataRequests>>;
   workSummary: Awaited<ReturnType<typeof getChefWorkSummary>>;
@@ -144,7 +151,7 @@ export function Chef360({
             { label: "IBAN", ok: !!chef.ibanEncrypted },
             { label: "Rekeninghouder", ok: !!chef.bankAccountHolderName },
             { label: "ID-nr", ok: !!chef.idNumberEncrypted },
-            { label: "ID-kopie", ok: hasIdFront && hasIdBack },
+            { label: "ID-kopie", ok: !onboarding.missingCritical.includes("ID-kopie") },
             { label: "Dienstverband", ok: !!chef.employmentType },
           ].map((c) => (
             <span
@@ -160,17 +167,20 @@ export function Chef360({
         ) : (
           <p className="mt-1.5 text-[11px] text-emerald-700">✓ Klaar voor inplannen en uitbetaling.</p>
         )}
+        {idWithOffice ? (
+          <p className="mt-1 text-[11px] text-amber-700">Er staat een ID-bewijs klaar om te beoordelen, bij Documenten.</p>
+        ) : null}
         {onboarding.idExpired ? (
           <p className="mt-1 text-[11px] text-red-700">⚠ ID-bewijs is verlopen.</p>
         ) : onboarding.idExpiringSoon ? (
           <p className="mt-1 text-[11px] text-amber-700">
             ID-bewijs verloopt binnenkort
-            {chef.idExpiresAt ? ` (${new Date(chef.idExpiresAt).toLocaleDateString("nl-NL")})` : ""}.
+            {chef.idExpiresAt ? ` (${formatDutchDay(chef.idExpiresAt, {})})` : ""}.
           </p>
         ) : null}
       </div>
 
-      {/* PR-2: profiel & voorkeuren (uit Jotform) */}
+      {/* PR-2: profiel & voorkeuren */}
       <div className="mt-3 rounded-lg border border-ink-200 bg-white p-4">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <p className="font-ui text-[10px] uppercase tracking-[0.18em] text-ink-500">Profiel & voorkeuren</p>
@@ -203,7 +213,7 @@ export function Chef360({
             </span>
           )}
           {!chef.transportMode && (chef.preferences ?? []).length === 0 && (
-            <span className="text-xs text-ink-500">Nog niet uit Jotform overgenomen.</span>
+            <span className="text-xs text-ink-500">Vervoer en voorkeuren zijn nog niet ingevuld.</span>
           )}
         </div>
         {(chef.street || chef.postcode) && (
@@ -216,13 +226,9 @@ export function Chef360({
         {completeness.missingCritical.length > 0 && (
           <p className="mt-1 text-[11px] text-amber-700">Mist: {completeness.missingCritical.join(", ")}</p>
         )}
-        {(completeness.missingCritical.length > 0 || completeness.score < 80) && (
+        {(!onboarding.ready || completeness.missingCritical.length > 0 || completeness.score < 80) && askFor.length > 0 && (
           <form action={doRequestData} className="mt-3">
-            <input
-              type="hidden"
-              name="fields"
-              value={[...completeness.missingCritical, ...completeness.missingNiceToHave].join(",")}
-            />
+            <input type="hidden" name="fields" value={askFor.join(",")} />
             <button
               type="submit"
               className="rounded-full border border-burgundy/40 bg-white px-4 py-1.5 font-ui text-[10px] font-medium uppercase tracking-[0.15em] text-burgundy hover:bg-burgundy/5"
@@ -237,7 +243,7 @@ export function Chef360({
             <ul className="mt-1 space-y-0.5 text-[11px] text-ink-700">
               {dataRequests.map((rq) => (
                 <li key={rq.id}>
-                  {rq.requestType} · {rq.channel} ·{" "}
+                  {REQ_TYPE_LABELS[rq.requestType] ?? "Gegevens"} · {REQ_CHANNEL_LABELS[rq.channel] ?? "anders"} ·{" "}
                   <span
                     className={
                       rq.status === "completed"
@@ -247,7 +253,7 @@ export function Chef360({
                           : "text-ink-500"
                     }
                   >
-                    {REQ_STATUS_LABELS[rq.status] ?? rq.status}
+                    {REQ_STATUS_LABELS[rq.status] ?? "onbekend"}
                   </span>
                   {rq.sentAt ? ` · ${fmtNlDate(rq.sentAt)}` : ""}
                 </li>
@@ -382,7 +388,7 @@ export function Chef360({
         {trends.hasEnoughHistory ? (
           <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
             <TrendTile label="Uren" spark={trends.hoursSparkline} value={`${trends.hoursDelta.thisPeriod} u`} delta={trends.hoursDelta} />
-            <TrendTile label="Marge" spark={trends.marginSparkline} value={`€ ${trends.marginDelta.thisPeriod}`} delta={trends.marginDelta} />
+            <TrendTile label="Tariefmarge" spark={trends.marginSparkline} value={`€ ${trends.marginDelta.thisPeriod}`} delta={trends.marginDelta} />
             <TrendTile label="Diensten" spark={trends.shiftsSparkline} value={String(trends.shiftsDelta.thisPeriod)} delta={trends.shiftsDelta} />
           </div>
         ) : (
@@ -391,7 +397,7 @@ export function Chef360({
           </p>
         )}
         <p className="mt-1 text-[10px] text-ink-500">
-          Per week opgeteld uit de dagelijkse snapshot · deze week vs. vorige · ▲▼ alleen bij een betekenisvolle basis (ruisfilter).
+          Per 7 dagen opgeteld uit de dagelijkse snapshot, tot en met gisteren · vergeleken met de 7 dagen ervoor · ▲▼ alleen bij een betekenisvolle basis (ruisfilter).
         </p>
       </div>
 
@@ -501,7 +507,7 @@ export function Chef360({
                   <span className="text-ink-900">{s.clientName ?? "Onbekende klant"}</span>
                   <span className="text-ink-500">· {formatShiftRole(s.roleNeeded)}{s.city ? ` · ${s.city}` : ""}</span>
                   <span className="ml-auto rounded-full bg-bg-gray px-2 py-0.5 text-[10px] uppercase tracking-wider text-ink-500">
-                    {s.placementStatus}
+                    {formatPlacementStatus(s.placementStatus)}
                   </span>
                 </Link>
               </li>
@@ -516,7 +522,7 @@ export function Chef360({
 /* ----- helpers (relocated verbatim from page.tsx — Chef-360-scoped) ----- */
 
 function fmtNlDate(d: Date | string): string {
-  return new Date(d).toLocaleDateString("nl-NL", { day: "numeric", month: "short", year: "numeric" });
+  return formatDutchDay(d, { day: "numeric", month: "short", year: "numeric" });
 }
 
 const CHURN_STYLE: Record<Exclude<ChurnRisk["level"], "none">, { cls: string; label: string }> = {

@@ -8,6 +8,7 @@
  * by role, the SURFACED capacity estimate, the 48h understaffing projection, and the
  * idle-chef churn count.
  */
+import "./lib/test-db.mjs";
 import { config } from "dotenv";
 config({ path: ".env.local" });
 

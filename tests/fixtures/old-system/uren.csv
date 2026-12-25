@@ -1,0 +1,4 @@
+dienst;klantnummer;klant;functie;chefnummer;chef;datum;van;tot;pauze;klanttarief;cheftarief;goedgekeurd;gefactureerd;betaald
+4901;101;Hotel De Blauwe Reiger;Sous-chef;901;Noor Testman;2026-12-14;08:00;16:30;30;45,50;28,00;nee;nee;nee
+4901;101;Hotel De Blauwe Reiger;Sous-chef;902;Emile Proefstuk;2026-12-14;09:00;17:00;30;45,50;29,50;nee;nee;nee
+4902;102;Zonsteen;Ontbijtkok;903;Sam Voorbeeld;2026-12-15;07:00;15:00;0;38,00;24,50;nee;nee;nee

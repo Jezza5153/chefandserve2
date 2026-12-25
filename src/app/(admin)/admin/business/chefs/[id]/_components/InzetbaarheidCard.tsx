@@ -1,4 +1,5 @@
 import type { InzetbaarheidVerdict } from "@/lib/domain/chef-inzetbaarheid";
+import { formatDutchDay } from "@/lib/dutch-time";
 
 /**
  * Inzetbaarheidskaart — the top-of-page "kan deze chef de vloer op?" verdict.
@@ -36,10 +37,7 @@ const TONE: Record<
 };
 
 function fmtNlDate(d: Date | string): string {
-  return new Date(d).toLocaleDateString("nl-NL", {
-    day: "numeric",
-    month: "short",
-  });
+  return formatDutchDay(d, { day: "numeric", month: "short" });
 }
 
 export function InzetbaarheidCard({

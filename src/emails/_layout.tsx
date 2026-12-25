@@ -14,6 +14,7 @@ import {
   Text,
 } from "@react-email/components";
 import * as React from "react";
+import { amsterdamDayKey } from "@/lib/dutch-time";
 
 const burgundy = "#801B2B";
 const ink = "#29292A";
@@ -45,7 +46,7 @@ export function EmailLayout({
           <Section style={footer}>
             {footerNote && <Text style={footerText}>{footerNote}</Text>}
             <Text style={footerText}>
-              © {new Date().getFullYear()} Chef &amp; Serve · Premium Hospitality Staffing
+              © {amsterdamDayKey(new Date()).slice(0, 4)} Chef &amp; Serve · Premium Hospitality Staffing
             </Text>
           </Section>
         </Container>

@@ -21,7 +21,28 @@
 
 import { z } from "zod";
 
+import { officePhone, realPhone } from "./site";
+
 /* ----------------------------- schemas ---------------------------------- */
+
+/**
+ * For a setting the site can do without: a wrong value counts as not set, with a line in the log.
+ * The code that reads it falls back to the safe side (no mail, no reminder, the published number).
+ */
+function forgiving<T extends z.ZodTypeAny>(schema: T) {
+  return schema.optional().catch(({ error }) => {
+    const [issue] = error.issues;
+    console.warn(`[chef-and-serve] Setting ignored. ${issue?.path.join(".")}: ${issue?.message}`);
+    return undefined;
+  });
+}
+const onOff = () => forgiving(z.enum(["", "true", "false"]));
+
+/** The areas in which the assistant can be allowed to act, for AI_ACTS. */
+export const AI_AREAS = ["planning", "hours", "money", "chefs", "clients", "office"] as const;
+
+/** Names of APP_ENV for a site where no mail may reach people. */
+export const TEST_ENVIRONMENTS = ["staging", "development", "test"] as const;
 
 const serverSchema = z.object({
   // Auth.js v5
@@ -49,8 +70,21 @@ const serverSchema = z.object({
     .string()
     .startsWith("re_", "RESEND_API_KEY should start with 're_'"),
   RESEND_FROM_EMAIL: z.string().email(),
+  // Where mail goes, see src/lib/mailer.ts. Only in production does it reach people. APP_ENV wins
+  // over VERCEL_ENV and is needed where Vercel does not say it (Railway, a second project).
+  APP_ENV: forgiving(
+    z.string().trim().toLowerCase().pipe(
+      z.enum(["", "production", ...TEST_ENVIRONMENTS], {
+        errorMap: () => ({
+          message: "is not a name we know, so all mail is held back. Use production, staging, development or test.",
+        }),
+      }),
+    ),
+  ),
+  // Outside production every mail goes here. Empty: no mail leaves.
+  MAIL_REDIRECT_TO: forgiving(z.string().trim().pipe(z.literal("").or(z.string().email()))),
 
-  // Seed users (Phase 0). Placeholders for Maarten/Gina until real emails set.
+  // Seed users (Phase 0). Placeholders for the office until real emails set.
   JEZZA_EMAIL: z.string().email(),
   MAARTEN_EMAIL: z.string().email(),
   GINA_EMAIL: z.string().email(),
@@ -62,16 +96,26 @@ const serverSchema = z.object({
   R2_ENDPOINT: z.string().url().optional(),
   R2_PUBLIC_URL: z.string().url().optional(),
 
-  // Phase 9 — embedding API. Optional until Phase 9 ships.
-  OPENAI_API_KEY: z.string().startsWith("sk-").optional(),
-
-  // Owner AI assistant runtime. All optional until the assistant is switched on.
-  //   AI_ENABLED        — master switch for the assistant surfaces (dashboard/WhatsApp/voice).
-  //   AI_CONFIRM_SECRET — HMAC key that signs action-confirmation tokens; the executor
-  //                       throws at call time if a confirm-gated tool runs without it.
-  //   OPENAI_MODEL      — owner chat/agent model id (e.g. gpt-4o); embeddings use OPENAI_API_KEY above.
-  //   OPENAI_PORTAL_MODEL — model for the chef/klant portal assistants (4-6 tools each). Set to a
-  //                       cheaper tier (e.g. gpt-5.4-mini); unset → falls back to OPENAI_MODEL.
+  // The assistant. Everything is optional until it is switched on. A wrong model, supplier or
+  // budget stops the assistant and not the site: `assistantSetupProblem()` in lib/ai/config.ts.
+  //   AI_ENABLED          — master switch.
+  //   AI_AUDIENCE         — who gets the assistant, for example "owner,planner,chef,client".
+  //                         Not set: only the owner.
+  //   AI_ACTS             — in which areas it may act, for example "office,planning". Not set: in none.
+  //                         A word that is no area stops the start, so nobody thinks something is on.
+  //   AI_PROVIDER         — openai (when not set), anthropic, or fake (a set answer, not in production).
+  //   AI_DAILY_BUDGET_USD — what one day may cost, in dollars. Not set: AI_DAILY_BUDGET, else 10.
+  //   AI_CONFIRM_SECRET   — signs the approval of an action.
+  //   OPENAI_MODEL / OPENAI_PORTAL_MODEL / OPENAI_FALLBACK_MODEL — office chat, portal chat, and the
+  //                         model for a step the first one could not do.
+  //   AI_MODEL_OWNER / AI_MODEL_LIGHT / AI_FALLBACK_MODEL — the same for anthropic.
+  // Every model must stand in the price table (lib/ai/prices.ts).
+  OPENAI_API_KEY: z
+    .string()
+    .startsWith("sk-")
+    .refine((key) => !key.startsWith("sk-ant-"), "is a Claude key. Put it in ANTHROPIC_API_KEY")
+    .optional(),
+  ANTHROPIC_API_KEY: z.string().startsWith("sk-ant-").optional(),
   AI_ENABLED: z.enum(["true", "false"]).optional(),
   AI_CONFIRM_SECRET: z
     .string()
@@ -79,22 +123,38 @@ const serverSchema = z.object({
     .optional(),
   OPENAI_MODEL: z.string().optional(),
   OPENAI_PORTAL_MODEL: z.string().optional(),
-  //   OPENAI_PRICE_INPUT_PER_1M / _OUTPUT_PER_1M — kosten per 1M tokens (EUR) voor het
-  //   actieve model. Beide gezet → de AI-tokenkaart toont echte kosten; leeg → alleen tokens.
-  OPENAI_PRICE_INPUT_PER_1M: z.coerce.number().nonnegative().optional(),
-  OPENAI_PRICE_OUTPUT_PER_1M: z.coerce.number().nonnegative().optional(),
-  //   OPENAI_PRICE_CURRENCY — display currency for the env-set prices (default USD).
-  OPENAI_PRICE_CURRENCY: z.string().optional(),
-  //   OPENAI_FALLBACK_MODEL — when the primary model errors after retries, the chat routes try
-  //   this model ONCE before giving up (e.g. a cheaper/older model). Unset → no fallback.
   OPENAI_FALLBACK_MODEL: z.string().optional(),
-  //   AI_DAILY_BUDGET — hard daily ceiling for assistant spend (all chat surfaces), in the
-  //   configured price currency. Needs OPENAI_PRICE_* to compute cost; unset (or prices
-  //   unset) → no ceiling. At ≥80% the owner gets a warning notification (throttled); at
-  //   100% the assistant declines new turns until the next day.
-  AI_DAILY_BUDGET: z.coerce.number().positive().optional(),
+  AI_AUDIENCE: z.string().optional(),
+  AI_ACTS: z
+    .string()
+    .superRefine((list, ctx) => {
+      const areas: readonly string[] = AI_AREAS;
+      for (const word of list.split(",").map((w) => w.trim())) {
+        if (word && !areas.includes(word)) {
+          ctx.addIssue({ code: "custom", message: `"${word}" is not an area. Choose from ${areas.join(", ")}, with commas in between` });
+        }
+      }
+    })
+    .optional(),
+  AI_PROVIDER: z.string().optional(),
+  AI_MODEL_OWNER: z.string().optional(),
+  AI_MODEL_LIGHT: z.string().optional(),
+  AI_FALLBACK_MODEL: z.string().optional(),
+  AI_DAILY_BUDGET_USD: z.string().optional(),
+  AI_DAILY_BUDGET: z.coerce.number().positive().optional().catch(undefined),
+  // What the assistant does by itself at night: signals for the owner, things to remember from chats,
+  // concepts for the coming week.
+  AI_WATCHDOG_ENABLED: onOff(),
+  AI_MEMORY_MINING_ENABLED: onOff(),
+  AI_PREPLAN_ENABLED: onOff(),
+  // Reads a pasted message or a mail into fields. A person checks them and does the rest.
+  AI_READER_ENABLED: onOff(),
+  // The list "Klaar voor jou": work that waits, each with the button that does it. Without a model.
+  AI_PREPARED_ENABLED: onOff(),
+  // Claude looks up the tools it seldom needs instead of getting all of them with every question.
+  AI_TOOL_SEARCH_ENABLED: onOff(),
   //   CRON_SECRET — bearer secret Vercel Cron sends as `Authorization: Bearer <secret>`.
-  //   Gates /api/cron/* (e.g. the nightly RAG re-index). Missing → the cron routes
+  //   Gates /api/cron/* (the nightly jobs). Missing → the cron routes
   //   refuse to run (so they can't be triggered publicly).
   CRON_SECRET: z.string().min(16, "CRON_SECRET must be ≥16 chars").optional(),
 
@@ -152,17 +212,12 @@ const serverSchema = z.object({
   TOTP_REVERIFY_HOURS: z.coerce.number().int().positive().default(12),
 
   // PR-REM-1 — reminders worker dark-launch flag (the Railway worker reads this).
-  // Default off; flip to 'true' once Maarten's first rule is verified.
+  // Default off; flip to 'true' once the owner's first rule is verified.
   REMINDERS_ENABLED: z.enum(["true", "false"]).optional(),
 
   // KPI-5 — forecast/projection panel dark-launch flag. Default off; the insights
   // page stays correct when unset (forecastEnabled() gates only the projection block).
   KPI_FORECAST_ENABLED: z.enum(["true", "false"]).optional(),
-
-  // CHEF-1 — chef-facing AI chat (the portal AssistantWidget). DEFAULT OFF by
-  // owner decision: chefs get AI help only INDIRECTLY (CV suggestions +
-  // completeness nudges + push), never via a chat. Flip to 'true' to re-enable.
-  CHEF_AI_CHAT_ENABLED: z.enum(["true", "false"]).optional(),
 
   // CV-AI-1 — AI reads a chef's CV → proposes profile fields for owner review.
   // Default off; chefs.enrich_from_cv tool + nightly sweep no-op until set.
@@ -201,6 +256,50 @@ const serverSchema = z.object({
   // CHEF-PR2 — offer-expiry sweep: when on, the cron alerts the owner about
   // proposals that lapsed un-responded (notify-only, no status change). Default off.
   OFFER_EXPIRY_SWEEP_ENABLED: z.enum(["true", "false"]).optional(),
+  // Automatic reminders (lib/domain/reminder-run.ts): with only <job>_ENABLED a run is a trial that
+  // sends nothing. With <job>_SEND as well it sends.
+  OFFER_EXPIRY_SWEEP_SEND: onOff(),
+  SHIFT_REMINDERS_SEND: onOff(),
+  INVOICE_REMINDERS_ENABLED: onOff(),
+  INVOICE_REMINDERS_SEND: onOff(),
+  // For somebody at the office, about their own list and what stands on their name in the agenda.
+  OFFICE_REMINDERS_ENABLED: onOff(),
+  OFFICE_REMINDERS_SEND: onOff(),
+
+  // Looks every night whether hours, rates and invoices add up, and tells the office what does not.
+  NIGHTLY_CHECKS_ENABLED: onOff(),
+
+  // Mail and a bell to the super admin when a job, the mail or the backup stops. The backup itself
+  // runs on Railway: its BACKUP_* settings are only there (workers/README.md).
+  HEALTH_ALERTS_ENABLED: onOff(),
+
+  // Terms, work on loan and costs, as the client reads them.
+  CLIENT_TERMS_ENABLED: onOff(),
+  WAADI_NOTICE_ENABLED: onOff(),
+  CLIENT_CANCEL_FEE_ENABLED: onOff(),
+  // The client portal: its menu with "Uren tekenen", and what it shows of an invoice.
+  CLIENT_PORTAL_NEW_ENABLED: onOff(),
+  CLIENT_INVOICE_DETAILS_ENABLED: onOff(),
+  // Buttons for chefs and clients with a fixed question and an answer from their own data. Works
+  // without the assistant.
+  PORTAL_QUESTIONS_ENABLED: onOff(),
+  // News about a shift or about corrected hours.
+  SHIFT_NEWS_CHEF_ENABLED: onOff(),
+  SHIFT_NEWS_CLIENT_ENABLED: onOff(),
+  HOURS_CORRECTION_NOTICE_ENABLED: onOff(),
+  // Working hours and rest that the law does not allow stop a plan. Off: the planner gets a warning.
+  WORKING_TIME_HARDGATE_ENABLED: onOff(),
+  // Only a copy of an ID that the office checked counts.
+  DOCUMENT_REVIEW_REQUIRED: onOff(),
+  // Tells a chef that a document is refused or runs out. Also read by the worker document-expiry.
+  DOCUMENT_CHEF_MESSAGES_ENABLED: onOff(),
+
+  // The key a delivery of the old Jotform forms must carry. Empty: those routes are closed.
+  JOTFORM_WEBHOOK_SECRET: forgiving(
+    z.string().trim().pipe(
+      z.literal("").or(z.string().min(24, "must be at least 24 characters, so the old forms stay closed")),
+    ),
+  ),
 
   // CHEF-PR5 — when on, matching SOFT-scores the chef's own travel-radius + avoid
   // preferences (captured in PR-1). Default off → live planner ranking unchanged.
@@ -310,6 +409,12 @@ const clientSchema = z.object({
   NEXT_PUBLIC_TURNSTILE_SITE_KEY: z.string().optional(),
   /** CHEF-14 — VAPID public key for Web Push subscribe (safe to expose). */
   NEXT_PUBLIC_VAPID_PUBLIC_KEY: z.string().optional(),
+  /** The number chefs call. Leave it out to use the published office number (`site.phone`). */
+  NEXT_PUBLIC_MAARTEN_PHONE: forgiving(
+    z.string().refine((v) => !v || realPhone(v) !== null, {
+      message: "is an example number or not a phone number. Set the real one, or leave it out",
+    }),
+  ),
 });
 
 /* ----------------------------- parse ------------------------------------ */
@@ -323,6 +428,7 @@ const processClientEnv = {
   NEXT_PUBLIC_APP_URL: process.env.NEXT_PUBLIC_APP_URL,
   NEXT_PUBLIC_TURNSTILE_SITE_KEY: process.env.NEXT_PUBLIC_TURNSTILE_SITE_KEY,
   NEXT_PUBLIC_VAPID_PUBLIC_KEY: process.env.NEXT_PUBLIC_VAPID_PUBLIC_KEY,
+  NEXT_PUBLIC_MAARTEN_PHONE: process.env.NEXT_PUBLIC_MAARTEN_PHONE,
 };
 
 /* ----------------------------- runtime parse logic ---------------------- */
@@ -359,6 +465,12 @@ function parseEnv(): ServerEnv & ClientEnv {
         `\n[chef-and-serve] Invalid environment variables.\n${issues.join("\n")}\n\n` +
           `Tip: copy .env.example to .env.local and fill in the missing values, ` +
           `or set them in Vercel project Settings → Environment Variables.\n`,
+      );
+    }
+    if (!officePhone()) {
+      console.warn(
+        "[chef-and-serve] No phone number of the office is known, so every mail leaves without one. " +
+          "Set NEXT_PUBLIC_MAARTEN_PHONE, or correct `phone` in src/lib/site.ts.",
       );
     }
     return { ...serverResult.data, ...clientResult.data };

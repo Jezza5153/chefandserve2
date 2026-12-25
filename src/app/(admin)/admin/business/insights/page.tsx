@@ -5,11 +5,13 @@
  * honest; the only estimate (capacity utilization) is labelled with its assumption.
  */
 import { LeaderboardCard } from "@/components/dashboard/LeaderboardCard";
+import { MoneyStrip } from "@/components/dashboard/MoneyStrip";
 import { forecastEnabled, getForecast } from "@/lib/domain/forecast";
 import { getLeaderboards } from "@/lib/domain/leaderboards";
-import { getPlatformRollups, type FillBreakdown, type MoneyWindow } from "@/lib/domain/platform-rollups";
+import { getPlatformRollups, type FillBreakdown } from "@/lib/domain/platform-rollups";
 import { getKpiBaselines } from "@/lib/domain/kpi-baselines";
-import { formatEuro } from "@/lib/hours-labels";
+import { DEFINITIONS } from "@/lib/domain/report-definitions";
+import { getUnapprovedHours } from "@/lib/domain/reporting";
 import { formatChefRole, formatSegment } from "@/lib/labels";
 import { requirePermission } from "@/lib/permissions";
 
@@ -22,11 +24,12 @@ const pct = (r: number | null) => (r == null ? "—" : `${Math.round(r * 100)}%`
 export default async function InsightsPage() {
   await requirePermission("cockpit", "read");
   const wantForecast = forecastEnabled();
-  const [lb, roll, forecast, baselines] = await Promise.all([
+  const [lb, roll, forecast, baselines, unapproved] = await Promise.all([
     getLeaderboards(90, 5),
     getPlatformRollups(),
     wantForecast ? getForecast() : Promise.resolve(null),
     getKpiBaselines(),
+    getUnapprovedHours(),
   ]);
   const lbEmpty = lb.topEarners.length === 0 && lb.busiest.length === 0 && lb.topClients.length === 0;
 
@@ -36,17 +39,15 @@ export default async function InsightsPage() {
         <p className="font-ui text-[11px] uppercase tracking-[0.18em] text-burgundy">Analyse</p>
         <h1 className="mt-2 font-serif text-3xl text-ink-900">Inzichten</h1>
         <p className="mt-2 max-w-2xl text-sm text-ink-600">
-          Opgebouwd uit de dagelijkse snapshot — bedragen uit goedgekeurde uren, bezetting over
-          gerealiseerde diensten. Geen schattingen tenzij expliciet vermeld.
+          Bedragen uit goedgekeurde uren, bezetting over diensten die al geweest zijn. Alles tot en
+          met gisteren. Een schatting staat er als schatting bij.
         </p>
       </header>
 
       <section>
-        <h2 className={SECTION}>Omzet &amp; marge</h2>
-        <div className="mt-3 grid gap-4 sm:grid-cols-3">
-          <MoneyCard title="Deze week" w={roll.week} />
-          <MoneyCard title="Laatste 30 dagen" w={roll.month} />
-          <MoneyCard title="Dit jaar" w={roll.ytd} />
+        <h2 className={SECTION}>Omzet &amp; tariefmarge</h2>
+        <div className="mt-3">
+          <MoneyStrip week={roll.week} month={roll.month} ytd={roll.ytd} unapproved={unapproved} />
         </div>
       </section>
 
@@ -54,23 +55,23 @@ export default async function InsightsPage() {
         <h2 className={SECTION}>Vooruit · de stuurgetallen</h2>
         <div className="mt-3 grid gap-4 sm:grid-cols-3">
           <div className="rounded-xl border border-ink-200 bg-white p-4">
-            <p className="font-ui text-[10px] uppercase tracking-[0.15em] text-ink-500">Vulgraad komende {baselines.forwardFill.windowDays} dagen</p>
+            <p className="font-ui text-[10px] uppercase tracking-[0.15em] text-ink-500">Bezetting komende {baselines.forwardFill.windowDays} dagen</p>
             <p className="mt-1 font-serif text-2xl text-ink-900">
               {baselines.forwardFill.pct != null ? `${baselines.forwardFill.pct}%` : "—"}
             </p>
             <p className="text-xs text-ink-500">{baselines.forwardFill.filled}/{baselines.forwardFill.slots} plekken gevuld{baselines.forwardFill.slots === 0 ? " — geen geplande diensten" : ""}</p>
           </div>
           <div className="rounded-xl border border-ink-200 bg-white p-4">
-            <p className="font-ui text-[10px] uppercase tracking-[0.15em] text-ink-500">Time-to-fill · {baselines.timeToFill.windowDays} dagen</p>
+            <p className="font-ui text-[10px] uppercase tracking-[0.15em] text-ink-500">Tijd tot een chef vaststaat · {baselines.timeToFill.windowDays} dagen</p>
             <p className="mt-1 font-serif text-2xl text-ink-900">
               {baselines.timeToFill.medianHours != null ? `${baselines.timeToFill.medianHours} u` : "—"}
             </p>
             <p className="text-xs text-ink-500">
-              mediaan aanvraag→bevestigd{baselines.timeToFill.p90Hours != null ? ` · p90 ${baselines.timeToFill.p90Hours} u` : ""} · {baselines.timeToFill.confirmedCount} bevestigingen
+              mediaan, van dienst aangemaakt tot chef bevestigd{baselines.timeToFill.p90Hours != null ? ` · 9 van de 10 binnen ${baselines.timeToFill.p90Hours} u` : ""} · {baselines.timeToFill.confirmedCount} bevestigingen
             </p>
           </div>
           <div className="rounded-xl border border-ink-200 bg-white p-4">
-            <p className="font-ui text-[10px] uppercase tracking-[0.15em] text-ink-500">Geboekte omzet · {baselines.bookedRevenue.windowDays} dagen vooruit</p>
+            <p className="font-ui text-[10px] uppercase tracking-[0.15em] text-ink-500">Gepland werk · {baselines.bookedRevenue.windowDays} dagen vooruit</p>
             <p className="mt-1 font-serif text-2xl text-ink-900">€{Math.round(baselines.bookedRevenue.cents / 100).toLocaleString("nl-NL")}</p>
             <p className="text-xs text-ink-500">
               {baselines.bookedRevenue.shifts} geplande diensten{baselines.bookedRevenue.missingRate > 0 ? ` · ${baselines.bookedRevenue.missingRate} zonder tarief (telt als €0)` : ""}
@@ -78,7 +79,7 @@ export default async function InsightsPage() {
           </div>
         </div>
         <p className="mt-2 text-[11px] text-ink-500">
-          Definities: docs/METRICS.md. Vulgraad = bevestigde plekken (gecapt per dienst) / gevraagde plekken, vooruitkijkend.
+          {DEFINITIONS.filled} Gepland werk = {DEFINITIONS.planned}
         </p>
       </section>
 
@@ -90,12 +91,16 @@ export default async function InsightsPage() {
         </div>
         <p className="mt-2 text-[11px] text-ink-500">
           Totaal {pct(roll.overallFill.rate)} bezet ({roll.overallFill.filled}/{roll.overallFill.slots} plekken).
+          {roll.cancelledShifts > 0
+            ? ` Daarnaast ${roll.cancelledShifts === 1 ? "is 1 dienst geannuleerd; die telt" : `zijn ${roll.cancelledShifts} diensten geannuleerd; die tellen`} niet mee.`
+            : null}{" "}
+          <span title={DEFINITIONS.noShows}>Niet komen opdagen: {roll.noShows}.</span>
           {roll.capacity.utilizationPct != null ? (
             <>
               {" "}
-              · Capaciteit-<b>schatting</b>: {roll.capacity.utilizationPct}% benut — aanname{" "}
-              {roll.capacity.assumedHoursPerChefPerWeek} u/chef/week over {roll.activeChefs} actieve chefs
-              ({roll.workedHours} u gewerkt). Geen harde beschikbaarheidsdata, dus richtcijfer.
+              <b>Schatting</b>: de {roll.activeChefs} chefs met goedgekeurde uren in deze periode zijn voor{" "}
+              {roll.capacity.utilizationPct}% benut ({roll.workedHours} u), als {roll.capacity.assumedHoursPerChefPerWeek} u
+              per week vol is. Chefs die niet werkten zitten er niet in.
             </>
           ) : null}
         </p>
@@ -129,7 +134,7 @@ export default async function InsightsPage() {
             <div className="rounded-lg border border-ink-200 bg-white p-5">
               <p className="font-ui text-[10px] uppercase tracking-[0.18em] text-ink-500">Risico op uitval</p>
               <p className="mt-1 text-3xl font-semibold text-ink-900">{forecast.churnRiskCount}</p>
-              <p className="mt-1 text-xs text-ink-500">chefs eerder actief, nu &gt; 30 dagen stil</p>
+              <p className="mt-1 text-xs text-ink-500">chefs die eerder werkten en nu &gt; 30 dagen niet · alleen diensten in dit systeem</p>
             </div>
           </div>
           <p className="mt-2 text-[11px] text-ink-500">
@@ -142,21 +147,20 @@ export default async function InsightsPage() {
         <h2 className={SECTION}>Ranglijsten · laatste {lb.windowDays} dagen</h2>
         {lbEmpty ? (
           <div className="mt-3 rounded-lg border border-dashed border-ink-200 bg-bg-gray/40 p-6 text-sm text-ink-500">
-            Nog geen snapshot-data in dit venster. De ranglijsten vullen zich zodra de nachtelijke
-            <span className="font-mono"> metrics-snapshot</span> heeft gedraaid (of na een handmatige backfill).
+            Nog geen cijfers over deze periode. De ranglijsten worden elke nacht bijgewerkt.
           </div>
         ) : (
           <div className="mt-3 grid gap-4 md:grid-cols-2">
             <LeaderboardCard title="Top verdieners" icon="banknote" entries={lb.topEarners} />
             <LeaderboardCard title="Meeste diensten" icon="activity" entries={lb.busiest} />
             <LeaderboardCard
-              title="Meest betrouwbaar"
+              title="Zegt het vaakst ja op een voorstel"
               icon="check-circle"
               entries={lb.mostReliable}
               emptyHint="Nog niemand met ≥ 5 voorstellen in dit venster."
             />
             <LeaderboardCard
-              title="Best beoordeeld"
+              title="Best beoordeeld · door klanten en kantoor"
               icon="sparkles"
               entries={lb.highestRated}
               emptyHint="Nog niemand met ≥ 5 reviews in dit venster."
@@ -165,26 +169,6 @@ export default async function InsightsPage() {
           </div>
         )}
       </section>
-    </div>
-  );
-}
-
-function MoneyCard({ title, w }: { title: string; w: MoneyWindow }) {
-  return (
-    <div className="rounded-lg border border-ink-200 bg-white p-5">
-      <p className="font-ui text-[10px] uppercase tracking-[0.18em] text-ink-500">{title}</p>
-      <p className="mt-1 text-2xl font-semibold text-ink-900">{formatEuro(w.revenueCents)}</p>
-      <p className="text-[11px] text-ink-500">omzet</p>
-      <dl className="mt-3 space-y-1 text-xs text-ink-600">
-        <div className="flex justify-between gap-2">
-          <dt>Loonkost</dt>
-          <dd className="tabular-nums">{formatEuro(w.loonCostCents)}</dd>
-        </div>
-        <div className="flex justify-between gap-2 font-medium text-ink-900">
-          <dt>Marge</dt>
-          <dd className="tabular-nums">{formatEuro(w.marginCents)}</dd>
-        </div>
-      </dl>
     </div>
   );
 }

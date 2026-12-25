@@ -1,17 +1,17 @@
 /**
- * GET /api/cron/clockout-digest — CHEF-PR4b owner clock-out digest.
+ * GET /api/cron/clockout-digest — CHEF-PR4b clock-out digest for the office.
  *
  * Once a day, summarise recently-finalised shifts that need a second look:
  * planned-vs-actual overrun + the PR-4a clock-out review flags (off-brief, no
- * break, extra hours, won't-return, free note). Sends the OWNER ONE consolidated
- * in-app notification — NOTIFY-ONLY, owner-only (no chef/klant email, so it can't
+ * break, extra hours, won't-return, free note). Sends the OFFICE ONE consolidated
+ * in-app notification — NOTIFY-ONLY, office-only (no chef/klant email, so it can't
  * spam external parties), and only when there's something to surface.
  *
  * Idempotent: one digest per Amsterdam-day (a same-day 'clockout_digest'
  * notification short-circuits a re-run). Reuses the getClockoutSignals read-model
  * (PR-10 wraps the same function), so the digest and the reports can't drift.
  *
- * Thin Railway ticker: workers/clockout-digest.ts. Dark-launched: no-op unless
+ * Called by workers/supervisor.ts and by Vercel. Dark-launched: no-op unless
  * CLOCKOUT_DIGEST_ENABLED=true (the worker re-checks the same flag).
  * Auth: Bearer CRON_SECRET (503 without secret, 401 on mismatch).
  */
@@ -21,10 +21,10 @@ import { NextResponse } from "next/server";
 import { and, eq, gt } from "drizzle-orm";
 
 import { db } from "@/lib/db/client";
-import { notifications, users } from "@/lib/db/schema";
+import { notifications } from "@/lib/db/schema";
 import { env } from "@/lib/env";
-import { createNotification } from "@/lib/integrations/notifications";
 import { getClockoutSignals } from "@/lib/ai/read-model/clockout-signals";
+import { tellOffice } from "@/lib/notifications";
 
 export const dynamic = "force-dynamic";
 export const maxDuration = 60;
@@ -60,15 +60,6 @@ export async function GET(req: Request): Promise<Response> {
   if (process.env.CLOCKOUT_DIGEST_ENABLED !== "true") {
     return NextResponse.json({ ok: true, skipped: "disabled" }, { status: 200 });
   }
-  if (!env.MAARTEN_EMAIL) {
-    return NextResponse.json({ ok: true, skipped: "no owner configured" }, { status: 200 });
-  }
-  const [owner] = await db
-    .select({ id: users.id })
-    .from(users)
-    .where(eq(users.email, env.MAARTEN_EMAIL))
-    .limit(1);
-  if (!owner) return NextResponse.json({ ok: true, skipped: "owner not found" }, { status: 200 });
 
   const now = new Date();
 
@@ -76,13 +67,7 @@ export async function GET(req: Request): Promise<Response> {
   const [recent] = await db
     .select({ id: notifications.id })
     .from(notifications)
-    .where(
-      and(
-        eq(notifications.userId, owner.id),
-        eq(notifications.type, TYPE),
-        gt(notifications.createdAt, throttleFloor(now)),
-      ),
-    )
+    .where(and(eq(notifications.type, TYPE), gt(notifications.createdAt, throttleFloor(now))))
     .limit(1);
   if (recent) {
     return NextResponse.json({ ok: true, skipped: "already sent today" }, { status: 200 });
@@ -109,8 +94,7 @@ export async function GET(req: Request): Promise<Response> {
   const top = digest.attention[0];
   const lead = `${top.chefName} bij ${top.company ?? "een klant"}${top.reasons[0] ? ` — ${top.reasons[0]}` : ""}`;
 
-  const res = await createNotification({
-    userId: owner.id,
+  const told = await tellOffice("client_signal", {
     type: TYPE,
     title: `Uren-check: ${digest.attention.length} shift${digest.attention.length === 1 ? "" : "s"} met aandachtspunt`,
     body: `${parts.join(" · ")}. Bijv. ${lead}.`,
@@ -124,7 +108,7 @@ export async function GET(req: Request): Promise<Response> {
       ok: true,
       finalised: digest.totalFinalised,
       attention: digest.attention.length,
-      notified: res.ok ? 1 : 0,
+      notified: told ? 1 : 0,
     },
     { status: 200 },
   );

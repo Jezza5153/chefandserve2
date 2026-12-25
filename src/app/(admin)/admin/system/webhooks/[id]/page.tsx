@@ -5,8 +5,11 @@ import { notFound, redirect } from "next/navigation";
 import { db } from "@/lib/db/client";
 import { recordAuditFromRequest } from "@/lib/audit";
 import { webhooksReceived } from "@/lib/db/schema";
+import { formatDutchStamp } from "@/lib/dutch-time";
 import { handleJotformWebhook } from "@/lib/intake/handler";
 import { requirePermission } from "@/lib/permissions";
+
+import { sourceLabel } from "../source-label";
 
 export const metadata = { title: "Webhook detail" };
 
@@ -80,12 +83,12 @@ export default async function WebhookDetailPage({
         Webhook detail
       </p>
       <h1 className="mt-2 font-serif text-3xl text-ink-900 md:text-4xl">
-        {row.source} · {kind ?? "—"}
+        {sourceLabel(row.source)} · {kind ?? "—"}
       </h1>
       <p className="mt-2 text-xs text-ink-500">
-        Ontvangen {new Date(row.createdAt).toLocaleString("nl-NL")} ·{" "}
+        Ontvangen {formatDutchStamp(row.createdAt)} ·{" "}
         {row.processedAt
-          ? `verwerkt ${new Date(row.processedAt).toLocaleTimeString("nl-NL")}`
+          ? `verwerkt ${formatDutchStamp(row.processedAt).slice(-8)}`
           : "niet verwerkt"}
         {row.signatureValid !== null &&
           (row.signatureValid ? " · ✓ signature OK" : " · ✗ signature INVALID")}
@@ -132,16 +135,11 @@ export default async function WebhookDetailPage({
       {row.headers ? (
         <details className="mt-4 rounded-lg border border-ink-200 bg-white p-6">
           <summary className="cursor-pointer font-ui text-[11px] uppercase tracking-[0.18em] text-burgundy hover:underline">
-            Request headers (PR-S1C — used to decide HMAC vs URL-secret)
+            Request headers
           </summary>
           <pre className="mt-4 max-h-[40vh] overflow-auto rounded bg-bg-gray p-4 text-[11px] leading-relaxed text-ink-700">
             {JSON.stringify(row.headers, null, 2)}
           </pre>
-          <p className="mt-3 text-xs text-ink-500">
-            Look for any <code>x-jotform-*</code>, <code>x-signature</code>, or
-            <code>x-hub-signature</code> header. If none is present on real
-            submissions, fall back to URL-secret path or IP-allowlist.
-          </p>
         </details>
       ) : null}
     </div>

@@ -8,6 +8,7 @@
  * count, accepted-not-confirmed, and that match suggestions target the most urgent
  * open shift. Intake is a trivial count(status='new') — sanity-checked only.
  */
+import "./lib/test-db.mjs";
 import { config } from "dotenv";
 config({ path: ".env.local" });
 
@@ -61,8 +62,8 @@ assert("U1 open = 1 (hc2 − 1 confirmed)", c.open48h.find((s) => s.id === U1)?.
 assert("U2 open = 1 (accepted ≠ filled)", c.open48h.find((s) => s.id === U2)?.open === 1);
 assert("acceptedUnconfirmed = 1", c.acceptedUnconfirmed === 1, String(c.acceptedUnconfirmed));
 assert("open7dCount = 3 (U1+U2+F7)", c.open7dCount === 3, String(c.open7dCount));
-assert("topMatch targets U1", c.topMatch?.shift.id === U1, c.topMatch?.shift.id);
-assert("topMatch.matches is an array", Array.isArray(c.topMatch?.matches));
+assert("the first match is for U1", c.topMatches[0]?.shift.id === U1, c.topMatches[0]?.shift.id);
+assert("it holds a list of chefs", Array.isArray(c.topMatches[0]?.matches));
 assert("intake fields are numbers", typeof c.intake.total === "number" && typeof c.intake.chefs === "number");
 
 console.log("\n── getPlannerReport ──");

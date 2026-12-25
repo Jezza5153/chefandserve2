@@ -11,6 +11,7 @@
  *
  * Throwaway user/client/chefs/shifts, torn down in finally. Needs DB env.
  */
+import "./lib/test-db.mjs";
 import { config } from "dotenv";
 config({ path: ".env.local" });
 

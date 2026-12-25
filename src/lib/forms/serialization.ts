@@ -69,11 +69,3 @@ export function toEavValue(field: FieldDTO, value: FormSubmitValue): EavValue {
       return { ...EMPTY_EAV, valueText: String(value).trim() };
   }
 }
-
-/** Mask an encrypted PII plaintext for client echo — e.g. "•••• •••• 4300". */
-export function maskPiiHint(plaintext: string | null): string | null {
-  if (!plaintext) return null;
-  const trimmed = plaintext.replace(/\s+/g, "");
-  if (trimmed.length <= 4) return "••••";
-  return `•••• ${trimmed.slice(-4)}`;
-}

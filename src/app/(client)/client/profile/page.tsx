@@ -36,8 +36,11 @@ import { CLIENT_TAG_OPTIONS, CLIENT_TYPE_OPTIONS } from "@/lib/domain/client-tax
 import { BillingEmailChangedKlantEmail } from "@/emails/BillingEmailChangedKlantEmail";
 import { sendEmail } from "@/lib/email";
 import { enqueueIntegrationEvent, recordEmailMessage } from "@/lib/integrations";
+import { fill } from "@/lib/i18n/locales";
+import { nl } from "@/lib/i18n/dictionaries/nl";
 import { recipientsFor } from "@/lib/notifications";
 import { requireAuth } from "@/lib/permissions";
+import { LONGEST, tooLong } from "@/lib/profile-limits";
 
 export const metadata = { title: "Mijn klantprofiel" };
 export const dynamic = "force-dynamic";
@@ -62,11 +65,40 @@ const REQUESTABLE_FIELDS = [
 ] as const;
 type RequestableField = (typeof REQUESTABLE_FIELDS)[number];
 
-async function saveClientProfile(formData: FormData) {
+const LONGEST_PROPOSAL: Record<RequestableField, number> = {
+  companyName: LONGEST.name,
+  kvk: LONGEST.number,
+  btw: LONGEST.number,
+  paymentTermsDays: LONGEST.number,
+  billingAddress: LONGEST.address,
+  authEmail: LONGEST.email,
+};
+
+const NO_PROFILE = "Geen klant-profiel gevonden.";
+
+/** Answers which field is too long, or null. */
+function lengthProblem(formData: FormData, fields: Parameters<typeof tooLong>[1]): string | null {
+  const long = tooLong(formData, fields);
+  return long && fill(nl.profile.errTooLong, { field: long.label, max: long.max });
+}
+
+/** Answers why nothing was saved. */
+async function saveClientProfile(formData: FormData): Promise<string | null> {
   "use server";
   const session = await requireAuth();
   const c = await getOwnClient(session.user.id);
-  if (!c) redirect("/client/profile?error=no-profile");
+  if (!c) return NO_PROFILE;
+
+  const problem = lengthProblem(formData, [
+    { name: "contactName", label: "Naam contactpersoon", max: LONGEST.name, stored: c.contactName },
+    { name: "phone", label: "Telefoon", max: LONGEST.phone, stored: c.phone },
+    { name: "email", label: "E-mail voor communicatie", max: LONGEST.email, stored: c.email },
+    { name: "shiftAddress", label: "Adres waar chefs zich melden", max: LONGEST.address, stored: c.shiftAddress },
+    { name: "city", label: "Plaats", max: LONGEST.city, stored: c.city },
+    { name: "shiftArrivalNotes", label: "Extra aankomstinfo", max: LONGEST.text, stored: c.shiftArrivalNotes },
+    { name: "billingEmail", label: "Facturatie e-mailadres", max: LONGEST.email, stored: c.billingEmail },
+  ]);
+  if (problem) return problem;
 
   const get = (k: string) => String(formData.get(k) ?? "").trim() || null;
   const contactName = get("contactName");
@@ -165,19 +197,25 @@ async function saveClientProfile(formData: FormData) {
   redirect("/client/profile?ok=saved");
 }
 
-async function requestClientChange(formData: FormData) {
+/** Answers why a request is refused. */
+async function requestClientChange(formData: FormData): Promise<string | null> {
   "use server";
   const session = await requireAuth();
   const c = await getOwnClient(session.user.id);
-  if (!c) redirect("/client/profile?error=no-profile");
+  if (!c) return NO_PROFILE;
 
   const field = String(formData.get("field") ?? "") as RequestableField;
   const reason = String(formData.get("reason") ?? "").trim();
   const proposedRaw = String(formData.get("proposed") ?? "").trim();
 
   if (!REQUESTABLE_FIELDS.includes(field) || reason.length < 5 || !proposedRaw) {
-    redirect("/client/profile?error=request-incomplete");
+    return "Vul alle velden in (toelichting min 5 tekens).";
   }
+  const problem = lengthProblem(formData, [
+    { name: "proposed", label: labelForField(field), max: LONGEST_PROPOSAL[field] },
+    { name: "reason", label: "Toelichting", max: LONGEST.reason },
+  ]);
+  if (problem) return problem;
 
   // Resolve current + proposed per field.
   let currentValue: unknown;
@@ -185,7 +223,7 @@ async function requestClientChange(formData: FormData) {
   if (field === "paymentTermsDays") {
     const n = Number(proposedRaw);
     if (!Number.isFinite(n) || n < 0 || n > 120) {
-      redirect("/client/profile?error=bad-term");
+      return "Betaaltermijn klopt niet — kies een getal tussen 0 en 120.";
     }
     currentValue = c.paymentTermsDays;
     proposedValue = Math.round(n);
@@ -228,16 +266,16 @@ async function requestClientChange(formData: FormData) {
   if (adminEmails.length > 0) {
     const send = await sendEmail({
       to: adminEmails,
-      subject: `Wijzigingsverzoek van ${c.companyName}: ${field}`,
+      subject: `Wijzigingsverzoek van ${c.companyName}: ${labelForField(field)}`,
       react: (
         <div>
           <h1>{`Wijzigingsverzoek van ${c.companyName}`}</h1>
           <p>
-            <strong>Veld:</strong> {field}
+            <strong>Wat:</strong> {labelForField(field)}
             <br />
-            <strong>Huidige waarde:</strong> {JSON.stringify(currentValue)}
+            <strong>Huidige waarde:</strong> {String(currentValue ?? "niet ingevuld")}
             <br />
-            <strong>Voorgesteld:</strong> {JSON.stringify(proposedValue)}
+            <strong>Voorgesteld:</strong> {String(proposedValue)}
             <br />
             <strong>Toelichting:</strong> {reason}
           </p>
@@ -273,7 +311,7 @@ async function requestClientChange(formData: FormData) {
 export default async function ClientProfilePage({
   searchParams,
 }: {
-  searchParams: Promise<{ ok?: string; error?: string }>;
+  searchParams: Promise<{ ok?: string }>;
 }) {
   const session = await requireAuth("/client/profile");
   const sp = await searchParams;
@@ -316,14 +354,6 @@ export default async function ClientProfilePage({
       : sp.ok === "requested"
         ? "✓ Verzoek verstuurd naar Chef & Serve."
         : null;
-  const flashErr =
-    sp.error === "request-incomplete"
-      ? "Vul alle velden in (toelichting min 5 tekens)."
-      : sp.error === "bad-term"
-        ? "Betaaltermijn klopt niet — kies een getal tussen 0 en 120."
-        : sp.error === "no-profile"
-          ? "Geen klant-profiel gevonden."
-          : null;
 
   return (
     <div>
@@ -342,11 +372,6 @@ export default async function ClientProfilePage({
       {flashOk ? (
         <p className="mt-4 rounded border border-emerald-200 bg-emerald-50 px-4 py-2 text-sm text-emerald-800">
           {flashOk}
-        </p>
-      ) : null}
-      {flashErr ? (
-        <p className="mt-4 rounded border border-burgundy/30 bg-burgundy/5 px-4 py-2 text-sm text-burgundy">
-          {flashErr}
         </p>
       ) : null}
 

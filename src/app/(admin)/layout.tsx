@@ -1,12 +1,17 @@
 import type { Metadata } from "next";
+import { cookies } from "next/headers";
 import Link from "next/link";
 
 import { ImpersonationBanner } from "@/components/admin/ImpersonationBanner";
 import { AssistantWidget } from "@/components/ai/AssistantWidget";
-import { NotificationBell } from "@/components/NotificationBell";
+import { CLOSED_GROUPS_COOKIE, menuFor } from "@/components/admin/menu";
+import { PhoneBar } from "@/components/admin/PhoneBar";
 import { SidebarNav } from "@/components/admin/SidebarNav";
-import { aiEnabled } from "@/lib/ai/config";
-import { requireAuth } from "@/lib/permissions";
+import { Bell } from "@/components/NotificationBell";
+import { assistantReady } from "@/lib/ai/read-model/assistant-ready";
+import { setupComplete } from "@/lib/auth-guard";
+import { getUnreadCount } from "@/lib/integrations";
+import { effectivePermissionKeys, requireAuth } from "@/lib/permissions";
 import { site } from "@/lib/site";
 
 import { SignOutLink } from "./_components/SignOutLink";
@@ -20,7 +25,7 @@ export const metadata: Metadata = {
 };
 
 /**
- * Admin shell. Requires auth. Sidebar adapts to session.user.roles.
+ * Admin shell. Requires auth. The menu shows the pages this person has the right for.
  *
  * Middleware already redirects unauthed users to /login — this is a
  * second-layer defense in case middleware misses an edge case.
@@ -39,70 +44,72 @@ export default async function AdminLayout({
         ? "Planner"
         : session.user.roles.join(", ");
 
-  // Floating assistant rides every admin page — owner/super_admin, plus planners when
-  // PLANNER_AI_ENABLED is on (the executor's per-tool RBAC ceiling is the real wall; this gate
-  // is UI). Only when AI is actually configured (otherwise no dead bubble).
-  const plannerAi =
-    process.env.PLANNER_AI_ENABLED === "true" && session.user.roles.includes("planner");
-  const showAssistant =
-    aiEnabled() &&
-    (session.user.roles.includes("owner") ||
-      session.user.roles.includes("super_admin") ||
-      plannerAi);
+  // Side by side with the question about the assistant: none needs the answer of another.
+  const shell = Promise.all([effectivePermissionKeys(session), getUnreadCount(session.user.id), cookies()]);
+  shell.catch(() => undefined); // It is awaited below, and thrown there.
+
+  // The floating assistant is on every office page for whoever AI_AUDIENCE names.
+  const showAssistant = await assistantReady();
+
+  const [held, unread, jar] = await shell;
+  // Before the password and 2FA are set, every page sends a new colleague back to the setup.
+  const rights = session.user.impersonator || setupComplete(session.user) ? held : new Set<string>();
+  const groups = menuFor(rights);
+  const closed = jar.get(CLOSED_GROUPS_COOKIE)?.value.split(".") ?? [];
+
+  const account = (
+    <div className="flex items-center justify-between gap-4 border-t border-ink-200 px-6 py-2 md:block">
+      <div className="min-w-0">
+        <p className="truncate text-sm text-ink-900">{session.user.name ?? session.user.email}</p>
+        <p className="font-ui text-xs text-ink-600">{roleLabel}</p>
+      </div>
+      <div className="shrink-0 [&_button]:min-h-11 [&_button]:text-xs">
+        <SignOutLink />
+      </div>
+    </div>
+  );
 
   return (
-    <div className="flex min-h-screen bg-bg-gray">
-      <aside className="hidden w-60 shrink-0 border-r border-ink-200 bg-white md:flex md:flex-col">
-        <div className="px-6 py-6">
+    // --bottom-nav: height of PhoneBar. Whatever is fixed to the bottom starts above it.
+    <div className="min-h-screen bg-bg-gray [--bottom-nav:calc(57px+env(safe-area-inset-bottom))] md:flex md:[--bottom-nav:0px]">
+      <a
+        href="#inhoud"
+        className="sr-only z-50 bg-white font-ui text-sm font-medium text-burgundy focus:not-sr-only focus:fixed focus:left-4 focus:top-4 focus:px-5 focus:py-3 focus:shadow-lg"
+      >
+        Naar de inhoud
+      </a>
+
+      {/* On a phone the strip at the top; on a wide screen the sidebar. One logo and one bell for both. */}
+      <header className="border-b border-ink-200 bg-white md:sticky md:top-0 md:flex md:h-dvh md:w-60 md:shrink-0 md:flex-col md:border-b-0 md:border-r">
+        <div className="flex items-center justify-between px-6 py-1.5 md:pb-1 md:pt-4">
           <Link
             href="/admin"
-            className="font-serif text-xl uppercase tracking-wide leading-none text-burgundy"
+            className="flex min-h-11 items-center font-serif text-lg uppercase leading-none tracking-wide text-burgundy"
           >
             Chef&nbsp;&amp;&nbsp;Serve
           </Link>
+          {rights.has("notifications.read") && <Bell count={unread} href="/admin/notifications" />}
         </div>
-
-        <SidebarNav roles={session.user.roles} />
-
-        <div className="space-y-1 border-t border-ink-200 px-3 py-4">
-          <div className="flex items-center justify-between gap-2 rounded-lg border border-ink-200 px-3 py-2.5">
-            <div className="min-w-0">
-              <p className="truncate text-[13px] text-ink-900">
-                {session.user.name ?? session.user.email}
-              </p>
-              <p className="font-ui text-[10px] uppercase tracking-[0.18em] text-ink-500">
-                {roleLabel}
-              </p>
-            </div>
-            <NotificationBell
-              userId={session.user.id}
-              notificationsHref="/admin/notifications"
-            />
-          </div>
-          <SignOutLink />
+        <div className="hidden min-h-0 flex-1 flex-col md:flex">
+          <SidebarNav groups={groups} closed={closed} />
+          {account}
         </div>
-      </aside>
+      </header>
 
-      <main className="flex-1 overflow-x-auto">
+      <div className="min-w-0 flex-1">
         <ImpersonationBanner session={session} />
-        <header className="flex items-center justify-between border-b border-ink-200 bg-white px-6 py-4 md:hidden">
-          <Link
-            href="/admin"
-            className="font-serif text-lg tracking-[0.04em] text-ink-900"
+        <main id="inhoud" tabIndex={-1} className="overflow-x-auto focus:outline-none">
+          <div
+            className={`px-6 pt-10 md:px-10 md:pt-12 ${
+              showAssistant ? "pb-[calc(6rem+var(--bottom-nav))]" : "pb-[calc(3rem+var(--bottom-nav))]"
+            }`}
           >
-            Chef <span className="text-burgundy">&amp;</span> Serve
-          </Link>
-          <div className="flex items-center gap-4">
-            <NotificationBell
-              userId={session.user.id}
-              notificationsHref="/admin/notifications"
-            />
-            <SignOutLink />
+            {children}
           </div>
-        </header>
+        </main>
+      </div>
 
-        <div className="px-6 py-10 md:px-10 md:py-12">{children}</div>
-      </main>
+      <PhoneBar groups={groups} closed={closed} account={account} />
 
       {showAssistant && <AssistantWidget />}
     </div>

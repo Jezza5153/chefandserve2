@@ -3,19 +3,18 @@
  *
  * The existing read-models (chef-history, client-history, *-trends) answer
  * "how much / how good / trending?". This adds the RELATIONSHIP + PATTERN layer
- * Maarten asked for — "when do they work, what do they do, who with, what do
- * they earn here?" — so he can actually get to know his chefs + klanten.
+ * the owner asked for — "when do they work, what do they do, who with, what do
+ * they earn here?" — so the office can actually get to know the chefs + klanten.
  *
  * Pure composition over `placements`/`shifts`/`shift_hours` — no new tables.
  * Returns plain data (AI-ready: a tool can read these directly). Day-of-week is
  * computed in Europe/Amsterdam so "werkt meestal op zaterdag" is true locally.
  */
-import { and, desc, eq, inArray, isNotNull, ne, sql } from "drizzle-orm";
+import { and, asc, desc, eq, inArray, isNotNull, lte, ne, notInArray, sql } from "drizzle-orm";
 
 import { db } from "@/lib/db/client";
 import {
   chefs,
-  clientMetricsDaily,
   clients,
   matchIntel,
   placements,
@@ -24,7 +23,14 @@ import {
   type ChefIntel,
   type ClientIntel,
 } from "@/lib/db/schema";
-import { getChefClientHistory } from "@/lib/domain/chef-history";
+import { getChefClientHistory, type ChefClientHistory } from "@/lib/domain/chef-history";
+import { officeRules, ruleCountsOn } from "@/lib/domain/facts";
+import { approvedAmountsOf, correctedHoursOf, currentHoursOf } from "@/lib/domain/hours-corrections";
+import { daysAgoISO } from "@/lib/domain/metrics-history";
+import { countAll } from "@/lib/domain/part-of-list";
+import { amsterdamDayKey, amsterdamMidnightUtc, daysBetweenKeys } from "@/lib/dutch-time";
+import { nl } from "@/lib/i18n/dictionaries/nl";
+import { rejectReason } from "@/lib/reject-reasons";
 
 /** FINAL hours = money is real (admin-approved or already exported). */
 const FINAL_HOURS = ["admin_approved", "exported"] as const;
@@ -32,6 +38,11 @@ const FINAL_HOURS = ["admin_approved", "exported"] as const;
 const REAL_PLACEMENTS = ["confirmed", "completed"] as const;
 
 const DAY_LABELS = ["Ma", "Di", "Wo", "Do", "Vr", "Za", "Zo"];
+
+/** Start of the Dutch day `n` days ago, as a query bound. */
+const dayStart = (n: number) => sql`${amsterdamMidnightUtc(daysAgoISO(n)).toISOString()}::timestamptz`;
+/** Calendar days since a moment: a shift of last night was yesterday. */
+const daysSince = (at: string) => daysBetweenKeys(amsterdamDayKey(at), amsterdamDayKey(new Date()));
 
 export type DayStat = { weekday: number; label: string; count: number };
 export type RoleStat = { role: string; count: number };
@@ -54,37 +65,58 @@ export type ChefPatterns = {
   topDaypart: string | null;
   /** Which roles they're booked for, most-first. */
   roleMix: RoleStat[];
-  /** Lifetime + last-30-day payout (FINAL hours). */
+  /** Lifetime + last-30-day payout (FINAL hours), with surcharges and corrections. */
   totalEarnedCents: number;
   earned30dCents: number;
   /** Earnings per klant (top relationships by money), most-first. */
   clientEarnings: Array<{ name: string; cents: number; shifts: number }>;
 };
 
-export async function getChefPatterns(chefId: string): Promise<ChefPatterns> {
-  const dayRows = await db
-    .select({
-      dow: sql<number>`extract(dow from (${shifts.startsAt} at time zone 'Europe/Amsterdam'))::int`,
-      count: sql<number>`count(*)::int`,
-    })
-    .from(placements)
-    .innerJoin(shifts, eq(shifts.id, placements.shiftId))
-    .where(and(eq(placements.chefId, chefId), inArray(placements.status, [...REAL_PLACEMENTS])))
-    .groupBy(sql`1`);
+/** `reader`: a chef reads what the office corrected only once corrections are told (`correctedHoursOf`). */
+export async function getChefPatterns(chefId: string, reader: "chef" | "office" = "chef"): Promise<ChefPatterns> {
+  const [dayRows, hourRows, roleRows, paid] = await Promise.all([
+    db
+      .select({
+        dow: sql<number>`extract(dow from (${shifts.startsAt} at time zone 'Europe/Amsterdam'))::int`,
+        count: sql<number>`count(*)::int`,
+      })
+      .from(placements)
+      .innerJoin(shifts, eq(shifts.id, placements.shiftId))
+      .where(and(eq(placements.chefId, chefId), inArray(placements.status, [...REAL_PLACEMENTS])))
+      .groupBy(sql`1`),
+    // Daypart from the Amsterdam start hour — what kind of shift this chef works.
+    db
+      .select({
+        hour: sql<number>`extract(hour from (${shifts.startsAt} at time zone 'Europe/Amsterdam'))::int`,
+        count: sql<number>`count(*)::int`,
+      })
+      .from(placements)
+      .innerJoin(shifts, eq(shifts.id, placements.shiftId))
+      .where(and(eq(placements.chefId, chefId), inArray(placements.status, [...REAL_PLACEMENTS])))
+      .groupBy(sql`1`),
+    db
+      .select({ role: shifts.roleNeeded, count: sql<number>`count(*)::int` })
+      .from(placements)
+      .innerJoin(shifts, eq(shifts.id, placements.shiftId))
+      .where(and(eq(placements.chefId, chefId), inArray(placements.status, [...REAL_PLACEMENTS])))
+      .groupBy(shifts.roleNeeded)
+      .orderBy(desc(sql`count(*)`))
+      .limit(6),
+    db
+      .select({
+        id: shiftHours.id,
+        client: clients.companyName,
+        approvedAt: shiftHours.adminApprovedAt,
+      })
+      .from(shiftHours)
+      .innerJoin(clients, eq(clients.id, shiftHours.clientId))
+      .where(and(eq(shiftHours.chefId, chefId), inArray(shiftHours.status, [...FINAL_HOURS])))
+      .orderBy(clients.companyName, shiftHours.id),
+  ]);
   const preferredDays = toMonFirstHistogram(dayRows);
   const busiest = [...preferredDays].sort((a, b) => b.count - a.count)[0];
   const busiestDayLabel = busiest && busiest.count > 0 ? busiest.label : null;
 
-  // Daypart from the Amsterdam start hour — what kind of shift this chef works.
-  const hourRows = await db
-    .select({
-      hour: sql<number>`extract(hour from (${shifts.startsAt} at time zone 'Europe/Amsterdam'))::int`,
-      count: sql<number>`count(*)::int`,
-    })
-    .from(placements)
-    .innerJoin(shifts, eq(shifts.id, placements.shiftId))
-    .where(and(eq(placements.chefId, chefId), inArray(placements.status, [...REAL_PLACEMENTS])))
-    .groupBy(sql`1`);
   const dayparts: Record<string, number> = { ontbijt: 0, lunch: 0, diner: 0, nacht: 0 };
   for (const r of hourRows) {
     const h = Number(r.hour);
@@ -97,50 +129,32 @@ export async function getChefPatterns(chefId: string): Promise<ChefPatterns> {
   const topDaypartEntry = Object.entries(dayparts).sort((a, b) => b[1] - a[1])[0];
   const topDaypart = topDaypartEntry && topDaypartEntry[1] > 0 ? topDaypartEntry[0] : null;
 
-  const roleRows = await db
-    .select({ role: shifts.roleNeeded, count: sql<number>`count(*)::int` })
-    .from(placements)
-    .innerJoin(shifts, eq(shifts.id, placements.shiftId))
-    .where(and(eq(placements.chefId, chefId), inArray(placements.status, [...REAL_PLACEMENTS])))
-    .groupBy(shifts.roleNeeded)
-    .orderBy(desc(sql`count(*)`))
-    .limit(6);
   const roleMix = roleRows.map((r) => ({ role: r.role, count: Number(r.count) }));
 
-  const earnExpr = sql`round(${shiftHours.workedMinutes} / 60.0 * ${shiftHours.chefRateCents})`;
-  const earnRows = await db
-    .select({
-      name: clients.companyName,
-      cents: sql<number>`coalesce(sum(${earnExpr}),0)::bigint`,
-      shifts: sql<number>`count(*)::int`,
-    })
-    .from(shiftHours)
-    .innerJoin(clients, eq(clients.id, shiftHours.clientId))
-    .where(and(eq(shiftHours.chefId, chefId), inArray(shiftHours.status, [...FINAL_HOURS])))
-    .groupBy(clients.companyName)
-    .orderBy(desc(sql`coalesce(sum(${earnExpr}),0)`))
-    .limit(8);
-  const clientEarnings = earnRows.map((r) => ({
-    name: r.name,
-    cents: Number(r.cents),
-    shifts: Number(r.shifts),
-  }));
-
-  const [totals] = await db
-    .select({
-      total: sql<number>`coalesce(sum(${earnExpr}),0)::bigint`,
-      last30: sql<number>`coalesce(sum(case when ${shiftHours.adminApprovedAt} > now() - interval '30 days' then ${earnExpr} else 0 end),0)::bigint`,
-    })
-    .from(shiftHours)
-    .where(and(eq(shiftHours.chefId, chefId), inArray(shiftHours.status, [...FINAL_HOURS])));
+  const ids = paid.map((h) => h.id);
+  const [now, approved] = await Promise.all([
+    reader === "office" ? currentHoursOf(ids) : correctedHoursOf(ids, "chefCents"),
+    approvedAmountsOf(ids),
+  ]);
+  const lately = amsterdamMidnightUtc(daysAgoISO(30));
+  let [totalEarnedCents, earned30dCents] = [0, 0];
+  const byClient = new Map<string, ChefPatterns["clientEarnings"][number]>();
+  for (const h of paid) {
+    const { chefCents: cents } = now.get(h.id) ?? approved.get(h.id)!;
+    totalEarnedCents += cents;
+    if (h.approvedAt && h.approvedAt >= lately) earned30dCents += cents;
+    const sum = byClient.get(h.client) ?? { name: h.client, cents: 0, shifts: 0 };
+    byClient.set(h.client, { ...sum, cents: sum.cents + cents, shifts: sum.shifts + 1 });
+  }
+  const clientEarnings = [...byClient.values()].sort((a, b) => b.cents - a.cents).slice(0, 8);
 
   return {
     preferredDays,
     busiestDayLabel,
     topDaypart,
     roleMix,
-    totalEarnedCents: Number(totals?.total ?? 0),
-    earned30dCents: Number(totals?.last30 ?? 0),
+    totalEarnedCents,
+    earned30dCents,
     clientEarnings,
   };
 }
@@ -156,90 +170,49 @@ export type ClientPatterns = {
 };
 
 export async function getClientPatterns(clientId: string): Promise<ClientPatterns> {
-  const dayRows = await db
-    .select({
-      dow: sql<number>`extract(dow from (${shifts.startsAt} at time zone 'Europe/Amsterdam'))::int`,
-      count: sql<number>`count(*)::int`,
-    })
-    .from(shifts)
-    .where(and(eq(shifts.clientId, clientId), ne(shifts.status, "cancelled")))
-    .groupBy(sql`1`);
+  const [dayRows, roleRows, chefRows] = await Promise.all([
+    db
+      .select({
+        dow: sql<number>`extract(dow from (${shifts.startsAt} at time zone 'Europe/Amsterdam'))::int`,
+        count: sql<number>`count(*)::int`,
+      })
+      .from(shifts)
+      .where(and(eq(shifts.clientId, clientId), ne(shifts.status, "cancelled")))
+      .groupBy(sql`1`),
+    db
+      .select({ role: shifts.roleNeeded, count: sql<number>`count(*)::int` })
+      .from(shifts)
+      .where(and(eq(shifts.clientId, clientId), ne(shifts.status, "cancelled")))
+      .groupBy(shifts.roleNeeded)
+      .orderBy(desc(sql`count(*)`))
+      .limit(6),
+    // Full repeat-chef list (≥2 confirmed/completed shifts here), most-first.
+    db
+      .select({ name: chefs.fullName, count: sql<number>`count(*)::int` })
+      .from(placements)
+      .innerJoin(shifts, eq(shifts.id, placements.shiftId))
+      .innerJoin(chefs, eq(chefs.id, placements.chefId))
+      .where(and(eq(shifts.clientId, clientId), inArray(placements.status, [...REAL_PLACEMENTS])))
+      .groupBy(chefs.id)
+      .having(sql`count(*) >= 2`)
+      .orderBy(desc(sql`count(*)`)),
+  ]);
   const bookingDays = toMonFirstHistogram(dayRows);
   const busiest = [...bookingDays].sort((a, b) => b.count - a.count)[0];
   const busiestDayLabel = busiest && busiest.count > 0 ? busiest.label : null;
 
-  const roleRows = await db
-    .select({ role: shifts.roleNeeded, count: sql<number>`count(*)::int` })
-    .from(shifts)
-    .where(and(eq(shifts.clientId, clientId), ne(shifts.status, "cancelled")))
-    .groupBy(shifts.roleNeeded)
-    .orderBy(desc(sql`count(*)`))
-    .limit(6);
   const roleMix = roleRows.map((r) => ({ role: r.role, count: Number(r.count) }));
 
-  // Full repeat-chef list (≥2 confirmed/completed shifts here), most-first.
-  const chefRows = await db
-    .select({ name: chefs.fullName, count: sql<number>`count(*)::int` })
-    .from(placements)
-    .innerJoin(shifts, eq(shifts.id, placements.shiftId))
-    .innerJoin(chefs, eq(chefs.id, placements.chefId))
-    .where(and(eq(shifts.clientId, clientId), inArray(placements.status, [...REAL_PLACEMENTS])))
-    .groupBy(chefs.id)
-    .having(sql`count(*) >= 2`)
-    .orderBy(desc(sql`count(*)`));
   const repeatChefs = chefRows.map((r) => ({ name: r.name, count: Number(r.count) }));
 
   return { bookingDays, busiestDayLabel, roleMix, repeatChefs };
 }
 
-export type PlatformIntelKpis = {
-  /** Avg klant hours-signing latency (submit → sign), hours, last 90d. */
-  avgSigningHours: number | null;
-  /** Distinct chefs who completed a shift in the last 30 days. */
-  activeChefs30d: number;
-  /** Distinct klanten with a (non-cancelled) shift in the last 30 days. */
-  activeKlanten30d: number;
-};
-
-/** Operator-level "are relationships healthy + responsive?" KPIs. */
-export async function getPlatformIntelKpis(): Promise<PlatformIntelKpis> {
-  const [sign] = await db
-    .select({
-      minutes: sql<number>`coalesce(sum(${clientMetricsDaily.approvalSlaMinutesSum}),0)::bigint`,
-      count: sql<number>`coalesce(sum(${clientMetricsDaily.approvalSlaCount}),0)::bigint`,
-    })
-    .from(clientMetricsDaily)
-    .where(sql`${clientMetricsDaily.snapshotDate} > current_date - 90`);
-  const signCount = Number(sign?.count ?? 0);
-  const avgSigningHours =
-    signCount > 0 ? Math.round((Number(sign?.minutes ?? 0) / signCount / 60) * 10) / 10 : null;
-
-  const [chefsActive] = await db
-    .select({ n: sql<number>`count(distinct ${placements.chefId})::int` })
-    .from(placements)
-    .innerJoin(shifts, eq(shifts.id, placements.shiftId))
-    .where(and(eq(placements.status, "completed"), sql`${shifts.startsAt} > now() - interval '30 days'`));
-
-  const [klantenActive] = await db
-    .select({ n: sql<number>`count(distinct ${shifts.clientId})::int` })
-    .from(shifts)
-    .where(and(ne(shifts.status, "cancelled"), sql`${shifts.startsAt} > now() - interval '30 days'`));
-
-  return {
-    avgSigningHours,
-    activeChefs30d: Number(chefsActive?.n ?? 0),
-    activeKlanten30d: Number(klantenActive?.n ?? 0),
-  };
+/** In the words the chef chose from. */
+function declineLabel(stored: string): string {
+  const reason = rejectReason(stored);
+  return reason ? nl.shiftDetail.decline.reasons[reason] : "Onbekende reden";
 }
-
-const DECLINE_LABELS: Record<string, string> = {
-  te_ver: "Te ver",
-  verkeerd_tijdstip: "Verkeerd tijdstip",
-  al_bezet: "Al bezet",
-  type_keuken: "Type keuken",
-  tarief: "Tarief",
-  anders: "Anders",
-};
 
 /** Aggregated decline reasons (the 1-tap chips) for a chef — a preference signal. */
 export async function getChefDeclineSignals(
@@ -261,19 +234,19 @@ export async function getChefDeclineSignals(
     .filter((r) => r.reason)
     .map((r) => ({
       reason: r.reason as string,
-      label: DECLINE_LABELS[r.reason as string] ?? (r.reason as string),
+      label: declineLabel(r.reason as string),
       count: Number(r.count),
     }));
 }
 
 export type ChefIntelSnapshot = {
-  /** Maarten's manual judgment layer. */
+  /** The owner's manual judgment layer. */
   brein: ChefIntel | null;
   /** Derived behaviour (when/what/who-with + earnings). */
   patterns: ChefPatterns;
   /** What they turn down most (preference signal). */
   declineSignals: Array<{ reason: string; label: string; count: number }>;
-  /** Reactivation hint: days since their last confirmed/completed shift. */
+  /** Reactivation hint: days since the last confirmed/completed shift that has started. */
   daysSinceLastWorked: number | null;
 };
 
@@ -286,18 +259,22 @@ export async function getChefIntelSnapshot(chefId: string): Promise<ChefIntelSna
   const [row] = await db.select({ intel: chefs.intel }).from(chefs).where(eq(chefs.id, chefId)).limit(1);
   if (!row) return null;
   const [patterns, declineSignals, lastWorked] = await Promise.all([
-    getChefPatterns(chefId),
+    getChefPatterns(chefId, "office"),
     getChefDeclineSignals(chefId),
     db
       .select({ d: sql<string | null>`max(${shifts.startsAt})` })
       .from(placements)
       .innerJoin(shifts, eq(shifts.id, placements.shiftId))
-      .where(and(eq(placements.chefId, chefId), inArray(placements.status, [...REAL_PLACEMENTS])))
+      .where(
+        and(
+          eq(placements.chefId, chefId),
+          inArray(placements.status, [...REAL_PLACEMENTS]),
+          lte(shifts.startsAt, new Date()),
+        ),
+      )
       .then((r) => r[0]?.d ?? null),
   ]);
-  const daysSinceLastWorked = lastWorked
-    ? Math.floor((Date.now() - new Date(lastWorked).getTime()) / 86_400_000)
-    : null;
+  const daysSinceLastWorked = lastWorked ? daysSince(lastWorked) : null;
   return { brein: row.intel ?? null, patterns, declineSignals, daysSinceLastWorked };
 }
 
@@ -315,7 +292,7 @@ export async function getClientIntelSnapshot(clientId: string): Promise<ClientIn
 }
 
 export type MatchIntelView = {
-  /** Maarten's editable pair-memory + AI summary (null if never noted). */
+  /** The owner's editable pair-memory + AI summary (null if never noted). */
   pair: {
     note: string | null;
     wouldRehire: boolean | null;
@@ -330,6 +307,7 @@ export type MatchIntelView = {
     ratingForClient: number | null;
     isFavorite: boolean;
     isBlocked: boolean;
+    officeRule: ChefClientHistory["officeRule"];
   };
   /** Post-shift thumbs for this exact pair. */
   thumbs: { up: number; down: number };
@@ -370,6 +348,7 @@ export async function getMatchIntel(chefId: string, clientId: string): Promise<M
       ratingForClient: hist.averageRatingForClient,
       isFavorite: hist.isFavorite,
       isBlocked: hist.isBlocked,
+      officeRule: hist.officeRule,
     },
     thumbs: { up: Number(thumbs?.up ?? 0), down: Number(thumbs?.down ?? 0) },
   };
@@ -378,7 +357,7 @@ export async function getMatchIntel(chefId: string, clientId: string): Promise<M
 /**
  * Upsert the chef×klant pair-memory (idempotent on the pair). PARTIAL: only the
  * fields explicitly passed are written — an `undefined` field is left untouched
- * on update. This lets Maarten save a note/would-rehire without wiping the AI's
+ * on update. This lets the owner save a note/would-rehire without wiping the AI's
  * `aiWhyWorks`/`aiWhyFails`, and vice-versa. Pass `null` to deliberately clear.
  */
 export async function saveMatchIntel(args: {
@@ -406,7 +385,7 @@ export async function saveMatchIntel(args: {
     .onConflictDoUpdate({ target: [matchIntel.chefId, matchIntel.clientId], set });
 }
 
-/* ── Relationship-health signals for "Maarten's daglijst" (PR-INTEL-P7) ───────
+/* ── Relationship-health signals for "Daglijst" (PR-INTEL-P7) ───────
    Proactive, not operational: who's drifting away that's worth keeping warm.
    Distinct from risks.scan (open shifts) — this is the relationship lane. ───── */
 
@@ -418,71 +397,55 @@ export type ReactivationChef = {
   completedShifts: number;
 };
 
-/**
- * Good chefs gone quiet — a completed track record (≥ minShifts) but idle for
- * ≥ thresholdDays AND nothing live on the horizon. "Wie kan ik bellen voor een
- * shift?" Warmest (most-recently-active) first.
- */
-export async function getReactivationChefs(opts?: {
+export type SilentOptions = {
   thresholdDays?: number;
   minShifts?: number;
   limit?: number;
-}): Promise<ReactivationChef[]> {
-  const threshold = opts?.thresholdDays ?? 21;
-  const minShifts = opts?.minShifts ?? 2;
-  const limit = opts?.limit ?? 8;
+  /** Who comes first: active not long ago (easy to win back), or silent the longest. */
+  sort?: "recent" | "longest";
+};
 
-  const candidates = await db
+const lastShift = sql<string>`max(${shifts.startsAt})`;
+const bySilence = (sort: SilentOptions["sort"]) => (sort === "longest" ? asc(lastShift) : desc(lastShift));
+
+/**
+ * Good chefs gone quiet: a completed track record (at least minShifts), idle for thresholdDays or
+ * more, AND nothing live on the horizon. "Wie kan ik bellen voor een shift?"
+ */
+export async function getReactivationChefs(opts: SilentOptions = {}): Promise<{ rows: ReactivationChef[]; total: number }> {
+  const { thresholdDays = 21, minShifts = 2, limit = 8, sort = "recent" } = opts;
+  const booked = db
+    .select({ chefId: placements.chefId })
+    .from(placements)
+    .innerJoin(shifts, eq(shifts.id, placements.shiftId))
+    .where(and(inArray(placements.status, ["proposed", "accepted", "confirmed"]), sql`${shifts.startsAt} > now()`));
+  const rows = await db
     .select({
       chefId: chefs.id,
       fullName: chefs.fullName,
-      lastWorkedAt: sql<string | null>`max(${shifts.startsAt})`,
+      lastWorkedAt: lastShift,
       completedShifts: sql<number>`count(*)::int`,
+      total: countAll,
     })
     .from(placements)
     .innerJoin(shifts, eq(shifts.id, placements.shiftId))
     .innerJoin(chefs, eq(chefs.id, placements.chefId))
-    .where(and(eq(placements.status, "completed"), eq(chefs.status, "active")))
+    .where(and(eq(placements.status, "completed"), eq(chefs.status, "active"), notInArray(chefs.id, booked)))
     .groupBy(chefs.id, chefs.fullName)
-    .having(
-      and(
-        sql`max(${shifts.startsAt}) < now() - make_interval(days => ${threshold})`,
-        sql`count(*) >= ${minShifts}`,
-      ),
-    )
-    .orderBy(desc(sql`max(${shifts.startsAt})`))
-    .limit(limit + 6); // buffer for the upcoming-booking filter below
+    .having(and(sql`${lastShift} < ${dayStart(thresholdDays - 1)}`, sql`count(*) >= ${minShifts}`))
+    .orderBy(bySilence(sort), chefs.id)
+    .limit(limit);
 
-  // Drop anyone already re-engaged (a future proposed/accepted/confirmed shift).
-  const ids = candidates.map((c) => c.chefId);
-  const busy = new Set<string>();
-  if (ids.length > 0) {
-    const upcoming = await db
-      .selectDistinct({ chefId: placements.chefId })
-      .from(placements)
-      .innerJoin(shifts, eq(shifts.id, placements.shiftId))
-      .where(
-        and(
-          inArray(placements.chefId, ids),
-          inArray(placements.status, ["proposed", "accepted", "confirmed"]),
-          sql`${shifts.startsAt} > now()`,
-        ),
-      );
-    for (const u of upcoming) busy.add(u.chefId);
-  }
-
-  return candidates
-    .filter((c) => !busy.has(c.chefId))
-    .slice(0, limit)
-    .map((c) => ({
-      chefId: c.chefId,
-      fullName: c.fullName,
-      lastWorkedAt: c.lastWorkedAt ? new Date(c.lastWorkedAt) : null,
-      daysSince: c.lastWorkedAt
-        ? Math.floor((Date.now() - new Date(c.lastWorkedAt).getTime()) / 86_400_000)
-        : 0,
-      completedShifts: Number(c.completedShifts),
-    }));
+  return {
+    total: rows[0]?.total ?? 0,
+    rows: rows.map(({ chefId, fullName, lastWorkedAt, completedShifts }) => ({
+      chefId,
+      fullName,
+      lastWorkedAt: new Date(lastWorkedAt),
+      daysSince: daysSince(lastWorkedAt),
+      completedShifts,
+    })),
+  };
 }
 
 export type QuietClient = {
@@ -494,49 +457,38 @@ export type QuietClient = {
 };
 
 /**
- * Klanten gone quiet — booked before (≥ minShifts non-cancelled shifts) but
- * nothing since ≥ thresholdDays. Because we aggregate ALL non-cancelled shifts,
- * a max start-date in the past also means nothing is upcoming. "Tijd om weer
- * eens te bellen." Most-recently-active first.
+ * Klanten gone quiet: booked before (at least minShifts shifts that were not cancelled) and nothing
+ * since thresholdDays. ALL of those shifts count, so a last one in the past also means that nothing is
+ * upcoming. "Tijd om weer eens te bellen."
  */
-export async function getQuietClients(opts?: {
-  thresholdDays?: number;
-  minShifts?: number;
-  limit?: number;
-}): Promise<QuietClient[]> {
-  const threshold = opts?.thresholdDays ?? 30;
-  const minShifts = opts?.minShifts ?? 1;
-  const limit = opts?.limit ?? 8;
-
+export async function getQuietClients(opts: SilentOptions = {}): Promise<{ rows: QuietClient[]; total: number }> {
+  const { thresholdDays = 30, minShifts = 1, limit = 8, sort = "recent" } = opts;
   const rows = await db
     .select({
       clientId: clients.id,
       companyName: clients.companyName,
-      lastShiftAt: sql<string | null>`max(${shifts.startsAt})`,
+      lastShiftAt: lastShift,
       totalShifts: sql<number>`count(*)::int`,
+      total: countAll,
     })
     .from(shifts)
     .innerJoin(clients, eq(clients.id, shifts.clientId))
     .where(ne(shifts.status, "cancelled"))
     .groupBy(clients.id, clients.companyName)
-    .having(
-      and(
-        sql`max(${shifts.startsAt}) < now() - make_interval(days => ${threshold})`,
-        sql`count(*) >= ${minShifts}`,
-      ),
-    )
-    .orderBy(desc(sql`max(${shifts.startsAt})`))
+    .having(and(sql`${lastShift} < ${dayStart(thresholdDays - 1)}`, sql`count(*) >= ${minShifts}`))
+    .orderBy(bySilence(sort), clients.id)
     .limit(limit);
 
-  return rows.map((r) => ({
-    clientId: r.clientId,
-    companyName: r.companyName,
-    lastShiftAt: r.lastShiftAt ? new Date(r.lastShiftAt) : null,
-    daysSince: r.lastShiftAt
-      ? Math.floor((Date.now() - new Date(r.lastShiftAt).getTime()) / 86_400_000)
-      : 0,
-    totalShifts: Number(r.totalShifts),
-  }));
+  return {
+    total: rows[0]?.total ?? 0,
+    rows: rows.map(({ clientId, companyName, lastShiftAt, totalShifts }) => ({
+      clientId,
+      companyName,
+      lastShiftAt: new Date(lastShiftAt),
+      daysSince: daysSince(lastShiftAt),
+      totalShifts,
+    })),
+  };
 }
 
 export type MatchHealthKpis = {
@@ -546,7 +498,7 @@ export type MatchHealthKpis = {
   thumbsTotal: number;
   /** Share of return-thumbs that are 👍 (null until any are answered). */
   satisfactionPct: number | null;
-  /** Pairs Maarten marked "klant neemt weer" (would-rehire = true). */
+  /** Pairs the owner marked "klant neemt weer" (would-rehire = true). */
   provenPairs: number;
   /** Pairs carrying a written pair-note (capture adoption). */
   notedPairs: number;
@@ -598,7 +550,8 @@ export type ProvenOpportunity = {
  * The actionable intersection of intel × operations (PR-INTEL-P11): an OPEN
  * upcoming shift at a klant who has a PROVEN chef (`match_intel.would_rehire =
  * true`) — "stuur chef Y naar Hotel X, de klant neemt hem graag weer". Excludes
- * chefs the klant blocked and chefs already on the shift. Soonest-first. This is
+ * chefs the klant blocked, chefs the office wants there no more or rather not, and
+ * chefs already on the shift. Soonest-first. This is
  * the single highest-signal "do dit nu" — relationship-memory turned into a fill.
  */
 export async function getProvenMatchOpportunities(opts?: {
@@ -630,7 +583,7 @@ export async function getProvenMatchOpportunities(opts?: {
       and(
         eq(shifts.status, "open"),
         sql`${shifts.startsAt} > now()`,
-        sql`${shifts.startsAt} < now() + make_interval(days => ${horizon})`,
+        sql`${shifts.startsAt} < ${dayStart(-horizon)}`,
       ),
     )
     .orderBy(sql`${shifts.startsAt} asc`)
@@ -650,10 +603,25 @@ export async function getProvenMatchOpportunities(opts?: {
       ),
     );
   const placedSet = new Set(placed.map((p) => `${p.shiftId}:${p.chefId}`));
+  const rules = await officeRules(
+    db,
+    [...new Set(rows.map((r) => r.chefId))],
+    [...new Set(rows.map((r) => r.clientId))],
+    new Date(rows[0]!.startsAt),
+  );
+  const notWanted = (r: (typeof rows)[number]) =>
+    rules.some(
+      (rule) =>
+        rule.effect !== "boost" &&
+        rule.chefId === r.chefId &&
+        rule.clientId === r.clientId &&
+        ruleCountsOn(rule, new Date(r.startsAt)),
+    );
 
   const out: ProvenOpportunity[] = [];
   for (const r of rows) {
     if ((r.blocked ?? []).includes(r.chefId)) continue; // klant blocked this chef
+    if (notWanted(r)) continue;
     if (placedSet.has(`${r.shiftId}:${r.chefId}`)) continue; // already on the shift
     out.push({
       shiftId: r.shiftId,

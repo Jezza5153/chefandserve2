@@ -9,10 +9,21 @@
  * or humanStatus() from hours-labels.ts.
  */
 
-import { humanStatus, statusTone, type HoursStatus } from "@/lib/hours-labels";
+import { humanStatus, statusTone, type HoursStatus, type Viewer } from "@/lib/hours-labels";
 import { StatusBadge } from "@/components/ui/StatusBadge";
 
-/** Thin wrapper: maps a shift_hours status to a tone + Dutch label, renders via the shared StatusBadge. */
-export function HumanStatusBadge({ status }: { status: HoursStatus }) {
-  return <StatusBadge tone={statusTone(status)} label={humanStatus(status)} />;
+/**
+ * Maps a shift_hours status to a tone and a label, for whoever reads it. Without a viewer it says
+ * what the office reads. The chef portal passes `label`: the same words, in the chef's language.
+ */
+export function HumanStatusBadge({
+  status,
+  viewer,
+  label = humanStatus(status, viewer),
+}: {
+  status: HoursStatus;
+  viewer?: Viewer;
+  label?: string;
+}) {
+  return <StatusBadge tone={statusTone(status)} label={label} />;
 }

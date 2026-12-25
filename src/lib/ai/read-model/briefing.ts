@@ -1,24 +1,25 @@
 /**
- * Daily briefing ("dagstart") — the owner's morning picture in plain Dutch:
- *   • GISTEREN — diensten gedraaid, uren die nog niet rond zijn ("hotel moet nog tekenen" /
- *     "chef moet nog indienen" / "afgekeurd"), en nieuwe opmerkingen van hotels.
- *   • VANDAAG — diensten op de planning (+ open plekken), uren die op goedkeuring wachten,
- *     en documenten die binnenkort verlopen.
+ * The "dagstart": the morning of one person in plain Dutch. First what is ready to decide and what they
+ * promised or put on their own list, then yesterday, today, the people and the risks. Only what this
+ * person may see: without the right to the hours there is no line about hours.
  *
- * Drives BOTH the on-demand `briefing.daily` tool AND the proactive morning push
- * (`/api/cron/daily-briefing` → in-app melding + e-mail + [gated] WhatsApp). The text is
- * DETERMINISTIC (no LLM), so the cron needs no OpenAI key and the output never drifts.
- * Read-only, owner-scoped (the owner spans all tenants).
+ * For the tool `briefing.daily` and for the morning bell and mail (`/api/cron/daily-briefing`). No model
+ * writes it, and nothing a client or chef typed stands in it: a mail travels further than the app.
  */
 import { and, desc, eq, gte, inArray, lt, sql } from "drizzle-orm";
+import { alias } from "drizzle-orm/pg-core";
 
 import { db } from "@/lib/db/client";
-import { chefs, clients, placementComments, shiftHours, shifts } from "@/lib/db/schema";
+import { chefs, clients, placementComments, placements, shiftHours, shifts } from "@/lib/db/schema";
 import { legeAgendaZin } from "@/lib/lege-agenda";
-import { addDaysToKey, amsterdamDayKey, amsterdamMidnightUtc } from "@/lib/roster-format";
+import { listReminders } from "@/lib/domain/office-reminders";
+import { preparedWork } from "@/lib/domain/prepared-work";
+import { agreedShift, filledPlaces } from "@/lib/domain/report-definitions";
+import { addDaysToKey, amsterdamDayKey, amsterdamMidnightUtc, formatDutchDay } from "@/lib/dutch-time";
+import { listAgenda } from "@/lib/ai/read-model/agenda";
 import { expiringDocumentsForAi } from "@/lib/ai/read-model/oversight";
 import { listHoursAwaitingApproval } from "@/lib/ai/read-model/hours";
-import { scanRisksForAi } from "@/lib/ai/read-model/risks";
+import { scanRisksForAi, type Risk } from "@/lib/ai/read-model/risks";
 
 /** Unresolved hours statuses, in plain Dutch — what's blocking each row from being "rond". */
 const HOURS_PROBLEM_NL: Record<string, string> = {
@@ -28,9 +29,6 @@ const HOURS_PROBLEM_NL: Record<string, string> = {
 };
 const PROBLEM_STATUSES = ["draft", "submitted", "client_rejected"] as const;
 
-const dutchDate = (d: Date) =>
-  new Date(d).toLocaleDateString("nl-NL", { weekday: "long", day: "numeric", month: "long" });
-const snippet = (s: string, n = 90) => (s.length > n ? `${s.slice(0, n).trim()}…` : s);
 const names = (xs: (string | null)[], max = 3) => {
   const u = [...new Set(xs.filter((x): x is string => !!x))];
   return u.length <= max ? u.join(", ") : `${u.slice(0, max).join(", ")} +${u.length - max}`;
@@ -46,26 +44,58 @@ export type DailyBriefing = {
   hasUrgent: boolean;
   /** Structured counts (for the tool's data payload + tests). */
   data: {
+    /** Of the person it is for. */
+    own: { prepared: number; agenda: number; tasks: number };
     yesterday: { shifts: number; unresolvedHours: number; newClientComments: number };
     today: { shifts: number; openShifts: number; hoursAwaitingApproval: number; expiringDocs: number };
     risks: number;
   };
 };
 
-export async function buildDailyBriefing(now: Date): Promise<DailyBriefing> {
+/** Which right a risk belongs to. */
+const riskNeeds = (risk: Risk) => (risk.uren ? "hours.read" : risk.chefs ? "chefs.read" : "shifts.read");
+
+/** What only this person has: ready to decide, promised, and on the own list. */
+async function ownMorning({ userId, rights, lookingAlong }: Reader, now: Date) {
+  const today = amsterdamDayKey(now);
+  const [prepared, agenda, list] = await Promise.all([
+    preparedWork({ userId, rights, now }),
+    rights.has("planning.read") ? listAgenda({ from: today, forUser: userId }) : [],
+    lookingAlong ? [] : listReminders(userId),
+  ]);
+  const tasks = list.filter(({ dueAt }) => dueAt && amsterdamDayKey(dueAt) <= today);
+  const some = (titles: string[]) => [...titles.slice(0, SHOWN).map((title) => `• ${title}`), ...(titles.length > SHOWN ? [`• en nog ${titles.length - SHOWN}`] : [])];
+  const sections: string[] = [];
+  if (prepared.length > 0) sections.push(["✅ *Klaar voor jou*", ...some(prepared.map(({ title }) => title))].join("\n"));
+  const mine = [
+    ...agenda.map(({ time, title, clientName, chefName }) => `${time} ${title}${clientName ?? chefName ? ` (${clientName ?? chefName})` : ""}`),
+    ...tasks.map(({ body, dueAt }) => `Op je lijst: ${body}${amsterdamDayKey(dueAt!) < today ? " (te laat)" : ""}`),
+  ];
+  if (mine.length > 0) sections.push(["🗓 *Niet vergeten*", ...some(mine)].join("\n"));
+  return { sections, counts: { prepared: prepared.length, agenda: agenda.length, tasks: tasks.length } };
+}
+const SHOWN = 6;
+
+/** Who reads it, with what they may see. `lookingAlong`: somebody else sees it on their screen, so not the private list. */
+export type Reader = { userId: string; rights: ReadonlySet<string>; lookingAlong?: boolean };
+
+export async function buildDailyBriefing(now: Date, reader: Reader): Promise<DailyBriefing> {
+  const may = (right: string) => reader.rights.has(right);
   const todayKey = amsterdamDayKey(now);
   const yStart = amsterdamMidnightUtc(addDaysToKey(todayKey, -1));
   const weekAgo = amsterdamMidnightUtc(addDaysToKey(todayKey, -7));
   const tStart = amsterdamMidnightUtc(todayKey);
   const tEnd = amsterdamMidnightUtc(addDaysToKey(todayKey, 1));
+  const s = alias(shifts, "s"); // the name report-definitions expects
 
-  const [yShifts, problemRows, newComments, tShifts, awaiting, expiring, riskScan, birthdayRows, staleRows, draftRows, benchRows, weekShiftRows] = await Promise.all([
+  const [own, yShifts, problemRows, newComments, tShifts, awaiting, expiring, riskScan, birthdayRows, staleRows, draftRows, benchRows, weekShiftRows] = await Promise.all([
+    ownMorning(reader, now),
     // Yesterday — shifts that ran
     db
       .select({ client: clients.companyName })
-      .from(shifts)
-      .leftJoin(clients, eq(clients.id, shifts.clientId))
-      .where(and(gte(shifts.startsAt, yStart), lt(shifts.startsAt, tStart))),
+      .from(s)
+      .leftJoin(clients, eq(clients.id, s.clientId))
+      .where(and(agreedShift, gte(s.startsAt, yStart), lt(s.startsAt, tStart))),
     // Past week — hours still not through (the "missing hours")
     db
       .select({ status: shiftHours.status, chef: chefs.fullName, client: clients.companyName })
@@ -84,17 +114,18 @@ export async function buildDailyBriefing(now: Date): Promise<DailyBriefing> {
       .limit(25),
     // New hotel comments since the start of yesterday
     db
-      .select({ body: placementComments.body, at: placementComments.createdAt })
+      .select({ client: clients.companyName })
       .from(placementComments)
+      .innerJoin(placements, eq(placements.id, placementComments.placementId))
+      .innerJoin(shifts, eq(shifts.id, placements.shiftId))
+      .innerJoin(clients, eq(clients.id, shifts.clientId))
       .where(and(eq(placementComments.authorKind, "client"), gte(placementComments.createdAt, yStart)))
-      .orderBy(desc(placementComments.createdAt))
-      .limit(5),
+      .orderBy(desc(placementComments.createdAt)),
     // Today — shifts on the planning
     db
-      .select({ status: shifts.status, client: clients.companyName })
-      .from(shifts)
-      .leftJoin(clients, eq(clients.id, shifts.clientId))
-      .where(and(gte(shifts.startsAt, tStart), lt(shifts.startsAt, tEnd))),
+      .select({ open: sql<boolean>`s.status <> 'completed' and ${filledPlaces} < s.headcount` })
+      .from(s)
+      .where(and(agreedShift, gte(s.startsAt, tStart), lt(s.startsAt, tEnd))),
     listHoursAwaitingApproval(),
     expiringDocumentsForAi({ days: 14, limit: 5 }),
     scanRisksForAi(now),
@@ -127,7 +158,7 @@ export async function buildDailyBriefing(now: Date): Promise<DailyBriefing> {
     `),
     db.execute(sql`
       select c.full_name as "fullName",
-             extract(day from now() - coalesce(max(cl.created_at), c.joined_at))::int as "daysSilent"
+             (now() AT TIME ZONE 'Europe/Amsterdam')::date - (coalesce(max(cl.created_at), c.joined_at) AT TIME ZONE 'Europe/Amsterdam')::date as "daysSilent"
       from chefs c
       left join contact_logs cl on cl.target_type = 'chef' and cl.target_id = c.id
       where c.deleted_at is null and c.status = 'active'
@@ -165,75 +196,80 @@ export async function buildDailyBriefing(now: Date): Promise<DailyBriefing> {
     // "alle uren zijn rond" hetzelfde bij een afgeronde week als bij een lege week.
     db
       .select({ n: sql<number>`count(*)::int` })
-      .from(shifts)
-      .where(and(gte(shifts.startsAt, weekAgo), lt(shifts.startsAt, tStart))),
+      .from(s)
+      .where(and(agreedShift, gte(s.startsAt, weekAgo), lt(s.startsAt, tStart))),
   ]);
 
+  const toApprove = may("hours.read") ? awaiting.length : 0;
+  const papers = may("chefs.read") ? expiring.total : 0;
   const weekShiftCount = (Array.isArray(weekShiftRows) ? weekShiftRows : []).at(0)?.n ?? 0;
-  const openToday = tShifts.filter((s) => s.status === "open" || s.status === "request").length;
+  const openToday = tShifts.filter((t) => t.open).length;
   const rowsOf = (r: unknown) => (Array.isArray(r) ? r : ((r as { rows?: unknown[] }).rows ?? []));
   const birthdays = rowsOf(birthdayRows) as { fullName: string; dayMonth: string }[];
   const stale = rowsOf(staleRows) as { fullName: string; daysSilent: number }[];
   const bench = (rowsOf(benchRows) as { n: number }[])[0]?.n ?? 0;
   const drafts = (rowsOf(draftRows) as { n: number }[])[0]?.n ?? 0;
 
-  // ---- compose the Dutch briefing ----
-  const gisteren: string[] = ["📋 *Gisteren*"];
-  gisteren.push(
-    yShifts.length === 0
-      ? `• ${legeAgendaZin("gisteren", { verwijsNaarArchief: false })}`
-      : `• ${plural(yShifts.length, "dienst", "diensten")} gedraaid (${names(yShifts.map((s) => s.client))}).`,
-  );
-  if (problemRows.length === 0) {
+  const risks = riskScan.risks.filter((risk) => may(riskNeeds(risk)));
+
+  // ---- the words ----
+  const gisteren: string[] = [];
+  if (may("shifts.read")) {
+    gisteren.push(
+      yShifts.length === 0
+        ? `• ${legeAgendaZin("gisteren", { verwijsNaarArchief: false })}`
+        : `• ${plural(yShifts.length, "dienst", "diensten")} gedraaid (${names(yShifts.map((y) => y.client))}).`,
+    );
+  }
+  if (may("hours.read") && problemRows.length === 0) {
     // Zonder diensten valt er niets te tekenen of goed te keuren; dat is geen 👍.
     gisteren.push(
       weekShiftCount > 0
         ? "• Alle uren van de afgelopen week zijn rond. 👍"
         : "• Er liepen deze week geen diensten in dit systeem, dus er is ook niets te tekenen of goed te keuren.",
     );
-  } else {
+  } else if (may("hours.read")) {
     const byStatus = PROBLEM_STATUSES.map((st) => {
       const rows = problemRows.filter((r) => r.status === st);
       return rows.length ? `${HOURS_PROBLEM_NL[st]}: ${rows.length} (${names(rows.map((r) => r.client))})` : null;
     }).filter(Boolean);
     gisteren.push(`• ⚠ ${plural(problemRows.length, "urenregel", "urenregels")} nog niet rond — ${byStatus.join(" · ")}.`);
   }
-  if (newComments.length > 0) {
-    gisteren.push(`• 💬 ${plural(newComments.length, "nieuwe opmerking", "nieuwe opmerkingen")} van hotels — bijv. "${snippet(newComments[0].body)}".`);
+  if (may("shifts.read") && newComments.length > 0) {
+    gisteren.push(`• 💬 ${plural(newComments.length, "nieuwe opmerking", "nieuwe opmerkingen")} van hotels (${names(newComments.map((c) => c.client))}).`);
   }
 
-  const vandaag: string[] = ["🔭 *Vandaag*"];
-  vandaag.push(
-    tShifts.length === 0
-      ? `• ${legeAgendaZin("vandaag")}`
-      : `• ${plural(tShifts.length, "dienst", "diensten")}${openToday > 0 ? ` — ⚠ ${openToday} nog niet ingevuld` : " — allemaal ingevuld"}.`,
-  );
-  if (awaiting.length > 0) {
-    vandaag.push(`• ${plural(awaiting.length, "urenregel", "urenregels")} wacht op jouw goedkeuring.`);
+  const vandaag: string[] = [];
+  if (may("shifts.read")) {
+    vandaag.push(
+      tShifts.length === 0
+        ? `• ${legeAgendaZin("vandaag")}`
+        : `• ${plural(tShifts.length, "dienst", "diensten")}${openToday > 0 ? ` — ⚠ ${openToday} nog niet ingevuld` : " — allemaal ingevuld"}.`,
+    );
   }
-  if (expiring.length > 0) {
-    vandaag.push(`• ⏰ ${plural(expiring.length, "document", "documenten")} verloopt binnen 14 dagen (${names(expiring.map((e) => `${e.chef} (${e.soort})`))}).`);
+  if (toApprove > 0) {
+    vandaag.push(`• ${plural(toApprove, "urenregel", "urenregels")} ${toApprove === 1 ? "wacht" : "wachten"} op goedkeuring.`);
   }
-  if (awaiting.length === 0 && expiring.length === 0 && openToday === 0) {
+  if (papers > 0) {
+    const some = expiring.rows.slice(0, 3).map((e) => `${e.chef} (${e.soort})`).join(", ");
+    const rest = papers > 3 ? ` +${papers - 3}` : "";
+    vandaag.push(`• ⏰ ${plural(papers, "document", "documenten")} ${papers === 1 ? "verloopt" : "verlopen"} binnen 14 dagen (${some}${rest}).`);
+  }
+  if (may("shifts.read") && toApprove === 0 && papers === 0 && openToday === 0 && own.sections.length === 0) {
     vandaag.push("• Niets urgents — rustige dag op de planning.");
   }
-  if (drafts > 0) {
+  if (may("roster.read") && drafts > 0) {
     vandaag.push(`• 🤖 AI heeft ${plural(drafts, "concept-plek", "concept-plekken")} vooringevuld — review & publiceer op het planbord.`);
   }
 
-  const risico: string[] = [];
-  if (riskScan.risks.length > 0) {
-    risico.push("⚠️ *Risico's (vooruit)*");
-    for (const r of riskScan.risks.slice(0, 3)) risico.push(`• ${r.ernst === "hoog" ? "🔴" : "🟠"} ${r.melding}`);
-  }
+  const risico = risks.slice(0, 3).map((r) => `• ${r.ernst === "hoog" ? "🔴" : "🟠"} ${r.melding}`);
 
   // ---- mensen ----
   const mensen: string[] = [];
-  if (birthdays.length > 0 || stale.length > 0 || (bench > 0 && tShifts.length > 0)) {
-    mensen.push("👥 *Je mensen*");
-    const todayDM = new Date().toLocaleDateString("nl-NL", { day: "2-digit", month: "2-digit", timeZone: "Europe/Amsterdam" }).replace("/", "-");
+  if (may("chefs.read")) {
+    const [, month, day] = todayKey.split("-");
     for (const b of birthdays) {
-      mensen.push(b.dayMonth === todayDM
+      mensen.push(b.dayMonth === `${day}-${month}`
         ? `• 🎉 ${b.fullName} is VANDAAG jarig — bel even!`
         : `• 🎂 ${b.fullName} is binnenkort jarig (${b.dayMonth}) — stuur een berichtje.`);
     }
@@ -244,20 +280,26 @@ export async function buildDailyBriefing(now: Date): Promise<DailyBriefing> {
     if (bench > 0 && tShifts.length > 0) mensen.push(`• ${plural(bench, "chef", "chefs")} vandaag niet ingepland — jouw bellijst bij uitval.`);
   }
 
-  const sections = [gisteren.join("\n"), vandaag.join("\n")];
-  if (mensen.length > 0) sections.push(mensen.join("\n"));
-  if (risico.length > 0) sections.push(risico.join("\n"));
-  const text = `Goedemorgen Maarten — je dagstart voor ${dutchDate(now)}.\n\n${sections.join("\n\n")}`;
+  const part = (heading: string, lines: string[]) => (lines.length > 0 ? [[heading, ...lines].join("\n")] : []);
+  const sections = [
+    ...own.sections,
+    ...part("📋 *Gisteren*", gisteren),
+    ...part("🔭 *Vandaag*", vandaag),
+    ...part("👥 *Je mensen*", mensen),
+    ...part("⚠️ *Risico's (vooruit)*", risico),
+  ];
+  const text = `Goedemorgen. Je dagstart voor ${formatDutchDay(now, { weekday: "long", day: "numeric", month: "long" })}.\n\n${sections.join("\n\n")}`;
 
-  const highRisk = riskScan.risks.some((r) => r.ernst === "hoog");
+  const [open, unresolved, comments] = [may("shifts.read") ? openToday : 0, may("hours.read") ? problemRows.length : 0, may("shifts.read") ? newComments.length : 0];
   return {
     date: todayKey,
     text,
-    hasUrgent: problemRows.length > 0 || openToday > 0 || awaiting.length > 0 || expiring.length > 0 || newComments.length > 0 || highRisk,
+    hasUrgent: own.counts.prepared + unresolved + open + toApprove + papers + comments > 0 || risks.some((r) => r.ernst === "hoog"),
     data: {
-      yesterday: { shifts: yShifts.length, unresolvedHours: problemRows.length, newClientComments: newComments.length },
-      today: { shifts: tShifts.length, openShifts: openToday, hoursAwaitingApproval: awaiting.length, expiringDocs: expiring.length },
-      risks: riskScan.count,
+      own: own.counts,
+      yesterday: { shifts: may("shifts.read") ? yShifts.length : 0, unresolvedHours: unresolved, newClientComments: comments },
+      today: { shifts: may("shifts.read") ? tShifts.length : 0, openShifts: open, hoursAwaitingApproval: toApprove, expiringDocs: papers },
+      risks: risks.length,
     },
   };
 }

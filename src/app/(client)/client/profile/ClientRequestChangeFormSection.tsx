@@ -14,6 +14,11 @@
 
 import { useState } from "react";
 
+import { AnswerForm } from "@/components/forms/AnswerForm";
+import { fieldClass } from "@/components/forms/Fields";
+import { SubmitButton } from "@/components/forms/SubmitButton";
+import { LONGEST } from "@/lib/profile-limits";
+
 type Field =
   | "companyName"
   | "kvk"
@@ -33,7 +38,8 @@ type Props = {
     /** The login/auth email (lives on users, shown read-only here). */
     authEmail: string | null;
   };
-  requestAction: (formData: FormData) => Promise<void> | void;
+  /** Answers why a request is refused. */
+  requestAction: (formData: FormData) => Promise<string | null>;
 };
 
 const ROWS: Array<{ field: Exclude<Field, null>; label: string }> = [
@@ -45,8 +51,7 @@ const ROWS: Array<{ field: Exclude<Field, null>; label: string }> = [
   { field: "authEmail", label: "Inlog-e-mail" },
 ];
 
-const inputCls =
-  "w-full rounded border border-ink-200 bg-white px-3 py-2 text-sm text-ink-900 placeholder-ink-500 focus:border-burgundy focus:outline-none focus:ring-1 focus:ring-burgundy";
+const inputCls = `${fieldClass} min-h-11 placeholder-ink-500`;
 
 export function ClientRequestChangeFormSection({ client, requestAction }: Props) {
   const [open, setOpen] = useState<Field>(null);
@@ -93,8 +98,9 @@ export function ClientRequestChangeFormSection({ client, requestAction }: Props)
       </ul>
 
       {open !== null ? (
-        <form
-          action={requestAction}
+        <AnswerForm
+          key={open}
+          action={(_previous, formData) => requestAction(formData)}
           className="mt-4 rounded-lg border border-ink-200 bg-white p-4"
         >
           <input type="hidden" name="field" value={open} />
@@ -125,6 +131,7 @@ export function ClientRequestChangeFormSection({ client, requestAction }: Props)
               </span>
               <textarea
                 name="proposed"
+                maxLength={LONGEST.address}
                 rows={3}
                 required
                 defaultValue={client.billingAddress ?? ""}
@@ -140,6 +147,7 @@ export function ClientRequestChangeFormSection({ client, requestAction }: Props)
               <input
                 type="email"
                 name="proposed"
+                maxLength={LONGEST.email}
                 required
                 defaultValue={client.authEmail ?? ""}
                 className={inputCls}
@@ -153,6 +161,7 @@ export function ClientRequestChangeFormSection({ client, requestAction }: Props)
               <input
                 type="text"
                 name="proposed"
+                maxLength={open === "companyName" ? LONGEST.name : LONGEST.number}
                 required
                 defaultValue={currentFor(open) === "—" ? "" : currentFor(open)}
                 className={inputCls}
@@ -169,18 +178,16 @@ export function ClientRequestChangeFormSection({ client, requestAction }: Props)
               rows={3}
               required
               minLength={5}
+              maxLength={LONGEST.reason}
               placeholder="Bijv. ‘nieuw KvK na overname’ of ‘betaaltermijn naar 30 dagen i.v.m. interne administratie’"
               className={inputCls}
             />
           </label>
 
-          <div className="mt-3 flex gap-2">
-            <button
-              type="submit"
-              className="rounded-full bg-burgundy px-5 py-2 font-ui text-[11px] font-medium uppercase tracking-[0.18em] text-white hover:bg-burgundy-900"
-            >
+          <div className="mt-3 flex flex-wrap gap-2">
+            <SubmitButton className="rounded-full bg-burgundy px-5 py-2 font-ui text-[11px] font-medium uppercase tracking-[0.18em] text-white hover:bg-burgundy-900">
               Verzoek versturen
-            </button>
+            </SubmitButton>
             <button
               type="button"
               onClick={() => setOpen(null)}
@@ -189,7 +196,7 @@ export function ClientRequestChangeFormSection({ client, requestAction }: Props)
               Annuleer
             </button>
           </div>
-        </form>
+        </AnswerForm>
       ) : null}
     </section>
   );
@@ -205,12 +212,12 @@ function Row({
   onOpen: () => void;
 }) {
   return (
-    <li className="flex items-center justify-between gap-3 rounded border border-ink-200 bg-white px-4 py-3">
-      <div>
+    <li className="flex flex-wrap items-center justify-between gap-3 rounded border border-ink-200 bg-white px-4 py-3">
+      <div className="min-w-0">
         <p className="font-ui text-[10px] uppercase tracking-[0.18em] text-ink-500">
           {label}
         </p>
-        <p className="text-sm text-ink-900">{current}</p>
+        <p className="break-words text-sm text-ink-900">{current}</p>
       </div>
       <button
         type="button"
