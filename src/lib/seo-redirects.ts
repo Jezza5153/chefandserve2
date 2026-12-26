@@ -15,6 +15,11 @@ const oldAddresses: OldAddress[] = [
   { from: "/maarten-hogeveen-oprichter-chef-and-serve", to: "/ik-ben-maarten-chef-and-serve" },
   { from: "/horecapersoneel-amsterdam", to: "/horeca-personeel-inhuren" },
   { from: "/tijdelijk-personeel-horeca", to: "/tijdelijk-horeca-personeel" },
+  // WordPress completed these short addresses by itself.
+  { from: "/contact", to: "/contact-us" },
+  { from: "/over", to: "/over-chef-and-serve-horeca-uitzendbureau-amsterdam" },
+  { from: "/privacy", to: "/privacybeleid" },
+  { from: "/home", to: "/" },
   { from: "/blog/:path*", to: "/" },
   { from: "/author/:path*", to: "/over-maarten" },
   { from: "/category/:path*", to: "/our-offer" },
