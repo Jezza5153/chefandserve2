@@ -5,9 +5,9 @@
   "description": "Chef & Serve — premium horeca uitzendbureau Amsterdam. v2.0 rebuild on Next.js.",
   "scripts": {
     "dev": "next dev",
-    "build": "next build",
+    "build": "eslint src && next build",
     "start": "next start",
-    "lint": "next lint",
+    "lint": "eslint src",
     "type-check": "tsc --noEmit",
     "test": "tsx --tsconfig tsconfig.smoke.json --require ./tests/_support/preload.cjs --test --test-concurrency=2 \"tests/**/*.test.ts\" \"tests/**/*.test.tsx\"",
     "db:generate": "drizzle-kit generate",
@@ -34,12 +34,12 @@
     "bcryptjs": "^3.0.3",
     "drizzle-orm": "^0.36.4",
     "jszip": "^3.10.1",
-    "next": "^15.5.31",
+    "next": "^16.5.3",
     "next-auth": "^5.0.0-beta.32",
     "otpauth": "^9.5.1",
     "qrcode": "^1.5.4",
-    "react": "^19.0.0",
-    "react-dom": "^19.0.0",
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1",
     "resend": "^4.0.1",
     "unpdf": "^1.6.2",
     "web-push": "^3.6.7",
@@ -51,20 +51,27 @@
     "@types/bcryptjs": "^2.4.6",
     "@types/node": "^22.9.0",
     "@types/qrcode": "^1.5.6",
-    "@types/react": "^19.0.0",
-    "@types/react-dom": "^19.0.0",
+    "@types/react": "^19.3.4",
+    "@types/react-dom": "^19.3.0",
     "@types/ws": "^8.18.1",
     "autoprefixer": "^10.4.20",
     "dotenv": "^17.4.2",
     "drizzle-kit": "^0.28.1",
     "eslint": "^9.15.0",
-    "eslint-config-next": "^15.5.31",
+    "eslint-config-next": "^16.5.3",
     "postcss": "^8.4.49",
     "tailwindcss": "^3.4.15",
     "tsx": "^4.19.2",
     "typescript": "^5.6.3"
   },
   "engines": {
-    "node": ">=20.0.0"
-  }
+    "node": ">=20.9.0"
+  },
+  "browserslist": [
+    "chrome 64",
+    "edge 79",
+    "firefox 67",
+    "opera 51",
+    "safari 12"
+  ]
 }

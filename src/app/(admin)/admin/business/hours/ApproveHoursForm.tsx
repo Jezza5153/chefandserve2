@@ -27,7 +27,11 @@ export function ApproveHoursForm({ action, eligibleCount, children }: Props) {
   const boxes = () =>
     Array.from(form.current?.querySelectorAll<HTMLInputElement>('input[name="hoursId"]') ?? []);
   const count = () => setSelected(boxes().filter((b) => b.checked).length);
-  useEffect(count);
+  // After every draw, on purpose. The same count again changes nothing, so it stops by itself.
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  useEffect(() => {
+    setSelected(form.current?.querySelectorAll('input[name="hoursId"]:checked').length ?? 0);
+  });
 
   function toggleAll() {
     const all = boxes();

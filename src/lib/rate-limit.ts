@@ -21,8 +21,7 @@
  *
  * Atomic UPSERT keeps the operation race-free under concurrent requests.
  *
- * Web Crypto only: `auth.ts` pulls this file into the middleware bundle, where
- * `node:crypto` does not exist.
+ * Web Crypto only, like `crypto.ts`. The proxy loads this file too, through `auth.ts`.
  */
 
 import { eq, sql } from "drizzle-orm";

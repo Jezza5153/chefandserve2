@@ -12,7 +12,6 @@
  * settings:write only.
  */
 import { revalidatePath } from "next/cache";
-import { redirect } from "next/navigation";
 
 import { AnswerForm } from "@/components/forms/AnswerForm";
 import { recordAuditFromRequest } from "@/lib/audit";
@@ -22,6 +21,7 @@ import {
   upsertSurchargeRule,
   type RegelInvoer,
 } from "@/lib/domain/surcharges";
+import { goTo } from "@/lib/go-to";
 import { requirePermission } from "@/lib/permissions";
 import { percentTekst } from "@/lib/surcharges";
 import { typedFields } from "@/lib/typed-fields";
@@ -87,14 +87,14 @@ async function opslaan(_previous: string | null, formData: FormData): Promise<st
     after: { kind: invoer.kind, clientPctBps: invoer.clientPctBps, chefPctBps: invoer.chefPctBps, enabled: invoer.enabled },
   }).catch(() => {});
   revalidatePath("/admin/business/toeslagen");
-  redirect(`/admin/business/toeslagen?ok=${invoer.enabled ? "1" : "uit"}`);
+  goTo(`/admin/business/toeslagen?ok=${invoer.enabled ? "1" : "uit"}`);
 }
 
 async function verwijderen(formData: FormData) {
   "use server";
   const session = await requirePermission("settings", "write");
   const code = String(formData.get("code") ?? "");
-  if (!code) redirect("/admin/business/toeslagen");
+  if (!code) goTo("/admin/business/toeslagen");
   await deleteSurchargeRule(code);
   await recordAuditFromRequest({
     userId: session.user.id,
@@ -103,7 +103,7 @@ async function verwijderen(formData: FormData) {
     resourceId: code,
   }).catch(() => {});
   revalidatePath("/admin/business/toeslagen");
-  redirect("/admin/business/toeslagen?ok=verwijderd");
+  goTo("/admin/business/toeslagen?ok=verwijderd");
 }
 
 export default async function ToeslagenPage({

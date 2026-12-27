@@ -13,7 +13,6 @@
  */
 import { eq } from "drizzle-orm";
 import Link from "next/link";
-import { redirect } from "next/navigation";
 
 import { CallOffice } from "@/components/CallOffice";
 import { SubmitButton } from "@/components/forms/SubmitButton";
@@ -28,6 +27,7 @@ import {
   dismissSuggestion,
   listPendingSuggestions,
 } from "@/lib/domain/profile-suggestions";
+import { goTo } from "@/lib/go-to";
 import type { Dict } from "@/lib/i18n/get-dict";
 import { roleIn } from "@/lib/i18n/in-words";
 import { fill } from "@/lib/i18n/locales";
@@ -123,7 +123,7 @@ export default async function ChefProfileCompleetPage() {
       expectChefId: me.id, // ownership — only this chef's own suggestions
     });
     await settleDataRequests(me.id);
-    redirect(`/chef/profile/compleet?ok=${res.ok ? res.applied : "gone"}`);
+    goTo(`/chef/profile/compleet?ok=${res.ok ? res.applied : "gone"}`);
   }
 
   async function dismissAction(formData: FormData) {
@@ -134,7 +134,7 @@ export default async function ChefProfileCompleetPage() {
     const suggestionId = String(formData.get("suggestionId") ?? "");
     if (!suggestionId) return;
     const res = await dismissSuggestion({ suggestionId, decidedBy: s.user.id, expectChefId: me.id });
-    redirect(`/chef/profile/compleet?ok=${res.ok ? "dismissed" : "gone"}`);
+    goTo(`/chef/profile/compleet?ok=${res.ok ? "dismissed" : "gone"}`);
   }
 
   const missing = await missingItems(completeness, chef, dict);

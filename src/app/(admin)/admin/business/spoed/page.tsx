@@ -11,7 +11,6 @@
  * ranked matches, one-click Stel voor, WhatsApp — instead of the shift page.
  */
 import Link from "next/link";
-import { redirect } from "next/navigation";
 import { and, eq, isNull } from "drizzle-orm";
 
 import { readTypedTime } from "../typed-time";
@@ -23,6 +22,7 @@ import { formatChefRole } from "@/lib/labels";
 import { requirePermission } from "@/lib/permissions";
 import { fieldClass } from "@/components/forms/Fields";
 import { addDaysToKey, amsterdamDayKey } from "@/lib/dutch-time";
+import { goTo } from "@/lib/go-to";
 
 export const metadata = { title: "Spoed" };
 export const dynamic = "force-dynamic";
@@ -69,7 +69,7 @@ export default async function SpoedPage() {
     if (!result.ok) return result.error;
 
     // Straight into the panic toolkit — not the shift page.
-    redirect(`/admin/business?drawer=open-shift&shiftId=${result.shiftId}`);
+    goTo(`/admin/business?drawer=open-shift&shiftId=${result.shiftId}`);
   }
 
   return (

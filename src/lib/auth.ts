@@ -146,7 +146,7 @@ export const authConfig: NextAuthConfig = {
           ? new Date(dbUser.totpEnrolledAt).getTime()
           : null;
         // Which provider logged them in this session: "resend" (magic link) or
-        // "password-totp". The middleware uses this to skip /verify-2fa for
+        // "password-totp". The proxy uses this to skip /verify-2fa for
         // magic-link logins (email possession = the factor). Set once at sign-in;
         // preserved across subsequent JWT reads (account is only present here).
         token.loginMethod = account?.provider ?? (token.loginMethod as string | undefined) ?? null;
@@ -185,7 +185,7 @@ export const authConfig: NextAuthConfig = {
         session.user.loginMethod =
           typeof token.loginMethod === "string" ? token.loginMethod : null;
         // No rights at all before the setup is done. This also covers API routes,
-        // which the middleware does not see.
+        // which the proxy does not see.
         if (!setupComplete(session.user)) session.user.roles = [];
       }
       return session;
@@ -196,7 +196,7 @@ export const authConfig: NextAuthConfig = {
     /**
      * Audit-log every successful sign-in. The IP/UA aren't available in the
      * event — they live on the request that triggered the sign-in. We log
-     * what we have; PR-0F's middleware can enrich audit_log with IP/UA via
+     * what we have; PR-0F's proxy can enrich audit_log with IP/UA via
      * a wrapper helper.
      */
     async signIn({ user }) {

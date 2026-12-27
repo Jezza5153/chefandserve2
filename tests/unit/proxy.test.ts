@@ -1,4 +1,4 @@
-/** What the middleware lets through without a login, and before the setup is done. */
+/** What the proxy lets through without a login, and before the setup is done. */
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
@@ -8,10 +8,10 @@ import { stubModule } from "../_support/preload";
 
 stubModule("@/lib/auth", { auth: (handler: unknown) => handler });
 
-type Middleware = (request: NextRequest & { auth: unknown }) => Promise<Response>;
+type Proxy = (request: NextRequest & { auth: unknown }) => Promise<Response>;
 
 test("looking along as somebody closes what cannot be undone, only for whoever started it", async () => {
-  const run = (await import("@/middleware")).default as unknown as Middleware;
+  const run = (await import("@/proxy")).default as unknown as Proxy;
   const post = async (id: string, cookie: string) => {
     const user = { id, kind: "internal", roles: ["super_admin"], hasPassword: true, totpEnabled: true };
     const request = new NextRequest("https://app.test.invalid/admin/business/invoices", { method: "POST", headers: { cookie } });
@@ -25,7 +25,7 @@ test("looking along as somebody closes what cannot be undone, only for whoever s
 
 /** Where a visit ends up: another path, or `null` when the page opens. */
 async function sentTo(path: string, user: object | null): Promise<string | null> {
-  const run = (await import("@/middleware")).default as unknown as Middleware;
+  const run = (await import("@/proxy")).default as unknown as Proxy;
   const request = Object.assign(new NextRequest(`https://app.test.invalid${path}`), {
     auth: user && { user },
   });

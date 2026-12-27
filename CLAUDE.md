@@ -17,7 +17,7 @@
 
 ## Stack
 
-Next.js 15 App Router · Drizzle ORM + Neon Postgres (neon-http driver) ·
+Next.js 16 App Router · Drizzle ORM + Neon Postgres (neon-http driver) ·
 Auth.js v5 (JWT, TOTP enforced) · Resend (outbound mail + svix-verified inbound webhook) ·
 Cloudflare R2 (files) · Turnstile · Vercel (web) + Railway (cron workers via
 `workers/supervisor.ts`) · Dutch UI. Owner-AI: OpenAI brain (out of credit, moving to Claude) + tool registry +

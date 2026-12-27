@@ -3,13 +3,13 @@
  * Portal channel → identity is verified by the logged-in session.
  */
 
-import { redirect } from "next/navigation";
 
 import { btnClass, fieldClass } from "@/components/forms/Fields";
 import { SubmitButton } from "@/components/forms/SubmitButton";
 import { TypedForm } from "@/components/forms/TypedForm";
 import { ConsentWithdrawal } from "@/components/privacy/ConsentWithdrawal";
 import { createPrivacyRequest } from "@/lib/domain/privacy";
+import { goTo } from "@/lib/go-to";
 import { getI18n } from "@/lib/i18n/server";
 import { requireAuth } from "@/lib/permissions";
 
@@ -34,7 +34,7 @@ async function submit(formData: FormData) {
     identityStatus: "verified", // logged-in session = identity established
     actorId: session.user.id,
   });
-  redirect("/chef/privacy?ok=1");
+  goTo("/chef/privacy?ok=1");
 }
 
 export default async function ChefPrivacyPage({

@@ -1,5 +1,4 @@
 import Link from "next/link";
-import { redirect } from "next/navigation";
 
 import { mailboxesOf } from "../../berichten/mailboxes";
 import { SHIFT_ANSWERS } from "../../answers";
@@ -17,6 +16,7 @@ import { isImpersonating } from "@/lib/domain/impersonation";
 import type { ShiftFields as Shift } from "@/lib/domain/shift-changes";
 import type { ClientDefaults, Contact } from "@/lib/domain/shift-defaults";
 import { createShift as createShiftDomain } from "@/lib/domain/shifts";
+import { goTo } from "@/lib/go-to";
 import { hasPermission, requirePermission } from "@/lib/permissions";
 import { answerUrl } from "@/lib/portal-answers";
 import { typedFields } from "@/lib/typed-fields";
@@ -91,7 +91,7 @@ export function newShiftForm({ clients, client, usual, said = {}, fields: shown,
     });
     if (!result.ok) {
       // This page then leads to the shift that was made of the request before.
-      if (result.shiftId) redirect(`/admin/business/shifts/new?aanvraag=${requestId}`);
+      if (result.shiftId) goTo(`/admin/business/shifts/new?aanvraag=${requestId}`);
       return result.error;
     }
     if (mailId && typed.text("mailHandled") === "on" && (await hasPermission(session, "clients", "write"))) {
@@ -100,7 +100,7 @@ export function newShiftForm({ clients, client, usual, said = {}, fields: shown,
         console.error("[new shift] the mail stays open:", e instanceof Error ? e.message : e),
       );
     }
-    redirect(withNews(answerUrl(`/admin/business/shifts/${result.shiftId}`, SHIFT_ANSWERS, "created"), result.news));
+    goTo(withNews(answerUrl(`/admin/business/shifts/${result.shiftId}`, SHIFT_ANSWERS, "created"), result.news));
   }
 
   return (

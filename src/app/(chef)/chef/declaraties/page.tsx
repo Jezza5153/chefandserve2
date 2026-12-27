@@ -4,7 +4,7 @@
  * an instant mutation — the owner decides. Auth IS the lookup (session → chefs.userId).
  */
 import { eq } from "drizzle-orm";
-import { notFound, redirect } from "next/navigation";
+import { notFound } from "next/navigation";
 
 import { AnswerForm } from "@/components/forms/AnswerForm";
 import { btnClass, fieldClass, MoneyInput } from "@/components/forms/Fields";
@@ -20,6 +20,7 @@ import {
 import { getChefVacationEstimate } from "@/lib/domain/chef-payments";
 import { formatDutchDay } from "@/lib/dutch-time";
 import { parseEuroCents } from "@/lib/euro";
+import { goTo } from "@/lib/go-to";
 import { formatEuro } from "@/lib/hours-labels";
 import { getI18n } from "@/lib/i18n/server";
 import { fill, INTL_TAG } from "@/lib/i18n/locales";
@@ -75,7 +76,7 @@ async function submitVacation(_previous: string | null, formData: FormData): Pro
     note: String(formData.get("note") ?? ""),
   });
   if (!res.ok) return refused(res.reason, t);
-  redirect("/chef/declaraties?ok=vacation");
+  goTo("/chef/declaraties?ok=vacation");
 }
 
 async function submitExpense(_previous: string | null, formData: FormData): Promise<string | null> {
@@ -101,7 +102,7 @@ async function submitExpense(_previous: string | null, formData: FormData): Prom
     receiptR2Key,
   });
   if (!res.ok) return refused(res.reason, t);
-  redirect("/chef/declaraties?ok=expense");
+  goTo("/chef/declaraties?ok=expense");
 }
 
 /** CHEF-PR9b: presigned PUT for an expense receipt (browser uploads direct to R2). */

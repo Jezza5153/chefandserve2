@@ -94,7 +94,8 @@ export async function OpenShiftDrawer({ shiftId }: { shiftId: string }) {
     startsAt: shift.startsAt,
   });
 
-  const hoursToStart = Math.round((new Date(shift.startsAt).getTime() - Date.now()) / 3_600_000);
+  const now = new Date().getTime();
+  const hoursToStart = Math.round((new Date(shift.startsAt).getTime() - now) / 3_600_000);
 
   // P4d no-response timer: the proposals already in flight (status 'proposed', awaiting a
   // chef reply). These are EXCLUDED from `matches` below (matching skips already-placed
@@ -107,7 +108,7 @@ export async function OpenShiftDrawer({ shiftId }: { shiftId: string }) {
     .where(and(eq(placements.shiftId, shiftId), eq(placements.status, "proposed")))
     .orderBy(placements.proposedAt);
   const pending = summarizePendingProposals(pendingRows, {
-    now: Date.now(),
+    now,
     thresholdMin: noResponseThresholdMin(hoursToStart),
   });
 

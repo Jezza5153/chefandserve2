@@ -1,7 +1,7 @@
 import type { MetadataRoute } from "next";
 
 /**
- * PWA manifest (Next 15 App Router) — served at /manifest.webmanifest.
+ * PWA manifest (Next App Router) — served at /manifest.webmanifest.
  *
  * Scope is /chef so installing the app pins the chef portal (chefs live on
  * their phones); the public marketing site + admin/client portals stay normal

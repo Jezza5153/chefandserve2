@@ -2,12 +2,12 @@
 
 import { eq } from "drizzle-orm";
 import { revalidatePath } from "next/cache";
-import { redirect } from "next/navigation";
 
 import { recordAuditFromRequest } from "@/lib/audit";
 import { db } from "@/lib/db/client";
 import { reminderRules } from "@/lib/db/schema";
 import { isValidEmail } from "@/lib/forms/validation";
+import { goTo } from "@/lib/go-to";
 import { requirePermission } from "@/lib/permissions";
 import { answerUrl } from "@/lib/portal-answers";
 import { typedFields } from "@/lib/typed-fields";
@@ -16,7 +16,7 @@ import { REMINDER_ANSWERS } from "../answers";
 import { REMINDER_CHANNELS, REMINDER_ROLES, REMINDER_TRIGGERS } from "./choices";
 
 const PATH = "/admin/business/reminders";
-const back = (code: keyof typeof REMINDER_ANSWERS): never => redirect(answerUrl(PATH, REMINDER_ANSWERS, code));
+const back = (code: keyof typeof REMINDER_ANSWERS): never => goTo(answerUrl(PATH, REMINDER_ANSWERS, code));
 
 async function gate() {
   return requirePermission("reminders", "write", "/admin/business");

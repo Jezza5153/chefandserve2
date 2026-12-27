@@ -1,6 +1,6 @@
 /**
- * Reusable AES-256-GCM symmetric encryption — Edge-runtime-safe (Web Crypto API
- * only, no node:crypto). Extracted from the battle-tested TOTP secret cipher
+ * Reusable AES-256-GCM symmetric encryption — Web Crypto API only, so it
+ * runs everywhere (no node:crypto). Extracted from the battle-tested TOTP secret cipher
  * (PR-S2A) in PR-FB-0 so it can also protect onboarding PII at rest.
  *
  * Stored format (base64):  iv[12] || ciphertext+authTag
@@ -9,11 +9,8 @@
  * Key derivation: SHA-256(rawKey) → 32 bytes (AES-256). Any string ≥32 chars
  * works as the raw key; recommended `openssl rand -base64 32`.
  *
- * Each cipher is bound to ONE raw-key source (a getter, NOT a literal) so that:
- *   - rotating the 2FA key never touches PII and vice-versa, and
- *   - the `process.env.X` reference inside the getter stays STATIC, which lets
- *     Next inline it for the middleware/edge bundle (a dynamic `process.env[x]`
- *     would read `undefined` there).
+ * Each cipher is bound to ONE raw-key source (a getter, NOT a literal), so rotating
+ * the 2FA key never touches PII and vice-versa.
  *
  * The key is read + derived lazily on first encrypt/decrypt and cached, so
  * importing this module (or constructing a cipher) never throws — a missing key
@@ -56,8 +53,6 @@ export interface Cipher {
  * Build an AES-256-GCM cipher bound to a raw-key getter.
  *
  * @param getRawKey  returns the raw key string (e.g. `() => process.env.PII_ENCRYPTION_KEY`).
- *                   Keep the `process.env.X` reference STATIC inside the arrow so
- *                   Next can inline it for the edge bundle.
  * @param label      env var name, used only in the "not set" error message.
  */
 export function makeCipher(getRawKey: () => string | undefined, label: string): Cipher {

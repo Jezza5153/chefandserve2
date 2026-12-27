@@ -1,9 +1,9 @@
 import { asc, eq } from "drizzle-orm";
-import { redirect } from "next/navigation";
 
 import { fieldClass } from "@/components/forms/Fields";
 import { db } from "@/lib/db/client";
 import { permissions, rolePermissions, roles } from "@/lib/db/schema";
+import { goTo } from "@/lib/go-to";
 import { requirePermission } from "@/lib/permissions";
 import { CATALOG } from "@/lib/rbac/catalog";
 import { createRole, saveRolePermissions } from "@/lib/rbac/manage";
@@ -41,7 +41,7 @@ export default async function RolesPage({
     const roleKey = String(formData.get("roleKey") ?? "");
     const permKeys = formData.getAll("perm").map(String);
     const res = await saveRolePermissions({ session, roleKey, permKeys });
-    redirect(res.ok ? "/admin/system/roles?ok=perms" : `/admin/system/roles?err=${res.error}`);
+    goTo(res.ok ? "/admin/system/roles?ok=perms" : `/admin/system/roles?err=${res.error}`);
   }
 
   async function addRole(formData: FormData) {
@@ -53,7 +53,7 @@ export default async function RolesPage({
       label: String(formData.get("label") ?? ""),
       description: String(formData.get("description") ?? ""),
     });
-    redirect(res.ok ? "/admin/system/roles?ok=created" : `/admin/system/roles?err=${res.error}`);
+    goTo(res.ok ? "/admin/system/roles?ok=created" : `/admin/system/roles?err=${res.error}`);
   }
 
   return (

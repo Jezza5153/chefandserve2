@@ -1,6 +1,6 @@
 import { desc, eq } from "drizzle-orm";
 import Link from "next/link";
-import { notFound, redirect } from "next/navigation";
+import { notFound } from "next/navigation";
 
 import { db } from "@/lib/db/client";
 import {
@@ -79,6 +79,7 @@ import { btnSecondaryClass } from "@/components/forms/Fields";
 import { SubmitButton } from "@/components/forms/SubmitButton";
 import { formatChefStatus } from "@/lib/labels";
 import { DetailShell } from "@/components/ui/DetailShell";
+import { goTo } from "@/lib/go-to";
 
 import { AnswerNote } from "../../AnswerNote";
 import { GiveAccessBack } from "../../GiveAccessBack";
@@ -247,9 +248,9 @@ export default async function ChefDetailPage({
     const channel = String(formData.get("channel") ?? "email") as "email" | "whatsapp" | "phone";
     const res = await createProfileDataRequest({ chefId: id, requestedFields: fields, channel, createdBy: session.user.id });
     if (!res.ok) {
-      redirect(chefUrl(id, res.reason === "no_login" ? "data_no_login" : res.reason === "nothing_asked" ? "data_nothing" : "data_not_sent"));
+      goTo(chefUrl(id, res.reason === "no_login" ? "data_no_login" : res.reason === "nothing_asked" ? "data_nothing" : "data_not_sent"));
     }
-    redirect(chefUrl(id, channel === "email" ? "data_asked" : "data_noted"));
+    goTo(chefUrl(id, channel === "email" ? "data_asked" : "data_noted"));
   }
 
   // PR-KPI: onboarding readiness (payroll/identity data + ID expiry).
@@ -304,7 +305,7 @@ export default async function ChefDetailPage({
     const documentId = String(formData.get("documentId") ?? "");
     if (!documentId) return;
     const res = await softDeleteChefDocument(documentId, session.user.id);
-    redirect(chefUrl(id, res.ok ? "document_deleted" : "document_gone"));
+    goTo(chefUrl(id, res.ok ? "document_deleted" : "document_gone"));
   }
 
   async function approveDocument(_previous: string | null, formData: FormData): Promise<string> {
@@ -321,7 +322,7 @@ export default async function ChefDetailPage({
       verdict: { ok: true, validUntil: noEnd ? null : validUntil },
     });
     if (!res.ok) return res.error;
-    redirect(chefUrl(id, "document_approved"));
+    goTo(chefUrl(id, "document_approved"));
   }
 
   async function refuseDocument(_previous: string | null, formData: FormData): Promise<string> {
@@ -339,7 +340,7 @@ export default async function ChefDetailPage({
       },
     });
     if (!res.ok) return res.error;
-    redirect(chefUrl(id, res.told ? "document_refused_told" : "document_refused"));
+    goTo(chefUrl(id, res.told ? "document_refused_told" : "document_refused"));
   }
 
   async function reopenDocument(_previous: string | null, formData: FormData): Promise<string> {
@@ -349,7 +350,7 @@ export default async function ChefDetailPage({
     const documentId = String(formData.get("documentId") ?? "");
     const res = await reopenChefDocument({ chefId: id, documentId, actorUserId: session.user.id });
     if (!res.ok) return res.error;
-    redirect(chefUrl(id, "document_reopened"));
+    goTo(chefUrl(id, "document_reopened"));
   }
 
   /** Reading by itself stopped after a few tries. Somebody who asks for it gets another one. */
@@ -364,7 +365,7 @@ export default async function ChefDetailPage({
       await countFailedCv(id, extract.documentId);
       throw err;
     });
-    redirect(chefUrl(id, written > 0 ? "cv_read" : "cv_read_nothing"));
+    goTo(chefUrl(id, written > 0 ? "cv_read" : "cv_read_nothing"));
   }
 
   /* ---------- availability ------------------------------------ */
@@ -378,34 +379,34 @@ export default async function ChefDetailPage({
     const res = await setChefDays({ chefId: id, from, to, state, source: "office", actorUserId: session.user.id });
     if (!res.ok) return PERIOD_PROBLEMS[res.error];
     if (to < amsterdamDayKey(new Date())) return PERIOD_PROBLEMS.past;
-    redirect(chefUrl(id, res.days === 0 ? "days_same" : state === "free" ? "days_freed" : "days_blocked"));
+    goTo(chefUrl(id, res.days === 0 ? "days_same" : state === "free" ? "days_freed" : "days_blocked"));
   }
 
   /* ---------- server actions ----------------------------------- */
   async function doInviteToPortal() {
     "use server";
     const session = await requirePermission("chefs", "write");
-    if (await isImpersonating()) redirect(chefUrl(id, "viewing_as"));
+    if (await isImpersonating()) goTo(chefUrl(id, "viewing_as"));
     const invited = await inviteChefToPortal(id, session.user.id);
-    if (!invited.ok) redirect(chefUrl(id, INVITE_REFUSED[invited.code ?? "gone"]));
+    if (!invited.ok) goTo(chefUrl(id, INVITE_REFUSED[invited.code ?? "gone"]));
     // Account created — but NO email yet (two-step by design). Guide to the activate step.
-    redirect(chefUrl(id, invited.alreadyActive ? "already_active" : "invited"));
+    goTo(chefUrl(id, invited.alreadyActive ? "already_active" : "invited"));
   }
 
   async function doActivatePortal() {
     "use server";
     const session = await requirePermission("chefs", "write");
-    if (await isImpersonating()) redirect(chefUrl(id, "viewing_as"));
-    if (!chef!.userId) redirect(chefUrl(id, "activate_failed"));
-    redirect(chefUrl(id, activatedAnswer(await activatePortalUser(chef!.userId, session.user.id))));
+    if (await isImpersonating()) goTo(chefUrl(id, "viewing_as"));
+    if (!chef!.userId) goTo(chefUrl(id, "activate_failed"));
+    goTo(chefUrl(id, activatedAnswer(await activatePortalUser(chef!.userId, session.user.id))));
   }
 
   async function doDisablePortal() {
     "use server";
     const session = await requirePermission("chefs", "write");
-    if (await isImpersonating()) redirect(chefUrl(id, "viewing_as"));
+    if (await isImpersonating()) goTo(chefUrl(id, "viewing_as"));
     if (chef!.userId) await disablePortalUser(chef!.userId, session.user.id);
-    redirect(chefUrl(id, "disabled"));
+    goTo(chefUrl(id, "disabled"));
   }
 
   // One-click: create the portal account AND activate it (+ welcome mail) in a single step,
@@ -413,10 +414,10 @@ export default async function ChefDetailPage({
   async function doInviteAndActivate() {
     "use server";
     const session = await requirePermission("chefs", "write");
-    if (await isImpersonating()) redirect(chefUrl(id, "viewing_as"));
+    if (await isImpersonating()) goTo(chefUrl(id, "viewing_as"));
     const invited = await inviteChefToPortal(id, session.user.id);
-    if (!invited.ok) redirect(chefUrl(id, INVITE_REFUSED[invited.code ?? "gone"]));
-    redirect(chefUrl(id, activatedAnswer(await activatePortalUser(invited.userId, session.user.id))));
+    if (!invited.ok) goTo(chefUrl(id, INVITE_REFUSED[invited.code ?? "gone"]));
+    goTo(chefUrl(id, activatedAnswer(await activatePortalUser(invited.userId, session.user.id))));
   }
 
   /* ---------- server actions ----------------------------------- */
@@ -425,7 +426,7 @@ export default async function ChefDetailPage({
     const session = await requirePermission("chefs", "write");
     const { set } = readChefForm(formData, JUDGEMENT);
     const res = await changeChef({ chefId: id, set, editorUserId: session.user.id, action: "chefs.intel_updated" });
-    redirect(chefUrl(id, res.ok ? "saved" : "just_changed"));
+    goTo(chefUrl(id, res.ok ? "saved" : "just_changed"));
   }
 
   // CHEF-15: owner-controlled WhatsApp recipient toggle (chefs cannot opt out).
@@ -434,8 +435,8 @@ export default async function ChefDetailPage({
     const session = await requirePermission("chefs", "write");
     const whatsappEnabled = String(formData.get("enable") ?? "") === "true";
     const res = await changeChef({ chefId: id, set: { whatsappEnabled }, editorUserId: session.user.id, action: "chefs.whatsapp_toggled" });
-    if (!res.ok) redirect(chefUrl(id, "just_changed"));
-    redirect(chefUrl(id, whatsappEnabled ? "whatsapp_on" : "whatsapp_off"));
+    if (!res.ok) goTo(chefUrl(id, "just_changed"));
+    goTo(chefUrl(id, whatsappEnabled ? "whatsapp_on" : "whatsapp_off"));
   }
 
   // C1: owner-defined free labels (internal-only). Comma-separated → de-duped array.
@@ -444,7 +445,7 @@ export default async function ChefDetailPage({
     const session = await requirePermission("chefs", "write");
     const { set } = readChefForm(formData, ["ownerTags"]);
     const res = await changeChef({ chefId: id, set, editorUserId: session.user.id, action: "chefs.owner_tags_updated" });
-    redirect(chefUrl(id, res.ok ? "labels_saved" : "just_changed"));
+    goTo(chefUrl(id, res.ok ? "labels_saved" : "just_changed"));
   }
 
   // D2: the owner's own internal ★ for this chef (not a klant rating; never skews the public ★).
@@ -454,7 +455,7 @@ export default async function ChefDetailPage({
     const stars = Number(formData.get("stars"));
     const comment = String(formData.get("comment") ?? "").trim() || null;
     const res = await submitInternalRating({ chefId: id, createdBy: session.user.id, stars, comment });
-    redirect(chefUrl(id, res.ok ? "rated" : "not_rated"));
+    goTo(chefUrl(id, res.ok ? "rated" : "not_rated"));
   }
 
   const opened = chefBasics(chef);
@@ -464,7 +465,7 @@ export default async function ChefDetailPage({
     const res = await updateChefBasics({ chefId: id, form: formData, opened, editorUserId: session.user.id });
     if (!res.ok) return res.error;
     await copyWhatWasTyped({ chefId: id }, session.user.id);
-    redirect(chefUrl(id, "saved"));
+    goTo(chefUrl(id, "saved"));
   }
 
   /* ---------- PR-CHEF-4 admin review: decide profile change requests ----- */
@@ -487,7 +488,7 @@ export default async function ChefDetailPage({
       expectChefId: id,
     });
     await settleDataRequests(id);
-    redirect(chefUrl(id, res.ok ? `change-${decision}` : res.reason));
+    goTo(chefUrl(id, res.ok ? `change-${decision}` : res.reason));
   }
 
   async function approveProfileChange(formData: FormData) {
@@ -510,7 +511,7 @@ export default async function ChefDetailPage({
       actorKind: "owner",
     });
     await settleDataRequests(id);
-    redirect(chefUrl(id, `cv-${res.ok ? res.applied : "gone"}`));
+    goTo(chefUrl(id, `cv-${res.ok ? res.applied : "gone"}`));
   }
   async function dismissCvSuggestion(formData: FormData) {
     "use server";
@@ -518,7 +519,7 @@ export default async function ChefDetailPage({
     const suggestionId = String(formData.get("suggestionId") ?? "");
     if (!suggestionId) return;
     const res = await dismissSuggestion({ suggestionId, decidedBy: session.user.id });
-    redirect(chefUrl(id, res.ok ? "cv-dismissed" : "cv-gone"));
+    goTo(chefUrl(id, res.ok ? "cv-dismissed" : "cv-gone"));
   }
 
   const cameFrom = originText(chef.origin);

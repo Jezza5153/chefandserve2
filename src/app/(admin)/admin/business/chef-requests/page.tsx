@@ -7,7 +7,6 @@
  */
 import { revalidatePath } from "next/cache";
 import Link from "next/link";
-import { redirect } from "next/navigation";
 
 import { Icon } from "@/components/admin/icons";
 import { AnswerForm, type AnswerAction } from "@/components/forms/AnswerForm";
@@ -26,6 +25,7 @@ import { CATEGORIE_LABEL } from "@/lib/domain/expense-claims";
 import { assertImpersonationAllowed } from "@/lib/domain/impersonation";
 import { formatDutchDay, formatDutchRange } from "@/lib/dutch-time";
 import { euroError, parseEuroCents } from "@/lib/euro";
+import { goTo } from "@/lib/go-to";
 import { formatEuro } from "@/lib/hours-labels";
 import { hasPermission, requirePermission } from "@/lib/permissions";
 import { r2IsConfigured } from "@/lib/r2";
@@ -80,7 +80,7 @@ async function decideVacation(formData: FormData) {
   const decisionNote = String(formData.get("reason") ?? "");
   const res = await decideVacationRequest({ id, decidedBy: session.user.id, decision, decisionNote, mayDecidePayout });
   revalidatePath("/admin/business/chef-requests");
-  if (!res.ok) redirect(`/admin/business/chef-requests?error=${res.reason}`);
+  if (!res.ok) goTo(`/admin/business/chef-requests?error=${res.reason}`);
 }
 
 async function decideExpense(_previous: string | null, formData: FormData): Promise<string | null> {
@@ -104,7 +104,7 @@ async function decideExpense(_previous: string | null, formData: FormData): Prom
   });
   if (!res.ok) return CLAIM_NOT_SAVED[res.reason];
   revalidatePath("/admin/business/chef-requests");
-  redirect(`/admin/business/chef-requests?ok=${decision}`);
+  goTo(`/admin/business/chef-requests?ok=${decision}`);
 }
 
 async function changeAmount(_previous: string | null, formData: FormData): Promise<string | null> {
@@ -120,7 +120,7 @@ async function changeAmount(_previous: string | null, formData: FormData): Promi
   });
   if (!res.ok) return AMOUNT_NOT_SAVED[res.reason];
   revalidatePath("/admin/business/chef-requests");
-  redirect("/admin/business/chef-requests?ok=amount-changed");
+  goTo("/admin/business/chef-requests?ok=amount-changed");
 }
 
 const APPROVE = "rounded-full bg-emerald-600 px-3 py-1 text-xs font-medium text-white hover:bg-emerald-700";

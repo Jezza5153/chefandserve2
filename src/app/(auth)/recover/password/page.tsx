@@ -31,6 +31,7 @@ import { CallOffice } from "@/components/CallOffice";
 import { db } from "@/lib/db/client";
 import { recordAuditFromRequest } from "@/lib/audit";
 import { users } from "@/lib/db/schema";
+import { goTo } from "@/lib/go-to";
 import {
   hashPassword,
   PASSWORD_MIN_LENGTH,
@@ -58,16 +59,16 @@ async function submit(formData: FormData) {
   // Quick client-side-mirror checks before consuming the token. The token
   // is single-use; we DON'T want to burn it on a typo.
   if (!token) {
-    redirect("/login?error=recovery-invalid");
+    goTo("/login?error=recovery-invalid");
   }
   if (!totp) {
-    redirect(`/recover/password?token=${encodeURIComponent(token)}&error=missing-totp`);
+    goTo(`/recover/password?token=${encodeURIComponent(token)}&error=missing-totp`);
   }
   if (!password || !confirm) {
-    redirect(`/recover/password?token=${encodeURIComponent(token)}&error=missing-password`);
+    goTo(`/recover/password?token=${encodeURIComponent(token)}&error=missing-password`);
   }
   if (password !== confirm) {
-    redirect(`/recover/password?token=${encodeURIComponent(token)}&error=mismatch`);
+    goTo(`/recover/password?token=${encodeURIComponent(token)}&error=mismatch`);
   }
 
   // Pre-check the password BEFORE consuming the token, so a bad password
@@ -80,14 +81,14 @@ async function submit(formData: FormData) {
         : policy.reason === "breached"
           ? "breached"
           : "empty";
-    redirect(`/recover/password?token=${encodeURIComponent(token)}&error=${errKey}`);
+    goTo(`/recover/password?token=${encodeURIComponent(token)}&error=${errKey}`);
   }
 
   // Re-peek the intent — same checks the consume will do, but we want the
   // userId now so we can rate-limit and run TOTP verify BEFORE consuming.
   const peeked = await peekIntent(token, "password");
   if (!peeked) {
-    redirect("/login?error=recovery-invalid");
+    goTo("/login?error=recovery-invalid");
   }
 
   // Rate-limit TOTP verify attempts on this user, mirroring /verify-2fa.
@@ -103,7 +104,7 @@ async function submit(formData: FormData) {
       after: { origin: "recover/password", retryAfterSec: gate.retryAfterSec },
     })
       .catch(() => {});
-    redirect(`/recover/password?token=${encodeURIComponent(token)}&error=too-many`);
+    goTo(`/recover/password?token=${encodeURIComponent(token)}&error=too-many`);
   }
 
   // Verify TOTP — numeric first, recovery code fallback.
@@ -124,7 +125,7 @@ async function submit(formData: FormData) {
     // token is still ours to consume so an attacker can't replay, but the
     // user needs a fresh flow.
     await consumeIntent(token, "password").catch(() => {});
-    redirect("/login?error=recovery-totp-missing");
+    goTo("/login?error=recovery-totp-missing");
   }
 
   let ok = false;
@@ -149,14 +150,14 @@ async function submit(formData: FormData) {
       after: { origin: "recover/password", ip },
     })
       .catch(() => {});
-    redirect(`/recover/password?token=${encodeURIComponent(token)}&error=wrong-totp`);
+    goTo(`/recover/password?token=${encodeURIComponent(token)}&error=wrong-totp`);
   }
 
   // TOTP good. Atomically consume the recovery intent.
   const consumed = await consumeIntent(token, "password");
   if (!consumed) {
     // Race: someone consumed it between peek and now. Fail closed.
-    redirect("/login?error=recovery-invalid");
+    goTo("/login?error=recovery-invalid");
   }
 
   // All gates passed → reset password + bump permissions_version.
@@ -182,7 +183,7 @@ async function submit(formData: FormData) {
     after: { via: "recovery", emailMasked: maskEmail(u.email), ip },
   });
 
-  redirect("/login?reset=password");
+  goTo("/login?reset=password");
 }
 
 function maskEmail(e: string): string {

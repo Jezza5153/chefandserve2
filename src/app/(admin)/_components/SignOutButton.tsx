@@ -28,7 +28,7 @@ export function SignOutButton({
         event.preventDefault();
         startTransition(async () => {
           await forgetKeptPages().catch(() => undefined);
-          // While somebody looks along, the middleware refuses whatever pages like Facturen and Privacy
+          // While somebody looks along, the proxy refuses whatever pages like Facturen and Privacy
           // send, logging out as well. So that ends first, at an address that is not behind it. Always:
           // a tab that was open before does not show that somebody looks along.
           await fetch("/api/impersonate/stop", { method: "POST", redirect: "manual" }).catch(() => undefined);

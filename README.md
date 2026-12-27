@@ -1,6 +1,6 @@
 # Chef & Serve — v2.0
 
-Premium horeca uitzendbureau Amsterdam. Marketing site + operations platform on Next.js 15, TypeScript, Tailwind, Neon Postgres, Auth.js.
+Premium horeca uitzendbureau Amsterdam. Marketing site + operations platform on Next.js 16, TypeScript, Tailwind, Neon Postgres, Auth.js.
 
 > **For contributors / devs:** start with [`BUILD_PLAN.md`](./BUILD_PLAN.md) — environments, URLs, tokens, the 6 Phase 0 PRs in detail.
 >
@@ -13,7 +13,7 @@ Premium horeca uitzendbureau Amsterdam. Marketing site + operations platform on 
 
 ## Stack
 
-- **Next.js 15** (App Router, React Server Components)
+- **Next.js 16** (App Router, React Server Components)
 - **React 19**
 - **TypeScript 5.6** (strict)
 - **Tailwind CSS 3.4** with custom design tokens (burgundy/ink palette, Prata serif + Roboto + Poppins)

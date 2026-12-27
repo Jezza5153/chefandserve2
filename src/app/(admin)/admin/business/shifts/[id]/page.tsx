@@ -1,7 +1,7 @@
 import { and, desc, eq, inArray, isNull, sql } from "drizzle-orm";
 import { alias } from "drizzle-orm/pg-core";
 import Link from "next/link";
-import { notFound, redirect } from "next/navigation";
+import { notFound } from "next/navigation";
 
 import { db } from "@/lib/db/client";
 import { isImpersonating } from "@/lib/domain/impersonation";
@@ -56,6 +56,7 @@ import { LetOp, OverrideDeployabilityBlock } from "@/components/OverrideDeployab
 import { btnSecondaryClass } from "@/components/forms/Fields";
 import { SubmitButton } from "@/components/forms/SubmitButton";
 import { DetailShell } from "@/components/ui/DetailShell";
+import { goTo } from "@/lib/go-to";
 import { AnswerNote } from "../../AnswerNote";
 import { newsFrom, PAGE_ANSWERS, refusedUrl, withNews, type PageAnswerCode } from "./shift-page-answers";
 import { SummaryCard } from "./_components/SummaryCard";
@@ -372,7 +373,7 @@ export default async function ShiftDetailPage({
       resourceId: clientId,
       after: { chefId, on: turningOn },
     });
-    redirect(shiftUrl(id, `chef-${turningOn ? "" : "not-"}${kind === "blocked" ? "blocked" : "favorite"}`));
+    goTo(shiftUrl(id, `chef-${turningOn ? "" : "not-"}${kind === "blocked" ? "blocked" : "favorite"}`));
   }
 
   async function logContact(formData: FormData) {
@@ -399,7 +400,7 @@ export default async function ShiftDetailPage({
       resourceId: chefId,
       after: { shiftId: id, outcome },
     });
-    redirect(shiftUrl(id, "contact-logged"));
+    goTo(shiftUrl(id, "contact-logged"));
   }
 
   async function propose(formData: FormData) {
@@ -421,12 +422,12 @@ export default async function ShiftDetailPage({
       override,
     });
 
-    if (res.status === "blocked") redirect(refusedUrl(id, chefId));
+    if (res.status === "blocked") goTo(refusedUrl(id, chefId));
     const { placementId, status } = res;
 
     // Already-active placement → friendly notice, no second audit/notify.
     if (status === "already_proposed") {
-      redirect(shiftUrl(id, "al-voorgesteld"));
+      goTo(shiftUrl(id, "al-voorgesteld"));
     }
 
     await recordAuditFromRequest({
@@ -441,7 +442,7 @@ export default async function ShiftDetailPage({
     // re-propose of an already-confirmed-elsewhere chef count).
     await recomputeShiftStatus(id);
 
-    redirect(shiftUrl(id, "proposed"));
+    goTo(shiftUrl(id, "proposed"));
   }
 
   /**
@@ -451,18 +452,18 @@ export default async function ShiftDetailPage({
   async function chefValtUit(formData: FormData) {
     "use server";
     const session = await requirePermission("shifts", "write");
-    if (await isImpersonating()) redirect(shiftUrl(id, "viewing-as")); // destructive — never during "Bekijk als"
+    if (await isImpersonating()) goTo(shiftUrl(id, "viewing-as")); // destructive — never during "Bekijk als"
     const placementId = String(formData.get("placementId") ?? "").trim();
     const reason = String(formData.get("reason") ?? "");
-    if (!placementId || !isDropOutReason(reason)) redirect(shiftUrl(id, "uitval"));
+    if (!placementId || !isDropOutReason(reason)) goTo(shiftUrl(id, "uitval"));
     const res = await chefDropsOut({ placementId, reason, note: String(formData.get("note") ?? ""), actorUserId: session.user.id });
-    if (!res.ok) redirect(shiftUrl(id, "uitval"));
+    if (!res.ok) goTo(shiftUrl(id, "uitval"));
 
     // Somebody does not know it yet: this page says who, with the way to a replacement next to it.
-    if (res.news?.notTold.length) redirect(shiftUrl(id, "chef-off", res.news));
+    if (res.news?.notTold.length) goTo(shiftUrl(id, "chef-off", res.news));
     // Straight into the panic toolkit: ranked matches, one-click Stel voor, WhatsApp. The names
     // of who was told go along, so nobody is called twice.
-    redirect(res.news ? withNews(findReplacement(id), res.news) : findReplacement(id));
+    goTo(res.news ? withNews(findReplacement(id), res.news) : findReplacement(id));
   }
 
   async function setPlacementStatus(formData: FormData) {
@@ -480,16 +481,16 @@ export default async function ShiftDetailPage({
       expectedStatus: newStatus === "confirmed" ? "accepted" : "proposed",
       override: reason ? { overriddenBy: session.user.id, reason } : undefined,
     });
-    if (!res.ok) redirect(shiftUrl(id, "geblokkeerd"));
-    redirect(shiftUrl(id, res.changed ? newStatus : "placement-terminal", res.news));
+    if (!res.ok) goTo(shiftUrl(id, "geblokkeerd"));
+    goTo(shiftUrl(id, res.changed ? newStatus : "placement-terminal", res.news));
   }
 
   async function resendConfirmation(formData: FormData) {
     "use server";
     const session = await requirePermission("shifts", "write");
     const res = await resendClientConfirmation(String(formData.get("placementId") ?? "").trim(), session.user.id);
-    if (!res.ok) redirect(shiftUrl(id, "confirmation-refused"));
-    redirect(shiftUrl(id, res.mailed ? "confirmation-sent" : "confirmation-not-mailed"));
+    if (!res.ok) goTo(shiftUrl(id, "confirmation-refused"));
+    goTo(shiftUrl(id, res.mailed ? "confirmation-sent" : "confirmation-not-mailed"));
   }
 
   // Hours-ops: force-complete a CONFIRMED placement on demand (instead of
@@ -507,22 +508,22 @@ export default async function ShiftDetailPage({
     });
 
     if (!result.ok) {
-      redirect(shiftUrl(id, result.reason));
+      goTo(shiftUrl(id, result.reason));
     }
     // The placement is now completed — let the shift follow (→ completed once it
     // has ended and every non-cancelled placement is done).
     await recomputeShiftStatus(id);
     if (result.hoursId) {
-      redirect(`/admin/business/hours/${result.hoursId}`);
+      goTo(`/admin/business/hours/${result.hoursId}`);
     }
-    redirect(shiftUrl(id, "completed"));
+    goTo(shiftUrl(id, "completed"));
   }
 
   // Destructive, so never during "Bekijk als".
   async function cancelShift(formData: FormData) {
     "use server";
     const session = await requirePermission("shifts", "write");
-    if (await isImpersonating()) redirect(shiftUrl(id, "viewing-as"));
+    if (await isImpersonating()) goTo(shiftUrl(id, "viewing-as"));
     const sid = String(formData.get("shiftId") ?? "").trim();
     if (sid !== id) return;
     const res = await cancelWholeShift({
@@ -530,8 +531,8 @@ export default async function ShiftDetailPage({
       reason: String(formData.get("reason") ?? ""),
       actorUserId: session.user.id,
     });
-    if (!res.ok) redirect(shiftUrl(id, NOT_CANCELLED[res.error]));
-    redirect(shiftUrl(id, "cancelled", res.news));
+    if (!res.ok) goTo(shiftUrl(id, NOT_CANCELLED[res.error]));
+    goTo(shiftUrl(id, "cancelled", res.news));
   }
 
   // PR-KLANT-3: admin replies to / posts placement comments.
@@ -546,10 +547,10 @@ export default async function ShiftDetailPage({
         : String(formData.get("visibility")) === "chef_visible"
           ? "chef_visible"
           : "client_visible";
-    if (!placementId) redirect(shiftUrl(id, "comment-failed"));
+    if (!placementId) goTo(shiftUrl(id, "comment-failed"));
     const res = await sendOfficeMessage({ placementId, authorUserId: session.user.id, visibility, body });
-    if (res.ok) redirect(shiftUrl(id, "comment-placed", res.news));
-    redirect(shiftUrl(id, NOT_PLACED[res.error]));
+    if (res.ok) goTo(shiftUrl(id, "comment-placed", res.news));
+    goTo(shiftUrl(id, NOT_PLACED[res.error]));
   }
 
   // PR-INTEL-P5: the owner upserts the chef×klant pair-memory. Partial upsert —
@@ -578,7 +579,7 @@ export default async function ShiftDetailPage({
       resourceId: `${chefId}:${clientId}`,
       after: { hasNote: note.length > 0, wouldRehire },
     });
-    redirect(shiftUrl(id, "intel-saved"));
+    goTo(shiftUrl(id, "intel-saved"));
   }
 
   async function updateShiftNotes(formData: FormData) {
@@ -592,7 +593,7 @@ export default async function ShiftDetailPage({
       set: { notes: text("notes"), chefVisibleNotes: text("chefVisibleNotes"), clientVisibleNotes: text("clientVisibleNotes") },
       actorUserId: s.user.id,
     });
-    redirect(shiftUrl(id, "notes-saved"));
+    goTo(shiftUrl(id, "notes-saved"));
   }
 
   const news = newsFrom(sp, [

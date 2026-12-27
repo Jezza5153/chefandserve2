@@ -7,7 +7,6 @@
  * super_admin-only: requirePermission("system","write") (super_admin bypasses the catalog;
  * nobody else holds system.write).
  */
-import { redirect } from "next/navigation";
 
 import { fieldClass } from "@/components/forms/Fields";
 import {
@@ -17,6 +16,7 @@ import {
   listInboxesWithMembers,
   revokeInboxAccess,
 } from "@/lib/domain/inboxes";
+import { goTo } from "@/lib/go-to";
 import { requirePermission } from "@/lib/permissions";
 
 export const metadata = { title: "Inboxen" };
@@ -39,7 +39,7 @@ export default async function InboxenPage({
       label: String(formData.get("label") ?? ""),
       actorId: session.user.id,
     });
-    redirect(`/admin/system/inboxen${res.ok ? "" : `?err=${encodeURIComponent(res.error)}`}`);
+    goTo(`/admin/system/inboxen${res.ok ? "" : `?err=${encodeURIComponent(res.error)}`}`);
   }
 
   async function deleteAction(formData: FormData) {
@@ -47,7 +47,7 @@ export default async function InboxenPage({
     const session = await requirePermission("system", "write");
     const inboxId = String(formData.get("inboxId") ?? "");
     if (inboxId) await deleteInbox({ inboxId, actorId: session.user.id });
-    redirect("/admin/system/inboxen");
+    goTo("/admin/system/inboxen");
   }
 
   async function grantAction(formData: FormData) {
@@ -58,7 +58,7 @@ export default async function InboxenPage({
     const res = inboxId && userEmail
       ? await grantInboxAccess({ inboxId, userEmail, actorId: session.user.id })
       : ({ ok: false, error: "Inbox en e-mail zijn verplicht." } as const);
-    redirect(`/admin/system/inboxen${res.ok ? "" : `?err=${encodeURIComponent(res.error)}`}`);
+    goTo(`/admin/system/inboxen${res.ok ? "" : `?err=${encodeURIComponent(res.error)}`}`);
   }
 
   async function revokeAction(formData: FormData) {
@@ -67,7 +67,7 @@ export default async function InboxenPage({
     const inboxId = String(formData.get("inboxId") ?? "");
     const userId = String(formData.get("userId") ?? "");
     if (inboxId && userId) await revokeInboxAccess({ inboxId, userId, actorId: session.user.id });
-    redirect("/admin/system/inboxen");
+    goTo("/admin/system/inboxen");
   }
 
   return (

@@ -14,6 +14,7 @@ import { db } from "@/lib/db/client";
 import { recordAuditFromRequest } from "@/lib/audit";
 import { clients, segmentEnum, shiftTemplates } from "@/lib/db/schema";
 import { SHIFT_ROLE_VALUES } from "@/lib/domain/shifts";
+import { goTo } from "@/lib/go-to";
 import { formatSegment, formatShiftRole } from "@/lib/labels";
 import { requirePermission } from "@/lib/permissions";
 import { typedFields } from "@/lib/typed-fields";
@@ -93,7 +94,7 @@ export default async function NewTemplatePage({
       after: { clientId: cid, roleNeeded, dayOfWeek, startsAtTime, endsAtTime, endsNextDay },
     });
 
-    redirect(answerUrl(`/admin/business/templates/${row.id}`, TEMPLATE_ANSWERS, "created"));
+    goTo(answerUrl(`/admin/business/templates/${row.id}`, TEMPLATE_ANSWERS, "created"));
   }
 
   // No client chosen → picker.

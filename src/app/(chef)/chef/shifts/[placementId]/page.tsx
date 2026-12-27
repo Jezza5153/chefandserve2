@@ -12,7 +12,7 @@
 
 import { and, eq, inArray, isNull } from "drizzle-orm";
 import Link from "next/link";
-import { notFound, redirect } from "next/navigation";
+import { notFound } from "next/navigation";
 
 import { ArrivalTrust } from "./ArrivalTrust";
 import { CancelShiftSection } from "./CancelShiftSection";
@@ -49,6 +49,7 @@ import { formatEuro } from "@/lib/hours-labels";
 import { formatSegment } from "@/lib/labels";
 import { answerOffer, cancelPlacementByChef, type ChefCancelResult, type OfferResult } from "@/lib/domain/chef-response";
 import { listVisibleComments } from "@/lib/domain/comments";
+import { goTo } from "@/lib/go-to";
 import { getI18n } from "@/lib/i18n/server";
 import { fill, INTL_TAG } from "@/lib/i18n/locales";
 import { type Dict } from "@/lib/i18n/get-dict";
@@ -83,9 +84,9 @@ async function respond(formData: FormData) {
     explanation: String(formData.get("rejectionReason") ?? ""),
   });
   if (!result.ok && result.error !== "not-found") {
-    redirect(`/chef/shifts/${placementId}?error=${result.error}`);
+    goTo(`/chef/shifts/${placementId}?error=${result.error}`);
   }
-  redirect(`/chef?${!result.ok ? "gone" : answer === "accepted" ? "accepted" : "declined"}=1`);
+  goTo(`/chef?${!result.ok ? "gone" : answer === "accepted" ? "accepted" : "declined"}=1`);
 }
 
 /* -------- server action: cancel after acceptance --------------------- */
@@ -101,9 +102,9 @@ async function cancel(formData: FormData) {
     explanation: String(formData.get("reason") ?? ""),
   });
   if (!result.ok && result.error !== "not-found") {
-    redirect(`/chef/shifts/${placementId}?error=${result.error}`);
+    goTo(`/chef/shifts/${placementId}?error=${result.error}`);
   }
-  redirect(result.ok ? "/chef?cancelled=1" : "/chef?gone=1");
+  goTo(result.ok ? "/chef?cancelled=1" : "/chef?gone=1");
 }
 
 /* -------- server action: post-shift return-thumb (PR-INTEL-P5) -------- */
@@ -117,14 +118,14 @@ async function recordReturnSignal(formData: FormData) {
   const placementId = String(formData.get("placementId") ?? "");
   const signal = String(formData.get("signal") ?? "");
   if (!placementId || (signal !== "up" && signal !== "down")) {
-    redirect(`/chef/shifts/${placementId}`);
+    goTo(`/chef/shifts/${placementId}`);
   }
 
   // Auth IS the lookup — scope the write to the caller's own placement.
   const chef = await db.query.chefs.findFirst({
     where: eq(chefs.userId, session.user.id),
   });
-  if (!chef) redirect("/chef");
+  if (!chef) goTo("/chef");
 
   const updated = await db
     .update(placements)
@@ -132,7 +133,7 @@ async function recordReturnSignal(formData: FormData) {
     .where(and(eq(placements.id, placementId), eq(placements.chefId, chef.id)))
     .returning({ id: placements.id });
   if (updated.length === 0) {
-    redirect(`/chef/shifts/${placementId}?error=stale`);
+    goTo(`/chef/shifts/${placementId}?error=stale`);
   }
 
   await recordAuditFromRequest({
@@ -143,7 +144,7 @@ async function recordReturnSignal(formData: FormData) {
     after: { returnSignal: signal === "up" },
   });
 
-  redirect(`/chef/shifts/${placementId}?ok=return`);
+  goTo(`/chef/shifts/${placementId}?ok=return`);
 }
 
 /* -------- server action: in-shift status signal (CHEF-PR3) ----------- */
@@ -154,14 +155,14 @@ async function recordSignal(formData: FormData) {
   const placementId = String(formData.get("placementId") ?? "");
   const kind = asShiftSignalKind(String(formData.get("kind") ?? ""));
   const detail = String(formData.get("detail") ?? "");
-  if (!placementId || !kind) redirect(`/chef/shifts/${placementId}`);
+  if (!placementId || !kind) goTo(`/chef/shifts/${placementId}`);
 
   // Auth IS the lookup — resolve the caller's chef; the domain re-checks ownership.
   const chef = await db.query.chefs.findFirst({ where: eq(chefs.userId, session.user.id) });
-  if (!chef) redirect("/chef");
+  if (!chef) goTo("/chef");
 
   const sent = await recordShiftSignal({ chefId: chef.id, placementId, kind: kind!, detail });
-  redirect(`/chef/shifts/${placementId}?${sent.ok ? "ok=signal" : "error=signal"}`);
+  goTo(`/chef/shifts/${placementId}?${sent.ok ? "ok=signal" : "error=signal"}`);
 }
 
 /* -------- server action: chef→klant preference (CHEF-PR1) ------------ */
@@ -173,7 +174,7 @@ async function setClientPref(formData: FormData) {
   const raw = String(formData.get("pref") ?? "");
   const pref = raw === "none" ? null : asChefClientPref(raw);
   if (!placementId || (raw !== "none" && pref === null)) {
-    redirect(`/chef/shifts/${placementId}`);
+    goTo(`/chef/shifts/${placementId}`);
   }
   // Auth IS the lookup: the client is the one of a shift this chef said yes to, never one from the form.
   const [mine] = await db
@@ -188,9 +189,9 @@ async function setClientPref(formData: FormData) {
         inArray(placements.status, SAID_YES),
       ),
     );
-  if (!mine) redirect("/chef?gone=1");
+  if (!mine) goTo("/chef?gone=1");
   await setChefClientPref({ ...mine, pref });
-  redirect(`/chef/shifts/${placementId}?ok=pref`);
+  goTo(`/chef/shifts/${placementId}?ok=pref`);
 }
 
 /* -------- page ------------------------------------------------------- */
@@ -249,14 +250,15 @@ export default async function ChefShiftDetailPage({
       .catch(() => {});
   }
 
+  const now = new Date();
   // Offer-status chip for an open proposal (verstuurd/gezien · reageer binnen / verlopen).
   const offerStatus = ((): { label: string; warn: boolean } | null => {
     if (placement.status !== "proposed") return null;
     const exp = placement.expiresAt ? new Date(placement.expiresAt) : null;
-    if (exp && exp.getTime() < Date.now()) return { label: t.shiftDetail.offerExpired, warn: true };
+    if (exp && exp < now) return { label: t.shiftDetail.offerExpired, warn: true };
     const seen = placement.seenAt ? t.shiftDetail.offerSeen : t.shiftDetail.offerSent;
     if (exp) {
-      const hrs = Math.max(0, Math.round((exp.getTime() - Date.now()) / 3_600_000));
+      const hrs = Math.max(0, Math.round((exp.getTime() - now.getTime()) / 3_600_000));
       return { label: fill(t.shiftDetail.offerRespondWithin, { seen, hours: hrs }), warn: hrs <= 4 };
     }
     return { label: seen, warn: false };
@@ -286,7 +288,6 @@ export default async function ChefShiftDetailPage({
   };
   const okMsg = sp.ok && Object.hasOwn(answers, sp.ok) ? answers[sp.ok as keyof typeof answers] : null;
 
-  const now = new Date();
   const live = sp.offline !== "1";
   // Only on the phone of the chef himself, also not when somebody looks along.
   const ownPhone = chef?.userId === session.user.id && !session.user.impersonator;
@@ -330,7 +331,7 @@ export default async function ChefShiftDetailPage({
   // PR-INTEL-P5: ask the return-thumb once the chef has actually worked here
   // (shift ended + they were committed). The answer feeds match.intel.
   const isPastWorked =
-    new Date(shift.endsAt).getTime() < Date.now() &&
+    shift.endsAt < now &&
     SAID_YES.includes(placement.status);
 
   // CHEF-PR1: the chef can set a preference for THIS klant once they've engaged
@@ -533,7 +534,7 @@ export default async function ChefShiftDetailPage({
       {live &&
         shiftSignalsEnabled() &&
         ["accepted", "confirmed"].includes(placement.status) &&
-        new Date(shift.endsAt).getTime() > Date.now() && (
+        shift.endsAt > now && (
           <ShiftSignals placementId={placement.id} recordAction={recordSignal} />
         )}
 

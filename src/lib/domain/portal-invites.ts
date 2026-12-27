@@ -266,7 +266,7 @@ async function noteMissingMail(actingUserId: string, userId: string, toEmail: st
  * "invited" pause used for chef/client), links the user_role row for
  * the requested role, and sends a PortalInviteEmail with internal copy.
  *
- * The forced setup wizard in middleware takes care of the actual
+ * The forced setup wizard in the proxy takes care of the actual
  * security: invited user can ONLY reach /admin/account/setup/* until
  * they've set password + 2FA + saved recovery codes.
  *
@@ -300,8 +300,8 @@ export async function inviteInternalStaff(args: {
     after: { email, name: args.name.trim(), role: args.role },
   });
 
-  // Atomic: create the user (active immediately — wizard middleware gates
-  // access) + link the role + audit, all in one transaction.
+  // Atomic: create the user (active immediately — the proxy keeps them in the
+  // setup until it is done) + link the role + audit, all in one transaction.
   const newUserId = await withTx(async (tx) => {
     const [newUser] = await tx
       .insert(users)

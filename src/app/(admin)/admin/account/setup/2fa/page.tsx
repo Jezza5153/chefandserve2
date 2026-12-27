@@ -12,6 +12,7 @@ import { eq } from "drizzle-orm";
 import { db } from "@/lib/db/client";
 import { recordAuditFromRequest } from "@/lib/audit";
 import { users } from "@/lib/db/schema";
+import { goTo } from "@/lib/go-to";
 import { enrollAuthenticator } from "@/lib/own-credentials";
 import { requireAuth } from "@/lib/permissions";
 import { buildProvisioningUri, buildQrDataUrl, generateSecret } from "@/lib/totp";
@@ -43,7 +44,7 @@ async function startTotpSetup() {
     maxAge: SETUP_TTL,
     path: "/admin/account/setup",
   });
-  redirect("/admin/account/setup/2fa");
+  goTo("/admin/account/setup/2fa");
 }
 
 async function confirm2FA(formData: FormData) {
@@ -54,14 +55,14 @@ async function confirm2FA(formData: FormData) {
   const setupSecret = cookieStore.get(SETUP_COOKIE)?.value;
 
   if (!setupSecret) {
-    redirect("/admin/account/setup/2fa?error=session-expired");
+    goTo("/admin/account/setup/2fa?error=session-expired");
   }
   if (!code) {
-    redirect("/admin/account/setup/2fa?error=missing-code");
+    goTo("/admin/account/setup/2fa?error=missing-code");
   }
   const enrolled = await enrollAuthenticator(session.user, { secret: setupSecret, code });
   if (!enrolled.ok) {
-    redirect(`/admin/account/setup/2fa?error=${enrolled.error}`);
+    goTo(`/admin/account/setup/2fa?error=${enrolled.error}`);
   }
   const { recoveryCodes } = enrolled;
 
@@ -82,7 +83,7 @@ async function confirm2FA(formData: FormData) {
   });
   cookieStore.delete(SETUP_COOKIE);
 
-  redirect("/admin/account/setup/codes");
+  goTo("/admin/account/setup/codes");
 }
 
 export default async function Setup2FAPage({
@@ -108,7 +109,7 @@ export default async function Setup2FAPage({
   if (u.totpEnabled) redirect("/admin/account/setup");
 
   // PR-Z fix: cookies().set() during server-component render throws in
-  // Next.js 15 ("Cookies can only be modified in a Server Action or Route
+  // Next.js ("Cookies can only be modified in a Server Action or Route
   // Handler"). The original crash digests 2914207426 + 473219613 both
   // pointed here. Two-phase render:
   //   1. No setup cookie present → render "Begin setup" button. Click fires

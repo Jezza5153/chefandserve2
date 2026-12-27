@@ -7,7 +7,6 @@
  */
 
 import { eq, or } from "drizzle-orm";
-import { redirect } from "next/navigation";
 
 import { AnswerForm } from "@/components/forms/AnswerForm";
 import { db } from "@/lib/db/client";
@@ -15,6 +14,7 @@ import { recordAuditFromRequest } from "@/lib/audit";
 import { notificationRoutes, users } from "@/lib/db/schema";
 import { formatDutchDay } from "@/lib/dutch-time";
 import { isValidEmail } from "@/lib/forms/validation";
+import { goTo } from "@/lib/go-to";
 import {
   ALL_EVENTS,
   CANNOT_BE_OFF,
@@ -98,7 +98,7 @@ async function saveRoute(shown: Route, _previous: string | null, formData: FormD
     if (isTypedEvent) invalidateCache(event as NotificationEvent);
   }
   const others = Object.keys(changedFields(await savedRoute(event), opened)).filter((field) => !(field in mine));
-  redirect(`${PAGE}?${saves ? "saved" : "same"}=${event}${others.length > 0 ? `&ook=${others.join(",")}` : ""}`);
+  goTo(`${PAGE}?${saves ? "saved" : "same"}=${event}${others.length > 0 ? `&ook=${others.join(",")}` : ""}`);
 }
 
 const labelOf = (key: string) =>

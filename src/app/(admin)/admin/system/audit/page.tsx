@@ -28,7 +28,8 @@ export default async function AuditPage({
   if (fAction) conds.push(ilike(auditLog.action, `%${fAction}%`));
   if (fUser) conds.push(ilike(users.email, `%${fUser}%`));
   const daysN = Number(fDays);
-  if (Number.isFinite(daysN) && daysN > 0) conds.push(gte(auditLog.createdAt, new Date(Date.now() - daysN * 86_400_000)));
+  const now = new Date();
+  if (Number.isFinite(daysN) && daysN > 0) conds.push(gte(auditLog.createdAt, new Date(now.getTime() - daysN * 86_400_000)));
 
   const rows = await db
     .select({

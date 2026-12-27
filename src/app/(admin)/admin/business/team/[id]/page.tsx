@@ -6,11 +6,12 @@
 
 import { asc, eq, ne } from "drizzle-orm";
 import Link from "next/link";
-import { notFound, redirect } from "next/navigation";
+import { notFound } from "next/navigation";
 
 import { fieldClass } from "@/components/forms/Fields";
 import { db } from "@/lib/db/client";
 import { roles, userPermissions, userRoles, users } from "@/lib/db/schema";
+import { goTo } from "@/lib/go-to";
 import { effectivePermissionKeys, requirePermission } from "@/lib/permissions";
 import { CATALOG } from "@/lib/rbac/catalog";
 import { assignRoles, setUserPermission } from "@/lib/rbac/manage";
@@ -24,7 +25,7 @@ async function manageRoles(formData: FormData) {
   const targetUserId = String(formData.get("targetUserId") ?? "");
   const roleKeys = formData.getAll("roleKey").map(String);
   const res = await assignRoles({ session, targetUserId, roleKeys });
-  redirect(
+  goTo(
     res.ok
       ? `/admin/business/team/${targetUserId}?roles=1`
       : `/admin/business/team/${targetUserId}?err=${encodeURIComponent(res.error)}`,
@@ -53,7 +54,7 @@ async function setOverride(formData: FormData) {
       });
     }
   }
-  redirect(`/admin/business/team/${targetUserId}?ovr=1`);
+  goTo(`/admin/business/team/${targetUserId}?ovr=1`);
 }
 
 export default async function TeamMemberPage({

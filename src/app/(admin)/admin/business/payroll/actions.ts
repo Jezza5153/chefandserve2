@@ -5,7 +5,6 @@
  * closing one is `payroll.write`. The rules live in @/lib/domain/payroll.
  */
 import { revalidatePath } from "next/cache";
-import { redirect } from "next/navigation";
 import { z } from "zod";
 
 import { settleClaimOutside } from "@/lib/domain/expense-claims";
@@ -16,6 +15,7 @@ import {
   exportPayrollBatch,
   parsePayrollPeriod,
 } from "@/lib/domain/payroll";
+import { goTo } from "@/lib/go-to";
 import { requirePermission } from "@/lib/permissions";
 
 const PAGE = "/admin/business/payroll";
@@ -26,7 +26,7 @@ export async function createBatchAction(formData: FormData): Promise<void> {
   const start = String(formData.get("periodStart") ?? "");
   const end = String(formData.get("periodEnd") ?? "");
   const period = parsePayrollPeriod(start, end);
-  if (!period) redirect(`${PAGE}?error=missing-dates`);
+  if (!period) goTo(`${PAGE}?error=missing-dates`);
 
   const res = await createPayrollBatch({
     period,
@@ -39,7 +39,7 @@ export async function createBatchAction(formData: FormData): Promise<void> {
   const outcome = res.ok
     ? "ok=created"
     : `error=${res.reason}${res.reason === "below-zero" ? `&chef=${encodeURIComponent(res.chefId)}` : ""}`;
-  redirect(`${PAGE}?van=${start}&tot=${end}&${outcome}`);
+  goTo(`${PAGE}?van=${start}&tot=${end}&${outcome}`);
 }
 
 /** The chef got the money of a claim in another way; with `undo` that was a mistake. */
@@ -47,7 +47,7 @@ export async function settleClaimAction(formData: FormData): Promise<void> {
   const session = await requirePermission("payroll", "write");
   await assertImpersonationAllowed();
   const claimId = String(formData.get("claimId") ?? "");
-  if (!z.string().uuid().safeParse(claimId).success) redirect(PAGE);
+  if (!z.string().uuid().safeParse(claimId).success) goTo(PAGE);
 
   const undo = formData.has("undo");
   const res = await settleClaimOutside({ claimId, actorUserId: session.user.id, undo });
@@ -55,27 +55,27 @@ export async function settleClaimAction(formData: FormData): Promise<void> {
   const period = new URLSearchParams();
   for (const key of ["van", "tot"]) if (formData.get(key)) period.set(key, String(formData.get(key)));
   const outcome = !res.ok ? "error=claim-not-open" : undo ? "ok=claim-back" : `ok=claim-settled&claim=${claimId}`;
-  redirect(`${PAGE}?${period}&${outcome}#declaraties`);
+  goTo(`${PAGE}?${period}&${outcome}`);
 }
 
 export async function markExportedAction(formData: FormData): Promise<void> {
   const session = await requirePermission("payroll", "write");
   await assertImpersonationAllowed();
   const batchId = String(formData.get("batchId") ?? "");
-  if (!batchId) redirect(PAGE);
+  if (!batchId) goTo(PAGE);
 
   const res = await exportPayrollBatch({ batchId, actorUserId: session.user.id });
   revalidatePath(PAGE);
-  redirect(`${PAGE}?${res.ok ? "ok=exported" : `error=${res.reason}`}`);
+  goTo(`${PAGE}?${res.ok ? "ok=exported" : `error=${res.reason}`}`);
 }
 
 export async function cancelBatchAction(formData: FormData): Promise<void> {
   const session = await requirePermission("payroll", "write");
   await assertImpersonationAllowed();
   const batchId = String(formData.get("batchId") ?? "");
-  if (!batchId) redirect(PAGE);
+  if (!batchId) goTo(PAGE);
 
   const res = await cancelPayrollBatch({ batchId, actorUserId: session.user.id });
   revalidatePath(PAGE);
-  redirect(`${PAGE}?${res.ok ? "ok=cancelled" : `error=${res.reason}`}`);
+  goTo(`${PAGE}?${res.ok ? "ok=cancelled" : `error=${res.reason}`}`);
 }

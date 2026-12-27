@@ -12,7 +12,6 @@
  */
 
 import Link from "next/link";
-import { redirect } from "next/navigation";
 import type { ReactNode } from "react";
 import { and, desc, eq, gte, inArray, isNotNull, isNull, lt, ne, sql } from "drizzle-orm";
 import { alias } from "drizzle-orm/pg-core";
@@ -78,6 +77,7 @@ import { detectSwing, getPlatformTimeSeries, getUnapprovedHours } from "@/lib/do
 import { approvalRefusedText, formatEuro } from "@/lib/hours-labels";
 import { effectivePermissionKeys, requirePermission } from "@/lib/permissions";
 import { listSavedSearches } from "@/lib/domain/saved-searches";
+import { goTo } from "@/lib/go-to";
 import {
   addDaysToKey,
   amsterdamDayKey,
@@ -123,7 +123,7 @@ export default async function BusinessDashboardPage({
     "use server";
     const s = await requirePermission("planning", "write");
     const title = String(formData.get("title") ?? "").trim().slice(0, 200);
-    if (title.length < 3) redirect("/admin/business?done=belofte-te-kort");
+    if (title.length < 3) goTo("/admin/business?done=belofte-te-kort");
     const chefId = String(formData.get("chefId") ?? "").trim() || null;
     const day = String(formData.get("date") ?? "").trim();
     const startsAt =
@@ -141,7 +141,7 @@ export default async function BusinessDashboardPage({
       resource: "agenda_events",
       resourceId: row.id,
     });
-    redirect("/admin/business?done=belofte");
+    goTo("/admin/business?done=belofte");
   }
 
   const now = new Date();

@@ -5,12 +5,12 @@
  * paid is `payroll.pay`. The rules live in @/lib/domain/chef-invoices.
  */
 import { revalidatePath } from "next/cache";
-import { redirect } from "next/navigation";
 
 import type { SeenWork } from "@/lib/domain/chef-invoice-check";
 import { decideChefInvoice, type ApprovalRefusal } from "@/lib/domain/chef-invoices";
 import { assertImpersonationAllowed } from "@/lib/domain/impersonation";
 import { euroError, parseEuroCents } from "@/lib/euro";
+import { goTo } from "@/lib/go-to";
 import { requirePermission } from "@/lib/permissions";
 
 const PAGE = "/admin/business/chef-invoices";
@@ -48,7 +48,7 @@ export async function approveAction(_previous: string | null, formData: FormData
   });
   if (!res.ok) return res.reason === "in-payment-batch" ? NOT_APPROVED["wrong-state"] : NOT_APPROVED[res.reason];
   revalidatePath(PAGE, "layout");
-  redirect(`${PAGE}?ok=approved`);
+  goTo(`${PAGE}?ok=approved`);
 }
 
 export async function decideAction(formData: FormData): Promise<void> {
@@ -66,5 +66,5 @@ export async function decideAction(formData: FormData): Promise<void> {
     decision === "paid" ? { ...who, decision } : { ...who, decision, decisionNote: String(formData.get("decisionNote") ?? "") },
   );
   revalidatePath(PAGE, "layout");
-  redirect(res.ok ? `${PAGE}?ok=${decision}` : `${PAGE}?error=${res.reason}`);
+  goTo(res.ok ? `${PAGE}?ok=${decision}` : `${PAGE}?error=${res.reason}`);
 }

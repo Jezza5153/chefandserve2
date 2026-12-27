@@ -5,7 +5,6 @@
  */
 import { eq } from "drizzle-orm";
 import Link from "next/link";
-import { redirect } from "next/navigation";
 
 import { fieldClass } from "@/components/forms/Fields";
 import { SubmitButton } from "@/components/forms/SubmitButton";
@@ -24,6 +23,7 @@ import {
   withdrawInterest,
 } from "@/lib/domain/shift-interests";
 import { formatDutchRange } from "@/lib/dutch-time";
+import { goTo } from "@/lib/go-to";
 import { formatEuro } from "@/lib/hours-labels";
 import { getI18n } from "@/lib/i18n/server";
 import { fill, INTL_TAG } from "@/lib/i18n/locales";
@@ -62,7 +62,7 @@ async function interestAction(fd: FormData) {
   const shiftId = String(fd.get("shiftId") ?? "");
   if (!chef || !shiftId) return;
   const res = await expressInterest({ chefId: chef.id, shiftId });
-  redirect(`/chef/open?${res.ok ? "ok=interested" : `claim=${res.reason}`}`);
+  goTo(`/chef/open?${res.ok ? "ok=interested" : `claim=${res.reason}`}`);
 }
 
 async function withdrawAction(fd: FormData) {
@@ -72,7 +72,7 @@ async function withdrawAction(fd: FormData) {
   const shiftId = String(fd.get("shiftId") ?? "");
   if (!chef || !shiftId) return;
   await withdrawInterest({ chefId: chef.id, shiftId });
-  redirect("/chef/open?ok=withdrawn");
+  goTo("/chef/open?ok=withdrawn");
 }
 
 async function askAction(fd: FormData) {
@@ -88,7 +88,7 @@ async function askAction(fd: FormData) {
       () => true,
       () => false,
     ));
-  redirect(`/chef/open?${sent ? "ok=asked" : "error=ask"}`);
+  goTo(`/chef/open?${sent ? "ok=asked" : "error=ask"}`);
 }
 
 async function claimAction(fd: FormData) {
@@ -100,10 +100,10 @@ async function claimAction(fd: FormData) {
   const result = await claimEmergencyShift({ chefId: chef.id, shiftId });
   if (result.ok) {
     // Confirmed — straight to the shift so they see address + contact.
-    redirect(`/chef/shifts/${result.placementId}?ok=claimed`);
+    goTo(`/chef/shifts/${result.placementId}?ok=claimed`);
   }
   // Failed (full/conflict/blocked/…) — back to the list with a reason banner.
-  redirect(`/chef/open?claim=${result.reason}`);
+  goTo(`/chef/open?claim=${result.reason}`);
 }
 
 export default async function ChefOpenShiftsPage({

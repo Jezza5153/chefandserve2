@@ -1,7 +1,7 @@
 /**
  * Setup wizard orchestrator — PR-S2D.
  *
- * Internal users are bounced here by middleware until they have both a
+ * Internal users are bounced here by the proxy until they have both a
  * password AND TOTP enrolled. This page picks the next incomplete step.
  *
  * Order:

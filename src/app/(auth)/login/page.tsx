@@ -16,6 +16,7 @@ import { db } from "@/lib/db/client";
 import { recordAuditFromRequest } from "@/lib/audit";
 import { errorLog, users } from "@/lib/db/schema";
 import { env } from "@/lib/env";
+import { goTo } from "@/lib/go-to";
 import { defaultLandingFor } from "@/lib/permissions";
 import { extractClientIp } from "@/lib/rate-limit";
 import { safeNextPath } from "@/lib/safe-next";
@@ -65,7 +66,7 @@ async function turnstileGate(formData: FormData): Promise<void> {
         context: { codes: tsResult.codes, reason: tsResult.reason },
       })
       .catch(() => {});
-    redirect("/login?error=turnstile");
+    goTo("/login?error=turnstile");
   }
 }
 
@@ -84,7 +85,7 @@ async function mailLimitGate(email: string): Promise<void> {
       },
     })
       .catch(() => {});
-    redirect(`/login?error=too-many&retry=${emailGate.retryAfterSec}`);
+    goTo(`/login?error=too-many&retry=${emailGate.retryAfterSec}`);
   }
   const ipGate = await checkLoginLimit("magic_link_ip", ip);
   if (!ipGate.ok) {
@@ -97,7 +98,7 @@ async function mailLimitGate(email: string): Promise<void> {
       },
     })
       .catch(() => {});
-    redirect(`/login?error=too-many&retry=${ipGate.retryAfterSec}`);
+    goTo(`/login?error=too-many&retry=${ipGate.retryAfterSec}`);
   }
 }
 
@@ -110,10 +111,10 @@ async function passwordLogin(formData: FormData) {
   const totp = String(formData.get("totp") ?? "").trim();
 
   if (!email || !email.includes("@")) {
-    redirect("/login?error=invalid-email");
+    goTo("/login?error=invalid-email");
   }
   if (!password || !totp) {
-    redirect("/login?error=password-missing-fields");
+    goTo("/login?error=password-missing-fields");
   }
 
   await turnstileGate(formData);
@@ -126,7 +127,7 @@ async function passwordLogin(formData: FormData) {
       redirect: false,
     });
     // signIn already verified password + TOTP (or a recovery code). Mint the
-    // 2FA-verified cookie NOW so the middleware 2FA gate is satisfied — otherwise
+    // 2FA-verified cookie NOW so the 2FA gate of the proxy is satisfied — otherwise
     // the user gets bounced straight to /verify-2fa to re-enter the SAME code they
     // just typed. Bound to the user's enrolledAt (so an admin 2FA-reset still
     // invalidates it), exactly like the /verify-2fa page does.
@@ -148,15 +149,15 @@ async function passwordLogin(formData: FormData) {
         path: "/",
       });
     }
-    redirect("/admin");
+    goTo("/admin");
   } catch (err) {
     // CredentialsSignin or other AuthError → generic error. Don't reveal
     // whether the password or the TOTP code was the failing factor.
     if (err instanceof CredentialsSignin && err.code.startsWith("wait-")) {
-      redirect(`/login?error=paused&retry=${err.code.slice("wait-".length)}`);
+      goTo(`/login?error=paused&retry=${err.code.slice("wait-".length)}`);
     }
     if (err instanceof AuthError) {
-      redirect("/login?error=bad-credentials");
+      goTo("/login?error=bad-credentials");
     }
     throw err;
   }
@@ -166,7 +167,7 @@ async function sendMagicLink(formData: FormData) {
   "use server";
   const email = String(formData.get("email") ?? "").trim().toLowerCase();
   if (!email || !email.includes("@")) {
-    redirect("/login?error=invalid-email");
+    goTo("/login?error=invalid-email");
   }
 
   await turnstileGate(formData);
@@ -177,11 +178,11 @@ async function sendMagicLink(formData: FormData) {
       email,
       redirect: false,
     });
-    redirect(`/verify?email=${encodeURIComponent(email)}`);
+    goTo(`/verify?email=${encodeURIComponent(email)}`);
   } catch (err) {
     if (err instanceof AuthError) {
       // Same UI for known/unknown — no enumeration.
-      redirect("/verify?email=" + encodeURIComponent(email));
+      goTo("/verify?email=" + encodeURIComponent(email));
     }
     throw err;
   }

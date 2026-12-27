@@ -9,7 +9,7 @@
  *
  * Submits either a TOTP code or a recovery code. On success: mint the
  * signed verification cookie + redirect to the originally-requested URL
- * (taken from ?next= which middleware sets when bouncing the user here).
+ * (taken from ?next= which the proxy sets when bouncing the user here).
  *
  * Rate-limit: 5 attempts per user per 5 minutes (totp_verify scope from
  * PR-S1A). Failures audit-logged.
@@ -25,6 +25,7 @@ import { checkLoginLimit } from "@/lib/auth-guard";
 import { db } from "@/lib/db/client";
 import { recordAuditFromRequest } from "@/lib/audit";
 import { users } from "@/lib/db/schema";
+import { goTo } from "@/lib/go-to";
 import { verifyAndConsume } from "@/lib/recovery-codes";
 import { safeNextPath } from "@/lib/safe-next";
 import { buildCookieValue, TWOFA_COOKIE_NAME } from "@/lib/totp-cookie";
@@ -36,13 +37,13 @@ export const dynamic = "force-dynamic";
 async function submit(formData: FormData) {
   "use server";
   const session = await auth();
-  if (!session?.user?.id) redirect("/login");
+  if (!session?.user?.id) goTo("/login");
 
   const raw = String(formData.get("code") ?? "").trim();
   const next = safeNextPath(formData.get("next"), "/admin");
 
   if (!raw) {
-    redirect(`/verify-2fa?error=missing-code&next=${encodeURIComponent(next)}`);
+    goTo(`/verify-2fa?error=missing-code&next=${encodeURIComponent(next)}`);
   }
 
   // Rate-limit attempts per user.
@@ -56,7 +57,7 @@ async function submit(formData: FormData) {
       after: { retryAfterSec: gate.retryAfterSec },
     })
       .catch(() => {});
-    redirect(`/verify-2fa?error=too-many&next=${encodeURIComponent(next)}`);
+    goTo(`/verify-2fa?error=too-many&next=${encodeURIComponent(next)}`);
   }
 
   const [u] = await db
@@ -70,8 +71,8 @@ async function submit(formData: FormData) {
     .limit(1);
 
   if (!u?.totpEnabled || !u.totpSecretEncrypted) {
-    // Shouldn't happen — middleware wouldn't have sent us here. Bypass.
-    redirect(next);
+    // Shouldn't happen — the proxy wouldn't have sent us here. Bypass.
+    goTo(next);
   }
 
   // Try TOTP first; fall through to recovery code on miss.
@@ -101,7 +102,7 @@ async function submit(formData: FormData) {
       resourceId: u.id,
     })
       .catch(() => {});
-    redirect(`/verify-2fa?error=wrong-code&next=${encodeURIComponent(next)}`);
+    goTo(`/verify-2fa?error=wrong-code&next=${encodeURIComponent(next)}`);
   }
 
   // Success — mint the 2FA cookie with the user's current enrolledAt
@@ -131,7 +132,7 @@ async function submit(formData: FormData) {
     after: { factorType },
   });
 
-  redirect(next);
+  goTo(next);
 }
 
 export default async function Verify2FAPage({

@@ -10,7 +10,7 @@
 import { and, asc, count, eq, gte, ne, notExists } from "drizzle-orm";
 import { alias } from "drizzle-orm/pg-core";
 import Link from "next/link";
-import { notFound, redirect } from "next/navigation";
+import { notFound } from "next/navigation";
 
 import { AnswerNote } from "../../AnswerNote";
 import { TEMPLATE_ANSWERS } from "../../answers";
@@ -24,6 +24,7 @@ import {
   shiftTemplates,
   shifts,
 } from "@/lib/db/schema";
+import { goTo } from "@/lib/go-to";
 import {
   formatIsoDate,
   formatPattern,
@@ -81,13 +82,13 @@ export default async function TemplateDetailPage({
     const session = await requirePermission("templates", "write");
     const date = String(formData.get("date") ?? "");
     const reason = String(formData.get("reason") ?? "").trim() || null;
-    if (!parseDutchDateTime(date, "12:00")) redirect(templateUrl(id, "exception-no-date"));
+    if (!parseDutchDateTime(date, "12:00")) goTo(templateUrl(id, "exception-no-date"));
     const added = await db
       .insert(shiftTemplateExceptions)
       .values({ templateId: id, date, reason, createdBy: session.user.id })
       .onConflictDoNothing()
       .returning({ id: shiftTemplateExceptions.id });
-    if (added.length === 0) redirect(templateUrl(id, "exception-exists"));
+    if (added.length === 0) goTo(templateUrl(id, "exception-exists"));
     await recordAuditFromRequest({
       userId: session.user.id,
       action: "shift_templates.exception_added",
@@ -95,7 +96,7 @@ export default async function TemplateDetailPage({
       resourceId: id,
       after: { date, reason },
     });
-    redirect(templateUrl(id, "exception-added"));
+    goTo(templateUrl(id, "exception-added"));
   }
 
   async function removeException(formData: FormData) {
@@ -106,7 +107,7 @@ export default async function TemplateDetailPage({
       .delete(shiftTemplateExceptions)
       .where(and(eq(shiftTemplateExceptions.id, exceptionId), eq(shiftTemplateExceptions.templateId, id)))
       .returning({ id: shiftTemplateExceptions.id });
-    if (removed.length === 0) redirect(templateUrl(id, "exception-gone"));
+    if (removed.length === 0) goTo(templateUrl(id, "exception-gone"));
     await recordAuditFromRequest({
       userId: session.user.id,
       action: "shift_templates.exception_removed",
@@ -114,7 +115,7 @@ export default async function TemplateDetailPage({
       resourceId: id,
       after: { exceptionId },
     });
-    redirect(templateUrl(id, "exception-removed"));
+    goTo(templateUrl(id, "exception-removed"));
   }
 
   // What the button says, so a second click never turns it back.
@@ -150,14 +151,14 @@ export default async function TemplateDetailPage({
         ),
       )
       .returning({ id: shiftTemplates.id });
-    if (changed.length === 0) redirect(templateUrl(id, "twin-active"));
+    if (changed.length === 0) goTo(templateUrl(id, "twin-active"));
     await recordAuditFromRequest({
       userId: session.user.id,
       action: next ? "shift_templates.activated" : "shift_templates.paused",
       resource: "shift_templates",
       resourceId: id,
     });
-    redirect(templateUrl(id, next ? "activated" : "paused"));
+    goTo(templateUrl(id, next ? "activated" : "paused"));
   }
 
   const exceptionSet = new Set(exceptions.map((e) => e.date));

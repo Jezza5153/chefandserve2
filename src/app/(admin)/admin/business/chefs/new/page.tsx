@@ -1,10 +1,10 @@
-import { redirect } from "next/navigation";
 
 import { Checkbox, FormField, Input, MoneyInput, Select } from "@/components/forms/Fields";
 import { DetailShell } from "@/components/ui/DetailShell";
 import { segmentEnum, vakniveauEnum } from "@/lib/db/schema";
 import { createChef, pageOf } from "@/lib/domain/new-people";
 import { FOUND_US } from "@/lib/domain/origin-label";
+import { goTo } from "@/lib/go-to";
 import { formatChefRole, formatSegment } from "@/lib/labels";
 import { cleanOrigin } from "@/lib/origin";
 import { effectivePermissionKeys, requirePermission } from "@/lib/permissions";
@@ -41,7 +41,7 @@ export default async function NewChefPage() {
     const rights = await effectivePermissionKeys(session);
     const added = await createChef({ userId: session.user.id, rights, via: "office", seen: seenIn(form), fields });
     if (!added.ok) return whyNot(added);
-    redirect(answerUrl(pageOf("chef", added.id), PORTAL_ANSWERS, "added"));
+    goTo(answerUrl(pageOf("chef", added.id), PORTAL_ANSWERS, "added"));
   }
 
   return (

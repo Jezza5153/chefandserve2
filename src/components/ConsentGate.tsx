@@ -45,7 +45,8 @@ export function ConsentGate(props: Props) {
   const onPrivacyPage = /^\/(chef|client)\/privacy$/.test(usePathname() ?? "");
   const [takenBack, setTakenBack] = useState(false);
   useLayoutEffect(() => {
-    // The line of `ConsentWithdrawal`.
+    // The line of `ConsentWithdrawal`: whether it stands on the page is known once that is drawn.
+    // eslint-disable-next-line react-hooks/set-state-in-effect
     setTakenBack(onPrivacyPage && document.getElementById("agreement-taken-back") !== null);
   }, [onPrivacyPage]);
 

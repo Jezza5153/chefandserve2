@@ -10,7 +10,6 @@
  * "write") once the permission gates land (Workstream C, phase C3).
  */
 
-import { redirect } from "next/navigation";
 
 import { AnswerForm } from "@/components/forms/AnswerForm";
 import { recordAuditFromRequest } from "@/lib/audit";
@@ -26,6 +25,7 @@ import {
   type DailyBriefingForm,
 } from "@/lib/business-settings";
 import { officePeople } from "@/lib/domain/office-people";
+import { goTo } from "@/lib/go-to";
 import { morningReaders } from "@/lib/notifications";
 import { hasPermission, requirePermission } from "@/lib/permissions";
 import { shownAnswer, type Answer } from "@/lib/portal-answers";
@@ -98,7 +98,7 @@ export default async function BedrijfsinstellingenPage({
       resourceId: SETTING_KEYS.hoursReminders,
       after: { key: SETTING_KEYS.hoursReminders, enabled },
     });
-    redirect("/admin/business/instellingen?ok=hours_reminders");
+    goTo("/admin/business/instellingen?ok=hours_reminders");
   }
 
   async function saveAvailabilityReminders(formData: FormData) {
@@ -113,7 +113,7 @@ export default async function BedrijfsinstellingenPage({
       resourceId: SETTING_KEYS.availabilityReminders,
       after: { key: SETTING_KEYS.availabilityReminders, enabled },
     });
-    redirect("/admin/business/instellingen?ok=availability_reminders");
+    goTo("/admin/business/instellingen?ok=availability_reminders");
   }
 
   async function saveDailyBriefing(_previous: string | null, formData: FormData): Promise<string> {
@@ -138,7 +138,7 @@ export default async function BedrijfsinstellingenPage({
       );
     }
     const changed = res.meanwhile.map(({ field }) => field).join(",");
-    redirect(`${PAGE}?ok=${res.saved ? "daily_briefing" : "same"}${changed ? `&ook=${changed}` : ""}`);
+    goTo(`${PAGE}?ok=${res.saved ? "daily_briefing" : "same"}${changed ? `&ook=${changed}` : ""}`);
   }
 
   return (

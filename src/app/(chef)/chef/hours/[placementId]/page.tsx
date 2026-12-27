@@ -34,6 +34,7 @@ import { submitClockOutReview } from "@/lib/domain/clock-out-review";
 import { submitHours as sendHours } from "@/lib/domain/hours";
 import { approvedAmountsOf, correctedHoursOf } from "@/lib/domain/hours-corrections";
 import { dutchInputValue, formatDutchDay, formatDutchTime } from "@/lib/dutch-time";
+import { goTo } from "@/lib/go-to";
 import { formatEuro } from "@/lib/hours-labels";
 import { getI18n } from "@/lib/i18n/server";
 import { fill, INTL_TAG } from "@/lib/i18n/locales";
@@ -47,9 +48,9 @@ export const dynamic = "force-dynamic";
 async function hoursOnForm(formData: FormData) {
   const session = await requireAuth();
   const placementId = String(formData.get("placementId") ?? "");
-  if (!placementId) redirect("/chef/hours");
+  if (!placementId) goTo("/chef/hours");
   const chef = await db.query.chefs.findFirst({ where: eq(chefs.userId, session.user.id) });
-  if (!chef) redirect("/chef");
+  if (!chef) goTo("/chef");
   const [row] = await db
     .select({
       startedAt: shiftHours.startedAt,
@@ -62,7 +63,7 @@ async function hoursOnForm(formData: FormData) {
     .innerJoin(shifts, eq(shifts.id, shiftHours.shiftId))
     .where(and(eq(shiftHours.placementId, placementId), eq(shiftHours.chefId, chef.id)))
     .limit(1);
-  if (!row) redirect("/chef/hours");
+  if (!row) goTo("/chef/hours");
   return { ...row, chefUserId: session.user.id, placementId };
 }
 
@@ -73,7 +74,7 @@ async function submitHours(formData: FormData) {
   const end = String(formData.get("endedAt") ?? "");
   const breakMinutes = Math.max(0, Math.min(480, Number(formData.get("breakMinutes")) || 0));
   const back = (error: string) =>
-    redirect(`/chef/hours/${placementId}?${new URLSearchParams({ error, start, end })}`);
+    goTo(`/chef/hours/${placementId}?${new URLSearchParams({ error, start, end })}`);
 
   const typed = readWorkedTime(start, end, breakMinutes, existing);
   if (!typed.ok) return back(typed.error);
@@ -86,7 +87,7 @@ async function submitHours(formData: FormData) {
     notes: String(formData.get("chefNotes") ?? ""),
   });
   if (!sent.ok) return back(sent.reason);
-  redirect("/chef/hours?ok=submitted");
+  goTo("/chef/hours?ok=submitted");
 }
 
 /** The planned times come from the shift, not from the form. The break is the one thing the chef says. */
@@ -94,7 +95,7 @@ async function submitAsPlanned(_previous: string | null, formData: FormData): Pr
   "use server";
   const { chefUserId, placementId, shiftStart, shiftEnd, chefNotes } = await hoursOnForm(formData);
   const breakMinutes = PLANNED_BREAKS.find((minutes) => String(minutes) === formData.get("breakMinutes"));
-  const back = (error: string) => redirect(`/chef/hours/${placementId}?error=${error}&planned=1`);
+  const back = (error: string) => goTo(`/chef/hours/${placementId}?error=${error}&planned=1`);
   if (breakMinutes === undefined) return back("no-break");
   const sent = await sendHours({
     chefUserId,
@@ -105,7 +106,7 @@ async function submitAsPlanned(_previous: string | null, formData: FormData): Pr
     notes: chefNotes,
   });
   if (!sent.ok) return back(sent.reason);
-  redirect("/chef/hours?ok=submitted");
+  goTo("/chef/hours?ok=submitted");
 }
 
 /** CHEF-PR4: capture the 6-question clock-out review (post-shift). */
@@ -131,7 +132,7 @@ async function submitReview(formData: FormData) {
       wouldReturn: tri("wouldReturn"),
     },
   });
-  redirect(`/chef/hours/${placementId}?${saved.ok ? "ok=review" : "error=review"}`);
+  goTo(`/chef/hours/${placementId}?${saved.ok ? "ok=review" : "error=review"}`);
 }
 
 export default async function ChefHoursFormPage({

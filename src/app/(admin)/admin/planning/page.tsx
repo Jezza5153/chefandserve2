@@ -6,7 +6,6 @@
  * Klanten + Uren stay owner-only and are intentionally absent.
  */
 import Link from "next/link";
-import { redirect } from "next/navigation";
 
 import { AutoRefresh } from "@/components/admin/AutoRefresh";
 import { Icon } from "@/components/admin/icons";
@@ -30,6 +29,7 @@ import { transitionPlacement } from "@/lib/domain/placement-transition";
 import { autofillWeek, type PassedOver } from "@/lib/domain/roster-autofill";
 import { getPlannerCockpit, getPlannerReport } from "@/lib/domain/planner-intel";
 import { addDaysToKey, amsterdamDayKey, amsterdamMidnightUtc, formatDutchDateTime, formatDutchDay } from "@/lib/dutch-time";
+import { goTo } from "@/lib/go-to";
 import { formatChefRole } from "@/lib/labels";
 import { effectivePermissionKeys, hasRole, requirePermission } from "@/lib/permissions";
 import { answerUrl, shownAnswer } from "@/lib/portal-answers";
@@ -104,8 +104,8 @@ export default async function PlanningPage({
     const overrideReason = String(formData.get("overrideReason") ?? "").trim();
     const override = overrideReason ? { overriddenBy: session.user.id, reason: overrideReason } : undefined;
     const res = await proposePlacement(shiftId, chefId, { proposedBy: session.user.id, matchScore, override });
-    if (res.status === "blocked") redirect(refusedUrl(shiftId, chefId));
-    redirect(planningUrl(res.status === "already_proposed" ? "al-voorgesteld" : "voorstel"));
+    if (res.status === "blocked") goTo(refusedUrl(shiftId, chefId));
+    goTo(planningUrl(res.status === "already_proposed" ? "al-voorgesteld" : "voorstel"));
   }
 
   // Inline confirm (workbench W1): the SAME atomic transition the shift-detail page and the
@@ -125,8 +125,8 @@ export default async function PlanningPage({
       expectedStatus: "accepted", // house rule: stale/double clicks become a clean no-op, never a duplicate mail-cascade
       override,
     });
-    if (!res.ok && res.reason === "blocked") redirect(planningUrl("geblokkeerd"));
-    redirect(planningUrl(res.ok && res.changed ? "bevestigd" : "niet-bevestigd"));
+    if (!res.ok && res.reason === "blocked") goTo(planningUrl("geblokkeerd"));
+    goTo(planningUrl(res.ok && res.changed ? "bevestigd" : "niet-bevestigd"));
   }
 
   // Scale (wave W3): one click and the SAME matching brain pre-fills every open slot of the
@@ -142,7 +142,7 @@ export default async function PlanningPage({
       actorUserId: session.user.id,
     });
     const over = Object.entries(res.passedOver).map(([kind, n]) => `${kind}.${n}`);
-    redirect(`${planningUrl("voorgevuld")}&f=${res.filled}&o=${res.openSlotsBefore}&over=${over.join("-")}`);
+    goTo(`${planningUrl("voorgevuld")}&f=${res.filled}&o=${res.openSlotsBefore}&over=${over.join("-")}`);
   }
   const d = report.intakeDelta;
   const intakeLine =

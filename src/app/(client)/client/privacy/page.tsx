@@ -3,7 +3,6 @@
  * Portal channel → identity verified by the logged-in session.
  */
 
-import { redirect } from "next/navigation";
 
 import { btnClass, fieldClass } from "@/components/forms/Fields";
 import { SubmitButton } from "@/components/forms/SubmitButton";
@@ -13,6 +12,7 @@ import { ConsentWithdrawal } from "@/components/privacy/ConsentWithdrawal";
 import { CLIENT_ONBOARDING_FORM_SLUG, getClientByUserId, hydrateFormState } from "@/lib/domain/client-onboarding";
 import { getPublishedForm } from "@/lib/domain/forms";
 import { createPrivacyRequest } from "@/lib/domain/privacy";
+import { goTo } from "@/lib/go-to";
 import { requireAuth } from "@/lib/permissions";
 
 export const metadata = { title: "Privacyverzoek", robots: { index: false } };
@@ -41,7 +41,7 @@ async function submit(formData: FormData) {
     identityStatus: "verified",
     actorId: session.user.id,
   });
-  redirect("/client/privacy?ok=1");
+  goTo("/client/privacy?ok=1");
 }
 
 export default async function ClientPrivacyPage({

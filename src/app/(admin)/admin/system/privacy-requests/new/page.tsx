@@ -5,9 +5,9 @@
  */
 
 import Link from "next/link";
-import { redirect } from "next/navigation";
 
 import { createPrivacyRequest } from "@/lib/domain/privacy";
+import { goTo } from "@/lib/go-to";
 import { requirePermission } from "@/lib/permissions";
 
 export const metadata = { title: "Handmatig privacyverzoek" };
@@ -41,7 +41,7 @@ export default async function NewPrivacyRequestPage() {
       identityStatus: "not_started", // off-portal → must verify identity
       actorId: session.user.id,
     });
-    redirect(res.ok ? `/admin/system/privacy-requests/${res.id}` : "/admin/system/privacy-requests/new");
+    goTo(res.ok ? `/admin/system/privacy-requests/${res.id}` : "/admin/system/privacy-requests/new");
   }
 
   return (

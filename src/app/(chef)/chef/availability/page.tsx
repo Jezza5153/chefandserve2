@@ -17,7 +17,6 @@
 
 import { and, eq, gte, inArray, lt, lte } from "drizzle-orm";
 import { revalidatePath } from "next/cache";
-import { redirect } from "next/navigation";
 
 import { db } from "@/lib/db/client";
 import { chefAvailability, chefs, shifts } from "@/lib/db/schema";
@@ -37,6 +36,7 @@ import {
   formatDutchRange,
   weekdayOfKey,
 } from "@/lib/dutch-time";
+import { goTo, leave } from "@/lib/go-to";
 import { lineIn } from "@/lib/i18n/in-words";
 import { getI18n } from "@/lib/i18n/server";
 import { fill, INTL_TAG } from "@/lib/i18n/locales";
@@ -76,7 +76,7 @@ async function requireChefSelf() {
   if (!chef) {
     // User is kind=chef in session but no chef record — admin needs to link
     // them. Send them home.
-    redirect("/chef");
+    leave("/chef");
   }
   return { chefId: chef.id, userId: session.user.id, employmentType: chef.employmentType };
 }
@@ -134,7 +134,7 @@ async function confirmDaysAction(fd: FormData): Promise<void> {
   const { chefId, userId } = await requireChefSelf();
   const result = await confirmDays({ chefId, userId, days: fd.getAll("days").map(String) });
   revalidatePath("/chef/availability");
-  redirect(`/chef/availability${result.ok ? "" : `?error=${result.error}`}#beschikbaar`);
+  goTo(`/chef/availability${result.ok ? "" : `?error=${result.error}`}#beschikbaar`);
 }
 
 /** CHEF-PR1: save chef-authored work preferences (feeds matching later). */
@@ -183,7 +183,7 @@ async function savePreferences(fd: FormData): Promise<void> {
   await settleDataRequests(chefId);
   await tellClientsAboutLending(chefId, typeBefore);
   revalidatePath("/chef/availability");
-  redirect("/chef/availability?ok=prefs#voorkeuren");
+  goTo("/chef/availability?ok=prefs#voorkeuren");
 }
 
 const QUICK_SCOPES = ["today", "tomorrow", "weekend", "week"] as const;

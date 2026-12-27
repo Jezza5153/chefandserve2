@@ -6,7 +6,6 @@
  * MONEY_EXPLAINER_ENABLED. settings:write only. Values live in business_settings
  * (key 'money_assumptions'), merged over the code defaults by getMoneyAssumptions().
  */
-import { redirect } from "next/navigation";
 
 import { AnswerForm } from "@/components/forms/AnswerForm";
 import { fieldClass, Input } from "@/components/forms/Fields";
@@ -18,6 +17,7 @@ import {
   type MoneyForm,
 } from "@/lib/business-settings";
 import { formatDutchDay } from "@/lib/dutch-time";
+import { goTo } from "@/lib/go-to";
 import { eur } from "@/lib/money";
 import { requirePermission } from "@/lib/permissions";
 import { shownAnswer, type Answer } from "@/lib/portal-answers";
@@ -91,7 +91,7 @@ export default async function MoneyAssumptionsPage({
       );
     }
     const changed = res.meanwhile.map(({ field }) => field).join(",");
-    redirect(`${PAGE}?ok=1${changed ? `&ook=${changed}` : ""}`);
+    goTo(`${PAGE}?ok=1${changed ? `&ook=${changed}` : ""}`);
   }
 
   return (

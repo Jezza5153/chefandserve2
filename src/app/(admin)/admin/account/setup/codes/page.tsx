@@ -7,6 +7,7 @@
 import { cookies } from "next/headers";
 import { redirect } from "next/navigation";
 
+import { goTo } from "@/lib/go-to";
 import { defaultLandingFor, requireAuth } from "@/lib/permissions";
 
 import { WizardShell } from "../_components/WizardShell";
@@ -23,7 +24,7 @@ async function acknowledge() {
   "use server";
   const session = await requireAuth("/admin/account/setup");
   (await cookies()).delete(CODES_COOKIE);
-  redirect(defaultLandingFor(session.user.roles ?? []));
+  goTo(defaultLandingFor(session.user.roles ?? []));
 }
 
 export default async function SetupCodesPage() {

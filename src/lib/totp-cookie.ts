@@ -26,7 +26,7 @@
  * re-prompts and gets a v2 cookie on next mint.
  *
  * Web Crypto API (SubtleCrypto) used throughout so this module is safe in
- * both Node runtime (server actions) and Edge runtime (middleware).
+ * server actions and in the proxy.
  */
 
 const COOKIE_NAME = "cs_2fa_verified";

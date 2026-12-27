@@ -16,6 +16,7 @@ import { eq } from "drizzle-orm";
 import { db } from "@/lib/db/client";
 import { recordAuditFromRequest } from "@/lib/audit";
 import { users } from "@/lib/db/schema";
+import { goTo } from "@/lib/go-to";
 import { disableAuthenticator } from "@/lib/own-credentials";
 import { requirePermission } from "@/lib/permissions";
 
@@ -28,7 +29,7 @@ async function disable2FA(formData: FormData) {
   const raw = String(formData.get("factor") ?? "").trim();
 
   if (!raw) {
-    redirect("/admin/account/2fa/disable?error=missing-factor");
+    goTo("/admin/account/2fa/disable?error=missing-factor");
   }
 
   const off = await disableAuthenticator(session.user, raw);
@@ -41,7 +42,7 @@ async function disable2FA(formData: FormData) {
       after: { reason: off.error },
     })
       .catch(() => {});
-    redirect(`/admin/account/2fa/disable?error=${off.error}`);
+    goTo(`/admin/account/2fa/disable?error=${off.error}`);
   }
 
   await recordAuditFromRequest({
@@ -52,7 +53,7 @@ async function disable2FA(formData: FormData) {
     after: { factorType: off.factorType },
   });
 
-  redirect("/admin/account/setup");
+  goTo("/admin/account/setup");
 }
 
 export default async function Disable2FAPage({

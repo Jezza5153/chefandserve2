@@ -51,8 +51,7 @@ and run **both** client- and server-side. File fields resolve to `chef_documents
 `bsn_encrypted`, `iban_encrypted`, `id_number_encrypted` on `chefs` are **AES-256-GCM** ciphertext via
 `src/lib/crypto.ts` (`encryptPii`/`decryptPii`, key `PII_ENCRYPTION_KEY`). Never plaintext in the DB,
 never logged, never sent to the client (masked `•••• 1234` echo only). `src/lib/totp.ts` uses the
-same cipher; each cipher binds to its own key via a static getter
-so the env ref stays inlinable for the edge bundle.
+same cipher; each cipher binds to its own key via a getter.
 
 ## Checking documents
 

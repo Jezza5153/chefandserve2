@@ -36,6 +36,8 @@ export function askedElsewhere(event: Event): AskedElsewhere {
 export function AssistantChat({ endpoint = "/api/ai/chat", question, open = true, ...shown }: Props) {
   const pathname = usePathname();
   const page = useRef(pathname);
+  // `path` is read when a question goes out, not while this is drawn.
+  // eslint-disable-next-line react-hooks/refs
   const [session] = useState(() => createChatSession({ endpoint, path: () => page.current }));
   const screen = useSyncExternalStore(session.subscribe, session.get, session.get);
 

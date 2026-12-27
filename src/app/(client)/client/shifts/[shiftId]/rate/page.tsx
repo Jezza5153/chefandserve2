@@ -16,6 +16,7 @@ import { db } from "@/lib/db/client";
 import { chefs, clients, placements, shifts } from "@/lib/db/schema";
 import { submitRating } from "@/lib/domain/ratings";
 import { createLowRatingFollowUp } from "@/lib/domain/rating-follow-up";
+import { goTo } from "@/lib/go-to";
 import { requireAuth } from "@/lib/permissions";
 
 export const metadata = { title: "Feedback", robots: { index: false } };
@@ -68,7 +69,7 @@ export default async function RateShiftPage({
     "use server";
     const s = await requireAuth();
     const c = await getOwnClient(s.user.id);
-    if (!c) redirect("/client");
+    if (!c) goTo("/client");
     const placementId = String(formData.get("placementId") ?? "");
     const stars = Number(formData.get("stars") ?? 0);
     const tags = formData.getAll("tags").map((t) => String(t));
@@ -81,7 +82,7 @@ export default async function RateShiftPage({
       tags,
       comment,
     });
-    if (!res.ok) redirect(`/client/shifts/${shiftId}/rate?err=${res.error}`);
+    if (!res.ok) goTo(`/client/shifts/${shiftId}/rate?err=${res.error}`);
 
     // RATING-LOOP: close the moment. A delighted klant gets the one-tap "vaste
     // favoriet" offer (the matcher's favourite tiering is live); a disappointed one
@@ -98,7 +99,7 @@ export default async function RateShiftPage({
         createdBy: s.user.id,
       }).catch(() => {}); // best-effort — the rating itself is already saved
     }
-    redirect(`/client/shifts/${shiftId}?ok=rated`);
+    goTo(`/client/shifts/${shiftId}?ok=rated`);
   }
 
   return (

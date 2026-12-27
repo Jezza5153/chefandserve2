@@ -21,7 +21,6 @@
  */
 
 import { and, desc, eq } from "drizzle-orm";
-import { redirect } from "next/navigation";
 
 import { ClientProfileForm } from "./ClientProfileForm";
 import { ClientRequestChangeFormSection } from "./ClientRequestChangeFormSection";
@@ -35,6 +34,7 @@ import {
 import { CLIENT_TAG_OPTIONS, CLIENT_TYPE_OPTIONS } from "@/lib/domain/client-taxonomy";
 import { BillingEmailChangedKlantEmail } from "@/emails/BillingEmailChangedKlantEmail";
 import { sendEmail } from "@/lib/email";
+import { goTo } from "@/lib/go-to";
 import { enqueueIntegrationEvent, recordEmailMessage } from "@/lib/integrations";
 import { fill } from "@/lib/i18n/locales";
 import { nl } from "@/lib/i18n/dictionaries/nl";
@@ -194,7 +194,7 @@ async function saveClientProfile(formData: FormData): Promise<string | null> {
     }
   }
 
-  redirect("/client/profile?ok=saved");
+  goTo("/client/profile?ok=saved");
 }
 
 /** Answers why a request is refused. */
@@ -305,7 +305,7 @@ async function requestClientChange(formData: FormData): Promise<string | null> {
     }
   }
 
-  redirect("/client/profile?ok=requested");
+  goTo("/client/profile?ok=requested");
 }
 
 export default async function ClientProfilePage({

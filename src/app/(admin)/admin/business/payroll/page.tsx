@@ -354,12 +354,13 @@ export default async function PayrollPage({
                 </div>
                 <div className="flex shrink-0 flex-wrap items-center gap-2">
                   {mayDownload && b.status !== "void" ? (
-                    <Link
+                    // A file, not a page: a <Link> would fetch it by itself, and every fetch is logged as a download.
+                    <a
                       href={`/admin/business/payroll/${b.id}/export.csv`}
                       className="rounded-full border border-burgundy/40 bg-white px-3 py-1.5 font-ui text-[10px] font-medium uppercase tracking-[0.15em] text-burgundy hover:bg-burgundy/5"
                     >
                       ⬇ CSV
-                    </Link>
+                    </a>
                   ) : null}
                   <BatchStatusBadge status={b.status} />
                   {mayWrite && b.status === "draft" ? (

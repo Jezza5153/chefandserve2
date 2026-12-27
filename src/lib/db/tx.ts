@@ -10,9 +10,8 @@
  * set; if latency is ever felt (e.g. frequent placement-status changes), move to
  * a carefully lifecycle-managed singleton pool — do NOT optimize prematurely.
  *
- * EDGE SAFETY: this module pulls `ws` + the WebSocket Pool, so it must NEVER be
- * imported from middleware / the edge bundle. (It isn't — middleware only imports
- * the pure `@/lib/impersonation-denylist`.)
+ * This module pulls `ws` + the WebSocket Pool, so do not import it from `src/proxy.ts`:
+ * that runs before every page of a portal and only needs the fast HTTP `db`.
  */
 
 import { Pool, neonConfig } from "@neondatabase/serverless";

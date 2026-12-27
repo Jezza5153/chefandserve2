@@ -11,7 +11,7 @@
 
 import { asc, eq } from "drizzle-orm";
 import Link from "next/link";
-import { notFound, redirect } from "next/navigation";
+import { notFound } from "next/navigation";
 
 import { db } from "@/lib/db/client";
 import { privacyErasureTombstones, privacyRequestMessages, privacyRequests, users } from "@/lib/db/schema";
@@ -34,6 +34,7 @@ import {
 import { eraseUserData, previewUserErasure } from "@/lib/domain/privacy-erasure";
 import { resolveSubject, type DataSubject } from "@/lib/domain/privacy-subject";
 import { formatDutchDay, formatDutchStamp, parseDutchDateTime } from "@/lib/dutch-time";
+import { goTo } from "@/lib/go-to";
 import { requirePermission } from "@/lib/permissions";
 import { CORRECTION_FIELD_LABELS, PRIVACY_TYPE_LABELS } from "@/lib/privacy-labels";
 
@@ -111,7 +112,7 @@ export default async function PrivacyRequestDetailPage({
     "use server";
     const s = await requirePermission("privacy", "process", "/admin/system/privacy-requests");
     await claimPrivacyRequest({ requestId: id, actorId: s.user.id });
-    redirect(`/admin/system/privacy-requests/${id}`);
+    goTo(`/admin/system/privacy-requests/${id}`);
   }
   async function doSetIdentity(formData: FormData) {
     "use server";
@@ -123,7 +124,7 @@ export default async function PrivacyRequestDetailPage({
       method: String(formData.get("method") ?? "").trim() || null,
       notes: String(formData.get("notes") ?? "").trim() || null,
     });
-    redirect(`/admin/system/privacy-requests/${id}`);
+    goTo(`/admin/system/privacy-requests/${id}`);
   }
   async function doLogMessage(formData: FormData) {
     "use server";
@@ -135,7 +136,7 @@ export default async function PrivacyRequestDetailPage({
       channel: String(formData.get("channel") ?? "email") as never,
       body: String(formData.get("body") ?? ""),
     });
-    redirect(`/admin/system/privacy-requests/${id}`);
+    goTo(`/admin/system/privacy-requests/${id}`);
   }
   async function doExtendSla(formData: FormData) {
     "use server";
@@ -146,13 +147,13 @@ export default async function PrivacyRequestDetailPage({
     if (newDueDate && reason.trim()) {
       await extendSla({ requestId: id, actorId: s.user.id, reason, newDueDate });
     }
-    redirect(`/admin/system/privacy-requests/${id}`);
+    goTo(`/admin/system/privacy-requests/${id}`);
   }
   async function doWithdraw(formData: FormData) {
     "use server";
     const s = await requirePermission("privacy", "process", "/admin/system/privacy-requests");
     await withdrawRequest({ requestId: id, actorId: s.user.id, notes: String(formData.get("notes") ?? "").trim() || null });
-    redirect(`/admin/system/privacy-requests/${id}`);
+    goTo(`/admin/system/privacy-requests/${id}`);
   }
   async function doDecide(formData: FormData) {
     "use server";
@@ -163,13 +164,13 @@ export default async function PrivacyRequestDetailPage({
       outcome: String(formData.get("outcome") ?? "fulfilled") as never,
       decisionNotes: String(formData.get("decisionNotes") ?? "").trim() || null,
     });
-    redirect(`/admin/system/privacy-requests/${id}`);
+    goTo(`/admin/system/privacy-requests/${id}`);
   }
   async function doBuildExport() {
     "use server";
     const s = await requirePermission("privacy", "export", "/admin/system/privacy-requests");
     const res = await buildUserDataExport({ requestId: id, actorId: s.user.id, handlerName: s.user.name ?? null });
-    redirect(
+    goTo(
       res.ok
         ? `/admin/system/privacy-requests/${id}?ok=export`
         : `/admin/system/privacy-requests/${id}?err=${encodeURIComponent(res.error)}`,
@@ -183,10 +184,10 @@ export default async function PrivacyRequestDetailPage({
     const field = String(formData.get("field") ?? "");
     const newValue = String(formData.get("newValue") ?? "");
     if (!table || !entityId || !field) {
-      redirect(`/admin/system/privacy-requests/${id}?err=${encodeURIComponent("Onvolledig correctieverzoek")}`);
+      goTo(`/admin/system/privacy-requests/${id}?err=${encodeURIComponent("Onvolledig correctieverzoek")}`);
     }
     const res = await applyCorrection({ requestId: id, actorId: s.user.id, table, entityId, field, newValue });
-    redirect(
+    goTo(
       res.ok
         ? `/admin/system/privacy-requests/${id}`
         : `/admin/system/privacy-requests/${id}?err=${encodeURIComponent(res.error ?? "Correctie mislukt")}`,
@@ -202,14 +203,14 @@ export default async function PrivacyRequestDetailPage({
     const typed = String(formData.get("confirm") ?? "");
     const idConfirmed = formData.get("idconfirm") === "on";
     if (!(await isErasureStarted(id)) && (!idConfirmed || typed !== expected)) {
-      redirect(`/admin/system/privacy-requests/${id}?err=${encodeURIComponent("Bevestiging klopt niet — niets verwijderd.")}`);
+      goTo(`/admin/system/privacy-requests/${id}?err=${encodeURIComponent("Bevestiging klopt niet — niets verwijderd.")}`);
     }
     const res = await eraseUserData({
       requestId: id,
       actorId: s.user.id,
       reason: String(formData.get("reason") ?? "").trim() || "Verzoek tot verwijdering (art. 17)",
     });
-    redirect(
+    goTo(
       res.ok
         ? `/admin/system/privacy-requests/${id}?ok=erased`
         : `/admin/system/privacy-requests/${id}?err=${encodeURIComponent(res.error)}`,

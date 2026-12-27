@@ -1,9 +1,9 @@
-import { redirect } from "next/navigation";
 
 import { FormField, Input, Select } from "@/components/forms/Fields";
 import { DetailShell } from "@/components/ui/DetailShell";
 import { createClient, pageOf } from "@/lib/domain/new-people";
 import { FOUND_US } from "@/lib/domain/origin-label";
+import { goTo } from "@/lib/go-to";
 import { cleanOrigin } from "@/lib/origin";
 import { effectivePermissionKeys, requirePermission } from "@/lib/permissions";
 import { answerUrl, PORTAL_ANSWERS } from "@/lib/portal-answers";
@@ -40,7 +40,7 @@ export default async function NewClientPage({ searchParams }: { searchParams: Pr
     const rights = await effectivePermissionKeys(session);
     const added = await createClient({ userId: session.user.id, rights, via: "office", seen: seenIn(form), fields });
     if (!added.ok) return whyNot(added);
-    redirect(forShift ? `${NEW_SHIFT_FOR}${added.id}` : answerUrl(pageOf("client", added.id), PORTAL_ANSWERS, "added"));
+    goTo(forShift ? `${NEW_SHIFT_FOR}${added.id}` : answerUrl(pageOf("client", added.id), PORTAL_ANSWERS, "added"));
   }
 
   return (

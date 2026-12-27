@@ -6,13 +6,13 @@
  */
 
 import { asc, eq } from "drizzle-orm";
-import { redirect } from "next/navigation";
 
 import { AnswerForm } from "@/components/forms/AnswerForm";
 import { SubmitButton } from "@/components/forms/SubmitButton";
 import { db } from "@/lib/db/client";
 import { recordAuditFromRequest } from "@/lib/audit";
 import { retentionPolicies } from "@/lib/db/schema";
+import { goTo } from "@/lib/go-to";
 import { requirePermission } from "@/lib/permissions";
 
 export const metadata = { title: "Retentiebeleid" };
@@ -69,7 +69,7 @@ export default async function RetentionAdminPage() {
       before: before ? { retentionPeriod: before.retentionPeriod, legalBasis: before.legalBasis } : null,
       after: { retentionPeriod: period, legalBasis: basis },
     });
-    redirect("/admin/system/retention");
+    goTo("/admin/system/retention");
   }
 
   return (

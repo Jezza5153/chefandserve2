@@ -8,7 +8,7 @@ import { TWOFA_COOKIE_NAME, validateCookieValue } from "@/lib/totp-cookie";
 import { VIEW_AS_ACTOR, VIEW_AS_TARGET } from "@/lib/viewing-as";
 
 /**
- * Middleware — auth + role + 2FA gates.
+ * Proxy (called middleware before Next.js 16) — auth + role + 2FA gates. Runs on Node, before the page.
  *
  * What it does:
  *   - Auth gate: unauthed /admin|/chef|/client/* → /login?next=<path>
@@ -18,7 +18,7 @@ import { VIEW_AS_ACTOR, VIEW_AS_TARGET } from "@/lib/viewing-as";
  *   - Forwards the x-cs-pathname header (for `requirePermission`)
  *
  * NOTE: server-side `requireRole` in each page is the source of truth for
- * permissions. Middleware is the first-line UX defense (fast redirects),
+ * permissions. The proxy is the first-line UX defense (fast redirects),
  * but never the only gate.
  */
 

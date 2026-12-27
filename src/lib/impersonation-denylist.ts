@@ -4,16 +4,16 @@
  * While a super_admin acts AS another user ("Bekijk als"), most writes are
  * allowed + audited — but GENUINELY DESTRUCTIVE / irreversible / sensitive-export
  * operations stay blocked. This module is the FIRST layer (enforced in
- * middleware by path + method). The SECOND layer is
+ * the proxy by path + method). The SECOND layer is
  * `assertImpersonationAllowed()` in src/lib/domain/impersonation.ts, which
- * catches the path-SHARED destructive actions middleware cannot split (e.g.
+ * catches the path-SHARED destructive actions the proxy cannot split (e.g.
  * disablePortalUser and shift-cancel both POST to a page path that also serves
  * harmless edits).
  *
- * Scope note: middleware's `config.matcher` covers /admin, /chef, /client only
+ * Scope note: the proxy's `config.matcher` covers /admin, /chef, /client only
  * (NOT /api/*). Server actions POST to their page path (covered here); the few
  * destructive route handlers also live under these prefixes. Pure module (no
- * next/headers, no db) so it is safe to import from edge middleware.
+ * next/headers, no db), so the proxy can import it without loading anything else.
  *
  * Every entry below is mapped to a VERIFIED real route file (C0 gate 6), not a
  * guessed nav URL.

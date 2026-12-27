@@ -7,6 +7,11 @@ import { useEffect, useRef, useState, type KeyboardEvent } from "react";
 import { Icon } from "@/components/admin/icons";
 import { CLOSED_GROUPS_COOKIE, currentItem, findPages, type MenuGroup, type MenuItem } from "@/components/admin/menu";
 
+/** Keeps which groups are closed for the next page, which the server draws. */
+function remember(closed: string[]) {
+  document.cookie = `${CLOSED_GROUPS_COOKIE}=${closed.join(".")}; path=/admin; max-age=31536000; samesite=lax`;
+}
+
 /** The arrow keys walk from the search box through the pages it found, and back. */
 function walk(event: KeyboardEvent<HTMLElement>) {
   if (event.key !== "ArrowDown" && event.key !== "ArrowUp") return;
@@ -38,7 +43,7 @@ export function SidebarNav({ groups, closed }: { groups: MenuGroup[]; closed: st
   function toggle(key: string) {
     const next = closedGroups.includes(key) ? closedGroups.filter((other) => other !== key) : [...closedGroups, key];
     setClosedGroups(next);
-    document.cookie = `${CLOSED_GROUPS_COOKIE}=${next.join(".")}; path=/admin; max-age=31536000; samesite=lax`;
+    remember(next);
   }
 
   if (groups.length === 0) return <div className="flex-1" />;
