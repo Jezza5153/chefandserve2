@@ -14,6 +14,7 @@ import { sellerFrom } from "@/lib/company-details";
 import { db } from "@/lib/db/client";
 import { chefs, clients, invoices, notifications, placements } from "@/lib/db/schema";
 import { registerPayment } from "@/lib/domain/invoice-payments";
+import { amsterdamCalendarDayUTC } from "@/lib/dutch-time";
 
 import { useDatabase } from "../_support/db";
 import { makeClient, makeJob, makeUser, signIn } from "../_support/factories";
@@ -38,7 +39,7 @@ function settings(t: TestContext, job: Job, ...on: ("ENABLED" | "SEND")[]) {
 let number = 0;
 async function overdueInvoice(days: number, v: Partial<typeof invoices.$inferInsert> = {}, email: string | null = "hotel@test.invalid") {
   const client = await makeClient({ email });
-  const dueDate = new Date(Date.now() - days * DAY);
+  const dueDate = amsterdamCalendarDayUTC(new Date(Date.now() - days * DAY));
   const [row] = await db
     .insert(invoices)
     .values({

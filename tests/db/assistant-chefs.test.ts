@@ -7,6 +7,7 @@ import { eq } from "drizzle-orm";
 import { db } from "@/lib/db/client";
 import { auditLog, chefAvailability, chefs, chefVacationRequests, notifications, profileChangeRequests, profileSuggestions } from "@/lib/db/schema";
 import { changeChef } from "@/lib/domain/chef-edit";
+import { amsterdamDayKey } from "@/lib/dutch-time";
 
 import { calls, says } from "../../scripts/lib/fake-claude";
 import { useDatabase } from "../_support/db";
@@ -129,7 +130,7 @@ async function waiting() {
   const { chef, client, shift } = await makeJob({ placement: { status: "confirmed" } });
   const user = await makeUser({ kind: "chef" });
   await db.update(chefs).set({ userId: user.id, fullName: "Daniel Test", vakniveau: "commis" }).where(eq(chefs.id, chef.id));
-  const day = shift.startsAt.toISOString().slice(0, 10);
+  const day = amsterdamDayKey(shift.startsAt);
   const [off] = await db.insert(chefVacationRequests).values({ chefId: chef.id, kind: "time_off", startDate: day, endDate: day, note: "Bruiloft" }).returning();
   const [level] = await db.insert(profileChangeRequests).values({ chefId: chef.id, field: "vakniveau", currentValue: "commis", proposedValue: "sous_chef" }).returning();
   const proposals = await db

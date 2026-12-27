@@ -14,6 +14,7 @@ import ClientShiftsPage from "@/app/(client)/client/shifts/page";
 import ClientWeekPage from "@/app/(client)/client/week/page";
 import { db } from "@/lib/db/client";
 import { clientShiftChangeRequests, clientSubmissions, shifts } from "@/lib/db/schema";
+import { amsterdamDayKey } from "@/lib/dutch-time";
 import { env } from "@/lib/env";
 import { site } from "@/lib/site";
 
@@ -46,7 +47,7 @@ async function clientLogin() {
 const list = () => read(ClientShiftsPage());
 const dashboard = () => read(ClientDashboardPage());
 const week = (startsAt: Date) =>
-  read(ClientWeekPage({ searchParams: Promise.resolve({ week: startsAt.toISOString().slice(0, 10) }) }));
+  read(ClientWeekPage({ searchParams: Promise.resolve({ week: amsterdamDayKey(startsAt) }) }));
 const requests = (query: { ok?: string; err?: string } = {}) =>
   read(ClientRequestsPage({ searchParams: Promise.resolve(query) }));
 const hub = (shiftId: string, query: { ok?: string; err?: string } = {}) =>

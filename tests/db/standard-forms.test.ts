@@ -11,6 +11,7 @@ import { formFields, forms, formSections } from "@/lib/db/schema";
 import { submitClientRequest } from "@/lib/domain/client-requests";
 import { getPublishedForm, publicForm } from "@/lib/domain/forms";
 import { requestRoleLabel, roleForShift } from "@/lib/domain/request-role";
+import { addDaysToKey, amsterdamDayKey } from "@/lib/dutch-time";
 
 import { useDatabase } from "../_support/db";
 import { redirectOf, signIn } from "../_support/factories";
@@ -26,7 +27,7 @@ async function seed() {
   await seedForms(db as never);
 }
 const DATE = "fld_cr_date_needed";
-const day = (days: number) => new Date(Date.now() + days * 86_400_000).toISOString().slice(0, 10);
+const day = (days: number) => addDaysToKey(amsterdamDayKey(new Date()), days);
 
 test("the staff request form speaks to a client with u", async () => {
   await seed();
