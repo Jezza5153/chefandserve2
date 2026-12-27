@@ -51,6 +51,7 @@ export type NewShiftStart = {
 export function newShiftForm({ clients, client, usual, said = {}, fields: shown, contact: shownContact, requestId, mail, notes = {}, mayAddClient }: NewShiftStart) {
   const clientShown = client?.id ?? "";
   const mailId = mail?.id;
+  const usualStreet = usual?.location;
 
   async function createShift(_previous: string | null, formData: FormData): Promise<string | null> {
     "use server";
@@ -77,7 +78,7 @@ export function newShiftForm({ clients, client, usual, said = {}, fields: shown,
       }
       if (!said.dressCode && asSent(fields.dressCode) === asSent(shown.dressCode)) fields.dressCode = null;
       if (sameContact(contact, shownContact)) onsiteContact = NOBODY;
-    } else if (usual?.location && fields.location === usual.location && shown.city && fields.city !== shown.city) {
+    } else if (usualStreet && fields.location === usualStreet && shown.city && fields.city !== shown.city) {
       // The street that stood there is in the town that stood there.
       fields.location = null;
     }

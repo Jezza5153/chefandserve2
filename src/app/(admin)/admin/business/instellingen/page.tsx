@@ -57,6 +57,12 @@ const DAGSTART = new Map<string, string>([
 ]);
 const atHour = (hour: number) => `${String(hour).padStart(2, "0")}:00`;
 
+/** A value as the screen says it. */
+const shown = (people: { id: string; name: string | null }[], field: string, value: unknown) =>
+  field === "to"
+    ? String(value).split(",").filter(Boolean).map((id) => people.find((p) => p.id === id)?.name ?? "iemand die weg is").join(", ") || "de eigenaar"
+    : typeof value === "number" ? atHour(value) : String(value);
+
 export default async function BedrijfsinstellingenPage({
   searchParams,
 }: {
@@ -72,16 +78,11 @@ export default async function BedrijfsinstellingenPage({
   const opened = dailyBriefingForm(briefing);
   const people = await officePeople();
   const readers = (await morningReaders(briefing.to)).map(({ id, email }) => (id === session.user.id ? "jij" : people.find((p) => p.id === id)?.name ?? email));
-  /** A value as the screen says it. */
-  const shown = (field: string, value: unknown) =>
-    field === "to"
-      ? String(value).split(",").filter(Boolean).map((id) => people.find((p) => p.id === id)?.name ?? "iemand die weg is").join(", ") || "de eigenaar"
-      : typeof value === "number" ? atHour(value) : String(value);
   const mayAsk = (await hasPermission(session, "assistant", "use")) && (await hasPermission(session, "cockpit", "read"));
   // Changed by somebody else in the meantime: the address names the fields, the values are those of now.
   const others = String(sp.ook ?? "").split(",").flatMap((field) => {
     const label = DAGSTART.get(field);
-    return label ? [`${label} (nu ${shown(field, opened[field as keyof DailyBriefingForm])})`] : [];
+    return label ? [`${label} (nu ${shown(people, field, opened[field as keyof DailyBriefingForm])})`] : [];
   });
   const answer = shownAnswer(ANSWERS, { ok: sp.ok });
 
@@ -133,7 +134,7 @@ export default async function BedrijfsinstellingenPage({
     const res = await setDailyBriefing(form, s.user.id, opened);
     if (!res.ok) {
       return refusedBecause(
-        res.clash.map(({ field, was, now }) => `${DAGSTART.get(field)} (was ${shown(field, was)}, nu ${shown(field, now)})`),
+        res.clash.map(({ field, was, now }) => `${DAGSTART.get(field)} (was ${shown(people, field, was)}, nu ${shown(people, field, now)})`),
       );
     }
     const changed = res.meanwhile.map(({ field }) => field).join(",");
