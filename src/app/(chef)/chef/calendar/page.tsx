@@ -9,9 +9,12 @@ import { revalidatePath } from "next/cache";
 import { eq } from "drizzle-orm";
 
 import { CopyUrlBlock } from "@/components/CopyUrlBlock";
+import { btnClass, btnSecondaryClass } from "@/components/forms/Fields";
+import { SubmitButton } from "@/components/forms/SubmitButton";
 import { db } from "@/lib/db/client";
 import { users } from "@/lib/db/schema";
 import { deriveCalendarToken, newCalendarSecret } from "@/lib/calendar/ics";
+import { DEFAULT_LOCALE } from "@/lib/i18n/locales";
 import { getI18n } from "@/lib/i18n/server";
 import { requireAuth } from "@/lib/permissions";
 
@@ -30,7 +33,7 @@ async function rotateSecret() {
 
 export default async function ChefCalendarPage() {
   const session = await requireAuth("/chef/calendar");
-  const { dict: t } = await getI18n();
+  const { dict: t, locale } = await getI18n();
 
   // Lazy issue
   let [u] = await db
@@ -49,7 +52,8 @@ export default async function ChefCalendarPage() {
 
   const token = deriveCalendarToken({ userId: session.user.id, secret: u.secret! });
   const origin = process.env.NEXT_PUBLIC_APP_URL ?? "https://chefandserve2.vercel.app";
-  const icsUrl = `${origin}/chef/calendar.ics?token=${token}`;
+  // The phone that reads the feed does not know the choice of language, so the link does.
+  const icsUrl = `${origin}/chef/calendar.ics?token=${token}${locale === DEFAULT_LOCALE ? "" : `&lang=${locale}`}`;
 
   return (
     <div>
@@ -62,6 +66,17 @@ export default async function ChefCalendarPage() {
       <p className="mt-4 max-w-prose text-sm leading-relaxed text-ink-700">{t.calendar.intro}</p>
 
       <CopyUrlBlock url={icsUrl} />
+
+      {/* A phone and a Mac open this address in their own calendar and ask to subscribe. */}
+      <p className="mt-4">
+        <a
+          href={icsUrl.replace(/^https?:/, "webcal:")}
+          className={`${btnSecondaryClass} inline-flex min-h-11 items-center border-burgundy/40 text-burgundy`}
+        >
+          {t.calendar.open}
+        </a>
+      </p>
+      <p className="mt-2 max-w-prose text-sm text-ink-700">{t.calendar.openHint}</p>
 
       <section className="mt-8 rounded-lg border border-ink-200 bg-white p-5">
         <h2 className="font-serif text-lg text-ink-900">{t.calendar.howTo}</h2>
@@ -95,12 +110,9 @@ export default async function ChefCalendarPage() {
         <h2 className="font-serif text-base text-ink-900">{t.calendar.leakedTitle}</h2>
         <p className="mt-2 text-sm text-ink-700">{t.calendar.leakedBody}</p>
         <form action={rotateSecret} className="mt-3">
-          <button
-            type="submit"
-            className="rounded-full bg-burgundy px-5 py-2 font-ui text-[11px] font-medium uppercase tracking-[0.18em] text-white hover:bg-burgundy-900"
-          >
+          <SubmitButton busyText={t.common.busy} className={btnClass}>
             {t.calendar.regenerate}
-          </button>
+          </SubmitButton>
         </form>
       </section>
     </div>

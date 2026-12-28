@@ -28,6 +28,7 @@ function randomHex(bytes: number): string {
 }
 
 const CODE_BYTES = 6;        // → 12 hex chars
+const CODE_FORMAT = /^[0-9A-F]{12}$/;
 const TOTAL_CODES = 8;
 const BCRYPT_ROUNDS = 10;
 
@@ -73,6 +74,7 @@ export async function generateAndPersist(userId: string): Promise<string[]> {
 /**
  * Verify + atomically consume a recovery code.
  *
+ *  - Input that cannot be a recovery code is refused without the slow compares.
  *  - Loads all unused codes for the user (typically 8 or fewer rows).
  *  - bcrypt-compares each — bcrypt is intentionally slow so the loop is
  *    bounded by TOTAL_CODES (8).
@@ -87,7 +89,7 @@ export async function verifyAndConsume(
   rawCode: string,
 ): Promise<boolean> {
   const candidate = normalize(rawCode);
-  if (candidate.length === 0) return false;
+  if (!CODE_FORMAT.test(candidate)) return false;
 
   const rows = await db
     .select({ id: userRecoveryCodes.id, codeHash: userRecoveryCodes.codeHash })

@@ -19,7 +19,6 @@ export {
   enqueueIntegrationEvent,
   markFailed,
   markSent,
-  pruneSent,
   retryRow,
   type EnqueueArgs,
   type EnqueueResult,
@@ -33,7 +32,6 @@ export {
   listRecent,
   markAllRead,
   markRead,
-  pruneOld as pruneOldNotifications,
   type CreateNotificationArgs,
   type NotifyUserArgs,
 } from "./notifications";

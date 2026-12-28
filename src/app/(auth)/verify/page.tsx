@@ -1,6 +1,7 @@
 import type { Metadata } from "next";
 import Link from "next/link";
 
+import { CallOffice } from "@/components/CallOffice";
 import { site } from "@/lib/site";
 
 /**
@@ -64,6 +65,10 @@ export default async function VerifyPage({
         >
           ← Probeer een ander e-mailadres
         </Link>
+      </p>
+
+      <p className="mt-6 text-sm text-ink-700">
+        Lukt het niet? <CallOffice />
       </p>
     </div>
   );

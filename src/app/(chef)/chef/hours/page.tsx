@@ -14,6 +14,7 @@
 import { and, desc, eq, gte, inArray } from "drizzle-orm";
 import Link from "next/link";
 
+import { Submitted } from "./Submitted";
 import { HumanStatusBadge } from "@/components/hours/HumanStatusBadge";
 import { TrustTimeline } from "@/components/hours/TrustTimeline";
 import { db } from "@/lib/db/client";
@@ -22,17 +23,17 @@ import {
   clients,
   shiftHours,
   shifts,
+  type ShiftHours,
 } from "@/lib/db/schema";
-import { formatShiftRole } from "@/lib/labels";
+import { approvedAmountsOf, correctedHoursOf } from "@/lib/domain/hours-corrections";
+import { formatDutchDay, getDutchMonthRange } from "@/lib/dutch-time";
 import {
   formatEuro,
-  formatWorkedMinutes,
-  humanNextAction,
   timelineDots,
-  computeChefAmountCents,
 } from "@/lib/hours-labels";
 import { getI18n } from "@/lib/i18n/server";
 import { INTL_TAG, type Locale } from "@/lib/i18n/locales";
+import { roleIn, workedIn } from "@/lib/i18n/in-words";
 import { requireAuth } from "@/lib/permissions";
 
 export const metadata = { title: "Uren" };
@@ -90,10 +91,6 @@ export default async function ChefHoursPage() {
     )
     .orderBy(desc(shifts.startsAt));
 
-  const startOfMonth = new Date();
-  startOfMonth.setDate(1);
-  startOfMonth.setHours(0, 0, 0, 0);
-
   const afgerond = await db
     .select({
       h: shiftHours,
@@ -107,10 +104,17 @@ export default async function ChefHoursPage() {
       and(
         eq(shiftHours.chefId, chef.id),
         inArray(shiftHours.status, ["admin_approved", "exported"]),
-        gte(shifts.startsAt, startOfMonth),
+        gte(shifts.startsAt, getDutchMonthRange().startUtc),
       ),
     )
     .orderBy(desc(shifts.startsAt));
+
+  const corrected = await correctedHoursOf(afgerond.map(({ h }) => h.id), "chefCents");
+
+  const approved = await approvedAmountsOf([...wachtend, ...afgerond].map(({ h }) => h.id));
+
+  // A rate of 0 means that nobody filled it in yet, not that the chef works for nothing.
+  const pay = (h: ShiftHours) => (h.chefRateCents ? formatEuro(approved.get(h.id)!.chefCents) : t.hours.rateUnknown);
 
   return (
     <div>
@@ -123,6 +127,7 @@ export default async function ChefHoursPage() {
       <p className="mt-4 max-w-prose text-sm leading-relaxed text-ink-700">
         {t.hours.intro}
       </p>
+      <Submitted />
 
       {/* Actie nodig */}
       {actieNodig.length > 0 && (
@@ -136,25 +141,25 @@ export default async function ChefHoursPage() {
                 key={h.id}
                 className="rounded-lg border-2 border-burgundy/40 bg-burgundy/5 p-5"
               >
-                <div className="flex items-start justify-between gap-3">
+                <div className="flex flex-wrap items-start justify-between gap-3">
                   <div className="min-w-0">
                     <h3 className="font-serif text-lg text-ink-900">
                       {clientName} ·{" "}
-                      <span className="text-ink-500">{formatShiftRole(shift.roleNeeded)}</span>
+                      <span className="text-ink-500">{roleIn(t, shift.roleNeeded)}</span>
                     </h3>
                     <p className="mt-1 text-sm text-ink-700">
                       {formatShiftDate(shift.startsAt, locale)}
                     </p>
                     <p className="mt-2 text-sm text-ink-900">
-                      {humanNextAction(h.status, "chef")}
+                      {t.hours.nextStep[h.status]}
                     </p>
                   </div>
-                  <HumanStatusBadge status={h.status} />
+                  <HumanStatusBadge status={h.status} label={t.hours.statusWords[h.status]} />
                 </div>
                 <div className="mt-4">
                   <Link
                     href={`/chef/hours/${h.placementId}`}
-                    className="inline-block rounded-full bg-burgundy px-5 py-2 font-ui text-[11px] font-medium uppercase tracking-[0.18em] text-white hover:bg-burgundy-900"
+                    className="inline-flex min-h-11 items-center rounded-full bg-burgundy px-5 py-2 font-ui text-[11px] font-medium uppercase tracking-[0.18em] text-white hover:bg-burgundy-900"
                   >
                     {h.status === "draft" ? t.hours.buttonFill : t.hours.buttonEdit}
                   </Link>
@@ -177,23 +182,24 @@ export default async function ChefHoursPage() {
                 key={h.id}
                 className="rounded-lg border border-ink-200 bg-white p-5"
               >
-                <div className="flex items-start justify-between gap-3">
-                  <div>
+                <div className="flex flex-wrap items-start justify-between gap-3">
+                  <div className="min-w-0">
                     <h3 className="font-serif text-base text-ink-900">
                       {clientName} ·{" "}
-                      <span className="text-ink-500">{formatShiftRole(shift.roleNeeded)}</span>
+                      <span className="text-ink-500">{roleIn(t, shift.roleNeeded)}</span>
                     </h3>
                     <p className="mt-0.5 text-xs text-ink-500">
                       {formatShiftDate(shift.startsAt, locale)} ·{" "}
-                      {formatWorkedMinutes(h.workedMinutes)} ·{" "}
-                      {formatEuro(computeChefAmountCents(h.workedMinutes, h.chefRateCents))}
+                      {workedIn(t, h.workedMinutes)} ·{" "}
+                      {pay(h)}
                     </p>
                   </div>
-                  <HumanStatusBadge status={h.status} />
+                  <HumanStatusBadge status={h.status} label={t.hours.statusWords[h.status]} />
                 </div>
                 <div className="mt-4">
-                  <TrustTimeline steps={timelineDots(h)} />
+                  <TrustTimeline steps={timelineDots(h)} locale={INTL_TAG[locale]} words={t.hours.timeline} />
                 </div>
+                <ViewLink placementId={h.placementId} label={t.hours.buttonView} />
               </li>
             ))}
           </ul>
@@ -207,23 +213,25 @@ export default async function ChefHoursPage() {
             {t.hours.completedThisMonth} ({afgerond.length})
           </h2>
           <ul className="mt-4 space-y-2">
-            {afgerond.map(({ h, shift, clientName }) => (
+            {afgerond.map((row) => ({ ...row, now: corrected.get(row.h.id) })).map(({ h, shift, clientName, now }) => (
               <li
                 key={h.id}
-                className="flex items-center justify-between rounded border border-ink-200 bg-white px-4 py-3"
+                className="flex flex-wrap items-center justify-between gap-2 rounded border border-ink-200 bg-white px-4 py-3"
               >
-                <div>
+                <div className="min-w-0">
                   <p className="font-serif text-sm text-ink-900">
                     {clientName} ·{" "}
-                    <span className="text-ink-500">{formatShiftRole(shift.roleNeeded)}</span>
+                    <span className="text-ink-500">{roleIn(t, shift.roleNeeded)}</span>
                   </p>
                   <p className="text-xs text-ink-500">
                     {formatShiftDate(shift.startsAt, locale)} ·{" "}
-                    {formatWorkedMinutes(h.workedMinutes)} ·{" "}
-                    {formatEuro(computeChefAmountCents(h.workedMinutes, h.chefRateCents))}
+                    {workedIn(t, (now ?? h).workedMinutes)} ·{" "}
+                    {now ? formatEuro(now.chefCents) : pay(h)}
                   </p>
+                  {now ? <p className="text-xs text-ink-900">{t.hours.corrected.list}</p> : null}
+                  <ViewLink placementId={h.placementId} label={t.hours.buttonView} />
                 </div>
-                <HumanStatusBadge status={h.status} />
+                <HumanStatusBadge status={h.status} label={t.hours.statusWords[h.status]} />
               </li>
             ))}
           </ul>
@@ -241,10 +249,18 @@ export default async function ChefHoursPage() {
   );
 }
 
+/** Hours that wait or are done open too, only to read. */
+function ViewLink({ placementId, label }: { placementId: string; label: string }) {
+  return (
+    <Link
+      href={`/chef/hours/${placementId}`}
+      className="inline-flex min-h-11 items-center font-ui text-[11px] font-medium uppercase tracking-[0.18em] text-burgundy hover:underline"
+    >
+      {label}
+    </Link>
+  );
+}
+
 function formatShiftDate(d: Date, locale: Locale): string {
-  return new Date(d).toLocaleDateString(INTL_TAG[locale], {
-    weekday: "long",
-    day: "numeric",
-    month: "long",
-  });
+  return formatDutchDay(d, { weekday: "long", day: "numeric", month: "long" }, INTL_TAG[locale]);
 }

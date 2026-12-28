@@ -4,6 +4,7 @@
 // Creates a scoped test template, generates, asserts, and cleans up fully.
 // Safe to re-run.
 
+import "./lib/test-db.mjs";
 import { config } from "dotenv";
 config({ path: ".env.local" });
 

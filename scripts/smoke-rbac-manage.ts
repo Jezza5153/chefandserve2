@@ -6,6 +6,7 @@
  *   npx tsx scripts/smoke-rbac-manage.ts
  */
 
+import "./lib/test-db.mjs";
 import { config } from "dotenv";
 config({ path: ".env.local" });
 

@@ -2,6 +2,7 @@ import { eq } from "drizzle-orm";
 
 import { db } from "@/lib/db/client";
 import { clients, shifts } from "@/lib/db/schema";
+import { formatDutchDateTime } from "@/lib/dutch-time";
 import { formatShiftRole } from "@/lib/labels";
 import { getShiftTimeline, type TimelineTone } from "@/lib/domain/shift-timeline";
 
@@ -53,8 +54,8 @@ function dot(tone: TimelineTone): string {
 }
 
 function when(d: Date | string): string {
-  return new Date(d).toLocaleString("nl-NL", { weekday: "short", day: "numeric", month: "short", hour: "2-digit", minute: "2-digit", timeZone: "Europe/Amsterdam" });
+  return formatDutchDateTime(d);
 }
 function stamp(d: Date): string {
-  return d.toLocaleString("nl-NL", { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit", timeZone: "Europe/Amsterdam" });
+  return formatDutchDateTime(d, { day: "numeric", month: "short" });
 }

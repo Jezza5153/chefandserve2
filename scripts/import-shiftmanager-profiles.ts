@@ -21,6 +21,7 @@
  * (arrays: empty; scalars: null). Idempotent — a second run is a no-op. Dry-run default,
  * --execute refuses anything but prod.
  */
+import "./lib/ops-db.mjs";
 import { readFileSync } from "node:fs";
 
 import { eq, isNull } from "drizzle-orm";

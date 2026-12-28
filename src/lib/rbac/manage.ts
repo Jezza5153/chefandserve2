@@ -26,6 +26,7 @@ import {
   userRoles,
   users,
 } from "@/lib/db/schema";
+import type { InviteResult } from "@/lib/domain/portal-invites";
 import { effectivePermissionKeys } from "@/lib/permissions";
 import { isSystemPermission } from "@/lib/rbac/catalog";
 import {
@@ -355,12 +356,13 @@ export async function createRole(args: {
 
 /* ---------- C6: create an internal employee (owner + super_admin) --------- */
 
+/** The answer of `inviteInternalStaff`, with whether the welcome mail went out. */
 export async function createEmployee(args: {
   session: Session;
   email: string;
   name: string;
   roleKey: string;
-}): Promise<ManageResult & { userId?: string }> {
+}): Promise<InviteResult> {
   const actor = await actorFromSession(args.session);
   // G1+G3 — guard the role the new hire will receive (owner can't mint a
   // super_admin or a role exceeding their own perms).
@@ -374,12 +376,10 @@ export async function createEmployee(args: {
     throw e;
   }
   const { inviteInternalStaff } = await import("@/lib/domain/portal-invites");
-  const res = await inviteInternalStaff({
+  return inviteInternalStaff({
     email: args.email,
     name: args.name,
     role: args.roleKey,
     actingUserId: args.session.user.id,
   });
-  if (!res.ok) return { ok: false, error: res.error };
-  return { ok: true, userId: res.userId };
 }

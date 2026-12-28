@@ -15,7 +15,7 @@ import { NextResponse } from "next/server";
 
 import { db } from "@/lib/db/client";
 import { webhooksReceived } from "@/lib/db/schema";
-import { processInboundEmail } from "@/lib/domain/inbound";
+import { htmlToText, processInboundEmail } from "@/lib/domain/inbound";
 
 export const dynamic = "force-dynamic";
 export const maxDuration = 30;
@@ -69,7 +69,7 @@ async function fetchReceivedBody(emailId: string): Promise<string | null> {
     if (!res.ok) return null;
     const d = (await res.json()) as Record<string, unknown>;
     const html = str(d.html);
-    return str(d.text) ?? (html ? html.replace(/<[^>]+>/g, " ") : null);
+    return str(d.text) ?? (html ? htmlToText(html) : null);
   } catch {
     return null;
   }
@@ -107,7 +107,7 @@ function extract(payload: unknown): {
   }
 
   const html = str(d.html);
-  const bodyText = str(d.text) ?? str(d.body) ?? (html ? html.replace(/<[^>]+>/g, " ") : null);
+  const bodyText = str(d.text) ?? str(d.body) ?? (html ? htmlToText(html) : null);
   const messageId = str(d.message_id) ?? str(d.messageId) ?? str(d.id) ?? str(root.id);
   return { fromRaw, to, subject: str(d.subject), bodyText, messageId, emailId: str(d.email_id) };
 }

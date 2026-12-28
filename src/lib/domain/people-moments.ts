@@ -14,6 +14,7 @@ import { and, eq, isNull, sql } from "drizzle-orm";
 
 import { db } from "@/lib/db/client";
 import { chefMetricsDaily, chefs } from "@/lib/db/schema";
+import { amsterdamDayKey, daysBetweenKeys } from "@/lib/dutch-time";
 
 export type PeopleMoment = {
   chefId: string;
@@ -27,17 +28,24 @@ export type PeopleMoment = {
 
 const isLeapYear = (y: number) => (y % 4 === 0 && y % 100 !== 0) || y % 400 === 0;
 
-/** Days from `from` (UTC calendar) to the next month/day occurrence.
+/** The day a date ("YYYY-MM-DD") is celebrated in a year.
  *  Feb-29 celebrates Feb-28 in common years (same rule as workers/reminders.ts). */
-function daysUntilNext(month: number, day: number, from: Date): number {
-  const ty = from.getUTCFullYear();
-  const base = Date.UTC(ty, from.getUTCMonth(), from.getUTCDate());
-  for (let y = ty; y <= ty + 1; y++) {
-    const d = month === 2 && day === 29 && !isLeapYear(y) ? 28 : day;
-    const diff = Math.round((Date.UTC(y, month - 1, d) - base) / 864e5);
-    if (diff >= 0) return diff;
-  }
-  return 999;
+function inYear(date: string, year: number): string {
+  const monthDay = date.slice(5) === "02-29" && !isLeapYear(year) ? "02-28" : date.slice(5);
+  return `${year}-${monthDay}`;
+}
+
+/** The next time a date ("YYYY-MM-DD") comes round, from `today` on: how many days, which year. */
+export function nextOccurrence(date: string, today: string): { inDays: number; year: number } {
+  const thisYear = Number(today.slice(0, 4));
+  const year = inYear(date, thisYear) >= today ? thisYear : thisYear + 1;
+  return { inDays: daysBetweenKeys(today, inYear(date, year)), year };
+}
+
+/** Whole years from a date up to and including `today`. */
+export function wholeYearsSince(date: string, today: string): number {
+  const thisYear = Number(today.slice(0, 4));
+  return thisYear - Number(date.slice(0, 4)) - (inYear(date, thisYear) > today ? 1 : 0);
 }
 
 const dayWord = (n: number) => (n === 0 ? "vandaag" : n === 1 ? "morgen" : `over ${n} dagen`);
@@ -58,7 +66,7 @@ export async function getPeopleMomentsDetailed(opts: { windowDays?: number } = {
 
 export async function getPeopleMoments(opts: { windowDays?: number } = {}): Promise<PeopleMoment[]> {
   const windowDays = Math.min(Math.max(opts.windowDays ?? 14, 1), 62);
-  const now = new Date();
+  const today = amsterdamDayKey(new Date());
 
   const [rows, lifeRows] = await Promise.all([
     db
@@ -89,8 +97,7 @@ export async function getPeopleMoments(opts: { windowDays?: number } = {}): Prom
   const out: PeopleMoment[] = [];
   for (const c of rows) {
     if (c.dateOfBirth) {
-      const [, bm, bd] = c.dateOfBirth.split("-").map(Number);
-      const n = daysUntilNext(bm!, bd!, now);
+      const { inDays: n } = nextOccurrence(c.dateOfBirth, today);
       if (n <= windowDays) {
         out.push({
           chefId: c.id,
@@ -101,9 +108,9 @@ export async function getPeopleMoments(opts: { windowDays?: number } = {}): Prom
         });
       }
     }
-    const j = new Date(c.joinedAt);
-    const jn = daysUntilNext(j.getUTCMonth() + 1, j.getUTCDate(), now);
-    const anniversaryYear = now.getUTCFullYear() + (jn > 300 ? 0 : jn === 0 ? 0 : 1) - j.getUTCFullYear();
+    const joined = amsterdamDayKey(c.joinedAt);
+    const { inDays: jn, year } = nextOccurrence(joined, today);
+    const anniversaryYear = year - Number(joined.slice(0, 4));
     // Anniversary bomb guard: a chef whose joinedAt is still the import placeholder would
     // otherwise fire a fake "1 jaar bij ons" — together with every other migrated chef, on
     // the same day. Birthdays and milestones are unaffected.

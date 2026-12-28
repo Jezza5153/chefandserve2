@@ -5,6 +5,7 @@ import { getI18n } from "@/lib/i18n/server";
 import { r2IsConfigured } from "@/lib/r2";
 import { site } from "@/lib/site";
 
+import { formIn } from "./form-in-words";
 import { OnboardingWizard } from "./OnboardingWizard";
 
 export const metadata = { title: "Onboarding", robots: { index: false } };
@@ -12,7 +13,7 @@ export const dynamic = "force-dynamic";
 
 export default async function OnboardingPage() {
   const session = await requireAuth("/chef/onboarding");
-  const { dict: t } = await getI18n();
+  const { dict: t, locale } = await getI18n();
   const chef = await getChefByUserId(session.user.id);
 
   if (!chef) {
@@ -44,10 +45,11 @@ export default async function OnboardingPage() {
 
   return (
     <OnboardingWizard
-      form={form}
+      form={formIn(locale, form)}
       initial={initial}
       submitted={chef.onboardingStatus === "submitted"}
       r2Configured={r2IsConfigured()}
+      locale={locale}
     />
   );
 }

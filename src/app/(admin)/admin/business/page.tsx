@@ -1,19 +1,21 @@
 /**
  * /admin/business — the staffing dashboard (the operator's control room).
  *
- * Owner home screen: bezetting/loonkost overzicht → Vandaag & morgen table →
+ * Owner home screen: bezetting en uurtarief chefs → Vandaag & morgen table →
  * Aandacht-nodig queue (ranked, named, per-row CTA) + Chef spotlight → KPI strip
  * → system footer. Reuses the shipped helpers (roster-format intel, profile-
  * completeness, dashboard-intel ranking) and is honest about missing data.
  *
- * NB: the user-facing name is "Dashboard" (nav + title); the route, the
+ * NB: the user-facing name is "Vandaag" (nav + title); the route, the
  * `cockpit.read` permission and the AI-tool internals deliberately keep the
  * "cockpit" identifier (renaming them is churn with no user benefit).
  */
 
 import Link from "next/link";
 import { redirect } from "next/navigation";
-import { and, desc, eq, gte, inArray, isNull, lt, sql } from "drizzle-orm";
+import type { ReactNode } from "react";
+import { and, desc, eq, gte, inArray, isNotNull, isNull, lt, ne, sql } from "drizzle-orm";
+import { alias } from "drizzle-orm/pg-core";
 
 import { Icon, type IconName } from "@/components/admin/icons";
 import { shiftStatusChip } from "@/components/admin/shiftVisuals";
@@ -28,12 +30,9 @@ import { emergencyModeEnabled, syncEmergencies, listOpenEscalations } from "@/li
 import { db } from "@/lib/db/client";
 import {
   chefAvailability,
-  chefDocuments,
   chefMetricsDaily,
-  chefSubmissions,
   chefs,
   clientChangeRequests,
-  clientSubmissions,
   clients,
   payrollBatches,
   placements,
@@ -53,24 +52,31 @@ import { toCard, type CardType } from "@/lib/domain/dashboard-cards";
 import { AutoRefresh } from "@/components/admin/AutoRefresh";
 import { CommandBar } from "@/components/dashboard/CommandBar";
 import { BenchStrip } from "@/components/dashboard/BenchStrip";
+import { MyReminders } from "@/components/dashboard/MyReminders";
+import { PreparedWork } from "@/components/dashboard/PreparedWork";
 import { ChefCard } from "@/components/ChefCard";
 import { getChefCards, type ChefCardData } from "@/lib/domain/chef-cards";
-import { agendaToday } from "@/lib/ai/read-model/agenda";
+import { countInbox } from "@/lib/domain/conversions";
+import { documentsRunningOut, documentsToCheck, SOON_DAYS } from "@/lib/domain/documents-to-check";
+import { listAgenda } from "@/lib/ai/read-model/agenda";
 import { getPeopleMoments } from "@/lib/domain/people-moments";
 import { getLegacySummary } from "@/lib/domain/legacy-ops";
 import { legacyHistory } from "@/lib/legacy-notes";
 import { createAgendaEvent } from "@/lib/domain/agenda-events";
 import { recordAuditFromRequest } from "@/lib/audit";
-import { aiEnabled } from "@/lib/ai/config";
+import { assistantReady } from "@/lib/ai/read-model/assistant-ready";
 import { snoozeSignal, dismissSignal } from "./_actions";
+import { PLANNING_ANSWERS } from "./answers";
 import { formatShiftRole } from "@/lib/labels";
 import { getProfileCompleteness } from "@/lib/domain/profile-completeness";
 import { getRosterSettings } from "@/lib/domain/user-settings";
 import { getPlatformRollups } from "@/lib/domain/platform-rollups";
-import { getUnbilledHoursByClient } from "@/lib/domain/invoicing";
-import { detectSwing, getPlatformTimeSeries } from "@/lib/domain/reporting";
-import { formatEuro } from "@/lib/hours-labels";
-import { requirePermission } from "@/lib/permissions";
+import { getUnbilledByClient } from "@/lib/domain/invoicing";
+import { formatDutchDay, formatDutchTime, getAmsterdamWeekRange, parseDutchDateTime } from "@/lib/dutch-time";
+import { agreedShift, filledPlaces } from "@/lib/domain/report-definitions";
+import { detectSwing, getPlatformTimeSeries, getUnapprovedHours } from "@/lib/domain/reporting";
+import { approvalRefusedText, formatEuro } from "@/lib/hours-labels";
+import { effectivePermissionKeys, requirePermission } from "@/lib/permissions";
 import { listSavedSearches } from "@/lib/domain/saved-searches";
 import {
   addDaysToKey,
@@ -81,10 +87,13 @@ import {
   type ShiftIntelInput,
 } from "@/lib/roster-format";
 
-export const metadata = { title: "Dashboard" };
+export const metadata = { title: "Vandaag" };
+
+const MONTH = { month: "long", year: "numeric" } as const;
 export const dynamic = "force-dynamic";
 
-const FILLED_STATUSES = ["confirmed", "accepted"] as const;
+// The name report-definitions.ts expects.
+const s = alias(shifts, "s");
 
 export default async function BusinessDashboardPage({
   searchParams,
@@ -99,24 +108,26 @@ export default async function BusinessDashboardPage({
     proposed_no_response: "Wacht op reactie",
   };
   const session = await requirePermission("cockpit", "read");
-  const rosterSettings = await getRosterSettings(session.user.id);
-  const intelSettings = {
-    criticalHours: rosterSettings.criticalHours,
-    labels: rosterSettings.labels,
-  };
+  const rights = await effectivePermissionKeys(session);
+  /** The address for somebody who may open that page, or "": then the text stands there without a link. */
+  const to = (right: string, href: string) => (rights.has(right) ? href : "");
+  const rosterHref = to("roster.read", "/admin/business/roster");
+  const inboxHref = to("inbox.triage", "/admin/business/inbox");
+  const invoicesHref = to("invoices.read", "/admin/business/invoices");
+  const newShiftHref = to("shifts.write", "/admin/business/shifts/new");
+  const papersHref = to("chefs.write", "/admin/business/chefs/documenten");
 
-  // FLYWHEEL: "Belofte" quick-add — verbal reality captured where Maarten already is.
+  // FLYWHEEL: "Belofte" quick-add — verbal reality captured where the owner already is.
   // Same domain function as the assistant's agenda.remember.
   async function quickBelofte(formData: FormData) {
     "use server";
     const s = await requirePermission("planning", "write");
     const title = String(formData.get("title") ?? "").trim().slice(0, 200);
-    if (title.length < 3) redirect("/admin/business");
+    if (title.length < 3) redirect("/admin/business?done=belofte-te-kort");
     const chefId = String(formData.get("chefId") ?? "").trim() || null;
     const day = String(formData.get("date") ?? "").trim();
-    const startsAt = /^\d{4}-\d{2}-\d{2}$/.test(day)
-      ? new Date(amsterdamMidnightUtc(day).getTime() + 9 * 3600e3)
-      : new Date(amsterdamMidnightUtc(amsterdamDayKey(new Date())).getTime() + 9 * 3600e3);
+    const startsAt =
+      parseDutchDateTime(day, "09:00") ?? parseDutchDateTime(amsterdamDayKey(new Date()), "09:00")!;
     const row = await createAgendaEvent({
       type: "internal_reminder",
       startsAt,
@@ -138,9 +149,10 @@ export default async function BusinessDashboardPage({
   const tomorrowKey = addDaysToKey(todayKey, 1);
   const todayStart = amsterdamMidnightUtc(todayKey);
   const horizonEnd = amsterdamMidnightUtc(addDaysToKey(todayKey, 2)); // end of tomorrow
-  const weekFromNow = new Date(now.getTime() + 7 * 864e5);
+  const week = getAmsterdamWeekRange(todayKey);
+  const lastWeek = getAmsterdamWeekRange(addDaysToKey(todayKey, -7));
+  const sameTimeLastWeek = parseDutchDateTime(addDaysToKey(todayKey, -7), formatDutchTime(now))!;
   const weekAgo = new Date(now.getTime() - 7 * 864e5);
-  const twoWeeksAgo = new Date(now.getTime() - 14 * 864e5);
   const fiveDaysAgo = new Date(now.getTime() - 5 * 864e5);
 
   const [
@@ -154,8 +166,7 @@ export default async function BusinessDashboardPage({
     [{ acceptedNotConfirmed }],
     [{ hoursToApprove }],
     [{ hoursKlantTimeout }],
-    [{ newChefSubs }],
-    [{ newClientSubs }],
+    { chefs: newChefSubs, newClients: newClientSubs, portalRequests },
     [{ shiftsThisWeek }],
     [{ shiftsPrevWeek }],
     [{ confirmedThisWeek }],
@@ -165,35 +176,46 @@ export default async function BusinessDashboardPage({
     chefNameRows,
     blockedTodayRows,
     lifetimeRows,
-    expiringDocs,
+    runningOut,
+    toCheck,
     staleContacts,
     roll,
     unbilledList,
     weekSeries,
+    unapprovedHours,
     openEscalations,
     myButtons,
+    rosterSettings,
+    legacySummary,
+    momentRows,
+    agendaItems,
+    signalStates,
+    aiAvailable,
   ] = await Promise.all([
     db
       .select({
-        id: shifts.id,
-        startsAt: shifts.startsAt,
-        endsAt: shifts.endsAt,
-        roleNeeded: shifts.roleNeeded,
-        segment: shifts.segment,
-        status: shifts.status,
-        headcount: shifts.headcount,
-        city: shifts.city,
-        location: shifts.location,
-        clientId: shifts.clientId,
+        id: s.id,
+        startsAt: s.startsAt,
+        endsAt: s.endsAt,
+        roleNeeded: s.roleNeeded,
+        segment: s.segment,
+        status: s.status,
+        headcount: s.headcount,
+        city: s.city,
+        location: s.location,
+        clientId: s.clientId,
         companyName: clients.companyName,
-        chefRateCents: shifts.chefRateCents,
-        clientRateCents: shifts.clientRateCents,
+        chefRateCents: s.chefRateCents,
+        clientRateCents: s.clientRateCents,
+        // The figures count as the reports do; see DEFINITIONS.filled.
+        agreed: sql<boolean>`${agreedShift}`,
+        filled: sql<number>`${filledPlaces}`,
       })
-      .from(shifts)
-      .leftJoin(clients, eq(clients.id, shifts.clientId))
-      .where(and(gte(shifts.startsAt, todayStart), lt(shifts.startsAt, horizonEnd)))
-      .orderBy(shifts.startsAt),
-    // Filled placements (confirmed/accepted) for today+tomorrow — for counts + distinct chefs.
+      .from(s)
+      .leftJoin(clients, eq(clients.id, s.clientId))
+      .where(and(gte(s.startsAt, todayStart), lt(s.startsAt, horizonEnd)))
+      .orderBy(s.startsAt),
+    // Placed chefs for today+tomorrow — for counts + distinct chefs.
     db
       .select({ shiftId: placements.shiftId, chefId: placements.chefId })
       .from(placements)
@@ -202,7 +224,7 @@ export default async function BusinessDashboardPage({
         and(
           gte(shifts.startsAt, todayStart),
           lt(shifts.startsAt, horizonEnd),
-          inArray(placements.status, [...FILLED_STATUSES]),
+          inArray(placements.status, ["accepted", "confirmed", "completed"]),
         ),
       ),
     // Active chefs — completeness columns (small N) for missing-data count + spotlight.
@@ -243,20 +265,25 @@ export default async function BusinessDashboardPage({
       .innerJoin(chefs, eq(chefs.id, profileDataRequests.chefId))
       .where(eq(profileDataRequests.status, "sent"))
       .limit(10),
-    db.select({ closedAt: payrollBatches.createdAt }).from(payrollBatches).orderBy(desc(payrollBatches.createdAt)).limit(1),
+    db
+      .select({ exportedAt: payrollBatches.exportedAt })
+      .from(payrollBatches)
+      .where(and(isNotNull(payrollBatches.exportedAt), ne(payrollBatches.status, "void")))
+      .orderBy(desc(payrollBatches.exportedAt))
+      .limit(1),
     db.select({ openShifts: sql<number>`count(*)::int` }).from(shifts).where(and(eq(shifts.status, "open"), gte(shifts.startsAt, now))),
-    db.select({ proposedAwaiting: sql<number>`count(*)::int` }).from(placements).where(eq(placements.status, "proposed")),
-    db.select({ acceptedNotConfirmed: sql<number>`count(*)::int` }).from(placements).where(eq(placements.status, "accepted")),
+    db.select({ proposedAwaiting: sql<number>`count(*)::int` }).from(placements).innerJoin(shifts, eq(shifts.id, placements.shiftId)).where(and(eq(placements.status, "proposed"), ne(shifts.status, "cancelled"))),
+    db.select({ acceptedNotConfirmed: sql<number>`count(*)::int` }).from(placements).innerJoin(shifts, eq(shifts.id, placements.shiftId)).where(and(eq(placements.status, "accepted"), ne(shifts.status, "cancelled"))),
     db.select({ hoursToApprove: sql<number>`count(*)::int` }).from(shiftHours).where(eq(shiftHours.status, "client_signed")),
     db.select({ hoursKlantTimeout: sql<number>`count(*)::int` }).from(shiftHours).where(and(eq(shiftHours.status, "submitted"), lt(shiftHours.submittedAt, fiveDaysAgo))),
-    db.select({ newChefSubs: sql<number>`count(*)::int` }).from(chefSubmissions).where(and(eq(chefSubmissions.status, "new"), gte(chefSubmissions.createdAt, weekAgo))),
-    db.select({ newClientSubs: sql<number>`count(*)::int` }).from(clientSubmissions).where(and(eq(clientSubmissions.status, "new"), gte(clientSubmissions.createdAt, weekAgo))),
-    db.select({ shiftsThisWeek: sql<number>`count(*)::int` }).from(shifts).where(and(gte(shifts.startsAt, now), lt(shifts.startsAt, weekFromNow))),
-    db.select({ shiftsPrevWeek: sql<number>`count(*)::int` }).from(shifts).where(and(gte(shifts.startsAt, weekAgo), lt(shifts.startsAt, now))),
+    countInbox(weekAgo),
+    db.select({ shiftsThisWeek: sql<number>`count(*)::int` }).from(s).where(and(agreedShift, gte(s.startsAt, week.startUtc), lt(s.startsAt, week.endUtc))),
+    db.select({ shiftsPrevWeek: sql<number>`count(*)::int` }).from(s).where(and(agreedShift, gte(s.startsAt, lastWeek.startUtc), lt(s.startsAt, lastWeek.endUtc))),
     // PR-AUDIT-3: bucket by confirmedAt (when it was confirmed), not createdAt
     // (when the placement row was first created) — else count + WoW arrow skew.
-    db.select({ confirmedThisWeek: sql<number>`count(*)::int` }).from(placements).where(and(eq(placements.status, "confirmed"), gte(placements.confirmedAt, weekAgo))),
-    db.select({ confirmedPrevWeek: sql<number>`count(*)::int` }).from(placements).where(and(eq(placements.status, "confirmed"), gte(placements.confirmedAt, twoWeeksAgo), lt(placements.confirmedAt, weekAgo))),
+    // This week is not over yet, so last week counts up to the same day and time.
+    db.select({ confirmedThisWeek: sql<number>`count(*)::int` }).from(placements).where(and(eq(placements.status, "confirmed"), gte(placements.confirmedAt, week.startUtc))),
+    db.select({ confirmedPrevWeek: sql<number>`count(*)::int` }).from(placements).where(and(eq(placements.status, "confirmed"), gte(placements.confirmedAt, lastWeek.startUtc), lt(placements.confirmedAt, sameTimeLastWeek))),
     db.select({ pendingProfileChanges: sql<number>`count(*)::int` }).from(profileChangeRequests).where(eq(profileChangeRequests.status, "pending")),
     db.select({ pendingClientChanges: sql<number>`count(*)::int` }).from(clientChangeRequests).where(eq(clientChangeRequests.status, "pending")),
     // DASH-PEOPLE: id→name for EVERY non-deleted chef (any status) — placements on the
@@ -276,36 +303,14 @@ export default async function BusinessDashboardPage({
       })
       .from(chefMetricsDaily)
       .groupBy(chefMetricsDaily.chefId),
-    // Compliance horizon: documents (VOG/certificaat/ID) expiring within 30 days.
-    // The document-expiry worker mails at 30d; this is the dashboard mirror so the
-    // deadline is visible where decisions happen, not only in a mailbox.
-    db
-      .select({
-        chefId: chefDocuments.chefId,
-        chefName: chefs.fullName,
-        docType: chefDocuments.type,
-        expiresAt: chefDocuments.expiresAt,
-      })
-      .from(chefDocuments)
-      .innerJoin(chefs, eq(chefs.id, chefDocuments.chefId))
-      .where(
-        and(
-          isNull(chefDocuments.deletedAt),
-          isNull(chefs.deletedAt),
-          sql`${chefDocuments.expiresAt} is not null`,
-          sql`${chefDocuments.expiresAt} >= now()`,
-          sql`${chefDocuments.expiresAt} < now() + interval '30 days'`,
-          sql`${chefDocuments.status} not in ('rejected', 'expired')`,
-        ),
-      )
-      .orderBy(chefDocuments.expiresAt)
-      .limit(5),
+    documentsRunningOut(30),
+    documentsToCheck(),
     // Relationship rot: active chefs nobody has TOUCHED in 21+ days (contact log or,
     // for never-contacted chefs, their join date as the baseline). Chef intimacy is a
     // practice, not a feeling — this is the quiet-Tuesday work list.
     db.execute(sql`
       select c.id, c.full_name as "fullName",
-             extract(day from now() - coalesce(max(cl.created_at), c.joined_at))::int as "daysSilent",
+             (now() AT TIME ZONE 'Europe/Amsterdam')::date - (coalesce(max(cl.created_at), c.joined_at) AT TIME ZONE 'Europe/Amsterdam')::date as "daysSilent",
              count(*) over ()::int as "totalStale"
       from ${chefs} c
       left join contact_logs cl on cl.target_type = 'chef' and cl.target_id = c.id
@@ -318,11 +323,26 @@ export default async function BusinessDashboardPage({
     // Previously 5 sequential awaits AFTER this block — each its own neon-http round trip,
     // serialized for no reason. ~100-150ms off every render by riding the same Promise.all.
     getPlatformRollups(),
-    getUnbilledHoursByClient(),
+    getUnbilledByClient(),
     getPlatformTimeSeries({ bucket: "week" }),
+    getUnapprovedHours(),
     listOpenEscalations(),
     listSavedSearches(session.user.id, "chef_search"),
+    getRosterSettings(session.user.id),
+    getLegacySummary(),
+    // People moments — same domain function as chefs.momenten (AI) and the briefing.
+    getPeopleMoments(),
+    // FLYWHEEL: today's agenda (intakes, opvolgingen, beloftes) — the same read-model the
+    // assistant's agenda.vandaag uses, so chat and dashboard can never disagree.
+    listAgenda(),
+    loadSignalStates(session.user.id),
+    // Command bar only when the assistant is there for this person.
+    assistantReady(),
   ]);
+  const intelSettings = {
+    criticalHours: rosterSettings.criticalHours,
+    labels: rosterSettings.labels,
+  };
   const activeChefs = activeChefRows.length;
 
   const unbilledCents = unbilledList.reduce((sum, u) => sum + u.totalCents, 0);
@@ -373,7 +393,7 @@ export default async function BusinessDashboardPage({
     chefNamesByShift.get(pl.shiftId)!.push({ id: pl.chefId, name: nm });
   }
 
-  // The bench: who can Maarten CALL today? Active chefs minus everyone already placed
+  // The bench: who can the owner CALL today? Active chefs minus everyone already placed
   // today minus explicit availability blocks. "No row = available" means this can only
   // exclude a real block — an empty chef_availability table simply excludes nobody.
   const workingToday = chefsByDay.get(todayKey) ?? new Set<string>();
@@ -402,10 +422,8 @@ export default async function BusinessDashboardPage({
         a.fullName.localeCompare(b.fullName),
     );
 
-  // People moments — same domain function as chefs.momenten (AI) and the briefing.
   const momentIcon: Record<string, "gift" | "award" | "star"> = { birthday: "gift", anniversary: "award", milestone: "star" };
-  const legacySummary = await getLegacySummary();
-  const peopleMoments = (await getPeopleMoments()).map((m) => ({
+  const peopleMoments = momentRows.map((m) => ({
     chefId: m.chefId,
     name: m.name,
     label: m.label,
@@ -421,9 +439,6 @@ export default async function BusinessDashboardPage({
     ...peopleMoments.map((m) => m.chefId),
   ];
   const chefCards = await getChefCards(cardIds);
-  // FLYWHEEL: today's agenda (intakes, opvolgingen, beloftes) — the same read-model the
-  // assistant's agenda.vandaag uses, so chat and dashboard can never disagree.
-  const agendaItems = await agendaToday();
 
   // Bestand-samenstelling: "hoeveel sous-chefs heb ik eigenlijk" at a glance (Q2).
   const niveauCounts = new Map<string, number>();
@@ -447,7 +462,8 @@ export default async function BusinessDashboardPage({
     let rateMissing = 0;
     const clientSet = new Set<string>();
     for (const s of dayShifts) {
-      const cnt = Math.min(countByShift.get(s.id) ?? 0, s.headcount);
+      if (!s.agreed) continue;
+      const cnt = s.filled;
       slots += s.headcount;
       filled += cnt;
       clientSet.add(s.clientId);
@@ -455,7 +471,7 @@ export default async function BusinessDashboardPage({
         const hours = (new Date(s.endsAt).getTime() - new Date(s.startsAt).getTime()) / 3_600_000;
         loonCents += cnt * s.chefRateCents * hours;
       } else if (cnt > 0) {
-        // PR-AUDIT-9: a filled slot with no chefRateCents → loonkost undercounts.
+        // PR-AUDIT-9: a filled slot with no chefRateCents → the chef rate total undercounts.
         rateMissing += 1;
       }
     }
@@ -514,8 +530,11 @@ export default async function BusinessDashboardPage({
       kind,
       tone: kind === "critical_shift" ? "red" : "amber",
       icon: "alert-triangle",
-      title: `${s.companyName ?? "Onbekende klant"} · ${dayLabel} ${hhmm(s.startsAt)}`,
-      detail: open > 0 ? `mist ${open} chef${open === 1 ? "" : "s"} · ${cnt}/${s.headcount} bemand` : `${cnt}/${s.headcount} bemand`,
+      title: `${s.companyName ?? "Onbekende klant"} · ${dayLabel} ${formatDutchTime(s.startsAt)}`,
+      // The same count as the roster above it, and next to it who said yes but is not confirmed yet.
+      detail: [open > 0 && `mist ${open} ${plural(open, "chef", "chefs")}`, `${s.filled}/${s.headcount} bevestigd`, cnt > s.filled && `${cnt - s.filled} zei ja`]
+        .filter(Boolean)
+        .join(" · "),
       // DASH-2a: open the "Vul deze dienst" drawer in place (search-param driven) instead of a page jump.
       href: `/admin/business?drawer=open-shift&shiftId=${s.id}`,
       cta: "Vul deze dienst",
@@ -531,16 +550,22 @@ export default async function BusinessDashboardPage({
     items.push({ kind: "hours_to_approve", tone: "amber", icon: "clock", title: `${hoursToApprove} ${plural(hoursToApprove, "urenbriefje", "urenbriefjes")} te keuren`, detail: "klant heeft getekend", href: "/admin/business?drawer=queue&kind=hours_to_approve", cta: "Keur uren", signalKey: "hours_to_approve", fingerprint: String(hoursToApprove) });
   const pendingChanges = pendingProfileChanges + pendingClientChanges;
   if (pendingChanges > 0)
-    items.push({ kind: "change_request", tone: "blue", icon: "info", title: `${pendingChanges} ${plural(pendingChanges, "profielupdate wacht", "profielupdates wachten")}`, detail: "wijzigingsverzoeken ter beoordeling", href: pendingProfileChanges >= pendingClientChanges ? "/admin/business/chefs" : "/admin/business/clients", cta: "Bekijken", signalKey: "change_request", fingerprint: String(pendingChanges) });
-  const inboxCount = newChefSubs + newClientSubs;
+    items.push({ kind: "change_request", tone: "blue", icon: "info", title: `${pendingChanges} ${plural(pendingChanges, "profielupdate wacht", "profielupdates wachten")}`, detail: "wijzigingsverzoeken ter beoordeling", href: pendingProfileChanges >= pendingClientChanges ? to("chefs.read", "/admin/business/chefs") : to("clients.write", "/admin/business/clients"), cta: "Bekijken", signalKey: "change_request", fingerprint: String(pendingChanges) });
+  const inboxCount = newChefSubs + newClientSubs + portalRequests;
+  const inboxParts = [
+    `${newChefSubs} chef`,
+    `${newClientSubs} nieuwe klant`,
+    ...(portalRequests > 0 ? [`${portalRequests} van bestaande klanten`] : []),
+  ].join(" · ");
   if (inboxCount > 0)
-    items.push({ kind: "inbox", tone: "blue", icon: "inbox", title: `${inboxCount} nieuwe ${plural(inboxCount, "aanmelding", "aanmeldingen")}`, detail: `${newChefSubs} chef · ${newClientSubs} klant`, href: "/admin/business/inbox", cta: "Open inbox", signalKey: "inbox", fingerprint: String(inboxCount) });
+    items.push({ kind: "inbox", tone: "blue", icon: "inbox", title: `${inboxCount} ${plural(inboxCount, "aanmelding of aanvraag", "aanmeldingen en aanvragen")} in de inbox`, detail: inboxParts, href: inboxHref, cta: "Open inbox", signalKey: "inbox", fingerprint: String(inboxCount) });
   if (missingDataCount > 0)
-    items.push({ kind: "missing_data", tone: "amber", icon: "user-round", title: `${missingDataCount} chef-${plural(missingDataCount, "profiel", "profielen")} onvolledig`, detail: "postcode of tarief ontbreekt", href: "/admin/business/chefs?data=incomplete", cta: "Aanvullen", signalKey: "missing_data", fingerprint: String(missingDataCount) });
-  if (expiringDocs.length > 0) {
-    const first = expiringDocs[0]!;
-    const firstDate = first.expiresAt ? new Date(first.expiresAt).toLocaleDateString("nl-NL", { day: "numeric", month: "short", timeZone: "Europe/Amsterdam" }) : "";
-    items.push({ kind: "doc_expiring", tone: "amber", icon: "clock", title: `${expiringDocs.length} ${plural(expiringDocs.length, "document verloopt", "documenten verlopen")} binnen 30 dagen`, detail: `eerste: ${first.chefName} (${firstDate})`, href: `/admin/business/chefs/${first.chefId}`, cta: "Bekijk", signalKey: "doc_expiring", fingerprint: `${expiringDocs.length}:${first.chefId}` });
+    items.push({ kind: "missing_data", tone: "amber", icon: "user-round", title: `${missingDataCount} chef-${plural(missingDataCount, "profiel", "profielen")} onvolledig`, detail: "postcode of tarief ontbreekt", href: to("chefs.read", "/admin/business/chefs?data=incomplete"), cta: "Aanvullen", signalKey: "missing_data", fingerprint: String(missingDataCount) });
+  // On its last day a document still counts.
+  const expiring = runningOut.filter((doc) => doc.daysLeft >= 0);
+  if (expiring.length > 0) {
+    const first = expiring[0]!;
+    items.push({ kind: "doc_expiring", tone: "amber", icon: "clock", title: `${expiring.length} ${plural(expiring.length, "document verloopt", "documenten verlopen")} binnen 30 dagen`, detail: `eerste: ${first.chef} (${formatDutchDay(first.lastDay, { day: "numeric", month: "short" })})`, href: papersHref, cta: "Bekijk", signalKey: "doc_expiring", fingerprint: `${expiring.length}:${first.chefId}` });
   }
   {
     const stale = (Array.isArray(staleContacts) ? staleContacts : (staleContacts as { rows?: unknown[] }).rows ?? []) as { id: string; fullName: string; daysSilent: number; totalStale: number }[];
@@ -549,7 +574,7 @@ export default async function BusinessDashboardPage({
       // Honest count (window over the FULL stale set, not the LIMIT-3 sample), framed
       // as today's doable bite — a 200-strong backlog must not become a guilt banner.
       const total = worst.totalStale ?? stale.length;
-      items.push({ kind: "chef_contact_stale", tone: "blue", icon: "user-round", title: `${total} ${plural(total, "chef", "chefs")} 3+ weken niet gesproken — bel er vandaag ${Math.min(3, total)}`, detail: `stilste: ${worst.fullName} (${worst.daysSilent} dagen)`, href: `/admin/business/chefs/${worst.id}`, cta: "Bel of app", signalKey: "chef_contact_stale", fingerprint: `${total}:${worst.id}` });
+      items.push({ kind: "chef_contact_stale", tone: "blue", icon: "user-round", title: `${total} ${plural(total, "chef", "chefs")} 3+ weken niet gesproken — bel er vandaag ${Math.min(3, total)}`, detail: `stilste: ${worst.fullName} (${worst.daysSilent} dagen)`, href: to("chefs.write", `/admin/business/chefs/${worst.id}`), cta: "Bel of app", signalKey: "chef_contact_stale", fingerprint: `${total}:${worst.id}` });
     }
   }
 
@@ -563,7 +588,7 @@ export default async function BusinessDashboardPage({
         kind: "emergency",
         tone: "red",
         icon: "alert-triangle",
-        title: `Spoed — ${e.companyName ?? "Onbekende klant"} · ${hhmm(e.shiftStartsAt)}`,
+        title: `Spoed — ${e.companyName ?? "Onbekende klant"} · ${formatDutchTime(e.shiftStartsAt)}`,
         detail: e.reason,
         href: `/admin/business?drawer=emergency&escalationId=${e.id}`,
         cta: "Open",
@@ -577,9 +602,6 @@ export default async function BusinessDashboardPage({
   // auto-reappears the moment its fingerprint changes). `ranked` is the live, non-hidden
   // set, so every downstream count reflects what actually needs attention now.
   const rankedAll = rankAttentionItems(items);
-  const signalStates = await loadSignalStates(session.user.id);
-  // B3: the owner's own pinned chef-searches → quick-action buttons on the toolbar.
-
   const ranked = rankedAll.filter((it) => !isSignalHidden(signalStates.get(it.signalKey ?? ""), it.fingerprint, now));
   const visible = ranked.slice(0, 6);
 
@@ -598,19 +620,15 @@ export default async function BusinessDashboardPage({
     sev.bevestigen && `${sev.bevestigen} te bevestigen`,
     sev.uren && `${sev.uren} uren`,
   ].filter(Boolean).join(" · ");
-  const fixFirstHref = ranked[0]?.href;
-  const lastUpdated = now.toLocaleTimeString("nl-NL", { hour: "2-digit", minute: "2-digit", timeZone: "Europe/Amsterdam" });
-  // Command bar only when the assistant is actually available (dashboard viewers are
-  // owner/super_admin, so the role half of `showAssistant` is already satisfied).
-  const aiAvailable = aiEnabled();
+  const fixFirstHref = ranked.find((r) => r.href)?.href;
+  const lastUpdated = formatDutchTime(now);
 
   // DASH-6a: revenue-at-risk — unfilled slots today+tomorrow × client rate × hours.
   // Honest: only counts shifts with a known client rate (rateless ones can't be valued).
   let revenueAtRiskCents = 0;
   let unfilledShiftCount = 0;
   for (const s of horizonShifts) {
-    const cntFilled = Math.min(countByShift.get(s.id) ?? 0, s.headcount);
-    const openSlots = Math.max(s.headcount - cntFilled, 0);
+    const openSlots = s.agreed ? s.headcount - s.filled : 0;
     if (openSlots > 0) {
       unfilledShiftCount += 1;
       if (s.clientRateCents) {
@@ -622,13 +640,13 @@ export default async function BusinessDashboardPage({
   // The most urgent unfilled shift to send "Vul nu" at (its fill drawer); else the roster.
   const topOpenShiftHref =
     ranked.find((r) => r.kind === "critical_shift" || r.kind === "open_shift" || r.kind === "underfilled_shift")?.href ??
-    "/admin/business/roster";
+    rosterHref;
 
   /* ---- header bits ---- */
   const roles = session.user.roles;
   const roleLabel = roles.includes("owner") ? "Eigenaar" : roles.includes("super_admin") ? "Beheerder" : "Team";
   const firstName = session.user.name?.split(" ")[0];
-  const dateLabel = cap(now.toLocaleDateString("nl-NL", { weekday: "long", day: "numeric", month: "long", year: "numeric", timeZone: "Europe/Amsterdam" }));
+  const dateLabel = cap(formatDutchDay(now, { weekday: "long", day: "numeric", month: "long", year: "numeric" }));
   const subtitle =
     tomorrowAttention > 0
       ? `Morgen ${plural(tomorrowAttention, "vraagt", "vragen")} ${tomorrowAttention} ${plural(tomorrowAttention, "dienst", "diensten")} aandacht.`
@@ -636,6 +654,8 @@ export default async function BusinessDashboardPage({
         ? `${ranked.length} ${plural(ranked.length, "ding vraagt", "dingen vragen")} je aandacht.`
         : "Alles loopt. Bekijk het rooster of de openstaande acties.";
 
+  const longestWait = Math.max(0, ...toCheck.map((doc) => doc.waiting));
+  const soonAtWork = new Set(toCheck.filter((doc) => doc.nextShift).map((doc) => doc.chefId)).size;
   const shiftsDelta = weekDelta(shiftsThisWeek, shiftsPrevWeek);
   const confirmedDelta = weekDelta(confirmedThisWeek, confirmedPrevWeek);
 
@@ -686,14 +706,14 @@ export default async function BusinessDashboardPage({
 
         {/* Action toolbar */}
         <div className="mt-5 flex flex-wrap gap-2">
-          <SpoedLink />
-          <ToolbarLink href="/admin/business/shifts/new" icon="plus-circle" label="Nieuwe shift" primary />
-          <ToolbarLink href="/admin/business/templates" icon="copy" label="Shift kopiëren" />
-          <ToolbarLink href="/admin/business/chefs" icon="search" label="Chef zoeken" />
-          <ToolbarLink href="/admin/business/inbox" icon="message" label="Berichten" />
-          <ToolbarLink href="/admin/business/payroll" icon="upload" label="Exporteren" />
-          {/* B3: Maarten's own pinned chef-searches (saved on /chefs via "Bewaar als knop"). */}
-          {myButtons.map((b) => (
+          <SpoedLink href={to("shifts.write", "/admin/business/spoed")} />
+          <ToolbarLink href={newShiftHref} icon="plus-circle" label="Nieuwe shift" primary />
+          <ToolbarLink href={to("templates.write", "/admin/business/templates")} icon="copy" label="Shift kopiëren" />
+          <ToolbarLink href={to("chefs.read", "/admin/business/chefs")} icon="search" label="Chef zoeken" />
+          <ToolbarLink href={inboxHref} icon="message" label="Berichten" />
+          <ToolbarLink href={to("payroll.read", "/admin/business/payroll")} icon="upload" label="Exporteren" />
+          {/* B3: the owner's own pinned chef-searches (saved on /chefs via "Bewaar als knop"). */}
+          {rights.has("chefs.read") && myButtons.map((b) => (
             <Link
               key={b.id}
               href={`/admin/business/chefs${b.query ? `?${b.query}` : ""}`}
@@ -746,20 +766,22 @@ export default async function BusinessDashboardPage({
         {/* Keep the rail + banner quietly current; strip the ?done= toast after ~6s. */}
         <AutoRefresh seconds={60} clearParam="done" />
 
-        {/* Rooster overzicht — bezetting / loonkost. Collapses when there are no
+        {/* Rooster overzicht — bezetting / uurtarief chefs. Collapses when there are no
             shifts in the window: two €0/0%-cards as the first content block train
             the eye to skip the page; the DayTable empty state carries the CTA. */}
         {horizonShifts.length > 0 && (
           <section className="mt-6">
             <div className="flex items-baseline justify-between">
               <h2 className="font-serif text-xl text-ink-900">Rooster overzicht</h2>
-              <Link href="/admin/business/roster" className="flex items-center gap-1 font-ui text-[12px] font-medium text-burgundy hover:underline">
-                Bekijk volledig rooster <Icon name="arrow-right" className="h-3.5 w-3.5" />
-              </Link>
+              {rosterHref && (
+                <Link href={rosterHref} className="flex items-center gap-1 font-ui text-[12px] font-medium text-burgundy hover:underline">
+                  Bekijk volledig rooster <Icon name="arrow-right" className="h-3.5 w-3.5" />
+                </Link>
+              )}
             </div>
             <div className="mt-4 grid gap-4 md:grid-cols-2">
-              <BezettingCard label="Vandaag" date={cap(now.toLocaleDateString("nl-NL", { weekday: "long", day: "numeric", month: "long", timeZone: "Europe/Amsterdam" }))} accent metrics={todayMetrics} href="/admin/business/roster" cta="Bekijk vandaag" />
-              <BezettingCard label="Morgen" date={cap(new Date(now.getTime() + 864e5).toLocaleDateString("nl-NL", { weekday: "long", day: "numeric", month: "long", timeZone: "Europe/Amsterdam" }))} metrics={tomorrowMetrics} href="/admin/business/roster" cta="Bekijk morgen" />
+              <BezettingCard label="Vandaag" date={cap(formatDutchDay(todayKey, { weekday: "long", day: "numeric", month: "long" }))} accent metrics={todayMetrics} href={rosterHref} cta="Bekijk vandaag" />
+              <BezettingCard label="Morgen" date={cap(formatDutchDay(tomorrowKey, { weekday: "long", day: "numeric", month: "long" }))} metrics={tomorrowMetrics} href={rosterHref} cta="Bekijk morgen" />
             </div>
           </section>
         )}
@@ -770,21 +792,25 @@ export default async function BusinessDashboardPage({
             <div className="px-5 pt-4 pb-2">
               <h2 className="font-serif text-xl text-ink-900">Vandaag &amp; morgen</h2>
             </div>
-            <DayTable title={`Vandaag · ${cap(now.toLocaleDateString("nl-NL", { weekday: "long", day: "numeric", month: "long", timeZone: "Europe/Amsterdam" }))}`} accent shifts={todayShifts} countByShift={countByShift} namesByShift={chefNamesByShift} cards={chefCards} />
-            <DayTable title={`Morgen · ${cap(new Date(now.getTime() + 864e5).toLocaleDateString("nl-NL", { weekday: "long", day: "numeric", month: "long", timeZone: "Europe/Amsterdam" }))}`} shifts={tomorrowShifts} countByShift={countByShift} namesByShift={chefNamesByShift} cards={chefCards} />
+            <DayTable title={`Vandaag · ${cap(formatDutchDay(todayKey, { weekday: "long", day: "numeric", month: "long" }))}`} accent shifts={todayShifts} namesByShift={chefNamesByShift} cards={chefCards} rights={rights} />
+            <DayTable title={`Morgen · ${cap(formatDutchDay(tomorrowKey, { weekday: "long", day: "numeric", month: "long" }))}`} shifts={tomorrowShifts} namesByShift={chefNamesByShift} cards={chefCards} rights={rights} />
             {horizonShifts.length === 0 && (
               <div className="px-5 py-10 text-center">
                 <p className="font-serif text-lg text-ink-900">Geen diensten vandaag of morgen</p>
-                <p className="mt-1 text-sm text-ink-500">Maak een shift aan of verwerk een aanvraag uit de inbox.</p>
+                {(newShiftHref || inboxHref) && (
+                  <p className="mt-1 text-sm text-ink-500">Maak een shift aan of verwerk een aanvraag uit de inbox.</p>
+                )}
                 <div className="mt-4 flex justify-center gap-2">
-                  <Link href="/admin/business/shifts/new" className="rounded-full bg-burgundy px-4 py-2 font-ui text-[11px] font-medium uppercase tracking-[0.14em] text-white hover:bg-burgundy-900">Nieuwe shift</Link>
-                  <Link href="/admin/business/inbox" className="rounded-full border border-ink-200 px-4 py-2 font-ui text-[11px] font-medium uppercase tracking-[0.14em] text-ink-700 hover:border-burgundy hover:text-burgundy">Open inbox</Link>
+                  {newShiftHref && <Link href={newShiftHref} className="rounded-full bg-burgundy px-4 py-2 font-ui text-[11px] font-medium uppercase tracking-[0.14em] text-white hover:bg-burgundy-900">Nieuwe shift</Link>}
+                  {inboxHref && <Link href={inboxHref} className="rounded-full border border-ink-200 px-4 py-2 font-ui text-[11px] font-medium uppercase tracking-[0.14em] text-ink-700 hover:border-burgundy hover:text-burgundy">Open inbox</Link>}
                 </div>
               </div>
             )}
-            <Link href="/admin/business/roster" className="flex items-center gap-1 px-5 py-3 font-ui text-[12px] font-medium text-burgundy hover:underline">
-              Naar volledig rooster <Icon name="arrow-right" className="h-3.5 w-3.5" />
-            </Link>
+            {rosterHref && (
+              <Link href={rosterHref} className="flex items-center gap-1 px-5 py-3 font-ui text-[12px] font-medium text-burgundy hover:underline">
+                Naar volledig rooster <Icon name="arrow-right" className="h-3.5 w-3.5" />
+              </Link>
+            )}
           </section>
 
           {/* Right rail */}
@@ -810,12 +836,14 @@ export default async function BusinessDashboardPage({
                       <li>· {tomorrowShifts.length} {plural(tomorrowShifts.length, "dienst", "diensten")} morgen</li>
                     </ul>
                   )}
-                  <Link
-                    href="/admin/business/roster"
-                    className="mt-2 inline-block font-ui text-[11px] uppercase tracking-[0.14em] text-burgundy hover:underline"
-                  >
-                    Bekijk het rooster →
-                  </Link>
+                  {rosterHref && (
+                    <Link
+                      href={rosterHref}
+                      className="mt-2 inline-block font-ui text-[11px] uppercase tracking-[0.14em] text-burgundy hover:underline"
+                    >
+                      Bekijk het rooster →
+                    </Link>
+                  )}
                 </div>
               ) : (
                 <div className="mt-3 divide-y divide-ink-100">
@@ -824,8 +852,8 @@ export default async function BusinessDashboardPage({
                   ))}
                 </div>
               )}
-              {ranked.length > visible.length && (
-                <Link href="/admin/business/roster" className="mt-3 inline-block font-ui text-[11px] uppercase tracking-[0.16em] text-burgundy hover:underline">
+              {ranked.length > visible.length && rosterHref && (
+                <Link href={rosterHref} className="mt-3 inline-block font-ui text-[11px] uppercase tracking-[0.16em] text-burgundy hover:underline">
                   Bekijk alles ({ranked.length}) →
                 </Link>
               )}
@@ -834,13 +862,22 @@ export default async function BusinessDashboardPage({
             {/* DASH-PEOPLE: the call list — who is NOT working today. Directly under the
                 queue on purpose: with a 200+ real roster, queue → bellen is the panic
                 path; the agenda (and its form) moved one card down. */}
-            <BenchStrip rows={benchRows} cards={chefCards} />
+            <BenchStrip rows={benchRows} cards={chefCards} mayOpenList={rights.has("chefs.read")} mayOpenChef={rights.has("chefs.write")} />
+            <PreparedWork
+              userId={session.user.id}
+              rights={rights}
+              page="/admin/business"
+              alreadyShown={rankedAll.flatMap((it) => it.signalKey ?? [])}
+            />
+            <MyReminders userId={session.user.id} page="/admin/business" />
 
             {/* FLYWHEEL: today's commitments — intakes, opvolgingen, beloftes. */}
             <section className="rounded-xl border border-ink-200 bg-white p-5">
               <div className="flex items-baseline justify-between gap-2">
                 <h2 className="font-serif text-lg text-ink-900">Vandaag op de agenda</h2>
-                <Link href="/admin/planning" className="font-ui text-[11px] text-burgundy hover:underline">Planning</Link>
+                {rights.has("planning.read") && (
+                  <Link href="/admin/planning" className="font-ui text-[11px] text-burgundy hover:underline">Planning</Link>
+                )}
               </div>
               {agendaItems.length === 0 ? (
                 <p className="mt-2 text-sm text-ink-500">Geen afspraken of beloftes vandaag.</p>
@@ -861,29 +898,31 @@ export default async function BusinessDashboardPage({
                   ))}
                 </ul>
               )}
-              <form action={quickBelofte} className="mt-3 border-t border-ink-100 pt-3">
-                <p className="font-ui text-[10px] uppercase tracking-[0.15em] text-ink-500">Belofte vastleggen</p>
-                <input
-                  name="title"
-                  required
-                  minLength={3}
-                  maxLength={200}
-                  placeholder='bijv. "Daniel vrijdag vrij houden"'
-                  className="mt-1.5 w-full rounded border border-ink-200 bg-white px-2.5 py-1.5 text-sm placeholder-ink-400 focus:border-burgundy focus:outline-none"
-                />
-                <div className="mt-2 flex items-center gap-2">
-                  <input type="date" name="date" defaultValue={todayKey} className="rounded border border-ink-200 bg-white px-2 py-1.5 text-xs text-ink-700" />
-                  <select name="chefId" defaultValue="" className="min-w-0 flex-1 rounded border border-ink-200 bg-white px-2 py-1.5 text-xs text-ink-700">
-                    <option value="">— geen chef —</option>
-                    {activeChefRows.map((c) => (
-                      <option key={c.id} value={c.id}>{c.fullName}</option>
-                    ))}
-                  </select>
-                  <button type="submit" className="rounded-full bg-burgundy px-3 py-1.5 font-ui text-[10px] font-semibold uppercase tracking-[0.12em] text-white hover:bg-burgundy-900">
-                    Vastleggen
-                  </button>
-                </div>
-              </form>
+              {rights.has("planning.write") && (
+                <form action={quickBelofte} className="mt-3 border-t border-ink-100 pt-3">
+                  <p className="font-ui text-[10px] uppercase tracking-[0.15em] text-ink-500">Belofte vastleggen</p>
+                  <input
+                    name="title"
+                    required
+                    minLength={3}
+                    maxLength={200}
+                    placeholder='bijv. "Daniel vrijdag vrij houden"'
+                    className="mt-1.5 w-full rounded border border-ink-200 bg-white px-2.5 py-1.5 text-sm placeholder-ink-400 focus:border-burgundy focus:outline-none"
+                  />
+                  <div className="mt-2 flex items-center gap-2">
+                    <input type="date" name="date" defaultValue={todayKey} className="rounded border border-ink-200 bg-white px-2 py-1.5 text-xs text-ink-700" />
+                    <select name="chefId" defaultValue="" className="min-w-0 flex-1 rounded border border-ink-200 bg-white px-2 py-1.5 text-xs text-ink-700">
+                      <option value="">— geen chef —</option>
+                      {activeChefRows.map((c) => (
+                        <option key={c.id} value={c.id}>{c.fullName}</option>
+                      ))}
+                    </select>
+                    <button type="submit" className="rounded-full bg-burgundy px-3 py-1.5 font-ui text-[10px] font-semibold uppercase tracking-[0.12em] text-white hover:bg-burgundy-900">
+                      Vastleggen
+                    </button>
+                  </div>
+                </form>
+              )}
             </section>
 
             {/* DASH-PEOPLE: birthdays, jubilea, milestones — the boss who remembers. */}
@@ -892,7 +931,7 @@ export default async function BusinessDashboardPage({
                 <h2 className="font-serif text-lg text-ink-900">Deze week bij je chefs</h2>
                 <div className="mt-3 space-y-3">
                   {peopleMoments.slice(0, 6).map((m) => (
-                    <Link key={`${m.chefId}:${m.label}`} href={`/admin/business/chefs/${m.chefId}`} className="flex items-center gap-3 hover:opacity-80">
+                    <MayLink key={`${m.chefId}:${m.label}`} href={to("chefs.write", `/admin/business/chefs/${m.chefId}`)} className="flex items-center gap-3" hover="hover:opacity-80">
                       <span className="grid h-9 w-9 shrink-0 place-items-center rounded-full bg-burgundy/10 text-burgundy">
                         <Icon name={m.icon} className="h-4 w-4" />
                       </span>
@@ -900,7 +939,7 @@ export default async function BusinessDashboardPage({
                         <p className="truncate text-sm text-ink-900">{m.name}</p>
                         <p className="truncate text-xs text-ink-500">{m.label} · {m.sub}</p>
                       </div>
-                    </Link>
+                    </MayLink>
                   ))}
                 </div>
               </section>
@@ -915,24 +954,28 @@ export default async function BusinessDashboardPage({
             spoed-flag, so 0 reads as "nobody can help" over a 200-strong roster. */}
         <div className="mt-5 grid grid-cols-2 gap-4 md:grid-cols-3 xl:grid-cols-6">
           {(shiftsThisWeek > 0 || openShifts > 0) && (
-            <OpsCard icon="calendar" label="Diensten · deze week" value={shiftsThisWeek} href="/admin/planning" cta="Naar planning"
+            <OpsCard icon="calendar" label="Diensten · deze week" value={shiftsThisWeek} href={to("planning.read", "/admin/planning")} cta="Naar planning"
               lines={[{ text: `${openShifts} open` }, deltaLine(shiftsDelta)]} />
           )}
-          <OpsCard icon="users" label="Chefs" value={activeChefs} href="/admin/business/chefs" cta="Naar chefs"
+          <OpsCard icon="users" label="Chefs" value={activeChefs} href={to("chefs.read", "/admin/business/chefs")} cta="Naar chefs"
             lines={[{ text: "actief" }, missingDataCount > 0 ? { text: `${missingDataCount} mist profieldata`, tone: "amber" } : { text: "data compleet", tone: "muted" }]} />
-          <OpsCard icon="inbox" label="Inbox" value={inboxCount} badge={inboxCount} href="/admin/business/inbox" cta="Naar inbox"
-            lines={[{ text: "nieuwe aanvragen" }, { text: `${newChefSubs} chef · ${newClientSubs} klant`, tone: "muted" }]} />
+          <OpsCard icon="inbox" label="Inbox" value={inboxCount} badge={inboxCount} href={inboxHref} cta="Naar inbox"
+            lines={[{ text: "aanmeldingen en aanvragen" }, { text: inboxParts, tone: "muted" }]} />
+          {toCheck.length > 0 && (
+            <OpsCard icon="upload" label="Documenten te controleren" value={toCheck.length} href={papersHref} cta="Naar documenten"
+              lines={[{ text: longestWait === 0 ? "vandaag binnengekomen" : `de oudste wacht al ${longestWait} ${plural(longestWait, "dag", "dagen")}`, tone: "muted" }, ...(soonAtWork > 0 ? [{ text: `${soonAtWork} ${plural(soonAtWork, "chef werkt", "chefs werken")} binnen ${SOON_DAYS} dagen`, tone: "amber" as const }] : [])]} />
+          )}
           {(hoursToApprove > 0 || hoursKlantTimeout > 0) && (
-            <OpsCard icon="clock" label="Uren" value={hoursToApprove} href="/admin/business/hours?filter=wacht_op_mij" cta="Naar uren"
+            <OpsCard icon="clock" label="Uren" value={hoursToApprove} href={to("hours.read", "/admin/business/hours?filter=wacht_op_mij")} cta="Naar uren"
               lines={[{ text: "te keuren" }, hoursKlantTimeout > 0 ? { text: `${hoursKlantTimeout} wacht op klant`, tone: "amber" } : { text: "geen achterstand", tone: "muted" }]} />
           )}
           {confirmedThisWeek > 0 && (
-            <OpsCard icon="check-circle" label="Bevestigd" value={confirmedThisWeek} href="/admin/business/shifts" cta="Naar shifts"
+            <OpsCard icon="check-circle" label="Bevestigd" value={confirmedThisWeek} href={to("shifts.read", "/admin/business/shifts")} cta="Naar shifts"
               lines={[{ text: "deze week" }, deltaLine(confirmedDelta)]} />
           )}
           {spoedCount > 0 && (
-            <OpsCard icon="shield-check" label="Spoed-inzetbaar" value={spoedCount} href="/admin/business/chefs?spoed=1" cta="Naar chefs"
-              lines={[{ text: niveauMix || "nog geen niveaus ingevuld", tone: "muted" }, withRate < activeChefRows.length ? { text: `${withRate}/${activeChefRows.length} met tarief — vul aan voor marge`, tone: "amber" } : missingDataCount > 0 ? { text: `${missingDataCount} mist profieldata`, tone: "amber" } : { text: "profieldata compleet", tone: "emerald" }]} />
+            <OpsCard icon="shield-check" label="Spoed-inzetbaar" value={spoedCount} href={to("chefs.read", "/admin/business/chefs?spoed=1")} cta="Naar chefs"
+              lines={[{ text: niveauMix || "nog geen niveaus ingevuld", tone: "muted" }, withRate < activeChefRows.length ? { text: `${withRate}/${activeChefRows.length} met tarief — vul aan voor tariefmarge`, tone: "amber" } : missingDataCount > 0 ? { text: `${missingDataCount} mist profieldata`, tone: "amber" } : { text: "profieldata compleet", tone: "emerald" }]} />
           )}
         </div>
 
@@ -940,14 +983,15 @@ export default async function BusinessDashboardPage({
             three €0-cards: dead sections train the eye to skip the whole page. */}
         {roll.ytd.revenueCents === 0 && unbilledCents === 0 && revenueAtRiskCents === 0 && !revSwing ? (
           <div className="mt-6">
-            <h2 className="mb-3 font-ui text-[11px] font-medium uppercase tracking-[0.18em] text-ink-500">Omzet &amp; marge</h2>
+            <h2 className="mb-3 font-ui text-[11px] font-medium uppercase tracking-[0.18em] text-ink-500">Omzet &amp; tariefmarge</h2>
             <p className="text-sm text-ink-500">Nog geen financiële data in het nieuwe systeem — verschijnt zodra de eerste uren zijn goedgekeurd.</p>
-            {legacySummary ? (
+            {legacySummary?.van && legacySummary.tot && legacySummary.bijgewerkt ? (
               /* A zero here is a migration artefact, not a dead business: show what the
                  archive of the old system says so the section carries context, not a void. */
               <p className="mt-1 text-sm text-ink-600">
-                Ter referentie, uit het oude systeem — dat nog parallel doorloopt ({legacySummary.van?.slice(0, 7)} t/m{" "}
-                {legacySummary.tot?.slice(0, 7)}):{" "}
+                Ter referentie, uit het oude systeem, {formatDutchDay(legacySummary.van, MONTH)} t/m{" "}
+                {formatDutchDay(legacySummary.tot, MONTH)}{" "}
+                (kopie van {formatDutchDay(legacySummary.bijgewerkt, { day: "numeric", ...MONTH })}):{" "}
                 <strong className="text-ink-900">{legacySummary.diensten.toLocaleString("nl-NL")} diensten</strong> en{" "}
                 <strong className="text-ink-900">{legacySummary.uren.toLocaleString("nl-NL")} gewerkte uren</strong>
                 {legacySummary.bezettingPct != null ? `, bezetting ${legacySummary.bezettingPct}%` : ""}.
@@ -956,33 +1000,39 @@ export default async function BusinessDashboardPage({
           </div>
         ) : (
         <div className="mt-6">
-          <h2 className="mb-3 font-ui text-[11px] font-medium uppercase tracking-[0.18em] text-ink-500">Omzet &amp; marge</h2>
-          <MoneyStrip week={roll.week} month={roll.month} ytd={roll.ytd} />
+          <h2 className="mb-3 font-ui text-[11px] font-medium uppercase tracking-[0.18em] text-ink-500">Omzet &amp; tariefmarge</h2>
+          <MoneyStrip week={roll.week} month={roll.month} ytd={roll.ytd} unapproved={unapprovedHours} />
           {revenueAtRiskCents > 0 ? (
-            <Link
+            <MayLink
               href={topOpenShiftHref}
-              className="mt-3 flex items-center justify-between gap-3 rounded-lg border border-red-200 bg-red-50/60 px-4 py-2.5 hover:border-burgundy/40"
+              className="mt-3 flex items-center justify-between gap-3 rounded-lg border border-red-200 bg-red-50/60 px-4 py-2.5"
+              hover="hover:border-burgundy/40"
             >
               <span className="text-sm text-ink-700">
                 <strong className="text-ink-900">{formatEuro(revenueAtRiskCents)}</strong> omzet loopt risico —{" "}
                 {unfilledShiftCount} {plural(unfilledShiftCount, "onvervulde dienst", "onvervulde diensten")} vandaag &amp; morgen
               </span>
-              <span className="shrink-0 font-ui text-[10px] uppercase tracking-[0.18em] text-burgundy">Vul nu →</span>
-            </Link>
+              {topOpenShiftHref && (
+                <span className="shrink-0 font-ui text-[10px] uppercase tracking-[0.18em] text-burgundy">Vul nu →</span>
+              )}
+            </MayLink>
           ) : null}
           {unbilledCents > 0 ? (
-            <Link
-              href="/admin/business/invoices"
-              className="mt-3 flex items-center justify-between gap-3 rounded-lg border border-amber-200 bg-amber-50/60 px-4 py-2.5 hover:border-burgundy/40"
+            <MayLink
+              href={invoicesHref}
+              className="mt-3 flex items-center justify-between gap-3 rounded-lg border border-amber-200 bg-amber-50/60 px-4 py-2.5"
+              hover="hover:border-burgundy/40"
             >
               <span className="text-sm text-ink-700">
                 <strong className="text-ink-900">{formatEuro(unbilledCents)}</strong> aan
-                goedgekeurde uren te factureren
+                kosten en goedgekeurde uren te factureren
               </span>
-              <span className="shrink-0 font-ui text-[10px] uppercase tracking-[0.18em] text-burgundy">
-                Maak facturen →
-              </span>
-            </Link>
+              {invoicesHref && (
+                <span className="shrink-0 font-ui text-[10px] uppercase tracking-[0.18em] text-burgundy">
+                  Maak facturen →
+                </span>
+              )}
+            </MayLink>
           ) : null}
           {revSwing ? (
             <div
@@ -992,11 +1042,11 @@ export default async function BusinessDashboardPage({
                   : "border-emerald-200 bg-emerald-50/60 text-emerald-800"
               }`}
             >
-              {revSwing.direction === "down" ? "↓" : "↑"} Omzet deze week{" "}
+              {revSwing.direction === "down" ? "↓" : "↑"} Omzet in {revSwing.lastLabel} was{" "}
               <strong>
                 {revSwing.pct}% {revSwing.direction === "down" ? "lager" : "hoger"}
               </strong>{" "}
-              dan vorige week ({formatEuro(revSwing.prevCents)} → {formatEuro(revSwing.lastCents)}).{" "}
+              dan in {revSwing.prevLabel} ({formatEuro(revSwing.prevCents)} → {formatEuro(revSwing.lastCents)}).{" "}
               <Link href="/admin/business/reporting" className="underline">
                 Bekijk rapportage
               </Link>
@@ -1008,9 +1058,9 @@ export default async function BusinessDashboardPage({
         {/* Operational footer — system/integration health lives on the
             super_admin /admin/system + /admin/business/integrations surfaces
             (owners don't manage error-handling). */}
-        {latestPayroll?.closedAt && (
+        {latestPayroll?.exportedAt && (
           <div className="mt-6 flex flex-wrap items-center gap-x-5 gap-y-1 border-t border-ink-200 pt-4 font-ui text-[11px] text-ink-500">
-            <span>Laatste payroll-export {new Date(latestPayroll.closedAt).toLocaleDateString("nl-NL", { day: "numeric", month: "short", timeZone: "Europe/Amsterdam" })}</span>
+            <span>Laatste payroll-export {formatDutchDay(latestPayroll.exportedAt, { day: "numeric", month: "short" })}</span>
           </div>
         )}
       </div>
@@ -1020,10 +1070,17 @@ export default async function BusinessDashboardPage({
 
 /* ----- inline presentational helpers ----- */
 
-function SpoedLink() {
+/** A block that is a link for somebody who may open the page behind it. */
+function MayLink({ href, className, hover, children }: { href: string; className: string; hover?: string; children: ReactNode }) {
+  if (!href) return <div className={className}>{children}</div>;
+  return <Link href={href} className={hover ? `${className} ${hover}` : className}>{children}</Link>;
+}
+
+function SpoedLink({ href }: { href: string }) {
+  if (!href) return null;
   return (
     <Link
-      href="/admin/business/spoed"
+      href={href}
       className="flex items-center gap-2 rounded-full bg-red-700 px-4 py-2 font-ui text-[11px] font-semibold uppercase tracking-[0.15em] text-white hover:bg-red-800"
     >
       <Icon name="alert-triangle" className="h-[15px] w-[15px]" />
@@ -1033,6 +1090,7 @@ function SpoedLink() {
 }
 
 function ToolbarLink({ href, icon, label, primary }: { href: string; icon: IconName; label: string; primary?: boolean }) {
+  if (!href) return null;
   return (
     <Link
       href={href}
@@ -1077,16 +1135,18 @@ function BezettingCard({ label, date, metrics, href, cta, accent }: { label: str
       <div className="mt-4 flex items-center justify-between border-t border-ink-100 pt-3 text-sm">
         <span className="text-ink-700"><b className="font-semibold text-ink-900">{metrics.chefs}</b> Chefs</span>
         <span className="text-ink-700"><b className="font-semibold text-ink-900">{metrics.clients}</b> Klanten</span>
-        <span className="text-ink-700" title={metrics.rateMissing > 0 ? `${metrics.rateMissing} shift(s) zonder tarief — niet meegerekend in loonkost` : undefined}><b className="font-semibold text-ink-900">€{metrics.loonEur.toLocaleString("nl-NL")}{metrics.rateMissing > 0 ? "*" : ""}</b> Loonkost</span>
+        <span className="text-ink-700" title={metrics.rateMissing > 0 ? `${metrics.rateMissing} shift(s) zonder tarief — niet meegerekend` : undefined}><b className="font-semibold text-ink-900">€{metrics.loonEur.toLocaleString("nl-NL")}{metrics.rateMissing > 0 ? "*" : ""}</b> Uurtarief chefs</span>
       </div>
-      <Link href={href} className="mt-4 flex items-center justify-center gap-1 rounded-lg border border-burgundy/40 py-2.5 font-ui text-[12px] font-medium text-burgundy hover:bg-burgundy/5">
-        {cta} <Icon name="arrow-right" className="h-3.5 w-3.5" />
-      </Link>
+      {href && (
+        <Link href={href} className="mt-4 flex items-center justify-center gap-1 rounded-lg border border-burgundy/40 py-2.5 font-ui text-[12px] font-medium text-burgundy hover:bg-burgundy/5">
+          {cta} <Icon name="arrow-right" className="h-3.5 w-3.5" />
+        </Link>
+      )}
     </div>
   );
 }
 
-function DayTable({ title, shifts: dayShifts, countByShift, namesByShift, cards, accent }: { title: string; shifts: { id: string; startsAt: Date; endsAt: Date; roleNeeded: string; status: string; headcount: number; city: string | null; companyName: string | null }[]; countByShift: Map<string, number>; namesByShift: Map<string, { id: string; name: string }[]>; cards: Map<string, ChefCardData>; accent?: boolean }) {
+function DayTable({ title, shifts: dayShifts, namesByShift, cards, rights, accent }: { title: string; shifts: { id: string; startsAt: Date; endsAt: Date; roleNeeded: string; status: string; headcount: number; filled: number; city: string | null; companyName: string | null }[]; namesByShift: Map<string, { id: string; name: string }[]>; cards: Map<string, ChefCardData>; rights: Set<string>; accent?: boolean }) {
   if (dayShifts.length === 0) return null;
   return (
     <>
@@ -1097,16 +1157,15 @@ function DayTable({ title, shifts: dayShifts, countByShift, namesByShift, cards,
       <table className="w-full text-sm">
         <tbody className="divide-y divide-ink-100">
           {dayShifts.map((s) => {
-            const cnt = countByShift.get(s.id) ?? 0;
-            const chip = shiftStatusChip({ status: s.status, confirmedCount: cnt, headcount: s.headcount });
+            const chip = shiftStatusChip({ status: s.status, confirmedCount: s.filled, headcount: s.headcount });
             return (
               <tr key={s.id} className="hover:bg-bg-gray">
-                <td className="px-5 py-3 font-ui text-[13px] text-ink-900 whitespace-nowrap align-top">{hhmm(s.startsAt)}–{hhmm(s.endsAt)}</td>
+                <td className="px-5 py-3 font-ui text-[13px] text-ink-900 whitespace-nowrap align-top">{formatDutchTime(s.startsAt)}–{formatDutchTime(s.endsAt)}</td>
                 <td className="px-2 py-3 align-top">
                   <p className="text-ink-900">{s.companyName ?? "Onbekende klant"}</p>
                   <p className="text-xs text-ink-500">{formatShiftRole(s.roleNeeded)}{s.city ? ` · ${s.city}` : ""}</p>
                   {/* DASH-PEOPLE: names, not counts — "wie komt er vanavond?" answered from
-                      the row Maarten is already looking at. */}
+                      the row the owner is already looking at. */}
                   {(namesByShift.get(s.id) ?? []).length > 0 && (
                     <p className="mt-0.5 text-xs text-burgundy">
                       {(namesByShift.get(s.id) ?? []).map((c, i) => {
@@ -1115,7 +1174,7 @@ function DayTable({ title, shifts: dayShifts, countByShift, namesByShift, cards,
                           <span key={c.id}>
                             {i > 0 && " · "}
                             {card ? (
-                              <ChefCard data={card}>
+                              <ChefCard data={card} mayOpen={rights.has("chefs.write")}>
                                 <span className="hover:underline">{c.name}</span>
                               </ChefCard>
                             ) : (
@@ -1128,8 +1187,8 @@ function DayTable({ title, shifts: dayShifts, countByShift, namesByShift, cards,
                   )}
                 </td>
                 <td className="px-2 py-3 align-top"><span className={`inline-flex items-center gap-1.5 ${chip.text}`}><span className={`h-2 w-2 rounded-full ${chip.dot}`} />{chip.label}</span></td>
-                <td className={`px-2 py-3 align-top font-ui ${chip.text}`}>{cnt} / {s.headcount}</td>
-                <td className="px-3 py-3 align-top text-ink-500"><Link href={`/admin/business/shifts/${s.id}`}><Icon name="chevron-right" className="h-[18px] w-[18px]" /></Link></td>
+                <td className={`px-2 py-3 align-top font-ui ${chip.text}`}>{s.filled} / {s.headcount}</td>
+                <td className="px-3 py-3 align-top text-ink-500">{rights.has("shifts.write") && <Link href={`/admin/business/shifts/${s.id}`}><Icon name="chevron-right" className="h-[18px] w-[18px]" /></Link>}</td>
               </tr>
             );
           })}
@@ -1153,17 +1212,21 @@ function DoneFlash({ done }: { done: string }) {
     bevestigd: { msg: "✓ Bevestigd — chef en klant zijn op de hoogte. Gelogd.", tone: "good" },
     "niet-bevestigd": { msg: "Niets gewijzigd — de dienst was al bevestigd of veranderd.", tone: "warn" },
     "uren-goedgekeurd": { msg: "✓ Uren goedgekeurd — klaar voor de loonadministratie.", tone: "good" },
-    "uren-mislukt": { msg: "Uren konden niet worden goedgekeurd — open het urenbriefje.", tone: "warn" },
+    "uren-geen-tarief": { msg: `Niet goedgekeurd. ${approvalRefusedText("no_rate")}`, tone: "warn" },
+    "uren-veranderd": { msg: `Niet goedgekeurd. ${approvalRefusedText("stale")}`, tone: "warn" },
     "contact-gelogd": { msg: "✓ Contact gelogd — zichtbaar op de tijdlijn.", tone: "good" },
+    belofte: { msg: "✓ Belofte vastgelegd — staat op de agenda.", tone: "good" },
+    "belofte-te-kort": { msg: "Niet vastgelegd — schrijf in een paar woorden wat je hebt beloofd.", tone: "warn" },
     snoozed: { msg: "Signaal gesnoozed — komt over 4 uur terug.", tone: "info" },
     opgelost: { msg: "✓ Gemarkeerd als opgelost. Komt terug als de situatie verandert.", tone: "good" },
     "reden-vereist": { msg: "Geef een reden op om een signaal als opgelost te markeren.", tone: "warn" },
-    geblokkeerd: { msg: "Niet voorgesteld — deze chef is geblokkeerd (inzetbaarheid of klant-blacklist). Geef vrij met reden in het rode paneel bij de chef, of los het blokkeerpunt op.", tone: "warn" },
+    geblokkeerd: { msg: PLANNING_ANSWERS.geblokkeerd.text, tone: "warn" },
     "spoed-opgelost": { msg: "✓ Spoedsituatie opgelost. Gelogd.", tone: "good" },
     "spoed-stilgelegd": { msg: "Spoedsituatie stilgelegd (loos alarm / extern afgehandeld).", tone: "info" },
     "spoed-ongewijzigd": { msg: "Niets gewijzigd — de spoedsituatie was al afgehandeld.", tone: "warn" },
   };
-  const f = MAP[done] ?? { msg: "✓ Gelogd.", tone: "good" as const };
+  const f = Object.hasOwn(MAP, done) ? MAP[done] : null;
+  if (!f) return null;
   const cls =
     f.tone === "good"
       ? "border-emerald-200 bg-emerald-50 text-emerald-800"
@@ -1188,7 +1251,7 @@ function AttentionRow({ item }: { item: AttentionItem }) {
     item.kind === "critical_shift" || item.kind === "open_shift" || item.kind === "underfilled_shift";
   return (
     <div className="-mx-2 rounded px-2 py-2 hover:bg-bg-gray">
-      <Link href={item.href} className="flex items-start gap-3 py-1">
+      <MayLink href={item.href} className="flex items-start gap-3 py-1">
         <span className={`mt-0.5 ${TONE_ICON_CLASS[item.tone]}`}><Icon name={item.icon} className="h-[18px] w-[18px]" /></span>
         <div className="min-w-0 flex-1">
           <div className="flex items-center gap-1.5">
@@ -1197,8 +1260,8 @@ function AttentionRow({ item }: { item: AttentionItem }) {
           </div>
           {item.detail && <p className="text-xs text-ink-500">{item.detail}</p>}
         </div>
-        {item.cta && <span className="mt-0.5 shrink-0 font-ui text-[10px] font-medium uppercase tracking-[0.12em] text-burgundy">{item.cta}</span>}
-      </Link>
+        {item.href && item.cta && <span className="mt-0.5 shrink-0 font-ui text-[10px] font-medium uppercase tracking-[0.12em] text-burgundy">{item.cta}</span>}
+      </MayLink>
       {/* DASH-3b: snooze (time-based, all signals) + dismiss-with-reason. Dismiss is shown
           ONLY for per-shift signals, whose fingerprint (health:cnt/headcount) auto-clears
           correctly; count-aggregate signals get snooze only (their bare-count fingerprint
@@ -1240,14 +1303,10 @@ function AttentionRow({ item }: { item: AttentionItem }) {
 /* ----- pure utils ----- */
 
 function greeting(): string {
-  const h = Number(new Intl.DateTimeFormat("nl-NL", { hour: "numeric", hour12: false, timeZone: "Europe/Amsterdam" }).format(new Date()));
+  const h = Number(formatDutchTime(new Date()).slice(0, 2));
   if (h < 12) return "Goedemorgen";
   if (h < 18) return "Goedemiddag";
   return "Goedenavond";
-}
-
-function hhmm(d: Date | string): string {
-  return new Date(d).toLocaleTimeString("nl-NL", { hour: "2-digit", minute: "2-digit", timeZone: "Europe/Amsterdam" });
 }
 
 function cap(s: string): string {

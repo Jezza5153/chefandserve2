@@ -1,231 +1,195 @@
 # Workflow: Privacy request (inzage / correctie / verwijdering / export)
 
-> Maps to [`../../WORKFLOW.md`](../../../WORKFLOW.md) **Part 2.6**. Ships with PR-CHEF-10.
+> The flow: [`WORKFLOW.md`](../../../WORKFLOW.md), §1.15.
 
 ## Purpose
 
-Under the AVG, every user has rights:
+Under the AVG, every person has rights:
 - **Inzage** (right of access) — what data do you hold on me?
 - **Correctie** (right to rectification) — correct inaccurate data.
 - **Verwijdering** (right to erasure / "right to be forgotten") — delete my data.
 - **Overdraagbaarheid** (right to data portability / export) — give me my data in a portable format.
 
-The privacy request workflow gives users a structured way to invoke these rights, with a 30-day SLA. `super_admin` only handles requests; other admins do not.
-
-V1 is a **manual workflow** — request comes in, super_admin reviews, generates response (a PDF or data file), uploads to R2, marks fulfilled. Full automation (auto-erasure cascade) is out of scope for V1; flagged for PR-CHEF-FUT.
+A request has to be answered within 30 days. Only a `super_admin` handles requests; the owner and the
+planner cannot open them. The assistant can say which requests there are, and nothing more.
 
 ---
 
 ## Actors
 
-- **User** (chef or klant or internal) — creates the request.
-- **`super_admin`** — fulfills the request. Other admin roles cannot.
-- **System** — emails + audit + SLA tracking.
+- **The person** (chef, contact person of a klant, or somebody without an account) — asks.
+- **`super_admin`** — checks who is asking, answers, corrects, exports or erases.
+- **System** — mails, audit, and the list of requests that are over time.
 
 ---
 
-## Source tables
+## Where it lives
 
-- `privacy_requests` — the request record. Columns include `userId`, `type`, `reason`, `status`, `dueDate (now + 30d)`, `responseFileUrl`, `handledBy`, `decisionNotes`.
-- `users` — caller.
-- R2 — response files at `privacy/<requestId>/<filename>`.
-- `email_messages` — both intake confirmation + response delivery.
-- `audit_log`.
+| What | Where |
+|---|---|
+| Request from a portal | `/chef/privacy`, `/client/privacy` → `createPrivacyRequest`. Logged in counts as identity checked. |
+| Request by mail, phone, WhatsApp or letter | `/admin/system/privacy-requests/new`. Identity still has to be checked. |
+| Handling | `/admin/system/privacy-requests` and `/admin/system/privacy-requests/[id]` |
+| Lifecycle and correction | `src/lib/domain/privacy.ts` |
+| Who the request is about, and the tombstone hash | `src/lib/domain/privacy-subject.ts` |
+| What we hold per table, what goes and what stays | `src/lib/domain/privacy-register.ts` |
+| Export package | `src/lib/domain/privacy-export.ts` |
+| Erasure | `src/lib/domain/privacy-erasure.ts` |
+| Tables | `privacy_requests`, `privacy_request_messages`, `privacy_erasure_tombstones`, `email_messages`, `audit_log` |
 
 ---
 
 ## Request types
 
-| Type | Dutch label | What admin does |
+| Type | Dutch label | What happens |
 |---|---|---|
-| `inzage` | "Inzage in mijn gegevens" | Run export of user's rows from app DB + Payingit info (where applicable); produce PDF/JSON; upload to R2; deliver. |
-| `correctie` | "Gegevens corrigeren" | Identify the field(s); update via the right flow (e.g. profile change request flow OR direct admin edit). Confirm to user. |
-| `verwijdering` | "Mijn gegevens verwijderen" | Manual cascade: soft-delete the user's master row; delete embeddings; revoke active sessions; coordinate with Payingit for their side. |
-| `export` | "Mijn gegevens exporteren (overdraagbaarheid)" | Same as `inzage` but in machine-readable JSON. |
-
----
+| `access` / `export` | Inzage / Export | The same package: a readable summary and a machine-readable file. |
+| `correction` | Correctie | One field of the profile, with the old and the new value in the audit log. A chef: name, mail, phone, city or specialities. A client: company name, contact person, mail, phone, mail for invoices, KvK or btw number. It closes the request, so two fields are two requests. |
+| `deletion` | Verwijdering | Everything goes or is emptied, except what the law makes us keep. |
+| `other` | Overig | By hand, with correspondence and a decision. Somebody who takes back the agreement on the page Privacy makes one of these by itself. |
 
 ## Human status labels
 
-`privacy_requests.status`:
-
 | Backend | Dutch label |
 |---|---|
-| `pending` | "In behandeling" |
-| `in_progress` | "Wordt verwerkt" |
-| `fulfilled` | "Voldaan" |
-| `rejected` | "Afgewezen" (rare; only for clearly unauthenticated requests) |
+| `pending` | "nieuw" |
+| `in_progress` | "in behandeling" |
+| `fulfilled` | "afgehandeld" |
+| `partially_fulfilled` | "deels afgehandeld" (something is kept by law) |
+| `rejected` | "afgewezen" |
+| `withdrawn` | "ingetrokken" |
 
 ---
 
-## Allowed transitions
+## The steps
 
-| From | To | Actor | Preconditions | Tool / action |
-|---|---|---|---|---|
-| (no row) | `pending` | user (own) | user is authed; type specified; optional reason | `createPrivacyRequest(type, reason)` |
-| `pending` | `in_progress` | `super_admin` | row is `pending`; admin marks they're working it | `claimPrivacyRequest(reqId)` |
-| `in_progress` | `fulfilled` | `super_admin` | response file uploaded to R2; `responseFileUrl` set; user notified | `fulfillPrivacyRequest(reqId, responseFileUrl, decisionNotes)` |
-| `pending` / `in_progress` | `rejected` | `super_admin` | reason required (e.g. "could not verify identity") | `rejectPrivacyRequest(reqId, decisionNotes)` |
+0. **Claim** — `claimPrivacyRequest`: `pending` → `in_progress`.
+1. **Identity** — `setIdentityVerification` (status, method, notes). Export and erasure are **blocked** until
+   `identity_status` is `verified`.
+2. **Correspondence** — `logRequestMessage` (inbound / outbound / internal_note). Internal notes are never exported.
+3. **By type**, always with a preview first:
+   - **Export (art. 15/20)**: `previewUserDataExport` → `buildUserDataExport` (zip of `README.html` +
+     `personal-data.json` + `documents-manifest.json` + `retained-data-explanation.md`) → `createExportDownloadLink`
+     (made on demand, valid about 7 days). The package holds named columns only (`docs/privacy/pii-inventory.md`):
+     own data, no other people, no raw payloads, office notes, credentials or audit log, ratings as an average.
+   - **Correction (art. 16)**: `previewCorrection` → `applyCorrection`. Closes the request and mails the person.
+   - **Erasure (art. 17)**: `previewUserErasure` (wat weg gaat, wat blijft en waarom, waarschuwingen) →
+     `eraseUserData`, behind the identity check, a checkbox and typing `VERWIJDER <NAAM>`. Files go first, then the
+     whole database in one transaction, with a **tombstone** as proof and to recognise the person when a form or a
+     backup brings them back. A file that could not be deleted keeps the request open: run it again. Otherwise the
+     request closes by itself, `partially_fulfilled` when something is kept by law. The person gets **no** mail:
+     the office tells them.
+4. **Decide** — `decidePrivacyRequest` (fulfilled / partially_fulfilled / rejected) and a mail to the person.
+   `extendSla` (reason and a mail, never silent) and `withdrawRequest` are here too. Once an erasure has started,
+   only the erasure itself can close the request.
 
-SLA: `dueDate = createdAt + 30 days`. After 30 days unfulfilled, status auto-flags as `overdue` in admin UI (not a separate enum state — a derived flag).
+### Somebody takes back the agreement
+
+On `/chef/privacy` or `/client/privacy`, and only the person. The agreement ends at once and a request of type `other`
+comes in, so the office looks at what has to stop. Shifts, hours and invoices stay as they are. With
+`AVG_CONSENT_ENFORCED` the portal stays closed until the person agrees again. Code: `src/lib/domain/consent-withdrawal.ts`.
+
+### What the law makes us keep
+
+`legalHolds()` in `privacy-register.ts` is the one place that says what is kept by law, how many rows and until when:
+hours with their corrections and surcharges, payroll and payment lines, invoices, own invoices that were sent in, approved
+expenses and holiday allowance, and the Payingit number of a chef with hours (7 years). It feeds the erasure preview, the
+decision and the text in the export package. The BSN, the IBAN and the papers of a chef are not on that list: they go. The AI must NEVER claim that all data is erased
+when something of this is there.
 
 ---
 
 ## AI can read
 
-Through `privacy.list_requests`:
+`privacy.list_requests`, for somebody with the right `privacy.read` (only `super_admin`): type, status, who asked,
+whether the identity is checked, and the deadline with a mark when it has passed. Never the text of the request. The
+assistants of chefs and klanten do not have this tool.
 
-- For caller: own requests + their status.
-- For `super_admin`: all requests with SLA visibility.
-- For other admins (`owner`): NOT visible. This is super_admin-only territory.
-
-The AI may surface: "Je inzage-verzoek van 1 mei is in behandeling; deadline 31 mei."
-
----
+"3 verzoeken open; het oudste moet uiterlijk 31 mei zijn beantwoord."
 
 ## AI can draft
 
-- **User-side**: explanation of what each request type means + which is appropriate for their situation.
-- **`super_admin`-side**:
-  - Draft response intro letter (in Dutch) for `inzage` / `export`.
-  - Checklist of tables to extract per user.
-  - Draft erasure plan: list of rows to soft-delete + side effects (embeddings, sessions, R2 files).
-  - Draft rejection letter with reason.
-- **Aggregate reporting**: "3 verzoeken openstaan; oudste 12 dagen oud (deadline 31 mei)."
+- For anybody: what each type of request means and which one fits.
+- For `super_admin`: a letter with the package, a rejection with the reason, a message about an extension, and the
+  categories of data in `docs/privacy/pii-inventory.md`.
 
----
+## AI can execute
 
-## AI can execute only after explicit human confirmation
-
-- **`privacy.create_request`** — user clicks "Verzoek indienen" on `/chef/privacy` or `/client/privacy`. AI may help format the reason. Audit: `ai.privacy.create_request`.
-- **`privacy.claim`** — super_admin clicks "Pak op". Audit: `ai.privacy.claim`.
-- **`privacy.fulfill`** — super_admin uploads response file, types decisionNotes, clicks "Markeer als voldaan". Audit: `ai.privacy.fulfill`.
-- **`privacy.reject`** — super_admin clicks "Wijs af" with reason. Audit: `ai.privacy.reject`.
-
-For `verwijdering` requests, the actual erasure cascade is a **multi-step manual checklist** in V1 — the AI may track which steps are done, but each mutation (soft-delete chef, soft-delete user, delete embeddings, revoke sessions, etc.) is a separate explicit click.
+Nothing. There is no tool to file, claim, decide, correct, export or erase. The AI points to the page:
+`/chef/privacy` or `/client/privacy` for the person, `/admin/system/privacy-requests` for the office.
 
 ---
 
 ## AI must never do
 
-- **Fulfill a request autonomously.** Even with confirmation, the response file must be reviewed.
-- **Skip identity verification** for erasure requests. A bad-faith erasure request (someone trying to wipe a chef they don't own) is a high-risk scenario; super_admin must verify the requester is the data subject.
-- **Quote response PDFs to other users.** Response files are private to the requester + super_admin.
-- **Estimate the SLA leniently.** 30 days is 30 days, not "around a month".
-- **Trigger an erasure without checking external system coupling.** Payingit may need the chef's employee record retained for tax reasons (7+ years in NL). Admin coordinates legally before app-side cascade.
-- **Conceal that erasure may be incomplete.** Some data lives in Payingit and is outside our control; the response letter must say so.
+- **Say that an identity is fine.** Somebody who wants to wipe a chef that is not them is a real risk; a
+  super_admin checks it.
+- **Show the package or the text of a request to somebody else.** That is between the person and the super_admin.
+- **Be loose about the deadline.** 30 days is 30 days, not "around a month".
+- **Promise complete deletion.** Hours, payroll and invoices are kept 7 years. An erasure works only in this app: what is
+  in Payingit, in a mailbox or already went to the supplier of the assistant, is outside it. The answer to the person
+  must say so.
 
 ---
 
 ## Audit keys
 
-System:
+`privacy.request_created` · `privacy.request_claimed` · `privacy.identity_verified` · `privacy.message_logged` ·
+`privacy.request_extended` · `privacy.request_withdrawn` · `privacy.export_generated` ·
+`privacy.export_download_link_created` · `privacy.correction_applied` · `privacy.erasure_executed` ·
+`privacy.erasure_partial` · `privacy.erasure_replayed` (after a restored backup) · `privacy.fulfilled` ·
+`privacy.rejected` · `privacy.consent_withdrawn`
 
-- `privacy.request_created`
-- `privacy.request_claimed`
-- `privacy.request_fulfilled` (with `responseFileUrl` + checksum in payload)
-- `privacy.request_rejected`
-- `privacy.erasure_cascade_step` (per step in the manual cascade; e.g. `step: 'soft_delete_chef'`, `step: 'purge_embeddings'`)
-
-AI-assisted:
-
-- `ai.privacy.create_request`
-- `ai.privacy.claim`
-- `ai.privacy.fulfill`
-- `ai.privacy.reject`
-- `ai.privacy.draft_response`
-
----
+What the AI reads is logged as `ai.tool_invoked` / `ai.tool_completed` with the name of the tool.
 
 ## Notifications
 
-Per `WORKFLOW.md` Part 4.1 + 4.4:
-
-| Event | In-app type | Email template |
+| Event | To | Mail |
 |---|---|---|
-| User creates | `privacy_request` to super_admin recipients | `PrivacyRequestAdminEmail` |
-| Admin fulfills | (in-app to user) | `PrivacyResponseUserEmail` |
-| Admin rejects | (in-app to user) | (planned) `PrivacyRejectionUserEmail` |
-| SLA approaching (5d before due) | (in-app to super_admin) | (planned) |
-| SLA breached | (in-app + email to super_admin) | (planned) urgent |
-
-Routing event key: `privacy_request` (super_admin only).
+| Request comes in | who is set for `privacy_request` on `/admin/system/notifications` | `PrivacyRequestReceivedAdminEmail` |
+| Decision or correction | the person | `PrivacyRequestOutcomeEmail` |
+| Extension | the person | `PrivacyRequestExtensionEmail` |
+| Somebody who was erased sends in a form again | who is set for `privacy_request`; in the app when that mail does not leave | `ErasedResubmissionAdminNotice` |
+| Files left after an erasure | the super_admin who ran it, in the app | — |
+| Over time | on the list with requests, and on the system dashboard | — |
 
 ---
 
 ## Edge cases
 
-- **Duplicate request from same user, same type, while one is pending**: server rejects. UI says "je hebt al een openstaand verzoek".
-- **User accounts for chef + klant under same email**: privacy requests are USER-scoped, so the request covers the data linked to that user. AI must explain if the user holds multiple kinds.
-- **Erasure but user has active placements**: super_admin coordinates with chef on whether to complete active placements first. AI surfaces the open placements: "Daniel heeft 2 open placements. Pre-erasure: review."
-- **Inzage on a user who is no longer in our system** (soft-deleted): super_admin can still access the soft-deleted row (data retained for legal reasons until retention policy purges). AI: "Daniel is soft-deleted op 1 maart. Data is nog beschikbaar tot retentie-deadline 1 maart 2033 (legal hold)."
-- **Cross-jurisdictional**: out of scope V1. NL/EU only.
-- **Bulk export for super_admin** ("give me all chef data for legal request"): NOT through privacy requests; that's a separate admin tool.
-- **AVG breach detection** (PR-CHEF-FUT): unrelated workflow; not in this playbook.
+- **Somebody asks twice**: both requests are kept. Handle one and withdraw the other.
+- **One person, several profiles or accounts**: all of them belong to the request. The preview says how many, so stop
+  when that is not right.
+- **Erasure while shifts are coming up or hours are not paid out yet**: the preview warns. Arrange a replacement and
+  the payment first: afterwards there is no name, bank account or BSN any more.
+- **The contact person of a klant**: the company stays a klant, without that person. Fill in a new contact person.
+- **A name that others have too**: it stays in notes and messages, and the preview says so. Look those up by hand.
+- **Somebody who was erased signs up again**: the submission stands apart in the inbox. Look first whether it is a new chef
+  or klant before anybody stores data.
+- **NL/EU only.**
 
 ---
 
 ## Example user commands
 
-### User (chef / klant)
+### Chef / klant
 
-- "Welke gegevens hebben jullie over mij?" → AI: "Wil je een formeel inzage-verzoek indienen? Dan krijg je binnen 30 dagen een gestructureerd overzicht. Klik [Verzoek indienen]."
-- "Verwijder al mijn data" → AI: "Een verwijderingsverzoek is een formeel proces. Lees eerst wat dit betekent (sommige data moet wettelijk bewaard blijven voor belasting). Wil je een verzoek indienen? [Lees meer en dien in]."
-- "Wat is de status?" → AI reads own requests.
+- "Welke gegevens hebben jullie over mij?" → "Dat kun je officieel opvragen op de pagina Privacy. Je krijgt dan
+  uiterlijk binnen 30 dagen een overzicht."
+- "Verwijder al mijn data" → "Dat vraag je aan op de pagina Privacy. Je gewerkte uren en de facturen moeten we van de
+  wet 7 jaar bewaren; de rest wordt gewist."
 
 ### super_admin
 
-- "Welke privacy-verzoeken zijn openstaand?" → AI lists with SLA.
-- "Help me een inzage-rapport opstellen voor verzoek X" → AI drafts the structure: "Hier is een voorbeeld-tekst van een inleidende brief + een lijst van tabellen waar Daniel's data leeft + een conceptindeling voor de PDF. Bewerk + upload zelf."
-- "Markeer verzoek X als voldaan" → AI: "Heb je het responsbestand geüpload naar R2? Wat staan er in de decisionNotes? [Markeer als voldaan]".
+- "Welke privacyverzoeken zijn open?" → list with the deadline per request.
+- "Help me met een brief bij verzoek X" → a draft; the super_admin sends it.
+- "Handel verzoek X af" → "Dat kan ik niet. Open het verzoek bij Privacyverzoeken."
 
 ---
 
 ## Expected AI answer style
 
-- **Be specific about timelines**: "30 dagen vanaf datum verzoek", with the actual deadline date.
-- **Educate before acting**: explain the type of request and its implications.
-- **Cite the request id**: "Verzoek `privreq #abc-123`."
-- **Never minimise erasure consequences** (e.g. "alles wordt weg" — instead: "binnen onze app wordt het soft-deleted; Payingit bewaart voor 7 jaar voor belasting").
-- **For super_admin**: always include the SLA marker (days left or overdue).
-- **Refuse oversharing**: even within an admin context, response files are super_admin-only territory.
-
----
-
-## What this workflow protects against
-
-1. **Legal liability**: AVG fines for non-response within 30 days.
-2. **Bad-faith erasure**: identity-verification step prevents impersonation.
-3. **Cross-user leakage**: response files locked to requester + super_admin only.
-4. **Mistaken auto-erasure**: AI never executes the cascade; super_admin clicks each step.
-5. **Incomplete erasure**: documented response includes scope (app DB) and explicit out-of-scope (Payingit retention).
-
-If the AI ever helps create a privacy request for someone other than the caller, that's a P0 boundary failure. Identity verification = `session.user.id === request.userId` always.
-
----
-
-## PR-AVG-1/2 update — the full fulfillment workflow (shipped)
-
-V1's "manual PDF" note above is superseded. The workflow is now a real
-privacy-operations stepper. Domain code: `src/lib/domain/privacy.ts`
-(lifecycle + correction), `privacy-subject.ts` (resolve + legal holds +
-tombstone hash), `privacy-export.ts` (collect/preview/build/link),
-`privacy-erasure.ts` (preview/erase). UI: `/admin/system/privacy-requests[/new,/[id]]`.
-
-### Stepper (admin `[id]` page)
-
-1. **Identity** — `setIdentityVerification` (status/method/notes). Export + erasure are **blocked** until `identity_status='verified'`.
-2. **Correspondence** — `logRequestMessage` (inbound/outbound/internal_note); `internal_note` rows are never exported.
-3. **Export / Correction / Erasure** (by request type — preview always shown first):
-   - **Export (art. 15/20)**: `previewUserDataExport` → `buildUserDataExport` (zip of `README.html` + `personal-data.json` + `documents-manifest.json` + `retained-data-explanation.md` to R2) → `createExportDownloadLink` (presigned ~7d, on demand). Redaction is an **allow-list** (pii-inventory.md): own data only, third parties stripped, raw payloads/admin-notes/credentials/audit-log excluded, ratings as aggregate only.
-   - **Correction (art. 16)**: `previewCorrection` (current value) → `applyCorrection` (allow-listed field, before/after audit, requester emailed).
-   - **Erasure (art. 17)**: `previewUserErasure` (verwijderd / bewaard + reden / risico's) → `eraseUserData` behind identity-gate + "identiteit gecontroleerd" checkbox + typed-confirm `VERWIJDER <NAAM>`. Soft-delete/anonymise; **legal-held rows preserved** (→ `partially_fulfilled`); R2 doc bytes purged (fail → `erasure_r2_failure` + partial); a **tombstone** (HMAC email hash) is written for proof + re-import detection + backup replay.
-4. **Decide** — `decidePrivacyRequest` (fulfilled / partially_fulfilled / rejected) + requester email. `extendSla` (reason + notice, never silent) and `withdrawRequest` also live here.
-
-### Legal holds are the single source of truth
-
-`getLegalHoldsForUser({chefId, clientId})` returns the fiscale-bewaarplicht holds
-(shift_hours / payroll_batch_lines / shift_hour_corrections, ≈7 jaar). It feeds the
-export's `retained-data-explanation`, the erasure preview, the decision notes, and
-the AI's "what we keep and why" answer. The AI must NEVER claim data is fully
-erased when this returns rows.
+- **Give the real deadline**, with the date.
+- **Explain before pointing to a form**: what the request does and what stays.
+- **Never minimise or exaggerate an erasure**: say what goes, what stays and for how long.
+- **For super_admin**: always the days left, or that it is over time.

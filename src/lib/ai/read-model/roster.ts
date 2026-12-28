@@ -55,7 +55,8 @@ async function loadAvailableChefsForDay(dayKey: string, dayShiftIds: string[]): 
   const activeChefs = await db
     .select({ id: chefs.id, fullName: chefs.fullName, city: chefs.city, segments: chefs.segments })
     .from(chefs)
-    .where(and(isNull(chefs.deletedAt), eq(chefs.status, "active")));
+    .where(and(isNull(chefs.deletedAt), eq(chefs.status, "active")))
+    .orderBy(chefs.fullName, chefs.id);
 
   return activeChefs
     .filter((c) => !placedSet.has(c.id) && !blockedSet.has(c.id))

@@ -8,6 +8,8 @@
  * van de afgelopen week zijn rond 👍" in a week with no shifts at all, and demand.forecast
  * said "de bezetting is rond 👍" over an empty agenda. These asserts pin the two apart.
  */
+import "./lib/ops-db.mjs";
+
 export {};
 
 let ok = 0;
@@ -53,7 +55,7 @@ async function main() {
   }
 
   console.log("\n— dagbriefing —");
-  const b = await buildDailyBriefing(new Date());
+  const b = await buildDailyBriefing(new Date(), { userId: "smoke", rights: new Set(["shifts.read", "hours.read", "chefs.read"]) });
   const tekst = typeof b === "string" ? b : JSON.stringify(b);
   check("briefing komt eruit", tekst.length > 40, String(tekst.length));
   const beweertRond = /uren van de afgelopen week zijn rond/i.test(tekst);

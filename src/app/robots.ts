@@ -8,7 +8,9 @@ import { site } from "@/lib/site";
  * - Allow standard search crawlers (Googlebot, Bingbot)
  * - Allow modern AI crawlers (GPTBot, ChatGPT-User, ClaudeBot, PerplexityBot,
  *   Google-Extended, Applebot-Extended) so we appear in AI overview answers
- * - Disallow internal/utility paths
+ * - Disallow admin, the portals and the API, for the AI crawlers too: a crawler that is
+ *   named skips the rules under "*"
+ * - Leave /_next/ open: styling, scripts and every photo come from there
  * - Point to the sitemap for discovery
  */
 export default function robots(): MetadataRoute.Robots {
@@ -31,19 +33,17 @@ export default function robots(): MetadataRoute.Robots {
     "YouBot",
   ];
 
+  // A rule covers every address that starts with it. "$" means "ends here": a plain "/chef"
+  // would also block /chef-inhuren.
+  const disallow = [
+    "/api/",
+    ...["/admin", "/chef", "/client"].flatMap((portal) => [`${portal}$`, `${portal}/`]),
+  ];
+
   return {
     rules: [
-      // Default rule: everything allowed except admin/api/utility paths
-      {
-        userAgent: "*",
-        allow: "/",
-        disallow: ["/api/", "/_next/", "/admin/"],
-      },
-      // Explicit AI-bot allowlist (some bots only respect their own UA-line)
-      ...aiBots.map((bot) => ({
-        userAgent: bot,
-        allow: "/",
-      })),
+      { userAgent: "*", allow: "/", disallow },
+      { userAgent: aiBots, allow: "/", disallow },
     ],
     sitemap: `${site.url}/sitemap.xml`,
     host: site.url,

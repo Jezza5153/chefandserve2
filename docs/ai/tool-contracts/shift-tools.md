@@ -1,379 +1,83 @@
-# Tool contracts: Shifts + placements
-
-> Tools wrapping the proposal/accept/confirm + cancel flows. See [`../workflow-playbooks/shift-proposal-accept-confirm.md`](../workflow-playbooks/shift-proposal-accept-confirm.md) and [`../workflow-playbooks/chef-cancellation.md`](../workflow-playbooks/chef-cancellation.md).
-
----
-
-## Tool: `shifts.read`
-
-### Purpose
-Read a single shift with its placements.
-
-### Inputs
-- shiftId: text
-
-### Required role
-any authed (RBAC-filtered: admin sees all; chef sees shifts they're placed on; klant sees own).
-
-### Allowed user kinds
-internal · chef · client
-
-### Read scope
-`shifts` + joined `placements`, `chefs.fullName`, `clients.companyName`.
-
-### Write scope
-None.
-
-### Result shape
-```jsonc
-{
-  "shift": { "id": "...", "startsAt": "...", "endsAt": "...", "roleNeeded": "sous_chef", "humanStatus": "Open", "headcount": 2, "filledCount": 1 },
-  "placements": [{ "id": "...", "chef": { "id": "...", "name": "Daniel" }, "humanStatus": "Bevestigd" }]
-}
-```
-
-### Confirmation requirement
-`read`.
-
-### Audit events
-`ai.shifts.read`
-
-### Rollback strategy
-n/a.
-
----
-
-## Tool: `shifts.find_candidates`
-
-### Purpose
-For a given shift, return ranked chef candidates.
-
-### Inputs
-- shiftId: text
-- limit: int (default 8, max 20)
-
-### Required role
-owner | super_admin (future coordinator)
-
-### Allowed user kinds
-internal
-
-### Read scope
-- `chefs` (filtered: `status='active'`, soft-delete excluded, `vakniveau` matches `shift.roleNeeded` or compatible ladder)
-- `chef_availability` (no blocked date for shift)
-- `placements` (history: past placements at this client, ratings, no-show count)
-- Phase 9+: `ai_embeddings` for semantic match on shift.notes vs. chef.notes.
-
-### Write scope
-None.
-
-### Result shape
-```jsonc
-{
-  "candidates": [
-    {
-      "chefId": "...",
-      "fullName": "Daniel",
-      "vakniveau": "sous_chef",
-      "city": "Amsterdam",
-      "matchScore": 96,
-      "reasons": ["vakniveau exact", "Amsterdam (12 km)", "4× eerder bij Hotel Pulitzer", "⭐4.7 gemiddeld"],
-      "availability": "ok",
-      "hourlyRateRange": { "minCents": 2200, "maxCents": 2500 }
-    }
-  ]
-}
-```
-
-### Preconditions
-Shift exists; caller may view it.
-
-### Confirmation requirement
-`read`.
-
-### Audit events
-`ai.shifts.find_candidates`
-
-### Rollback strategy
-n/a.
-
----
-
-## Tool: `shifts.propose_placement`
-
-### Purpose
-Create a placement in `proposed` state and email chef.
-
-### Inputs
-- shiftId: text
-- chefId: text
-- chefRateCents: int (optional override)
-- notes: text (optional)
-
-### Required role
-owner | super_admin (future coordinator)
-
-### Allowed user kinds
-internal
-
-### Read scope
-Shift + chef + existing placements.
-
-### Write scope
-INSERT `placements` (status='proposed', proposedAt=now(), proposedBy=user.id, matchScore=?).
-
-### Preconditions
-- No existing placement for (chefId, shiftId).
-- Chef status is `active`.
-- Chef not blocked on shift date.
-- Shift has remaining headcount (`confirmed_count < headcount`).
-
-### Side effects
-- audit `placements.proposed`
-- notification `shift_proposed` to chef
-- email `ShiftProposedEmail` to chef
-- outbox: none (proposal is internal)
-
-### Dry-run result shape
-```jsonc
-{
-  "wouldInsert": { "shiftId": "...", "chefId": "...", "status": "proposed", "proposedBy": "user.id" },
-  "wouldEmail": [{ "to": "chef.email", "template": "ShiftProposedEmail" }],
-  "wouldNotify": [{ "userId": "chef.user.id", "type": "shift_proposed" }],
-  "matchScore": 96,
-  "reasons": [...]
-}
-```
-
-### Confirmation requirement
-`assisted_execute`. Admin clicks "Verstuur voorstel".
-
-### Audit events
-- `ai.shifts.propose_placement`
-- `placements.proposed`
-
-### Rollback strategy
-- Admin cancels the proposal via `setPlacementStatus('cancelled')` (separate path).
-- Chef rejection (own action) moves to `rejected`.
-
----
-
-## Tool: `shifts.confirm_placement`
-
-### Purpose
-Move a placement from `accepted` to `confirmed`.
-
-### Inputs
-- placementId: text
-
-### Required role
-owner | super_admin
-
-### Allowed user kinds
-internal
-
-### Write scope
-`UPDATE placements SET status='confirmed', confirmedAt=now() WHERE id=? AND status='accepted'`.
-
-### Preconditions
-- Placement in `accepted` status.
-- Shift has remaining headcount slot.
-
-### Side effects
-- audit `placements.confirmed`
-- email `ShiftConfirmedClientEmail` to klant
-- (planned PR-CHEF-5) email `ShiftConfirmedChefEmail` to chef
-- notification `shift_confirmed` to chef + klant
-- outbox `shift.confirmed` → calendar provider
-
-### Dry-run result shape
-```jsonc
-{
-  "wouldConfirm": { "placementId": "...", "from": "accepted", "to": "confirmed" },
-  "wouldEmail": [{ "to": "klant.email" }, { "to": "chef.email" }],
-  "wouldOutbox": ["shift.confirmed:<placementId>"]
-}
-```
-
-### Confirmation requirement
-`assisted_execute`. Admin clicks "Bevestig".
-
-### Audit events
-- `ai.shifts.confirm_placement`
-- `placements.confirmed`
-
-### Rollback strategy
-`setPlacementStatus('cancelled')` if confirmed in error; both sides notified.
-
----
-
-## Tool: `shifts.cancel` (admin side)
-
-### Purpose
-Admin cancels a placement (own initiative or on behalf of chef who phoned).
-
-### Inputs
-- placementId: text
-- reason: text (required)
-- onBehalfOfChef: boolean (default false; if true → uses `cancelled_by_admin_on_behalf` audit key)
-
-### Required role
-owner | super_admin
-
-### Allowed user kinds
-internal
-
-### Write scope
-`UPDATE placements SET status='cancelled', cancelledAt=now(), cancelledReason=? WHERE id=? AND status IN ('accepted','confirmed')`.
-
-### Preconditions
-- Placement in `accepted` or `confirmed`.
-- Shift hasn't ended.
-
-### Side effects
-- audit `placements.cancelled` OR `placements.cancelled_by_admin_on_behalf`
-- emails: `ShiftCancelledByChefClientEmail` (when on behalf) OR generic cancel emails
-- notification
-- outbox `placement.cancelled_by_chef` (when on behalf) or `placement.cancelled_by_admin`
-
-### Confirmation requirement
-`assisted_execute`. Admin clicks "Annuleer".
-
-### Audit events
-- `ai.shifts.cancel` or `ai.shifts.cancel_on_behalf`
-- `placements.cancelled` or `placements.cancelled_by_admin_on_behalf`
-
-### Rollback strategy
-Cancellations are terminal. To re-engage chef, create a new placement.
-
----
-
-## Tool: `shifts.cancel` (chef side)
-
-### Purpose
-Chef cancels their own placement; severity computed from time-to-shift.
-
-### Inputs
-- placementId: text (must be chef's own)
-- reason: text (required)
-
-### Required role
-chef (own)
-
-### Allowed user kinds
-chef
-
-### Write scope
-`UPDATE placements SET status='cancelled', cancelledAt=now(), cancelledReason=? WHERE id=? AND status IN ('accepted','confirmed')` + chef ownership check.
-
-### Preconditions
-- Placement in `accepted` or `confirmed`.
-- Chef owns the placement.
-- Shift hasn't ended.
-
-### Side effects
-- Severity tier computed from `shift.startsAt - now()`.
-- audit `placements.chef_cancelled` (with tier in payload).
-- emails (T3 = urgent prefix).
-- notification (T3 = priority='urgent').
-- outbox `placement.cancelled_by_chef`.
-
-### Confirmation requirement
-**`draft` — AI does NOT click [Annuleer] for chef.** AI prepares form + reason text; chef clicks on their own page.
-
-### Audit events
-- `ai.shifts.draft_cancel` (AI's prep)
-- `placements.chef_cancelled` (chef's actual click)
-
-### Rollback strategy
-None. Chef cannot un-cancel. Admin creates a new placement if chef changes their mind.
-
----
-
-## Tool: `shifts.manual_add_hours`
-
-### Purpose
-Admin manually creates a `shift_hours` row (e.g. for a shift that bypassed normal chain because chef forgot to confirm).
-
-### Inputs
-- placementId: text
-- workedMinutes: int
-- breakMinutes: int
-- startedAt: timestamptz (optional)
-- endedAt: timestamptz (optional)
-- chefRateOverrideCents: int (optional)
-- reason: text (required — why this is being added manually)
-
-### Required role
-owner | super_admin
-
-### Allowed user kinds
-internal
-
-### Write scope
-INSERT `shift_hours` with `status='admin_approved'` directly (bypasses chef + klant chain).
-
-### Preconditions
-- Placement exists in `completed` state.
-- No existing `shift_hours` for that placement.
-
-### Side effects
-- audit `shift_hours.admin_created (manual)` with reason.
-- outbox `hours.approved` (since row enters at admin_approved).
-- emails to chef + klant explaining the manual entry.
-
-### Dry-run result shape
-Shows the row that would be created + reason.
-
-### Confirmation requirement
-`assisted_execute`. Admin clicks "Maak handmatige uren-regel".
-
-### Audit events
-- `ai.shifts.manual_add_hours`
-- `shift_hours.admin_created (manual)`
-
-### Rollback strategy
-Admin uses `voidHours` if mistakenly created. No correction flow needed since row is pre-export.
-
----
-
-## Tool: `shifts.read_history`
-
-### Purpose
-Read placement history for a chef or client (for matching context).
-
-### Inputs
-- chefId: text (or)
-- clientId: text
-- since: date (optional, default last 12 months)
-
-### Required role
-owner | super_admin | coordinator (future)
-
-### Allowed user kinds
-internal
-
-### Read scope
-`placements` + joined `shifts`, `ratings` (when shipped), `shift_hours.discrepancy`.
-
-### Write scope
-None.
-
-### Result shape
-```jsonc
-{
-  "totalPlacements": 14,
-  "byOutcome": { "completed": 12, "no_show": 0, "cancelled_by_chef": 1, "cancelled_by_admin": 1 },
-  "averageRating": 4.7,
-  "frequentClients": [...]
-}
-```
-
-### Confirmation requirement
-`read`.
-
-### Audit events
-`ai.shifts.read_history`
-
-### Rollback strategy
-n/a.
+# Tools: shifts, placements and planning
+
+Files in `src/lib/ai/tools/`: `shift-*.ts`, `placements.ts`, `roster.ts`, `staffing.ts`, `demand.ts` and
+`rates.ts`. The flow: [WORKFLOW.md](../../../WORKFLOW.md), §1.6 and §1.24, and the playbooks
+[shift-proposal-accept-confirm.md](../workflow-playbooks/shift-proposal-accept-confirm.md) and
+[roster-triage.md](../workflow-playbooks/roster-triage.md).
+
+## Looking up
+
+| Tool | For | Right |
+| --- | --- | --- |
+| `shifts.find` | Shifts by client, role, place, status or date | `shifts.read` |
+| `shifts.detail` | One shift with its team, the hours, and what every chef reported on the way. "Nog niets gehoord" is not "not there". Gives the ids for a next step | `shifts.read` |
+| `shifts.suggest_chefs` | Who fits a shift that is already in the system. With `chefId`: whether that one chef can, and everything that is in the way | `shifts.read` |
+| `chefs.match_requirement` | Who fits work that is not in the system yet. Also names chefs who missed on one demand | `shifts.read` |
+| `shifts.interested_chefs` | Chefs who offered themselves for an open shift | `shifts.read` |
+| `shifts.margin` | What one shift earns. An indication | `shifts.read` |
+| `rates.card` | Standard rates per role. A norm, without surcharges. Not for the planner role | `settings.write` |
+| `demand.forecast` | Where chefs are short in the coming weeks, per role | `shifts.read` |
+| `ops.history` | Figures from the old system. A copy with an end date, never to be added to our own figures | `shifts.read` |
+| `roster.overview` | How full a day, week or month is | `roster.read` |
+
+## Doing
+
+| Tool | What it does | Kind | Right |
+| --- | --- | --- | --- |
+| `shifts.create` | New open shift. Nobody gets a message | `outbound` | `shifts.write` |
+| `shifts.update` | Changes a shift, only while no chef counts on it. A chef who did not answer yet gets a new proposal | `outbound` | `shifts.write` |
+| `placements.propose` | Proposes a chef: the chef gets the invitation, the client a mail with who is proposed | `outbound` | `shifts.write` |
+| `placements.confirm` | Confirms a chef who accepted: chef and client get a mail | `financial` | `shifts.write` |
+| `placements.cancel` | Takes one chef off a shift. Cannot be undone; the place opens again. The card says who hears it | `financial` | `shifts.write` |
+| `placements.complete` | Marks a confirmed shift in the past as worked, with a draft for the hours | `financial` | `shifts.write` |
+| `roster.autofill` | Drafts with the chefs that fit best. Nobody gets a message | `outbound` | `shifts.write` |
+| `roster.copy_last_week` | Drafts with the chefs of last week. Nobody gets a message | `outbound` | `shifts.write` |
+| `roster.publish` | Publishes the drafts of a period: one mail per chef with the invitations, one per client with the proposals. A draft that is no longer possible is skipped and named | `outbound` | `shifts.write` |
+
+**With `planning` in `AI_ACTS`** these come in place of the older tool next to them, or on top of it:
+
+| Tool | What it does | In place of | Kind |
+| --- | --- | --- | --- |
+| `shifts.add` | New shift, on one day or the same on more days, with a rate of its own when somebody names one. Undo takes a shift back in silence, as long as nobody was asked for it and nobody changed it. With `requestId` it settles a request from the portal: one shift, the client reads that it was picked up, and no undo | `shifts.create` | `outbound`, with a rate `financial` |
+| `shifts.cancel` | Cancels a whole shift with everybody on it. The card names them, who hears it and who has to be called, and the costs by the terms when those are shown. Not when hours were written | | `financial` |
+| `placements.confirm_accepted` | Confirms chefs who said yes, one or a list with a tick per chef | `placements.confirm` | `financial` |
+| `placements.answer` | Writes down the yes or no that a chef gave by phone | | `outbound` |
+| `placements.take_off` | Takes a chef off with the reason (ill, not shown up, other), as "Chef valt uit" does, and on the same card proposes others | `placements.cancel` | `financial` |
+| `roster.concept` | Fill a period, copy last week, put or remove one draft, or clear a period. Runs at once and can be undone. Clearing waits on a card | `roster.autofill`, `roster.copy_last_week` | `self`, clearing `outbound` |
+| `escalations.close` | Closes an emergency as solved or as a false alarm. Runs at once; undo opens it again. The shift does not change and nobody hears it | | `self` |
+
+All of them need `shifts.write`. A list on a card is done one by one: what does not work is named, the rest goes on.
+
+Writing about a placement: `placements.reply` ([message-tools.md](message-tools.md)). Under a list of chefs
+the chat can show a button "Stel voor". That click proposes the chef without a model
+(`/api/ai/shortlist/propose`, switch `AI_SHORTLIST_ACTIONS_ENABLED`).
+
+**Worth knowing**
+
+- `shifts.update` shows the old and the new value on the card. It refuses when a chef is confirmed, or said yes and
+  would get other times, another address, another role or a higher rate. Then somebody at the office does it on
+  "Dienst wijzigen" (`/admin/business/shifts/<id>/bewerken`) and chooses per chef: ask again, or already agreed. When the
+  change was asked by the client, the request stays open after `shifts.update`
+  ([client-request-tools.md](client-request-tools.md)).
+- Who hears that a shift changed or that a chef is taken off depends on the switches `SHIFT_NEWS_CHEF_ENABLED`,
+  `SHIFT_NEWS_CLIENT_ENABLED` and `REPLACEMENT_HANDOVER_ENABLED`. The card says who will hear it and the answer who did.
+  Somebody who is not named there has to be called. After the end of the shift nobody hears it any more.
+- What does not stop a chef is still said: `placements.propose` and `placements.confirm` answer with "Let op", for
+  example about a lower level or too little rest. `roster.publish` names those chefs too.
+- `roster.autofill` and `roster.copy_last_week` say how many chefs were passed over and why. They choose by themselves,
+  so they pass over more than a person would have to. `roster.concept` also names every place that stayed empty, with who
+  came closest and what is in the way.
+- A draft over an older refusal of the same chef does not wipe it: when the draft goes, the refusal is back
+  (`src/lib/domain/concept-rows.ts`).
+- How chefs are ranked, and what the ranking does not look at: [AI.md](../../../AI.md), section 12.
+- With chefs who fit, the phone number comes along, so the office can call at once. Never pass it on to a client.
+- A chef who filled in nothing is "not known", not "free".
+
+**Never**
+
+- Cancel a whole shift while `planning` is not in `AI_ACTS`. A person does that on the page of the shift, or by
+  approving the request of the client. A request of the client is always answered with that request, also when
+  `shifts.cancel` is there: otherwise it stays open and the client hears nothing.
+- Go past a check that stops a placement, such as a chef who already works at that time or a shift that is
+  full. The answer says what is in the way and whether a reason helps. When it does, a person can write one on the page
+  of the shift; the assistant never gives it.

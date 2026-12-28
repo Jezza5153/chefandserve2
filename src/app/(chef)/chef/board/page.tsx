@@ -8,6 +8,7 @@ import { eq } from "drizzle-orm";
 import Link from "next/link";
 import { revalidatePath } from "next/cache";
 
+import { SubmitButton } from "@/components/forms/SubmitButton";
 import { db } from "@/lib/db/client";
 import { chefs } from "@/lib/db/schema";
 import { BOARD_EMOJI, boardEnabled, listBoardFeed, toggleReaction } from "@/lib/domain/board";
@@ -97,15 +98,15 @@ export default async function ChefBoardPage() {
                     <form key={emoji} action={toggleReactionAction}>
                       <input type="hidden" name="postId" value={post.id} />
                       <input type="hidden" name="emoji" value={emoji} />
-                      <button
-                        type="submit"
+                      <SubmitButton
+                        busyText={t.common.busy}
                         className={`rounded-full border px-2.5 py-1 text-sm ${
                           mine ? "border-burgundy bg-burgundy/10" : "border-ink-200 hover:bg-bg-gray"
                         }`}
                       >
                         {emoji}
                         {count > 0 ? <span className="ml-1 text-xs text-ink-600">{count}</span> : null}
-                      </button>
+                      </SubmitButton>
                     </form>
                   );
                 })}

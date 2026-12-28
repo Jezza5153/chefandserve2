@@ -32,7 +32,7 @@ export const WA_TEMPLATES = {
   klant_weekplanning: { audience: "klant", params: ["contact", "week"] },
   klant_wijziging_uitkomst: { audience: "klant", params: ["contact", "uitkomst"] },
   klant_portaal_uitnodiging: { audience: "klant", params: ["contact"] },
-  // ── intern (→ Maarten/office) ──
+  // ── intern (→ the owner/office) ──
   intern_uren_niet_gevuld: { audience: "intern", params: ["chef", "klant"] },
   intern_uren_keuren: { audience: "intern", params: ["chef", "klant"] },
   intern_chef_annulering: { audience: "intern", params: ["chef", "klant", "datum"] },

@@ -1,8 +1,8 @@
 /**
  * "Voor je belt/verkoopt" — the before-you-call glance for a KLANT. One composed,
- * read-only summary from getClientIntelSnapshot (Maarten's brein + derived booking
+ * read-only summary from getClientIntelSnapshot (what the office wrote + derived booking
  * patterns). Answers "wie is deze klant + wat stuur ik + waar let ik op?" at the top
- * of the profile, so Maarten is a step ahead without reading the rest.
+ * of the profile, so the owner is a step ahead without reading the rest.
  */
 import type { ClientIntelSnapshot } from "@/lib/domain/intel";
 import { formatChefRole } from "@/lib/labels";
@@ -60,7 +60,7 @@ export function KlantSnapshotCard({
         </>
       ) : (
         <p className="mt-1.5 text-sm text-ink-500">
-          Nog weinig bekend — vul &ldquo;Maarten&rsquo;s brein&rdquo; in of laat de klant eerst
+          Nog weinig bekend — vul &ldquo;Wat kantoor weet&rdquo; in of laat de klant eerst
           boeken.
         </p>
       )}

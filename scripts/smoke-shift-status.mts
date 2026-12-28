@@ -10,6 +10,7 @@
  * re-run. Needs DB env (.env.local).
  */
 
+import "./lib/test-db.mjs";
 import { config } from "dotenv";
 config({ path: ".env.local" });
 

@@ -5,9 +5,8 @@
  * have an account), and "Aanmelden" → this page (for new people).
  *
  * We ask one question — "ben je chef of klant?" — then send them to the
- * matching Jotform that's already wired into our webhook intake pipeline.
- * Once they submit, the webhook lands in /admin/business/inbox, Maarten
- * reviews + converts, then activates portal access.
+ * matching form on this site. The answers land in /admin/business/inbox, where
+ * the office reviews and converts them, and then opens the portal.
  *
  * Marketing layout (ChromeShell renders Header/Footer for this route).
  */
@@ -17,25 +16,25 @@ import Link from "next/link";
 import { site } from "@/lib/site";
 
 export const metadata: Metadata = {
-  title: "Aanmelden — Chef of klant?",
+  title: "Aanmelden: werk zoeken of personeel zoeken",
   description:
-    "Aanmelden bij Chef & Serve. Ben je chef en zoek je werk? Of ben je restaurant / hotel en zoek je personeel? Kies hieronder.",
+    "Twee formulieren, voor koks en bediening die werk zoeken en voor horecazaken die personeel zoeken. Met wat er gebeurt nadat je het hebt verstuurd.",
   alternates: { canonical: "/aanmelden" },
 };
 
 export default function AanmeldenPage() {
   return (
-    <main className="mx-auto max-w-5xl px-4 py-16 md:py-24">
+    <div className="mx-auto max-w-5xl px-4 py-16 md:py-24">
       <div className="text-center">
-        <p className="font-ui text-[11px] uppercase tracking-[0.18em] text-burgundy">
+        <p className="font-ui text-xs uppercase tracking-[0.18em] text-burgundy">
           Aanmelden
         </p>
         <h1 className="mt-4 font-serif text-4xl text-ink-900 md:text-6xl">
-          Wat ben jij?
+          Wat zoek je?
         </h1>
         <p className="mx-auto mt-6 max-w-xl text-base leading-relaxed text-ink-700 md:text-lg">
-          Twee korte aanmeldformulieren — kies welke bij je past. Wij nemen
-          binnen één werkdag persoonlijk contact op.
+          Werk of personeel? Kies het formulier dat bij je past.
+          Wij nemen binnen één werkdag persoonlijk contact op.
         </p>
       </div>
 
@@ -43,14 +42,14 @@ export default function AanmeldenPage() {
         {/* Chef card */}
         <Card
           eyebrow="Voor koks &amp; horecaprofessionals"
-          title="Ik ben chef"
-          body="Werk via Chef & Serve — premium shifts bij Amsterdamse fine-dining, hotels en banqueting. Je kiest zelf wanneer en waar je werkt. Wij regelen de papieren en zorgen voor goede tarieven."
+          title="Ik zoek werk"
+          body="Werk als kok, keukenhulp of in de bediening bij hotels, restaurants en evenementen. Je geeft door wanneer je kunt en zegt per dienst ja of nee."
           bullets={[
-            "Werk waar en wanneer je wilt",
-            "€32 — €55 per uur, marktconform",
-            "Geen ZZP-stress — payroll geregeld",
-            "Persoonlijk contact, geen app-bureaucratie",
+            "Vul in wat je doet en waar je hebt gewerkt. Een cv hoeft nog niet",
+            "We bespreken je uurloon in het eerste gesprek",
+            "Past het, dan krijg je toegang tot het chefportaal voor je papieren, diensten en uren",
           ]}
+          more={{ href: "/work-with-us", label: "Lees eerst hoe het werkt" }}
           cta={{
             href: site.intake.chef,
             label: "Aanmelden als chef",
@@ -60,18 +59,19 @@ export default function AanmeldenPage() {
         {/* Klant card */}
         <Card
           eyebrow="Voor restaurants, hotels &amp; catering"
-          title="Ik ben restaurant of hotel"
-          body="Vraag een gescreende kok aan voor een avond, een week of een vast seizoen. Wij matchen handmatig — geen algoritme die je een ongeschikte chef stuurt. Reactie binnen 4 werkuren."
+          title="Ik zoek personeel"
+          body="Een kok of iemand voor de bediening, voor een avond, een week of een seizoen. Reactie binnen 4 werkuren."
           bullets={[
             "200+ gescreende koks in ons netwerk",
-            "Persoonlijke match door Maarten of Gina",
-            "Korte termijn én structureel",
+            "Maarten of Gina leest de aanvraag en kiest wie past",
+            "Het formulier is een vraag. De afspraak ligt pas vast na een schriftelijke bevestiging",
             "Volledig payroll-conform (geen wet-DBA-risico)",
           ]}
           cta={{
             href: site.intake.client,
             label: "Personeel aanvragen",
           }}
+          more={{ href: "/our-offer", label: "Bekijk functies en prijzen" }}
         />
       </div>
 
@@ -84,7 +84,7 @@ export default function AanmeldenPage() {
         </p>
       </div>
 
-      <p className="mt-16 text-center text-xs leading-relaxed text-ink-500">
+      <p className="mt-16 text-center text-xs leading-relaxed text-ink-600">
         Voorkeur voor telefonisch contact? Bel{" "}
         <a
           href={`tel:${site.phone}`}
@@ -94,7 +94,7 @@ export default function AanmeldenPage() {
         </a>{" "}
         — Maarten of Gina helpt je verder.
       </p>
-    </main>
+    </div>
   );
 }
 
@@ -106,13 +106,14 @@ type CardProps = {
   body: string;
   bullets: string[];
   cta: { href: string; label: string };
+  more: { href: string; label: string };
 };
 
-function Card({ eyebrow, title, body, bullets, cta }: CardProps) {
+function Card({ eyebrow, title, body, bullets, cta, more }: CardProps) {
   return (
     <article className="group flex flex-col rounded-2xl border border-ink-200 bg-white p-8 transition-colors hover:border-burgundy/40 md:p-10">
       <p
-        className="font-ui text-[10px] uppercase tracking-[0.2em] text-burgundy"
+        className="font-ui text-xs uppercase tracking-[0.2em] text-burgundy"
         dangerouslySetInnerHTML={{ __html: eyebrow }}
       />
       <h2 className="mt-3 font-serif text-3xl text-ink-900 md:text-4xl">
@@ -138,9 +139,15 @@ function Card({ eyebrow, title, body, bullets, cta }: CardProps) {
 
       <Link
         href={cta.href}
-        className="inline-block rounded-full bg-burgundy px-6 py-3 text-center font-ui text-[11px] font-medium uppercase tracking-[0.18em] text-white transition-colors hover:bg-burgundy-900"
+        className="inline-block rounded-full bg-burgundy px-6 py-3 text-center font-ui text-xs font-medium uppercase tracking-[0.18em] text-white transition-colors hover:bg-burgundy-900"
       >
         {cta.label} →
+      </Link>
+      <Link
+        href={more.href}
+        className="mt-4 text-center text-sm font-medium text-burgundy hover:underline"
+      >
+        {more.label}
       </Link>
     </article>
   );

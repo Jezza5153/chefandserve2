@@ -1,4 +1,4 @@
-import { and, desc, eq, inArray } from "drizzle-orm";
+import { and, desc, eq, inArray, ne, or } from "drizzle-orm";
 import Link from "next/link";
 import { redirect } from "next/navigation";
 
@@ -11,9 +11,21 @@ import {
   clients,
   shifts,
 } from "@/lib/db/schema";
-import { decideShiftChangeRequest } from "@/lib/domain/shift-change-requests";
+import { SHIFT_CHANGE_TOPICS } from "@/lib/client-shift-labels";
+import { formatDutchDateTime, formatDutchDay } from "@/lib/dutch-time";
+import { shownCostText } from "@/lib/domain/cancellation-cost";
+import { openPortalRequest } from "@/lib/domain/conversions";
+import { isImpersonating } from "@/lib/domain/impersonation";
 import { isErasedResubmission } from "@/lib/domain/privacy-subject";
-import { requirePermission } from "@/lib/permissions";
+import { requestRoleLabel } from "@/lib/domain/request-role";
+import { decideShiftChangeRequest } from "@/lib/domain/shift-change-requests";
+import { newsInWords } from "@/lib/domain/shift-news";
+import { formatSegment, formatShiftRole } from "@/lib/labels";
+import { hasPermission, requirePermission } from "@/lib/permissions";
+
+import { newsFrom, withNews } from "../shifts/[id]/shift-page-answers";
+import { peopleOnShift } from "../shifts/_components/people-on-shift";
+import { PortalRequests } from "./PortalRequests";
 
 export const metadata = { title: "Inbox" };
 
@@ -31,27 +43,65 @@ type FilterKind = "all" | "chef" | "client";
 async function decideShiftRequest(formData: FormData) {
   "use server";
   const session = await requirePermission("inbox", "triage");
+  if (await isImpersonating()) redirect("/admin/business/inbox?decided=viewing");
   const requestId = String(formData.get("requestId") ?? "");
   const decision =
     String(formData.get("decision") ?? "") === "approved" ? "approved" : "rejected";
   const decisionNotes = String(formData.get("decisionNotes") ?? "");
   if (!requestId) redirect("/admin/business/inbox");
-  await decideShiftChangeRequest({
+  // A yes changes or cancels a shift, and that takes more than the right to answer requests.
+  if (decision === "approved" && !(await hasPermission(session, "shifts", "write"))) {
+    redirect("/admin/business/inbox?decided=not-allowed");
+  }
+  const res = await decideShiftChangeRequest({
     requestId,
     decidedBy: session.user.id,
     decision,
     decisionNotes,
   });
-  redirect("/admin/business/inbox?decided=1");
+  if (!res.ok) {
+    if (res.error === "edit_shift") redirect(editUrl(res.shiftId, requestId));
+    redirect(`/admin/business/inbox?decided=${res.error === "started" ? "started" : "gone"}`);
+  }
+  const decided = decision === "approved" ? "cancelled" : "rejected";
+  redirect(withNews(`/admin/business/inbox?decided=${decided}&shift=${res.shiftId}`, res.news));
 }
+
+/** Where a change request is approved: by making the change. */
+const editUrl = (shiftId: string, requestId: string) => `/admin/business/shifts/${shiftId}/bewerken?verzoek=${requestId}`;
+
+const CANCEL_TOO_LATE =
+  "Deze dienst is al begonnen of voorbij, dus via dit verzoek kun je hem niet meer annuleren. Bel de klant en wijs het verzoek af. Is er echt niet gewerkt? Annuleer de dienst dan op de pagina van de dienst.";
+const CHANGE_TOO_LATE =
+  "Deze dienst is afgerond of geannuleerd en kan niet meer worden gewijzigd. Bel de klant en wijs het verzoek af.";
+
+/** What the last decision did. */
+const DECIDED: Record<string, string> = {
+  cancelled: "De dienst is geannuleerd.",
+  rejected: "Verzoek afgewezen. De dienst blijft zoals hij was.",
+  started: `Er is niets veranderd. ${CANCEL_TOO_LATE}`,
+  gone: "Er is niets veranderd: dit verzoek is al behandeld of bestaat niet meer.",
+  "not-allowed": "Er is niets veranderd: jij mag geen diensten wijzigen of annuleren. Vraag dit aan een collega die dat wel mag.",
+  viewing: "Er is niets veranderd: dit kan niet terwijl je met iemand meekijkt. Stop daar eerst mee.",
+};
 
 export default async function InboxPage({
   searchParams,
 }: {
-  searchParams: Promise<{ status?: FilterStatus; kind?: FilterKind; clientId?: string }>;
+  searchParams: Promise<{
+    status?: FilterStatus;
+    kind?: FilterKind;
+    clientId?: string;
+    decided?: string;
+    shift?: string;
+    told?: string;
+    missed?: string;
+  }>;
 }) {
-  await requirePermission("inbox", "triage");
+  const session = await requirePermission("inbox", "triage");
+  const mayChangeShift = await hasPermission(session, "shifts", "write");
   const params = await searchParams;
+  const news = params.shift ? newsInWords(newsFrom(params, await peopleOnShift(params.shift))) : "";
   // Wave 3: per-klant drill-down from the clients list. When scoped to one klant we
   // show ALL of their requests (any status), chef submissions are irrelevant.
   const clientId = params.clientId?.trim() || null;
@@ -61,6 +111,9 @@ export default async function InboxPage({
   const scopedClient = clientId
     ? (await db.select({ name: clients.companyName }).from(clients).where(eq(clients.id, clientId)).limit(1))[0] ?? null
     : null;
+
+  // On the first screen the requests of clients we have stand on their own, whatever their status.
+  const portalApart = !clientId && kind !== "chef" && status === "new";
 
   /* ----- queries ----------------------------------------------------- */
   const chefRowsPromise =
@@ -106,23 +159,44 @@ export default async function InboxPage({
           .from(clientSubmissions)
           .where(
             clientId
-              ? eq(clientSubmissions.clientId, clientId)
+              ? or(eq(clientSubmissions.clientId, clientId), eq(clientSubmissions.convertedToClientId, clientId))
               : status === "all"
                 ? undefined
-                : eq(clientSubmissions.status, status),
+                : and(
+                    eq(clientSubmissions.status, status),
+                    portalApart ? ne(clientSubmissions.source, "client_portal") : undefined,
+                  ),
           )
           .orderBy(desc(clientSubmissions.createdAt))
           .limit(50);
 
-  const [chefRows, clientRows] = await Promise.all([chefRowsPromise, clientRowsPromise]);
+  const portalRowsPromise = portalApart
+    ? db
+        .select({
+          id: clientSubmissions.id,
+          companyName: clientSubmissions.companyName,
+          clientName: clients.companyName,
+          roleRequested: clientSubmissions.roleRequested,
+          segment: clientSubmissions.segment,
+          dateNeeded: clientSubmissions.dateNeeded,
+          headcount: clientSubmissions.headcount,
+        })
+        .from(clientSubmissions)
+        .leftJoin(clients, eq(clients.id, clientSubmissions.clientId))
+        .where(openPortalRequest)
+        .orderBy(clientSubmissions.dateNeeded, clientSubmissions.createdAt, clientSubmissions.id)
+    : Promise.resolve([]);
+
+  const [chefRows, clientRows, portalRows] = await Promise.all([chefRowsPromise, clientRowsPromise, portalRowsPromise]);
 
   // PR-KLANT-2: open klant shift change/cancel requests needing a decision.
-  const pendingShiftRequests = await db
+  const openShiftRequests = await db
     .select({
       r: clientShiftChangeRequests,
       companyName: clients.companyName,
       shiftRole: shifts.roleNeeded,
       shiftStart: shifts.startsAt,
+      shiftStatus: shifts.status,
       shiftId: shifts.id,
     })
     .from(clientShiftChangeRequests)
@@ -138,6 +212,14 @@ export default async function InboxPage({
     )
     .orderBy(desc(clientShiftChangeRequests.createdAt))
     .limit(25);
+  const now = Date.now();
+  const pendingShiftRequests = openShiftRequests.map((q) => ({
+    ...q,
+    tooLate:
+      q.r.kind === "cancel"
+        ? q.shiftStatus !== "cancelled" && q.shiftStart.getTime() <= now
+        : q.shiftStatus === "cancelled" || q.shiftStatus === "completed",
+  }));
 
   type Row = {
     kind: "chef" | "client";
@@ -169,9 +251,9 @@ export default async function InboxPage({
       subtitle: r.email ?? r.phone ?? "—",
       meta:
         [
-          r.roleRequested,
+          r.roleRequested ? requestRoleLabel(r.roleRequested) : null,
           r.headcount ? `${r.headcount}p` : null,
-          r.segment,
+          formatSegment(r.segment),
         ]
           .filter(Boolean)
           .join(" · ") || "Klant-aanvraag",
@@ -199,17 +281,22 @@ export default async function InboxPage({
         </p>
       ) : null}
       <p className="mt-4 text-sm text-ink-700 md:text-base">
-        Aanmeldingen van chefs (work-with-us) en klanten (contact-us). Stuur
-        Jotform webhooks naar{" "}
-        <code className="rounded bg-bg-gray px-1.5 py-0.5 text-xs">
-          /api/intake/chef
-        </code>{" "}
-        en{" "}
-        <code className="rounded bg-bg-gray px-1.5 py-0.5 text-xs">
-          /api/intake/client
-        </code>
-        .
+        Aanmeldingen van chefs en aanvragen van klanten, van de formulieren op de website.
       </p>
+
+      {params.decided && DECIDED[params.decided] ? (
+        <p className="mt-6 rounded border border-amber-300 bg-amber-50 px-4 py-2 text-sm text-amber-800">
+          {DECIDED[params.decided]} {news}{" "}
+          {params.shift ? (
+            <Link
+              href={`/admin/business/shifts/${encodeURIComponent(params.shift)}`}
+              className="font-medium underline"
+            >
+              Open de dienst
+            </Link>
+          ) : null}
+        </p>
+      ) : null}
 
       {/* PR-KLANT-2: klant shift change/cancel requests needing a decision */}
       {pendingShiftRequests.length > 0 ? (
@@ -218,11 +305,11 @@ export default async function InboxPage({
             Klant-verzoeken — wijzigen / annuleren ({pendingShiftRequests.length})
           </h2>
           <p className="mt-1 text-sm text-ink-700">
-            Chefs zijn al ingepland. Stem af met klant + chef, voer de wijziging
-            handmatig door op de shift, en sluit hier af.
+            Er kunnen al chefs gevraagd of ingepland zijn. Bij elk verzoek staat wat er
+            gebeurt en wat je zelf doet.
           </p>
           <ul className="mt-4 space-y-3">
-            {pendingShiftRequests.map(({ r, companyName, shiftRole, shiftStart, shiftId }) => (
+            {pendingShiftRequests.map(({ r, companyName, shiftRole, shiftStart, shiftId, tooLate }) => (
               <li key={r.id} className="rounded-lg border border-ink-200 bg-white p-4">
                 <div className="flex flex-wrap items-baseline justify-between gap-2">
                   <p className="font-serif text-base text-ink-900">
@@ -233,11 +320,8 @@ export default async function InboxPage({
                     href={`/admin/business/shifts/${shiftId}`}
                     className="font-ui text-[10px] uppercase tracking-[0.15em] text-burgundy hover:underline"
                   >
-                    {shiftRole} ·{" "}
-                    {new Date(shiftStart).toLocaleDateString("nl-NL", {
-                      day: "numeric",
-                      month: "short",
-                    })}{" "}
+                    {formatShiftRole(shiftRole)} ·{" "}
+                    {formatDutchDay(shiftStart, { day: "numeric", month: "short" })}{" "}
                     →
                   </Link>
                 </div>
@@ -246,8 +330,35 @@ export default async function InboxPage({
                 typeof r.proposedChange === "object" &&
                 "topic" in (r.proposedChange as Record<string, unknown>) ? (
                   <p className="mt-0.5 text-xs text-ink-500">
-                    Onderwerp: {String((r.proposedChange as Record<string, unknown>).topic)}
+                    Onderwerp:{" "}
+                    {SHIFT_CHANGE_TOPICS[String((r.proposedChange as Record<string, unknown>).topic)] ??
+                      SHIFT_CHANGE_TOPICS.other}
                   </p>
+                ) : null}
+                {r.kind === "cancel" && r.shownCostPercent !== null ? (
+                  <p className="mt-0.5 text-xs text-ink-500">
+                    Kosten getoond aan de klant:{" "}
+                    {shownCostText({ percent: r.shownCostPercent, cents: r.shownCostCents })}
+                  </p>
+                ) : null}
+                <p className="mt-3 rounded bg-bg-gray px-3 py-2 text-xs text-ink-700">
+                  {r.kind === "cancel"
+                    ? tooLate
+                      ? CANCEL_TOO_LATE
+                      : !mayChangeShift
+                        ? "Akkoord betekent dat de dienst wordt geannuleerd. Vraag dit aan een collega die diensten mag wijzigen."
+                        : "De dienst wordt meteen geannuleerd zodra je op “Dienst annuleren” drukt. Daarna lees je hier wie er bericht kreeg en wie je zelf belt."
+                    : tooLate
+                      ? CHANGE_TOO_LATE
+                      : `Akkoord geef je door de dienst te wijzigen. De klant leest dan wat er is gewijzigd.${mayChangeShift ? "" : " Vraag dit aan een collega die diensten mag wijzigen."}`}
+                </p>
+                {r.kind === "change" && !tooLate && mayChangeShift ? (
+                  <Link
+                    href={editUrl(shiftId, r.id)}
+                    className="mt-3 inline-flex min-h-11 items-center rounded-full bg-emerald-600 px-5 py-2 font-ui text-[11px] font-medium uppercase tracking-[0.18em] text-white hover:bg-emerald-700"
+                  >
+                    Dienst wijzigen
+                  </Link>
                 ) : null}
 
                 <form action={decideShiftRequest} className="mt-3">
@@ -255,25 +366,33 @@ export default async function InboxPage({
                   <textarea
                     name="decisionNotes"
                     rows={2}
-                    placeholder="Toelichting (gedeeld met de klant)"
+                    placeholder={
+                      r.kind === "change"
+                        ? "Toelichting als je afwijst (de klant leest dit)"
+                        : tooLate
+                          ? "Toelichting (de klant leest dit)"
+                          : "Toelichting (de klant leest dit; annuleer je, dan ook de ingeplande chefs)"
+                    }
                     className={`${fieldClass} placeholder-ink-500`}
                   />
                   <div className="mt-2 flex gap-2">
-                    <button
-                      type="submit"
-                      name="decision"
-                      value="approved"
-                      className="rounded-full bg-emerald-600 px-5 py-2 font-ui text-[11px] font-medium uppercase tracking-[0.18em] text-white hover:bg-emerald-700"
-                    >
-                      Doorgevoerd
-                    </button>
+                    {r.kind === "change" || tooLate || !mayChangeShift ? null : (
+                      <button
+                        type="submit"
+                        name="decision"
+                        value="approved"
+                        className="rounded-full bg-emerald-600 px-5 py-2 font-ui text-[11px] font-medium uppercase tracking-[0.18em] text-white hover:bg-emerald-700"
+                      >
+                        Dienst annuleren
+                      </button>
+                    )}
                     <button
                       type="submit"
                       name="decision"
                       value="rejected"
                       className="rounded-full border border-red-300 bg-white px-5 py-2 font-ui text-[11px] font-medium uppercase tracking-[0.18em] text-red-700 hover:bg-red-50"
                     >
-                      Niet doorgevoerd
+                      Afwijzen
                     </button>
                   </div>
                 </form>
@@ -283,6 +402,8 @@ export default async function InboxPage({
         </section>
       ) : null}
 
+      <PortalRequests rows={portalRows} />
+
       {/* Filters — hidden in per-klant drill-down mode (scoped to one client) */}
       {!scopedClient ? (
         <div className="mt-8 flex flex-wrap items-center gap-2">
@@ -290,7 +411,7 @@ export default async function InboxPage({
           <FilterPill label="Chefs" active={kind === "chef"} href={qs({ kind: "chef", status })} />
           <FilterPill label="Klanten" active={kind === "client"} href={qs({ kind: "client", status })} />
           <span className="mx-2 h-4 w-px bg-ink-200" aria-hidden />
-          {(["new", "triaged", "converted", "rejected", "cancelled_by_client", "all"] as FilterStatus[]).map((s) => (
+          {(["new", "triaged", "converted", "rejected", "duplicate", "cancelled_by_client", "all"] as FilterStatus[]).map((s) => (
             <FilterPill
               key={s}
               label={statusLabel(s)}
@@ -310,7 +431,7 @@ export default async function InboxPage({
               : `Geen aanmeldingen met status "${statusLabel(status)}"`}
           </p>
           <p className="mt-2 text-sm text-ink-500">
-            Wanneer Jotform webhooks aankomen verschijnen ze hier.
+            Wat via de website binnenkomt, verschijnt hier vanzelf.
           </p>
         </div>
       ) : (
@@ -341,10 +462,7 @@ export default async function InboxPage({
                       <StatusBadge status={r.status} />
                     )}
                     <span className="text-xs text-ink-500">
-                      {new Date(r.createdAt).toLocaleString("nl-NL", {
-                        dateStyle: "short",
-                        timeStyle: "short",
-                      })}
+                      {formatDutchDateTime(r.createdAt, { dateStyle: "short" })}
                     </span>
                   </div>
                 </div>

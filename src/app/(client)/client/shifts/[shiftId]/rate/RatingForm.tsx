@@ -9,6 +9,8 @@
 import { useState } from "react";
 
 import { fieldClass } from "@/components/forms/Fields";
+import { SubmitButton } from "@/components/forms/SubmitButton";
+import { TypedForm } from "@/components/forms/TypedForm";
 import {
   NEGATIVE_TAGS,
   POSITIVE_TAGS,
@@ -38,7 +40,7 @@ export function RatingForm({
   }
 
   return (
-    <form action={action} className="mt-6 space-y-6">
+    <TypedForm action={action} className="mt-6 space-y-6">
       <input type="hidden" name="placementId" value={placementId} />
       <input type="hidden" name="stars" value={stars} />
       {[...tags].map((t) => (
@@ -56,7 +58,7 @@ export function RatingForm({
               type="button"
               onClick={() => setStars(n)}
               aria-label={`${n} ${n === 1 ? "ster" : "sterren"}`}
-              className={`text-3xl leading-none transition-colors ${
+              className={`min-h-11 min-w-11 text-3xl leading-none transition-colors ${
                 n <= stars ? "text-burgundy" : "text-ink-200 hover:text-burgundy/40"
               }`}
             >
@@ -91,17 +93,16 @@ export function RatingForm({
         />
       </label>
 
-      <button
-        type="submit"
+      <SubmitButton
         disabled={stars === 0}
-        className="rounded-full bg-burgundy px-6 py-2.5 font-ui text-[11px] font-medium uppercase tracking-[0.18em] text-white hover:bg-burgundy-900 disabled:cursor-not-allowed disabled:opacity-40"
+        className="rounded-full bg-burgundy px-6 py-2.5 font-ui text-[11px] font-medium uppercase tracking-[0.18em] text-white hover:bg-burgundy-900"
       >
         Feedback versturen
-      </button>
+      </SubmitButton>
       {stars === 0 ? (
         <p className="text-xs text-ink-500">Kies eerst een aantal sterren.</p>
       ) : null}
-    </form>
+    </TypedForm>
   );
 }
 
@@ -129,7 +130,7 @@ function TagGroup({
               key={t}
               type="button"
               onClick={() => onToggle(t)}
-              className={`rounded-full px-3 py-1.5 text-sm transition-colors ${
+              className={`min-h-11 rounded-full px-3 py-1.5 text-sm transition-colors ${
                 on
                   ? "bg-burgundy text-white"
                   : "border border-ink-200 bg-white text-ink-700 hover:border-burgundy/40"

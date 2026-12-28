@@ -4,58 +4,35 @@
  *
  * Run with: npm run db:seed:demo
  *
- * NEVER auto-runs in production. Guards against running unless the
- * connection string clearly points at a non-prod branch (matches
- * "/dev" or "/branch" in the URL), unless --force is passed.
+ * Runs on a test database only (scripts/lib/databases.mjs). There is no way around that.
  *
  * Idempotency: every demo row carries a constant marker in `notes`
  * (`DEMO_MARKER`). Re-running deletes-by-marker first, then re-inserts.
  * Real (non-demo) records are never touched.
  */
 
-import { config } from "dotenv";
-import { eq, inArray, like, sql } from "drizzle-orm";
+import "../../../scripts/lib/test-db.mjs";
+
+import { eq, like, sql } from "drizzle-orm";
 import { drizzle } from "drizzle-orm/neon-http";
 import { neon } from "@neondatabase/serverless";
 
-config({ path: ".env.local" });
+import { clearDemoData, DEMO_MARKER } from "@/lib/domain/demo-data";
+import { addDaysToKey, amsterdamDayKey, parseDutchDateTime } from "@/lib/dutch-time";
 
-import { chefs, clients, clientSubmissions, placements, ratings, shiftHourCorrections, shiftHours, shifts, users } from "./schema";
+import { chefs, clients, clientSubmissions, placements, ratings, shiftHours, shifts, users } from "./schema";
 
 const DB_URL = process.env.DATABASE_URL_UNPOOLED ?? process.env.DATABASE_URL;
 if (!DB_URL) throw new Error("DATABASE_URL_UNPOOLED or DATABASE_URL required");
 
-const force = process.argv.includes("--force");
-if (!force && !/dev|preview|branch|localhost/i.test(DB_URL)) {
-  console.error(
-    "\n⛔ Demo seed refused: DATABASE_URL does not look like a dev branch.\n" +
-      "   Pass --force if you really mean it.\n",
-  );
-  process.exit(1);
-}
-
 const dbClient = drizzle(neon(DB_URL));
 
-const DEMO_MARKER = "[demo-fixture]";
-
 /* ----- Amsterdam date helpers (for the rich roster spread) --------------- */
-const AMS_OFFSET = 2; // CEST (summer); demo data only, exactness not critical
-const todayKey = new Intl.DateTimeFormat("en-CA", {
-  timeZone: "Europe/Amsterdam",
-  year: "numeric",
-  month: "2-digit",
-  day: "2-digit",
-}).format(new Date());
+const todayKey = amsterdamDayKey(new Date());
 const monthPrefix = todayKey.slice(0, 7);
-function addDays(key: string, n: number): string {
-  const [y, mo, d] = key.split("-").map(Number);
-  const dt = new Date(Date.UTC(y, mo - 1, d, 12) + n * 86_400_000);
-  return `${dt.getUTCFullYear()}-${String(dt.getUTCMonth() + 1).padStart(2, "0")}-${String(dt.getUTCDate()).padStart(2, "0")}`;
-}
 /** A Date at the given Amsterdam wall-clock hour on `dayKey`. */
-function at(dayKey: string, h: number, m = 0): Date {
-  const [y, mo, d] = dayKey.split("-").map(Number);
-  return new Date(Date.UTC(y, mo - 1, d, h - AMS_OFFSET, m));
+function at(dayKey: string, h: number): Date {
+  return parseDutchDateTime(dayKey, `${String(h).padStart(2, "0")}:00`)!;
 }
 const monthDay = (d: number) => `${monthPrefix}-${String(d).padStart(2, "0")}`;
 
@@ -195,32 +172,12 @@ const DEMO_CLIENTS = [
 
 /* ----- seed -------------------------------------------------------------- */
 
-async function clearDemoData() {
-  // Demo shifts now carry placements (which may have advanced to shift_hours via the
-  // complete-placements worker). placements CASCADE on shift-delete, but shift_hours,
-  // shift_hour_corrections and ratings are RESTRICT — so clear that chain first, in FK order:
-  //   corrections → shift_hours → shifts   and   ratings → placements → shifts.
-  const demoShiftIds = (await dbClient.select({ id: shifts.id }).from(shifts).where(like(shifts.notes, `%${DEMO_MARKER}%`))).map((r) => r.id);
-  if (demoShiftIds.length) {
-    const demoPlacementIds = (await dbClient.select({ id: placements.id }).from(placements).where(inArray(placements.shiftId, demoShiftIds))).map((r) => r.id);
-    const demoHoursIds = (await dbClient.select({ id: shiftHours.id }).from(shiftHours).where(inArray(shiftHours.shiftId, demoShiftIds))).map((r) => r.id);
-    if (demoHoursIds.length) await dbClient.delete(shiftHourCorrections).where(inArray(shiftHourCorrections.originalShiftHoursId, demoHoursIds));
-    await dbClient.delete(shiftHours).where(inArray(shiftHours.shiftId, demoShiftIds));
-    if (demoPlacementIds.length) await dbClient.delete(ratings).where(inArray(ratings.placementId, demoPlacementIds));
-  }
-  await dbClient.delete(shifts).where(like(shifts.notes, `%${DEMO_MARKER}%`)); // cascades placements
-  await dbClient.delete(clientSubmissions).where(like(clientSubmissions.notes, `%${DEMO_MARKER}%`));
-  await dbClient.delete(chefs).where(like(chefs.notes, `%${DEMO_MARKER}%`)); // chefs/clients.userId → set null on user delete
-  await dbClient.delete(clients).where(like(clients.notes, `%${DEMO_MARKER}%`));
-  // Demo login accounts last (chefs/clients above already released their userId FK).
-  await dbClient.delete(users).where(like(users.seedKey, `${DEMO_MARKER}%`));
-}
-
 async function seedDemo() {
   console.log("Seeding demo fixtures (marker: " + DEMO_MARKER + ")\n");
 
   console.log("  → clearing previous demo rows...");
-  await clearDemoData();
+  const { blockers } = await clearDemoData({ execute: true });
+  if (blockers.length) throw new Error(`Demo rows cannot be replaced: ${blockers.join(" ")}`);
 
   console.log(`  → inserting ${DEMO_CHEFS.length} demo chefs...`);
   const insertedChefs = await dbClient
@@ -269,11 +226,11 @@ async function seedDemo() {
     { c: 1, day: t, sh: 11, eh: 15, role: "chef_de_partie", hc: 1, segment: "hotel", fill: { prop: [4] } },
     { c: 1, day: t, sh: 18, eh: 23, role: "sous_chef", hc: 2, segment: "hotel", fill: { conf: [2], acc: [5] } },
     { c: 2, day: t, sh: 20, eh: 23, role: "patissier", hc: 1, segment: "fine_dining", fill: { conf: [3] } },
-    { c: 0, day: addDays(t, -2), sh: 17, eh: 23, role: "sous_chef", hc: 2, fill: { conf: [0, 1] } },
-    { c: 1, day: addDays(t, -1), sh: 8, eh: 12, role: "chef_de_partie", hc: 2, fill: { conf: [6] } },
-    { c: 3, day: addDays(t, -1), sh: 18, eh: 23, role: "chef_de_cuisine", hc: 2, fill: { conf: [2, 7] } },
-    { c: 2, day: addDays(t, 1), sh: 17, eh: 23, role: "sous_chef", hc: 2, fill: { conf: [3], acc: [4] } },
-    { c: 3, day: addDays(t, 1), sh: 11, eh: 15, role: "chef_de_partie", hc: 1, fill: {} },
+    { c: 0, day: addDaysToKey(t, -2), sh: 17, eh: 23, role: "sous_chef", hc: 2, fill: { conf: [0, 1] } },
+    { c: 1, day: addDaysToKey(t, -1), sh: 8, eh: 12, role: "chef_de_partie", hc: 2, fill: { conf: [6] } },
+    { c: 3, day: addDaysToKey(t, -1), sh: 18, eh: 23, role: "chef_de_cuisine", hc: 2, fill: { conf: [2, 7] } },
+    { c: 2, day: addDaysToKey(t, 1), sh: 17, eh: 23, role: "sous_chef", hc: 2, fill: { conf: [3], acc: [4] } },
+    { c: 3, day: addDaysToKey(t, 1), sh: 11, eh: 15, role: "chef_de_partie", hc: 1, fill: {} },
   ];
   const monthPlan: Array<[number, number, number, number, number]> = [
     [3, 0, 2, 2, 0], [5, 1, 2, 1, 0], [7, 2, 1, 1, 0], [9, 3, 3, 2, 1],
@@ -357,7 +314,7 @@ async function seedDemo() {
     [24, 0, 7, "chef_de_partie", "admin_approved"],
   ];
   const pastShiftRows = pastSpecs.map(([daysAgo, cidx, , role]) => {
-    const dk = addDays(t, -daysAgo);
+    const dk = addDaysToKey(t, -daysAgo);
     const [clientRateCents, chefRateCents] = RATES[role] ?? [4000, 2900];
     return {
       clientId: cl[cidx].id,
@@ -377,7 +334,7 @@ async function seedDemo() {
   const pastShifts = await dbClient.insert(shifts).values(pastShiftRows).returning({ id: shifts.id });
 
   const pastPlaceRows = pastSpecs.map(([daysAgo, , chidx], i) => {
-    const dk = addDays(t, -daysAgo);
+    const dk = addDaysToKey(t, -daysAgo);
     return {
       shiftId: pastShifts[i].id,
       chefId: ch[chidx].id,
@@ -392,7 +349,7 @@ async function seedDemo() {
   const pastPlacements = await dbClient.insert(placements).values(pastPlaceRows).returning({ id: placements.id });
 
   const hoursRows = pastSpecs.map(([daysAgo, cidx, chidx, role, hstatus], i) => {
-    const dk = addDays(t, -daysAgo);
+    const dk = addDaysToKey(t, -daysAgo);
     const [clientRateCents, chefRateCents] = RATES[role] ?? [4000, 2900];
     const end = at(dk, 23);
     return {
@@ -448,7 +405,7 @@ async function seedDemo() {
     roleRequested: "sous_chef",
     segment: "hotel",
     headcount: 2,
-    dateNeeded: addDays(t, 9),
+    dateNeeded: addDaysToKey(t, 9),
     status: "triaged",
     rawPayload: { demo: true },
     notes: DEMO_MARKER,
@@ -465,11 +422,7 @@ async function seedDemo() {
   console.log(`  shifts:     ${insertedShifts.length} (today + week + month)`);
   console.log(`  placements: ${dedupPlace.length} (confirmed/accepted/proposed)`);
   console.log("\nVisit /admin/business to see the populated cockpit.");
-  console.log("\nTo remove: re-run this script (it clears demo rows first),");
-  console.log("or run in psql:");
-  console.log(`  DELETE FROM shifts WHERE notes LIKE '%${DEMO_MARKER}%';`);
-  console.log(`  DELETE FROM chefs WHERE notes LIKE '%${DEMO_MARKER}%';`);
-  console.log(`  DELETE FROM clients WHERE notes LIKE '%${DEMO_MARKER}%';`);
+  console.log("\nTo remove: npx tsx scripts/clear-demo-data.ts --execute");
 }
 
 seedDemo()

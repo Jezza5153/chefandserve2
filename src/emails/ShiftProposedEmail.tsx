@@ -2,6 +2,7 @@ import { Heading, Link, Section, Text } from "@react-email/components";
 import * as React from "react";
 
 import { EmailLayout, styles } from "./_layout";
+import { formatEuro } from "@/lib/hours-labels";
 
 /**
  * Sent to a chef when admin proposes them for a shift.
@@ -15,15 +16,19 @@ export function ShiftProposedEmail({
   shiftCity,
   shiftRateEur,
   shiftNotes,
+  answerBefore,
   placementUrl,
 }: {
   chefName: string;
   clientName: string;
   shiftWhen: string; // pre-formatted "Maandag 15 juni, 18:00–23:00"
-  shiftRole: string;
+  shiftRole: string; // in words
   shiftCity?: string | null;
   shiftRateEur?: number | null;
+  /** `shifts.chefVisibleNotes`, never the office note `shifts.notes`. */
   shiftNotes?: string | null;
+  /** Pre-formatted. After this the chef can no longer accept. */
+  answerBefore?: string;
   placementUrl: string;
 }) {
   return (
@@ -36,7 +41,8 @@ export function ShiftProposedEmail({
       <Text style={styles.lead}>Hoi {chefName.split(" ")[0]},</Text>
       <Text style={styles.para}>
         We hebben een nieuwe shift voor je klaarstaan bij {clientName}. Het
-        gaat om {shiftRole} op {shiftWhen} in {shiftCity}.
+        gaat om {shiftRole} op {shiftWhen}
+        {shiftCity ? ` in ${shiftCity}` : ""}.
       </Text>
 
       <Section style={{ margin: "24px 0", padding: "16px", backgroundColor: "#F7F8FA", borderRadius: "6px" }}>
@@ -50,8 +56,7 @@ export function ShiftProposedEmail({
         )}
         {shiftRateEur && (
           <Text style={styles.detailRow}>
-            <span style={styles.detailLabel}>Tarief</span> €
-            {shiftRateEur.toFixed(2)}/uur
+            <span style={styles.detailLabel}>Tarief</span> {formatEuro(Math.round(shiftRateEur * 100))} per uur
           </Text>
         )}
         {shiftNotes && (
@@ -64,6 +69,7 @@ export function ShiftProposedEmail({
       <Text style={styles.para}>
         Bekijk de shift in je portaal en laat weten of je 'm aanneemt of
         afwijst. Dan houden we de planning strak.
+        {answerBefore ? ` Aannemen kan tot ${answerBefore}.` : ""}
       </Text>
 
       <Section style={{ textAlign: "center", margin: "32px 0" }}>

@@ -14,6 +14,7 @@ export function ClientChangeRequestAdminEmail({
   shiftWhen,
   shiftRole,
   reason,
+  shownCost,
   adminUrl,
 }: {
   companyName: string;
@@ -21,6 +22,8 @@ export function ClientChangeRequestAdminEmail({
   shiftWhen: string;
   shiftRole: string;
   reason: string;
+  /** The costs of cancelling as the client read them before sending. */
+  shownCost?: string | null;
   adminUrl: string;
 }) {
   const kindLabel = kind === "cancel" ? "Annuleringsverzoek" : "Wijzigingsverzoek";
@@ -53,6 +56,7 @@ export function ClientChangeRequestAdminEmail({
       </Section>
 
       <Text style={styles.para}>Reden: {reason}</Text>
+      {shownCost && <Text style={styles.para}>Kosten getoond aan de klant: {shownCost}</Text>}
 
       <Text style={styles.para}>
         Bekijk het verzoek in het portaal en neem een beslissing.

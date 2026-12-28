@@ -2,6 +2,7 @@
 // Creates → peeks → consumes → re-consumes (should fail) → expires (simulated).
 // Delete after PR-C verification.
 
+import "./lib/test-db.mjs";
 import { config } from "dotenv";
 config({ path: ".env.local" });
 

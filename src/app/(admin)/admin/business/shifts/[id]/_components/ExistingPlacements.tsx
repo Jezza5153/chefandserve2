@@ -1,11 +1,16 @@
 import Link from "next/link";
 
 import { ChefCard } from "@/components/ChefCard";
+import { LetOp, OverrideDeployabilityBlock } from "@/components/OverrideDeployabilityBlock";
 import { fieldClass } from "@/components/forms/Fields";
+import { SubmitButton } from "@/components/forms/SubmitButton";
 import type { ChefCardData } from "@/lib/domain/chef-cards";
 import { listVisibleComments } from "@/lib/domain/comments";
-import { formatChefRole } from "@/lib/labels";
-import type { Chef, Placement } from "@/lib/db/schema";
+import type { Verdict } from "@/lib/domain/placement-guard";
+import { formatChefRole, formatPlacementStatus } from "@/lib/labels";
+import type { Chef, Placement, Shift } from "@/lib/db/schema";
+
+import { ClientConfirmation } from "./ClientConfirmation";
 
 type PlacementComment = Awaited<ReturnType<typeof listVisibleComments>>[number];
 
@@ -17,22 +22,56 @@ type PlacementComment = Awaited<ReturnType<typeof listVisibleComments>>[number];
  * `{existingPlacements.length > 0 && (...)}` guard stays in the page.
  */
 export function ExistingPlacements({
+  shift,
   existingPlacements,
   commentsByPlacement,
   setPlacementStatus,
+  propose,
   replyComment,
   completePlacementAction,
   chefValtUit,
+  resendConfirmation,
   cards,
+  checkOf,
 }: {
+  shift: Pick<Shift, "status" | "startsAt" | "clientRateCents">;
   existingPlacements: { placement: Placement; chef: Chef }[];
   commentsByPlacement: Map<string, PlacementComment[]>;
   setPlacementStatus: (formData: FormData) => Promise<void>;
+  propose: (formData: FormData) => Promise<void>;
   replyComment: (formData: FormData) => Promise<void>;
   completePlacementAction: (formData: FormData) => Promise<void>;
   chefValtUit: (formData: FormData) => Promise<void>;
+  resendConfirmation: (formData: FormData) => Promise<void>;
   cards: Map<string, ChefCardData>;
+  /** What stands in the way of the next step (it takes a reason, or is `final`), and what to know. */
+  checkOf: (chefId: string) => Verdict;
 }) {
+  const now = new Date();
+  // The chef can no longer accept this offer. Without a new one it stays stuck here.
+  const expired = (p: Placement) =>
+    p.status === "proposed" && p.expiresAt !== null && p.expiresAt <= now;
+  const over = shift.status === "cancelled" || shift.status === "completed";
+  /** What the office can do next with this chef, and the form behind it. */
+  const nextStep = (
+    p: Placement,
+  ): { step: string; action: typeof propose; hidden: Record<string, string | number> } | null => {
+    if (!over && (p.status === "draft" || expired(p))) {
+      return {
+        step: p.status === "draft" ? "Voorstellen" : "Opnieuw voorstellen",
+        action: propose,
+        hidden: { chefId: p.chefId, ...(p.matchScore ? { matchScore: p.matchScore } : {}) },
+      };
+    }
+    const to = p.status === "proposed" ? "accepted" : p.status === "accepted" ? "confirmed" : null;
+    if (!to) return null;
+    return {
+      step: to === "accepted" ? "Accepteren" : "Bevestigen",
+      action: setPlacementStatus,
+      hidden: { placementId: p.id, newStatus: to },
+    };
+  };
+  const inTheWay = (p: Placement) => nextStep(p) !== null && checkOf(p.chefId).blockers.length > 0;
   return (
     <section className="mt-10">
       <h2 className="font-serif text-xl text-ink-900">
@@ -61,21 +100,40 @@ export function ExistingPlacements({
                   </Link>
                 )}
                 <p className="mt-0.5 text-xs text-ink-500">
-                  {formatChefRole(chef.vakniveau)} · {chef.city ?? "—"}
-                  {placement.matchScore && ` · match-score: ${placement.matchScore}`}
+                  {[chef.vakniveau && formatChefRole(chef.vakniveau), chef.city, placement.matchScore && `match-score: ${placement.matchScore}`]
+                    .filter(Boolean)
+                    .join(" · ")}
                 </p>
+                {expired(placement) ? (
+                  <p className="mt-0.5 text-xs text-red-700">
+                    De reactietijd is voorbij: de chef kan dit aanbod niet meer aannemen.
+                  </p>
+                ) : null}
               </div>
               <div className="flex items-center gap-2">
                 <PlacementStatusBadge status={placement.status} />
+                {nextStep(placement)?.action === propose && !inTheWay(placement) && (
+                  <form action={propose}>
+                    <input type="hidden" name="chefId" value={chef.id} />
+                    {placement.matchScore ? (
+                      <input type="hidden" name="matchScore" value={placement.matchScore} />
+                    ) : null}
+                    <SubmitButton className="rounded-full border border-emerald-300 px-3 py-1.5 font-ui text-[10px] font-medium uppercase tracking-[0.15em] text-emerald-700 hover:bg-emerald-50">
+                      {placement.status === "draft" ? "Stel voor" : "Opnieuw voorstellen"}
+                    </SubmitButton>
+                  </form>
+                )}
                 {placement.status === "proposed" && (
                   <>
-                    <PlacementAction
-                      action={setPlacementStatus}
-                      placementId={placement.id}
-                      newStatus="accepted"
-                      label="✓ Accepteer"
-                      tone="green"
-                    />
+                    {inTheWay(placement) ? null : (
+                      <PlacementAction
+                        action={setPlacementStatus}
+                        placementId={placement.id}
+                        newStatus="accepted"
+                        label="✓ Accepteer"
+                        tone="green"
+                      />
+                    )}
                     <PlacementAction
                       action={setPlacementStatus}
                       placementId={placement.id}
@@ -85,7 +143,7 @@ export function ExistingPlacements({
                     />
                   </>
                 )}
-                {placement.status === "accepted" && (
+                {placement.status === "accepted" && !inTheWay(placement) && (
                   <PlacementAction
                     action={setPlacementStatus}
                     placementId={placement.id}
@@ -102,8 +160,8 @@ export function ExistingPlacements({
                 )}
                 {/* DASH-PANIC: the 09:40 sick call. Reason is required — it decides
                     whether the chef's reliability score takes the hit (ziek/no-show)
-                    or not (anders: klant verzette, onze fout). Submitting lands
-                    straight in the dashboard fill drawer. */}
+                    or not (anders: klant verzette, onze fout). Submitting lands in the
+                    dashboard fill drawer, or here when somebody still has to be called. */}
                 {["accepted", "confirmed"].includes(placement.status) && (
                   <details className="relative">
                     <summary className="cursor-pointer list-none rounded-full border border-red-200 bg-white px-3 py-1.5 font-ui text-[11px] font-medium text-red-700 hover:bg-red-50">
@@ -128,17 +186,45 @@ export function ExistingPlacements({
                         placeholder="Notitie (optioneel)"
                         className={`${fieldClass} mt-2 placeholder-ink-500`}
                       />
-                      <button
-                        type="submit"
-                        className="mt-2 w-full rounded bg-red-700 px-3 py-2 font-ui text-[11px] font-semibold uppercase tracking-[0.12em] text-white hover:bg-red-800"
-                      >
+                      <SubmitButton className="mt-2 w-full rounded bg-red-700 px-3 py-2 font-ui text-[11px] font-semibold uppercase tracking-[0.12em] text-white hover:bg-red-800">
                         Bevestig uitval → zoek vervanging
-                      </button>
+                      </SubmitButton>
                     </form>
                   </details>
                 )}
               </div>
             </div>
+
+            {["draft", "proposed", "accepted", "confirmed"].includes(placement.status) && (
+              // Without a next step there is no panel to say what came in the way since.
+              <LetOp
+                warnings={
+                  nextStep(placement)
+                    ? checkOf(chef.id).warnings
+                    : [...checkOf(chef.id).blockers, ...checkOf(chef.id).warnings]
+                }
+              />
+            )}
+            {inTheWay(placement) && (
+              <div className="mt-3">
+                <OverrideDeployabilityBlock
+                  {...nextStep(placement)!}
+                  blockers={checkOf(chef.id).blockers}
+                  final={checkOf(chef.id).final}
+                />
+              </div>
+            )}
+            {["confirmed", "completed"].includes(placement.status) && (
+              <ClientConfirmation
+                placement={placement}
+                shiftRateCents={shift.clientRateCents}
+                resend={
+                  placement.status === "confirmed" && shift.status !== "cancelled" && shift.startsAt > now
+                    ? resendConfirmation
+                    : undefined
+                }
+              />
+            )}
 
             {/* PR-KLANT-3: comment thread (all visibilities) + reply */}
             <div className="mt-3 border-t border-ink-100 pt-3">
@@ -187,12 +273,9 @@ export function ExistingPlacements({
                     <option value="chef_visible">Zichtbaar voor chef</option>
                     <option value="internal">Interne notitie</option>
                   </select>
-                  <button
-                    type="submit"
-                    className="rounded-full bg-burgundy px-4 py-1.5 font-ui text-[10px] font-medium uppercase tracking-[0.15em] text-white hover:bg-burgundy-900"
-                  >
+                  <SubmitButton className="rounded-full bg-burgundy px-4 py-1.5 font-ui text-[10px] font-medium uppercase tracking-[0.15em] text-white hover:bg-burgundy-900">
                     Plaats bericht
-                  </button>
+                  </SubmitButton>
                 </div>
               </form>
             </div>
@@ -224,12 +307,9 @@ function PlacementAction({
     <form action={action}>
       <input type="hidden" name="placementId" value={placementId} />
       <input type="hidden" name="newStatus" value={newStatus} />
-      <button
-        type="submit"
-        className={`rounded-full border px-3 py-1.5 font-ui text-[10px] font-medium uppercase tracking-[0.15em] ${c}`}
-      >
+      <SubmitButton className={`rounded-full border px-3 py-1.5 font-ui text-[10px] font-medium uppercase tracking-[0.15em] ${c}`}>
         {label}
-      </button>
+      </SubmitButton>
     </form>
   );
 }
@@ -244,12 +324,9 @@ function CompletePlacementButton({
   return (
     <form action={action}>
       <input type="hidden" name="placementId" value={placementId} />
-      <button
-        type="submit"
-        className="rounded-full border border-emerald-300 bg-emerald-600 px-3 py-1.5 font-ui text-[10px] font-medium uppercase tracking-[0.15em] text-white hover:bg-emerald-700"
-      >
+      <SubmitButton className="rounded-full border border-emerald-300 bg-emerald-600 px-3 py-1.5 font-ui text-[10px] font-medium uppercase tracking-[0.15em] text-white hover:bg-emerald-700">
         Markeer als afgerond
-      </button>
+      </SubmitButton>
     </form>
   );
 }
@@ -269,7 +346,7 @@ function PlacementStatusBadge({ status }: { status: string }) {
     <span
       className={`rounded-full px-2.5 py-1 font-ui text-[9px] font-medium uppercase tracking-wider ${tone}`}
     >
-      {status}
+      {formatPlacementStatus(status)}
     </span>
   );
 }

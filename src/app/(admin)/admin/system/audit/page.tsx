@@ -2,6 +2,7 @@ import { and, desc, eq, gte, ilike } from "drizzle-orm";
 
 import { db } from "@/lib/db/client";
 import { auditLog, users } from "@/lib/db/schema";
+import { formatDutchStamp } from "@/lib/dutch-time";
 import { requirePermission } from "@/lib/permissions";
 
 export const metadata = { title: "Audit log" };
@@ -124,7 +125,7 @@ export default async function AuditPage({
                   className={i < rows.length - 1 ? "border-b border-ink-200" : ""}
                 >
                   <td className="px-4 py-3 text-xs text-ink-500">
-                    {new Date(r.createdAt).toLocaleString("nl-NL")}
+                    {formatDutchStamp(r.createdAt)}
                   </td>
                   <td className="px-4 py-3 text-sm text-ink-900">
                     {r.userEmail ?? "—"}

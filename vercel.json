@@ -4,16 +4,16 @@
   "regions": ["fra1"],
   "crons": [
     {
-      "path": "/api/cron/rag-ingest",
-      "schedule": "0 3 * * *"
-    },
-    {
       "path": "/api/cron/shift-reminders",
       "schedule": "*/15 * * * *"
     },
     {
       "path": "/api/cron/clockout-digest",
       "schedule": "0 8 * * *"
+    },
+    {
+      "path": "/api/cron/health-check",
+      "schedule": "*/15 * * * *"
     }
   ],
   "headers": [

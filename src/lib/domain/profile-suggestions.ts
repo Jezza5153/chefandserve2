@@ -2,7 +2,8 @@
  * Profile suggestions (CV-AI-1) — staging + apply for AI-extracted enrichment.
  *
  * writeCvSuggestions diffs the model's extraction against the chef's current
- * profile and stages pending rows. accept/dismiss are atomic (WHERE status=
+ * profile and stages pending rows. Its line in the audit log, with the document,
+ * is how chef-cv-extract.ts knows that a CV was read. accept/dismiss are atomic (WHERE status=
  * 'pending', reject 0 rows). Accepting routes by field-class:
  *   - SAFE (segments/specialties/languages/yearsExperience) → applyChefSafeField
  *     (the same direct write /chef/profile's saveProfile uses).
@@ -11,7 +12,7 @@
  *
  * neon-http: no interactive tx → atomic single statements + claim-then-apply.
  */
-import { and, eq, inArray, sql } from "drizzle-orm";
+import { and, eq, inArray } from "drizzle-orm";
 
 import { recordAuditCore } from "@/lib/audit";
 import type { CvExtractResult } from "@/lib/ai/read-model/chef-cv-extract";
@@ -130,7 +131,7 @@ export async function writeCvSuggestions(
       action: "ai.cv_suggestions_written",
       resource: "chefs",
       resourceId: chefId,
-      after: { written: 0, confidence: extract.confidence },
+      after: { written: 0, documentId: extract.documentId, confidence: extract.confidence },
     });
     return { written: 0, diffs: [] };
   }
@@ -157,7 +158,12 @@ export async function writeCvSuggestions(
     action: "ai.cv_suggestions_written",
     resource: "chefs",
     resourceId: chefId,
-    after: { written: diffs.length, fields: diffs.map((d) => d.field), confidence: extract.confidence },
+    after: {
+      written: diffs.length,
+      documentId: extract.documentId,
+      fields: diffs.map((d) => d.field),
+      confidence: extract.confidence,
+    },
   });
 
   return { written: diffs.length, diffs };

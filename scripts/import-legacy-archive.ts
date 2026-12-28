@@ -30,6 +30,7 @@
  *
  * Idempotent: months keyed on the month, klanten on the name; re-running updates.
  */
+import "./lib/ops-db.mjs";
 import { readFileSync } from "node:fs";
 
 import { isNull } from "drizzle-orm";
@@ -90,13 +91,15 @@ async function main() {
   }
 
   if (EXECUTE) {
+    // Screens show this as the day of the copy.
+    const createdAt = new Date();
     for (const [month, v] of monthRows) {
       await db
         .insert(legacyOpsMonths)
         .values({ month, orders: v.orders, slotsFilled: v.sf, slotsTotal: v.st, hoursFilled: v.hf, hoursTotal: v.ht })
         .onConflictDoUpdate({
           target: legacyOpsMonths.month,
-          set: { orders: v.orders, slotsFilled: v.sf, slotsTotal: v.st, hoursFilled: v.hf, hoursTotal: v.ht },
+          set: { orders: v.orders, slotsFilled: v.sf, slotsTotal: v.st, hoursFilled: v.hf, hoursTotal: v.ht, createdAt },
         });
     }
     for (const r of klantRows) {
@@ -106,7 +109,7 @@ async function main() {
         .values({ clientName: r.name, clientId: cid, shifts: r.shifts, firstMonth: r.first, lastMonth: r.last })
         .onConflictDoUpdate({
           target: legacyClientTotals.clientName,
-          set: { shifts: r.shifts, firstMonth: r.first, lastMonth: r.last, clientId: cid },
+          set: { shifts: r.shifts, firstMonth: r.first, lastMonth: r.last, clientId: cid, createdAt },
         });
     }
   }

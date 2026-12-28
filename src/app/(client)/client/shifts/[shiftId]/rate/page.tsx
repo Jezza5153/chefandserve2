@@ -11,6 +11,7 @@ import Link from "next/link";
 import { notFound, redirect } from "next/navigation";
 
 import { RatingForm } from "./RatingForm";
+import { CallOffice } from "@/components/CallOffice";
 import { db } from "@/lib/db/client";
 import { chefs, clients, placements, shifts } from "@/lib/db/schema";
 import { submitRating } from "@/lib/domain/ratings";
@@ -118,12 +119,18 @@ export default async function RateShiftPage({
       </p>
 
       {sp.err === "already_rated" ? (
-        <p className="mt-6 rounded border border-amber-300 bg-amber-50 px-4 py-3 text-sm text-amber-800">
+        <p role="status" className="mt-6 rounded border border-amber-300 bg-amber-50 px-4 py-3 text-sm text-amber-800">
           Je hebt al feedback gegeven voor deze shift. Bedankt!
         </p>
       ) : sp.err ? (
-        <p className="mt-6 rounded border border-burgundy/30 bg-burgundy/5 px-4 py-3 text-sm text-burgundy">
-          Er ging iets mis. Probeer het opnieuw.
+        <p role="alert" className="mt-6 rounded border border-burgundy/30 bg-burgundy/5 px-4 py-3 text-sm text-burgundy">
+          {sp.err === "invalid" ? (
+            "Je feedback is niet verstuurd. Kies eerst een aantal sterren."
+          ) : (
+            <>
+              Je feedback is niet verstuurd. Probeer het opnieuw. Lukt het niet? <CallOffice />
+            </>
+          )}
         </p>
       ) : null}
 
@@ -132,7 +139,7 @@ export default async function RateShiftPage({
           Deze shift is nog niet afgerond. Je kunt feedback geven zodra de chef
           de shift heeft gewerkt.
         </p>
-      ) : (
+      ) : sp.err === "already_rated" ? null : (
         <RatingForm
           placementId={placement.id}
           chefName={placement.chefName}

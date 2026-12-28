@@ -3,6 +3,8 @@
  * a resolved/stood-down escalation must NOT re-open on the next detection scan. No DB/LLM.
  * Dynamic import dodges the tsx .mts named-export trap.
  */
+import "./lib/test-db.mjs";
+
 const { filterReopenSuppressed } = await import("../src/lib/domain/emergencies.ts");
 
 let pass = 0;

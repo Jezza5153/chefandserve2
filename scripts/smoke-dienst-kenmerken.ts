@@ -1,7 +1,7 @@
 /**
  * Smoke for shift requirements (the nine columns that had no writers).
  *
- *   scripts/with-prod-env.sh scripts/smoke-dienst-kenmerken.ts
+ *   npx tsx --env-file=.env.local scripts/smoke-dienst-kenmerken.ts
  *
  * Creates its own shift and removes it again.
  *
@@ -11,6 +11,8 @@
  * so. These asserts prove each of the three write paths actually lands a value, and that
  * an update leaves alone what it was not asked to change.
  */
+import "./lib/test-db.mjs";
+
 export {};
 
 let ok = 0;
@@ -25,6 +27,7 @@ async function main() {
   const { shifts, clients, users } = await import("@/lib/db/schema");
   const { eq, isNull } = await import("drizzle-orm");
   const { createShift, updateShift } = await import("@/lib/domain/shifts");
+  const { changesInWords } = await import("@/lib/domain/shift-changes");
 
   const [klant] = (await db.select({ id: clients.id }).from(clients).where(isNull(clients.deletedAt)).limit(1)) as { id: string }[];
   const [gebruiker] = (await db.select({ id: users.id }).from(users).limit(1)) as { id: string }[];
@@ -64,10 +67,12 @@ async function main() {
     check("false wordt bewaard als false, niet als leeg", rij.startFlexible === false, String(rij.startFlexible));
 
     console.log("\n— wijzigen raakt alleen wat je meestuurt —");
-    const upd = await updateShift({ shiftId, editorUserId: gebruiker.id, languageRequired: "Engels" });
+    const upd = await updateShift({
+      shiftId, actorUserId: gebruiker.id, seenAt: rij.updatedAt, set: { languageRequired: "Engels" },
+    });
     check("wijziging lukt", upd.ok, upd.ok ? "" : upd.error);
     check("de taalwijziging staat in de wijzigingslijst",
-      upd.ok && upd.changed.includes("taal"), upd.ok ? upd.changed.join(",") : "");
+      upd.ok && upd.changed.some((c) => c.field === "languageRequired"), upd.ok ? changesInWords(upd.changed).join(", ") : "");
     const [na] = await db.select().from(shifts).where(eq(shifts.id, shiftId));
     check("taal is bijgewerkt", na.languageRequired === "Engels", String(na.languageRequired));
     check("kledingeis is NIET gewist", na.dressCode === "zwart uniform, eigen messen", String(na.dressCode));
@@ -75,9 +80,9 @@ async function main() {
     check("maaltijd is NIET gewist", na.mealIncluded === true, String(na.mealIncluded));
 
     console.log("\n— niets meesturen verandert niets —");
-    const leeg = await updateShift({ shiftId, editorUserId: gebruiker.id });
+    const leeg = await updateShift({ shiftId, actorUserId: gebruiker.id, seenAt: na.updatedAt, set: {} });
     check("een lege wijziging meldt 'geen wijzigingen'", leeg.ok && leeg.changed.length === 0,
-      leeg.ok ? leeg.changed.join(",") : "");
+      leeg.ok ? changesInWords(leeg.changed).join(", ") : leeg.error);
 
     console.log("\n— zonder kenmerken blijft alles leeg —");
     const kaal = await createShift({

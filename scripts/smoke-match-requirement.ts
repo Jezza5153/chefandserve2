@@ -8,6 +8,7 @@
  *
  *   npx tsx --env-file=.env.local scripts/smoke-match-requirement.ts
  */
+import "./lib/test-db.mjs";
 import { matchChefsToRequirement, type ChefRequirement } from "@/lib/ai/read-model/staffing";
 
 let pass = 0;

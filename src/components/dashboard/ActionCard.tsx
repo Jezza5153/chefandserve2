@@ -50,12 +50,12 @@ export function ActionCard({
 
   return (
     <div className={`rounded-lg border p-5 ${cls}`}>
-      <div className="flex items-start justify-between gap-3">
-        <div className="flex items-start gap-3">
+      <div className="flex flex-wrap items-start justify-between gap-3">
+        <div className="flex min-w-0 items-start gap-3">
           <span aria-hidden className="text-xl leading-none">
             {icon}
           </span>
-          <div>
+          <div className="min-w-0 break-words">
             <h3 className="font-serif text-base text-ink-900">{title}</h3>
             {subtitle ? <p className="mt-1 text-xs text-ink-600">{subtitle}</p> : null}
             {typeof count === "number" ? (
@@ -68,7 +68,7 @@ export function ActionCard({
         {ctaLabel && ctaHref ? (
           <Link
             href={ctaHref}
-            className="rounded-full bg-burgundy px-4 py-2 font-ui text-[10px] font-medium uppercase tracking-[0.15em] text-white hover:bg-burgundy-900"
+            className="inline-flex min-h-11 items-center rounded-full bg-burgundy px-4 py-2 font-ui text-[10px] font-medium uppercase tracking-[0.15em] text-white hover:bg-burgundy-900"
           >
             {ctaLabel}
           </Link>
@@ -110,7 +110,7 @@ export function ActionRow({
     return (
       <Link
         href={href}
-        className="flex items-center justify-between gap-3 rounded px-2 py-2 hover:bg-burgundy/5"
+        className="flex min-h-11 items-center justify-between gap-3 rounded px-2 py-2 hover:bg-burgundy/5"
       >
         {content}
       </Link>

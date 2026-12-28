@@ -18,7 +18,8 @@ meaning three different things.
 ## The foundation
 
 Two nightly snapshot tables, written by the Railway worker `workers/metrics-snapshot.ts` at
-00:30 Europe/Amsterdam, idempotent per (entity, date):
+00:30 Europe/Amsterdam. Each night it writes the last 35 Dutch days again, so a later approval, cancellation or
+correction still lands. It is idempotent per (entity, date):
 
 - `chef_metrics_daily` — one row per active chef per day
 - `client_metrics_daily` — one row per active klant per day
@@ -37,10 +38,14 @@ reality — that is intentional, not a bug, but say so in the UI.
 > **One definition, and this is it.**
 > A slot is **filled** when a placement on that shift has status `confirmed` or `completed`,
 > **capped at the shift's `headcount`**. Over-placement never inflates a fill number.
+> Only agreed shifts count: a request may still be declined, and a cancelled shift needs nobody.
 
 ```sql
 least(count(p.*) filter (where p.status in ('confirmed','completed')), s.headcount)
 ```
+
+The rule and the sentence shown on screen live together in `src/lib/domain/report-definitions.ts`. The worker cannot
+import that file and repeats the rule; `tests/db/reports.test.tsx` holds the two together.
 
 This was genuinely inconsistent across the codebase, which is why no fill-rate metric could be
 trusted:
@@ -81,7 +86,8 @@ marginCents   = revenueCents − chefPayCents
 
 ### Occupancy (realised, 30 days)
 
-Slots and filled over shifts with `starts_at` in the last 30 days. **Backward-looking only** —
+Slots and filled over agreed shifts in the last 30 full Dutch days, up to yesterday. Cancelled shifts and no-shows are
+shown next to it. **Backward-looking only** —
 it says nothing about whether next week is covered.
 
 ### Capacity utilisation
@@ -121,7 +127,10 @@ Surfaces: insights + `reports.platform_kpi`.
 
 `chef_metrics_daily` already counts cancellations per chef per day, but nothing turns it into a
 ratio, and a cancellation three weeks out is counted the same as one at 06:00 on the day.
-**Blocked on:** a no-show event distinct from a cancellation, and a window split (>48h / 24-48h
+**No-shows BUILT:** `countNoShows()` in `platform-rollups.ts` reads the reason `no_show` that the office gives with "Chef
+valt uit", and leaves out a chef who was put back on that shift. The office can only report it until about an hour after the
+end of the shift.
+**Still open for the rate:** a way to report a no-show later, and a window split (>48h / 24-48h
 / same-day — the thresholds already exist in `src/lib/cancellation-severity.ts`).
 
 ### 4. Repeat-client rate and retention

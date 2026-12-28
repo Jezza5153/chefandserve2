@@ -3,17 +3,16 @@
  * answer (shared AssistantChat → POST /api/ai/feedback → here). Q/A text is capped so a giant
  * paste can't bloat the table; rows cascade with the user (AVG erasure).
  */
+import type { Audience } from "@/lib/ai/config";
 import { db } from "@/lib/db/client";
 import { aiFeedback } from "@/lib/db/schema";
 
 const QUESTION_CAP = 1000;
 const ANSWER_CAP = 4000;
 
-export type AiFeedbackChannel = "owner" | "chef" | "client";
-
 export async function recordAiFeedback(args: {
   userId: string;
-  channel: AiFeedbackChannel;
+  channel: Audience;
   verdict: "up" | "down";
   question?: string | null;
   answer?: string | null;

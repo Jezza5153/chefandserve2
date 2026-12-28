@@ -4,21 +4,19 @@
  * Policy: minimum 12 characters, no other rules. Breach-check via HIBP
  * k-anonymity API (fail-open on network errors). bcrypt hashed.
  *
- * After save → bumps permissionsVersion → redirects to /admin/account/setup
- * which routes forward to step 2 (TOTP).
+ * After save → redirects to /admin/account/setup which routes forward to
+ * step 2 (TOTP).
+ *
+ * Also the place to change a password later: then the current password or a
+ * code is asked too.
  */
 
+import Link from "next/link";
 import { redirect } from "next/navigation";
-import { eq } from "drizzle-orm";
 
-import { db } from "@/lib/db/client";
 import { recordAuditFromRequest } from "@/lib/audit";
-import { users } from "@/lib/db/schema";
-import {
-  hashPassword,
-  PASSWORD_MIN_LENGTH,
-  validatePassword,
-} from "@/lib/passwords";
+import { passwordNeedsProof, setOwnPassword } from "@/lib/own-credentials";
+import { PASSWORD_MIN_LENGTH, validatePassword } from "@/lib/passwords";
 import { requireAuth } from "@/lib/permissions";
 
 import { WizardShell } from "../_components/WizardShell";
@@ -47,21 +45,13 @@ async function setPassword(formData: FormData) {
     redirect(`/admin/account/setup/password?error=${errKey}`);
   }
 
-  const hash = await hashPassword(password);
-
-  // NOTE: do NOT bump permissionsVersion here. The user is changing their
-  // own password mid-wizard — bumping would invalidate their current JWT
-  // and kick them back to /login (the JWT callback returns null on
-  // version mismatch). The password isn't checked per-request anyway, so
-  // there's nothing to invalidate.
-  await db
-    .update(users)
-    .set({
-      passwordHash: hash,
-      passwordSetAt: new Date(),
-      updatedAt: new Date(),
-    })
-    .where(eq(users.id, session.user.id));
+  const saved = await setOwnPassword(session.user, {
+    password,
+    current: String(formData.get("current") ?? ""),
+  });
+  if (!saved.ok) {
+    redirect(`/admin/account/setup/password?error=${saved.error}`);
+  }
 
   await recordAuditFromRequest({
     userId: session.user.id,
@@ -70,16 +60,17 @@ async function setPassword(formData: FormData) {
     resourceId: session.user.id,
   });
 
-  redirect("/admin/account/setup");
+  redirect(saved.replaced ? "/admin/account/setup/password?ok=1" : "/admin/account/setup");
 }
 
 export default async function SetupPasswordPage({
   searchParams,
 }: {
-  searchParams: Promise<{ error?: string }>;
+  searchParams: Promise<{ error?: string; ok?: string }>;
 }) {
-  await requireAuth("/admin/account/setup");
+  const session = await requireAuth("/admin/account/setup");
   const params = await searchParams;
+  const change = await passwordNeedsProof(session.user.id);
 
   const errorMsg =
     params.error === "mismatch"
@@ -90,12 +81,37 @@ export default async function SetupPasswordPage({
           ? "Dit wachtwoord komt voor in bekende datalekken. Kies een uniek wachtwoord (een wachtzin werkt goed)."
           : params.error === "empty"
             ? "Vul een wachtwoord in."
-            : null;
+            : params.error === "wrong-current"
+              ? "Je huidige wachtwoord of code klopt niet. Je wachtwoord is niet gewijzigd. Probeer het opnieuw."
+              : params.error === "too-many"
+                ? "Te vaak een verkeerd wachtwoord of een verkeerde code. Wacht vijf minuten en probeer het opnieuw."
+                : params.error === "viewing-as"
+                  ? "Je bekijkt het portaal als iemand anders. Alleen die persoon kan dit wachtwoord wijzigen."
+                  : null;
+
+  if (params.ok) {
+    return (
+      <WizardShell current={1}>
+        <h1 className="font-serif text-4xl text-ink-900 md:text-5xl">
+          Je wachtwoord is gewijzigd
+        </h1>
+        <p className="mt-4 max-w-prose text-sm leading-relaxed text-ink-700 md:text-base">
+          Je blijft ingelogd. Gebruik de volgende keer je nieuwe wachtwoord.
+        </p>
+        <Link
+          href="/admin/account/setup"
+          className="mt-10 inline-block rounded-full bg-burgundy px-6 py-3 font-ui text-[11px] font-medium uppercase tracking-[0.18em] text-white transition-colors hover:bg-burgundy-900"
+        >
+          Verder
+        </Link>
+      </WizardShell>
+    );
+  }
 
   return (
     <WizardShell current={1}>
       <h1 className="font-serif text-4xl text-ink-900 md:text-5xl">
-        Stel een wachtwoord in
+        {change ? "Wijzig je wachtwoord" : "Stel een wachtwoord in"}
       </h1>
       <p className="mt-4 max-w-prose text-sm leading-relaxed text-ink-700 md:text-base">
         Voor je interne account heb je een wachtwoord nodig. Minstens{" "}
@@ -106,6 +122,21 @@ export default async function SetupPasswordPage({
       </p>
 
       <form action={setPassword} className="mt-10 space-y-5">
+        {change ? (
+          <label className="block">
+            <span className="mb-2 block font-ui text-[11px] uppercase tracking-[0.18em] text-burgundy">
+              Huidig wachtwoord of 2FA-code
+            </span>
+            <input
+              type="password"
+              name="current"
+              required
+              autoComplete="current-password"
+              className="w-full rounded border border-ink-200 bg-white px-4 py-3 font-mono text-base text-ink-900 placeholder-ink-500 focus:border-burgundy focus:outline-none focus:ring-1 focus:ring-burgundy"
+            />
+          </label>
+        ) : null}
+
         <label className="block">
           <span className="mb-2 block font-ui text-[11px] uppercase tracking-[0.18em] text-burgundy">
             Nieuw wachtwoord
@@ -116,7 +147,7 @@ export default async function SetupPasswordPage({
             required
             minLength={PASSWORD_MIN_LENGTH}
             autoComplete="new-password"
-            autoFocus
+            autoFocus={!change}
             className="w-full rounded border border-ink-200 bg-white px-4 py-3 font-mono text-base text-ink-900 placeholder-ink-500 focus:border-burgundy focus:outline-none focus:ring-1 focus:ring-burgundy"
           />
         </label>

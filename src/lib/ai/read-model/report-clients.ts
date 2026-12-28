@@ -4,6 +4,7 @@
  * metrics snapshots) + totals. Pure read. Mirrors report-chefs.ts.
  */
 import { getClientRevenueBreakdown, type EntityRevenue } from "@/lib/domain/reporting";
+import { formatDutchDay } from "@/lib/dutch-time";
 
 export type ClientsReportData = {
   generatedAtLabel: string;
@@ -14,9 +15,10 @@ export type ClientsReportData = {
 };
 
 export async function buildClientsReportData(now: Date, rangeDays = 90): Promise<ClientsReportData> {
-  const clients = await getClientRevenueBreakdown(rangeDays, { now, limit: 25 });
+  // All of them: the report counts them and adds them up.
+  const clients = await getClientRevenueBreakdown(rangeDays, { now, limit: 1000 });
   return {
-    generatedAtLabel: now.toLocaleDateString("nl-NL", { weekday: "long", day: "numeric", month: "long", year: "numeric" }),
+    generatedAtLabel: formatDutchDay(now, { weekday: "long", day: "numeric", month: "long", year: "numeric" }),
     rangeDays,
     clients,
     totalRevenueCents: clients.reduce((sum, c) => sum + c.revenueCents, 0),

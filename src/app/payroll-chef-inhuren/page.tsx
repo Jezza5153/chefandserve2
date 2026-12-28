@@ -3,34 +3,37 @@ import Link from "next/link";
 import { ClosingCTA } from "@/components/ClosingCTA";
 import { ComparisonTable, standardComparisonRows } from "@/components/ComparisonTable";
 import { FAQAccordion } from "@/components/FAQAccordion";
+import { IntakeButton } from "@/components/forms/IntakeCta";
 import { JsonLd } from "@/components/JsonLd";
+import { Source, SourcesChecked } from "@/components/LegalSource";
 import { PageHero } from "@/components/PageHero";
 import { TrustBanner } from "@/components/TrustBanner";
 import { payrollPillarFaqs } from "@/lib/faqs";
-import {
-  articleNode,
-  breadcrumbNode,
-  buildGraph,
-  faqPageNode,
-  serviceNode,
-  webpageNode,
-} from "@/lib/schema";
+import { serviceNode } from "@/lib/jsonld";
+import { articleNode, breadcrumbNode, buildGraph, faqPageNode, webpageNode } from "@/lib/schema";
+import { publicPages } from "@/lib/seo-pages";
 import { site } from "@/lib/site";
 
 const SLUG = "payroll-chef-inhuren";
-const TITLE = "Payroll Chef Inhuren — 100% loondienst, geen ZZP-risico";
+const TITLE = "Payroll chef inhuren: wat u zelf regelt";
 const DESCRIPTION =
-  "Payroll chef inhuren zonder ZZP-risico. 100% loondienst, Wet DBA 2026 compliant, 200+ chefs in netwerk, binnen 24 uur inzetbaar in Amsterdam en Randstad.";
+  "Bij payroll staat de chef bij een bureau op de loonlijst en werkt hij in uw keuken. Dit doet het bureau, dit blijft bij u, en dit verandert in 2027.";
 
 export const metadata: Metadata = {
   title: TITLE,
   description: DESCRIPTION,
-  alternates: { canonical: `/${SLUG}/` },
-  openGraph: { title: TITLE, description: DESCRIPTION, url: `/${SLUG}/` },
+  alternates: { canonical: `/${SLUG}` },
 };
 
+const offers = [
+  { name: "Commis de cuisine", pricePerHour: site.pricing.commis },
+  { name: "Chef de partie", pricePerHour: site.pricing.chefDePartie },
+  { name: "Sous-chef", pricePerHour: site.pricing.sousChef },
+  { name: "Chef de cuisine", pricePerHour: site.pricing.chefDeCuisine },
+];
+
 export default function PayrollPillarPage() {
-  const url = `${site.url}/${SLUG}/`;
+  const url = `${site.url}/${SLUG}`;
 
   const pageGraph = buildGraph(
     articleNode({
@@ -38,7 +41,7 @@ export default function PayrollPillarPage() {
       headline: TITLE,
       description: DESCRIPTION,
       datePublished: "2026-04-22",
-      dateModified: new Date().toISOString(),
+      dateModified: publicPages["/payroll-chef-inhuren"],
     }),
     webpageNode({ url, name: TITLE, description: DESCRIPTION }),
     breadcrumbNode([
@@ -49,14 +52,9 @@ export default function PayrollPillarPage() {
     serviceNode({
       url,
       name: "Payroll chef inhuren via Chef & Serve",
-      description:
-        "Payroll-gebaseerde chef-staffing voor horecabedrijven in Amsterdam en de Randstad. Commis, chef de partie, sous chef, chef de cuisine, executive chef en specialisaties (banqueting, breakfast, roomservice, patissier) binnen 24 uur inzetbaar, 100% loondienst, Wet DBA 2026 compliant.",
-      offers: [
-        { name: "Commis de cuisine (payroll)", pricePerHour: site.pricing.commis },
-        { name: "Chef de partie (payroll)", pricePerHour: site.pricing.chefDePartie },
-        { name: "Sous chef (payroll)", pricePerHour: site.pricing.sousChef },
-        { name: "Chef de cuisine (payroll)", pricePerHour: site.pricing.chefDeCuisine },
-      ],
+      type: "Payroll chef inhuren",
+      description: DESCRIPTION,
+      offers,
     }),
   );
 
@@ -65,191 +63,243 @@ export default function PayrollPillarPage() {
       <JsonLd data={pageGraph} />
 
       <PageHero
-        eyebrow="Pillar — Payroll"
-        title="Payroll chef inhuren — zonder ZZP-risico"
-        intro={
-          <p>
-            100% loondienst, Wet DBA 2026 compliant. 200+ chefs in netwerk,
-            binnen 24 uur inzetbaar in Amsterdam en de Randstad.
-          </p>
-        }
+        eyebrow="Gids: payroll"
+        title="Payroll chef inhuren zonder ZZP-risico"
+        intro={<p>{DESCRIPTION}</p>}
         image="/images/service-werving.jpg"
         imageAlt="Payroll chef inhuren in Amsterdam"
-      />
+      >
+        <IntakeButton light />
+      </PageHero>
 
       <article className="mx-auto max-w-3xl px-4 py-20 md:py-28">
         <TrustBanner />
 
         <div className="prose-cs mt-10">
           <p className="lead">
-            <strong>Payroll chef inhuren zonder ZZP-risico:</strong> Chef &amp; Serve levert
-            ervaren chefs, sous chefs en keukenpersoneel volledig in loondienst via payroll —
-            compliant met de Wet DBA 2026 en de Belastingdienst-handhaving die sinds 1 januari
-            2025 weer actief is. Met een gescreend netwerk van 200+ horecaprofessionals
-            (wekelijks groeiend met circa 50 nieuwe chefs) leveren wij binnen 24 uur de juiste
-            match voor restaurants, hotels, catering en evenementen in Amsterdam en de volledige
-            Randstad. Opgericht door Maarten Hogeveen — 20+ jaar chef in Amsterdamse topkeukens
-            en eerder oprichter van het in 2025 gestopte JUSTHORECA — is Chef &amp; Serve vanaf
-            dag één gebouwd als payroll-first staffing agency. Geen grijs gebied, geen
-            constructies, geen naheffingen.
-          </p>
-        </div>
-
-        <div className="prose-cs">
-          <h2>Wat is payroll chef inhuren precies?</h2>
-          <p>
-            Payroll chef inhuren betekent: u schakelt een kok of chef in voor uw horecabedrijf,
-            maar de medewerker staat niet bij u op de loonlijst. De payroll-agency — in dit geval
-            Chef &amp; Serve — is de juridische werkgever. Wij dragen loonheffing, sociale
-            premies, vakantiegeld, pensioenopbouw en het ziekterisico. U krijgt één factuur met
-            een all-in uurtarief en houdt alle flexibiliteit die u van een uitzendbureau of
-            freelance-constructie verwacht.
-          </p>
-          <p>
-            Het verschil met ZZP is juridisch fundamenteel. Bij ZZP werkt de kok voor eigen
-            rekening en risico. Bij payroll zit de kok in dienst bij de payroll-partij. Sinds de
-            Belastingdienst de handhaving op schijnzelfstandigheid heeft hervat (1 januari 2025),
-            is het verschil ook in de praktijk kritiek geworden. Een chef die op uw rooster
-            staat, in uw keuken werkt, onder uw planning valt en volgens uw servicestandaarden
-            werkt — dat is juridisch geen zelfstandige, ongeacht wat de overeenkomst zegt.
-            Payroll is de structuur die die werkelijkheid weerspiegelt.
+            Payroll haalt de loonadministratie bij u weg, niet de verantwoordelijkheid voor wat er in
+            uw keuken gebeurt. Hieronder staat per onderwerp wie wat doet, met de bron erbij.
           </p>
 
-          <h2>Waarom payroll in plaats van ZZP voor koks in 2026?</h2>
+          <h2>Wat is payroll?</h2>
           <p>
-            De Wet DBA (Deregulering Beoordeling Arbeidsrelaties) was jarenlang een papieren wet
-            — de Belastingdienst handhaafde niet actief. Dat is in 2025 veranderd. De hernieuwde
-            handhaving op schijnzelfstandigheid heeft drie concrete gevolgen voor uw
-            horecabedrijf als u ZZP-koks inschakelt:
-          </p>
-          <ol>
-            <li>
-              <strong>Naheffing loonheffing en sociale premies:</strong> de Belastingdienst kan
-              achteraf vaststellen dat de ZZP-relatie in praktijk een arbeidsrelatie was. Dan
-              volgt naheffing over alle gewerkte uren, vaak met terugwerkende kracht tot vijf
-              jaar.
-            </li>
-            <li>
-              <strong>Werknemersclaim door de kok zelf:</strong> sinds maart 2026 kunnen
-              lager-betaalde ZZP&apos;ers gemakkelijker een werknemersstatus afdwingen. Dat betekent
-              claims op loon-doorbetaling bij ziekte, vakantiegeld, pensioen en
-              ontslagvergoeding — allemaal met terugwerkende kracht.
-            </li>
-            <li>
-              <strong>Boete en reputatieschade:</strong> in ernstige gevallen komen boetes
-              bovenop de naheffing. Bij volumeklanten (hotelketens, cateringfirma&apos;s) is het
-              risico op publicatie groot.
-            </li>
-          </ol>
-          <p>
-            Voor een kok die vijf diensten per week op uw rooster draait, is het ZZP-risico anno
-            2026 juridisch gezien niet meer houdbaar. Payroll neemt dat risico volledig over.
-            Chef &amp; Serve is de werkgever, u bent de opdrachtgever, de kok werkt compliant.
+            Bij payroll vindt u de chef zelf en spreekt u met hem het loon af. Een payrollbedrijf neemt
+            hem in dienst en leent hem aan u uit. Zoekt een bureau de chef voor u, dan heet het
+            uitzenden. Zo legt de <Source of="payrollOrAgency">KVK</Source> het uit. In de horeca lopen
+            de woorden door elkaar, ook op deze site. Voor u maakt het minder uit dan het lijkt: wat
+            hieronder bij u ligt, geldt bij allebei. Eén verschil telt wel. Iemand op payroll heeft
+            dezelfde ontslagbescherming als uw eigen mensen, staat in de{" "}
+            <Source of="payrollRules">regels voor payrolling</Source>.
           </p>
 
-          <h3>Wat ging er mis bij JUSTHORECA — en waarom Chef &amp; Serve payroll-first is</h3>
+          <h2>Wie doet wat?</h2>
+          <div className="overflow-x-auto">
+            <table>
+              <thead>
+                <tr>
+                  <th>Onderwerp</th>
+                  <th>Het bureau</th>
+                  <th>U</th>
+                </tr>
+              </thead>
+              <tbody>
+                <tr>
+                  <td>Loon</td>
+                  <td>Betaalt loon, loonheffing, premies en vakantiegeld</td>
+                  <td>Keurt de uren goed en betaalt de factuur</td>
+                </tr>
+                <tr>
+                  <td>Arbeidsvoorwaarden</td>
+                  <td>Past ze toe</td>
+                  <td>Geeft door wat uw eigen mensen krijgen</td>
+                </tr>
+                <tr>
+                  <td>Ziekte</td>
+                  <td>Handelt de ziekmelding af en zoekt een vervanger</td>
+                  <td>Betaalt niet voor uren die uitvallen</td>
+                </tr>
+                <tr>
+                  <td>Het werk</td>
+                  <td>Zoekt iemand met het juiste niveau</td>
+                  <td>Geeft leiding en zorgt dat het veilig kan</td>
+                </tr>
+                <tr>
+                  <td>Identiteit</td>
+                  <td>Controleert en bewaart een kopie</td>
+                  <td>Controleert ook, voordat het werk begint</td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+
+          <h2>Vier dingen die bij u blijven</h2>
+
+          <h3>1. Doorgeven wat uw eigen mensen krijgen</h3>
           <p>
-            Maarten Hogeveen richtte in 2017 JUSTHORECA op, een ZZP-bemiddelingsplatform voor
-            horecaprofessionals. Het werkte jarenlang prima. Maar met de hernieuwde handhaving
-            vanaf 2025 stapelden de problemen: klanten kregen naheffingen, ZZP&apos;ers dienden
-            werknemersclaims in, en het platform zelf werd aansprakelijk gesteld voor
-            constructies die jaren eerder normaal waren. JUSTHORECA werd in 2025 stopgezet. Chef
-            &amp; Serve is de compliant opvolger — geen ZZP, geen grijze zone, alles in
-            loondienst. Wat JUSTHORECA overkwam, kan onze klanten niet overkomen.
+            Vóór de eerste werkdag vertelt u het bureau welke arbeidsvoorwaarden uw eigen personeel
+            heeft. Dat staat ook in de{" "}
+            <Source of="payrollRules">regels op Ondernemersplein</Source>. Het gaat om
+            het hele pakket: loon, vakantiedagen, vakantiegeld, bonus, pensioen en reiskosten,{" "}
+            <Source of="termsToPassOn">zegt Koninklijke Horeca Nederland (KHN)</Source>.
+          </p>
+          <p>
+            Voor payroll geldt <Source of="payrollOrAgency">sinds 1 januari 2020</Source> dat de
+            voorwaarden minstens gelijk zijn aan die van uw eigen personeel. Vanaf 31 december 2026 staat ook in de wet dat uitzendkrachten minstens
+            gelijkwaardige voorwaarden krijgen, schrijft de{" "}
+            <Source of="equalTermsStart">minister op 27 november 2026</Source>.
+          </p>
+          <p>
+            Kijk meteen na welke voorwaarden u zelf gebruikt. De{" "}
+            <Source of="currentCao">cao voor de horeca</Source> loopt tot en met 31 december 2026. Op 17
+            december 2026 meldde KHN dat er geen akkoord over een nieuwe is. Volgens dat bericht, dat u via
+            dezelfde pagina vindt, blijft in principe gelden wat uit de oude cao in het contract van uw
+            mensen is gekomen. Geef dus door wat u nu echt betaalt en vergoedt.
           </p>
 
-          <h2>Welke chef-rollen levert Chef &amp; Serve via payroll?</h2>
+          <h3>2. Weten of het bureau zijn belasting betaalt</h3>
           <p>
-            Het volledige spectrum aan keukenrollen voor Amsterdamse restaurants, hotels,
-            cateringbedrijven en evenementen:
+            Betaalt een bureau zijn loonbelasting, premies of btw niet, dan kan de Belastingdienst dat
+            geld bij u halen. Het gaat dan om de uren die de chef onder uw leiding heeft gewerkt. Voldoet
+            u aan drie voorwaarden, dan kan de Belastingdienst besluiten dat u niet aansprakelijk bent:
           </p>
           <ul>
-            <li><strong>Commis de cuisine</strong> — instapniveau, vakopleiding afgerond, HACCP-gecertificeerd</li>
-            <li><strong>Chef de partie</strong> — postspecialist (saucier, entremetier, garde manger, patissier, rôtisseur)</li>
-            <li><strong>Sous chef</strong> — tweede-in-bevel, dagelijkse keukenleiding, brigade-coaching</li>
-            <li><strong>Chef de cuisine</strong> — menu-ontwikkeling, inkoop, kwaliteitsbewaking</li>
-            <li><strong>Executive chef</strong> — multi-outlet operaties, F&amp;B-strategie, banqueting-architectuur</li>
-            <li><strong>Patissier / pastry chef</strong> — dessertkaart, bakkerij, afternoon tea, amenities</li>
-            <li><strong>Banqueting chef</strong> — grote volumes, ballroom-service, event-planning</li>
-            <li><strong>Breakfast chef / ontbijtkok</strong> — buffet en à la minute ontbijtservice</li>
-            <li><strong>Roomservice kok</strong> — 24/7 operatie voor hotels</li>
+            <li>
+              <strong>De g-rekening.</strong> U stort een deel van elke factuur op de geblokkeerde
+              rekening van het bureau. Voor werk tot en met 31 december 2026 is dat 25 procent, voor werk
+              vanaf 1 januari 2027 35 procent. Is de btw naar u verlegd, dan is het 20 en 28 procent. De
+              dag van het werk telt, niet de datum op de factuur.
+            </li>
+            <li>
+              <strong>Het bureau.</strong> Tot en met 30 juni 2027 moet het een erkend keurmerk hebben
+              voor het uitlenen van personeel. Vanaf 1 juli 2027 moet het in het openbare register staan
+              dat hieronder bij punt 3 aan de orde komt.
+            </li>
+            <li>
+              <strong>Uw administratie.</strong> Die voldoet aan de eisen die de Belastingdienst eraan
+              stelt.
+            </li>
           </ul>
+          <p>
+            Alleen storten is dus niet genoeg. Welk keurmerk het is en wat er verder geldt, leest u in de{" "}
+            <Source of="hirerLiability">uitleg over inlenersaansprakelijkheid</Source>. Vraag elk bureau,
+            ook ons, of het een g-rekening en dat keurmerk heeft. Vraag daarnaast om een verklaring over
+            het betalingsgedrag. Ook dat beperkt volgens de{" "}
+            <Source of="paymentStatement">Belastingdienst</Source> uw risico.
+          </p>
 
-          <h2>
-            Payroll vs ZZP vs Uitzendbureau vs Vast dienstverband — welk model past bij welke
-            situatie?
-          </h2>
+          <h3>3. Controleren of het bureau mag uitlenen</h3>
+          <p>
+            Op 1 januari 2027 begint de Wet toelating terbeschikkingstelling van arbeidskrachten (Wtta).
+            Vanaf die dag meldt een bureau u vooraf dat het personeel uitleent. U zet dat uiterlijk op de
+            eerste werkdag in uw administratie, staat in het{" "}
+            <Source of="lenderLawStart">Staatsblad</Source>. Vanaf 1 juli 2027 kijkt u in het openbare
+            register of het bureau erin staat en bewaart u het bewijs. Noteer ook welke chef van welk
+            bureau komt. Tot 2028 kunt u bij de KVK nagaan of een bureau als uitlener geregistreerd
+            staat, met de Waadi-check. De{" "}
+            <Source of="lenderCheck">checklist voor inleners</Source> loopt het stap voor stap na.
+          </p>
+          <p>
+            Vanaf 1 januari 2028 is inhuren verboden bij een bureau zonder toelating, ontheffing of plek
+            in de overgangsregeling. Vanaf dan controleert de Arbeidsinspectie. De boete is in principe
+            10.000 euro per persoon voor een bv en 5.000 euro voor een bedrijf zonder rechtspersoon,
+            meldt de <Source of="lenderFines">Rijksoverheid op 16 december 2026</Source>. Ook een
+            administratie die niet klopt, kan een boete opleveren.
+          </p>
+
+          <h3>4. De eerste dag op de werkvloer</h3>
+          <p>
+            Voordat de chef begint, bekijkt u zijn originele identiteitsbewijs, gaat u na of hij in
+            Nederland mag werken en neemt u de gegevens over. Een rijbewijs telt hier niet. Een kopie mag u alleen bewaren als hij van buiten de
+            Europese Economische Ruimte en Zwitserland komt, en dan moet het ook, volgens{" "}
+            <Source of="identityCheck">Ondernemersplein</Source>. Daarna vertelt u welke risico&apos;s het
+            werk heeft en wat u ertegen doet. Bij een ongeluk bent u als inlener aansprakelijk, schrijft
+            de <Source of="safeWork">Arbeidsinspectie</Source>.
+          </p>
+
+          <h2>Wat verandert er wanneer?</h2>
+          <div className="overflow-x-auto">
+            <table>
+              <thead>
+                <tr>
+                  <th>Datum</th>
+                  <th>Wat</th>
+                  <th>Wat u doet</th>
+                </tr>
+              </thead>
+              <tbody>
+                <tr>
+                  <td>31 december 2026</td>
+                  <td>
+                    <Source of="equalTermsStart">Gelijkwaardige voorwaarden</Source> voor
+                    uitzendkrachten staan in de wet
+                  </td>
+                  <td>Uw arbeidsvoorwaarden op papier zetten en doorsturen</td>
+                </tr>
+                <tr>
+                  <td>1 januari 2027</td>
+                  <td>
+                    De <Source of="lenderLawStart">Wtta</Source> begint, het deel voor de{" "}
+                    <Source of="hirerLiability">g-rekening</Source> gaat naar 35 procent
+                  </td>
+                  <td>Vastleggen dat het om uitlenen gaat, betalingen aanpassen</td>
+                </tr>
+                <tr>
+                  <td>1 juli 2027</td>
+                  <td>
+                    U controleert elk bureau in het <Source of="lenderCheck">openbare register</Source>
+                  </td>
+                  <td>De uitkomst bewaren, met de datum erbij</td>
+                </tr>
+                <tr>
+                  <td>1 januari 2028</td>
+                  <td>
+                    Inhuren bij een bureau <Source of="lenderFines">zonder toelating</Source> is verboden
+                  </td>
+                  <td>Stoppen met bureaus die niet in het register staan</td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+          <SourcesChecked on="2026-12-22" />
+
+          <h2>Bureau, zzp of zelf in dienst?</h2>
+          <p>
+            Een zzp&apos;er lijkt minder papierwerk, maar daar ligt de vraag of hij wel zelfstandig is bij
+            u. Lees eerst{" "}
+            <Link href="/horeca-freelancer">wanneer een zzp-kok kan en wanneer niet</Link>.
+          </p>
         </div>
 
         <ComparisonTable rows={standardComparisonRows} />
 
         <div className="prose-cs">
-          <p>
-            Voor de meeste horecabedrijven in 2026 is payroll het standaard-model voor flexibele
-            bezetting. Het ZZP-model is voorbehouden aan écht onafhankelijke opdrachten
-            (bijvoorbeeld een chef-consultant die menu-advies geeft, of een event-kok die een
-            eigen concept neerzet op één avond).
-          </p>
-
-          <h2>Wat kost een payroll chef via Chef &amp; Serve?</h2>
-          <p>
-            Tarieven zijn all-in en afhankelijk van rol, ervaringsniveau, opdrachtduur, locatie
-            en urgentie. Onze richtprijzen (Amsterdam, reguliere dagdienst, 2026):
-          </p>
+          <h2>Wat kost een payroll chef per uur?</h2>
           <ul>
-            <li><strong>Commis de cuisine</strong> — vanaf €{site.pricing.commis} per uur all-in</li>
-            <li><strong>Chef de partie</strong> — vanaf €{site.pricing.chefDePartie} per uur all-in</li>
-            <li><strong>Sous chef</strong> — vanaf €{site.pricing.sousChef} per uur all-in</li>
-            <li><strong>Chef de cuisine</strong> — vanaf €{site.pricing.chefDeCuisine} per uur all-in</li>
-            <li><strong>Executive chef</strong> — op aanvraag, segment-afhankelijk</li>
+            {offers.map(({ name, pricePerHour }) => (
+              <li key={name}>
+                {name}: vanaf €{pricePerHour}
+              </li>
+            ))}
           </ul>
           <p>
-            Alle tarieven zijn all-in: inclusief loonheffing, sociale premies, vakantiegeld,
-            pensioenopbouw en het ziekterisico. Geen werkgeverslasten die achteraf bij uw
-            horecabedrijf terechtkomen. Spoed (&lt;24 uur), nacht-, weekend- en feestdagdiensten
-            kennen toeslagen conform de horeca-cao. Vraag een offerte op maat voor uw specifieke
-            situatie.
-          </p>
-
-          <h2>Voor welke horeca-segmenten levert Chef &amp; Serve payroll-chefs?</h2>
-          <p>
-            <strong>Restaurants</strong> — van casual dining tot fine dining en Michelin-niveau.
-            Voor de hogere segmenten werken wij met chefs uit ons premium-netwerk, met bewezen
-            topkeuken-ervaring.
+            Dit zijn onze laagste tarieven per uur, excl. btw, met loonheffing, premies, vakantiegeld en
+            ziekte erin. Uw tarief leggen wij per opdracht schriftelijk vast. Een uitgewerkte avond met
+            een kok en bediening staat bij{" "}
+            <Link href="/tijdelijk-horeca-personeel">tijdelijk horecapersoneel</Link>.
           </p>
           <p>
-            <strong>Hotels</strong> — van boutique hotels tot internationale ketens. Specifiek
-            voor hotelopdrachten leveren wij banqueting chefs, breakfast chefs en roomservice
-            koks. Voor hotelketens en internationale hotelgroepen hebben wij een{" "}
-            <Link href="/chef-inhuren-hotel-amsterdam/">aparte hotel-chef-gids</Link> met
-            segment-specifieke informatie.
-          </p>
-          <p>
-            <strong>Catering en events</strong> — volledige brigades voor bruiloften, corporate
-            events, festivals en private parties. Inclusief bediening en event-coördinatie waar
-            gewenst.
-          </p>
-          <p>
-            <strong>Zakelijke catering</strong> — bedrijfsrestaurants, bankcatering, inflight
-            catering. Operatie op locatie, vaak met strakke HACCP-eisen en volumes.
-          </p>
-          <p>
-            Zoekt u specifiek een andere rol dan een chef? Kijk naar onze{" "}
-            <Link href="/horeca-personeel-inhuren/">complete horeca-personeel-gids</Link> voor
-            bediening, keukenhulpen en management. Voor vaste posities (werving en selectie)
-            leveren wij ook <Link href="/hospitality-recruitment/">hospitality recruitment</Link>.
+            Weet u nog niet welk niveau u zoekt? Zie{" "}
+            <Link href="/chef-inhuren">welke chef past bij welk gat</Link>, of{" "}
+            <Link href="/premium-kok-inhuren-hotel-restaurant">fine dining en private dining</Link>.
           </p>
         </div>
 
-        <FAQAccordion
-          faqs={payrollPillarFaqs}
-          heading="Veelgestelde vragen over payroll chef inhuren"
-        />
+        <FAQAccordion faqs={payrollPillarFaqs} heading="Vragen over payroll" />
       </article>
 
       <ClosingCTA
-        heading="Klaar om een payroll chef in te huren?"
-        body="Stuur een e-mail, bel direct, of gebruik het contactformulier. Wij nemen binnen een uur contact op voor een korte briefing. Bij spoedopdrachten 7 dagen per week bereikbaar tussen 07:00 en 23:00."
+        heading="Wilt u weten hoe dit bij u uitpakt?"
+        body="Beschrijf in het formulier welke chef u zoekt en voor hoe lang. Vragen over het papierwerk mag u mailen, bellen kan ook."
       />
     </>
   );

@@ -24,6 +24,7 @@
  * - Bedrijfsnaam (ZZP) → notes. Geslacht → gender. Geboorteplaats/nieuwsbrief/KOR: dropped.
  * - Privacy-foto-delen: recorded in notes so document clientVisible decisions can honor it.
  */
+import "./lib/ops-db.mjs";
 import { readFileSync } from "node:fs";
 
 import { and, eq, isNull, sql as dsql } from "drizzle-orm";

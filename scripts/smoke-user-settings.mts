@@ -4,6 +4,7 @@
  * Asserts defaults, save+merge, and partial-patch persistence. Self-cleaning.
  */
 
+import "./lib/test-db.mjs";
 import { config } from "dotenv";
 config({ path: ".env.local" });
 if (!process.env.RATE_LIMIT_HASH_SECRET) {

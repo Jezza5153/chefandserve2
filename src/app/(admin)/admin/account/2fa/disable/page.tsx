@@ -6,7 +6,8 @@
  *   - a recovery code
  *
  * On success: wipe totp_secret_encrypted + recovery codes, set
- * totp_enabled=false, bump permissionsVersion, audit.
+ * totp_enabled=false, audit, and on to the setup, because nothing else is open
+ * without 2FA.
  */
 
 import { redirect } from "next/navigation";
@@ -15,9 +16,8 @@ import { eq } from "drizzle-orm";
 import { db } from "@/lib/db/client";
 import { recordAuditFromRequest } from "@/lib/audit";
 import { users } from "@/lib/db/schema";
+import { disableAuthenticator } from "@/lib/own-credentials";
 import { requirePermission } from "@/lib/permissions";
-import { clearAll, verifyAndConsume } from "@/lib/recovery-codes";
-import { decryptSecret, verifyCode } from "@/lib/totp";
 
 export const metadata = { title: "2FA uitschakelen" };
 export const dynamic = "force-dynamic";
@@ -31,79 +31,28 @@ async function disable2FA(formData: FormData) {
     redirect("/admin/account/2fa/disable?error=missing-factor");
   }
 
-  const [u] = await db
-    .select({
-      id: users.id,
-      totpEnabled: users.totpEnabled,
-      totpSecretEncrypted: users.totpSecretEncrypted,
-      permissionsVersion: users.permissionsVersion,
-    })
-    .from(users)
-    .where(eq(users.id, session.user.id))
-    .limit(1);
-
-  if (!u || !u.totpEnabled || !u.totpSecretEncrypted) {
-    // Already off — nothing to do.
-    redirect("/admin/account/2fa");
-  }
-
-  // Try TOTP first (likely 6-digit numeric).
-  const looksLikeTotp = /^\d{6}$/.test(raw.replace(/\s+/g, ""));
-  let factorOk = false;
-  let factorType: "totp" | "recovery" = "totp";
-
-  if (looksLikeTotp) {
-    try {
-      const secret = await decryptSecret(u.totpSecretEncrypted);
-      factorOk = verifyCode(secret, raw);
-    } catch {
-      factorOk = false;
-    }
-  }
-
-  if (!factorOk) {
-    // Try recovery code instead (consumes if matched).
-    factorOk = await verifyAndConsume(u.id, raw);
-    factorType = "recovery";
-  }
-
-  if (!factorOk) {
+  const off = await disableAuthenticator(session.user, raw);
+  if (!off.ok) {
     await recordAuditFromRequest({
-      userId: u.id,
+      userId: session.user.id,
       action: "auth.totp_disable_rejected",
       resource: "users",
-      resourceId: u.id,
-      after: { reason: "wrong-factor" },
+      resourceId: session.user.id,
+      after: { reason: off.error },
     })
       .catch(() => {});
-    redirect("/admin/account/2fa/disable?error=wrong-factor");
+    redirect(`/admin/account/2fa/disable?error=${off.error}`);
   }
 
-  // Wipe + flip the flag + bump permissionsVersion.
-  await db
-    .update(users)
-    .set({
-      totpSecretEncrypted: null,
-      totpEnabled: false,
-      totpEnrolledAt: null,
-      // No permissionsVersion bump — self-action. Other-device 2FA cookies
-      // expire on their own TTL; if you need to nuke them after a disable,
-      // it's a separate admin tool.
-      updatedAt: new Date(),
-    })
-    .where(eq(users.id, u.id));
-
-  await clearAll(u.id);
-
   await recordAuditFromRequest({
-    userId: u.id,
+    userId: session.user.id,
     action: "auth.totp_disabled",
     resource: "users",
-    resourceId: u.id,
-    after: { factorType },
+    resourceId: session.user.id,
+    after: { factorType: off.factorType },
   });
 
-  redirect("/admin/account/2fa?disabled=1");
+  redirect("/admin/account/setup");
 }
 
 export default async function Disable2FAPage({
@@ -125,11 +74,15 @@ export default async function Disable2FAPage({
   }
 
   const errorMsg =
-    params.error === "wrong-factor"
+    params.error === "wrong-code"
       ? "Code niet herkend. Probeer je huidige 6-cijferige code of een recovery code."
       : params.error === "missing-factor"
         ? "Vul je code in."
-        : null;
+        : params.error === "too-many"
+          ? "Te vaak een verkeerde code. Wacht vijf minuten en probeer het opnieuw."
+          : params.error === "viewing-as"
+            ? "Je bekijkt het portaal als iemand anders. Alleen die persoon kan 2FA uitschakelen."
+            : null;
 
   return (
     <div className="mx-auto max-w-2xl">
@@ -140,9 +93,9 @@ export default async function Disable2FAPage({
         Weet je het zeker?
       </h1>
       <p className="mt-4 text-sm leading-relaxed text-ink-700 md:text-base">
-        Zonder 2FA is je account alleen beschermd door magic-link en
-        rate-limiting. Voor interne accounts wordt 2FA verplicht zodra de
-        challenge-gate live gaat.
+        Doe dit als je een nieuwe telefoon of een andere authenticator-app
+        gaat gebruiken. Daarna stel je 2FA meteen opnieuw in: zonder 2FA kun
+        je de rest van het systeem niet openen.
       </p>
 
       <form action={disable2FA} className="mt-10 space-y-4">

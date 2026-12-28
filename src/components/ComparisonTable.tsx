@@ -1,7 +1,4 @@
-/**
- * Payroll vs ZZP vs Uitzendbureau vs Vast — comparison table.
- * Used on both pillar pages. Burgundy header, alternating row backgrounds.
- */
+/** The ways to hire a cook side by side, with what stays the hirer's own job in each. */
 
 type Row = {
   model: string;
@@ -17,15 +14,15 @@ export function ComparisonTable({ rows }: { rows: Row[] }) {
       <table className="w-full border-collapse text-left text-sm md:text-base">
         <thead>
           <tr className="bg-burgundy text-white">
-            <th className="border border-burgundy px-3 py-3 font-medium md:px-4">Model</th>
+            <th className="border border-burgundy px-3 py-3 font-medium md:px-4">Vorm</th>
             <th className="border border-burgundy px-3 py-3 font-medium md:px-4">
-              Flexibiliteit
+              Hoe lang
             </th>
             <th className="border border-burgundy px-3 py-3 font-medium md:px-4">
-              Juridisch risico
+              Wat bij u blijft
             </th>
             <th className="border border-burgundy px-3 py-3 font-medium md:px-4">
-              Beste inzetbaar voor
+              Past bij
             </th>
           </tr>
         </thead>
@@ -55,36 +52,24 @@ export function ComparisonTable({ rows }: { rows: Row[] }) {
   );
 }
 
-/**
- * Standard 4-row comparison used on both pillar pages.
- * Same data as old WP site.
- */
 export const standardComparisonRows: Row[] = [
   {
-    model: "Payroll (Chef & Serve)",
-    flexibility: "Hoog — per dienst, week of seizoen",
-    risk: "Geen — wij dragen het",
-    bestFor:
-      "Standaard horecapersoneel, flexibele roosters, spoed, seizoenspieken",
+    model: "Via een bureau: payroll of uitzenden",
+    flexibility: "Per dienst, week of seizoen",
+    risk: "De leiding, een veilige werkplek, een paar plichten in uw administratie, en aansprakelijkheid als het bureau zijn loonheffing of btw niet betaalt",
+    bestFor: "Een gewone plek in het rooster die tijdelijk open is",
     highlight: true,
   },
   {
-    model: "ZZP / freelance kok",
-    flexibility: "Hoog in theorie",
-    risk: "Hoog — naheffing + boete + werknemersclaim",
-    bestFor:
-      "Alleen echt projectmatige, afgebakende opdrachten met aantoonbaar zelfstandige ondernemer",
+    model: "Zzp",
+    flexibility: "Tot de opdracht klaar is",
+    risk: "Het risico dat het toch een dienstverband blijkt, met een naheffing voor u",
+    bestFor: "Een eigen opdracht: menuadvies, een eigen concept of een workshop",
   },
   {
-    model: "Uitzendbureau (klassiek)",
-    flexibility: "Hoog",
-    risk: "Laag (mits SNA-gecertificeerd)",
-    bestFor: "Vergelijkbaar met payroll, soms goedkoper, kwalitatief wisselend",
-  },
-  {
-    model: "Vast dienstverband",
-    flexibility: "Laag",
-    risk: "Geen",
-    bestFor: "Kernbezetting die u lang wilt houden en ontwikkelen",
+    model: "Zelf in dienst",
+    flexibility: "Volgens het contract",
+    risk: "Alles: loon, loonheffing, verzuim en opzegging",
+    bestFor: "De ploeg die u wilt houden",
   },
 ];

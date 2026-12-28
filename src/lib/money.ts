@@ -10,6 +10,8 @@
  * flipping MONEY_EXPLAINER_ENABLED. Pure + deterministic. Safe to import client-side.
  */
 
+import { amsterdamDayKey } from "@/lib/dutch-time";
+
 export type MoneyAssumptions = {
   /** Statutory minimum hourly wage (€), age 21+ — Rijksoverheid. */
   minimumWageHour: number;
@@ -33,13 +35,27 @@ export type MoneyAssumptions = {
   source: string;
 };
 
+/** Statutory minimum hourly wage, age 21+, by first day (Rijksoverheid). Newest first; changes every half year. */
+const MINIMUM_WAGE: [from: string, eur: number][] = [
+  ["2027-01-01", 15.29],
+  ["2026-07-01", 14.99],
+];
+
+/** The minimum hourly wage on a day in the Netherlands. */
+export function minimumWageOn(day: Date): number {
+  const key = amsterdamDayKey(day);
+  return (MINIMUM_WAGE.find(([from]) => key >= from) ?? MINIMUM_WAGE.at(-1)!)[1];
+}
+
 /**
  * DEFAULT assumptions — INDICATIE placeholders the owner must verify/tune against the
  * current official tables before go-live. The effective-tax percentages are coarse
  * approximations for a ballpark net, NOT the Belastingdienst loontabellen.
  */
 export const MONEY_ASSUMPTIONS: MoneyAssumptions = {
-  minimumWageHour: 14.99, // from 2026-07-01, age 21+ (Rijksoverheid)
+  get minimumWageHour() {
+    return minimumWageOn(new Date());
+  },
   vacationPct: 8,
   payrollEffectiveTaxPct: 25, // INDICATIE — tune to current loontabellen
   noKortingExtraPct: 8,

@@ -14,19 +14,18 @@ import Link from "next/link";
 
 import { db } from "@/lib/db/client";
 import { clients, invoices } from "@/lib/db/schema";
+import { balance } from "@/lib/domain/invoice-balance";
+import { formatDutchDay } from "@/lib/dutch-time";
+import { env } from "@/lib/env";
 import { formatEuro } from "@/lib/hours-labels";
-import { invoiceStatusView, invoiceToneClasses } from "@/lib/invoice-labels";
+import { invoiceStatusView, invoiceToneClasses, isTakenBack } from "@/lib/invoice-labels";
 import { requireAuth } from "@/lib/permissions";
 
 export const metadata = { title: "Facturen" };
 export const dynamic = "force-dynamic";
 
 function formatDate(d: Date): string {
-  return new Date(d).toLocaleDateString("nl-NL", {
-    day: "numeric",
-    month: "long",
-    year: "numeric",
-  });
+  return formatDutchDay(d, { day: "numeric", month: "long", year: "numeric" });
 }
 
 export default async function ClientInvoicesPage() {
@@ -52,7 +51,7 @@ export default async function ClientInvoicesPage() {
   }
 
   const rows = await db
-    .select()
+    .select({ inv: invoices, balance })
     .from(invoices)
     .where(
       and(
@@ -60,8 +59,9 @@ export default async function ClientInvoicesPage() {
         inArray(invoices.status, ["sent", "paid", "credit"]),
       ),
     )
-    .orderBy(desc(invoices.issueDate))
+    .orderBy(desc(invoices.issueDate), desc(invoices.number))
     .limit(100);
+  const showsOpen = env.CLIENT_INVOICE_DETAILS_ENABLED === "true";
 
   return (
     <div>
@@ -84,8 +84,10 @@ export default async function ClientInvoicesPage() {
         </div>
       ) : (
         <ul className="mt-8 space-y-2">
-          {rows.map((inv) => {
-            const view = invoiceStatusView(inv.status, "klant");
+          {rows.map(({ inv, balance }) => {
+            const view = invoiceStatusView(inv.status, "klant", { balance });
+            const isCredit = inv.creditsInvoiceId !== null;
+            const toPay = inv.status === "sent" && !isTakenBack(balance);
             return (
               <li key={inv.id}>
                 <Link
@@ -95,15 +97,18 @@ export default async function ClientInvoicesPage() {
                   <div className="flex items-start justify-between gap-3">
                     <div className="min-w-0">
                       <h3 className="font-serif text-base text-ink-900">
-                        Factuur {inv.number}
+                        {isCredit ? "Creditfactuur" : "Factuur"} {inv.number}
                       </h3>
                       <p className="mt-0.5 text-xs text-ink-500">
                         Periode {formatDate(inv.periodStart)} –{" "}
                         {formatDate(inv.periodEnd)}
                       </p>
-                      {inv.status === "sent" ? (
+                      {toPay ? (
                         <p className="mt-1 text-xs text-ink-700">
                           Vervaldatum {formatDate(inv.dueDate)}
+                          {showsOpen && balance.openCents !== inv.totalCents
+                            ? ` · Nog te voldoen ${formatEuro(balance.openCents)}`
+                            : ""}
                         </p>
                       ) : null}
                     </div>

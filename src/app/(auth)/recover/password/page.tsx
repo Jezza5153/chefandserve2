@@ -27,6 +27,7 @@ import Link from "next/link";
 import { redirect } from "next/navigation";
 import { eq } from "drizzle-orm";
 
+import { CallOffice } from "@/components/CallOffice";
 import { db } from "@/lib/db/client";
 import { recordAuditFromRequest } from "@/lib/audit";
 import { users } from "@/lib/db/schema";
@@ -35,7 +36,7 @@ import {
   PASSWORD_MIN_LENGTH,
   validatePassword,
 } from "@/lib/passwords";
-import { checkRateLimit, extractClientIp } from "@/lib/rate-limit";
+import { checkRateLimit, clearAttempts, extractClientIp } from "@/lib/rate-limit";
 import { verifyAndConsume as consumeRecoveryCode } from "@/lib/recovery-codes";
 import { consumeIntent, peekIntent } from "@/lib/recovery-intents";
 import { decryptSecret, verifyCode } from "@/lib/totp";
@@ -170,6 +171,9 @@ async function submit(formData: FormData) {
     })
     .where(eq(users.id, u.id));
 
+  // Wrong tries with the old password must not keep the new one waiting.
+  await clearAttempts("login_account", u.email.toLowerCase()).catch(() => {});
+
   await recordAuditFromRequest({
     userId: u.id,
     action: "auth.password_reset",
@@ -224,6 +228,10 @@ export default async function RecoverPasswordPage({
           >
             ← Nieuwe herstellink aanvragen
           </Link>
+        </p>
+
+        <p className="mt-6 text-sm text-ink-700">
+          Lukt het niet? <CallOffice />
         </p>
       </div>
     );
@@ -323,6 +331,10 @@ export default async function RecoverPasswordPage({
       <p className="mt-8 text-xs leading-relaxed text-ink-500">
         Na opslaan worden al je actieve sessies op andere apparaten beëindigd
         — een wachtwoordwijziging is een veiligheidsmoment.
+      </p>
+
+      <p className="mt-6 text-sm text-ink-700">
+        Lukt het niet? <CallOffice />
       </p>
     </div>
   );

@@ -5,7 +5,10 @@
 
 import { redirect } from "next/navigation";
 
-import { fieldClass } from "@/components/forms/Fields";
+import { btnClass, fieldClass } from "@/components/forms/Fields";
+import { SubmitButton } from "@/components/forms/SubmitButton";
+import { TypedForm } from "@/components/forms/TypedForm";
+import { ConsentWithdrawal } from "@/components/privacy/ConsentWithdrawal";
 import { createPrivacyRequest } from "@/lib/domain/privacy";
 import { getI18n } from "@/lib/i18n/server";
 import { requireAuth } from "@/lib/permissions";
@@ -39,8 +42,8 @@ export default async function ChefPrivacyPage({
 }: {
   searchParams: Promise<{ ok?: string }>;
 }) {
-  await requireAuth("/chef/privacy");
-  const { dict: t } = await getI18n();
+  const session = await requireAuth("/chef/privacy");
+  const { dict: t, locale } = await getI18n();
   const sp = await searchParams;
 
   return (
@@ -52,12 +55,12 @@ export default async function ChefPrivacyPage({
       <p className="mt-2 text-sm text-ink-500">{t.privacy.intro}</p>
 
       {sp.ok ? (
-        <p className="mt-4 rounded border border-emerald-200 bg-emerald-50 px-4 py-2 text-sm text-emerald-800">
+        <p role="status" className="mt-4 rounded border border-emerald-200 bg-emerald-50 px-4 py-2 text-sm text-emerald-800">
           {t.privacy.ok}
         </p>
       ) : null}
 
-      <form action={submit} className="mt-6 space-y-4">
+      <TypedForm action={submit} className="mt-6 space-y-4">
         <label className="block">
           <span className="mb-1 block font-ui text-[10px] uppercase tracking-[0.18em] text-burgundy">
             {t.privacy.whatLabel}
@@ -82,13 +85,12 @@ export default async function ChefPrivacyPage({
             className={`${fieldClass} placeholder-ink-500`}
           />
         </label>
-        <button
-          type="submit"
-          className="rounded-full bg-burgundy px-6 py-2.5 font-ui text-[11px] font-medium uppercase tracking-[0.18em] text-white hover:bg-burgundy-900"
-        >
+        <SubmitButton busyText={locale === "en" ? "One moment…" : undefined} className={btnClass}>
           {t.privacy.submit}
-        </button>
-      </form>
+        </SubmitButton>
+      </TypedForm>
+
+      <ConsentWithdrawal portal="chef" user={session.user} locale={locale} />
     </div>
   );
 }

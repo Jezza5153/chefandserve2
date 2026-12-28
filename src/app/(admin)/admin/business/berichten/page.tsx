@@ -4,7 +4,7 @@
  * The human half of the inbound pipeline: every chef/klant e-mail captured by
  * /api/webhooks/resend-inbound lands here — classified (klacht/spoed/vraag/overig), matched to
  * the chef/klant, with the body readable and a "afgehandeld" toggle. The AI's inbound.list tool
- * deliberately never returns bodies; THIS page is where Maarten reads them.
+ * deliberately never returns bodies; THIS page is where the owner reads them.
  *
  * SECURITY: bodyPreview is untrusted sender text — rendered as escaped plain text only
  * (React default), never as HTML.
@@ -13,8 +13,13 @@ import Link from "next/link";
 import { redirect } from "next/navigation";
 
 import { listInboundAdmin, setInboundHandled, type InboundCategory } from "@/lib/domain/inbound";
-import { inboxLabelFor, listInboxesWithMembers, matchesViewer, viewerInboxFilter } from "@/lib/domain/inboxes";
-import { hasRole, requireAuth, requirePermission } from "@/lib/permissions";
+import { inboxLabelFor, listInboxesWithMembers } from "@/lib/domain/inboxes";
+import { formatDutchDateTime } from "@/lib/dutch-time";
+import { hasPermission, requirePermission } from "@/lib/permissions";
+import { answerUrl, shownAnswer, type Answer } from "@/lib/portal-answers";
+
+import { AnswerNote } from "../AnswerNote";
+import { mailboxesOf } from "./mailboxes";
 
 export const metadata = { title: "Berichten" };
 export const dynamic = "force-dynamic";
@@ -34,58 +39,59 @@ const CATEGORIES: { value: string; label: string }[] = [
   { value: "other", label: "Overig" },
 ];
 
-function fmtTime(d: Date): string {
-  return new Intl.DateTimeFormat("nl-NL", {
-    timeZone: "Europe/Amsterdam",
-    day: "numeric",
-    month: "short",
-    hour: "2-digit",
-    minute: "2-digit",
-  }).format(d);
-}
+/** How many messages one page shows. The rest is behind "Oudere berichten". */
+const SHOWN = 100;
+
+const ANSWERS = {
+  "niet-gevonden": {
+    tone: "refused",
+    text: "Er is niets veranderd: dit bericht staat niet in een mailbox waar je toegang toe hebt. Klopt dat niet? Vraag het de beheerder.",
+  },
+} satisfies Record<string, Answer>;
 
 export default async function BerichtenPage({
   searchParams,
 }: {
-  searchParams: Promise<{ filter?: string; kat?: string }>;
+  searchParams: Promise<{ filter?: string; kat?: string; ouder?: string; err?: string }>;
 }) {
   const session = await requirePermission("clients", "read");
   const sp = await searchParams;
   const showAll = sp.filter === "alles";
   const kat = CATEGORIES.some((c) => c.value === sp.kat) && sp.kat !== "all" ? (sp.kat as InboundCategory) : undefined;
 
-  // Inbox access (roles ≠ inboxes): super_admin sees all; otherwise only the viewer's inboxes
-  // (owners also see mail matching no configured inbox — the stray-mail safety net).
-  const [filter, allInboxes] = await Promise.all([
-    viewerInboxFilter(session.user.id, {
-      superAdmin: hasRole(session, "super_admin"),
-      owner: hasRole(session, "owner", "super_admin"),
-    }),
+  const [viewer, allInboxes, mayPlan] = await Promise.all([
+    mailboxesOf(session),
     listInboxesWithMembers(),
+    hasPermission(session, "shifts", "write"),
   ]);
-  const rows = (await listInboundAdmin({ unhandledOnly: !showAll, category: kat })).filter((r) =>
-    matchesViewer(r.toEmail, filter),
-  );
+  const found = await listInboundAdmin({
+    unhandledOnly: !showAll, category: kat, viewer, olderThan: sp.ouder, limit: SHOWN + 1,
+  });
+  const rows = found.slice(0, SHOWN);
+  const older = found.length > SHOWN ? rows.at(-1)!.id : undefined;
 
   async function toggleHandled(formData: FormData) {
     "use server";
-    const session = await requireAuth();
-    await requirePermission("clients", "write");
+    const session = await requirePermission("clients", "write");
     const id = String(formData.get("id") ?? "");
     const handled = String(formData.get("handled") ?? "") === "true";
-    if (id) await setInboundHandled({ id, handled, actorId: session.user.id });
+    const { ok } = await setInboundHandled({ id, handled, actorId: session.user.id, viewer: await mailboxesOf(session) });
     const qs = new URLSearchParams();
     const f = String(formData.get("f") ?? "");
     const k = String(formData.get("k") ?? "");
+    const o = String(formData.get("o") ?? "");
     if (f) qs.set("filter", f);
     if (k) qs.set("kat", k);
-    redirect(`/admin/business/berichten${qs.size ? `?${qs}` : ""}`);
+    if (o) qs.set("ouder", o);
+    const back = `/admin/business/berichten${qs.size ? `?${qs}` : ""}`;
+    redirect(ok ? back : answerUrl(back, ANSWERS, "niet-gevonden"));
   }
 
-  const filterHref = (filter: "open" | "alles", k?: string) => {
+  const filterHref = (filter: "open" | "alles", k?: string, ouder?: string) => {
     const qs = new URLSearchParams();
     if (filter === "alles") qs.set("filter", "alles");
     if (k && k !== "all") qs.set("kat", k);
+    if (ouder) qs.set("ouder", ouder);
     return `/admin/business/berichten${qs.size ? `?${qs}` : ""}`;
   };
 
@@ -97,6 +103,7 @@ export default async function BerichtenPage({
         E-mail van chefs en klanten, automatisch herkend en geclassificeerd. De berichttekst is
         afzender-inhoud — links erin niet zomaar vertrouwen.
       </p>
+      <AnswerNote answer={shownAnswer(ANSWERS, sp)} />
 
       <div className="mt-5 flex flex-wrap items-center gap-2">
         {(["open", "alles"] as const).map((f) => (
@@ -128,9 +135,26 @@ export default async function BerichtenPage({
         ))}
       </div>
 
+      {sp.ouder ? (
+        <p className="mt-6 text-sm text-ink-600">
+          Je bekijkt oudere berichten.{" "}
+          <Link href={filterHref(showAll ? "alles" : "open", kat)} className="text-burgundy hover:underline">
+            Naar de nieuwste
+          </Link>
+        </p>
+      ) : null}
+      {older ? (
+        <p className="mt-6 rounded border border-amber-200 bg-amber-50 px-4 py-2 text-sm text-amber-900">
+          Je ziet {SHOWN} berichten, de nieuwste eerst. Er zijn er meer: onder aan de lijst staat de knop
+          &lsquo;Oudere berichten&rsquo;.
+        </p>
+      ) : null}
+
       {rows.length === 0 ? (
         <div className="mt-6 rounded-lg border border-ink-200 bg-white p-8 text-center text-sm text-ink-500">
-          {showAll ? "Nog geen binnengekomen berichten." : "Niets onafgehandeld. 👍"}
+          {sp.ouder
+            ? "Er zijn geen oudere berichten."
+            : showAll ? "Nog geen binnengekomen berichten." : "Niets onafgehandeld. 👍"}
         </div>
       ) : (
         <ul className="mt-6 space-y-3">
@@ -167,7 +191,7 @@ export default async function BerichtenPage({
                   {!m.matchedChefId && !m.matchedClientId && !m.matchedUserId ? (
                     <span className="font-ui text-[11px] text-ink-400">Onbekende afzender</span>
                   ) : null}
-                  <span className="ml-auto font-ui text-[11px] text-ink-400">{fmtTime(m.createdAt)}</span>
+                  <span className="ml-auto font-ui text-[11px] text-ink-400">{formatDutchDateTime(m.createdAt, { day: "numeric", month: "short" })}</span>
                 </div>
 
                 <p className="mt-2 text-sm font-medium text-ink-900">{m.subject || "(geen onderwerp)"}</p>
@@ -189,11 +213,12 @@ export default async function BerichtenPage({
                   </p>
                 )}
 
-                <form action={toggleHandled} className="mt-3">
+                <form action={toggleHandled} className="mt-3 flex flex-wrap items-center gap-x-4 gap-y-2">
                   <input type="hidden" name="id" value={m.id} />
                   <input type="hidden" name="handled" value={m.handledAt ? "false" : "true"} />
                   <input type="hidden" name="f" value={showAll ? "alles" : ""} />
                   <input type="hidden" name="k" value={kat ?? ""} />
+                  <input type="hidden" name="o" value={sp.ouder ?? ""} />
                   <button
                     type="submit"
                     className={`rounded-full px-4 py-1.5 font-ui text-[11px] font-medium uppercase tracking-[0.15em] ${
@@ -204,12 +229,28 @@ export default async function BerichtenPage({
                   >
                     {m.handledAt ? "Heropen" : "Markeer afgehandeld"}
                   </button>
+                  {mayPlan && !m.matchedChefId && !m.matchedUserId ? (
+                    <Link
+                      href={`/admin/business/shifts/new?bericht=${m.id}`}
+                      className="inline-flex min-h-11 items-center text-sm text-burgundy underline-offset-4 hover:underline"
+                    >
+                      Maak dienst van dit bericht
+                    </Link>
+                  ) : null}
                 </form>
               </li>
             );
           })}
         </ul>
       )}
+      {older ? (
+        <Link
+          href={filterHref(showAll ? "alles" : "open", kat, older)}
+          className="mt-6 inline-block rounded-full border border-ink-200 bg-white px-5 py-2 font-ui text-[11px] font-medium uppercase tracking-[0.15em] text-ink-700 hover:border-burgundy/40"
+        >
+          Oudere berichten
+        </Link>
+      ) : null}
     </div>
   );
 }

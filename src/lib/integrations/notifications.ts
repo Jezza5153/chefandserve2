@@ -9,15 +9,15 @@
  *     user to know something. Pairs naturally with sendEmail() but is its
  *     own channel.
  *   - markRead() requires ownership (the auth lookup, not form data).
- *   - getUnreadCount() is cached briefly in the layout so the bell badge
- *     doesn't burn a query per page nav.
+ *   - A title and a text are for the reader only: neither goes to the server log.
  */
 
-import { and, desc, eq, isNull, lt } from "drizzle-orm";
+import { and, count, desc, eq, isNull, ne } from "drizzle-orm";
 
 import { db } from "@/lib/db/client";
 import { notifications } from "@/lib/db/schema";
 import { enqueueIntegrationEvent } from "@/lib/integrations/outbox";
+import { viewingAs } from "@/lib/viewing-as";
 
 export type CreateNotificationArgs = {
   userId: string;
@@ -30,6 +30,10 @@ export type CreateNotificationArgs = {
   entityType?: string;
   entityId?: string;
 };
+
+/** Which message was lost and for whom. The error of the database is left out: it repeats the text. */
+const logLost = (what: string, type: string, userIds: string[]) =>
+  console.error(`[notifications] ${what} failed: ${type} for ${userIds.join(", ")}`);
 
 /**
  * Insert one notification row. Best-effort: failures are logged but
@@ -53,19 +57,18 @@ export async function createNotification(
       })
       .returning({ id: notifications.id });
     return { ok: true, id: row.id };
-  } catch (err) {
-    console.error(
-      "[notifications] create failed:",
-      err instanceof Error ? err.message : "unknown",
-      args,
-    );
+  } catch {
+    logLost("create", args.type, [args.userId]);
     return { ok: false };
   }
 }
 
 export type NotifyUserArgs = CreateNotificationArgs & {
-  /** Also deliver a Web Push to the user's devices (CHEF-14, via the outbox). */
-  push?: boolean;
+  /**
+   * Also deliver a Web Push to the user's devices (CHEF-14, via the outbox). A text here goes out
+   * instead of `body`: a push is readable on a locked phone.
+   */
+  push?: boolean | string;
   /** Also deliver a WhatsApp message (CHEF-15): a Meta-approved template + params. */
   whatsapp?: { template: string; params: Record<string, string | number> };
 };
@@ -91,17 +94,14 @@ export async function notifyUser(args: NotifyUserArgs): Promise<{ ok: boolean; i
         payload: {
           userId: notif.userId,
           title: notif.title,
-          body: notif.body ?? "",
+          body: typeof push === "string" ? push : (notif.body ?? ""),
           url: notif.actionUrl ?? "/chef",
           type: notif.type,
         },
         idempotencyKey: `notify.push:${res.id}`,
       });
-    } catch (err) {
-      console.error(
-        "[notifications] push enqueue failed:",
-        err instanceof Error ? err.message : "unknown",
-      );
+    } catch {
+      logLost("push enqueue", notif.type, [notif.userId]);
     }
   }
   if (whatsapp) {
@@ -119,11 +119,8 @@ export async function notifyUser(args: NotifyUserArgs): Promise<{ ok: boolean; i
         },
         idempotencyKey: `notify.whatsapp:${res.id}`,
       });
-    } catch (err) {
-      console.error(
-        "[notifications] whatsapp enqueue failed:",
-        err instanceof Error ? err.message : "unknown",
-      );
+    } catch {
+      logLost("whatsapp enqueue", notif.type, [notif.userId]);
     }
   }
   return res;
@@ -141,27 +138,30 @@ export async function createNotificationsFanOut(
   await db
     .insert(notifications)
     .values(userIds.map((userId) => ({ ...shared, userId })))
-    .catch((err) => {
-      console.error(
-        "[notifications] fan-out failed:",
-        err instanceof Error ? err.message : "unknown",
-      );
-    });
+    .catch(() => logLost("fan-out", shared.type, userIds));
+}
+
+/**
+ * The messages of this person, for whoever has the screen now. The title of a reminder is what somebody
+ * wrote for himself, so whoever looks along as that person cannot read it, count it or mark it as read.
+ */
+async function readableBy(userId: string) {
+  const own = eq(notifications.userId, userId);
+  const viewing = await viewingAs();
+  // The other account can be closed in the meantime. Then this is the own list of whoever looked along.
+  return viewing && viewing.actorUserId !== userId ? and(own, ne(notifications.type, "office_reminder")) : own;
 }
 
 /**
  * Bell-badge query — counts unread for the session user. Cheap thanks to
- * the (userId, readAt, createdAt) index. Caller should cache for ~5s in
- * the layout to avoid hammering on every page render.
+ * the (userId, readAt, createdAt) index.
  */
 export async function getUnreadCount(userId: string): Promise<number> {
-  const rows = await db
-    .select({ id: notifications.id })
+  const [row] = await db
+    .select({ n: count() })
     .from(notifications)
-    .where(
-      and(eq(notifications.userId, userId), isNull(notifications.readAt)),
-    );
-  return rows.length;
+    .where(and(await readableBy(userId), isNull(notifications.readAt)));
+  return row!.n;
 }
 
 /** Recent N notifications for the inbox drawer. */
@@ -172,7 +172,7 @@ export async function listRecent(
   return db
     .select()
     .from(notifications)
-    .where(eq(notifications.userId, userId))
+    .where(await readableBy(userId))
     .orderBy(desc(notifications.createdAt))
     .limit(limit);
 }
@@ -191,7 +191,7 @@ export async function markRead(args: {
     .where(
       and(
         eq(notifications.id, args.notificationId),
-        eq(notifications.userId, args.userId),
+        await readableBy(args.userId),
         isNull(notifications.readAt),
       ),
     )
@@ -204,19 +204,7 @@ export async function markAllRead(userId: string): Promise<number> {
   const updated = await db
     .update(notifications)
     .set({ readAt: new Date() })
-    .where(
-      and(eq(notifications.userId, userId), isNull(notifications.readAt)),
-    )
+    .where(and(await readableBy(userId), isNull(notifications.readAt)))
     .returning({ id: notifications.id });
   return updated.length;
-}
-
-/** Retention — called from workers/retention.ts. */
-export async function pruneOld(olderThanDays: number = 90): Promise<number> {
-  const cutoff = new Date(Date.now() - olderThanDays * 24 * 60 * 60 * 1000);
-  const result = await db
-    .delete(notifications)
-    .where(lt(notifications.createdAt, cutoff))
-    .returning({ id: notifications.id });
-  return result.length;
 }

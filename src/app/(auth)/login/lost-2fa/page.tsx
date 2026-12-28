@@ -18,6 +18,7 @@ import { headers } from "next/headers";
 import Link from "next/link";
 import { redirect } from "next/navigation";
 
+import { CallOffice } from "@/components/CallOffice";
 import { TurnstileWidget } from "@/components/auth/TurnstileWidget";
 import { db } from "@/lib/db/client";
 import { recordAuditFromRequest } from "@/lib/audit";
@@ -171,6 +172,10 @@ export default async function LostTwoFAPage({
         >
           ← Terug naar inloggen
         </Link>
+      </p>
+
+      <p className="mt-6 text-sm text-ink-700">
+        Lukt het niet? <CallOffice />
       </p>
     </div>
   );

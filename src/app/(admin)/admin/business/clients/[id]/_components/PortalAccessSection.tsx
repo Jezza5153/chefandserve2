@@ -1,4 +1,5 @@
 import type { clients, users } from "@/lib/db/schema";
+import { ACCOUNT_STATUS } from "@/lib/portal-answers";
 
 /**
  * Klant-portaal toegang — invite / activate / disable the client's portal user.
@@ -86,13 +87,13 @@ export function PortalAccessSection({
           </div>
         ) : (
           <span className="rounded-full bg-bg-gray px-3 py-1 font-ui text-[9px] font-medium uppercase tracking-wider text-ink-500">
-            {portalUser.status}
+            {ACCOUNT_STATUS[portalUser.status]}
           </span>
         )}
       </div>
       {portalUser && (
         <p className="mt-4 text-xs text-ink-500">
-          Portal user: {portalUser.email} · status: {portalUser.status}
+          Inlogadres: {portalUser.email} · {ACCOUNT_STATUS[portalUser.status]}
         </p>
       )}
     </section>

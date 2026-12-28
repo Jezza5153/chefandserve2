@@ -1,7 +1,7 @@
 /**
  * Email template gallery — super_admin only.
  *
- * Shows each transactional template rendered with sample data so we can
+ * Shows some of the transactional templates rendered with sample data so we can
  * sanity-check before sending real ones. Each preview is sandboxed in an
  * iframe so its inline styles don't bleed into the admin shell.
  *
@@ -34,14 +34,21 @@ const TEMPLATES: Array<{
     label: "Shift voorgesteld",
     subject: "Nieuwe shift voor je",
     description:
-      "Verstuurd naar de chef zodra Maarten ze als kandidaat plaatst.",
+      "Verstuurd naar de chef zodra kantoor de chef voorstelt.",
   },
   {
     key: "shift-confirmed-client",
     label: "Shift bevestigd → klant",
     subject: "Je chef is bevestigd",
     description:
-      "Verstuurd naar de klant zodra de chef de shift accepteert.",
+      "Verstuurd naar de klant zodra kantoor de plaatsing bevestigt.",
+  },
+  {
+    key: "shift-confirmed-client-proposal",
+    label: "Shift bevestigd, voor de klant (voorstel)",
+    subject: "Je chef is bevestigd",
+    description:
+      "Nog niet verstuurd: dezelfde mail met het afgesproken tarief, de voorwaarden en de tekst over uitlenen erbij. Een jurist moet die teksten nog goedkeuren.",
   },
   {
     key: "portal-invite",
@@ -49,6 +56,27 @@ const TEMPLATES: Array<{
     subject: "Welkom bij Chef & Serve",
     description:
       "Verstuurd wanneer chef of klant toegang krijgt tot het portal.",
+  },
+  {
+    key: "document-refused",
+    label: "Document niet goedgekeurd → chef",
+    subject: "Een document is niet goedgekeurd — Chef & Serve",
+    description:
+      "Verstuurd naar de chef als kantoor een document afkeurt, met het soort document en de reden. Alleen als berichten over documenten aan staan.",
+  },
+  {
+    key: "hours-corrected",
+    label: "Uren gecorrigeerd → chef en klant",
+    subject: "Je uren zijn gecorrigeerd: zondag 14 juni 2026",
+    description:
+      "Verstuurd als kantoor goedgekeurde uren corrigeert: naar de chef met zijn eigen vergoeding, naar de klant met zijn eigen bedrag. Dit is de mail aan de chef.",
+  },
+  {
+    key: "invoice",
+    label: "Factuur → klant",
+    subject: "Factuur 2026-0012, ordernummer PO-4711 — te voldoen vóór 15 juli 2026",
+    description:
+      "Verstuurd naar de klant zodra kantoor een factuur verstuurt, met de factuur als PDF erbij. Een creditfactuur gaat op dezelfde manier.",
   },
 ];
 
@@ -64,9 +92,9 @@ export default async function EmailGalleryPage() {
         Transactional templates
       </h1>
       <p className="mt-4 max-w-2xl text-sm leading-relaxed text-ink-700 md:text-base">
-        Alle emails die het systeem verstuurt, met sample-data. Bekijk hier
-        hoe ze er bij Maarten / Gina / de chef / de klant uitzien voordat ze
-        live gaan. Iframes zijn 1:1 wat Resend uitstuurt.
+        Een paar van de mails van het systeem, met voorbeeldgegevens. Zo zien
+        ze eruit bij wie ze krijgt. Het systeem verstuurt er meer; die staan
+        hier niet.
       </p>
 
       <div className="mt-10 grid gap-8 lg:grid-cols-2">

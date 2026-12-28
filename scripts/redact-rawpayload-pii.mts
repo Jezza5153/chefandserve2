@@ -20,6 +20,7 @@
  * worker convention, cf. workers/_lib.ts `audit()`).
  */
 
+import "./lib/ops-db.mjs";
 import { config } from "dotenv";
 
 import type { PiiKind } from "@/lib/domain/rawpayload-pii";

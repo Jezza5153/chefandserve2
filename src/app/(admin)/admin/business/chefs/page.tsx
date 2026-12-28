@@ -1,10 +1,11 @@
 import { and, desc, eq, ilike, isNull, or, sql } from "drizzle-orm";
 import Link from "next/link";
 
+import { btnClass } from "@/components/forms/Fields";
 import { db } from "@/lib/db/client";
 import { chefs, vakniveauEnum } from "@/lib/db/schema";
 import { formatChefRole } from "@/lib/labels";
-import { requirePermission } from "@/lib/permissions";
+import { hasPermission, requirePermission } from "@/lib/permissions";
 import { listSavedSearches } from "@/lib/domain/saved-searches";
 import { saveCurrentSearch, removeSavedSearch } from "./_actions";
 
@@ -39,6 +40,8 @@ export default async function ChefsListPage({
   }>;
 }) {
   const session = await requirePermission("chefs", "read");
+  // Also the right to read the notes: they stand on the page of a chef, which asks the same.
+  const mayWrite = await hasPermission(session, "chefs", "write");
   const params = await searchParams;
   const status: FilterStatus = params.status ?? "active";
   const q = params.q?.trim() ?? "";
@@ -50,7 +53,7 @@ export default async function ChefsListPage({
   const segment = params.segment ?? "";
   const rating = params.rating ?? ""; // "4" / "4.5" → minimum average ★
   const spoed = params.spoed ?? ""; // "1" → availableForEmergency
-  const ownertag = params.ownertag?.trim() ?? ""; // C1: one of Maarten's free labels
+  const ownertag = params.ownertag?.trim() ?? ""; // C1: one of the owner's free labels
 
   // PR-2.1: preserve every active filter across pill clicks.
   const cur = { status, q, transport, pref, employment, data: dataFilter, niveau, segment, rating, spoed, ownertag };
@@ -94,7 +97,7 @@ export default async function ChefsListPage({
         // The notes blob carries the oude-systeem kennis (venues, tarieven, talen,
         // vervoer, wie-via-wie) — without this, "Okura" of "geen auto" vindt niets
         // zolang de gestructureerde kolommen nog leeg zijn.
-        ilike(chefs.notes, like_),
+        mayWrite ? ilike(chefs.notes, like_) : undefined,
         sql`array_to_string(coalesce(${chefs.segments}, '{}'), ' ') ilike ${like_}`,
         sql`array_to_string(coalesce(${chefs.skillTags}, '{}'), ' ') ilike ${like_}`,
         sql`array_to_string(coalesce(${chefs.ownerTags}, '{}'), ' ') ilike ${like_}`,
@@ -105,7 +108,7 @@ export default async function ChefsListPage({
   if (pref) whereParts.push(sql`${pref} = ANY(${chefs.preferences})`);
   if (employment) whereParts.push(eq(chefs.employmentType, employment as "payroll" | "zzp" | "both"));
   if (dataFilter === "incomplete") whereParts.push(or(isNull(chefs.postcode), isNull(chefs.transportMode))!);
-  // B1: precise chef-search dimensions (Maarten's repeated ways of hunting).
+  // B1: precise chef-search dimensions (the owner's repeated ways of hunting).
   if (niveau) whereParts.push(eq(chefs.vakniveau, niveau as (typeof vakniveauEnum.enumValues)[number]));
   if (segment) whereParts.push(sql`${segment} = ANY(${chefs.segments})`);
   const ratingMin = Number(rating);
@@ -176,9 +179,16 @@ export default async function ChefsListPage({
             Chefs
           </h1>
         </div>
-        <span className="rounded-full bg-burgundy/10 px-3 py-1 font-ui text-[11px] font-medium text-burgundy">
-          {countByStatus("all")} totaal
-        </span>
+        <div className="flex flex-wrap items-center justify-end gap-3">
+          <span className="rounded-full bg-burgundy/10 px-3 py-1 font-ui text-[11px] font-medium text-burgundy">
+            {countByStatus("all")} totaal
+          </span>
+          {mayWrite ? (
+            <Link href="/admin/business/chefs/new" className={btnClass}>
+              Chef toevoegen
+            </Link>
+          ) : null}
+        </div>
       </div>
 
       {/* Filters */}
@@ -198,7 +208,7 @@ export default async function ChefsListPage({
           className="ml-auto flex items-center gap-2"
         >
           {/* Carry EVERY active filter through the search. Without these hidden inputs a
-              GET form submits only `q`, so typing a name silently wiped the pills Maarten
+              GET form submits only `q`, so typing a name silently wiped the pills the owner
               had just clicked and dumped him back on the unfiltered list. */}
           {status !== "active" && (
             <input type="hidden" name="status" value={status} />
@@ -250,7 +260,7 @@ export default async function ChefsListPage({
         </div>
       )}
 
-      {/* B2: Maarten's own pinned searches + "bewaar als knop" (captures the active filters). */}
+      {/* B2: the owner's own pinned searches + "bewaar als knop" (captures the active filters). */}
       <div className="mt-2 flex flex-wrap items-center gap-1.5">
         <span className="font-ui text-[10px] uppercase tracking-[0.18em] text-ink-500">Mijn knoppen</span>
         {savedSearchList.length === 0 ? (
@@ -333,11 +343,20 @@ export default async function ChefsListPage({
         <div className="mt-10 rounded-lg border border-ink-200 bg-white p-10 text-center">
           <p className="font-serif text-xl text-ink-900">Geen chefs gevonden</p>
           <p className="mt-2 text-sm text-ink-500">
-            Chefs verschijnen hier zodra een aanmelding wordt geconverteerd in de{" "}
+            {status !== "all" ? (
+              <>
+                Je ziet nu alleen &lsquo;{statusLabel(status)}&rsquo;.{" "}
+                <Link href={toHref({ status: "all" })} className="text-burgundy hover:underline">
+                  Zoek in alle chefs
+                </Link>
+                .{" "}
+              </>
+            ) : null}
+            Een chef komt erbij vanuit de{" "}
             <Link href="/admin/business/inbox" className="text-burgundy hover:underline">
               inbox
             </Link>
-            .
+            {mayWrite ? <> of met de knop &lsquo;Chef toevoegen&rsquo;</> : null}.
           </p>
         </div>
       ) : (

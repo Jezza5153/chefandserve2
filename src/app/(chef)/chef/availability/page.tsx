@@ -15,18 +15,31 @@
  * The user can NEVER write to a different chefId — the lookup IS the auth.
  */
 
-import { and, eq, gte, inArray, lte } from "drizzle-orm";
+import { and, eq, gte, inArray, lt, lte } from "drizzle-orm";
 import { revalidatePath } from "next/cache";
 import { redirect } from "next/navigation";
 
 import { db } from "@/lib/db/client";
 import { chefAvailability, chefs, shifts } from "@/lib/db/schema";
+import { fieldClass } from "@/components/forms/Fields";
+import { SubmitButton } from "@/components/forms/SubmitButton";
+import { TypedForm } from "@/components/forms/TypedForm";
 import { recordAuditFromRequest } from "@/lib/audit";
-import { recordChefEvent } from "@/lib/chef-events";
+import { bookedShifts, confirmDays, repeatLastWeek, setChefDays } from "@/lib/domain/chef-availability";
+import { tellClientsAboutLending } from "@/lib/domain/lending-news";
+import { settleDataRequests } from "@/lib/domain/profile-data-requests";
 import { sanitizeSkillTags, skillTagsByCategory } from "@/lib/domain/skill-tags";
-import { amsterdamCalendarDayUTC } from "@/lib/tz-day";
+import {
+  addDaysToKey,
+  amsterdamDayKey,
+  amsterdamMidnightUtc,
+  formatDutchDay,
+  formatDutchRange,
+  weekdayOfKey,
+} from "@/lib/dutch-time";
+import { lineIn } from "@/lib/i18n/in-words";
 import { getI18n } from "@/lib/i18n/server";
-import { fill } from "@/lib/i18n/locales";
+import { fill, INTL_TAG } from "@/lib/i18n/locales";
 import { requireAuth } from "@/lib/permissions";
 
 import { AvailabilityCalendar } from "./_components/AvailabilityCalendar";
@@ -53,10 +66,10 @@ const AVOID_KEYS = ["zorg", "ontbijt", "late_night", "banqueting", "events"] as 
 const START_HOURS = ["", "6", "7", "8", "9", "10", "12"] as const;
 
 /** Resolve the chef record bound to the current session. Throws on mismatch. */
-async function requireChefSelf(): Promise<{ chefId: string }> {
+async function requireChefSelf() {
   const session = await requireAuth("/chef/availability");
   const [chef] = await db
-    .select({ id: chefs.id })
+    .select({ id: chefs.id, employmentType: chefs.employmentType })
     .from(chefs)
     .where(eq(chefs.userId, session.user.id))
     .limit(1);
@@ -65,299 +78,69 @@ async function requireChefSelf(): Promise<{ chefId: string }> {
     // them. Send them home.
     redirect("/chef");
   }
-  return { chefId: chef.id };
+  return { chefId: chef.id, userId: session.user.id, employmentType: chef.employmentType };
 }
 
-function parseIsoDate(iso: string): Date {
-  // Build a UTC midnight Date — chef_availability column is `date` mode.
-  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(iso);
-  if (!m) throw new Error(`Invalid date: ${iso}`);
-  const [, y, mo, d] = m;
-  const date = new Date(Date.UTC(Number(y), Number(mo) - 1, Number(d)));
-  return date;
-}
-
-/** UTC-midnight Date for "today" in Amsterdam (matches the calendar's day keys). */
-function amsTodayUtcMidnight(): Date {
-  const key = new Intl.DateTimeFormat("en-CA", {
-    timeZone: "Europe/Amsterdam",
-    year: "numeric",
-    month: "2-digit",
-    day: "2-digit",
-  }).format(new Date()); // en-CA → "YYYY-MM-DD"
-  return parseIsoDate(key);
-}
-
-function isoOf(d: Date): string {
-  const y = d.getUTCFullYear();
-  const m = String(d.getUTCMonth() + 1).padStart(2, "0");
-  const day = String(d.getUTCDate()).padStart(2, "0");
-  return `${y}-${m}-${day}`;
+/** Block these days, or free them. A day the office set, or that is approved time off, stays. */
+async function changeDays(from: string, to: string, blocked: boolean): Promise<void> {
+  const { chefId, userId } = await requireChefSelf();
+  const result = await setChefDays({
+    chefId,
+    from,
+    to,
+    state: blocked ? "blocked" : "free",
+    source: "chef",
+    actorUserId: userId,
+  });
+  if (!result.ok) throw new Error(result.error);
 }
 
 async function toggleDate(isoDate: string, blocked: boolean): Promise<void> {
   "use server";
-  const { chefId } = await requireChefSelf();
-  const date = parseIsoDate(isoDate);
-  // Guard: past dates are read-only.
-  const today = new Date();
-  today.setUTCHours(0, 0, 0, 0);
-  if (date < today) return;
-
-  if (blocked) {
-    await db
-      .insert(chefAvailability)
-      .values({ chefId, date, available: false })
-      .onConflictDoUpdate({
-        target: [chefAvailability.chefId, chefAvailability.date],
-        set: { available: false },
-      });
-  } else {
-    // Unblock = delete the row (no row = available, our default).
-    await db
-      .delete(chefAvailability)
-      .where(
-        and(eq(chefAvailability.chefId, chefId), eq(chefAvailability.date, date)),
-      );
-  }
-
-  await recordAuditFromRequest({
-    action: "chef.availability_updated",
-    resource: "chef_availability",
-    resourceId: chefId,
-    after: { date: isoDate, blocked },
-  });
-  await recordChefEvent({
-    chefId,
-    eventType: "availability_updated",
-    entityType: "chef_availability",
-    entityId: chefId,
-    payload: { mode: "day", date: isoDate, blocked },
-  });
+  await changeDays(isoDate, isoDate, blocked);
 }
 
-async function setRange(
-  startIso: string,
-  endIso: string,
-  blocked: boolean,
-): Promise<void> {
+async function setRange(startIso: string, endIso: string, blocked: boolean): Promise<void> {
   "use server";
-  const { chefId } = await requireChefSelf();
-  const start = parseIsoDate(startIso);
-  const end = parseIsoDate(endIso);
-  if (end < start) return;
-
-  const today = new Date();
-  today.setUTCHours(0, 0, 0, 0);
-  const effectiveStart = start < today ? today : start;
-  if (effectiveStart > end) return;
-
-  const dates: Date[] = [];
-  const cursor = new Date(effectiveStart);
-  while (cursor <= end) {
-    dates.push(new Date(cursor));
-    cursor.setUTCDate(cursor.getUTCDate() + 1);
-  }
-  if (dates.length === 0) return;
-
-  if (blocked) {
-    await db
-      .insert(chefAvailability)
-      .values(dates.map((d) => ({ chefId, date: d, available: false })))
-      .onConflictDoUpdate({
-        target: [chefAvailability.chefId, chefAvailability.date],
-        set: { available: false },
-      });
-  } else {
-    await db
-      .delete(chefAvailability)
-      .where(
-        and(
-          eq(chefAvailability.chefId, chefId),
-          gte(chefAvailability.date, effectiveStart),
-          lte(chefAvailability.date, end),
-        ),
-      );
-  }
-
-  await recordAuditFromRequest({
-    action: "chef.availability_range_updated",
-    resource: "chef_availability",
-    resourceId: chefId,
-    after: { startIso, endIso, blocked, affectedDates: dates.length },
-  });
-  await recordChefEvent({
-    chefId,
-    eventType: "availability_updated",
-    entityType: "chef_availability",
-    entityId: chefId,
-    payload: { mode: "range", startIso, endIso, blocked, affectedDates: dates.length },
-  });
+  await changeDays(startIso, endIso, blocked);
 }
 
 /** CHEF-PR1: one-tap "ik ben niet beschikbaar" for a named scope. */
 async function quickBlock(fd: FormData): Promise<void> {
   "use server";
   const scope = String(fd.get("scope") ?? "");
-  const base = amsTodayUtcMidnight();
-  const dow = base.getUTCDay(); // 0=Sun … 6=Sat
-  const add = (n: number) => {
-    const d = new Date(base);
-    d.setUTCDate(d.getUTCDate() + n);
-    return d;
-  };
-  let start = base;
-  let end = base;
-  if (scope === "today") {
-    start = base;
-    end = base;
-  } else if (scope === "tomorrow") {
-    start = add(1);
-    end = add(1);
-  } else if (scope === "weekend") {
-    const toSat = (6 - dow + 7) % 7;
-    start = add(toSat);
-    end = add(toSat + 1);
-  } else if (scope === "week") {
-    const toSun = (7 - dow) % 7;
-    start = base;
-    end = add(toSun);
-  } else {
-    return;
-  }
-  await setRange(isoOf(start), isoOf(end), true);
+  const today = amsterdamDayKey(new Date());
+  const sunday = addDaysToKey(today, (7 - weekdayOfKey(today)) % 7);
+  const tomorrow = addDaysToKey(today, 1);
+  // On a Sunday only today is left of the weekend.
+  const saturday = sunday === today ? today : addDaysToKey(sunday, -1);
+  if (scope === "today") await changeDays(today, today, true);
+  else if (scope === "tomorrow") await changeDays(tomorrow, tomorrow, true);
+  else if (scope === "weekend") await changeDays(saturday, sunday, true);
+  else if (scope === "week") await changeDays(today, sunday, true);
   revalidatePath("/chef/availability");
 }
 
-/** CHEF-PR1: copy last week's blocks (today-7 … yesterday) forward 7 days. */
-async function repeatLastWeek(): Promise<void> {
+/** CHEF-PR1: copy last week's own blocks (today-7 … yesterday) forward 7 days. */
+async function repeatLastWeekAction(): Promise<void> {
   "use server";
-  const { chefId } = await requireChefSelf();
-  const base = amsTodayUtcMidnight();
-  const weekAgo = new Date(base);
-  weekAgo.setUTCDate(weekAgo.getUTCDate() - 7);
-  const yesterday = new Date(base);
-  yesterday.setUTCDate(yesterday.getUTCDate() - 1);
-
-  const prev = await db
-    .select({ date: chefAvailability.date })
-    .from(chefAvailability)
-    .where(
-      and(
-        eq(chefAvailability.chefId, chefId),
-        eq(chefAvailability.available, false),
-        gte(chefAvailability.date, weekAgo),
-        lte(chefAvailability.date, yesterday),
-      ),
-    );
-
-  const newDates = prev
-    .map((r) => {
-      const d = new Date(r.date);
-      d.setUTCDate(d.getUTCDate() + 7);
-      return d;
-    })
-    .filter((d) => d >= base);
-
-  if (newDates.length > 0) {
-    await db
-      .insert(chefAvailability)
-      .values(newDates.map((d) => ({ chefId, date: d, available: false })))
-      .onConflictDoUpdate({
-        target: [chefAvailability.chefId, chefAvailability.date],
-        set: { available: false },
-      });
-    await recordAuditFromRequest({
-      action: "chef.availability_repeat_week",
-      resource: "chef_availability",
-      resourceId: chefId,
-      after: { affectedDates: newDates.length },
-    });
-  }
+  await repeatLastWeek(await requireChefSelf());
   revalidatePath("/chef/availability");
+}
+
+/** FLYWHEEL: the chef says "ik kan die dag". Matching and the bench strip read these rows. */
+async function confirmDaysAction(fd: FormData): Promise<void> {
+  "use server";
+  const { chefId, userId } = await requireChefSelf();
+  const result = await confirmDays({ chefId, userId, days: fd.getAll("days").map(String) });
+  revalidatePath("/chef/availability");
+  redirect(`/chef/availability${result.ok ? "" : `?error=${result.error}`}#beschikbaar`);
 }
 
 /** CHEF-PR1: save chef-authored work preferences (feeds matching later). */
-/* FLYWHEEL: the positive half of availability. Every other action on this page writes
- * available:false (blocking); until now a chef could never SAY "ik kan die dag". Explicit
- * available:true rows upgrade the whole chain — "no row" means unknown, a true row means
- * the chef themself confirmed — and matching/the bench strip read exactly this table. */
-async function confirmDays(fd: FormData): Promise<void> {
-  "use server";
-  const { chefId } = await requireChefSelf();
-  // Amsterdam day anchor — same convention as quickBlock/repeatLastWeek. Plain UTC
-  // midnight is a different day between 00:00–02:00 Amsterdam in summer.
-  const today = amsTodayUtcMidnight();
-  const max = new Date(today);
-  max.setUTCDate(max.getUTCDate() + 14);
-
-  // The strip is a TOGGLE over the 7-day window: ticked = confirm, unticked = withdraw.
-  // The window's day list is derived server-side so the diff never trusts client state.
-  const submitted = new Set(
-    fd.getAll("days").map(String).filter((d) => /^\d{4}-\d{2}-\d{2}$/.test(d)),
-  );
-  const windowDays: Date[] = [];
-  for (let i = 0; i < 7; i++) {
-    const d = new Date(today);
-    d.setUTCDate(d.getUTCDate() + i);
-    if (d <= max) windowDays.push(d);
-  }
-
-  // Server-side blocked guard: the checkbox `disabled` is client decoration; a replayed
-  // POST must not silently flip a chef's own block to beschikbaar.
-  const blockedRows = await db
-    .select({ date: chefAvailability.date })
-    .from(chefAvailability)
-    .where(
-      and(
-        eq(chefAvailability.chefId, chefId),
-        gte(chefAvailability.date, today),
-        eq(chefAvailability.available, false),
-      ),
-    );
-  const blocked = new Set(blockedRows.map((r) => isoOf(new Date(r.date))));
-
-  const confirm = windowDays.filter((d) => submitted.has(isoOf(d)) && !blocked.has(isoOf(d)));
-  const withdraw = windowDays.filter((d) => !submitted.has(isoOf(d)));
-
-  if (confirm.length > 0) {
-    await db
-      .insert(chefAvailability)
-      .values(confirm.map((d) => ({ chefId, date: d, available: true })))
-      .onConflictDoUpdate({
-        target: [chefAvailability.chefId, chefAvailability.date],
-        set: { available: true },
-      });
-  }
-  if (withdraw.length > 0) {
-    // Withdrawal deletes ONLY explicit available:true rows (back to "unknown") —
-    // it never touches blocks.
-    await db
-      .delete(chefAvailability)
-      .where(
-        and(
-          eq(chefAvailability.chefId, chefId),
-          eq(chefAvailability.available, true),
-          inArray(chefAvailability.date, withdraw),
-        ),
-      );
-  }
-
-  // Same traceability as every sibling action on this page (AVG: personal-data write).
-  await recordAuditFromRequest({
-    userId: chefId,
-    action: "chef.availability_confirmed",
-    resource: "chef_availability",
-    resourceId: chefId,
-    after: { confirmed: confirm.length, withdrawn: withdraw.length },
-  });
-  await recordChefEvent({ chefId, eventType: "availability_updated", entityType: "availability" });
-  revalidatePath("/chef/availability");
-}
-
 async function savePreferences(fd: FormData): Promise<void> {
   "use server";
-  const { chefId } = await requireChefSelf();
+  const { chefId, employmentType: typeBefore } = await requireChefSelf();
   const num = (k: string): number | null => {
     const v = String(fd.get(k) ?? "").trim();
     if (!v) return null;
@@ -397,51 +180,71 @@ async function savePreferences(fd: FormData): Promise<void> {
     resourceId: chefId,
     after: { likes: likes.length, avoid: avoid.length, travelRadiusKm: num("travelRadiusKm") },
   });
+  await settleDataRequests(chefId);
+  await tellClientsAboutLending(chefId, typeBefore);
   revalidatePath("/chef/availability");
+  redirect("/chef/availability?ok=prefs#voorkeuren");
 }
 
 const QUICK_SCOPES = ["today", "tomorrow", "weekend", "week"] as const;
 
-export default async function ChefAvailabilityPage() {
+export default async function ChefAvailabilityPage({
+  searchParams,
+}: {
+  searchParams: Promise<{ error?: string; ok?: string }>;
+}) {
   const { chefId } = await requireChefSelf();
-  const { dict: t } = await getI18n();
+  const { locale, dict: t } = await getI18n();
+  const { error, ok } = await searchParams;
+  const confirmError = error === "no_days" || error === "failed" ? t.availability.confirmErrors[error] : null;
   const chef = await db.query.chefs.findFirst({ where: eq(chefs.id, chefId) });
 
   // Load blocked rows for the next 8 weeks (anything else = available).
-  const today = new Date();
-  today.setUTCHours(0, 0, 0, 0);
-  const horizon = new Date(today);
-  horizon.setUTCDate(horizon.getUTCDate() + WEEKS_AHEAD * 7);
+  const todayKey = amsterdamDayKey(new Date());
+  const today = new Date(todayKey);
+  const horizonKey = addDaysToKey(todayKey, WEEKS_AHEAD * 7);
+  const keyOf = (r: { date: Date }) => r.date.toISOString().slice(0, 10);
 
   const rows = await db
-    .select({ date: chefAvailability.date })
+    .select({ date: chefAvailability.date, source: chefAvailability.source })
     .from(chefAvailability)
     .where(
       and(
         eq(chefAvailability.chefId, chefId),
         gte(chefAvailability.date, today),
-        lte(chefAvailability.date, horizon),
+        lte(chefAvailability.date, new Date(horizonKey)),
         eq(chefAvailability.available, false),
       ),
-    );
-  const blockedDates = rows.map((r) => isoOf(new Date(r.date)));
+    )
+    .orderBy(chefAvailability.date);
+  const blockedDates = rows.map(keyOf);
+  // Set by the office or by approved time off: the chef sees them but cannot change them here.
+  const heldDays: Record<string, "office" | "time_off"> = {};
+  for (const r of rows) if (r.source !== "chef") heldDays[keyOf(r)] = r.source;
+
+  // A blocked day takes nobody off a shift. The chef reads on which shifts that matters.
+  const bookedDays: Record<string, string> = {};
+  for (const b of await bookedShifts([chefId], todayKey, horizonKey)) {
+    const day = amsterdamDayKey(b.startsAt);
+    const text = `${formatDutchRange(b.startsAt, b.endsAt, undefined, INTL_TAG[locale])} (${b.client})`;
+    bookedDays[day] = bookedDays[day] ? `${bookedDays[day]}, ${text}` : text;
+  }
+  const bookedOnBlocked = blockedDates.flatMap((d) => bookedDays[d] ?? []).join(", ");
 
   // FLYWHEEL: explicit "ik kan" rows (bounded to the next 14 days) + the payoff count.
-  const amsToday = amsTodayUtcMidnight();
-  const amsMax = new Date(amsToday);
-  amsMax.setUTCDate(amsMax.getUTCDate() + 14);
+  const lastKey = addDaysToKey(todayKey, 14);
   const confirmedRows = await db
     .select({ date: chefAvailability.date })
     .from(chefAvailability)
     .where(
       and(
         eq(chefAvailability.chefId, chefId),
-        gte(chefAvailability.date, amsToday),
-        lte(chefAvailability.date, amsMax),
+        gte(chefAvailability.date, today),
+        lte(chefAvailability.date, new Date(lastKey)),
         eq(chefAvailability.available, true),
       ),
     );
-  const confirmedDates = new Set(confirmedRows.map((r) => isoOf(new Date(r.date))));
+  const confirmedDates = new Set(confirmedRows.map(keyOf));
   let payoffCount = 0;
   if (confirmedDates.size > 0) {
     const openRows = await db
@@ -450,25 +253,18 @@ export default async function ChefAvailabilityPage() {
       .where(
         and(
           inArray(shifts.status, ["request", "open"]),
-          gte(shifts.startsAt, amsToday),
-          lte(shifts.startsAt, amsMax),
+          gte(shifts.startsAt, amsterdamMidnightUtc(todayKey)),
+          lt(shifts.startsAt, amsterdamMidnightUtc(addDaysToKey(lastKey, 1))),
         ),
       );
     // Bucket on the AMSTERDAM calendar day — chefAvailability.date stores exactly that
     // (a 00:30-Amsterdam shift belongs to that local day, not the previous UTC day).
-    payoffCount = openRows.filter((r) =>
-      confirmedDates.has(isoOf(amsterdamCalendarDayUTC(new Date(r.startsAt)))),
-    ).length;
+    payoffCount = openRows.filter((r) => confirmedDates.has(amsterdamDayKey(r.startsAt))).length;
   }
-  const nextSeven: { iso: string; label: string }[] = [];
-  for (let i = 0; i < 7; i++) {
-    const d = new Date(amsToday);
-    d.setUTCDate(d.getUTCDate() + i);
-    nextSeven.push({
-      iso: isoOf(d),
-      label: d.toLocaleDateString("nl-NL", { weekday: "short", day: "numeric", timeZone: "Europe/Amsterdam" }),
-    });
-  }
+  const nextSeven = Array.from({ length: 7 }, (_, i) => {
+    const iso = addDaysToKey(todayKey, i);
+    return { iso, label: formatDutchDay(iso, { weekday: "short", day: "numeric" }, INTL_TAG[locale]) };
+  });
 
   const likes = new Set(chef?.preferences ?? []);
   const avoid = new Set(chef?.avoidPreferences ?? []);
@@ -494,14 +290,19 @@ export default async function ChefAvailabilityPage() {
       <section id="beschikbaar" className={`${card} border-emerald-200`}>
         <p className={sectionLabel}>{t.availability.confirmTitle}</p>
         <p className="mt-1 text-sm text-ink-700">{t.availability.confirmIntro}</p>
-        {confirmedDates.size > 0 && (
+        {confirmedDates.size > 0 && !confirmError && (
           <p className="mt-2 rounded bg-emerald-50 px-3 py-2 text-sm text-emerald-800">
             ✓ {payoffCount > 0
               ? t.availability.confirmPayoff.replace("{n}", String(payoffCount))
               : t.availability.confirmSaved}
           </p>
         )}
-        <form action={confirmDays} className="mt-3">
+        {confirmError ? (
+          <p role="alert" className="mt-2 rounded border border-burgundy/30 bg-burgundy/5 px-3 py-2 text-sm text-burgundy">
+            {confirmError}
+          </p>
+        ) : null}
+        <TypedForm action={confirmDaysAction} className="mt-3">
           <div className="flex flex-wrap gap-2">
             {nextSeven.map((d) => {
               const isBlocked = blockedDates.includes(d.iso);
@@ -531,13 +332,13 @@ export default async function ChefAvailabilityPage() {
               );
             })}
           </div>
-          <button
-            type="submit"
+          <SubmitButton
+            busyText={t.common.busy}
             className="mt-3 rounded bg-emerald-700 px-4 py-2 font-ui text-[11px] font-semibold uppercase tracking-[0.12em] text-white hover:bg-emerald-800"
           >
             {t.availability.confirmCta}
-          </button>
-        </form>
+          </SubmitButton>
+        </TypedForm>
       </section>
 
       <section className={card}>
@@ -546,35 +347,49 @@ export default async function ChefAvailabilityPage() {
           {QUICK_SCOPES.map((scope) => (
             <form action={quickBlock} key={scope}>
               <input type="hidden" name="scope" value={scope} />
-              <button className="rounded-full border border-burgundy/40 bg-burgundy/5 px-4 py-2 font-ui text-[11px] font-medium text-burgundy hover:bg-burgundy/10">
+              <SubmitButton
+                busyText={t.common.busy}
+                className="rounded-full border border-burgundy/40 bg-burgundy/5 px-4 py-2 font-ui text-[11px] font-medium text-burgundy hover:bg-burgundy/10"
+              >
                 {t.availability.quick[scope]}
-              </button>
+              </SubmitButton>
             </form>
           ))}
-          <form action={repeatLastWeek}>
-            <button className="rounded-full border border-ink-200 bg-bg-gray px-4 py-2 font-ui text-[11px] font-medium text-ink-700 hover:bg-ink-100">
+          <form action={repeatLastWeekAction}>
+            <SubmitButton
+              busyText={t.common.busy}
+              className="rounded-full border border-ink-200 bg-bg-gray px-4 py-2 font-ui text-[11px] font-medium text-ink-700 hover:bg-ink-100"
+            >
               {t.availability.repeatLastWeek}
-            </button>
+            </SubmitButton>
           </form>
         </div>
         <p className="mt-2 text-xs text-ink-500">{t.availability.unblockHint}</p>
+        {bookedOnBlocked ? (
+          <p role="status" className="mt-3 rounded border border-amber-300 bg-amber-50 px-3 py-2 text-sm text-amber-900">
+            {fill(t.availability.bookedOnBlocked, { shifts: bookedOnBlocked })}
+          </p>
+        ) : null}
       </section>
 
       {/* 2 — Calendar */}
       <section>
         <AvailabilityCalendar
+          today={todayKey}
           weeks={WEEKS_AHEAD}
           initialBlockedDates={blockedDates}
+          heldDays={heldDays}
+          bookedDays={bookedDays}
           toggleDate={toggleDate}
           setRange={setRange}
         />
       </section>
 
       {/* 3 — Preferred work */}
-      <section className={card}>
+      <section id="voorkeuren" className={card}>
         <p className={sectionLabel}>{t.availability.prefsTitle}</p>
         <p className="mt-1 text-xs text-ink-500">{t.availability.prefsSubtext}</p>
-        <form action={savePreferences} className="mt-4 space-y-5">
+        <TypedForm action={savePreferences} className="mt-4 space-y-5">
           <fieldset>
             <legend className="text-sm font-medium text-ink-900">{t.availability.likeLegend}</legend>
             <div className="mt-2 flex flex-wrap gap-2">
@@ -605,8 +420,7 @@ export default async function ChefAvailabilityPage() {
             </div>
           </fieldset>
 
-          {/* CHEF-PR5: structured skill tags — what je goed kunt (helpt bij matching).
-              group/tag labels come from the skill-tags domain helper (still NL) — deferred. */}
+          {/* CHEF-PR5: structured skill tags — what je goed kunt (helpt bij matching). */}
           <fieldset>
             <legend className="text-sm font-medium text-ink-900">{t.availability.skillLegend}</legend>
             <p className="mt-0.5 text-xs text-ink-500">{t.availability.skillSubtext}</p>
@@ -614,7 +428,7 @@ export default async function ChefAvailabilityPage() {
               {skillTagsByCategory().map((group) => (
                 <div key={group.category}>
                   <p className="font-ui text-[10px] uppercase tracking-[0.15em] text-ink-400">
-                    {group.label}
+                    {lineIn(locale, group.label)}
                   </p>
                   <div className="mt-1.5 flex flex-wrap gap-2">
                     {group.tags.map((t) => (
@@ -629,7 +443,7 @@ export default async function ChefAvailabilityPage() {
                           defaultChecked={skills.has(t.key)}
                           className="accent-emerald-600"
                         />
-                        {t.label}
+                        {lineIn(locale, t.label)}
                       </label>
                     ))}
                   </div>
@@ -648,7 +462,7 @@ export default async function ChefAvailabilityPage() {
                 max={300}
                 defaultValue={chef?.travelRadiusKm ?? ""}
                 placeholder={t.availability.travelRadiusPlaceholder}
-                className="mt-1 w-full rounded-md border border-ink-200 px-3 py-2 text-sm"
+                className={`mt-1 ${fieldClass}`}
               />
             </label>
             <label className="block">
@@ -656,7 +470,7 @@ export default async function ChefAvailabilityPage() {
               <select
                 name="minStartHour"
                 defaultValue={chef?.minStartHour != null ? String(chef.minStartHour) : ""}
-                className="mt-1 w-full rounded-md border border-ink-200 px-3 py-2 text-sm"
+                className={`mt-1 ${fieldClass}`}
               >
                 {START_HOURS.map((v) => (
                   <option key={v} value={v}>
@@ -694,14 +508,22 @@ export default async function ChefAvailabilityPage() {
               maxLength={1000}
               defaultValue={chef?.availabilityNotes ?? ""}
               placeholder={t.availability.notePlaceholder}
-              className="mt-1 w-full rounded-md border border-ink-200 px-3 py-2 text-sm"
+              className={`mt-1 ${fieldClass}`}
             />
           </label>
 
-          <button className="rounded-full bg-burgundy px-5 py-2.5 font-ui text-[11px] font-medium uppercase tracking-[0.15em] text-white hover:bg-burgundy/90">
+          <SubmitButton
+            busyText={t.common.busy}
+            className="rounded-full bg-burgundy px-5 py-2.5 font-ui text-[11px] font-medium uppercase tracking-[0.15em] text-white hover:bg-burgundy/90"
+          >
             {t.availability.savePrefs}
-          </button>
-        </form>
+          </SubmitButton>
+          {ok === "prefs" ? (
+            <p role="status" className="text-sm text-emerald-700">
+              {t.availability.prefsSaved}
+            </p>
+          ) : null}
+        </TypedForm>
       </section>
     </div>
   );

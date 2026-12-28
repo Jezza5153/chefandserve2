@@ -1,8 +1,8 @@
 /**
  * "Voor je belt" — PR-INTEL-P2. The before-you-call glance: one composed,
- * read-only summary from getChefIntelSnapshot (Maarten's brein + derived patterns
+ * read-only summary from getChefIntelSnapshot (what the office wrote + derived patterns
  * + decline signals + reactivation). Answers "who is this + what do I do next?"
- * at the top of the profile, so Maarten is a step ahead without reading the rest.
+ * at the top of the profile, so the owner is a step ahead without reading the rest.
  */
 import type { ChefIntelSnapshot } from "@/lib/domain/intel";
 import { formatChefRole } from "@/lib/labels";
@@ -56,7 +56,7 @@ export function ChefSnapshotCard({
         </>
       ) : (
         <p className="mt-1.5 text-sm text-ink-500">
-          Nog weinig bekend — vul &ldquo;Maarten&rsquo;s brein&rdquo; in of laat de chef eerst
+          Nog weinig bekend — vul &ldquo;Wat kantoor weet&rdquo; in of laat de chef eerst
           werken; de patronen vullen zich vanzelf.
         </p>
       )}

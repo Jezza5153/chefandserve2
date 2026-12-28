@@ -10,10 +10,7 @@ import Link from "next/link";
 
 import { HEALTH_META } from "@/components/admin/shiftVisuals";
 import type { WeekHotelRow } from "@/lib/domain/roster-intel";
-
-function fmtDay(key: string, opts: Intl.DateTimeFormatOptions): string {
-  return new Date(`${key}T12:00:00Z`).toLocaleDateString("nl-NL", { timeZone: "UTC", ...opts });
-}
+import { formatDutchDay } from "@/lib/dutch-time";
 
 export function RosterWeekGrid({
   hotels,
@@ -63,7 +60,7 @@ export function RosterWeekGrid({
                 key={d}
                 className={`px-2 py-2 text-center font-ui text-[10px] uppercase tracking-wider ${d === todayKey ? "text-burgundy" : "text-ink-500"}`}
               >
-                {fmtDay(d, { weekday: "short", day: "numeric" })}
+                {formatDutchDay(d, { weekday: "short", day: "numeric" })}
               </th>
             ))}
             <th className="px-3 py-2 text-center font-ui text-[10px] uppercase tracking-[0.14em] text-ink-500">Week</th>

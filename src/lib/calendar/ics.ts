@@ -22,6 +22,14 @@ export type IcsEvent = {
   status: "CONFIRMED" | "TENTATIVE" | "CANCELLED";
 };
 
+/** A booking as a calendar knows it. Somebody who said no or is off it has no place in the agenda any more. */
+export function bookingStatus(booking: { status: string; shiftStatus: string }): IcsEvent["status"] {
+  if (booking.shiftStatus === "cancelled" || ["cancelled", "rejected", "no_show"].includes(booking.status)) {
+    return "CANCELLED";
+  }
+  return booking.status === "proposed" ? "TENTATIVE" : "CONFIRMED";
+}
+
 function pad(n: number): string {
   return String(n).padStart(2, "0");
 }
@@ -40,20 +48,24 @@ function toIcsUtc(d: Date): string {
 }
 
 function escape(s: string): string {
-  // RFC 5545: backslash, comma, semicolon, newline must be escaped.
-  return s.replace(/\\/g, "\\\\").replace(/,/g, "\\,").replace(/;/g, "\\;").replace(/\n/g, "\\n");
+  // RFC 5545: backslash, comma, semicolon, newline must be escaped. A bare return ends a line too.
+  return s.replace(/\\/g, "\\\\").replace(/,/g, "\\,").replace(/;/g, "\\;").replace(/\r\n?|\n/g, "\\n");
 }
 
+/** A line holds at most 75 bytes; the rest goes on after a space. Never breaks inside a letter. */
 function fold(line: string): string {
-  // Lines >75 octets must be folded (continuation line starts with space).
-  if (line.length <= 75) return line;
-  const chunks: string[] = [];
-  let i = 0;
-  while (i < line.length) {
-    chunks.push(line.slice(i, i + 75));
-    i += 75;
+  let folded = "";
+  let room = 75;
+  for (const letter of line) {
+    const size = Buffer.byteLength(letter);
+    if (size > room) {
+      folded += "\r\n ";
+      room = 74;
+    }
+    folded += letter;
+    room -= size;
   }
-  return chunks.join("\r\n ");
+  return folded;
 }
 
 export function buildIcs(args: {
@@ -72,19 +84,19 @@ export function buildIcs(args: {
 
   for (const e of args.events) {
     lines.push("BEGIN:VEVENT");
-    lines.push(fold(`UID:${e.uid}`));
+    lines.push(`UID:${e.uid}`);
     lines.push(`DTSTAMP:${toIcsUtc(new Date())}`);
     lines.push(`DTSTART:${toIcsUtc(e.startsAt)}`);
     lines.push(`DTEND:${toIcsUtc(e.endsAt)}`);
     lines.push(`STATUS:${e.status}`);
-    lines.push(fold(`SUMMARY:${escape(e.summary)}`));
-    if (e.description) lines.push(fold(`DESCRIPTION:${escape(e.description)}`));
-    if (e.location) lines.push(fold(`LOCATION:${escape(e.location)}`));
+    lines.push(`SUMMARY:${escape(e.summary)}`);
+    if (e.description) lines.push(`DESCRIPTION:${escape(e.description)}`);
+    if (e.location) lines.push(`LOCATION:${escape(e.location)}`);
     lines.push("END:VEVENT");
   }
 
   lines.push("END:VCALENDAR");
-  return lines.join("\r\n") + "\r\n";
+  return lines.map(fold).join("\r\n") + "\r\n";
 }
 
 /**

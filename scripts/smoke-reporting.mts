@@ -12,6 +12,7 @@
  * Far-future snapshot dates (year 2099) isolate it from real metrics. Throwaway
  * clients + rows, torn down in finally. Needs DB env (.env.local = dev branch).
  */
+import "./lib/test-db.mjs";
 import { config } from "dotenv";
 config({ path: ".env.local" });
 

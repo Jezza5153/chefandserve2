@@ -18,6 +18,7 @@ export interface ClientHealthInput {
   status: string;
   completedShifts: number;
   upcomingShifts: number;
+  /** Client rate minus chef rate over approved hours, before employer costs and overheads. */
   marginCents: number;
   spendCents: number;
   repeatChefs: number;
@@ -53,7 +54,7 @@ export function computeClientHealth(input: ClientHealthInput): ClientHealthVerdi
   else if (input.completedShifts >= 3) strengths.push(`${input.completedShifts} diensten afgerond`);
 
   const marginRatio = input.spendCents > 0 ? input.marginCents / input.spendCents : 0;
-  if (input.marginCents > 0 && marginRatio >= 0.2) strengths.push("Gezonde marge");
+  if (input.marginCents > 0 && marginRatio >= 0.2) strengths.push("Goede tariefmarge");
 
   if (input.repeatChefs > 0) strengths.push(`${input.repeatChefs} vaste chef${input.repeatChefs > 1 ? "s" : ""}`);
   if (input.upcomingShifts > 0) strengths.push(`${input.upcomingShifts} dienst(en) gepland`);
@@ -63,11 +64,11 @@ export function computeClientHealth(input: ClientHealthInput): ClientHealthVerdi
   // ---- watchpoints --------------------------------------------------------
   let serious = false;
   if (input.spendCents > 0 && input.marginCents < 0) {
-    watchpoints.push("Marge negatief — tarieven nakijken");
+    watchpoints.push("Tariefmarge negatief — tarieven nakijken");
     nextActions.push("Tarieven aanpassen");
     serious = true;
   } else if (input.spendCents > 0 && marginRatio < 0.1) {
-    watchpoints.push("Dunne marge");
+    watchpoints.push("Dunne tariefmarge");
     nextActions.push("Tarieven nakijken");
   }
 

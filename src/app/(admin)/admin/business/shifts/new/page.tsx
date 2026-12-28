@@ -1,111 +1,52 @@
-import { asc, isNull } from "drizzle-orm";
 import Link from "next/link";
-import { redirect } from "next/navigation";
 
-import { db } from "@/lib/db/client";
-import { clients } from "@/lib/db/schema";
-import { createShift as createShiftDomain } from "@/lib/domain/shifts";
-import { requirePermission } from "@/lib/permissions";
+import { mailFor } from "../../berichten/mailboxes";
+import { PasteMessage } from "../_components/PasteMessage";
+import { readIntoForm } from "../_read-actions";
+import { NEW_CLIENT, newShiftForm } from "./NewShiftForm";
+import { clientsToChoose, NO_MAIL, NOBODY } from "./start";
+import { readerOn } from "@/lib/ai/read-model/message-reader";
+import { requestForShift, type RequestForShift } from "@/lib/domain/request-to-shift";
+import { clientDefaults } from "@/lib/domain/shift-defaults";
+import { formatDutchDateTime } from "@/lib/dutch-time";
+import { hasPermission, requirePermission } from "@/lib/permissions";
 
 export const metadata = { title: "Nieuwe shift" };
-
-const ROLE_OPTIONS = [
-  "keukenhulp",
-  "bediening",
-  "host",
-  "runner",
-  "commis",
-  "chef_de_partie",
-  "sous_chef",
-  "chef_de_cuisine",
-  "executive_chef",
-  "patissier",
-  "banqueting",
-  "breakfast",
-  "roomservice",
-  "other",
-] as const;
-
-const SEGMENT_OPTIONS = [
-  "casual",
-  "fine_dining",
-  "hotel",
-  "banqueting",
-  "catering",
-  "event",
-  "corporate",
-  "michelin",
-] as const;
 
 export default async function NewShiftPage({
   searchParams,
 }: {
-  searchParams: Promise<{ clientId?: string }>;
+  /** `aanvraag`: the request of a client this shift is for. `bericht`: the mail it comes from. */
+  searchParams: Promise<{ clientId?: string; aanvraag?: string; bericht?: string }>;
 }) {
-  await requirePermission("shifts", "write");
+  const session = await requirePermission("shifts", "write");
+  const mayAddClient = await hasPermission(session, "clients", "write");
   const params = await searchParams;
+  const requested = params.aanvraag
+    ? (await hasPermission(session, "inbox", "triage"))
+      ? await requestForShift(params.aanvraag)
+      : { ok: false as const, error: "Je hebt geen rechten om aanvragen te behandelen. Vraag een collega." }
+    : null;
+  if (requested && !requested.ok) return <NoForm {...requested} />;
+  const mail = !requested && params.bericht ? await mailFor(session, params.bericht) : null;
+  if (!requested && params.bericht && !mail) return <NoForm error={NO_MAIL} />;
 
-  const clientList = await db
-    .select({
-      id: clients.id,
-      companyName: clients.companyName,
-    })
-    .from(clients)
-    .where(isNull(clients.deletedAt))
-    .orderBy(asc(clients.companyName));
-
-  async function createShift(formData: FormData) {
-    "use server";
-    const session = await requirePermission("shifts", "write");
-    const clientId = String(formData.get("clientId") ?? "").trim();
-    const startsAtStr = String(formData.get("startsAt") ?? "").trim();
-    const endsAtStr = String(formData.get("endsAt") ?? "").trim();
-    const roleNeeded = String(formData.get("roleNeeded") ?? "") as
-      | (typeof ROLE_OPTIONS)[number];
-    const segment = (String(formData.get("segment") ?? "") || null) as
-      | (typeof SEGMENT_OPTIONS)[number]
-      | null;
-    const headcount = Number(formData.get("headcount") ?? 1);
-    const city = String(formData.get("city") ?? "").trim() || null;
-    const location = String(formData.get("location") ?? "").trim() || null;
-    const clientRateEur = Number(formData.get("clientRateEur") ?? 0);
-    const chefRateEur = Number(formData.get("chefRateEur") ?? 0);
-    const notes = String(formData.get("notes") ?? "").trim() || null;
-
-    if (!clientId || !startsAtStr || !endsAtStr || !roleNeeded) {
-      throw new Error("Verplichte velden ontbreken");
-    }
-
-    // Domain extraction (wave PR-8): the UI and the AI tool share ONE createShift().
-    const result = await createShiftDomain({
-      clientId,
-      startsAt: new Date(startsAtStr),
-      endsAt: new Date(endsAtStr),
-      roleNeeded,
-      segment,
-      headcount,
-      city,
-      location,
-      clientRateCents: clientRateEur > 0 ? Math.round(clientRateEur * 100) : null,
-      chefRateCents: chefRateEur > 0 ? Math.round(chefRateEur * 100) : null,
-      notes,
-      // Kenmerken: leeg gelaten velden blijven NULL — een dienst zonder eisen is
-      // een dienst zonder eisen, geen dienst die "nee" zegt tegen alles.
-      dressCode: String(formData.get("dressCode") ?? "").trim() || null,
-      languageRequired: String(formData.get("languageRequired") ?? "").trim() || null,
-      minExperience: Number(formData.get("minExperience") ?? 0) || null,
-      kitchenType: String(formData.get("kitchenType") ?? "").trim() || null,
-      soloOrTeam: String(formData.get("soloOrTeam") ?? "") || null,
-      serviceStyle: String(formData.get("serviceStyle") ?? "") || null,
-      parkingAvailable: formData.get("parkingAvailable") === "on" ? true : null,
-      mealIncluded: formData.get("mealIncluded") === "on" ? true : null,
-      startFlexible: formData.get("startFlexible") === "on" ? true : null,
-      createdBy: session.user.id,
-    });
-    if (!result.ok) throw new Error(result.error);
-
-    redirect(`/admin/business/shifts/${result.shiftId}`);
-  }
+  const clientList = await clientsToChoose();
+  const wanted = requested?.clientId ?? params.clientId ?? mail?.matchedClientId;
+  const chosen = clientList.find((c) => c.id === wanted) ?? null;
+  const usual = chosen ? await clientDefaults(chosen.id) : null;
+  const form = newShiftForm({
+    clients: clientList,
+    client: chosen,
+    usual,
+    said: requested?.fields,
+    // What the client asked goes before what is usual there.
+    fields: { ...(usual && { location: usual.location, city: usual.city, dressCode: usual.dressCode }), ...requested?.fields },
+    contact: requested?.contact ?? usual?.contact ?? NOBODY,
+    requestId: requested?.id,
+    mail: mail ? { id: mail.id, tick: mayAddClient && !mail.handledAt ? true : null } : undefined,
+    mayAddClient,
+  });
 
   return (
     <div className="mx-auto max-w-3xl">
@@ -125,206 +66,91 @@ export default async function NewShiftPage({
         Plan een shift
       </h1>
       <p className="mt-3 text-sm text-ink-700">
-        Vul de shift-details in. Na opslaan kun je chefs matchen via de
-        "Match chefs" knop op de detail-pagina.
+        {requested
+          ? "Kijk na wat er is ingevuld en sla de dienst op. De aanvraag is dan verwerkt en de klant krijgt een melding in het portaal."
+          : "Vul de gegevens van de dienst in. Na het opslaan kun je op de pagina van de dienst chefs voorstellen."}
       </p>
+
+      {requested ? <WhatTheClientAsked request={requested} /> : null}
 
       {clientList.length === 0 && (
         <div className="mt-6 rounded-lg border border-amber-300 bg-amber-50 p-4 text-sm text-amber-900">
-          Er zijn nog geen klanten. <Link href="/admin/business/clients" className="underline">Voeg een klant toe</Link> via de inbox of handmatig.
+          Er zijn nog geen klanten.{" "}
+          {mayAddClient ? (
+            <Link href={NEW_CLIENT} className="underline">
+              Voeg een klant toe
+            </Link>
+          ) : (
+            "Vraag een collega die klanten mag toevoegen"
+          )}
+          .
         </div>
       )}
 
-      <form
-        action={createShift}
-        className="mt-8 grid gap-4 rounded-lg border border-ink-200 bg-white p-6 md:grid-cols-2"
-      >
-        <div className="md:col-span-2">
-          <Field
-            label="Klant"
-            name="clientId"
-            as="select"
-            required
-            defaultValue={params.clientId ?? ""}
-            options={[
-              { value: "", label: "— Kies klant —" },
-              ...clientList.map((c) => ({ value: c.id, label: c.companyName })),
-            ]}
-          />
-        </div>
-        <Field
-          label="Starttijd"
-          name="startsAt"
-          type="datetime-local"
-          required
-        />
-        <Field
-          label="Eindtijd"
-          name="endsAt"
-          type="datetime-local"
-          required
-        />
-        <Field
-          label="Rol nodig"
-          name="roleNeeded"
-          as="select"
-          required
-          options={ROLE_OPTIONS.map((r) => ({ value: r, label: r }))}
-        />
-        <Field
-          label="Segment"
-          name="segment"
-          as="select"
-          options={[
-            { value: "", label: "— Geen —" },
-            ...SEGMENT_OPTIONS.map((s) => ({ value: s, label: s })),
-          ]}
-        />
-        <Field
-          label="Aantal personen"
-          name="headcount"
-          type="number"
-          defaultValue="1"
-          required
-        />
-        <Field label="Stad" name="city" />
-        <Field
-          label="Locatie / adres"
-          name="location"
-        />
-        <Field
-          label="Tarief klant (€/uur)"
-          name="clientRateEur"
-          type="number"
-        />
-        <Field
-          label="Tarief chef (€/uur)"
-          name="chefRateEur"
-          type="number"
-        />
-        {/* Kenmerken — dit is wat de chef vooraf wil weten en wat de matcher straks kan
-            gebruiken. Alles optioneel: leeg laten betekent "geen eis", niet "nee". */}
-        <fieldset className="md:col-span-2 rounded-lg border border-ink-200 p-4">
-          <legend className="px-1 font-ui text-[10px] uppercase tracking-[0.18em] text-ink-500">
-            Kenmerken van deze dienst
-          </legend>
-          <p className="mb-3 text-xs text-ink-500">
-            Wat een chef vooraf wil weten. Laat leeg wat niet van toepassing is.
-          </p>
-          <div className="grid gap-4 md:grid-cols-2">
-            <Field label="Kledingeis" name="dressCode" placeholder="zwart uniform, eigen messen" />
-            <Field label="Taal vereist" name="languageRequired" placeholder="Nederlands, Engels" />
-            <Field label="Minimale ervaring (jaren)" name="minExperience" type="number" />
-            <Field label="Keukentype" name="kitchenType" placeholder="à la carte, banqueting" />
-            <label className="flex flex-col gap-1">
-              <span className="font-ui text-[10px] uppercase tracking-wider text-ink-500">Solo of team</span>
-              <select name="soloOrTeam" defaultValue="" className="rounded border border-ink-300 px-2 py-2 text-sm">
-                <option value="">niet opgegeven</option>
-                <option value="solo">solo</option>
-                <option value="team">in een team</option>
-              </select>
-            </label>
-            <label className="flex flex-col gap-1">
-              <span className="font-ui text-[10px] uppercase tracking-wider text-ink-500">Servicestijl</span>
-              <select name="serviceStyle" defaultValue="" className="rounded border border-ink-300 px-2 py-2 text-sm">
-                <option value="">niet opgegeven</option>
-                <option value="prep">voorbereiding</option>
-                <option value="live">live cooking</option>
-                <option value="buffet">buffet</option>
-                <option value="fine_dining">fine dining</option>
-              </select>
-            </label>
-          </div>
-          <div className="mt-4 flex flex-wrap gap-5">
-            <label className="flex items-center gap-2 text-sm text-ink-700">
-              <input type="checkbox" name="parkingAvailable" /> Parkeren beschikbaar
-            </label>
-            <label className="flex items-center gap-2 text-sm text-ink-700">
-              <input type="checkbox" name="mealIncluded" /> Maaltijd inbegrepen
-            </label>
-            <label className="flex items-center gap-2 text-sm text-ink-700">
-              <input type="checkbox" name="startFlexible" /> Starttijd is flexibel
-            </label>
-          </div>
-        </fieldset>
-
-        <div className="md:col-span-2">
-          <Field
-            label="Notities (alleen Maarten ziet dit)"
-            name="notes"
-            as="textarea"
-          />
-        </div>
-        <div className="md:col-span-2 flex justify-end">
-          <button
-            type="submit"
-            className="rounded-full bg-burgundy px-6 py-2.5 font-ui text-[11px] font-medium uppercase tracking-[0.18em] text-white hover:bg-burgundy-900"
-          >
-            Shift opslaan
-          </button>
-        </div>
-      </form>
+      {requested || !(mail || readerOn()) ? (
+        form
+      ) : (
+        <PasteMessage
+          read={readerOn() ? readIntoForm : undefined}
+          mail={
+            mail
+              ? {
+                  id: mail.id,
+                  about: `${mail.subject || "(geen onderwerp)"}, van ${mail.fromName ?? mail.fromEmail} op ${formatDutchDateTime(mail.createdAt)}`,
+                  text: mail.bodyPreview,
+                }
+              : undefined
+          }
+        >
+          {form}
+        </PasteMessage>
+      )}
     </div>
   );
 }
 
-/* ----- helpers ----- */
-type FieldProps = {
-  label: string;
-  name: string;
-  type?: string;
-  defaultValue?: string;
-  required?: boolean;
-  as?: "input" | "textarea" | "select";
-  options?: { value: string; label: string }[];
-  /** Example text — for the optional requirement fields, where "wat kan ik hier invullen"
-      is the actual barrier to filling them in at all. */
-  placeholder?: string;
-};
-
-function Field({
-  label,
-  name,
-  type = "text",
-  defaultValue = "",
-  required,
-  as = "input",
-  options,
-  placeholder,
-}: FieldProps) {
-  const baseClass =
-    "w-full rounded border border-ink-200 bg-white px-3 py-2 text-sm text-ink-900 placeholder-ink-500 focus:border-burgundy focus:outline-none focus:ring-1 focus:ring-burgundy";
+/** The words of the client next to the form, and what they did not know. */
+function WhatTheClientAsked({ request }: { request: RequestForShift }) {
   return (
-    <label className="block">
-      <span className="mb-1 block font-ui text-[10px] uppercase tracking-[0.2em] text-ink-500">
-        {label}
-      </span>
-      {as === "textarea" ? (
-        <textarea
-          name={name}
-          defaultValue={defaultValue}
-          required={required}
-          rows={3}
-          className={baseClass}
-        />
-      ) : as === "select" ? (
-        <select name={name} defaultValue={defaultValue} required={required} className={baseClass}>
-          {options?.map((o) => (
-            <option key={o.value} value={o.value}>
-              {o.label}
-            </option>
-          ))}
-        </select>
-      ) : (
-        <input
-          type={type}
-          name={name}
-          defaultValue={defaultValue}
-          required={required}
-          placeholder={placeholder}
-          className={baseClass}
-        />
-      )}
-    </label>
+    <section className="mt-6 rounded-lg border border-ink-200 bg-white p-5 text-sm text-ink-900">
+      <h2 className="font-ui text-[11px] uppercase tracking-[0.18em] text-burgundy">Wat de klant vroeg</h2>
+      <dl className="mt-3 grid gap-x-4 gap-y-2 md:grid-cols-2">
+        {request.words.map(({ label, value }) => (
+          <div key={label}>
+            <dt className="text-xs text-ink-500">{label}</dt>
+            <dd className="whitespace-pre-line">{value}</dd>
+          </div>
+        ))}
+      </dl>
+      {request.unknown.length > 0 ? (
+        <p className="mt-4 rounded border border-amber-300 bg-amber-50 px-3 py-2">
+          Nog niet bekend: {request.unknown.join(", ")}. Vraag het de klant voordat je de dienst opslaat.
+        </p>
+      ) : null}
+      <Link
+        href={`/admin/business/inbox/client/${request.id}`}
+        className="mt-3 inline-block text-burgundy underline-offset-4 hover:underline"
+      >
+        Bekijk de aanvraag
+      </Link>
+    </section>
+  );
+}
+
+/** No shift can be made of this request: why, and where to go. */
+function NoForm({ error, shiftId }: { error: string; shiftId?: string }) {
+  const [href, label] = shiftId
+    ? [`/admin/business/shifts/${shiftId}`, "Open de dienst"]
+    : ["/admin/business/inbox", "Naar de inbox"];
+  return (
+    <div className="mx-auto max-w-3xl">
+      <h1 className="font-serif text-3xl text-ink-900 md:text-4xl">Plan een shift</h1>
+      <p role="alert" className="mt-6 rounded-lg border border-amber-300 bg-amber-50 px-4 py-3 text-sm text-ink-900">
+        {error}{" "}
+        <Link href={href} className="font-medium text-burgundy underline underline-offset-2">
+          {label}
+        </Link>
+      </p>
+    </div>
   );
 }

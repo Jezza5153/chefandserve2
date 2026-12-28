@@ -5,6 +5,7 @@
  * (which pulls in env), so run with an env file:
  *   npx tsx --env-file=.env.local scripts/smoke-dashboard-signal-state.ts
  */
+import "./lib/test-db.mjs";
 import { isSignalHidden, userSignalKey } from "@/lib/domain/dashboard-signal-state";
 
 let pass = 0;

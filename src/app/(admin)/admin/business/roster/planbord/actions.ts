@@ -12,8 +12,10 @@ import { revalidatePath } from "next/cache";
 
 import { db } from "@/lib/db/client";
 import { shifts } from "@/lib/db/schema";
-import { draftPlacement, findMatchesForShift } from "@/lib/domain/matching";
+import { draftPlacement, rankChefsForShift, type DraftResult } from "@/lib/domain/matching";
 import { getChefClientHistory } from "@/lib/domain/chef-history";
+import { matchVerdict, type MatchVerdict } from "@/lib/domain/match-verdict";
+import { officeVerdict } from "@/lib/domain/placement-guard";
 import { estimateMargin, estimateTravel } from "@/lib/domain/travel";
 import { autofillWeek, copyLastWeek, type AutofillResult, type CopyResult } from "@/lib/domain/roster-autofill";
 import {
@@ -25,6 +27,7 @@ import {
   type PublishResult,
 } from "@/lib/domain/roster-publish";
 import { hasPermission, requirePermission } from "@/lib/permissions";
+import { twoConcepts } from "@/lib/publish-skip-label";
 import { getAmsterdamWeekRange } from "@/lib/roster-format";
 
 const PLANBORD_PATH = "/admin/business/roster/planbord";
@@ -34,22 +37,24 @@ export async function draftChefAction(input: {
   shiftId: string;
   chefId: string;
   matchScore?: number;
-}): Promise<{ ok: boolean; status: "draft" | "already_active" }> {
+}): Promise<{ ok: boolean; status: DraftResult["status"]; blockers: string[]; warnings: string[] }> {
   const session = await requirePermission("shifts", "write");
   const res = await draftPlacement(input.shiftId, input.chefId, {
     proposedBy: session.user.id,
     ...(input.matchScore != null ? { matchScore: input.matchScore } : {}),
   });
   revalidatePath(PLANBORD_PATH);
-  return { ok: res.status === "draft", status: res.status };
+  const findings = "findings" in res ? res.findings : [];
+  const { blockers, warnings } = officeVerdict(findings, null);
+  return { ok: res.status === "draft", status: res.status, blockers, warnings: [...warnings, ...twoConcepts(findings)] };
 }
 
 /** Pull a concept back off the board. Atomic — can never touch a published row. */
 export async function removeDraftAction(placementId: string): Promise<{ removed: boolean }> {
-  await requirePermission("shifts", "write");
-  const res = await removeDraftPlacement(placementId);
+  const session = await requirePermission("shifts", "write");
+  const taken = await removeDraftPlacement({ placementId, actorUserId: session.user.id });
   revalidatePath(PLANBORD_PATH);
-  return res;
+  return { removed: taken.length > 0 };
 }
 
 /** Publiceer — commit the week's concepts → proposed. THIS is when everyone hears. */
@@ -65,22 +70,23 @@ export async function publishWeekAction(anchorDateKey: string): Promise<PublishR
   return res;
 }
 
-/** Ranked candidates for ONE shift — feeds the planbord focus rail (score + the "why"). */
-export async function matchesForShiftAction(shiftId: string): Promise<
-  Array<{
+/** Ranked candidates for ONE shift — feeds the planbord focus rail (score + the "why"). `keptOut`: names, see `rankChefsForShift`. */
+export async function matchesForShiftAction(shiftId: string): Promise<{
+  keptOut: string[];
+  matches: Array<{
     chefId: string;
     fullName: string;
     score: number;
     reason: string | null;
-    warning: string | null;
+    check: MatchVerdict;
     travelKm: number | null;
     marginCents: number | null;
     marginTone: "ok" | "low" | "negative" | null;
     workedHere: number;
     isFavorite: boolean;
     ratingForClient: number | null;
-  }>
-> {
+  }>;
+}> {
   const session = await requirePermission("shifts", "write");
   // Margin reveals rates → owner-only (payroll.read). Planners see score + travel.
   const canSeeMargin = await hasPermission(session, "payroll", "read");
@@ -92,13 +98,13 @@ export async function matchesForShiftAction(shiftId: string): Promise<
   const hours = shift
     ? (new Date(shift.endsAt).getTime() - new Date(shift.startsAt).getTime()) / 3_600_000
     : 0;
-  const matches = await findMatchesForShift(shiftId, { limit: 8 });
+  const { matches, keptOut } = await rankChefsForShift(shiftId, { limit: 8 });
   // PR-INTEL-P3: chef×klant relationship at the matching moment ("3× hier · favoriet").
   const histories =
     shift != null
       ? await Promise.all(matches.map((m) => getChefClientHistory(m.chef.id, shift.clientId)))
       : null;
-  return matches.map((m, i) => {
+  const shown = matches.map((m, i) => {
     const from =
       m.chef.latitude != null && m.chef.longitude != null
         ? { lat: Number(m.chef.latitude), lng: Number(m.chef.longitude) }
@@ -121,7 +127,7 @@ export async function matchesForShiftAction(shiftId: string): Promise<
       fullName: m.chef.fullName,
       score: m.score,
       reason: m.reasons[0] ?? null,
-      warning: m.warnings[0] ?? null,
+      check: matchVerdict(m),
       travelKm: travel?.km ?? null,
       marginCents,
       marginTone,
@@ -130,15 +136,16 @@ export async function matchesForShiftAction(shiftId: string): Promise<
       ratingForClient: histories?.[i]?.averageRatingForClient ?? null,
     };
   });
+  return { matches: shown, keptOut: keptOut.map((c) => c.fullName) };
 }
 
 /** "Wis concepten" — remove all the week's draft placements (redo after an autofill). */
 export async function clearDraftsAction(anchorDateKey: string): Promise<{ removed: number }> {
-  await requirePermission("shifts", "write");
+  const session = await requirePermission("shifts", "write");
   const week = getAmsterdamWeekRange(anchorDateKey);
-  const res = await clearDraftsForPeriod({ startUtc: week.startUtc, endUtc: week.endUtc });
+  const taken = await clearDraftsForPeriod({ startUtc: week.startUtc, endUtc: week.endUtc, actorUserId: session.user.id });
   revalidatePath(PLANBORD_PATH);
-  return res;
+  return { removed: taken.length };
 }
 
 /** "Vul de week" — auto-draft the best available chef onto every open slot. */

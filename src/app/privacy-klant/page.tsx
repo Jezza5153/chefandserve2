@@ -2,6 +2,8 @@ import type { Metadata } from "next";
 
 export const metadata: Metadata = {
   title: "Privacyverklaring · Klant-portaal",
+  // Not for search engines while the text is a draft.
+  robots: { index: false },
 };
 
 /**
@@ -12,13 +14,13 @@ export const metadata: Metadata = {
 export default function PrivacyKlantPage() {
   return (
     <article className="mx-auto max-w-2xl px-6 py-12">
-      <p className="font-ui text-[11px] uppercase tracking-[0.18em] text-burgundy">
+      <p className="font-ui text-xs uppercase tracking-[0.18em] text-burgundy">
         Privacy
       </p>
       <h1 className="mt-3 font-serif text-3xl text-ink-900 md:text-4xl">
         Privacyverklaring — Klant
       </h1>
-      <p className="mt-2 text-xs text-ink-500">
+      <p className="mt-2 text-xs text-ink-600">
         Versie: gegevensgebruik_klant_v1 · placeholder (concept)
       </p>
 

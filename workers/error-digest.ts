@@ -1,25 +1,29 @@
 /**
  * Error digest — 7am daily.
  *
- * Emails Jezza (super_admin) if there were any errors in the last 24h.
+ * Emails the super admins if there were any errors in the last 24h.
  * Skips the send if there's nothing — no inbox spam for clean days.
  */
-import { sql, sendPlainEmail, log, fmtDate } from "./_lib";
+import { sql, sendPlainEmail, officeRecipients, log, fmtDate } from "./_lib";
 
 async function main() {
   log("error-digest start");
-  const recipient = process.env.JEZZA_EMAIL;
-  if (!recipient) {
-    log("JEZZA_EMAIL not set — skipping");
+  const recipients = await officeRecipients("error_critical");
+  if (recipients.length === 0) {
+    log("nobody gets the error mail — skipping");
     process.exit(0);
   }
 
+  // 'info' holds browser reports about blocked scripts, not errors.
   const errors = (await sql`
-    SELECT id, message, severity, url, user_id, created_at, resolved_at
+    SELECT id, message, severity, url, user_id, created_at, resolved_at,
+           count(*) OVER ()::int AS total,
+           count(*) FILTER (WHERE resolved_at IS NULL) OVER ()::int AS unresolved,
+           count(*) FILTER (WHERE severity = 'critical') OVER ()::int AS critical
     FROM error_log
-    WHERE created_at > now() - interval '24 hours'
-    ORDER BY created_at DESC
-    LIMIT 50
+    WHERE created_at > now() - interval '24 hours' AND severity <> 'info'
+    ORDER BY (severity = 'critical') DESC, created_at DESC
+    LIMIT 20
   `) as Array<{
     id: string;
     message: string;
@@ -28,6 +32,9 @@ async function main() {
     user_id: string | null;
     created_at: string;
     resolved_at: string | null;
+    total: number;
+    unresolved: number;
+    critical: number;
   }>;
 
   if (errors.length === 0) {
@@ -35,8 +42,7 @@ async function main() {
     process.exit(0);
   }
 
-  const unresolved = errors.filter((e) => !e.resolved_at).length;
-  const critical = errors.filter((e) => e.severity === "critical").length;
+  const { total, unresolved, critical } = errors[0]!;
 
   const html = `
     <div style="font-family: -apple-system, sans-serif; max-width: 560px; margin: 0 auto; padding: 20px;">
@@ -44,13 +50,12 @@ async function main() {
         🐛 Chef &amp; Serve — error digest
       </h1>
       <p style="color: #29292A;">
-        Laatste 24 uur: <strong>${errors.length} errors</strong>,
+        Laatste 24 uur: <strong>${total} errors</strong>,
         ${unresolved} open, ${critical} critical.
       </p>
 
       <ul style="line-height: 1.6; color: #29292A; font-size: 13px;">
         ${errors
-          .slice(0, 20)
           .map(
             (e) =>
               `<li>
@@ -72,12 +77,12 @@ async function main() {
   `;
 
   const result = await sendPlainEmail(
-    recipient,
-    `🐛 Chef & Serve — ${errors.length} errors (${unresolved} open)`,
+    recipients,
+    `🐛 Chef & Serve — ${total} errors (${unresolved} open)`,
     html,
   );
 
-  log(`digest send: ${result.ok ? "ok" : `fail ${result.error}`}`);
+  log(result.ok ? "digest send: ok" : `digest send FAILED: ${result.error}`);
   process.exit(result.ok ? 0 : 1);
 }
 

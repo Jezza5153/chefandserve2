@@ -4,9 +4,9 @@
  * Two zones:
  *
  *   DIRECT EDITABLE (chef writes immediately):
- *     phone, city, languages, specialties, segments (free-text+multi via simple inputs)
+ *     phone, city, transport, languages, specialties, segments (free-text+multi via simple inputs)
  *
- *   REQUEST CHANGE (chef proposes, Maarten approves):
+ *   REQUEST CHANGE (chef proposes, the owner approves):
  *     fullName, email, vakniveau, hourlyRateMinCents, hourlyRateMaxCents
  *     → INSERT profile_change_requests
  *
@@ -24,21 +24,31 @@ import {
   chefDocuments,
   chefs,
   profileChangeRequests,
+  transportModeEnum,
 } from "@/lib/db/schema";
 import { recordAuditFromRequest } from "@/lib/audit";
+import { chefChangeFieldLabel, formatChefChangeValue } from "@/lib/chef-profile-change-labels";
+import { settleDataRequests } from "@/lib/domain/profile-data-requests";
 import { getChefSummaryForChef } from "@/lib/domain/ratings";
 import { listPendingSuggestions } from "@/lib/domain/profile-suggestions";
-import { formatChefRole } from "@/lib/labels";
+import { formatDutchDay } from "@/lib/dutch-time";
+import { env } from "@/lib/env";
+import { parseEuroCents } from "@/lib/euro";
+import { formatEuro } from "@/lib/hours-labels";
 import { sendEmail } from "@/lib/email";
 import {
   createNotificationsFanOut,
   enqueueIntegrationEvent,
+  recordEmailMessage,
 } from "@/lib/integrations";
 import { recipientsFor } from "@/lib/notifications";
+import { roleIn } from "@/lib/i18n/in-words";
 import { getI18n } from "@/lib/i18n/server";
 import { fill, INTL_TAG } from "@/lib/i18n/locales";
 import { type Dict } from "@/lib/i18n/get-dict";
 import { requireAuth } from "@/lib/permissions";
+import { LONGEST, tooLong } from "@/lib/profile-limits";
+import { CHEF_AVERAGE_MIN_COUNT } from "@/lib/rating-tags";
 import { redirect } from "next/navigation";
 
 export const metadata = { title: "Mijn profiel" };
@@ -54,16 +64,27 @@ type Segment =
   | "corporate"
   | "michelin";
 
-async function saveProfile(formData: FormData) {
+/** Answers why nothing was saved. */
+async function saveProfile(formData: FormData): Promise<string | null> {
   "use server";
   const session = await requireAuth();
+  const { dict: t } = await getI18n();
   const chef = await db.query.chefs.findFirst({
     where: eq(chefs.userId, session.user.id),
   });
-  if (!chef) return;
+  if (!chef) return t.common.noChefProfile;
+
+  const long = tooLong(formData, [
+    { name: "phone", label: t.profileForm.phone, max: LONGEST.phone, stored: chef.phone },
+    { name: "city", label: t.profileForm.city, max: LONGEST.city, stored: chef.city },
+    { name: "languages", label: t.profileForm.languages, max: LONGEST.languages, stored: chef.languages?.join(", ") },
+    { name: "specialties", label: t.profileForm.specialties, max: LONGEST.text, stored: chef.specialties },
+  ]);
+  if (long) return fill(t.profile.errTooLong, { field: long.label, max: long.max });
 
   const phone = String(formData.get("phone") ?? "").trim() || null;
   const city = String(formData.get("city") ?? "").trim() || null;
+  const transportMode = transportModeEnum.enumValues.find((v) => v === formData.get("transportMode")) ?? null;
   const languages = String(formData.get("languages") ?? "")
     .split(",")
     .map((l) => l.trim().toLowerCase())
@@ -74,6 +95,7 @@ async function saveProfile(formData: FormData) {
   const before = {
     phone: chef.phone,
     city: chef.city,
+    transportMode: chef.transportMode,
     languages: chef.languages,
     specialties: chef.specialties,
     segments: chef.segments,
@@ -84,6 +106,7 @@ async function saveProfile(formData: FormData) {
     .set({
       phone,
       city,
+      transportMode,
       languages: languages.length > 0 ? languages : null,
       specialties,
       segments: segments.length > 0 ? segments : null,
@@ -97,7 +120,7 @@ async function saveProfile(formData: FormData) {
     resource: "chefs",
     resourceId: chef.id,
     before,
-    after: { phone, city, languages, specialties, segments },
+    after: { phone, city, transportMode, languages, specialties, segments },
   });
 
   // Outbox event — future Payingit/accounting can subscribe.
@@ -106,26 +129,32 @@ async function saveProfile(formData: FormData) {
     eventType: "chef.updated",
     entityType: "chef",
     entityId: chef.id,
-    payload: { phone, city, languages, specialties, segments },
+    payload: { phone, city, transportMode, languages, specialties, segments },
     idempotencyKey: `chef.updated:${chef.id}:${Date.now()}`,
   });
+  await settleDataRequests(chef.id);
 
   redirect("/chef/profile?ok=saved");
 }
 
-async function requestChange(formData: FormData) {
+/** Answers why a request is refused. */
+async function requestChange(formData: FormData): Promise<string | null> {
   "use server";
   const session = await requireAuth();
+  const { dict: t } = await getI18n();
   const chef = await db.query.chefs.findFirst({
     where: eq(chefs.userId, session.user.id),
   });
-  if (!chef) return;
+  if (!chef) return t.common.noChefProfile;
 
   const field = String(formData.get("field") ?? "");
   const reason = String(formData.get("reason") ?? "").trim();
-  if (!field || reason.length < 5) {
-    redirect("/chef/profile?error=request-incomplete");
-  }
+  if (!field || reason.length < 5) return t.profile.errIncomplete;
+  const long = tooLong(formData, [
+    { name: "proposed", label: t.profile.field[field as keyof Dict["profile"]["field"]] ?? field, max: field === "email" ? LONGEST.email : LONGEST.name },
+    { name: "reason", label: t.profileForm.reasonLabel, max: LONGEST.reason },
+  ]);
+  if (long) return fill(t.profile.errTooLong, { field: long.label, max: long.max });
 
   let currentValue: unknown = null;
   let proposedValue: unknown = null;
@@ -135,34 +164,32 @@ async function requestChange(formData: FormData) {
         min: chef.hourlyRateMinCents,
         max: chef.hourlyRateMaxCents,
       };
-      const min = Number(formData.get("hourlyRateMin"));
-      const max = Number(formData.get("hourlyRateMax"));
-      if (!isFinite(min) || !isFinite(max) || min < 0 || max < min) {
-        redirect("/chef/profile?error=bad-rate");
-      }
-      proposedValue = {
-        min: Math.round(min * 100),
-        max: Math.round(max * 100),
-      };
+      const min = parseEuroCents(formData.get("hourlyRateMin"));
+      if (min.error) return `${t.profileForm.rateMin}: ${t.common.amountProblem[min.error]}`;
+      const max = parseEuroCents(formData.get("hourlyRateMax"));
+      if (max.error) return `${t.profileForm.rateMax}: ${t.common.amountProblem[max.error]}`;
+      if (min.cents === null || max.cents === null) return t.profile.errIncomplete;
+      if (max.cents < min.cents) return t.profile.errBadRate;
+      proposedValue = { min: min.cents, max: max.cents };
       break;
     }
     case "fullName":
       currentValue = chef.fullName;
       proposedValue = String(formData.get("proposed") ?? "").trim();
-      if (!proposedValue) redirect("/chef/profile?error=request-incomplete");
+      if (!proposedValue) return t.profile.errIncomplete;
       break;
     case "email":
       currentValue = chef.email;
       proposedValue = String(formData.get("proposed") ?? "").trim().toLowerCase();
-      if (!proposedValue) redirect("/chef/profile?error=request-incomplete");
+      if (!proposedValue) return t.profile.errIncomplete;
       break;
     case "vakniveau":
       currentValue = chef.vakniveau;
       proposedValue = String(formData.get("proposed") ?? "");
-      if (!proposedValue) redirect("/chef/profile?error=request-incomplete");
+      if (!proposedValue) return t.profile.errIncomplete;
       break;
     default:
-      redirect("/chef/profile?error=request-incomplete");
+      return t.profile.errIncomplete;
   }
 
   const [req] = await db
@@ -189,20 +216,28 @@ async function requestChange(formData: FormData) {
   // is added later in notification routes admin UI.
   const adminEmails = await recipientsFor("chef_submission_received");
   if (adminEmails.length > 0) {
-    await sendEmail({
+    const label = chefChangeFieldLabel(field);
+    const about = {
+      template: "ChefProfileChangeRequestInline",
+      eventKey: "profile_change_request",
+      entityType: "profile_change_requests",
+      entityId: req.id,
+    };
+    const sent = await sendEmail({
       to: adminEmails,
-      subject: `Wijzigingsverzoek van ${chef.fullName}: ${field}`,
+      subject: `Wijzigingsverzoek van ${chef.fullName}: ${label}`,
+      about,
       // Plain text via a tiny inline template — no React Email needed for V1
       // (we'll add a proper template in PR-CHEF-5 polish if it gets noisy).
       react: (
         <div>
           <h1>{`Wijzigingsverzoek van ${chef.fullName}`}</h1>
           <p>
-            <strong>Veld:</strong> {field}
+            <strong>Veld:</strong> {label}
             <br />
-            <strong>Huidige waarde:</strong> {JSON.stringify(currentValue)}
+            <strong>Huidige waarde:</strong> {formatChefChangeValue(field, currentValue)}
             <br />
-            <strong>Voorgesteld:</strong> {JSON.stringify(proposedValue)}
+            <strong>Voorgesteld:</strong> {formatChefChangeValue(field, proposedValue)}
             <br />
             <strong>Toelichting:</strong> {reason}
           </p>
@@ -216,6 +251,10 @@ async function requestChange(formData: FormData) {
         </div>
       ),
     });
+    if (sent.ok) {
+      // The other recipients are on record through sendEmail().
+      await recordEmailMessage({ providerMessageId: sent.id, toEmail: adminEmails[0]!, ...about });
+    }
   }
 
   // Best-effort fan-out notification to all admin users
@@ -229,7 +268,7 @@ async function requestChange(formData: FormData) {
 export default async function ChefProfilePage({
   searchParams,
 }: {
-  searchParams: Promise<{ ok?: string; error?: string }>;
+  searchParams: Promise<{ ok?: string }>;
 }) {
   const session = await requireAuth("/chef/profile");
   const { dict: t } = await getI18n();
@@ -275,7 +314,7 @@ export default async function ChefProfilePage({
     )
     .orderBy(desc(profileChangeRequests.createdAt));
 
-  // PR-KLANT-5: own rating summary (average only at N>=5, no comments).
+  // PR-KLANT-5: own rating summary (average only from CHEF_AVERAGE_MIN_COUNT ratings, no comments).
   const ratingSummary = await getChefSummaryForChef(chef.id);
   const pendingSuggestions = await listPendingSuggestions(chef.id);
 
@@ -284,12 +323,6 @@ export default async function ChefProfilePage({
       ? t.profile.flashSaved
       : sp.ok === "requested"
         ? t.profile.flashRequested
-        : null;
-  const flashErr =
-    sp.error === "request-incomplete"
-      ? t.profile.errIncomplete
-      : sp.error === "bad-rate"
-        ? t.profile.errBadRate
         : null;
 
   return (
@@ -337,11 +370,6 @@ export default async function ChefProfilePage({
           {flashOk}
         </p>
       ) : null}
-      {flashErr ? (
-        <p className="mt-4 rounded border border-burgundy/30 bg-burgundy/5 px-4 py-2 text-sm text-burgundy">
-          {flashErr}
-        </p>
-      ) : null}
 
       {/* Mijn gegevens & werkprofiel — read-only snapshot */}
       <section className="mt-8 rounded-lg border border-ink-200 bg-white p-6">
@@ -378,21 +406,14 @@ export default async function ChefProfilePage({
             {t.profile.levelLabel}
           </p>
           <p className="text-ink-900">
-            {formatChefRole(chef.vakniveau)} · {chef.yearsExperience ?? "—"} {t.profile.yearUnit}
+            {chef.vakniveau ? roleIn(t, chef.vakniveau) : "—"} · {chef.yearsExperience ?? "—"} {t.profile.yearUnit}
           </p>
           <p className="mt-3 font-ui text-[10px] uppercase tracking-[0.18em] text-ink-500">
             {t.profile.currentRate}
           </p>
           <p className="text-ink-900">
-            €
-            {chef.hourlyRateMinCents
-              ? (chef.hourlyRateMinCents / 100).toFixed(0)
-              : "—"}{" "}
-            — €
-            {chef.hourlyRateMaxCents
-              ? (chef.hourlyRateMaxCents / 100).toFixed(0)
-              : "—"}{" "}
-            {t.profile.perHour}
+            {chef.hourlyRateMinCents ? formatEuro(chef.hourlyRateMinCents) : "—"} –{" "}
+            {chef.hourlyRateMaxCents ? formatEuro(chef.hourlyRateMaxCents) : "—"} {t.profile.perHour}
           </p>
 
           {ratingSummary.hasFeedback ? (
@@ -408,7 +429,9 @@ export default async function ChefProfilePage({
                 {ratingSummary.averageRating != null ? (
                   fill(t.profile.feedbackAvg, { avg: ratingSummary.averageRating.toFixed(1) })
                 ) : (
-                  <span className="text-ink-500">{t.profile.feedbackAvgPending}</span>
+                  <span className="text-ink-500">
+                    {fill(t.profile.feedbackAvgPending, { min: CHEF_AVERAGE_MIN_COUNT })}
+                  </span>
                 )}
               </p>
             </>
@@ -445,6 +468,7 @@ export default async function ChefProfilePage({
         chef={{
           phone: chef.phone,
           city: chef.city,
+          transportMode: chef.transportMode,
           languages: chef.languages,
           specialties: chef.specialties,
           segments: (chef.segments ?? []) as readonly string[],
@@ -487,6 +511,9 @@ async function DocumentsSection({ chefId }: { chefId: string }) {
     .orderBy(desc(chefDocuments.createdAt));
 
   const dateOpts = { day: "numeric", month: "short", year: "numeric" } as const;
+  // Until chefs get messages about their documents, the office tells about a refusal itself.
+  const shownStatus = (status: string) =>
+    status === "rejected" && env.DOCUMENT_CHEF_MESSAGES_ENABLED !== "true" ? "uploaded" : status;
 
   return (
     <section className="mt-10">
@@ -513,15 +540,15 @@ async function DocumentsSection({ chefId }: { chefId: string }) {
                 </a>
                 <p className="mt-0.5 text-xs text-ink-500">
                   {t.profile.docType[d.type as keyof Dict["profile"]["docType"]] ?? d.type} ·{" "}
-                  {new Date(d.createdAt).toLocaleDateString(INTL_TAG[locale], dateOpts)}
+                  {formatDutchDay(d.createdAt, dateOpts, INTL_TAG[locale])}
                   {d.expiresAt
-                    ? ` · ${fill(t.profile.docExpires, { date: new Date(d.expiresAt).toLocaleDateString(INTL_TAG[locale], dateOpts) })}`
+                    ? ` · ${fill(t.profile.docExpires, { date: formatDutchDay(d.expiresAt, dateOpts, INTL_TAG[locale]) })}`
                     : ""}
                 </p>
               </div>
               <div className="shrink-0 space-x-2">
                 <DocVisibilityChip clientVisible={d.clientVisible} t={t} />
-                <DocStatusChip status={d.status} t={t} />
+                <DocStatusChip status={shownStatus(d.status)} t={t} />
               </div>
             </li>
           ))}

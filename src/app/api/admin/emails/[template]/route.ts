@@ -14,6 +14,9 @@ import { NextResponse } from "next/server";
 import { render } from "@react-email/render";
 
 import { requireRole } from "@/lib/permissions";
+import { DocumentRefusedEmail } from "@/emails/DocumentRefusedEmail";
+import { HoursCorrectedEmail } from "@/emails/HoursCorrectedEmail";
+import { InvoiceKlantEmail } from "@/emails/InvoiceKlantEmail";
 import { MagicLinkEmail } from "@/emails/MagicLinkEmail";
 import { ShiftProposedEmail } from "@/emails/ShiftProposedEmail";
 import { ShiftConfirmedClientEmail } from "@/emails/ShiftConfirmedClientEmail";
@@ -31,7 +34,11 @@ const VALID: TemplateKey[] = [
   "magic-link",
   "shift-proposed",
   "shift-confirmed-client",
+  "shift-confirmed-client-proposal",
   "portal-invite",
+  "document-refused",
+  "hours-corrected",
+  "invoice",
 ];
 
 function isValidKey(s: string): s is TemplateKey {
@@ -62,12 +69,20 @@ export async function GET(
       html = await render(ShiftProposedEmail(sampleProps["shift-proposed"]));
       break;
     case "shift-confirmed-client":
-      html = await render(
-        ShiftConfirmedClientEmail(sampleProps["shift-confirmed-client"]),
-      );
+    case "shift-confirmed-client-proposal":
+      html = await render(ShiftConfirmedClientEmail(sampleProps[template]));
       break;
     case "portal-invite":
       html = await render(PortalInviteEmail(sampleProps["portal-invite"]));
+      break;
+    case "document-refused":
+      html = await render(DocumentRefusedEmail(sampleProps["document-refused"]));
+      break;
+    case "hours-corrected":
+      html = await render(HoursCorrectedEmail(sampleProps["hours-corrected"]));
+      break;
+    case "invoice":
+      html = await render(InvoiceKlantEmail(sampleProps.invoice));
       break;
   }
 

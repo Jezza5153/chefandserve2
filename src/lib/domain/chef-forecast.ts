@@ -19,16 +19,15 @@
  * One grouped query + a TS fold (NOT a correlated subquery in a projection,
  * which drizzle+neon-http renders uncorrelated → always 0).
  */
-import { and, eq, gt, lte, sql } from "drizzle-orm";
+import { and, eq, gt, lt, sql } from "drizzle-orm";
 
 import { db } from "@/lib/db/client";
 import { chefs, placements, shifts } from "@/lib/db/schema";
+import { addDaysToKey, amsterdamDayKey, amsterdamMidnightUtc } from "@/lib/dutch-time";
 
 export type ForecastWeek = {
   /** ISO week Monday, "YYYY-MM-DD" (Amsterdam). */
   weekStart: string;
-  /** "week van 16 jun" */
-  label: string;
   shifts: number;
   minCents: number;
   maxCents: number;
@@ -44,19 +43,14 @@ export type ChefForecast = {
   hasRange: boolean;
 };
 
-function weekLabel(weekStart: string): string {
-  // Anchor at noon so a DST shift never rolls the date back a day.
-  const d = new Date(`${weekStart}T12:00:00`);
-  return `week van ${new Intl.DateTimeFormat("nl-NL", {
-    day: "numeric",
-    month: "short",
-  }).format(d)}`;
-}
-
+/** `daysAhead` days: what is left of today and the Dutch days after it. */
 export async function getChefForecastEarnings(
   chefId: string,
   daysAhead = 28,
 ): Promise<ChefForecast> {
+  const now = new Date();
+  const until = amsterdamMidnightUtc(addDaysToKey(amsterdamDayKey(now), daysAhead));
+
   // Gross worked hours per shift × resolved rate, summed per ISO week.
   const hours = sql`(extract(epoch from (${shifts.endsAt} - ${shifts.startsAt})) / 3600.0)`;
   const minRate = sql`coalesce(${placements.chefRateCents}, ${shifts.chefRateCents}, ${chefs.hourlyRateMinCents}, 0)`;
@@ -76,8 +70,8 @@ export async function getChefForecastEarnings(
       and(
         eq(placements.chefId, chefId),
         eq(placements.status, "confirmed"),
-        gt(shifts.startsAt, sql`now()`),
-        lte(shifts.startsAt, sql`now() + (${daysAhead} || ' days')::interval`),
+        gt(shifts.startsAt, now),
+        lt(shifts.startsAt, until),
         sql`${shifts.status} not in ('cancelled','completed')`,
       ),
     )
@@ -86,7 +80,6 @@ export async function getChefForecastEarnings(
 
   const weeks: ForecastWeek[] = rows.map((r) => ({
     weekStart: r.weekStart,
-    label: weekLabel(r.weekStart),
     shifts: Number(r.shifts),
     minCents: Number(r.minCents),
     maxCents: Number(r.maxCents),

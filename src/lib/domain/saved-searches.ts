@@ -1,5 +1,5 @@
 /**
- * Saved searches (Phase B2) — Maarten pins his repeated chef-search filter combos as
+ * Saved searches (Phase B2) — the owner pins their repeated chef-search filter combos as
  * one-click buttons. Owner-scoped: every read/write is keyed by ownerUserId (auth IS the
  * lookup — the caller passes session.user.id, never form data). `query` is the
  * chef-directory querystring; the button deep-links to /admin/business/chefs?<query>.

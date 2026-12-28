@@ -1,196 +1,112 @@
 /**
  * System health page — super_admin only.
  *
- * Reads the same components as /api/health but rendered with status pills
- * + remediation hints. Use this when something feels off, before going
- * deeper into logs.
+ * One line per part: does it work, when did it last work, and what to do if not.
+ * The truth comes from `getSystemHealth()`; the alarm mail uses the same.
  */
-import { sql } from "drizzle-orm";
-
-import { db } from "@/lib/db/client";
+import { PART_STATE_NL } from "@/lib/domain/system-intel";
+import { formatDutchDateTime } from "@/lib/dutch-time";
 import { env, isProduction } from "@/lib/env";
-import { r2IsConfigured } from "@/lib/r2";
+import { getSystemHealth, type HealthPart, type PartState } from "@/lib/integrations/health-report";
 import { requirePermission } from "@/lib/permissions";
 
-export const metadata = { title: "Health" };
+export const metadata = { title: "Systeemstatus" };
 export const dynamic = "force-dynamic";
 
-type CheckStatus = "ok" | "missing" | "error";
-
-type Check = {
-  name: string;
-  status: CheckStatus;
-  detail: string;
-  remediation?: string;
+const DOT: Record<PartState, string> = {
+  ok: "bg-emerald-500",
+  late: "bg-amber-400",
+  broken: "bg-red-500",
+  never: "bg-amber-400",
+  off: "bg-ink-200",
+};
+const BADGE: Record<PartState, string> = {
+  ok: "bg-emerald-100 text-emerald-700",
+  late: "bg-amber-100 text-amber-800",
+  broken: "bg-red-100 text-red-700",
+  never: "bg-amber-100 text-amber-800",
+  off: "bg-bg-gray text-ink-700",
 };
 
 export default async function HealthPage() {
   await requirePermission("health", "read");
-
-  // Hit the same logic the /api/health endpoint uses.
-  const checks: Check[] = [];
-
-  // Database
-  try {
-    const start = Date.now();
-    await db.execute(sql`SELECT 1`);
-    const ms = Date.now() - start;
-    checks.push({
-      name: "Database (Neon)",
-      status: "ok",
-      detail: `Roundtrip: ${ms} ms`,
-    });
-  } catch (e) {
-    checks.push({
-      name: "Database (Neon)",
-      status: "error",
-      detail: e instanceof Error ? e.message : "Unknown error",
-      remediation: "Check DATABASE_URL in Vercel env, then check Neon dashboard.",
-    });
-  }
-
-  // Auth secret
-  checks.push({
-    name: "Auth secret",
-    status: env.AUTH_SECRET ? "ok" : "missing",
-    detail: env.AUTH_SECRET
-      ? "Set (32+ chars)"
-      : "AUTH_SECRET is missing — users cannot sign in.",
-    remediation: env.AUTH_SECRET
-      ? undefined
-      : "openssl rand -base64 32, then set as Vercel AUTH_SECRET env var.",
-  });
-
-  // Email (Resend)
-  checks.push({
-    name: "Email (Resend)",
-    status: env.RESEND_API_KEY && env.RESEND_FROM_EMAIL ? "ok" : "missing",
-    detail:
-      env.RESEND_API_KEY && env.RESEND_FROM_EMAIL
-        ? `From: ${env.RESEND_FROM_EMAIL}`
-        : "Magic-link login + transactional emails disabled.",
-    remediation:
-      env.RESEND_API_KEY && env.RESEND_FROM_EMAIL
-        ? undefined
-        : "Set RESEND_API_KEY + RESEND_FROM_EMAIL in Vercel.",
-  });
-
-  // Storage (R2)
-  checks.push({
-    name: "File storage (R2)",
-    status: r2IsConfigured() ? "ok" : "missing",
-    detail: r2IsConfigured()
-      ? `Bucket: ${env.R2_BUCKET}`
-      : "Chef-document uploads disabled.",
-    remediation: r2IsConfigured()
-      ? undefined
-      : "Run scripts/setup-r2.sh with bucket-scoped Cloudflare token.",
-  });
-
-  // Seed users present
-  try {
-    const result = await db.execute(
-      sql`SELECT count(*)::int AS n FROM users WHERE status = 'active'`,
-    );
-    const n = Number(
-      (result as unknown as { rows?: Array<{ n: number }> }).rows?.[0]?.n ??
-        (Array.isArray(result) ? (result as Array<{ n: number }>)[0]?.n : 0),
-    );
-    checks.push({
-      name: "Seed users",
-      status: n >= 3 ? "ok" : "missing",
-      detail: `${n} active users in DB`,
-      remediation:
-        n >= 3 ? undefined : "Run `npm run db:seed` to seed Jezza/Maarten/Gina.",
-    });
-  } catch {
-    checks.push({
-      name: "Seed users",
-      status: "error",
-      detail: "Could not query users table",
-    });
-  }
-
-  const allOk = checks.every((c) => c.status === "ok");
-  const anyError = checks.some((c) => c.status === "error");
+  const parts = await getSystemHealth();
+  const isJob = (p: HealthPart) => p.key.startsWith("job:");
+  const broken = parts.filter((p) => p.alarm || p.state === "broken" || p.state === "late").length;
+  const waiting = parts.filter((p) => p.state === "never" && !p.alarm).length;
 
   return (
     <div className="mx-auto max-w-4xl">
-      <p className="font-ui text-[11px] uppercase tracking-[0.18em] text-burgundy">
-        System health
-      </p>
+      <p className="font-ui text-[11px] uppercase tracking-[0.18em] text-burgundy">Systeemstatus</p>
       <h1 className="mt-3 font-serif text-4xl text-ink-900 md:text-5xl">
-        {allOk ? "Alles werkt." : anyError ? "Er is iets stuk." : "Niet alles is ingesteld."}
+        {broken > 0
+          ? `${broken} ${broken === 1 ? "onderdeel heeft" : "onderdelen hebben"} aandacht nodig.`
+          : waiting > 0
+            ? "Niets stuk, maar nog niet alles is bewezen."
+            : "Alles wat aanstaat werkt."}
       </h1>
       <p className="mt-4 text-sm leading-relaxed text-ink-700 md:text-base">
         Omgeving: <code className="rounded bg-bg-gray px-1.5 py-0.5 text-xs">{env.VERCEL_ENV}</code>
         {isProduction && (
           <span className="ml-2 rounded-full bg-burgundy/10 px-2 py-0.5 text-[10px] font-medium uppercase tracking-wider text-burgundy">
-            Production
+            Productie
           </span>
         )}
+        <br />
+        {process.env.HEALTH_ALERTS_ENABLED === "true"
+          ? "Is er iets stuk, dan krijgt de beheerder een mail en een melding."
+          : "Je krijgt nu geen bericht als er iets stukgaat. Zet daarvoor HEALTH_ALERTS_ENABLED op true op Vercel."}
       </p>
 
-      <ul className="mt-10 space-y-3">
-        {checks.map((c) => (
-          <li
-            key={c.name}
-            className="flex items-start gap-4 rounded-lg border border-ink-200 bg-white p-5"
-          >
-            <StatusDot status={c.status} />
-            <div className="flex-1">
-              <p className="font-ui text-sm font-medium text-ink-900">{c.name}</p>
-              <p className="mt-0.5 text-xs text-ink-700">{c.detail}</p>
-              {c.remediation && c.status !== "ok" && (
-                <p className="mt-2 rounded bg-amber-50 px-3 py-2 text-xs text-amber-900">
-                  <strong>Fix: </strong>
-                  {c.remediation}
-                </p>
-              )}
-            </div>
-            <StatusBadge status={c.status} />
-          </li>
-        ))}
-      </ul>
+      <PartList title="Onderdelen" parts={parts.filter((p) => !isJob(p))} />
+      <PartList title="Achtergrondtaken" parts={parts.filter(isJob)} />
 
       <p className="mt-10 text-xs text-ink-500">
-        Machine-readable: <code className="rounded bg-bg-gray px-1.5 py-0.5">GET /api/health</code>{" "}
-        — 200 als de DB werkt, 503 als die down is.
+        Voor een bewaker van buiten: <code className="rounded bg-bg-gray px-1.5 py-0.5">GET /api/health</code> — 200 als
+        de database werkt, 503 als die weg is.
       </p>
     </div>
   );
 }
 
-function StatusDot({ status }: { status: CheckStatus }) {
-  const color: Record<CheckStatus, string> = {
-    ok: "bg-emerald-500",
-    missing: "bg-amber-400",
-    error: "bg-red-500",
-  };
+function PartList({ title, parts }: { title: string; parts: HealthPart[] }) {
   return (
-    <span
-      className={`mt-1.5 inline-block size-2.5 shrink-0 rounded-full ${color[status]}`}
-      aria-hidden
-    />
+    <section className="mt-10">
+      <h2 className="font-serif text-2xl text-ink-900">{title}</h2>
+      {parts.length === 0 && (
+        <p className="mt-3 text-sm text-ink-700">
+          Er is nog geen taak bekend. Die lijst verschijnt zodra de achtergronddienst op Railway is gestart.
+        </p>
+      )}
+      <ul className="mt-4 space-y-3">
+        {parts.map((p) => (
+          <li key={p.key} className="flex items-start gap-4 rounded-lg border border-ink-200 bg-white p-5">
+            <span className={`mt-1.5 inline-block size-2.5 shrink-0 rounded-full ${DOT[p.state]}`} aria-hidden />
+            <div className="min-w-0 flex-1">
+              <p className="font-ui text-sm font-medium text-ink-900">{p.label}</p>
+              <p className="mt-0.5 break-words text-xs text-ink-700">{p.detail}</p>
+              <p className="mt-0.5 text-xs text-ink-500">
+                {p.lastOkAt ? `Laatste keer goed: ${fmtDateTime(p.lastOkAt)}` : "Nog geen keer goed gegaan"}
+              </p>
+              {p.todo && p.state !== "ok" && (
+                <p className="mt-2 break-words rounded bg-bg-gray px-3 py-2 text-xs text-ink-900">
+                  <strong>Wat te doen: </strong>
+                  {p.todo}
+                </p>
+              )}
+            </div>
+            <span
+              className={`shrink-0 rounded-full px-2.5 py-1 font-ui text-[9px] font-medium uppercase tracking-wider ${BADGE[p.state]}`}
+            >
+              {PART_STATE_NL[p.state]}
+            </span>
+          </li>
+        ))}
+      </ul>
+    </section>
   );
 }
 
-function StatusBadge({ status }: { status: CheckStatus }) {
-  const labels: Record<CheckStatus, string> = {
-    ok: "✓ OK",
-    missing: "Niet ingesteld",
-    error: "FOUT",
-  };
-  const tone: Record<CheckStatus, string> = {
-    ok: "bg-emerald-100 text-emerald-700",
-    missing: "bg-amber-100 text-amber-800",
-    error: "bg-red-100 text-red-700",
-  };
-  return (
-    <span
-      className={`shrink-0 rounded-full px-2.5 py-1 font-ui text-[9px] font-medium uppercase tracking-wider ${tone[status]}`}
-    >
-      {labels[status]}
-    </span>
-  );
+function fmtDateTime(d: Date): string {
+  return formatDutchDateTime(d, { day: "numeric", month: "short", year: "numeric" });
 }

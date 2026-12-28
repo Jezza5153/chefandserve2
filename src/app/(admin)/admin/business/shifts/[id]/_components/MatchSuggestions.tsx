@@ -9,10 +9,12 @@ import {
   type CandidateSignals,
 } from "@/lib/domain/staffing-intelligence";
 import type { MatchResult } from "@/lib/domain/matching";
-import type { DeployabilityGate } from "@/lib/domain/chef-deployability-gate";
+import { matchVerdict } from "@/lib/domain/match-verdict";
 import type { Chef, Shift } from "@/lib/db/schema";
 import { formatChefRole } from "@/lib/labels";
-import { OverrideDeployabilityBlock } from "@/components/OverrideDeployabilityBlock";
+import { whatsAppLink } from "@/lib/phone";
+import { SubmitButton } from "@/components/forms/SubmitButton";
+import { LetOp, OverrideDeployabilityBlock } from "@/components/OverrideDeployabilityBlock";
 
 type TravelMargin = { t: TravelEstimate; margin: MarginEstimate } | null;
 
@@ -46,7 +48,6 @@ export function MatchSuggestions({
   logContact,
   toggleClientChef,
   pairIntelByChef,
-  deployByChef,
 }: {
   matches: MatchResult[];
   rankedMatches: MatchResult[];
@@ -59,8 +60,6 @@ export function MatchSuggestions({
   logContact: (formData: FormData) => Promise<void>;
   toggleClientChef: (formData: FormData) => Promise<void>;
   pairIntelByChef: Map<string, PairIntelBadge>;
-  /** P3a compliance gate per chef (flag-gated; empty Map when off → no change). */
-  deployByChef?: Map<string, DeployabilityGate>;
 }) {
   return (
     <section className="mt-10">
@@ -68,7 +67,7 @@ export function MatchSuggestions({
         Vul deze dienst — beste matches (top {matches.length})
       </h2>
       <p className="mt-2 text-sm text-ink-700">
-        Gerankt op match × beschikbaarheid × afstand × marge × historie ·
+        Gerankt op match × beschikbaarheid × afstand × tariefmarge × historie ·
         klant-favorieten boven, geblokkeerde chefs onderaan. Bestaande
         voorstellen zijn uitgesloten.
       </p>
@@ -79,16 +78,13 @@ export function MatchSuggestions({
           const conf = getMatchConfidenceLabel(sig);
           const expl = getChefMatchExplanation(sig);
           const badges = getChefCandidateBadges(sig);
-          const allWarnings = [...new Set([...m.warnings, ...expl.warnings])];
+          const { blockers, warnings, final, remarks } = matchVerdict(m, expl.warnings);
           const gapReasons =
             idx > 0 && topSignals && !sig.isBlocked
               ? getRankGapReasons(topSignals, sig)
               : [];
-          const phoneDigits = c?.phone?.replace(/\D/g, "") ?? "";
+          const appHref = whatsAppLink(c?.phone);
           const tm = travelFor(m.chef.id);
-          // P3a compliance hard-gate (distinct from sig.isBlocked, which is klant-blocked).
-          const compGate = deployByChef?.get(m.chef.id);
-          const compBlocked = compGate?.deployable === false;
           return (
             <li
               key={m.chef.id}
@@ -124,8 +120,9 @@ export function MatchSuggestions({
                     )}
                   </div>
                   <p className="mt-1 text-xs text-ink-500">
-                    {formatChefRole(m.chef.vakniveau)} · {m.chef.city ?? "—"}
-                    {m.chef.yearsExperience ? ` · ${m.chef.yearsExperience}j ervaring` : ""}
+                    {[m.chef.vakniveau && formatChefRole(m.chef.vakniveau), m.chef.city, m.chef.yearsExperience && `${m.chef.yearsExperience}j ervaring`]
+                      .filter(Boolean)
+                      .join(" · ")}
                   </p>
                   {badges.length > 0 && (
                     <div className="mt-2 flex flex-wrap gap-1">
@@ -150,7 +147,7 @@ export function MatchSuggestions({
                               : "bg-emerald-100 text-emerald-700"
                         }`}
                       >
-                        marge {eur(tm.margin.marginCents)}
+                        tariefmarge na reiskosten {eur(tm.margin.marginCents)}
                         {tm.margin.tone === "low" ? " (laag)" : tm.margin.tone === "negative" ? " (negatief)" : ""}
                       </span>
                     </div>
@@ -163,13 +160,14 @@ export function MatchSuggestions({
                       ))}
                     </ul>
                   )}
-                  {allWarnings.length > 0 && (
+                  {remarks.length > 0 && (
                     <ul className="mt-1 flex flex-wrap gap-1">
-                      {allWarnings.map((w) => (
+                      {remarks.map((w) => (
                         <li key={w} className="rounded bg-amber-50 px-2 py-0.5 text-[10px] text-amber-700">⚠ {w}</li>
                       ))}
                     </ul>
                   )}
+                  <LetOp warnings={warnings} />
                   {expl.nextCheck.length > 0 && (
                     <p className="mt-1.5 text-[11px] text-ink-500">
                       <span className="font-medium text-ink-700">Checken:</span>{" "}
@@ -183,30 +181,25 @@ export function MatchSuggestions({
                     </p>
                   )}
                 </div>
-                {/* P3a/klant-blacklist: a blocked chef loses the one-click button → override
-                    panel below. sig.isBlocked = klant-blacklist; compBlocked = compliance. */}
-                {!compBlocked && !sig.isBlocked && (
+                {blockers.length === 0 && (
                   <form action={propose}>
                     <input type="hidden" name="chefId" value={m.chef.id} />
                     <input type="hidden" name="matchScore" value={m.score} />
-                    <button type="submit" className="shrink-0 rounded-full bg-burgundy px-4 py-2 font-ui text-[10px] font-medium uppercase tracking-[0.15em] text-white hover:bg-burgundy-900">
+                    <SubmitButton className="shrink-0 rounded-full bg-burgundy px-4 py-2 font-ui text-[10px] font-medium uppercase tracking-[0.15em] text-white hover:bg-burgundy-900">
                       Voorstel
-                    </button>
+                    </SubmitButton>
                   </form>
                 )}
               </div>
 
-              {/* Hard-gates: blocked chef → red blocker chips + override-with-reason. One
-                  panel, merged blockers — the reason waives what is listed, nothing more. */}
-              {(compBlocked || sig.isBlocked) && (
+              {blockers.length > 0 && (
                 <div className="mt-3">
                   <OverrideDeployabilityBlock
+                    step="Voorstellen"
                     action={propose}
                     hidden={{ chefId: m.chef.id, matchScore: m.score }}
-                    blockers={[
-                      ...(compBlocked && compGate ? compGate.blockers : []),
-                      ...(sig.isBlocked ? ["door deze klant geblokkeerd"] : []),
-                    ]}
+                    blockers={blockers}
+                    final={final}
                   />
                 </div>
               )}
@@ -214,13 +207,13 @@ export function MatchSuggestions({
               <div className="mt-3 flex flex-wrap items-center gap-2 border-t border-ink-100 pt-3">
                 {/* CHEF-CTA: a found chef must be one tap from contact — call AND message.
                     (The App link existed; the call button did not.) */}
-                {phoneDigits && (
-                  <a href={`tel:${c?.phone?.replace(/[^+\d]/g, "") ?? ""}`} className="rounded-full border border-ink-200 bg-white px-3 py-1 font-ui text-[10px] font-medium uppercase tracking-[0.15em] text-ink-700 hover:border-burgundy hover:text-burgundy">
+                {c?.phone && (
+                  <a href={`tel:${c.phone.replace(/[^+\d]/g, "")}`} className="rounded-full border border-ink-200 bg-white px-3 py-1 font-ui text-[10px] font-medium uppercase tracking-[0.15em] text-ink-700 hover:border-burgundy hover:text-burgundy">
                     Bel
                   </a>
                 )}
-                {phoneDigits && (
-                  <a href={`https://wa.me/${phoneDigits}`} target="_blank" rel="noopener noreferrer" className="rounded-full border border-ink-200 bg-white px-3 py-1 font-ui text-[10px] font-medium uppercase tracking-[0.15em] text-ink-700 hover:border-burgundy hover:text-burgundy">
+                {appHref && (
+                  <a href={appHref} target="_blank" rel="noopener noreferrer" className="rounded-full border border-ink-200 bg-white px-3 py-1 font-ui text-[10px] font-medium uppercase tracking-[0.15em] text-ink-700 hover:border-burgundy hover:text-burgundy">
                     App
                   </a>
                 )}
@@ -234,14 +227,14 @@ export function MatchSuggestions({
                   <select name="outcome" className="rounded border border-ink-200 bg-white px-2 py-1 text-[11px] text-ink-700">
                     <option value="spoken">Gesproken</option>
                     <option value="no_answer">Geen gehoor</option>
-                    <option value="callback_requested">Teruggebeld</option>
+                    <option value="callback_requested">Wil teruggebeld worden</option>
                     <option value="not_suitable">Niet passend</option>
                     <option value="note_only">Notitie</option>
                   </select>
                   <input name="note" placeholder="notitie" className="w-28 rounded border border-ink-200 bg-white px-2 py-1 text-[11px] text-ink-700" />
-                  <button type="submit" className="rounded-full border border-burgundy/40 bg-white px-3 py-1 font-ui text-[10px] font-medium uppercase tracking-[0.15em] text-burgundy hover:bg-burgundy/5">
+                  <SubmitButton className="rounded-full border border-burgundy/40 bg-white px-3 py-1 font-ui text-[10px] font-medium uppercase tracking-[0.15em] text-burgundy hover:bg-burgundy/5">
                     Log
-                  </button>
+                  </SubmitButton>
                 </form>
                 {/* PR-2B: klant-favoriet / blokkeer toggle */}
                 <div className="ml-auto flex items-center gap-1.5">
@@ -249,8 +242,7 @@ export function MatchSuggestions({
                     <input type="hidden" name="chefId" value={m.chef.id} />
                     <input type="hidden" name="clientId" value={shift.clientId} />
                     <input type="hidden" name="kind" value="favorite" />
-                    <button
-                      type="submit"
+                    <SubmitButton
                       className={`rounded-full border px-3 py-1 font-ui text-[10px] font-medium uppercase tracking-[0.15em] ${
                         sig.isFavorite
                           ? "border-emerald-300 bg-emerald-50 text-emerald-700"
@@ -258,14 +250,13 @@ export function MatchSuggestions({
                       }`}
                     >
                       {sig.isFavorite ? "★ favoriet" : "☆ favoriet"}
-                    </button>
+                    </SubmitButton>
                   </form>
                   <form action={toggleClientChef}>
                     <input type="hidden" name="chefId" value={m.chef.id} />
                     <input type="hidden" name="clientId" value={shift.clientId} />
                     <input type="hidden" name="kind" value="blocked" />
-                    <button
-                      type="submit"
+                    <SubmitButton
                       className={`rounded-full border px-3 py-1 font-ui text-[10px] font-medium uppercase tracking-[0.15em] ${
                         sig.isBlocked
                           ? "border-red-300 bg-red-50 text-red-700"
@@ -273,7 +264,7 @@ export function MatchSuggestions({
                       }`}
                     >
                       {sig.isBlocked ? "⊘ geblokkeerd" : "⊘ blokkeer"}
-                    </button>
+                    </SubmitButton>
                   </form>
                 </div>
               </div>

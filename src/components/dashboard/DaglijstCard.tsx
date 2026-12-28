@@ -1,9 +1,9 @@
 /**
- * "Maarten's daglijst" (PR-INTEL-P7) — proactive relationship signals, not
+ * "Daglijst" (PR-INTEL-P7) — proactive relationship signals, not
  * operational staffing. Who's drifting out of view and is worth keeping warm:
  * good chefs gone quiet + klanten who haven't booked in a while. Reads the
  * relationship-health aggregates in src/lib/domain/intel.ts. Every row links
- * straight to the detail page where Maarten can act (call, log contact, book).
+ * straight to the detail page where the owner can act (call, log contact, book).
  */
 import Link from "next/link";
 
@@ -12,6 +12,7 @@ import type {
   QuietClient,
   ReactivationChef,
 } from "@/lib/domain/intel";
+import { formatDutchDay } from "@/lib/dutch-time";
 import { formatShiftRole } from "@/lib/labels";
 
 export function DaglijstCard({
@@ -20,18 +21,19 @@ export function DaglijstCard({
   quietClients,
 }: {
   opportunities: ProvenOpportunity[];
-  reactivationChefs: ReactivationChef[];
-  quietClients: QuietClient[];
+  /** The first of them, and how many there are in all. */
+  reactivationChefs: { rows: ReactivationChef[]; total: number };
+  quietClients: { rows: QuietClient[]; total: number };
 }) {
   if (
     opportunities.length === 0 &&
-    reactivationChefs.length === 0 &&
-    quietClients.length === 0
+    reactivationChefs.total === 0 &&
+    quietClients.total === 0
   )
     return null;
   return (
     <section className="rounded-lg border border-ink-200 bg-white p-6">
-      <h2 className="font-serif text-lg text-ink-900">Maarten&rsquo;s daglijst</h2>
+      <h2 className="font-serif text-lg text-ink-900">Daglijst</h2>
       <p className="mt-1 text-xs text-ink-500">
         Relatie-signalen — wie raakt uit beeld en is het waard om warm te houden,
         en waar een bewezen match een open dienst kan vullen.
@@ -54,7 +56,7 @@ export function DaglijstCard({
                 </Link>
                 <span className="text-ink-500">
                   {" · "}
-                  {formatShiftRole(o.roleNeeded)} · {formatWhen(o.startsAt)}
+                  {formatShiftRole(o.roleNeeded)} · {formatDutchDay(o.startsAt)}
                 </span>
               </li>
             ))}
@@ -64,9 +66,9 @@ export function DaglijstCard({
 
       <div className="mt-4 grid gap-6 md:grid-cols-2">
         <Column
-          title={`Chefs om te bellen (${reactivationChefs.length})`}
+          title={`Chefs om te bellen (${shownOf(reactivationChefs)})`}
           empty="Iedereen recent ingezet."
-          rows={reactivationChefs.map((c) => ({
+          rows={reactivationChefs.rows.map((c) => ({
             id: c.chefId,
             href: `/admin/business/chefs/${c.chefId}`,
             name: c.fullName,
@@ -74,9 +76,9 @@ export function DaglijstCard({
           }))}
         />
         <Column
-          title={`Klanten om te benaderen (${quietClients.length})`}
+          title={`Klanten om te benaderen (${shownOf(quietClients)})`}
           empty="Alle klanten recent geboekt."
-          rows={quietClients.map((c) => ({
+          rows={quietClients.rows.map((c) => ({
             id: c.clientId,
             href: `/admin/business/clients/${c.clientId}`,
             name: c.companyName,
@@ -88,13 +90,7 @@ export function DaglijstCard({
   );
 }
 
-function formatWhen(d: Date): string {
-  return d.toLocaleDateString("nl-NL", {
-    weekday: "short",
-    day: "numeric",
-    month: "short",
-  });
-}
+const shownOf = ({ rows, total }: { rows: unknown[]; total: number }) => (total > rows.length ? `${rows.length} van ${total}` : total);
 
 function Column({
   title,

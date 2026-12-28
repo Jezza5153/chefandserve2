@@ -1,9 +1,16 @@
 import { Heading, Link, Section, Text } from "@react-email/components";
 import * as React from "react";
 
+import { COMPANY_RULES } from "@/lib/company-rules";
+import { termsSentence } from "@/lib/terms";
+
 import { EmailLayout, styles } from "./_layout";
 
-/** Sent to client when a chef is confirmed for one of their shifts. */
+/**
+ * Sent to client when a chef is confirmed for one of their shifts. By our terms this mail makes the
+ * agreement. The rate, the terms and the sentence about lending each stand behind a switch: whoever
+ * sends it leaves them out while that is off. Never the rate of the chef, never a surcharge.
+ */
 export function ShiftConfirmedClientEmail({
   clientContactName,
   companyName,
@@ -14,6 +21,10 @@ export function ShiftConfirmedClientEmail({
   shiftLocation,
   shiftRole,
   hubUrl,
+  rateText,
+  termsVersion,
+  termsUrl,
+  lendingNotice,
 }: {
   clientContactName?: string | null;
   companyName: string;
@@ -24,6 +35,11 @@ export function ShiftConfirmedClientEmail({
   shiftLocation?: string | null;
   shiftRole: string;
   hubUrl?: string;
+  /** The agreed rate in words, or that it follows. */
+  rateText?: string;
+  termsVersion?: string | null;
+  termsUrl?: string;
+  lendingNotice?: string | null;
 }) {
   const greeting = clientContactName
     ? `Hallo ${clientContactName.split(" ")[0]},`
@@ -61,7 +77,29 @@ export function ShiftConfirmedClientEmail({
             <span style={styles.detailLabel}>Locatie</span> {shiftLocation}
           </Text>
         )}
+        {rateText && (
+          <Text style={styles.detailRow}>
+            <span style={styles.detailLabel}>Tarief</span> {rateText}
+          </Text>
+        )}
       </Section>
+
+      {termsVersion && (
+        <Text style={styles.para}>
+          {termsSentence(termsVersion)}{" "}
+          {termsUrl && (
+            <Link href={termsUrl} style={{ color: styles.burgundy }}>
+              Lees de voorwaarden
+            </Link>
+          )}
+        </Text>
+      )}
+      {termsVersion && (
+        <Text style={styles.para}>
+          <strong>Annuleren:</strong> {COMPANY_RULES.clientCancels.text}
+        </Text>
+      )}
+      {lendingNotice && <Text style={styles.para}>{lendingNotice}</Text>}
 
       <Text style={styles.para}>
         Alles staat klaar in het portaal. Als er nog iets verandert, ziet u dat

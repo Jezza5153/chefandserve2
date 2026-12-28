@@ -3,12 +3,7 @@ import * as React from "react";
 
 import { EmailLayout, styles } from "./_layout";
 
-/**
- * Sent to chef when admin confirms a placement.
- *
- * Until PR-CHEF-5 only the klant got this. Chef closes the loop too —
- * email + in-app notification when their accepted shift goes confirmed.
- */
+/** To the chef when the office confirms the shift. The contact is the person of `onsiteContact`. */
 export function ShiftConfirmedChefEmail({
   chefName,
   clientName,
@@ -17,6 +12,7 @@ export function ShiftConfirmedChefEmail({
   shiftRole,
   clientContactName,
   clientContactPhone,
+  arrivalInPortal,
   placementUrl,
 }: {
   chefName: string;
@@ -26,6 +22,8 @@ export function ShiftConfirmedChefEmail({
   shiftRole: string;
   clientContactName?: string | null;
   clientContactPhone?: string | null;
+  /** There is a text about where to report. It stands on the page of the shift only. */
+  arrivalInPortal?: boolean;
   placementUrl?: string;
 }) {
   const firstName = chefName.split(" ")[0];
@@ -63,6 +61,11 @@ export function ShiftConfirmedChefEmail({
           <Text style={styles.detailRow}>
             <span style={styles.detailLabel}>Telefoon</span>{" "}
             {clientContactPhone}
+          </Text>
+        )}
+        {arrivalInPortal && (
+          <Text style={styles.detailRow}>
+            <span style={styles.detailLabel}>Aankomst</span> Waar je je meldt, staat bij je shift in het portaal.
           </Text>
         )}
       </Section>

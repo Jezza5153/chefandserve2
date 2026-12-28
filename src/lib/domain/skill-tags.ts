@@ -9,7 +9,7 @@
  * Controlled keys (not free text) so matching + the AI can reason over them.
  * The matcher SOFT-scores chef skillTags ∩ client requirement tags — when both
  * sides use this vocabulary the overlap is a real signal; when they don't, it's
- * simply a no-op (never a hard exclude). Labels are Dutch (chef-facing).
+ * simply a no-op (never a hard exclude). Labels are Dutch; `lineIn` says them in English.
  */
 export type SkillTagCategory = "keuken" | "gelegenheid" | "dieet_veiligheid" | "service";
 

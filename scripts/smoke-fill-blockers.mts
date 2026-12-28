@@ -29,7 +29,7 @@ const radius = summarizeFillBlockers([{ ...ok, outOfRadius: true }]);
 assert("out-of-radius phrase", radius[0] === "1 kandidaat buiten reisafstand", radius.join(" | "));
 
 const margin = summarizeFillBlockers([{ ...ok, marginNegative: true }, { ...ok, marginNegative: true }]);
-assert("margin phrase plural", margin[0] === "marge negatief bij 2 kandidaten", margin.join(" | "));
+assert("margin phrase plural", margin[0] === "tariefmarge negatief bij 2 kandidaten", margin.join(" | "));
 
 // Ordering: compliance > klant > radius > margin; one phrase per applicable category.
 const all = summarizeFillBlockers([

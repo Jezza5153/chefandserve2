@@ -4,15 +4,20 @@
  * shows a client picker.
  */
 
-import { asc, eq } from "drizzle-orm";
+import { and, asc, eq, isNull, sql } from "drizzle-orm";
 import Link from "next/link";
 import { redirect } from "next/navigation";
 
+import { TEMPLATE_ANSWERS } from "../../answers";
 import { TemplateForm } from "../TemplateForm";
 import { db } from "@/lib/db/client";
 import { recordAuditFromRequest } from "@/lib/audit";
-import { clients, shiftTemplates } from "@/lib/db/schema";
+import { clients, segmentEnum, shiftTemplates } from "@/lib/db/schema";
+import { SHIFT_ROLE_VALUES } from "@/lib/domain/shifts";
+import { formatSegment, formatShiftRole } from "@/lib/labels";
 import { requirePermission } from "@/lib/permissions";
+import { typedFields } from "@/lib/typed-fields";
+import { answerUrl } from "@/lib/portal-answers";
 
 export const metadata = { title: "Nieuwe template" };
 export const dynamic = "force-dynamic";
@@ -25,44 +30,60 @@ export default async function NewTemplatePage({
   await requirePermission("templates", "write");
   const { clientId } = await searchParams;
 
-  async function createTemplate(formData: FormData) {
+  async function createTemplate(_previous: string | null, formData: FormData): Promise<string> {
     "use server";
     const session = await requirePermission("templates", "write");
-    const cid = String(formData.get("clientId") ?? "");
-    if (!cid) redirect("/admin/business/templates/new");
+    const typed = typedFields(formData);
+    const time = (field: string, label: string) => {
+      const value = typed.text(field);
+      if (!/^([01]\d|2[0-3]):[0-5]\d$/.test(value)) typed.refuse(label, "vul een tijd in, bijvoorbeeld 17:00.");
+      return value;
+    };
+    const roleNeeded = typed.choice("roleNeeded", "Rol", SHIFT_ROLE_VALUES, true);
+    const segment = typed.choice("segment", "Segment", segmentEnum.enumValues);
+    const dayOfWeek = Number(typed.choice("dayOfWeek", "Dag van de week", ["0", "1", "2", "3", "4", "5", "6"], true));
+    const headcount = typed.whole("headcount", "Aantal chefs", 1, 20, true);
+    const startsAtTime = time("startsAtTime", "Starttijd");
+    const endsAtTime = time("endsAtTime", "Eindtijd");
+    const chefRateCents = typed.rate("chefRateEur", "Chef-tarief");
+    const clientRateCents = typed.rate("clientRateEur", "Klant-tarief");
+    const generateHorizonDays = typed.whole("horizonDays", "Horizon", 7, 120, true);
+    const problem = typed.problem();
+    if (problem) return problem;
 
-    const roleNeeded = String(formData.get("roleNeeded") ?? "sous_chef");
-    const segmentRaw = String(formData.get("segment") ?? "");
-    const dayOfWeek = Number(formData.get("dayOfWeek") ?? 5);
-    const startsAtTime = String(formData.get("startsAtTime") ?? "17:00");
-    const endsAtTime = String(formData.get("endsAtTime") ?? "23:00");
+    const cid = typed.text("clientId");
+    const [client] = await db
+      .select({ id: clients.id })
+      .from(clients)
+      .where(and(eq(clients.id, cid), isNull(clients.deletedAt)))
+      .limit(1);
+    if (!client) return "Deze klant bestaat niet (meer).";
+
     // endsNextDay: explicit toggle OR end <= start.
-    const endsNextDay =
-      formData.get("endsNextDay") === "on" || endsAtTime <= startsAtTime;
-    const headcount = Math.max(1, Number(formData.get("headcount") ?? 1));
-    const chefRateEur = formData.get("chefRateEur");
-    const clientRateEur = formData.get("clientRateEur");
-    const horizonDays = Math.min(120, Math.max(7, Number(formData.get("horizonDays") ?? 28)));
-    const notes = String(formData.get("notes") ?? "").trim() || null;
-
+    const endsNextDay = formData.get("endsNextDay") === "on" || endsAtTime <= startsAtTime;
     const [row] = await db
       .insert(shiftTemplates)
       .values({
         clientId: cid,
-        roleNeeded: roleNeeded as never,
-        segment: (segmentRaw || null) as never,
+        roleNeeded: roleNeeded!,
+        segment,
         dayOfWeek,
         startsAtTime,
         endsAtTime,
         endsNextDay,
-        headcount,
-        chefRateCents: chefRateEur ? Math.round(Number(chefRateEur) * 100) : null,
-        clientRateCents: clientRateEur ? Math.round(Number(clientRateEur) * 100) : null,
-        generateHorizonDays: horizonDays,
-        notes,
+        headcount: headcount!,
+        chefRateCents,
+        clientRateCents,
+        generateHorizonDays: generateHorizonDays!,
+        notes: typed.text("notes") || null,
         createdBy: session.user.id,
       })
+      .onConflictDoNothing({
+        target: [shiftTemplates.clientId, shiftTemplates.dayOfWeek, shiftTemplates.startsAtTime, shiftTemplates.roleNeeded],
+        where: sql`${shiftTemplates.active} = true`,
+      })
       .returning({ id: shiftTemplates.id });
+    if (!row) return "Deze vaste shift is er al: dezelfde klant, dag, starttijd en rol. Pauzeer eerst de oude.";
 
     await recordAuditFromRequest({
       userId: session.user.id,
@@ -72,7 +93,7 @@ export default async function NewTemplatePage({
       after: { clientId: cid, roleNeeded, dayOfWeek, startsAtTime, endsAtTime, endsNextDay },
     });
 
-    redirect(`/admin/business/templates/${row.id}?ok=created`);
+    redirect(answerUrl(`/admin/business/templates/${row.id}`, TEMPLATE_ANSWERS, "created"));
   }
 
   // No client chosen → picker.
@@ -80,6 +101,7 @@ export default async function NewTemplatePage({
     const list = await db
       .select({ id: clients.id, companyName: clients.companyName })
       .from(clients)
+      .where(isNull(clients.deletedAt))
       .orderBy(asc(clients.companyName))
       .limit(200);
     return (
@@ -119,7 +141,12 @@ export default async function NewTemplatePage({
         aan binnen de horizon. Locatie wordt overgenomen uit het klantprofiel.
       </p>
       <div className="mt-6">
-        <TemplateForm clientId={client.id} action={createTemplate} />
+        <TemplateForm
+          clientId={client.id}
+          roles={SHIFT_ROLE_VALUES.map((value) => ({ value, label: formatShiftRole(value) }))}
+          segments={segmentEnum.enumValues.map((value) => ({ value, label: formatSegment(value) }))}
+          action={createTemplate}
+        />
       </div>
     </div>
   );

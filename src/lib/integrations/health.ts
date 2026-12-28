@@ -6,10 +6,11 @@
  * 60s in-memory (matches the routeFor() pattern in notifications.ts).
  */
 
-import { and, eq, gt, sql } from "drizzle-orm";
+import { and, desc, eq, gt, sql } from "drizzle-orm";
 
 import { db } from "@/lib/db/client";
 import {
+  backupRuns,
   emailMessages,
   integrationOutbox,
   integrationRuns,
@@ -22,7 +23,7 @@ export type HealthSummary = {
   emailDeliveredLast7d: number;
   /** All email_messages in the last 7d (any status) — the delivery-% denominator. */
   emailTotalLast7d: number;
-  lastBackupAt: Date | null; // null until PR-CHEF-13 lands
+  lastBackupAt: Date | null;
   lastRunPerProvider: Array<{
     provider: string;
     status: string;
@@ -88,13 +89,20 @@ export async function getIntegrationHealth(): Promise<HealthSummary> {
       : ((lastRunsResult as unknown as { rows?: unknown[] }).rows ?? [])
   ) as Array<{ provider: string; status: string; finished_at: Date | null }>;
 
+  const [lastBackup] = await db
+    .select({ at: backupRuns.finishedAt })
+    .from(backupRuns)
+    .where(eq(backupRuns.status, "ok"))
+    .orderBy(desc(backupRuns.startedAt))
+    .limit(1);
+
   cache = {
     outboxPending,
     outboxFailed,
     emailBouncesLast7d,
     emailDeliveredLast7d,
     emailTotalLast7d,
-    lastBackupAt: null, // PR-CHEF-13 will populate from backup_runs
+    lastBackupAt: lastBackup?.at ?? null,
     lastRunPerProvider: lastRuns.map((r) => ({
       provider: r.provider,
       status: r.status,

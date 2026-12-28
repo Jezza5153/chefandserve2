@@ -23,8 +23,8 @@
  * current/near-future roster and treats ended/completed shifts as `done`.
  */
 
+import { amsterdamDayKey, formatDutchDay, formatDutchTime } from "@/lib/dutch-time";
 import {
-  amsterdamDayKey,
   getFillState,
   getShiftHealth,
   getShiftWarnings,
@@ -101,13 +101,7 @@ function toDate(d: Date | string): Date {
 
 /** Amsterdam-local hour (0–23) of an instant. */
 function amsHour(d: Date | string): number {
-  return Number(
-    new Intl.DateTimeFormat("en-GB", {
-      timeZone: "Europe/Amsterdam",
-      hour: "2-digit",
-      hourCycle: "h23",
-    }).format(toDate(d)),
-  );
+  return Number(formatDutchTime(d).slice(0, 2));
 }
 
 /** Time-of-day bucket from the Amsterdam start hour. */
@@ -136,14 +130,7 @@ export function dienstLabel(startsAt: Date | string): string {
 
 /** Amsterdam hour-of-day as a float (13.5 = 13:30). */
 function amsHourFloat(d: Date | string): number {
-  const p = new Intl.DateTimeFormat("en-GB", {
-    timeZone: "Europe/Amsterdam",
-    hour: "2-digit",
-    minute: "2-digit",
-    hourCycle: "h23",
-  }).formatToParts(toDate(d));
-  const h = Number(p.find((x) => x.type === "hour")?.value ?? 0);
-  const m = Number(p.find((x) => x.type === "minute")?.value ?? 0);
+  const [h, m] = formatDutchTime(d).split(":").map(Number);
   return h + m / 60;
 }
 
@@ -300,22 +287,13 @@ function dagdeelBreakdownLabel(byDagdeel: Map<Dagdeel, number>): string {
 
 /* ───────── attention (priority-tiered, self-explaining) ───────── */
 
-function dayLabel(startsAt: Date | string): string {
-  return new Date(`${amsterdamDayKey(startsAt)}T12:00:00Z`).toLocaleDateString("nl-NL", {
-    timeZone: "UTC",
-    weekday: "short",
-    day: "numeric",
-    month: "short",
-  });
-}
-
 /** Human "start over Xu" / "gestart" timing string. */
 function timingLabel(startsAt: Date | string, now: Date): string {
   const h = hoursUntil(startsAt, now);
   if (h < 0) return "gestart";
   if (h < 1) return `start over ${Math.round(h * 60)} min`;
   if (h < 48) return `start over ${Math.round(h)}u`;
-  return dayLabel(startsAt);
+  return formatDutchDay(startsAt);
 }
 
 /**
@@ -430,15 +408,6 @@ export type ChefOverlap = {
   to: string;
 };
 
-function hhmm(d: Date | string): string {
-  return new Intl.DateTimeFormat("nl-NL", {
-    timeZone: "Europe/Amsterdam",
-    hour: "2-digit",
-    minute: "2-digit",
-    hourCycle: "h23",
-  }).format(toDate(d));
-}
-
 /** Detect chefs double-booked on overlapping placements (same day window). */
 export function detectOverlaps(placements: OverlapInput[]): ChefOverlap[] {
   const byChef = new Map<string, OverlapInput[]>();
@@ -457,8 +426,8 @@ export function detectOverlaps(placements: OverlapInput[]): ChefOverlap[] {
         out.push({
           chefId,
           chefName: sorted[i].chefName,
-          from: hhmm(sorted[i].startsAt),
-          to: hhmm(sorted[i - 1].endsAt),
+          from: formatDutchTime(sorted[i].startsAt),
+          to: formatDutchTime(sorted[i - 1].endsAt),
         });
       }
     }

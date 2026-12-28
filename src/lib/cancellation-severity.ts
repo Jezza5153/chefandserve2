@@ -7,8 +7,10 @@
  *
  * Tier 1 (safe)    → > 48 hours
  * Tier 2 (caution) → 24-48 hours
- * Tier 3 (urgent)  → < 24 hours — must call Maarten in addition to portal
+ * Tier 3 (urgent)  → < 24 hours — must call the owner in addition to portal
  */
+
+import { officePhone, site } from "@/lib/site";
 
 export type CancellationTier = "safe" | "caution" | "urgent";
 
@@ -23,12 +25,13 @@ export function tierForShift(startsAt: Date | string): CancellationTier {
   return tierForHoursUntilShift(ms / (1000 * 60 * 60));
 }
 
-// Configurable via NEXT_PUBLIC_MAARTEN_PHONE (this module is imported by the chef-side
-// "use client" CancelShiftSection, so it must be client-readable). Falls back to the
-// canonical number when unset.
-export const MAARTEN_PHONE = process.env.NEXT_PUBLIC_MAARTEN_PHONE ?? "+31612345678";
+/** The number chefs call. Empty when none is known: `urgentCopy` then hides the call button. */
+export const MAARTEN_PHONE: string = officePhone() ?? "";
 
-export function urgentCopy(tier: CancellationTier): {
+export function urgentCopy(
+  tier: CancellationTier,
+  phone: string = MAARTEN_PHONE,
+): {
   warning: string | null;
   showCallCta: boolean;
 } {
@@ -45,6 +48,12 @@ export function urgentCopy(tier: CancellationTier): {
         showCallCta: false,
       };
     case "urgent":
+      if (!phone) {
+        return {
+          warning: `Mail Chef & Serve direct na annuleren (${site.email}) of antwoord op je bevestigingsmail — annuleren via de portal alleen is niet genoeg.`,
+          showCallCta: false,
+        };
+      }
       return {
         warning:
           "Bel Chef & Serve direct na annuleren — annuleren via de portal alleen is niet genoeg.",

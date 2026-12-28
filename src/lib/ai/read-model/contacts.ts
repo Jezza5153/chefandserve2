@@ -1,11 +1,13 @@
 /**
- * Contact-log timeline — when/how Maarten last reached a chef or klant. Reads the
+ * Contact-log timeline — when/how the office last reached a chef or klant. Reads the
  * lightweight `contact_logs` ops log (channel · outcome · note), newest first. Read-only.
+ * Null: no such chef or klant, or removed. The caller checks the right of who asks.
  */
-import { and, desc, eq } from "drizzle-orm";
+import { and, desc, eq, isNull } from "drizzle-orm";
 
 import { db } from "@/lib/db/client";
 import { chefs, clients, contactLogs } from "@/lib/db/schema";
+import { partOf } from "@/lib/domain/part-of-list";
 
 export async function contactTimeline(args: {
   targetType: "chef" | "client";
@@ -14,11 +16,11 @@ export async function contactTimeline(args: {
 }) {
   let name: string | null = null;
   if (args.targetType === "chef") {
-    const [c] = await db.select({ name: chefs.fullName }).from(chefs).where(eq(chefs.id, args.targetId)).limit(1);
+    const [c] = await db.select({ name: chefs.fullName }).from(chefs).where(and(eq(chefs.id, args.targetId), isNull(chefs.deletedAt))).limit(1);
     if (!c) return null;
     name = c.name;
   } else {
-    const [c] = await db.select({ name: clients.companyName }).from(clients).where(eq(clients.id, args.targetId)).limit(1);
+    const [c] = await db.select({ name: clients.companyName }).from(clients).where(and(eq(clients.id, args.targetId), isNull(clients.deletedAt))).limit(1);
     if (!c) return null;
     name = c.name;
   }
@@ -32,8 +34,8 @@ export async function contactTimeline(args: {
     })
     .from(contactLogs)
     .where(and(eq(contactLogs.targetType, args.targetType), eq(contactLogs.targetId, args.targetId)))
-    .orderBy(desc(contactLogs.createdAt))
-    .limit(args.limit);
+    .orderBy(desc(contactLogs.createdAt), contactLogs.id)
+    .limit(args.limit + 1);
 
-  return { target: { type: args.targetType, id: args.targetId, name }, entries };
+  return { target: { type: args.targetType, id: args.targetId, name }, ...partOf(entries, args.limit) };
 }

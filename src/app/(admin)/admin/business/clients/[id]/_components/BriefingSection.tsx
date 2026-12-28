@@ -10,6 +10,8 @@
  * layer — it quotes conflicts, names other klanten and records rates — so a line only
  * becomes chef-visible when a person reads it and says yes. The suggestion lands in the
  * textarea rather than in the database, which keeps the edit before the save.
+ *
+ * What the client wrote about the way in gets the same treatment: next to ours, and never by itself.
  */
 import { useRef } from "react";
 
@@ -28,20 +30,32 @@ const PLAATSHOUDER: Record<BriefingVeld, string> = {
 export function BriefingSection({
   huidig,
   voorstellen,
+  vanKlant,
+  aangepast,
   opslaan,
 }: {
   huidig: Record<BriefingVeld, string | null>;
   voorstellen: BriefingVoorstel[];
+  /** The arrival text of the client. */
+  vanKlant: string | null;
+  /** The day the client changed it, when the briefing was not saved after that. */
+  aangepast: string | null;
   opslaan: (formData: FormData) => Promise<void>;
 }) {
   const ingevuld = VELDEN.filter((v) => huidig[v]?.trim()).length;
+  /** As it compares: a browser sends its own line ends. */
+  const plat = (tekst: string | null) => tekst?.replace(/\r\n?/g, "\n").trim() ?? "";
+  const klantTekst = plat(vanKlant);
+  const onzeTekst = plat(huidig.arrivalInstructions);
   const formRef = useRef<HTMLFormElement>(null);
 
   /** Zet een voorstel in het bijbehorende tekstvak. Opslaan blijft een aparte stap. */
   const overnemen = (veld: BriefingVeld, regel: string) => {
     const veldEl = formRef.current?.elements.namedItem(veld);
     if (veldEl instanceof HTMLTextAreaElement) {
-      veldEl.value = veldEl.value.trim() ? `${veldEl.value.trim()}\n${regel}` : regel;
+      const staat = veldEl.value.trim();
+      // A second press adds nothing: these lines are in the field already.
+      if (!`\n${staat}\n`.includes(`\n${regel}\n`)) veldEl.value = staat ? `${staat}\n${regel}` : regel;
       veldEl.focus();
     }
   };
@@ -62,6 +76,39 @@ export function BriefingSection({
       </p>
 
       <form ref={formRef} action={opslaan} className="mt-5 grid gap-5 lg:grid-cols-2">
+        {klantTekst ? (
+          <div className="min-w-0 rounded-lg border border-ink-200 bg-bg-gray/40 p-4 lg:col-span-2">
+            <p className="font-ui text-[10px] uppercase tracking-[0.18em] text-ink-500">Aankomst volgens de klant</p>
+            <p className="mt-2 whitespace-pre-line break-words text-sm text-ink-800">{klantTekst}</p>
+            {klantTekst === onzeTekst ? (
+              <p className="mt-2 text-xs text-ink-500">De chef ziet deze tekst ook.</p>
+            ) : (
+              <>
+                <p className={`mt-2 text-xs ${aangepast ? "font-medium text-amber-800" : "text-ink-600"}`}>
+                  {aangepast ? `De klant heeft dit aangepast op ${aangepast}. ` : null}
+                  {onzeTekst
+                    ? "Dit is anders dan de tekst van kantoor, en alleen die ziet de chef."
+                    : "De chef ziet nog niets over de aankomst."}
+                </p>
+                <p className="mt-1 text-xs text-ink-500">
+                  Overnemen zet dit in het veld hieronder, onder wat er al staat. Haal daar weg wat niet meer klopt of
+                  wat de chef niet hoeft te weten, zoals een prijs of een toegangscode.
+                </p>
+                <button
+                  type="button"
+                  className="mt-1.5 font-ui text-[10px] uppercase tracking-wider text-burgundy hover:underline"
+                  onClick={() => overnemen("arrivalInstructions", klantTekst)}
+                >
+                  Overnemen ↓
+                </button>
+              </>
+            )}
+          </div>
+        ) : aangepast && onzeTekst ? (
+          <p className="text-sm font-medium text-amber-800 lg:col-span-2">
+            De klant heeft de eigen tekst over de aankomst weggehaald op {aangepast}. Klopt de tekst van kantoor nog?
+          </p>
+        ) : null}
         <div className="space-y-4">
           {VELDEN.map((veld) => (
             <label key={veld} className="block">

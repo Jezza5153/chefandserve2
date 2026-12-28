@@ -10,6 +10,7 @@ import {
   Text,
 } from "@react-email/components";
 import * as React from "react";
+import { amsterdamDayKey } from "@/lib/dutch-time";
 
 /**
  * Magic-link sign-in email (Chef & Serve brand).
@@ -71,7 +72,7 @@ export function MagicLinkEmail({
               Heeft u deze link niet aangevraagd? Dan kunt u deze mail negeren.
             </Text>
             <Text style={footerText}>
-              © {new Date().getFullYear()} {host} · Closed-system operations
+              © {amsterdamDayKey(new Date()).slice(0, 4)} {host} · Closed-system operations
             </Text>
           </Section>
         </Container>

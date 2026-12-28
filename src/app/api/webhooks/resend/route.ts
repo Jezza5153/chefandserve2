@@ -13,10 +13,11 @@
  */
 
 import { createHmac, timingSafeEqual } from "node:crypto";
+import { and, eq } from "drizzle-orm";
 import { NextResponse } from "next/server";
 
 import { db } from "@/lib/db/client";
-import { errorLog } from "@/lib/db/schema";
+import { emailMessages, errorLog } from "@/lib/db/schema";
 import { recordEmailEventFromWebhook } from "@/lib/integrations";
 
 export const runtime = "nodejs";
@@ -111,6 +112,13 @@ export async function POST(req: Request) {
   } catch {
     return NextResponse.json({ ok: false, error: "bad_json" }, { status: 400 });
   }
+
+  // A mail that went to the test mailbox does arrive there. The person it was for got nothing.
+  const diverted = await db.$count(
+    emailMessages,
+    and(eq(emailMessages.providerMessageId, payload.data?.email_id ?? ""), eq(emailMessages.status, "suppressed")),
+  );
+  if (diverted) return NextResponse.json({ ok: true });
 
   const result = await recordEmailEventFromWebhook(payload);
   return NextResponse.json({ ok: result.ok });

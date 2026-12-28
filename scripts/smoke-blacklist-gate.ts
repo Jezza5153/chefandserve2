@@ -11,6 +11,8 @@
  * Refuses to run against prod. Creates its own rows, cleans them up (also on
  * failure). Flags are forced in-process BEFORE the env module parses.
  */
+import "./lib/test-db.mjs";
+
 process.env.KLANT_BLACKLIST_GATE_ENABLED = "true";
 process.env.EMERGENCY_CLAIM_ENABLED = "true";
 process.env.CHEF_OPEN_SHIFTS_ENABLED = "true";

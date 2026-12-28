@@ -65,10 +65,11 @@ export function getChefCandidateBadges(s: CandidateSignals): Badge[] {
 export function getChefCandidateWarnings(s: CandidateSignals): string[] {
   const w: string[] = [];
   if (!s.availability || s.availability === "unknown") w.push("beschikbaarheid onbekend");
-  if (!(typeof s.rateCents === "number" && s.rateCents > 0)) w.push("geen tarief");
-  if (s.completeness && s.completeness.missingCritical.length > 0) {
-    w.push(`mist: ${s.completeness.missingCritical.join(", ")}`);
-  }
+  const noRate = !(typeof s.rateCents === "number" && s.rateCents > 0);
+  if (noRate) w.push("geen tarief");
+  // The rate has its own line, so it is not said twice.
+  const missing = (s.completeness?.missingCritical ?? []).filter((item) => !(noRate && item === "tarief"));
+  if (missing.length > 0) w.push(`mist: ${missing.join(", ")}`);
   return w;
 }
 
@@ -130,11 +131,11 @@ export function getChefMatchExplanation(s: CandidateSignals): MatchExplanation {
   if ((s.workedHereCount ?? 0) > 0) reasons.push(`eerder hier (${s.workedHereCount}×)`);
   if (s.availability === "available") reasons.push("beschikbaar");
   if (typeof s.distanceKm === "number" && s.distanceKm <= 15) reasons.push(`dichtbij (${s.distanceKm} km)`);
-  if (s.marginTone === "ok") reasons.push("gezonde marge");
+  if (s.marginTone === "ok") reasons.push("goede tariefmarge");
 
   const warnings = getChefCandidateWarnings(s);
-  if (s.marginTone === "negative") warnings.push("negatieve marge");
-  else if (s.marginTone === "low") warnings.push("lage marge");
+  if (s.marginTone === "negative") warnings.push("negatieve tariefmarge");
+  else if (s.marginTone === "low") warnings.push("lage tariefmarge");
   if (typeof s.distanceKm === "number" && s.distanceKm > 40) warnings.push(`ver weg (${s.distanceKm} km)`);
   if (s.isBlocked) warnings.push("door klant geblokkeerd");
 
@@ -178,7 +179,7 @@ export function getRankGapReasons(top: CandidateSignals, other: CandidateSignals
     other.marginTone &&
     marginRank[other.marginTone] < marginRank[top.marginTone]
   ) {
-    gap.push("lagere marge dan nr 1");
+    gap.push("lagere tariefmarge dan nr 1");
   }
 
   const tm = top.matchScore ?? 0;

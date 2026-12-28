@@ -13,7 +13,9 @@ import { and, eq, inArray } from "drizzle-orm";
 
 import { db } from "@/lib/db/client";
 import { chefs, clients, placements, shiftArrivalChecks, shiftHours, shiftSignals, shifts } from "@/lib/db/schema";
-import { formatShiftRole } from "@/lib/labels";
+import { formatDutchDateTime } from "@/lib/dutch-time";
+import { humanStatus } from "@/lib/hours-labels";
+import { formatPlacementStatus, formatShiftRole } from "@/lib/labels";
 import { requirePermission } from "@/lib/permissions";
 
 export const metadata = { title: "Dispuut — was de chef aanwezig?" };
@@ -37,14 +39,19 @@ const ARRIVAL_LABEL: Record<string, string> = {
   stopped: "Aankomstcontrole gestopt",
 };
 
-const dt = (d: Date) =>
-  new Intl.DateTimeFormat("nl-NL", {
-    timeZone: "Europe/Amsterdam",
-    day: "numeric",
-    month: "short",
-    hour: "2-digit",
-    minute: "2-digit",
-  }).format(d);
+/** What the chef only says when standing there. "Onderweg" is not one of them. */
+const SAYS_THERE = ["al_op_locatie", "kan_niet_starten"];
+
+/** What we know about the arrival, and whether that is a sign that the chef was there. */
+function arrival(check: { status: string; nearbyConfirmedAt: Date | null } | undefined, kinds: string[]) {
+  // The check stops later, and then the confirmation of the arrival still counts.
+  if (check?.status === "nearby" || check?.nearbyConfirmedAt) return { ok: true, value: ARRIVAL_LABEL.nearby! };
+  if (kinds.some((kind) => SAYS_THERE.includes(kind))) return { ok: true, value: "Chef gaf zelf door er te zijn" };
+  if (kinds.includes("onderweg")) return { ok: false, value: "Chef gaf alleen door onderweg te zijn" };
+  return { ok: false, value: check ? (ARRIVAL_LABEL[check.status] ?? check.status) : "Geen signaal ontvangen" };
+}
+
+const dt = (d: Date) => formatDutchDateTime(d, { day: "numeric", month: "short" });
 
 export default async function ShiftDisputePage({ params }: { params: Promise<{ id: string }> }) {
   await requirePermission("cockpit", "read");
@@ -72,7 +79,8 @@ export default async function ShiftDisputePage({ params }: { params: Promise<{ i
         eq(placements.shiftId, shiftId),
         inArray(placements.status, ["accepted", "confirmed", "completed", "no_show"]),
       ),
-    );
+    )
+    .orderBy(chefs.fullName, placements.id);
 
   const placementIds = pls.map((p) => p.placementId);
   const chefIds = pls.map((p) => p.chefId);
@@ -123,21 +131,19 @@ export default async function ShiftDisputePage({ params }: { params: Promise<{ i
             const sig = signals.filter((s) => s.placementId === p.placementId);
             const arr = arrivals.find((a) => a.chefId === p.chefId);
             const hrs = hours.find((h) => h.placementId === p.placementId);
-            const arrivedSignal =
-              arr?.status === "nearby" || sig.some((s) => s.kind === "al_op_locatie" || s.kind === "onderweg");
+            const arrived = arrival(arr, sig.map((s) => s.kind));
             const hoursSubmitted = !!hrs?.submittedAt;
             return (
               <section key={p.placementId} className="rounded-lg border border-ink-200 bg-white p-5">
                 <div className="flex flex-wrap items-baseline justify-between gap-2">
                   <p className="font-serif text-lg text-ink-900">{p.chefName}</p>
-                  <span className="font-ui text-[10px] uppercase tracking-[0.15em] text-ink-500">{p.status}</span>
+                  <span className="font-ui text-[10px] uppercase tracking-[0.15em] text-ink-500">{formatPlacementStatus(p.status)}</span>
                 </div>
 
                 <div className="mt-3 grid gap-2 sm:grid-cols-2">
-                  <Fact label="Aankomstsignaal" ok={arrivedSignal}
-                    value={arr ? ARRIVAL_LABEL[arr.status] ?? arr.status : arrivedSignal ? "Chef gaf zelf door" : "Geen signaal ontvangen"} />
+                  <Fact label="Aankomstsignaal" ok={arrived.ok} value={arrived.value} />
                   <Fact label="Uren ingediend (clock-out)" ok={hoursSubmitted}
-                    value={hoursSubmitted ? `Ja · ${hrs?.submittedAt ? dt(hrs.submittedAt) : ""}` : `Nee${hrs ? ` (status: ${hrs.status})` : ""}`} />
+                    value={hoursSubmitted ? `Ja · ${hrs?.submittedAt ? dt(hrs.submittedAt) : ""}` : `Nee${hrs ? ` (status: ${humanStatus(hrs.status)})` : ""}`} />
                 </div>
 
                 {sig.length > 0 ? (

@@ -7,7 +7,8 @@
 import { z } from "zod";
 
 import { cvProfilingEnabled } from "@/lib/ai/config";
-import { extractChefProfileFromCv } from "@/lib/ai/read-model/chef-cv-extract";
+import { countFailedCv, extractChefProfileFromCv } from "@/lib/ai/read-model/chef-cv-extract";
+import { chefIdField } from "@/lib/ai/tools/fields";
 import { defineTool } from "@/lib/ai/tools/registry";
 import {
   chefWorkSummary,
@@ -21,17 +22,17 @@ import {
   listPendingSuggestions,
   writeCvSuggestions,
 } from "@/lib/domain/profile-suggestions";
-import { createProfileDataRequest } from "@/lib/domain/profile-data-requests";
+import { createProfileDataRequest, DATA_FIELDS, FIELD_LABELS } from "@/lib/domain/profile-data-requests";
 import { getLegacyChefProfile } from "@/lib/domain/chef-legacy-profile";
 
 export const chefsWorkSummary = defineTool({
   name: "chefs.work_summary",
   title: "Trackrecord van een chef",
   description:
-    "Het werkelijke trackrecord van één chef: gewerkte uren, afgeronde + komende diensten, betrouwbaarheid (voorgesteld/geaccepteerd/afgewezen/geannuleerd/no-show), gemiddelde beoordeling, en bij welke klanten, segmenten en kantypes hij het meest werkt. Alleen echte cijfers (nooit verzonnen). Gebruik chefs.find voor het chefId.",
+    "Het trackrecord van één chef in cijfers: gewerkte uren, afgeronde en komende diensten, betrouwbaarheid (voorgesteld, geaccepteerd, afgewezen, geannuleerd, no-show), gemiddelde beoordeling, en bij welke klanten en segmenten hij het meest werkt. De uren uit het oude systeem staan er apart bij. Voor 'hoeveel uur werkte chef X / is hij betrouwbaar'. Niet voor wat er over hem genoteerd is (chefs.dossier), wat klanten schreven (chefs.feedback) of hoe hij zich de laatste weken ontwikkelt (chefs.trends).",
   risk: "read",
   permission: { resource: "chefs", action: "read" },
-  input: z.object({ chefId: z.string().min(1, "chefId is verplicht") }),
+  input: z.object({ chefId: chefIdField }),
   run: async (input) => {
     const data = await chefWorkSummary(input.chefId);
     if (!data) throw new Error("deze chef bestaat niet (meer)");
@@ -54,10 +55,10 @@ export const chefsFeedback = defineTool({
   name: "chefs.feedback",
   title: "Beoordelingen van een chef",
   description:
-    "De beoordelingen die klanten aan één chef gaven: sterren, tags en eventuele opmerkingen (de meest recente) plus de meest voorkomende tags. Intern — alleen jij ziet dit (ratings zijn intern in V1). Gebruik chefs.find voor het chefId.",
+    "De beoordelingen die klanten aan één chef gaven: sterren, tags en opmerkingen (de meest recente), plus de tags die het vaakst terugkomen. Voor 'wat zeggen klanten over chef X'. Intern: niet doorgeven aan een chef of klant. Niet voor kwaliteit over alle chefs heen (ratings.trends).",
   risk: "read",
   permission: { resource: "chefs", action: "read" },
-  input: z.object({ chefId: z.string().min(1, "chefId is verplicht") }),
+  input: z.object({ chefId: chefIdField }),
   run: async (input) => {
     const data = await chefFeedback(input.chefId);
     if (!data) throw new Error("deze chef bestaat niet (meer)");
@@ -73,12 +74,12 @@ export const chefsFeedback = defineTool({
 
 export const chefsTrends = defineTool({
   name: "chefs.trends",
-  title: "Trend & churn-risico van een chef",
+  title: "Hoe een chef zich ontwikkelt",
   description:
-    "Hoe een chef zich de laatste weken ontwikkelt: churn-risico (geen/laag/let-op/verhoogd) met concrete redenen, dagen sinds laatst gewerkt, acceptatiegraad + gemiddelde beoordeling (28d), en week-op-week verandering in uren/marge/diensten. Deterministisch en uitlegbaar — nooit een verzonnen score. Gebruik chefs.find voor het chefId.",
+    "Hoe één chef zich de laatste weken ontwikkelt: kans op afhaken (geen, laag, let op, verhoogd) met de redenen, dagen sinds hij voor het laatst werkte, acceptatiegraad en beoordeling over 28 dagen, en het verschil van de laatste 7 dagen met de 7 dagen ervoor in uren, tariefmarge en diensten. Voor 'dreigt chef X af te haken / hoe ontwikkelt hij zich'. Niet voor de lijst van alle stilgevallen chefs (chefs.at_risk) of het totaal van zijn werk (chefs.work_summary).",
   risk: "read",
   permission: { resource: "chefs", action: "read" },
-  input: z.object({ chefId: z.string().min(1, "chefId is verplicht") }),
+  input: z.object({ chefId: chefIdField }),
   run: async (input) => {
     const data = await chefTrends(input.chefId);
     if (!data) throw new Error("deze chef bestaat niet (meer)");
@@ -101,10 +102,10 @@ export const chefsProfileCompleteness = defineTool({
   name: "chefs.profile_completeness",
   title: "Profielvolledigheid van een chef",
   description:
-    "Hoe compleet een chef-profiel is: score (0-100) + label (compleet/bruikbaar/mist data/onbruikbaar) + welke kritieke en optionele velden ontbreken (vakniveau, stad, tarief, contact, segmenten, ervaring, ...). Handig om te zien waarom een chef nog niet goed te matchen of voor te stellen is. Gebruik chefs.find voor het chefId.",
+    "Hoe compleet het profiel van één chef is om hem te kunnen voorstellen: een score van 0 tot 100 en welke velden ontbreken (vakniveau, stad, tarief, contact, segmenten, ervaring). Voor 'waarom kan ik chef X nog niet goed voorstellen / wat mist zijn profiel'. Niet voor de verplichte gegevens om te werken en betaald te worden, zoals BSN, IBAN en ID (onboarding.missing).",
   risk: "read",
   permission: { resource: "chefs", action: "read" },
-  input: z.object({ chefId: z.string().min(1, "chefId is verplicht") }),
+  input: z.object({ chefId: chefIdField }),
   run: async (input) => {
     const data = await chefProfileCompleteness(input.chefId);
     if (!data) throw new Error("deze chef bestaat niet (meer)");
@@ -117,12 +118,15 @@ export const chefsEnrichFromCv = defineTool({
   name: "chefs.enrich_from_cv",
   title: "Profiel verrijken uit CV",
   description:
-    "Leest het door de chef geüploade CV en stelt gestructureerde profielverbeteringen voor (vakniveau, segmenten, specialiteiten, talen, ervaring) die JIJ daarna nakijkt en goedkeurt op de chef-pagina. Voert NIETS automatisch door en mailt niemand. Gebruik chefs.find voor het chefId.",
+    "Leest het CV dat een chef heeft geüpload en zet voorstellen klaar voor zijn profiel (vakniveau, segmenten, specialiteiten, talen, ervaring). Iemand van kantoor kijkt ze na op de chefpagina: er verandert niets vanzelf en niemand krijgt een mail. Voor 'vul het profiel van chef X aan op basis van zijn CV'. Niet om te zien welke voorstellen al klaarstaan (chefs.pending_cv_suggestions) of om de chef zelf iets te vragen (chefs.request_profile_data).",
   // 'self': writes only internal staging rows for review — no third-party send,
   // no money, no chef-visible change. Nothing is applied until the owner accepts.
   risk: "self",
   permission: { resource: "chefs", action: "write" },
-  input: z.object({ chefId: z.string().min(1, "chefId is verplicht") }),
+  input: z.object({
+    chefId: chefIdField,
+    again: z.boolean().optional().describe("Alleen true als de gebruiker een CV dat al gelezen is nog eens wil laten lezen"),
+  }),
   run: async (input, ctx) => {
     if (!cvProfilingEnabled()) {
       return {
@@ -130,18 +134,16 @@ export const chefsEnrichFromCv = defineTool({
         summary: "CV-profielverrijking staat nog uit (CV_AI_PROFILING_ENABLED).",
       };
     }
-    const extract = await extractChefProfileFromCv(input.chefId);
-    if (!extract) {
-      return {
-        data: { cvFound: false },
-        summary: "Geen leesbaar CV gevonden voor deze chef (of het model staat uit).",
-      };
+    const extract = await extractChefProfileFromCv(input.chefId, { again: input.again });
+    if (!extract.ok) {
+      if (extract.reason === "failed") throw new Error(extract.message);
+      return { data: { gelezen: false }, summary: extract.message };
     }
-    const { written, diffs } = await writeCvSuggestions(
-      input.chefId,
-      extract,
-      ctx.actor.requestedByUserId,
-    );
+    const { written, diffs } = await writeCvSuggestions(input.chefId, extract, ctx.actor.requestedByUserId).catch(async (err: unknown) => {
+      // The answer was paid for and is lost, so this was a try too.
+      await countFailedCv(input.chefId, extract.documentId);
+      throw err;
+    });
     if (written === 0) {
       return {
         data: { written: 0, confidence: extract.confidence },
@@ -158,12 +160,12 @@ export const chefsEnrichFromCv = defineTool({
 
 export const chefsReachability = defineTool({
   name: "chefs.reachability",
-  title: "Bereikbaarheid van een chef",
+  title: "Of een chef te bereiken is via WhatsApp of push",
   description:
-    "Hoe je een chef kunt bereiken: in-app (bel), web push, WhatsApp (door de owner aan/uit gezet) en e-mail — als booleans. Voor 'kan ik chef X via WhatsApp of push bereiken?'. Read-only; geeft géén telefoonnummer of e-mailadres terug. Gebruik chefs.find voor het chefId.",
+    "Langs welke wegen één chef te bereiken is: in de app, met een pushbericht, via WhatsApp en per e-mail, elk ja of nee. Voor 'kan ik chef X via WhatsApp of push bereiken'. Geeft geen telefoonnummer of e-mailadres. Niet voor wanneer we hem voor het laatst spraken (contacts.timeline).",
   risk: "read",
   permission: { resource: "chefs", action: "read" },
-  input: z.object({ chefId: z.string().min(1, "chefId is verplicht") }),
+  input: z.object({ chefId: chefIdField }),
   run: async (input) => {
     const r = await chefReachability(input.chefId);
     if (!r) throw new Error("deze chef bestaat niet (meer)");
@@ -179,20 +181,21 @@ export const chefsPendingCvSuggestions = defineTool({
   name: "chefs.pending_cv_suggestions",
   title: "Openstaande CV-profielsuggesties",
   description:
-    "De openstaande AI-profielsuggesties uit de CV van een chef (vakniveau/segmenten/specialiteiten/talen/ervaring) die nog op jouw review wachten. Voor 'welke CV-voorstellen wachten nog voor chef X?'. Read-only — goedkeuren of negeren doe je op de chef-pagina. Gebruik chefs.find voor het chefId.",
+    "De voorstellen uit het CV van één chef die nog op een beslissing wachten (vakniveau, segmenten, specialiteiten, talen, ervaring). Er is nog niets van overgenomen. Voor 'welke CV-voorstellen wachten nog voor chef X'. Niet om een CV te laten lezen (chefs.enrich_from_cv) en niet voor wijzigingen die de chef zelf aanvroeg (chefs.list_profile_changes).",
   risk: "read",
   permission: { resource: "chefs", action: "read" },
-  input: z.object({ chefId: z.string().min(1, "chefId is verplicht") }),
+  input: z.object({ chefId: chefIdField }),
   run: async (input) => {
     const list = await listPendingSuggestions(input.chefId);
     const summary =
       list.length === 0
         ? "Geen openstaande CV-suggesties voor deze chef."
-        : `${list.length} openstaande suggestie(s): ${list.map((s) => SUGGESTION_FIELD_LABEL[s.field] ?? s.field).join(", ")}. Keur goed op de chef-pagina.`;
+        : `${list.length} openstaande suggestie(s): ${list.map((s) => SUGGESTION_FIELD_LABEL[s.field] ?? s.field).join(", ")}. Er is nog niets van overgenomen.`;
     return {
       data: {
         count: list.length,
         suggestions: list.map((s) => ({
+          suggestionId: s.id,
           veld: SUGGESTION_FIELD_LABEL[s.field] ?? s.field,
           voorstel: s.proposedValue,
           vertrouwen: s.confidence,
@@ -203,20 +206,27 @@ export const chefsPendingCvSuggestions = defineTool({
   },
 });
 
+const fieldNames = (fields: string[]) => fields.map((field) => FIELD_LABELS[field]).join(", ");
+
 export const chefsRequestProfileData = defineTool({
   name: "chefs.request_profile_data",
   title: "Ontbrekende chef-gegevens opvragen",
   description:
-    "Vraagt een chef per e-mail (of WhatsApp) om specifieke ontbrekende gegevens aan te vullen (bijv. BSN, IBAN, ID-kopie, dienstverband). Pairt met chefs.profile_completeness — gebruik dat eerst om te zien wat mist, en noem dan precies welke velden je opvraagt. De chef krijgt een portaal-link. Bevestiging vereist.",
+    "Vraagt één chef om gegevens aan te vullen die jij kiest. Met channel 'email' krijgt de chef een mail met die lijst en een link naar zijn eigen pagina, achter de login: dat kan alleen als hij al kan inloggen. Met 'whatsapp' gaat er niets uit: het verzoek wordt alleen genoteerd en iemand van kantoor appt zelf. Kijk eerst met chefs.profile_completeness of onboarding.missing wat er mist en noem precies die velden. Niet om in één keer alles te vragen wat verplicht is en nog mist (onboarding.request_missing).",
   risk: "outbound",
   permission: { resource: "chefs", action: "write" },
   input: z.object({
-    chefId: z.string().min(1, "chefId is verplicht"),
-    fields: z.array(z.string().min(1)).min(1, "geef minstens één veld op dat je opvraagt"),
-    channel: z.enum(["email", "whatsapp"]).optional(),
+    chefId: chefIdField,
+    fields: z
+      .array(z.enum(DATA_FIELDS))
+      .min(1, "geef minstens één veld op dat je opvraagt")
+      .describe("De gegevens die de chef moet aanvullen, met de namen die de twee lees-tools geven"),
+    channel: z.enum(["email", "whatsapp"]).optional().describe("email = de chef krijgt een mail, whatsapp = alleen genoteerd. Standaard email"),
   }),
   describeAction: (input) =>
-    `Chef ${input.chefId} per ${input.channel ?? "e-mail"} vragen om aan te vullen: ${input.fields.join(", ")}.`,
+    input.channel === "whatsapp"
+      ? `Noteren dat chef ${input.chefId} dit moet aanvullen: ${fieldNames(input.fields)}. Er gaat niets naar de chef.`
+      : `Chef ${input.chefId} per e-mail vragen om aan te vullen: ${fieldNames(input.fields)}.`,
   run: async (input, ctx) => {
     const res = await createProfileDataRequest({
       chefId: input.chefId,
@@ -224,10 +234,13 @@ export const chefsRequestProfileData = defineTool({
       channel: input.channel ?? "email",
       createdBy: ctx.actor.requestedByUserId,
     });
-    if (!res.ok) throw new Error(res.error ?? "kon het verzoek niet versturen");
+    if (!res.ok) throw new Error(res.error);
     return {
-      data: { id: res.id, fields: input.fields },
-      summary: `Verzoek verstuurd — de chef is gevraagd om ${input.fields.length} ontbrekend(e) veld(en) aan te vullen.`,
+      data: { id: res.id, fields: res.fields },
+      summary:
+        input.channel === "whatsapp"
+          ? "Het verzoek is genoteerd. Er is niets verstuurd: app de chef zelf."
+          : `Verzoek verstuurd — de chef is gevraagd om dit aan te vullen: ${fieldNames(res.fields)}.`,
     };
   },
 });

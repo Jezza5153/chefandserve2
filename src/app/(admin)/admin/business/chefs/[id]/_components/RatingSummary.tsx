@@ -1,5 +1,5 @@
 import { DetailSection } from "@/components/ui/DetailShell";
-import { RATING_TAG_LABELS, type RatingTag } from "@/lib/rating-tags";
+import { CHEF_AVERAGE_MIN_COUNT, RATING_TAG_LABELS, type RatingTag } from "@/lib/rating-tags";
 import { getChefAverageForAdmin } from "@/lib/domain/ratings";
 
 /**
@@ -30,9 +30,9 @@ export function RatingSummary({
             </span>{" "}
             gemiddeld · {rating.ratingCount} feedback
             {rating.ratingCount === 1 ? "" : "s"}
-            {rating.ratingCount < 5 ? (
+            {rating.ratingCount < CHEF_AVERAGE_MIN_COUNT ? (
               <span className="ml-2 text-xs text-ink-500">
-                (chef ziet eigen gemiddelde pas vanaf 5)
+                (chef ziet eigen gemiddelde pas vanaf {CHEF_AVERAGE_MIN_COUNT})
               </span>
             ) : null}
           </p>

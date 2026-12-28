@@ -17,6 +17,7 @@ import { and, eq, inArray, isNull } from "drizzle-orm";
 import { NextResponse } from "next/server";
 
 import { auth } from "@/lib/auth";
+import { consentMissing } from "@/lib/consent";
 import { db } from "@/lib/db/client";
 import {
   chefDocuments,
@@ -25,6 +26,7 @@ import {
   placements,
   shifts,
 } from "@/lib/db/schema";
+import { logDownload } from "@/lib/download-log";
 import { getDownloadUrl, r2IsConfigured } from "@/lib/r2";
 import { hasPermission } from "@/lib/permissions";
 
@@ -38,6 +40,7 @@ export async function GET(
   if (!session?.user?.id) {
     return new NextResponse("Unauthorized", { status: 401 });
   }
+  if (await consentMissing(session.user)) return new NextResponse("Forbidden", { status: 403 });
   if (!r2IsConfigured()) {
     return new NextResponse("Not Found", { status: 404 });
   }
@@ -119,6 +122,13 @@ export async function GET(
     return new NextResponse("Forbidden", { status: 403 });
   }
 
+  await logDownload({
+    userId: session.user.id,
+    resource: "chef_documents",
+    resourceId: id,
+    details: { chefId: doc.chefId, type: doc.type },
+    oncePerDay: true,
+  });
   const url = await getDownloadUrl(doc.r2Key);
   return NextResponse.redirect(url, 302);
 }

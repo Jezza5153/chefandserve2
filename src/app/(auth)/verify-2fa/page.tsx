@@ -19,12 +19,14 @@ import { cookies, headers } from "next/headers";
 import { redirect } from "next/navigation";
 import { eq } from "drizzle-orm";
 
+import { CallOffice } from "@/components/CallOffice";
 import { auth } from "@/lib/auth";
+import { checkLoginLimit } from "@/lib/auth-guard";
 import { db } from "@/lib/db/client";
 import { recordAuditFromRequest } from "@/lib/audit";
 import { users } from "@/lib/db/schema";
-import { checkRateLimit } from "@/lib/rate-limit";
 import { verifyAndConsume } from "@/lib/recovery-codes";
+import { safeNextPath } from "@/lib/safe-next";
 import { buildCookieValue, TWOFA_COOKIE_NAME } from "@/lib/totp-cookie";
 import { decryptSecret, verifyCode } from "@/lib/totp";
 
@@ -37,14 +39,14 @@ async function submit(formData: FormData) {
   if (!session?.user?.id) redirect("/login");
 
   const raw = String(formData.get("code") ?? "").trim();
-  const next = sanitizeNext(String(formData.get("next") ?? ""));
+  const next = safeNextPath(formData.get("next"), "/admin");
 
   if (!raw) {
     redirect(`/verify-2fa?error=missing-code&next=${encodeURIComponent(next)}`);
   }
 
   // Rate-limit attempts per user.
-  const gate = await checkRateLimit("totp_verify", session.user.id);
+  const gate = await checkLoginLimit("totp_verify", session.user.id);
   if (!gate.ok) {
     await recordAuditFromRequest({
       userId: session.user.id,
@@ -69,7 +71,7 @@ async function submit(formData: FormData) {
 
   if (!u?.totpEnabled || !u.totpSecretEncrypted) {
     // Shouldn't happen — middleware wouldn't have sent us here. Bypass.
-    redirect(next || "/admin");
+    redirect(next);
   }
 
   // Try TOTP first; fall through to recovery code on miss.
@@ -129,13 +131,7 @@ async function submit(formData: FormData) {
     after: { factorType },
   });
 
-  redirect(next || "/admin");
-}
-
-function sanitizeNext(input: string): string {
-  // Only allow same-origin paths; block protocol-relative URLs.
-  if (input.startsWith("/") && !input.startsWith("//")) return input;
-  return "/admin";
+  redirect(next);
 }
 
 export default async function Verify2FAPage({
@@ -152,7 +148,7 @@ export default async function Verify2FAPage({
   // with the action's ip-derivation pattern when we extend in S2C.
   void (await headers());
 
-  const next = sanitizeNext(params.next ?? "");
+  const next = safeNextPath(params.next, "/admin");
 
   const errorMsg =
     params.error === "wrong-code"
@@ -164,12 +160,12 @@ export default async function Verify2FAPage({
           : null;
 
   return (
-    <div className="mx-auto w-full max-w-md rounded-lg border border-burgundy/15 bg-white p-8 md:p-10">
+    <div className="mx-auto w-full max-w-md rounded-lg border border-burgundy/15 bg-white p-6 sm:p-8 md:p-10">
       <p className="font-ui text-[11px] uppercase tracking-[0.18em] text-burgundy">
         Bevestig je code
       </p>
-      <h1 className="mt-3 font-serif text-3xl text-ink-900 md:text-4xl">
-        Twee-factor authenticatie
+      <h1 className="mt-3 hyphens-auto break-words font-serif text-2xl text-ink-900 sm:text-3xl md:text-4xl">
+        Twee-factor authen&shy;ticatie
       </h1>
       <p className="mt-4 text-sm leading-relaxed text-ink-700">
         Je bent ingelogd — dit is de laatste stap. Voer de 6-cijferige code uit je
@@ -204,11 +200,15 @@ export default async function Verify2FAPage({
 
         <button
           type="submit"
-          className="w-full rounded-full bg-burgundy px-6 py-3 font-ui text-[11px] font-medium uppercase tracking-[0.18em] text-white transition-colors hover:bg-burgundy-900"
+          className="min-h-11 w-full rounded-full bg-burgundy px-6 py-3 font-ui text-[11px] font-medium uppercase tracking-[0.18em] text-white transition-colors hover:bg-burgundy-900"
         >
           Bevestig
         </button>
       </form>
+
+      <p className="mt-6 text-sm text-ink-700">
+        Lukt het niet? <CallOffice />
+      </p>
     </div>
   );
 }

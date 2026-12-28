@@ -6,15 +6,19 @@ import { revalidatePath } from "next/cache";
 
 import { SignOutLink } from "@/app/(admin)/_components/SignOutLink";
 import { AssistantWidget } from "@/components/ai/AssistantWidget";
+import { CallOffice } from "@/components/CallOffice";
+import { ClientNav } from "@/components/client/ClientNav";
 import { ConsentGate } from "@/components/ConsentGate";
 import { ImpersonationBanner } from "@/components/admin/ImpersonationBanner";
 import { NotificationBell } from "@/components/NotificationBell";
-import { aiEnabled } from "@/lib/ai/config";
+import { assistantReady } from "@/lib/ai/read-model/assistant-ready";
 import { hasCurrentConsent, isConsentEnforced, recordConsent } from "@/lib/consent";
+import { clientIdOf, hoursToSign } from "@/lib/domain/client-shifts";
+import { env } from "@/lib/env";
 import { requireAuth } from "@/lib/permissions";
 
 export const metadata: Metadata = {
-  title: { default: "Klant-portal", template: "%s · Chef & Serve" },
+  title: { default: "Klantportaal", template: "%s · Chef & Serve" },
   robots: { index: false, follow: false },
 };
 
@@ -47,6 +51,13 @@ export default async function ClientLayout({
     kind: "client",
   });
 
+  const showAssistant = await assistantReady(["client"]);
+
+  const newMenu = env.CLIENT_PORTAL_NEW_ENABLED === "true";
+  const clientId = newMenu ? await clientIdOf(session.user.id) : null;
+  const toSign = clientId ? (await hoursToSign(clientId)).length : 0;
+
+  /** The menu while CLIENT_PORTAL_NEW_ENABLED is off. */
   const nav = [
     { label: "Dashboard", href: "/client" },
     { label: "Mijn week", href: "/client/week" },
@@ -62,46 +73,62 @@ export default async function ClientLayout({
   ];
 
   return (
-    <div className="flex min-h-screen flex-col bg-bg-gray">
+    // --bottom-nav: height of ClientNav's bottom bar. Whatever is fixed to the bottom starts above it.
+    <div
+      className={`flex min-h-screen flex-col bg-bg-gray ${
+        newMenu ? "[--bottom-nav:calc(56px+env(safe-area-inset-bottom))] md:[--bottom-nav:0px]" : ""
+      }`}
+    >
       <ImpersonationBanner session={session} />
       <header className="border-b border-ink-200 bg-white">
         <div className="mx-auto max-w-4xl px-4 py-4">
-          <div className="flex items-center justify-between">
+          <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2">
             <Link
               href="/client"
               className="font-serif text-xl tracking-[0.04em] text-ink-900"
             >
               Chef <span className="text-burgundy">&amp;</span> Serve
             </Link>
-            <div className="flex items-center gap-4">
+            <div className="ml-auto flex min-w-0 items-center gap-2 sm:gap-4">
               <NotificationBell
                 userId={session.user.id}
                 notificationsHref="/client/notifications"
               />
-              <div className="text-right">
-                <p className="font-ui text-[10px] uppercase tracking-[0.2em] text-ink-500">
+              <div className="min-w-0 break-words text-right">
+                <p className="font-ui text-xs uppercase tracking-[0.2em] text-ink-500">
                   {session.user.name ?? session.user.email}
                 </p>
                 <SignOutLink />
               </div>
             </div>
           </div>
-          {/* Mobile: one swipeable row (no 3-row wrap on a phone); desktop: wraps. */}
-          <nav className="mt-4 -mx-4 flex gap-1 overflow-x-auto px-4 pb-1 [-ms-overflow-style:none] [scrollbar-width:none] md:mx-0 md:flex-wrap md:px-0 md:pb-0 [&::-webkit-scrollbar]:hidden">
-            {nav.map((n) => (
-              <Link
-                key={n.href}
-                href={n.href}
-                className="shrink-0 whitespace-nowrap rounded-full px-3 py-1.5 font-ui text-[11px] font-medium uppercase tracking-[0.15em] text-ink-700 hover:bg-burgundy/10 hover:text-burgundy"
-              >
-                {n.label}
-              </Link>
-            ))}
-          </nav>
+          {newMenu ? (
+            <ClientNav toSign={toSign} />
+          ) : (
+            // Mobile: one swipeable row (no 3-row wrap on a phone); desktop: wraps.
+            <nav className="mt-4 -mx-4 flex gap-1 overflow-x-auto px-4 pb-1 [-ms-overflow-style:none] [scrollbar-width:none] md:mx-0 md:flex-wrap md:px-0 md:pb-0 [&::-webkit-scrollbar]:hidden">
+              {nav.map((n) => (
+                <Link
+                  key={n.href}
+                  href={n.href}
+                  className="shrink-0 whitespace-nowrap rounded-full px-3 py-1.5 font-ui text-[11px] font-medium uppercase tracking-[0.15em] text-ink-700 hover:bg-burgundy/10 hover:text-burgundy"
+                >
+                  {n.label}
+                </Link>
+              ))}
+            </nav>
+          )}
         </div>
       </header>
       <main className="flex-1">
-        <div className="mx-auto max-w-4xl px-4 py-8">{children}</div>
+        {/* The last lines can be scrolled clear of the assistant's button, of the menu and of the bar of the
+            onboarding. With large letters on a small phone a long word is wider than the screen: it breaks. */}
+        <div className="mx-auto max-w-4xl break-words px-4 pb-[calc(6rem+var(--bottom-nav,env(safe-area-inset-bottom)))] pt-8">
+          {children}
+          <p className="mt-12 text-sm text-ink-700">
+            Vragen of haast? <CallOffice />
+          </p>
+        </div>
       </main>
 
       {!consented ? (
@@ -112,8 +139,9 @@ export default async function ClientLayout({
         />
       ) : null}
 
-      {aiEnabled() && session.user.kind === "client" ? (
+      {showAssistant ? (
         <AssistantWidget
+          layer="z-[44]"
           endpoint="/api/ai/portal/chat"
           subtitle="Jullie hulp"
           placeholder="Stel een vraag, bijvoorbeeld: “welke uren moet ik tekenen?” of “wie komt er deze week?”"

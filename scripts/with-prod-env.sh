@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Run a script against PRODUCTION with the right env, without hand-assembling files.
 #
-#   scripts/with-prod-env.sh scripts/backfill-embeddings.ts --execute
+#   scripts/with-prod-env.sh scripts/compare-old-system.ts
 #
 # Why this exists: `vercel env pull` returns the production env but BLANKS the sensitive
 # values (OPENAI_API_KEY, AI_CONFIRM_SECRET), so a naive pull fails zod validation on
@@ -50,4 +50,5 @@ if ! grep -q 'ep-icy-scene' "$TMP"; then
   exit 2
 fi
 
-npx tsx --env-file="$TMP" "$@"
+# Read by scripts/lib/ops-db.mjs. Set for this one command only.
+ALLOW_PRODUCTION_SCRIPT=1 npx tsx --env-file="$TMP" "$@"

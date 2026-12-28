@@ -27,6 +27,7 @@
  * Idempotent: a chef who already has a non-deleted photo row is skipped. Dry-run default;
  * --execute refuses anything but prod.
  */
+import "./lib/ops-db.mjs";
 import { readFileSync } from "node:fs";
 
 import { and, eq, isNull } from "drizzle-orm";

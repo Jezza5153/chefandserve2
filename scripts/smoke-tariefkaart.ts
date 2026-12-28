@@ -9,6 +9,8 @@
  * a rate the operator typed must survive untouched, or the card stops being a norm and
  * starts overruling decisions.
  */
+import "./lib/ops-db.mjs";
+
 export {};
 
 let ok = 0;

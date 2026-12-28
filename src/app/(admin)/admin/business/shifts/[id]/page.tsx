@@ -1,16 +1,11 @@
-import { and, desc, eq, inArray, sql } from "drizzle-orm";
+import { and, desc, eq, inArray, isNull, sql } from "drizzle-orm";
+import { alias } from "drizzle-orm/pg-core";
 import Link from "next/link";
 import { notFound, redirect } from "next/navigation";
-import { revalidatePath } from "next/cache";
 
 import { db } from "@/lib/db/client";
-import { assertImpersonationAllowed } from "@/lib/domain/impersonation";
-import {
-  recordAuditCore,
-  recordAuditFromRequest,
-  stampFromRequest,
-} from "@/lib/audit";
-import { withTx } from "@/lib/db/tx";
+import { isImpersonating } from "@/lib/domain/impersonation";
+import { recordAuditFromRequest } from "@/lib/audit";
 import {
   chefAvailability,
   chefs,
@@ -20,24 +15,29 @@ import {
   placements,
   shifts,
 } from "@/lib/db/schema";
-import { addPlacementComment, listVisibleComments } from "@/lib/domain/comments";
+import { listVisibleComments, sendOfficeMessage } from "@/lib/domain/comments";
 import { listInterestedChefs } from "@/lib/domain/shift-interests";
 import { saveMatchIntel } from "@/lib/domain/intel";
 import { completePlacement } from "@/lib/domain/hours-admin";
+import { resendClientConfirmation } from "@/lib/domain/placement-confirmation";
+import { checkPlacement, officeVerdict, type Verdict } from "@/lib/domain/placement-guard";
 import { transitionPlacement } from "@/lib/domain/placement-transition";
 import { getChefCards } from "@/lib/domain/chef-cards";
-import { recordChefEvent } from "@/lib/chef-events";
+import { chefDropsOut, isDropOutReason } from "@/lib/domain/chef-drops-out";
 import {
-  findMatchesForShift,
+  chefsWithoutLevel,
+  type MatchResult,
   proposePlacement,
+  rankChefsForShift,
 } from "@/lib/domain/matching";
-import { assertChefDeployable, assertChefsDeployable } from "@/lib/domain/chef-deployability-gate";
-import { env } from "@/lib/env";
-import {
-  cancelShiftAndPlacements,
-  recomputeShiftStatus,
-} from "@/lib/domain/shift-status";
+import { cancelShift as cancelWholeShift, type CancelShiftRefusal } from "@/lib/domain/shift-cancel";
+import { clientDefaults } from "@/lib/domain/shift-defaults";
+import { newsInWords, type ShiftNewsReport } from "@/lib/domain/shift-news";
+import { recomputeShiftStatus } from "@/lib/domain/shift-status";
+import { saveShiftNotes } from "@/lib/domain/shifts";
 import { getProfileCompleteness } from "@/lib/domain/profile-completeness";
+import { beoordeelTarief, getNormVoor } from "@/lib/domain/rate-card";
+import { filledPlaces } from "@/lib/domain/report-definitions";
 import {
   estimateMargin,
   estimateTravel,
@@ -47,9 +47,17 @@ import {
   getRankScore,
   type CandidateSignals,
 } from "@/lib/domain/staffing-intelligence";
-import { amsterdamDayKey } from "@/lib/roster-format";
-import { requirePermission } from "@/lib/permissions";
+import { amsterdamDayKey, formatDutchRange } from "@/lib/dutch-time";
+import { formatSegment, formatShiftRole } from "@/lib/labels";
+import { hasPermission, requirePermission } from "@/lib/permissions";
+import { answerUrl, shownAnswer, type Answer } from "@/lib/portal-answers";
+import { KeptOut } from "@/components/KeptOut";
+import { LetOp, OverrideDeployabilityBlock } from "@/components/OverrideDeployabilityBlock";
+import { btnSecondaryClass } from "@/components/forms/Fields";
+import { SubmitButton } from "@/components/forms/SubmitButton";
 import { DetailShell } from "@/components/ui/DetailShell";
+import { AnswerNote } from "../../AnswerNote";
+import { newsFrom, PAGE_ANSWERS, refusedUrl, withNews, type PageAnswerCode } from "./shift-page-answers";
 import { SummaryCard } from "./_components/SummaryCard";
 import { NotesForm } from "./_components/NotesForm";
 import { ExistingPlacements } from "./_components/ExistingPlacements";
@@ -59,75 +67,128 @@ import { MatchIntelSection, type PairValue } from "./_components/MatchIntelSecti
 
 export const metadata = { title: "Shift" };
 
+const shiftUrl = (id: string, code: PageAnswerCode, news?: ShiftNewsReport) => {
+  const url = answerUrl(`/admin/business/shifts/${id}`, PAGE_ANSWERS, code);
+  return news ? withNews(url, news) : url;
+};
+
 export default async function ShiftDetailPage({
   params,
   searchParams,
 }: {
   params: Promise<{ id: string }>;
-  searchParams: Promise<{ info?: string; ok?: string; err?: string }>;
+  searchParams: Promise<{ ok?: string; err?: string; told?: string; missed?: string; chef?: string }>;
 }) {
-  await requirePermission("shifts", "write");
+  const session = await requirePermission("shifts", "write");
   const { id } = await params;
   const sp = await searchParams;
-  const flash =
-    sp.info === "al-voorgesteld"
-      ? { tone: "info" as const, text: "Deze chef is al voorgesteld voor deze dienst." }
-      : sp.info === "geblokkeerd" || sp.err === "geblokkeerd"
-        ? { tone: "err" as const, text: "Deze chef is geblokkeerd — door inzetbaarheid (VOG/ID/contract) of door de klant-blacklist. Zie het rode paneel bij de chef hieronder: geef daar vrij met reden, of los het blokkeerpunt op." }
-        : sp.ok === "cancelled"
-          ? { tone: "ok" as const, text: "Dienst geannuleerd. Bevestigde chefs zijn op de hoogte gebracht." }
-          : sp.err === "already-cancelled"
-            ? { tone: "err" as const, text: "Deze dienst was al geannuleerd." }
-            : null;
 
   const shift = await db.query.shifts.findFirst({
     where: eq(shifts.id, id),
     with: undefined,
   });
   if (!shift) notFound();
+  const cancelled = shift.status === "cancelled";
 
-  const client = await db.query.clients.findFirst({
-    where: eq(clients.id, shift.clientId),
-  });
+  // Side by side, here and below: every query is a trip to the database, so only what needs the answer
+  // of another query waits for it.
+  const s = alias(shifts, "s"); // the name report-definitions expects
+  const [client, existingPlacements, [places], interestedChefs, [asked]] = await Promise.all([
+    db.query.clients.findFirst({
+      where: eq(clients.id, shift.clientId),
+    }),
+    db
+      .select({
+        placement: placements,
+        chef: chefs,
+      })
+      .from(placements)
+      .innerJoin(chefs, eq(chefs.id, placements.chefId))
+      .where(eq(placements.shiftId, id))
+      .orderBy(desc(placements.proposedAt), chefs.fullName, placements.id),
+    db
+      .select({ filled: sql<number>`${filledPlaces}` })
+      .from(s)
+      .where(eq(s.id, id)),
+    // CHEF-OPEN: chefs who raised their hand via "Open diensten" (express-interest).
+    cancelled ? [] : listInterestedChefs(id),
+    // Somebody tried to propose this chef. Not among the matches below when away or busy that day.
+    typeof sp.chef === "string" && !cancelled
+      ? db
+          .select({ chefId: chefs.id, name: chefs.fullName })
+          .from(chefs)
+          .where(and(sql`${chefs.id}::text = ${sp.chef}`, isNull(chefs.deletedAt)))
+      : [],
+  ]);
 
-  const existingPlacements = await db
-    .select({
-      placement: placements,
-      chef: chefs,
-    })
-    .from(placements)
-    .innerJoin(chefs, eq(chefs.id, placements.chefId))
-    .where(eq(placements.shiftId, id))
-    .orderBy(desc(placements.proposedAt));
+  // Suggested chefs (skip if every place is filled, or nobody is needed any more)
+  const confirmedCount = places?.filled ?? 0;
+  const looking = !cancelled && confirmedCount < shift.headcount;
+  const [{ matches, keptOut }, levelless] = looking
+    ? await Promise.all([rankChefsForShift(id, { limit: 10 }), chefsWithoutLevel()])
+    : [{ matches: [], keptOut: [] }, []];
+  const listed = new Set([
+    ...matches.map((m) => m.chef.id),
+    ...existingPlacements.map((p) => p.chef.id),
+  ]);
+  const withoutLevel = levelless.filter((c) => !listed.has(c.id));
 
-  // Suggested chefs (skip if all placements confirmed for headcount)
-  const confirmedCount = existingPlacements.filter(
-    (p) => p.placement.status === "accepted" || p.placement.status === "confirmed",
-  ).length;
-  const matches =
-    confirmedCount < shift.headcount
-      ? await findMatchesForShift(id, { limit: 10 })
-      : [];
+  const listedAbove = new Set(
+    existingPlacements
+      .filter((p) => !["rejected", "cancelled"].includes(p.placement.status))
+      .map((p) => p.placement.chefId),
+  );
+  const onPage = new Set([
+    ...matches.map((m) => m.chef.id),
+    ...interestedChefs.map((c) => c.chefId),
+    ...listedAbove,
+  ]);
+  const refused = asked && !onPage.has(asked.chefId) ? asked : null;
 
-  // CHEF-OPEN: chefs who raised their hand via "Open diensten" (express-interest).
-  const interestedChefs = await listInterestedChefs(id);
-
+  // What stands between these chefs and this shift. Shown before the click, with a field
+  // for the reason to go on anyway.
+  const askedChefIds = [
+    ...interestedChefs.map((c) => c.chefId),
+    ...existingPlacements.map((p) => p.placement.chefId),
+    ...(refused ? [refused.chefId] : []),
+  ];
   // PR-1.5 "Vul deze dienst" — enrich candidates with proof signals (current
   // data only: full chef row for rate/contact/completeness + worked-here count
-  // for THIS client). Availability is deferred to PR-4, so it reads "onbekend".
+  // for THIS client).
   const candidateChefIds = matches.map((m) => m.chef.id);
-  const candChefs = candidateChefIds.length
-    ? await db.select().from(chefs).where(inArray(chefs.id, candidateChefIds))
-    : [];
-  const chefById = new Map(candChefs.map((c) => [c.id, c]));
-  // P3a compliance hard-gate (flag-gated): per-candidate deployability for the override
-  // panel. Off → empty Map → MatchSuggestions renders the normal one-click propose.
-  const deployByChef =
-    env.COMPLIANCE_HARDGATE_ENABLED === "true" && candidateChefIds.length
-      ? await assertChefsDeployable(candidateChefIds)
-      : undefined;
-  const workedHereRows = candidateChefIds.length
-    ? await db
+  const forCandidates = async <T,>(query: () => PromiseLike<T[]>): Promise<T[]> =>
+    candidateChefIds.length > 0 ? query() : [];
+  // PR-INTEL-P5: pair-intel for the chefs who actually have a relationship here
+  // (proposed-only chefs share no history yet). Scoped to THIS klant; deduped.
+  const pairChefList = (() => {
+    const seen = new Set<string>();
+    return existingPlacements
+      .filter((p) =>
+        ["accepted", "confirmed", "completed"].includes(p.placement.status),
+      )
+      .filter((p) => (seen.has(p.chef.id) ? false : (seen.add(p.chef.id), true)))
+      .map((p) => ({ chefId: p.chef.id, chefName: p.chef.fullName }));
+  })();
+  const pairIntelIds = [...new Set([...candidateChefIds, ...pairChefList.map((p) => p.chefId)])];
+  const over = cancelled || shift.status === "completed";
+
+  const [
+    found,
+    candChefs,
+    workedHereRows,
+    availRows,
+    pairRows,
+    thumbRows,
+    placementCards,
+    comments,
+    norm,
+    usual,
+  ] = await Promise.all([
+    // A concept on another shift is no promise yet, so it only shows as "Let op".
+    checkPlacement(db, id, askedChefIds, { alsoCount: ["draft"] }),
+    forCandidates(() => db.select().from(chefs).where(inArray(chefs.id, candidateChefIds))),
+    forCandidates(() =>
+      db
         .select({ chefId: placements.chefId, n: sql<number>`count(*)::int` })
         .from(placements)
         .innerJoin(shifts, eq(shifts.id, placements.shiftId))
@@ -138,47 +199,34 @@ export default async function ShiftDetailPage({
             inArray(placements.status, ["confirmed", "completed"]),
           ),
         )
-        .groupBy(placements.chefId)
-    : [];
-  const workedHereById = new Map(workedHereRows.map((r) => [r.chefId, r.n]));
-
-  // PR-4: availability for THIS shift's Amsterdam day (no row = unknown).
-  const shiftDayKey = amsterdamDayKey(shift.startsAt);
-  const availRows = candidateChefIds.length
-    ? await db
+        .groupBy(placements.chefId),
+    ),
+    // PR-4: availability for THIS shift's Amsterdam day (no row = unknown).
+    forCandidates(() =>
+      db
         .select({ chefId: chefAvailability.chefId, available: chefAvailability.available })
         .from(chefAvailability)
         .where(
           and(
             inArray(chefAvailability.chefId, candidateChefIds),
-            sql`${chefAvailability.date}::date = ${shiftDayKey}::date`,
-          ),
-        )
-    : [];
-  const availabilityById = new Map(availRows.map((r) => [r.chefId, r.available]));
-  // PR-2B: klant favorite/blocked sets.
-  const favoriteSet = new Set(client?.favoriteChefIds ?? []);
-  const blockedSet = new Set(client?.blockedChefIds ?? []);
-
-  // PR-INTEL-P6: captured pair-memory + post-shift thumbs for each candidate at
-  // THIS klant — surfaced in the rail so the data Maarten/chefs captured drives
-  // the choice. Two batched queries (note/wouldRehire + thumb tallies).
-  const pairIntelByChef = new Map<string, PairIntelBadge>();
-  if (candidateChefIds.length > 0) {
-    const [pairRows, thumbRows] = await Promise.all([
-      db
-        .select({
-          chefId: matchIntel.chefId,
-          note: matchIntel.note,
-          wouldRehire: matchIntel.wouldRehire,
-        })
-        .from(matchIntel)
-        .where(
-          and(
-            eq(matchIntel.clientId, shift.clientId),
-            inArray(matchIntel.chefId, candidateChefIds),
+            sql`${chefAvailability.date}::date = ${amsterdamDayKey(shift.startsAt)}::date`,
           ),
         ),
+    ),
+    // PR-INTEL-P6: captured pair-memory + post-shift thumbs for each candidate at
+    // THIS klant — surfaced in the rail so the data the owner/chefs captured drives
+    // the choice.
+    pairIntelIds.length > 0
+      ? db
+          .select({
+            chefId: matchIntel.chefId,
+            note: matchIntel.note,
+            wouldRehire: matchIntel.wouldRehire,
+          })
+          .from(matchIntel)
+          .where(and(eq(matchIntel.clientId, shift.clientId), inArray(matchIntel.chefId, pairIntelIds)))
+      : [],
+    forCandidates(() =>
       db
         .select({
           chefId: placements.chefId,
@@ -194,25 +242,39 @@ export default async function ShiftDetailPage({
           ),
         )
         .groupBy(placements.chefId),
-    ]);
-    for (const cid of candidateChefIds) {
-      pairIntelByChef.set(cid, { note: null, wouldRehire: null, up: 0, down: 0 });
-    }
-    for (const r of pairRows) {
-      const e = pairIntelByChef.get(r.chefId);
-      if (e) {
-        e.note = r.note;
-        e.wouldRehire = r.wouldRehire;
-      }
-    }
-    for (const r of thumbRows) {
-      const e = pairIntelByChef.get(r.chefId);
-      if (e) {
-        e.up = Number(r.up);
-        e.down = Number(r.down);
-      }
-    }
-  }
+    ),
+    // ChefCard hover data for every placed chef on this shift.
+    getChefCards(existingPlacements.map((x) => x.placement.chefId)),
+    // Admin sees ALL comments (every visibility) per placement.
+    Promise.all(
+      existingPlacements.map(
+        async ({ placement }) =>
+          [placement.id, await listVisibleComments(placement.id, { kind: "admin" })] as const,
+      ),
+    ),
+    // The norm of the office for this role, next to what was filled in here. Only a remark.
+    over ? null : getNormVoor(shift.roleNeeded),
+    clientDefaults(shift.clientId),
+  ]);
+  const commentsByPlacement = new Map(comments);
+  const pairByChef = new Map<string, PairValue>(
+    pairRows.map((r) => [r.chefId, { note: r.note, wouldRehire: r.wouldRehire }]),
+  );
+  const checkOf = (chefId: string) => officeVerdict(found.get(chefId) ?? [], null);
+  const chefById = new Map(candChefs.map((c) => [c.id, c]));
+  const workedHereById = new Map(workedHereRows.map((r) => [r.chefId, r.n]));
+  const availabilityById = new Map(availRows.map((r) => [r.chefId, r.available]));
+  // PR-2B: klant favorite/blocked sets.
+  const favoriteSet = new Set(client?.favoriteChefIds ?? []);
+  const blockedSet = new Set(client?.blockedChefIds ?? []);
+  const thumbsByChef = new Map(thumbRows.map((r) => [r.chefId, r]));
+  const pairIntelByChef = new Map<string, PairIntelBadge>(
+    candidateChefIds.map((chefId) => {
+      const { note = null, wouldRehire = null } = pairByChef.get(chefId) ?? {};
+      const thumbs = thumbsByChef.get(chefId);
+      return [chefId, { note, wouldRehire, up: Number(thumbs?.up ?? 0), down: Number(thumbs?.down ?? 0) }];
+    }),
+  );
 
   function candidateSignals(chefId: string, score: number): CandidateSignals {
     const c = chefById.get(chefId);
@@ -275,32 +337,30 @@ export default async function ShiftDetailPage({
     const tm = travelFor(chefId);
     return { ...base, distanceKm: tm?.t.km ?? null, marginTone: tm?.margin.tone ?? null };
   }
+  // A chef the office does not want at this client any more stays last, however good the match.
+  const sentBack = (m: MatchResult) => m.findings.some((f) => f.kind === "office_rule" && f.weight === "reason");
   const rankedMatches = [...matches].sort(
-    (a, b) => getRankScore(signalsFor(b.chef.id, b.score)) - getRankScore(signalsFor(a.chef.id, a.score)),
+    (a, b) =>
+      Number(sentBack(a)) - Number(sentBack(b)) ||
+      getRankScore(signalsFor(b.chef.id, b.score)) - getRankScore(signalsFor(a.chef.id, a.score)),
   );
   // PR-5: top candidate's signals — drives the "waarom niet nr 1?" comparison.
   const topSignals = rankedMatches.length
     ? signalsFor(rankedMatches[0].chef.id, rankedMatches[0].score)
     : null;
 
+  const clientId = shift.clientId;
+  const onList = { favorite: client?.favoriteChefIds ?? [], blocked: client?.blockedChefIds ?? [] };
   async function toggleClientChef(formData: FormData) {
     "use server";
     const session = await requirePermission("shifts", "write");
     const chefId = String(formData.get("chefId") ?? "");
-    const kind = String(formData.get("kind") ?? "");
-    const clientId = String(formData.get("clientId") ?? "");
-    if (!chefId || !clientId) return;
-    const [cl] = await db
-      .select({ fav: clients.favoriteChefIds, blk: clients.blockedChefIds })
-      .from(clients)
-      .where(eq(clients.id, clientId))
-      .limit(1);
-    if (!cl) return;
-    const current = (kind === "blocked" ? cl.blk : cl.fav) ?? [];
-    const turningOn = !current.includes(chefId);
-    const next = turningOn
-      ? [...current, chefId]
-      : current.filter((x) => x !== chefId);
+    const kind = String(formData.get("kind") ?? "") === "blocked" ? "blocked" : "favorite";
+    if (!chefId) return;
+    // The opposite of what the button showed, so a second click never turns it back.
+    const turningOn = !onList[kind].includes(chefId);
+    const others = sql`array_remove(${kind === "blocked" ? clients.blockedChefIds : clients.favoriteChefIds}, ${chefId})`;
+    const next = turningOn ? sql`array_append(${others}, ${chefId})` : others;
     await db
       .update(clients)
       .set(kind === "blocked" ? { blockedChefIds: next } : { favoriteChefIds: next })
@@ -312,7 +372,7 @@ export default async function ShiftDetailPage({
       resourceId: clientId,
       after: { chefId, on: turningOn },
     });
-    redirect(`/admin/business/shifts/${id}`);
+    redirect(shiftUrl(id, `chef-${turningOn ? "" : "not-"}${kind === "blocked" ? "blocked" : "favorite"}`));
   }
 
   async function logContact(formData: FormData) {
@@ -339,7 +399,7 @@ export default async function ShiftDetailPage({
       resourceId: chefId,
       after: { shiftId: id, outcome },
     });
-    redirect(`/admin/business/shifts/${id}`);
+    redirect(shiftUrl(id, "contact-logged"));
   }
 
   async function propose(formData: FormData) {
@@ -361,15 +421,12 @@ export default async function ShiftDetailPage({
       override,
     });
 
-    // P3a: blocked chef + no valid override → flash so the override panel re-renders.
-    if (res.status === "blocked") {
-      redirect(`/admin/business/shifts/${id}?info=geblokkeerd`);
-    }
+    if (res.status === "blocked") redirect(refusedUrl(id, chefId));
     const { placementId, status } = res;
 
     // Already-active placement → friendly notice, no second audit/notify.
     if (status === "already_proposed") {
-      redirect(`/admin/business/shifts/${id}?info=al-voorgesteld`);
+      redirect(shiftUrl(id, "al-voorgesteld"));
     }
 
     await recordAuditFromRequest({
@@ -377,306 +434,62 @@ export default async function ShiftDetailPage({
       action: "placements.propose",
       resource: "placements",
       resourceId: placementId,
-      after: { shiftId: id, chefId, matchScore },
+      after: { shiftId: id, chefId, matchScore, ...(overrideReason ? { reason: overrideReason } : {}) },
     });
 
     // Keep the shift status aligned (request → open, or → filled if this was a
     // re-propose of an already-confirmed-elsewhere chef count).
     await recomputeShiftStatus(id);
 
-    redirect(`/admin/business/shifts/${id}`);
+    redirect(shiftUrl(id, "proposed"));
   }
 
-  /* ---- DASH-PANIC: "Chef valt uit" — the 09:40 sick call as one motion ---------
-   * Cancels a COMMITTED placement with a captured reason, then lands straight in the
-   * dashboard fill drawer so the replacement search starts immediately. Reuses
-   * transitionPlacement — the same atomic transition (expectedStatus guard, terminal
-   * guard, shift-status recompute in-tx, replacement-handover message to the pulled
-   * chef) the AI path uses. The reason feeds two places: the audit trail always, and
-   * chef_events ONLY for ziek/no-show — "anders" (klant verzette de dienst, fout van
-   * ons) must never dent the chef's reliability score now MATCHING_RELIABILITY is live.
+  /**
+   * A chef who had said yes does not come (`chefDropsOut`). Then straight into the dashboard fill
+   * drawer, so the search for a replacement starts at once.
    */
   async function chefValtUit(formData: FormData) {
     "use server";
     const session = await requirePermission("shifts", "write");
-    await assertImpersonationAllowed(); // destructive — never during "Bekijk als"
+    if (await isImpersonating()) redirect(shiftUrl(id, "viewing-as")); // destructive — never during "Bekijk als"
     const placementId = String(formData.get("placementId") ?? "").trim();
     const reason = String(formData.get("reason") ?? "");
-    const note = String(formData.get("note") ?? "").trim().slice(0, 300);
-    if (!placementId || !["ziek", "no_show", "anders"].includes(reason)) {
-      redirect(`/admin/business/shifts/${id}?err=uitval`);
-    }
+    if (!placementId || !isDropOutReason(reason)) redirect(shiftUrl(id, "uitval"));
+    const res = await chefDropsOut({ placementId, reason, note: String(formData.get("note") ?? ""), actorUserId: session.user.id });
+    if (!res.ok) redirect(shiftUrl(id, "uitval"));
 
-    const [pl] = await db
-      .select({ chefId: placements.chefId, status: placements.status })
-      .from(placements)
-      .where(eq(placements.id, placementId))
-      .limit(1);
-    if (!pl || !["accepted", "confirmed"].includes(pl.status)) {
-      redirect(`/admin/business/shifts/${id}?err=uitval`);
-    }
-
-    const res = await transitionPlacement({
-      placementId,
-      newStatus: "cancelled",
-      actorUserId: session.user.id,
-      // Atomic: if the status moved between our read and this update, it's a clean no-op.
-      expectedStatus: pl!.status as "accepted" | "confirmed",
-    });
-    if (!res.ok || !res.changed) {
-      redirect(`/admin/business/shifts/${id}?err=uitval`);
-    }
-
-    await recordAuditFromRequest({
-      userId: session.user.id,
-      action: "placements.chef_valt_uit",
-      resource: "placements",
-      resourceId: placementId,
-      after: { reason, ...(note ? { note } : {}) },
-    });
-    if (reason !== "anders" && pl!.chefId) {
-      await recordChefEvent({
-        chefId: pl!.chefId,
-        eventType: "shift_cancelled_by_chef",
-        entityType: "placement",
-        entityId: placementId,
-        payload: { reason, recordedBy: "office", ...(note ? { note } : {}) },
-      });
-    }
-
-    // Straight into the panic toolkit: ranked matches, one-click Stel voor, WhatsApp.
-    redirect(`/admin/business?drawer=open-shift&shiftId=${id}`);
+    // Somebody does not know it yet: this page says who, with the way to a replacement next to it.
+    if (res.news?.notTold.length) redirect(shiftUrl(id, "chef-off", res.news));
+    // Straight into the panic toolkit: ranked matches, one-click Stel voor, WhatsApp. The names
+    // of who was told go along, so nobody is called twice.
+    redirect(res.news ? withNews(findReplacement(id), res.news) : findReplacement(id));
   }
 
   async function setPlacementStatus(formData: FormData) {
     "use server";
     const session = await requirePermission("shifts", "write");
     const placementId = String(formData.get("placementId") ?? "").trim();
-    const newStatus = String(formData.get("newStatus") ?? "") as
-      | "accepted"
-      | "confirmed"
-      | "rejected"
-      | "cancelled";
+    const newStatus = String(formData.get("newStatus") ?? "");
+    if (newStatus !== "accepted" && newStatus !== "rejected" && newStatus !== "confirmed") return;
+    const reason = String(formData.get("overrideReason") ?? "").trim();
 
-    // Irreversible cancellation is destructive — blocked during "Bekijk als".
-    if (newStatus === "cancelled") {
-      await assertImpersonationAllowed();
-    }
-
-    // P3a-2 compliance gate (dark-launched) on this page's inline confirm path — mirrors
-    // the transitionPlacement gate so a non-deployable chef can't be confirmed here either,
-    // unless a human re-affirms with a reason. Only → confirmed. The override audit is
-    // stamped here (async, reads cookies) but RECORDED inside the tx below, so it commits
-    // atomically with the confirm — never an orphan row for a no-op confirm.
-    let overrideBase: Parameters<typeof recordAuditCore>[0] | null = null;
-    if (env.COMPLIANCE_HARDGATE_ENABLED === "true" && newStatus === "confirmed") {
-      const [pl] = await db
-        .select({ chefId: placements.chefId })
-        .from(placements)
-        .where(eq(placements.id, placementId))
-        .limit(1);
-      if (pl?.chefId) {
-        const gate = await assertChefDeployable(pl.chefId);
-        if (!gate.deployable) {
-          const reason = String(formData.get("overrideReason") ?? "").trim();
-          if (reason.length < 10) {
-            redirect(`/admin/business/shifts/${id}?err=geblokkeerd`);
-          }
-          overrideBase = await stampFromRequest({
-            userId: session.user.id,
-            action: "placements.compliance_override",
-            resource: "placements",
-            resourceId: placementId,
-            after: { reason, blockers: gate.blockers, phase: "confirm" },
-          });
-        }
-      }
-    }
-
-    const setMap: Record<string, Date> = {
-      accepted: new Date(),
-      confirmed: new Date(),
-      rejected: new Date(),
-      cancelled: new Date(),
-    };
-
-    const auditBase = await stampFromRequest({
-      userId: session.user.id,
-      action: `placements.${newStatus}`,
-      resource: "placements",
-      resourceId: placementId,
+    const res = await transitionPlacement({
+      placementId,
+      newStatus,
+      actorUserId: session.user.id,
+      expectedStatus: newStatus === "confirmed" ? "accepted" : "proposed",
+      override: reason ? { overriddenBy: session.user.id, reason } : undefined,
     });
-    // Atomic: status transition + audit (email + redirect stay post-commit).
-    // PR-AUDIT-8: guard the transition — never resurrect a terminal placement
-    // (completed/cancelled). 0 rows updated → stale form or double-submit; bail
-    // before the audit + confirmation email fire.
-    let changed = false;
-    await withTx(async (tx) => {
-      const updated = await tx
-        .update(placements)
-        .set({
-          status: newStatus,
-          respondedAt: ["accepted", "rejected"].includes(newStatus)
-            ? setMap[newStatus]
-            : undefined,
-          confirmedAt: newStatus === "confirmed" ? setMap[newStatus] : undefined,
-          cancelledAt: newStatus === "cancelled" ? setMap[newStatus] : undefined,
-          updatedAt: new Date(),
-        })
-        .where(
-          and(
-            eq(placements.id, placementId),
-            sql`${placements.status} NOT IN ('completed', 'cancelled')`,
-          ),
-        )
-        .returning({ id: placements.id });
-      if (updated.length === 0) return; // terminal/stale — no-op
-      changed = true;
-      await recordAuditCore(auditBase, tx);
-      // P3a-2: the compliance-override audit commits in the SAME tx as the confirm, so it
-      // never persists for a no-op (terminal/stale) confirm.
-      if (overrideBase) await recordAuditCore(overrideBase, tx);
-      // Backbone follows the placements: advance the shift to filled/open in the
-      // SAME tx so its status never drifts from reality.
-      await recomputeShiftStatus(id, tx);
-    });
-    if (!changed) {
-      redirect(`/admin/business/shifts/${id}?err=placement-terminal`);
-    }
+    if (!res.ok) redirect(shiftUrl(id, "geblokkeerd"));
+    redirect(shiftUrl(id, res.changed ? newStatus : "placement-terminal", res.news));
+  }
 
-    // Send client-confirmation email when a placement reaches "confirmed"
-    if (newStatus === "confirmed") {
-      try {
-        const placement = await db.query.placements.findFirst({
-          where: eq(placements.id, placementId),
-        });
-        if (placement) {
-          const chef = await db.query.chefs.findFirst({
-            where: eq(chefs.id, placement.chefId),
-          });
-          const shift = await db.query.shifts.findFirst({
-            where: eq(shifts.id, placement.shiftId),
-          });
-          const clientRow = shift
-            ? await db.query.clients.findFirst({
-                where: eq(clients.id, shift.clientId),
-              })
-            : null;
-          if (chef && shift) {
-            const { sendEmail, formatShiftWhen } = await import("@/lib/email");
-            const { recordEmailMessage, createNotification } = await import(
-              "@/lib/integrations"
-            );
-            const { ShiftConfirmedClientEmail } = await import(
-              "@/emails/ShiftConfirmedClientEmail"
-            );
-            const { ShiftConfirmedChefEmail } = await import(
-              "@/emails/ShiftConfirmedChefEmail"
-            );
-            const shiftWhen = formatShiftWhen(shift.startsAt, shift.endsAt);
-
-            // KLANT email — route via recipientsForClient (single seam +
-            // billing/contact routing) on the dedicated "shift_confirmed" event
-            // (klant-mutable, role-routed). Mirrors sendPlacementConfirmedEmails.
-            if (clientRow) {
-              const { recipientsForClient } = await import(
-                "@/lib/domain/client-recipients"
-              );
-              const klantTo = await recipientsForClient(clientRow.id, "shift_confirmed");
-              if (klantTo.length > 0) {
-                const send = await sendEmail({
-                  to: klantTo,
-                  subject: `Chef bevestigd voor ${clientRow.companyName} — ${shift.roleNeeded}`,
-                  react: ShiftConfirmedClientEmail({
-                    clientContactName: clientRow.contactName,
-                    companyName: clientRow.companyName,
-                    chefName: chef.fullName,
-                    chefVakniveau: chef.vakniveau,
-                    chefYears: chef.yearsExperience,
-                    shiftWhen,
-                    shiftLocation: shift.location ?? shift.city,
-                    shiftRole: shift.roleNeeded,
-                    hubUrl: `${process.env.NEXT_PUBLIC_APP_URL}/client/shifts/${shift.id}`,
-                  }),
-                });
-                if (send.ok) {
-                  for (const to of klantTo) {
-                    await recordEmailMessage({
-                      providerMessageId: send.id,
-                      toEmail: to,
-                      template: "ShiftConfirmedClientEmail",
-                      eventKey: "shift_confirmed",
-                      entityType: "placement",
-                      entityId: placementId,
-                      userId: clientRow.userId ?? undefined,
-                    });
-                  }
-                }
-              }
-              // Klant in-app note — every user-visible event → createNotification()
-              // (was missing; only the chef got one). Always fires (bell = floor).
-              if (clientRow.userId) {
-                await createNotification({
-                  userId: clientRow.userId,
-                  type: "shift_confirmed",
-                  title: `Chef bevestigd voor ${shift.roleNeeded}`,
-                  body: `${chef.fullName} is bevestigd voor je shift.`,
-                  actionUrl: `/client/shifts/${shift.id}`,
-                  entityType: "placement",
-                  entityId: placementId,
-                });
-              }
-            }
-
-            // CHEF email (PR-CHEF-5 new — chef closes the loop too)
-            if (chef.email) {
-              const send = await sendEmail({
-                to: chef.email,
-                subject: `Shift bevestigd: ${shift.roleNeeded} bij ${clientRow?.companyName ?? "klant"}`,
-                react: ShiftConfirmedChefEmail({
-                  chefName: chef.fullName,
-                  clientName: clientRow?.companyName ?? "—",
-                  shiftWhen,
-                  shiftLocation: shift.location ?? shift.city,
-                  shiftRole: shift.roleNeeded,
-                  clientContactName: clientRow?.contactName,
-                  clientContactPhone: clientRow?.phone,
-                  placementUrl: `${process.env.NEXT_PUBLIC_APP_URL}/chef/shifts/${placementId}`,
-                }),
-              });
-              if (send.ok) {
-                await recordEmailMessage({
-                  providerMessageId: send.id,
-                  toEmail: chef.email,
-                  template: "ShiftConfirmedChefEmail",
-                  eventKey: "shift_confirmed",
-                  entityType: "placement",
-                  entityId: placementId,
-                  userId: chef.userId ?? undefined,
-                });
-              }
-            }
-
-            // In-app notification for the chef
-            if (chef.userId) {
-              await createNotification({
-                userId: chef.userId,
-                type: "shift_confirmed",
-                title: `Shift bevestigd bij ${clientRow?.companyName ?? "klant"}`,
-                body: shiftWhen,
-                actionUrl: `/chef/shifts/${placementId}`,
-                entityType: "placement",
-                entityId: placementId,
-              });
-            }
-          }
-        }
-      } catch (e) {
-        console.error("[confirmed] notification failed:", e);
-      }
-    }
-
-    redirect(`/admin/business/shifts/${id}`);
+  async function resendConfirmation(formData: FormData) {
+    "use server";
+    const session = await requirePermission("shifts", "write");
+    const res = await resendClientConfirmation(String(formData.get("placementId") ?? "").trim(), session.user.id);
+    if (!res.ok) redirect(shiftUrl(id, "confirmation-refused"));
+    redirect(shiftUrl(id, res.mailed ? "confirmation-sent" : "confirmation-not-mailed"));
   }
 
   // Hours-ops: force-complete a CONFIRMED placement on demand (instead of
@@ -694,7 +507,7 @@ export default async function ShiftDetailPage({
     });
 
     if (!result.ok) {
-      redirect(`/admin/business/shifts/${id}?err=${result.reason}`);
+      redirect(shiftUrl(id, result.reason));
     }
     // The placement is now completed — let the shift follow (→ completed once it
     // has ended and every non-cancelled placement is done).
@@ -702,124 +515,23 @@ export default async function ShiftDetailPage({
     if (result.hoursId) {
       redirect(`/admin/business/hours/${result.hoursId}`);
     }
-    redirect(`/admin/business/shifts/${id}?ok=completed`);
+    redirect(shiftUrl(id, "completed"));
   }
 
-  // P3: admin cancels the whole dienst. Atomic: shift → cancelled, every
-  // non-terminal placement (proposed/accepted/confirmed) → cancelled, audit.
-  // Confirmed chefs were committed, so they're notified after commit. Blocked
-  // during "Bekijk als" (destructive).
+  // Destructive, so never during "Bekijk als".
   async function cancelShift(formData: FormData) {
     "use server";
     const session = await requirePermission("shifts", "write");
-    await assertImpersonationAllowed();
+    if (await isImpersonating()) redirect(shiftUrl(id, "viewing-as"));
     const sid = String(formData.get("shiftId") ?? "").trim();
     if (sid !== id) return;
-    const reason = String(formData.get("reason") ?? "").trim() || null;
-
-    const auditBase = await stampFromRequest({
-      userId: session.user.id,
-      action: "shifts.cancelled",
-      resource: "shifts",
-      resourceId: id,
-      after: { reason },
+    const res = await cancelWholeShift({
+      shiftId: id,
+      reason: String(formData.get("reason") ?? ""),
+      actorUserId: session.user.id,
     });
-
-    // Atomic transition: shift → cancelled (guarded against double-cancel) +
-    // every still-live placement → cancelled + audit, all-or-nothing. Shares
-    // the cancel logic with the approve-a-cancel-request path.
-    const cancelled = await withTx(async (tx) => {
-      const { changed } = await cancelShiftAndPlacements(id, reason, tx);
-      if (!changed) return false;
-      await recordAuditCore(auditBase, tx);
-      return true;
-    });
-
-    if (!cancelled) {
-      redirect(`/admin/business/shifts/${id}?err=already-cancelled`);
-    }
-
-    // Notify the chefs who were CONFIRMED (committed) — they're the ones who
-    // need telling. Only confirmed placements ever get `confirmedAt` set, so
-    // that's a reliable post-commit filter for the now-cancelled rows.
-    try {
-      // Self-contained read (incl. shift + klant fields) so we don't rely on
-      // outer-scope narrowing inside this server-action closure.
-      const affected = await db
-        .select({
-          chefName: chefs.fullName,
-          chefEmail: chefs.email,
-          chefUserId: chefs.userId,
-          startsAt: shifts.startsAt,
-          endsAt: shifts.endsAt,
-          roleNeeded: shifts.roleNeeded,
-          companyName: clients.companyName,
-        })
-        .from(placements)
-        .innerJoin(chefs, eq(chefs.id, placements.chefId))
-        .innerJoin(shifts, eq(shifts.id, placements.shiftId))
-        .leftJoin(clients, eq(clients.id, shifts.clientId))
-        .where(
-          and(
-            eq(placements.shiftId, id),
-            eq(placements.status, "cancelled"),
-            sql`${placements.confirmedAt} IS NOT NULL`,
-          ),
-        );
-
-      if (affected.length > 0) {
-        const { sendEmail, formatShiftWhen } = await import("@/lib/email");
-        const { recordEmailMessage, createNotification } = await import(
-          "@/lib/integrations"
-        );
-        for (const a of affected) {
-          const shiftWhen = formatShiftWhen(a.startsAt, a.endsAt);
-          const companyName = a.companyName ?? "de klant";
-          if (a.chefEmail) {
-            const send = await sendEmail({
-              to: a.chefEmail,
-              subject: `Shift geannuleerd: ${a.roleNeeded} bij ${companyName}`,
-              react: (
-                <div>
-                  <h1>Shift geannuleerd</h1>
-                  <p>
-                    {`Beste ${a.chefName.split(" ")[0]}, de shift op ${shiftWhen} bij ${companyName} is geannuleerd.`}
-                  </p>
-                  {reason ? <p>{`Reden: ${reason}`}</p> : null}
-                  <p>Onze excuses voor het ongemak. Wij nemen contact op zodra er een nieuwe shift is.</p>
-                </div>
-              ),
-            });
-            if (send.ok) {
-              await recordEmailMessage({
-                providerMessageId: send.id,
-                toEmail: a.chefEmail,
-                template: "ShiftCancelledByAdminChefInline",
-                eventKey: "shift_cancelled",
-                entityType: "shift",
-                entityId: id,
-                userId: a.chefUserId ?? undefined,
-              });
-            }
-          }
-          if (a.chefUserId) {
-            await createNotification({
-              userId: a.chefUserId,
-              type: "shift_cancelled",
-              title: `Shift geannuleerd bij ${companyName}`,
-              body: shiftWhen,
-              actionUrl: "/chef/shifts",
-              entityType: "shift",
-              entityId: id,
-            });
-          }
-        }
-      }
-    } catch (e) {
-      console.error("[cancelShift] notification failed:", e);
-    }
-
-    redirect(`/admin/business/shifts/${id}?ok=cancelled`);
+    if (!res.ok) redirect(shiftUrl(id, NOT_CANCELLED[res.error]));
+    redirect(shiftUrl(id, "cancelled", res.news));
   }
 
   // PR-KLANT-3: admin replies to / posts placement comments.
@@ -834,67 +546,13 @@ export default async function ShiftDetailPage({
         : String(formData.get("visibility")) === "chef_visible"
           ? "chef_visible"
           : "client_visible";
-    if (!placementId) redirect(`/admin/business/shifts/${id}`);
-    await addPlacementComment({
-      placementId,
-      authorUserId: session.user.id,
-      authorKind: "admin",
-      visibility,
-      body,
-    });
-    redirect(`/admin/business/shifts/${id}`);
+    if (!placementId) redirect(shiftUrl(id, "comment-failed"));
+    const res = await sendOfficeMessage({ placementId, authorUserId: session.user.id, visibility, body });
+    if (res.ok) redirect(shiftUrl(id, "comment-placed", res.news));
+    redirect(shiftUrl(id, NOT_PLACED[res.error]));
   }
 
-  // Admin sees ALL comments (every visibility) per placement.
-  // ChefCard hover data for every placed chef on this shift (3 batched queries).
-  const placementCards = await getChefCards(existingPlacements.map((x) => x.placement.chefId));
-  const commentsByPlacement = new Map(
-    await Promise.all(
-      existingPlacements.map(
-        async ({ placement }) =>
-          [
-            placement.id,
-            await listVisibleComments(placement.id, { kind: "admin" }),
-          ] as const,
-      ),
-    ),
-  );
-
-  // PR-INTEL-P5: pair-intel for the chefs who actually have a relationship here
-  // (proposed-only chefs share no history yet). Scoped to THIS klant; deduped.
-  const pairChefList = (() => {
-    const seen = new Set<string>();
-    return existingPlacements
-      .filter((p) =>
-        ["accepted", "confirmed", "completed"].includes(p.placement.status),
-      )
-      .filter((p) => (seen.has(p.chef.id) ? false : (seen.add(p.chef.id), true)))
-      .map((p) => ({ chefId: p.chef.id, chefName: p.chef.fullName }));
-  })();
-  const pairByChef = new Map<string, PairValue>();
-  if (client && pairChefList.length > 0) {
-    const rows = await db
-      .select({
-        chefId: matchIntel.chefId,
-        note: matchIntel.note,
-        wouldRehire: matchIntel.wouldRehire,
-      })
-      .from(matchIntel)
-      .where(
-        and(
-          eq(matchIntel.clientId, client.id),
-          inArray(
-            matchIntel.chefId,
-            pairChefList.map((p) => p.chefId),
-          ),
-        ),
-      );
-    for (const r of rows) {
-      pairByChef.set(r.chefId, { note: r.note, wouldRehire: r.wouldRehire });
-    }
-  }
-
-  // PR-INTEL-P5: Maarten upserts the chef×klant pair-memory. Partial upsert —
+  // PR-INTEL-P5: the owner upserts the chef×klant pair-memory. Partial upsert —
   // never wipes the AI's why-fields. Internal-only; feeds match.intel.
   async function saveMatchIntelAction(formData: FormData) {
     "use server";
@@ -920,7 +578,7 @@ export default async function ShiftDetailPage({
       resourceId: `${chefId}:${clientId}`,
       after: { hasNote: note.length > 0, wouldRehire },
     });
-    revalidatePath(`/admin/business/shifts/${id}`);
+    redirect(shiftUrl(id, "intel-saved"));
   }
 
   async function updateShiftNotes(formData: FormData) {
@@ -928,30 +586,38 @@ export default async function ShiftDetailPage({
     const s = await requirePermission("shifts", "write");
     const sid = String(formData.get("shiftId") ?? "").trim();
     if (!sid) return;
-    const notes = String(formData.get("notes") ?? "").trim() || null;
-    const chefVisibleNotes =
-      String(formData.get("chefVisibleNotes") ?? "").trim() || null;
-    const clientVisibleNotes =
-      String(formData.get("clientVisibleNotes") ?? "").trim() || null;
-    const auditBase = await stampFromRequest({
-      userId: s.user.id,
-      action: "shifts.update_notes",
-      resource: "shifts",
-      resourceId: sid,
-      after: {
-        hasChefNote: Boolean(chefVisibleNotes),
-        hasClientNote: Boolean(clientVisibleNotes),
-      },
+    const text = (name: string) => String(formData.get(name) ?? "");
+    await saveShiftNotes({
+      shiftId: sid,
+      set: { notes: text("notes"), chefVisibleNotes: text("chefVisibleNotes"), clientVisibleNotes: text("clientVisibleNotes") },
+      actorUserId: s.user.id,
     });
-    await withTx(async (tx) => {
-      await tx
-        .update(shifts)
-        .set({ notes, chefVisibleNotes, clientVisibleNotes, updatedAt: new Date() })
-        .where(eq(shifts.id, sid));
-      await recordAuditCore(auditBase, tx);
-    });
-    revalidatePath(`/admin/business/shifts/${sid}`);
+    redirect(shiftUrl(id, "notes-saved"));
   }
+
+  const news = newsFrom(sp, [
+    ...existingPlacements.map((p) => ({ kind: "chef" as const, id: p.placement.id, name: p.chef.fullName })),
+    { kind: "client" as const, id: shift.clientId, name: client?.companyName ?? "de klant" },
+    { kind: "all" as const, id, name: "iedereen op deze dienst" },
+  ]);
+  let answer: Answer | null = shownAnswer(
+    PAGE_ANSWERS,
+    // Cancelled while the page was open: that is what stood in the way.
+    cancelled && sp.err === "geblokkeerd" ? { err: "already-cancelled" } : sp,
+  );
+  // It worked, and there is still somebody to call.
+  if (answer?.tone === "done" && news.notTold.length > 0) answer = { ...answer, tone: "attention" };
+
+  // The norm of the office for this role, next to what was filled in here. Only a remark.
+  const { opmerking: rateRemark } = beoordeelTarief(
+    { klantCents: shift.clientRateCents, chefCents: shift.chefRateCents },
+    norm,
+  );
+  // What we know about a chef who, says the client, was not there. Nothing to see before the start.
+  const wasThere =
+    shift.startsAt <= new Date() &&
+    existingPlacements.some((p) => ["accepted", "confirmed", "completed", "no_show"].includes(p.placement.status)) &&
+    (await hasPermission(session, "cockpit", "read"));
 
   return (
     <DetailShell
@@ -961,13 +627,27 @@ export default async function ShiftDetailPage({
       eyebrow="Shift"
       title={
         <>
-          {shift.roleNeeded}
+          {formatShiftRole(shift.roleNeeded)}
           {shift.segment && (
-            <span className="ml-2 text-ink-500">· {shift.segment}</span>
+            <span className="ml-2 text-ink-500">· {formatSegment(shift.segment)}</span>
           )}
         </>
       }
-      actions={<StatusBadge status={shift.status} />}
+      actions={
+        <>
+          <StatusBadge status={shift.status} />
+          {wasThere && (
+            <Link href={`/admin/business/shifts/${id}/dispute`} className={btnSecondaryClass}>
+              Was de chef er?
+            </Link>
+          )}
+          {!over && (
+            <Link href={`/admin/business/shifts/${id}/bewerken`} className={btnSecondaryClass}>
+              Bewerken
+            </Link>
+          )}
+        </>
+      }
     >
       <p className="mt-2 text-sm text-ink-700">
         <Link
@@ -981,22 +661,36 @@ export default async function ShiftDetailPage({
         {shift.city && ` · ${shift.city}`}
       </p>
 
-      {flash ? (
-        <p
-          className={
-            flash.tone === "ok"
-              ? "mt-4 rounded border border-emerald-200 bg-emerald-50 px-4 py-2 text-sm text-emerald-800"
-              : flash.tone === "err"
-                ? "mt-4 rounded border border-burgundy/30 bg-burgundy/5 px-4 py-2 text-sm text-burgundy"
-                : "mt-4 rounded border border-amber-200 bg-amber-50 px-4 py-2 text-sm text-amber-800"
-          }
-        >
-          {flash.text}
-        </p>
-      ) : null}
+      <AnswerNote
+        answer={answer}
+        more={
+          <>
+            {newsInWords(news)}{" "}
+            {sp.ok === "chef-off" && (
+              <Link href={findReplacement(id)} className="font-medium underline underline-offset-2">
+                Zoek vervanging
+              </Link>
+            )}
+          </>
+        }
+      />
+
+      {refused && (
+        <section className="mt-6 rounded-lg border border-ink-200 bg-white p-5">
+          <h2 className="font-ui text-[11px] uppercase tracking-[0.18em] text-burgundy">De chef die je wilt voorstellen</h2>
+          <div className="mt-3 flex flex-wrap items-center justify-between gap-3">
+            <ProposeChef chef={refused} check={checkOf(refused.chefId)} propose={propose} />
+          </div>
+        </section>
+      )}
 
       {/* Summary card */}
-      <SummaryCard shift={shift} confirmedCount={confirmedCount} />
+      <SummaryCard
+        shift={shift}
+        confirmedCount={confirmedCount}
+        usual={usual}
+        rateRemark={rateRemark && rateRemark.charAt(0).toUpperCase() + rateRemark.slice(1)}
+      />
 
       {/* PR-CHEF-2b — three note channels with explicit visibility. */}
       <NotesForm updateShiftNotes={updateShiftNotes} shift={shift} />
@@ -1004,10 +698,14 @@ export default async function ShiftDetailPage({
       {/* Existing placements */}
       {existingPlacements.length > 0 && (
         <ExistingPlacements
+          shift={shift}
           existingPlacements={existingPlacements}
           commentsByPlacement={commentsByPlacement}
           setPlacementStatus={setPlacementStatus}
+          propose={propose}
+          checkOf={checkOf}
           chefValtUit={chefValtUit}
+          resendConfirmation={resendConfirmation}
           cards={placementCards}
           replyComment={replyComment}
           completePlacementAction={completePlacementAction}
@@ -1028,20 +726,13 @@ export default async function ShiftDetailPage({
             {interestedChefs.map((c) => (
               <li
                 key={c.chefId}
-                className="flex items-center justify-between gap-3 rounded-lg border border-ink-200 bg-white p-3"
+                className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-ink-200 bg-white p-3"
               >
-                <Link
-                  href={`/admin/business/chefs/${c.chefId}`}
-                  className="text-sm font-medium text-ink-900 hover:text-burgundy"
-                >
-                  {c.name}
-                </Link>
-                <form action={propose}>
-                  <input type="hidden" name="chefId" value={c.chefId} />
-                  <button className="rounded-full bg-burgundy px-4 py-1.5 font-ui text-[10px] font-medium uppercase tracking-[0.15em] text-white hover:bg-burgundy/90">
-                    Voorstel
-                  </button>
-                </form>
+                <ProposeChef
+                  chef={c}
+                  check={listedAbove.has(c.chefId) ? null : checkOf(c.chefId)}
+                  propose={propose}
+                />
               </li>
             ))}
           </ul>
@@ -1062,11 +753,29 @@ export default async function ShiftDetailPage({
           logContact={logContact}
           toggleClientChef={toggleClientChef}
           pairIntelByChef={pairIntelByChef}
-          deployByChef={deployByChef}
         />
       )}
+      <KeptOut names={keptOut.map((c) => c.fullName)} />
 
-      {matches.length === 0 && existingPlacements.length === 0 && <EmptyState />}
+      {!cancelled && matches.length === 0 && existingPlacements.length === 0 && <EmptyState />}
+
+      {withoutLevel.length > 0 ? (
+        <p className="mt-4 rounded border border-amber-200 bg-amber-50 px-4 py-2 text-sm text-amber-800">
+          {withoutLevel.length === 1
+            ? "1 chef staat niet in de matches, omdat het vakniveau nog niet is ingevuld: "
+            : `${withoutLevel.length} chefs staan niet in de matches, omdat hun vakniveau nog niet is ingevuld: `}
+          {withoutLevel.slice(0, 10).map((c, i) => (
+            <span key={c.id}>
+              {i > 0 ? ", " : ""}
+              <Link href={`/admin/business/chefs/${c.id}`} className="underline underline-offset-2">
+                {c.fullName}
+              </Link>
+            </span>
+          ))}
+          {withoutLevel.length > 10 ? ` en nog ${withoutLevel.length - 10}` : ""}. Vul het in op hun
+          profiel, dan doen ze mee.
+        </p>
+      ) : null}
 
       {/* PR-INTEL-P5 — pair-intel for placed chefs at this klant (DICTATE) */}
       {client && (
@@ -1080,12 +789,67 @@ export default async function ShiftDetailPage({
       )}
 
       {/* P3 — cancel the whole dienst. Hidden once cancelled/completed. */}
-      {shift.status !== "cancelled" && shift.status !== "completed" && (
-        <CancelShiftSection cancelShift={cancelShift} shiftId={shift.id} />
-      )}
+      {!over && <CancelShiftSection cancelShift={cancelShift} shiftId={shift.id} />}
     </DetailShell>
   );
 }
+
+/** One chef by name, with the button or what stands in the way. `check` is null when the chef is on the shift already. */
+function ProposeChef({
+  chef,
+  check,
+  propose,
+}: {
+  chef: { chefId: string; name: string };
+  check: Verdict | null;
+  propose: (formData: FormData) => Promise<void>;
+}) {
+  return (
+    <>
+      <Link
+        href={`/admin/business/chefs/${chef.chefId}`}
+        className="text-sm font-medium text-ink-900 hover:text-burgundy"
+      >
+        {chef.name}
+      </Link>
+      {!check ? (
+        <p className="text-xs text-ink-500">Staat hierboven al bij deze dienst.</p>
+      ) : check.blockers.length > 0 ? (
+        <OverrideDeployabilityBlock
+          step="Voorstellen"
+          action={propose}
+          hidden={{ chefId: chef.chefId }}
+          blockers={check.blockers}
+          final={check.final}
+        />
+      ) : (
+        <form action={propose}>
+          <input type="hidden" name="chefId" value={chef.chefId} />
+          <SubmitButton className="rounded-full bg-burgundy px-4 py-1.5 font-ui text-[10px] font-medium uppercase tracking-[0.15em] text-white hover:bg-burgundy/90">
+            Voorstel
+          </SubmitButton>
+        </form>
+      )}
+      {check && <LetOp warnings={check.warnings} />}
+    </>
+  );
+}
+
+const findReplacement = (shiftId: string) => `/admin/business?drawer=open-shift&shiftId=${shiftId}`;
+
+const NOT_CANCELLED = {
+  "not-found": "already-cancelled",
+  "already-cancelled": "already-cancelled",
+  completed: "cancel-completed",
+  "has-hours": "cancel-has-hours",
+} as const satisfies Record<CancelShiftRefusal, PageAnswerCode>;
+
+const NOT_PLACED = {
+  empty: "comment-empty",
+  "too-long": "comment-long",
+  repeated: "comment-twice",
+  "insert-failed": "comment-failed",
+} as const satisfies Record<string, PageAnswerCode>;
 
 function CancelShiftSection({
   cancelShift,
@@ -1099,14 +863,15 @@ function CancelShiftSection({
       <h2 className="font-serif text-lg text-red-800">Dienst annuleren</h2>
       <p className="mt-1 text-sm text-ink-700">
         Zet de dienst op <strong>geannuleerd</strong> en trekt alle voorgestelde,
-        geaccepteerde en bevestigde plaatsingen in. Bevestigde chefs krijgen
-        automatisch bericht. Dit kan niet ongedaan gemaakt worden.
+        geaccepteerde en bevestigde plaatsingen in. Elke chef die gevraagd was of
+        ja had gezegd, krijgt bericht. Daarna lees je hier wie het nog niet weet.
+        Dit kan niet ongedaan gemaakt worden.
       </p>
       <form action={cancelShift} className="mt-4 flex flex-wrap items-end gap-3">
         <input type="hidden" name="shiftId" value={shiftId} />
         <label className="block flex-1 min-w-[220px]">
           <span className="mb-1 block font-ui text-[10px] uppercase tracking-[0.18em] text-red-700">
-            Reden (optioneel)
+            Reden (chefs die ja zeiden lezen dit; de klant niet)
           </span>
           <input
             type="text"
@@ -1116,12 +881,9 @@ function CancelShiftSection({
             className="w-full rounded border border-ink-200 bg-white px-3 py-2 text-sm text-ink-900 focus:border-red-400 focus:outline-none focus:ring-1 focus:ring-red-400"
           />
         </label>
-        <button
-          type="submit"
-          className="rounded-full bg-red-600 px-6 py-2.5 font-ui text-[11px] font-medium uppercase tracking-[0.18em] text-white hover:bg-red-700"
-        >
+        <SubmitButton className="rounded-full bg-red-600 px-6 py-2.5 font-ui text-[11px] font-medium uppercase tracking-[0.18em] text-white hover:bg-red-700">
           Dienst annuleren
-        </button>
+        </SubmitButton>
       </form>
     </section>
   );
@@ -1142,17 +904,20 @@ function StatusBadge({ status }: { status: string }) {
     <span
       className={`rounded-full px-3 py-1 font-ui text-[10px] font-medium uppercase tracking-wider ${tone}`}
     >
-      {status}
+      {SHIFT_STATUS[status] ?? "Onbekend"}
     </span>
   );
 }
 
+const SHIFT_STATUS: Record<string, string> = {
+  request: "Aanvraag",
+  open: "Open",
+  filled: "Bemand",
+  completed: "Afgerond",
+  cancelled: "Geannuleerd",
+};
+
+/** "zaterdag 12 juni, 17:00–01:00" */
 function formatDateRange(start: Date, end: Date): string {
-  const s = new Date(start);
-  const e = new Date(end);
-  return `${s.toLocaleDateString("nl-NL", {
-    weekday: "long",
-    day: "numeric",
-    month: "long",
-  })}, ${s.toLocaleTimeString("nl-NL", { hour: "2-digit", minute: "2-digit" })}–${e.toLocaleTimeString("nl-NL", { hour: "2-digit", minute: "2-digit" })}`;
+  return formatDutchRange(start, end, { weekday: "long", day: "numeric", month: "long" }).replace(" · ", ", ");
 }

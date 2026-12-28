@@ -1,61 +1,112 @@
 import type { Metadata } from "next";
 import Link from "next/link";
 import { ClosingCTA } from "@/components/ClosingCTA";
+import { FAQAccordion } from "@/components/FAQAccordion";
+import { IntakeButton } from "@/components/forms/IntakeCta";
 import { JsonLd } from "@/components/JsonLd";
 import { PageHero, SectionLabel } from "@/components/PageHero";
 import { SplitSection } from "@/components/SplitSection";
+import type { FAQ } from "@/lib/faqs";
 import {
   breadcrumbNode,
   buildGraph,
+  faqPageNode,
   webpageNode,
 } from "@/lib/schema";
 import { site } from "@/lib/site";
 
 const SLUG = "who-we-are";
-const TITLE = "Wie zijn wij — Chef & Serve, Amsterdam";
+const TITLE = "Over ons: wie er met uw aanvraag bezig is";
 const DESCRIPTION =
-  "Chef & Serve is opgericht door Maarten Hogeveen na 20+ jaar in Amsterdamse topkeukens. Premium horeca uitzendbureau, 100% loondienst, persoonlijke matching.";
+  "Wie leest uw aanvraag, wie kiest de kok en wie geeft hem leiding? Zo verdelen Chef & Serve, uw zaak en de medewerker het werk rond een dienst.";
 
 export const metadata: Metadata = {
   title: TITLE,
   description: DESCRIPTION,
-  alternates: { canonical: `/${SLUG}/` },
+  alternates: { canonical: `/${SLUG}` },
 };
+
+/** Our own general terms, articles 3, 4, 7, 8 and 9, and what the two portals ask. */
+const roles = [
+  {
+    who: "Wij",
+    title: "Vóór de dienst",
+    tasks: [
+      "Lezen uw aanvraag en vragen door als er iets ontbreekt",
+      "Vragen de medewerker om een geldig identiteitsbewijs, persoonlijke gegevens en eerdere werkplekken",
+      "Kiezen wie wij voorstellen en leggen de afspraak schriftelijk vast",
+      "Zoeken iemand anders als de medewerker ziek wordt",
+    ],
+  },
+  {
+    who: "U",
+    title: "Tijdens de dienst",
+    tasks: [
+      "Geeft de leiding: wat er gebeurt, in welke volgorde en op welke manier",
+      "Zorgt voor een veilige werkplek en legt uit waar iemand op moet letten",
+      "Vertelt vooraf wat iemand moet weten: ingang, kleding, aanspreekpunt",
+      "Controleert na afloop de uren. Maakt u binnen vijf werkdagen geen bezwaar, dan gelden ze als goedgekeurd",
+    ],
+  },
+  {
+    who: "De medewerker",
+    title: "Van ja tot uren",
+    tasks: [
+      "Leest vooraf waar, wanneer en wat, en zegt dan zelf ja of nee",
+      "Werkt volgens uw recepten en uw huisregels",
+      "Vult na de dienst begin, einde en pauze in",
+    ],
+  },
+];
 
 const values = [
   {
     label: "Loondienst",
     title: "100% in loondienst",
     body:
-      "Geen schijnzelfstandigheid, geen fiscale risico's voor uw bedrijf, geen onverwachte naheffing. Wij zijn juridisch werkgever van iedereen die wij plaatsen.",
-  },
-  {
-    label: "Matching",
-    title: "Persoonlijke matching",
-    body:
-      "Elke plaatsing wordt handmatig beoordeeld door Maarten en het team. Geen algoritme, geen blind-platform — wel vakkennis en mensenkennis.",
+      "Wij zijn juridisch werkgever van iedereen die wij plaatsen. Of iemand wel echt als zelfstandige werkt, is daardoor geen vraag voor u.",
   },
   {
     label: "Netwerk",
     title: "Premium netwerk",
-    body: `${site.network.chefs}+ gescreende koks en hospitality-pros in actief netwerk, wekelijks groeiend met circa ${site.network.growthPerWeek} nieuwe vakmensen.`,
+    body: `${site.network.chefs}+ gescreende koks en hospitality-pros in actief netwerk.`,
   },
   {
     label: "Snelheid",
     title: "24 uur levertijd",
     body:
-      "Bevestiging binnen 4-24 uur, afhankelijk van urgentie. Bij ziekte of uitval is vervanging onze verantwoordelijkheid.",
+      "Bevestiging binnen 4-24 uur, afhankelijk van urgentie. Bij ziekte of uitval zoeken wij direct een vervanger.",
+  },
+];
+
+const FAQS: FAQ[] = [
+  {
+    q: "Met wie heb ik contact bij Chef & Serve?",
+    a: "Met Maarten of Gina. Zij lezen de aanvragen en kiezen wie ze voorstellen. Bent u nieuw, dan voert Maarten het eerste gesprek.",
+  },
+  {
+    q: "Wat zie ik van de kok voordat hij komt?",
+    a: "De naam, het niveau, het aantal jaren ervaring en waarom wij aan deze kok denken. Soms staat er een foto bij. Heeft u er iets op aan te merken, dan laat u dat weten voordat de dienst vaststaat.",
+  },
+  {
+    q: "Moet ik zelf het identiteitsbewijs controleren?",
+    a: "Ja, dat is wettelijk verplicht, ook bij een uitzendkracht. Bekijk het originele paspoort of de identiteitskaart voordat iemand begint en neem de gegevens over in uw administratie. Een rijbewijs is hiervoor niet genoeg.",
+  },
+  {
+    q: "Wie is verantwoordelijk als er in de keuken iets misgaat?",
+    a: "Tijdens de dienst werkt de medewerker onder uw leiding en toezicht, en u zorgt voor een veilige werkplek. Gaat er iets mis, bel ons dan dezelfde dag. Wat er bij schade geldt, staat in artikel 10 van onze algemene voorwaarden.",
   },
 ];
 
 export default function Page() {
-  const url = `${site.url}/${SLUG}/`;
+  const url = `${site.url}/${SLUG}`;
   const pageGraph = buildGraph(
     webpageNode({ url, name: TITLE, description: DESCRIPTION }),
     breadcrumbNode([
       { name: "Home", url: `${site.url}/` },
       { name: "Wie zijn wij", url },
     ]),
+    faqPageNode({ url, faqs: FAQS }),
   );
 
   return (
@@ -64,87 +115,79 @@ export default function Page() {
 
       <PageHero
         eyebrow="Over Chef & Serve"
-        title="Built on people, driven by purpose."
+        title="Wie zijn wij, en wie doet wat?"
         intro={
           <p>
-            Bij Chef &amp; Serve geloven wij dat échte gastvrijheid begint
-            achter de schermen — bij de mensen die haar maken.
+            Chef &amp; Serve is een uitzendbureau voor de horeca in Amsterdam. Uw
+            aanvraag komt bij Maarten of Gina terecht. Hieronder leest u wat zij
+            doen, wat u zelf doet en wat u van de medewerker mag verwachten.
           </p>
         }
         image="/images/about-split.jpg"
-        imageAlt="Chef & Serve team"
-      />
+        imageAlt="Kok snijdt vlees aan het werkblad"
+      >
+        <IntakeButton light />
+      </PageHero>
 
-      {/* Mission split */}
-      <SplitSection
-        eyebrow="Onze missie"
-        title="Gebouwd op vertrouwen, gedreven door mensen"
-        body={
-          <>
-            <p>
-              <em>Serving the people, making the moment.</em> Wij geloven dat
-              elke maaltijd, elk evenement en elke gast verdient om bediend te
-              worden door iemand die het vak in zijn vingers heeft.
-            </p>
-            <p>
-              Onze chefs en bediening zijn geen anoniem-platform invullers — het
-              zijn pros die wij kennen, getest hebben en persoonlijk matchen
-              met uw keuken of zaak.
-            </p>
-            <p className="font-ui text-[11px] uppercase tracking-[0.18em] text-burgundy">
-              — Maarten Hogeveen
-            </p>
-          </>
-        }
-        image="/images/maarten-portrait.jpg"
-        imageAlt="Maarten Hogeveen, oprichter Chef & Serve"
-      />
+      {/* Who does what */}
+      <section className="bg-white py-20 md:py-28">
+        <div className="mx-auto max-w-container px-4">
+          <h2 className="max-w-3xl font-serif text-3xl text-ink-900 md:text-5xl">
+            Eén dienst, drie partijen
+          </h2>
+          <div className="mt-12 grid gap-12 md:grid-cols-3 md:gap-10">
+            {roles.map((r) => (
+              <div key={r.who}>
+                <SectionLabel>{r.title}</SectionLabel>
+                <h3 className="mt-3 font-serif text-2xl text-ink-900 md:text-3xl">{r.who}</h3>
+                <ul className="mt-4 list-disc space-y-3 pl-5 text-ink-700 marker:text-burgundy">
+                  {r.tasks.map((task) => (
+                    <li key={task}>{task}</li>
+                  ))}
+                </ul>
+              </div>
+            ))}
+          </div>
+        </div>
+      </section>
 
-      {/* History split — reverse layout */}
       <SplitSection
         bg="gray"
-        reverse
-        eyebrow="Onze geschiedenis"
-        title="Van JUSTHORECA naar Chef & Serve"
+        eyebrow="Hoe wij kiezen"
+        title="De computer zet op een rij, een mens beslist"
         body={
           <>
             <p>
-              Maarten richtte in 2017 JUSTHORECA op — een toonaangevend
-              uitzendbureau voor horecapersoneel in Amsterdam. Toen de
-              ZZP-crackdown in 2025 het oude verdienmodel onhoudbaar maakte,
-              stopte JUSTHORECA.
+              Ons planprogramma laat zien wie er die dag kan. Het kijkt naar het
+              niveau dat u vraagt, naar ervaring in hetzelfde soort zaak en naar
+              de afstand.
             </p>
             <p>
-              Chef &amp; Serve is de directe opvolger, herbouwd op een
-              fundament dat juridisch en fiscaal toekomstvast is:{" "}
-              <strong>100% payroll</strong>, geen ZZP-constructies, Wet DBA
-              2026 compliant.
+              Daarna kiest Maarten of Gina. Zij lezen uw toelichting. Schrijft u
+              dat de kok alleen staat en dat de kaart Frans is, dan zoeken zij
+              iemand die dat aankan.
             </p>
             <p>
-              <Link
-                href="/over-maarten/"
-                className="font-ui text-[11px] uppercase tracking-[0.18em] text-burgundy underline-offset-4 hover:underline"
-              >
-                Lees meer over Maarten →
-              </Link>
+              De kok beslist ook mee. Hij krijgt een voorstel en mag nee zeggen.
+              Wie bij u binnenkomt, heeft dus zelf voor uw dienst gekozen.
             </p>
           </>
         }
-        image="/images/restaurant-interior.jpg"
-        imageAlt="Amsterdam restaurant"
+        image="/images/contact-cover.jpg"
+        imageAlt="Twee koks lachen samen aan het werkblad"
       />
 
       {/* Values grid */}
       <section className="bg-white py-20 md:py-28">
         <div className="mx-auto max-w-container px-4">
           <div className="mb-16 text-center">
-            <SectionLabel>Wat ons onderscheidt</SectionLabel>
+            <SectionLabel>Waar wij voor staan</SectionLabel>
             <h2 className="mx-auto mt-3 max-w-3xl font-serif text-3xl text-ink-900 md:text-5xl">
-              Vier dingen waar wij niet op inleveren
+              Drie dingen waar wij niet op inleveren
             </h2>
           </div>
 
-          <div className="grid gap-12 md:grid-cols-2 lg:gap-16">
+          <div className="grid gap-12 md:grid-cols-3 md:gap-10">
             {values.map((v) => (
               <div key={v.label}>
                 <SectionLabel>{v.label}</SectionLabel>
@@ -158,26 +201,39 @@ export default function Page() {
         </div>
       </section>
 
-      {/* Editorial quote */}
-      <section className="bg-burgundy py-20 text-center text-white md:py-28">
-        <div className="mx-auto max-w-container px-4">
-          <p className="font-ui text-[11px] uppercase tracking-[0.3em] text-cream">
-            In eigen woorden
+      <section className="bg-bg-gray py-20 md:py-28">
+        <div className="mx-auto max-w-3xl px-4">
+          <FAQAccordion faqs={FAQS} heading="Vragen over de samenwerking" />
+          <p className="text-sm text-ink-700">
+            De regels over het identiteitsbewijs komen van{" "}
+            <a
+              href="https://ondernemersplein.overheid.nl/wetten-en-regels/identiteitsbewijs-controleren-en-bewaren/"
+              className="text-burgundy underline underline-offset-4"
+            >
+              Ondernemersplein
+            </a>
+            , gelezen op 22 december 2026.
           </p>
-          <blockquote className="mx-auto mt-6 max-w-3xl font-serif text-2xl leading-snug text-white md:text-4xl">
-            &ldquo;Ik heb 20 jaar in deze keukens gestaan. Ik weet wat er van een
-            chef gevraagd wordt op zondagochtend bij 80 covers, en ik weet welke
-            man of vrouw daar het beste past.&rdquo;
-          </blockquote>
-          <p className="mt-8 font-ui text-[11px] uppercase tracking-[0.18em] text-cream">
-            — Maarten Hogeveen, oprichter
+          <p className="mt-8 text-ink-700">
+            Lees ook{" "}
+            <Link
+              href="/over-chef-and-serve-horeca-uitzendbureau-amsterdam"
+              className="text-burgundy underline underline-offset-4"
+            >
+              hoe het bedrijf is ontstaan
+            </Link>{" "}
+            en{" "}
+            <Link href="/over-maarten" className="text-burgundy underline underline-offset-4">
+              wie Maarten is
+            </Link>
+            .
           </p>
         </div>
       </section>
 
       <ClosingCTA
-        heading="Meer weten over hoe wij werken?"
-        body="Plan een korte kennismaking. Maarten neemt zelf het eerste gesprek — zo weet u direct met wie u zaken doet."
+        heading="Eerst kennismaken?"
+        body="Vertel in het formulier wat voor zaak u heeft en wat u zoekt. Bent u nieuw bij ons, dan voert Maarten het eerste gesprek."
       />
     </>
   );

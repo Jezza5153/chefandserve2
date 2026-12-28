@@ -8,6 +8,7 @@ import { checkRateLimit, extractClientIp } from "@/lib/rate-limit";
 
 export async function submitApplicationAction(
   values: Record<string, FormSubmitValue>,
+  origin?: unknown,
 ): Promise<
   | { ok: true; submissionId: string }
   | { ok: false; error: string; fieldErrors?: Record<string, string> }
@@ -24,5 +25,5 @@ export async function submitApplicationAction(
   const clean: Record<string, FormSubmitValue> = {};
   for (const [k, v] of Object.entries(values)) if (k !== "__hp") clean[k] = v;
 
-  return submitApplication({ values: clean });
+  return submitApplication({ values: clean, origin });
 }

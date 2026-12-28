@@ -1,88 +1,27 @@
-# Workflow: Act as a user to fix a setting ("Bekijk als")
+# Looking along as somebody else ("Bekijk als")
 
-> Human super_admin impersonation. Maps to the impersonation modules
-> (`src/lib/domain/impersonation.ts`, `src/middleware.ts`,
-> `src/lib/impersonation-denylist.ts`). Ships with the write-impersonation phase.
+Code: `src/lib/domain/impersonation.ts` and `src/lib/impersonation-denylist.ts`. Only a super_admin can do this, to
+see what somebody sees or to correct a setting for them. It does not work for another super_admin or for an account that
+is not active.
 
-## Purpose
+**How it works**
 
-Maarten or Gina call: "I can't get this setting right, can you fix it as me?"
-Jezza (the single super_admin) opens their super-admin view, clicks **Bekijk als**
-on that account, and fixes the setting **as them** — so the change lands on the
-right user, behaves exactly as it would for them, and is fully audited to the real
-super_admin behind it. Equally used to debug "this chef can't see their shift".
+- The super_admin starts it at the account of the person, on `/admin/system/users`. A bar on every page says as whom
+  they work, with a button to stop. It ends by itself after an hour, and when the super_admin logs out. When it cannot
+  start, the page of that person says why.
+- The rights are those of the other person, not of the super_admin.
+- Everything that is changed stands in the audit log with the name of the super_admin.
+- What cannot be undone or gives data away is closed while looking along: payments, invoices, payroll, privacy
+  requests, exports, cancelling a whole shift, access and rights of users, and the password and two-step login of the
+  other person.
 
-This is a HUMAN mechanism. The AI never starts/stops it (see
-[`../tool-contracts/impersonation-tools.md`](../tool-contracts/impersonation-tools.md)).
-For the AI doing-on-behalf, see [`ai-changes-a-setting.md`](./ai-changes-a-setting.md).
+**What the assistant does**
 
----
+- It explains to a super_admin how to do this and where.
+- It never starts or stops it, and has no tool for it.
+- In a portal the button of the assistant is not there while looking along, so nobody chats in the name of somebody else.
+- In the office it only looks things up while looking along. A card can be cancelled, not approved or changed, and the
+  button to propose a chef is not there. Stop looking along first.
 
-## Actors
-
-- **super_admin (Jezza)** — starts "Bekijk als" on a target; performs the fix.
-- **Target user** — Maarten/Gina (owner), or any chef/klant. Their data is what changes.
-- **System** — applies the session overlay + the audit stamping + the guards.
-
----
-
-## Source tables
-
-- Cookies (not a table): `cs_impersonate_target`, `cs_impersonate_actor`, `cs_impersonate_sid` (HttpOnly, 1h).
-- `users`, `roles`, `userRoles` — target lookup + the "never impersonate a super_admin" guard.
-- `audit_log` — `impersonation.start` / `.stop` + every write during the session.
-
----
-
-## Flow
-
-1. super_admin POSTs `/api/impersonate/[userId]` → `startImpersonation`:
-   - guards: not self, target exists, target is NOT super_admin;
-   - sets the 3 cookies, mints `sid = crypto.randomUUID()`;
-   - writes `impersonation.start` with `after = { targetEmail, targetKind, _imp: sid }`.
-2. `requireAuth`/`requireRole` overlay the EFFECTIVE session as the target
-   (`applyImpersonation`), tagging `session.user.impersonator = { id, name }`.
-3. The banner shows on every portal: *"Je kijkt en werkt als {naam}. Alles wat je
-   doet wordt vastgelegd als jou. Onomkeerbare acties zijn geblokkeerd."*
-4. super_admin fixes the setting. Each write is audited via
-   `recordAuditFromRequest`: `user_id` = target, `impersonator_user_id` = real
-   super_admin, `after._imp` = sid.
-5. super_admin clicks **Stop** → `/api/impersonate/stop` → `stopImpersonation`
-   clears cookies, writes `impersonation.stop` with `after._imp = sid`.
-
----
-
-## What is allowed vs blocked while impersonating
-
-| Class | Behaviour |
-|---|---|
-| Normal "fix a setting" writes (profile, availability, notif routes, client type/tags, non-cancel shift status, comments, ratings) | **Allowed**, audited as the impersonator |
-| Plain views (GET) | **Allowed** (the point of "see what they see") |
-| Destructive: AVG erasure/export, user/role mgmt + invite disable, payroll mutations/export, billing, chef/client delete/deactivate/archive, irreversible cancellation, integration tokens, webhook secrets, bulk destructive, personal-data export | **Blocked (403)** — path denylist + `assertImpersonationAllowed()` |
-
-`/api/impersonate/*` is never matched by the write gate → **Stop always works**.
-
----
-
-## Audit keys
-
-- `impersonation.start`, `impersonation.stop` (carry `after._imp`).
-- Any business event during the session keeps its own action key + gains
-  `impersonator_user_id` + `after._imp`.
-- Forensic: `SELECT … FROM audit_log WHERE after->>'_imp' = '<sid>' ORDER BY created_at;`
-  returns start → writes → stop for that one session.
-
----
-
-## AI surface
-
-- READ only: `impersonation.read_active` so the AI can caveat ("Let op: je kijkt
-  nu als Maarten").
-- The AI may EXPLAIN how to use Bekijk als, and may help draft the actual setting
-  change once impersonation is active (subject to the same carve-out).
-
-## AI must never do
-
-- Start or stop impersonation (`impersonation.start`/`.stop` are human-only).
-- Claim to "become" a user, or perform a destructive action "because we're in
-  Bekijk als" — the carve-out holds regardless of channel.
+**Never:** suggest this as a way around a missing right, or agree with something in the name of the other person.
+Consent is not stored while looking along.

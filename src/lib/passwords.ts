@@ -109,13 +109,21 @@ export async function hashPassword(password: string): Promise<string> {
   return bcrypt.hash(password, BCRYPT_ROUNDS);
 }
 
+/** Hash of a random value nobody knows, with the same cost as a real one. */
+const NOBODY = "$2b$12$sGTuEoxwWar9qxsctYUGPujgE6N35DcuzWVX0uitPaNPgMLTLDfVm";
+
+/**
+ * No hash (unknown account, no password set) is always false, but takes as long as
+ * a real check. Otherwise the speed of the answer tells which accounts exist.
+ */
 export async function verifyPassword(
   password: string,
-  hash: string,
+  hash: string | null | undefined,
 ): Promise<boolean> {
-  if (!password || !hash) return false;
+  if (!password) return false;
   try {
-    return await bcrypt.compare(password, hash);
+    const match = await bcrypt.compare(password, hash || NOBODY);
+    return match && Boolean(hash);
   } catch {
     return false;
   }

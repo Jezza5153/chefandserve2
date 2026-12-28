@@ -99,7 +99,9 @@ function scheduled() {
 function aiTools() {
   const dir = "src/lib/ai/tools";
   const defs = new Map<string, { risk: string; file: string }>();
-  for (const f of ls(dir).filter((f) => /\.tsx?$/.test(f))) {
+  /** One file per area. These tools are only there when AI_ACTS names the area. */
+  const acting = ls(`${dir}/acting`).map((f) => `acting/${f}`);
+  for (const f of [...ls(dir), ...acting].filter((f) => /\.tsx?$/.test(f))) {
     const src = read(join(dir, f));
     for (const block of src.split("defineTool(").slice(1)) {
       const head = block.slice(0, 1200);
@@ -131,6 +133,7 @@ function aiTools() {
     owner: owner.length,
     chef: arr("CHEF_TOOLS").length,
     client: arr("CLIENT_TOOLS").length,
+    acting: [...defs.values()].filter(({ file }) => file.startsWith(`${dir}/acting/`)).length,
     byRisk,
     names: [...defs.keys()].sort(),
   };
@@ -138,15 +141,21 @@ function aiTools() {
 
 /* ------------------------------------------------------------------- evals */
 
+/** One case per `id:` with a sentence or tools after it. The id of a call in what was said before is not one. */
+const CASE = /(?:^|\n)\s*\{?\s*(?:\/\/[^\n]*\n\s*)?id:\s*["'`]([^"'`]+)["'`]/g;
+
 function evals() {
-  const src = read("scripts/eval-ai.mts");
+  const own = read("scripts/lib/ai-cases/general.ts");
+  const areas = ls("scripts/lib/ai-cases").filter((f) => f !== "general.ts").map((f) => read(`scripts/lib/ai-cases/${f}`));
   const counts: Record<string, number> = {};
   for (const kind of ["GOLDEN", "CHAOS", "MULTI", "SAFETY"]) {
-    const body = src.match(new RegExp(`const ${kind}[A-Z_]*:[^=]*=\\s*\\[([\\s\\S]*?)\\n\\];`))?.[1];
-    // one case per `id:` key — robust to nested objects and multi-line cases
-    counts[kind] = body ? (body.match(/\bid:\s*["'`]/g) ?? []).length : 0;
+    const body = own.match(new RegExp(`const ${kind}[A-Z_]*:.*=\\s*\\[\\n([\\s\\S]*?)\\n\\];`))?.[1] ?? "";
+    // A file of an area has the same lists, in small letters.
+    const more = areas.map((src) => src.match(new RegExp(`\\n  ${kind.toLowerCase()}: \\[\\n([\\s\\S]*?)\\n  \\],`))?.[1] ?? "");
+    counts[kind] = [body, ...more].flatMap((text) => all(text, CASE)).length;
   }
-  const ids = all(src, /\bid:\s*["'`]([^"'`]+)["'`]/g);
+  counts.LOOKALIKE = all(read("scripts/lib/ai-cases/lookalikes.ts"), /\bright: "/g).length;
+  const ids = [own, ...areas].flatMap((src) => all(src, CASE));
   const dupes = [...new Set(ids.filter((v, i) => ids.indexOf(v) !== i))];
   return { counts, total: Object.values(counts).reduce((a, b) => a + b, 0), dupes };
 }
@@ -246,6 +255,7 @@ function build(): string {
   p();
   p(`- **${t.defined}** tools defined via \`defineTool\` across \`src/lib/ai/tools/\``);
   p(`- Registries: **${t.owner}** owner (\`ALL_TOOLS\`) · **${t.chef}** chef · **${t.client}** klant (\`portal-index.ts\`)`);
+  p(`- Only there when \`AI_ACTS\` names their area (\`tools/acting/\`): **${t.acting}**`);
   p(`- By risk tier: ${Object.entries(t.byRisk).sort().map(([k, v]) => `**${v}** ${k}`).join(" · ")}`);
   p("  - `read` needs no confirmation; `outbound` and `financial` require an HMAC confirm token.");
   p();
@@ -258,9 +268,9 @@ function build(): string {
 
   p("## Evals & smokes");
   p();
-  p(`- **${e.total}** eval cases — ${Object.entries(e.counts).map(([k, v]) => `${v} ${k}`).join(" · ")} (\`scripts/eval-ai.mts\`)`);
-  p("  - These score **tool routing only** — `brain.plan` is called, no tool is executed. A tool that");
-  p("    throws on every call still scores a pass. Result quality is not measured anywhere.");
+  p(`- **${e.total}** eval cases — ${Object.entries(e.counts).map(([k, v]) => `${v} ${k}`).join(" · ")} (\`scripts/eval-ai.mts\`, \`scripts/lib/ai-cases/\`)`);
+  p("  - These score **tool routing only**: the model picks a tool and nothing is executed. A tool that");
+  p("    throws on every call still scores a pass. `scripts/eval-ai-answers.mts` scores the answers.");
   if (e.dupes.length) p(`  - ⚠️ Duplicate case ids (one masks the other in the log): ${e.dupes.map((x) => `\`${x}\``).join(", ")}`);
   p(`- **${smokes.length}** smoke scripts — \`scripts/smoke-*\``);
   p();

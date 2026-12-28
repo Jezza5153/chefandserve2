@@ -4,7 +4,7 @@
  * Public-by-token ICS feed of the operations calendar: every shift in a forward
  * window with its fill status, so the owner/planner can see staffing in their phone
  * agenda. Token-authed via users.calendarTokenSecret (rotate to revoke); the
- * token-user MUST be owner/super_admin. Middleware lets calendar.ics through before auth.
+ * token-user MUST be owner/super_admin, with a login that still works. Middleware lets calendar.ics through before auth.
  */
 
 import { and, eq, gte, inArray, lte, ne, sql } from "drizzle-orm";
@@ -42,9 +42,12 @@ function toEvent(r: ShiftRow, filledRaw: number) {
   const company = r.companyName ?? "Onbekende klant";
   const cityTail = r.city ? " - " + r.city : "";
   let status: IcsStatus = "CONFIRMED";
+  let summary = formatShiftRole(r.roleNeeded) + " " + filled + "/" + r.headcount + " - " + company;
   let description = "Volledig bemand" + cityTail;
   if (r.status === "cancelled") {
     status = "CANCELLED";
+    // Not every calendar app hides what is cancelled.
+    summary = "Geannuleerd: " + formatShiftRole(r.roleNeeded) + " - " + company;
     description = "Geannuleerd";
   } else if (open > 0) {
     status = "TENTATIVE";
@@ -52,7 +55,7 @@ function toEvent(r: ShiftRow, filledRaw: number) {
   }
   return {
     uid: "shift-" + r.id + "@chefandserve",
-    summary: formatShiftRole(r.roleNeeded) + " " + filled + "/" + r.headcount + " - " + company,
+    summary,
     description,
     location: r.location ?? undefined,
     startsAt: new Date(r.startsAt),
@@ -72,7 +75,7 @@ export async function GET(req: Request) {
       const [u] = await db
         .select({ secret: users.calendarTokenSecret })
         .from(users)
-        .where(eq(users.id, uid))
+        .where(and(eq(users.id, uid), ne(users.status, "disabled")))
         .limit(1);
       return u?.secret ?? null;
     },

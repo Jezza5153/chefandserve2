@@ -9,7 +9,9 @@
 
 import { useState } from "react";
 
-import { fieldClass } from "@/components/forms/Fields";
+import { btnClass, fieldClass } from "@/components/forms/Fields";
+import { SubmitButton } from "@/components/forms/SubmitButton";
+import { TypedForm } from "@/components/forms/TypedForm";
 
 export function ChefFeedbackForm({
   placementId,
@@ -26,12 +28,12 @@ export function ChefFeedbackForm({
         <button
           type="button"
           onClick={() => setOpen(true)}
-          className="rounded-full border border-burgundy/40 bg-white px-4 py-1.5 font-ui text-[10px] font-medium uppercase tracking-[0.15em] text-burgundy hover:bg-burgundy/5"
+          className="min-h-11 rounded-full border border-burgundy/40 bg-white px-4 py-1.5 font-ui text-[10px] font-medium uppercase tracking-[0.15em] text-burgundy hover:bg-burgundy/5"
         >
           Stuur opmerking
         </button>
       ) : (
-        <form action={action}>
+        <TypedForm action={action}>
           <input type="hidden" name="placementId" value={placementId} />
           <textarea
             name="body"
@@ -42,22 +44,17 @@ export function ChefFeedbackForm({
             placeholder="Bijv. ‘Heeft de chef HACCP-ervaring?’ of ‘Graag iemand die ook patisserie doet.’"
             className={`${fieldClass} placeholder-ink-500`}
           />
-          <div className="mt-2 flex gap-2">
-            <button
-              type="submit"
-              className="rounded-full bg-burgundy px-5 py-2 font-ui text-[11px] font-medium uppercase tracking-[0.18em] text-white hover:bg-burgundy-900"
-            >
-              Versturen
-            </button>
+          <div className="mt-2 flex flex-wrap gap-2">
+            <SubmitButton className={btnClass}>Versturen</SubmitButton>
             <button
               type="button"
               onClick={() => setOpen(false)}
-              className="rounded-full border border-ink-200 bg-white px-5 py-2 font-ui text-[11px] font-medium uppercase tracking-[0.18em] text-ink-700 hover:bg-bg-gray"
+              className="min-h-11 rounded-full border border-ink-200 bg-white px-5 py-2 font-ui text-[11px] font-medium uppercase tracking-[0.18em] text-ink-700 hover:bg-bg-gray"
             >
               Annuleer
             </button>
           </div>
-        </form>
+        </TypedForm>
       )}
     </div>
   );

@@ -12,6 +12,7 @@
  *
  *   npx tsx --env-file=.env.local scripts/smoke-admin-chef-fields.ts
  */
+import "./lib/test-db.mjs";
 import { eq } from "drizzle-orm";
 
 import { db } from "@/lib/db/client";

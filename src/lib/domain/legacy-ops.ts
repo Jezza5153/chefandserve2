@@ -9,12 +9,17 @@
  * Everything here is explicitly LABELLED legacy. It must never be summed together with our
  * own placements — different systems, different definitions of "filled". Surfaces show them
  * side by side ("nieuw systeem / oude systeem"), never added up.
+ *
+ * The archive is a copy: it stops on the day it was made (`bijgewerkt`), while the old system
+ * went on. A month that had not ended by then is not a full month. It carries `opmerking` and
+ * stays out of every total and average here. A surface that shows a figure shows the date too.
  */
-import { and, desc, eq, gte, isNull, lte, sql } from "drizzle-orm";
+import { and, desc, eq, gte, isNull, lt, lte, sql } from "drizzle-orm";
 
 import { db } from "@/lib/db/client";
 import { clients, legacyClientTotals, legacyOpsMonths } from "@/lib/db/schema";
 import { besteMatch, isOpvolgerVan } from "@/lib/domain/legacy-match";
+import { formatDutchDay, shiftMonthKey } from "@/lib/dutch-time";
 
 export type LegacySeason = {
   /** "2025-07" */
@@ -24,23 +29,54 @@ export type LegacySeason = {
   /** 0..100, or null when that month has no slots at all. */
   bezettingPct: number | null;
   /**
-   * False for the month we are in and any month after it. The agenda holds shifts that are
-   * booked but have not happened, so the newest rows are partial by nature — August showing
-   * 24 diensten against July's 381 is three days of forward bookings, not a collapse, and
-   * anything that averages or compares months has to leave these out.
+   * True when the whole month had passed on the day of the copy. The agenda held bookings for
+   * later, so the newest rows are part of a month: anything that averages or compares months,
+   * or names a best one, leaves these out.
    */
   afgerond: boolean;
+  /** To show next to a month that is not complete; null for a complete one. */
+  opmerking: string | null;
 };
 
-/** The month we are in, in the timezone the agency actually works in. */
-function huidigeMaand(): string {
-  const delen = new Intl.DateTimeFormat("nl-NL", {
-    timeZone: "Europe/Amsterdam",
-    year: "numeric",
-    month: "2-digit",
-  }).formatToParts(new Date());
-  const bij = (type: string) => delen.find((d) => d.type === type)?.value ?? "";
-  return `${bij("year")}-${bij("month")}`;
+type Kopie = {
+  /**
+   * Dutch day the newest month was first stored, "2026-08-14". Importing again keeps the date
+   * of the months already there, so the copy can be newer than this, never older.
+   */
+  dag: string;
+  /**
+   * First month that is not complete: the one of the copy. When the archive stops before it,
+   * the last month there is, because nothing shows that it was copied to its end.
+   */
+  onvolledigVanaf: string;
+};
+
+/** Null for an empty archive. */
+async function getKopie(): Promise<Kopie | null> {
+  const [r] = (await db
+    .select({
+      dag: sql<string | null>`to_char(max(${legacyOpsMonths.createdAt}) AT TIME ZONE 'Europe/Amsterdam', 'YYYY-MM-DD')`,
+      laatste: sql<string | null>`to_char(max(${legacyOpsMonths.month}), 'YYYY-MM')`,
+    })
+    .from(legacyOpsMonths)) as { dag: string | null; laatste: string | null }[];
+  if (!r?.dag || !r.laatste) return null;
+  const maand = r.dag.slice(0, 7);
+  return { dag: r.dag, onvolledigVanaf: r.laatste < maand ? r.laatste : maand };
+}
+
+type MaandRij = { month: string; diensten: number; uren: number; slotsF: number; slotsT: number };
+
+function naarSeizoen(r: MaandRij, kopie: Kopie | null): LegacySeason {
+  const afgerond = kopie != null && r.month < kopie.onvolledigVanaf;
+  const op = kopie && formatDutchDay(kopie.dag, { day: "numeric", month: "long", year: "numeric" });
+  return {
+    month: r.month,
+    diensten: r.diensten,
+    urenGewerkt: r.uren,
+    bezettingPct: r.slotsT > 0 ? Math.round((r.slotsF / r.slotsT) * 100) : null,
+    afgerond,
+    opmerking: afgerond ? null : `niet volledig: de kopie is van ${op}`,
+  };
 }
 
 /** Month-by-month totals from the archive, newest first. */
@@ -56,16 +92,10 @@ export async function getLegacyMonths(limit = 24): Promise<LegacySeason[]> {
     .from(legacyOpsMonths)
     .groupBy(sql`to_char(${legacyOpsMonths.month}, 'YYYY-MM')`)
     .orderBy(desc(sql`to_char(${legacyOpsMonths.month}, 'YYYY-MM')`))
-    .limit(limit)) as { month: string; diensten: number; uren: number; slotsF: number; slotsT: number }[];
+    .limit(limit)) as MaandRij[];
 
-  const nu = huidigeMaand();
-  return rows.map((r) => ({
-    month: r.month,
-    diensten: r.diensten,
-    urenGewerkt: r.uren,
-    bezettingPct: r.slotsT > 0 ? Math.round((r.slotsF / r.slotsT) * 100) : null,
-    afgerond: r.month < nu,
-  }));
+  const kopie = await getKopie();
+  return rows.map((r) => naarSeizoen(r, kopie));
 }
 
 /**
@@ -84,20 +114,15 @@ export async function getLegacySameMonth(month: number): Promise<LegacySeason[]>
     .from(legacyOpsMonths)
     .where(sql`extract(month from ${legacyOpsMonths.month}) = ${month}`)
     .groupBy(sql`to_char(${legacyOpsMonths.month}, 'YYYY-MM')`)
-    .orderBy(desc(sql`to_char(${legacyOpsMonths.month}, 'YYYY-MM')`))) as { month: string; diensten: number; uren: number; slotsF: number; slotsT: number }[];
+    .orderBy(desc(sql`to_char(${legacyOpsMonths.month}, 'YYYY-MM')`))) as MaandRij[];
 
-  const nu = huidigeMaand();
-  return rows.map((r) => ({
-    month: r.month,
-    diensten: r.diensten,
-    urenGewerkt: r.uren,
-    bezettingPct: r.slotsT > 0 ? Math.round((r.slotsF / r.slotsT) * 100) : null,
-    afgerond: r.month < nu,
-  }));
+  const kopie = await getKopie();
+  return rows.map((r) => naarSeizoen(r, kopie));
 }
 
 /**
- * Where a klant from the archive stands TODAY.
+ * Where a klant from the archive stood on the day of the copy. What they booked after that
+ * day is unknown here, so nothing in this file says that a klant has left.
  *
  * The old system was not switched off — it is still taking bookings. So "not in this
  * system" does not mean "lost": it can just as well mean "still booking over there and
@@ -108,11 +133,11 @@ export async function getLegacySameMonth(month: number): Promise<LegacySeason[]>
 export type LegacyClientStatus =
   /** Exists here as an active klant. */
   | "in_dit_systeem"
-  /** Still booking in the old system recently, but has no klant record here yet. */
+  /** Was still booking when the copy was made, but has no klant record here yet. */
   | "nog_niet_overgezet"
   /** The name stopped, but the same venue continues under a newer entry. */
   | "opgevolgd"
-  /** Stopped booking a while ago and is not here either — genuinely gone. */
+  /** Had not booked for months when the copy was made, and is not here either. */
   | "weggevallen";
 
 export type LegacyClientDemand = {
@@ -136,6 +161,8 @@ export type LegacyClientOverzicht = {
   totalen: Record<LegacyClientStatus, number>;
   /** Every klant still booking there without a record here — the actionable list. */
   teMigreren: LegacyClientDemand[];
+  /** Day of the copy that all of this speaks about. */
+  bijgewerkt: string | null;
 };
 
 /**
@@ -148,10 +175,8 @@ export type LegacyClientOverzicht = {
  * actually asks for.
  */
 export async function getLegacyClientDemand(limit = 25): Promise<LegacyClientOverzicht> {
-  const [{ recentste } = { recentste: null }] = (await db
-    .select({ recentste: sql<string | null>`to_char(max(${legacyOpsMonths.month}), 'YYYY-MM')` })
-    .from(legacyOpsMonths)) as { recentste: string | null }[];
-  const grens = recentste ? maandMin(ankerMaand(recentste), ACTIEF_MARGE_MAANDEN) : null;
+  const kopie = await getKopie();
+  const grens = kopie ? maandMin(kopie.onvolledigVanaf, ACTIEF_MARGE_MAANDEN) : null;
 
   const [rows, huidigeKlanten] = await Promise.all([
     db
@@ -217,64 +242,66 @@ export async function getLegacyClientDemand(limit = 25): Promise<LegacyClientOve
     klanten: beoordeeld.slice(0, limit),
     totalen,
     teMigreren: beoordeeld.filter((r) => r.status === "nog_niet_overgezet").sort((a, b) => b.diensten - a.diensten),
+    bijgewerkt: kopie?.dag ?? null,
   };
-}
-
-/**
- * Which month "recently" is measured back from.
- *
- * Two ways this goes wrong if you just take the archive's newest month. The agenda holds
- * FUTURE bookings, so that month can sit ahead of today — book six months out and the window
- * slides past klanten who are booking right now. And if the archive is never refreshed
- * again, anchoring on today instead would quietly drift every klant into "weggevallen" and
- * lose the "go migrate this account" signal.
- *
- * So: the newest month we have, but never later than the month we are actually in.
- */
-function ankerMaand(archiefMax: string): string {
-  const huidig = huidigeMaand();
-  return archiefMax < huidig ? archiefMax : huidig;
 }
 
 /** "2026-08" minus n months, as "YYYY-MM". */
 function maandMin(maand: string, n: number): string {
-  const jaar = Number(maand.slice(0, 4));
-  const m = Number(maand.slice(5, 7)) - n;
-  const d = new Date(Date.UTC(jaar, m - 1, 1));
-  return `${d.getUTCFullYear()}-${String(d.getUTCMonth() + 1).padStart(2, "0")}`;
+  return shiftMonthKey(maand, -n).slice(0, 7);
+}
+
+const SOMMEN = {
+  diensten: sql<number>`coalesce(sum(${legacyOpsMonths.orders}), 0)::int`,
+  uren: sql<number>`coalesce(sum(${legacyOpsMonths.hoursFilled}), 0)::int`,
+  slotsF: sql<number>`coalesce(sum(${legacyOpsMonths.slotsFilled}), 0)::int`,
+  slotsT: sql<number>`coalesce(sum(${legacyOpsMonths.slotsTotal}), 0)::int`,
+};
+
+function naarTotaal(r?: { diensten: number; uren: number; slotsF: number; slotsT: number }) {
+  return {
+    diensten: r?.diensten ?? 0,
+    uren: r?.uren ?? 0,
+    bezettingPct: r && r.slotsT > 0 ? Math.round((r.slotsF / r.slotsT) * 100) : null,
+  };
 }
 
 /**
- * One-line archive summary for a surface that wants context, not a table.
+ * One-line archive summary for a surface that wants context, not a table. Totals, `van` and
+ * `tot` are about complete months; `onvolledig` names the ones left out.
  *
- * `bijgewerkt` is here because everything else in this file speaks in the present tense
- * ("boekt nog", "nog niet overgezet") off a snapshot that is only as fresh as the last
- * import run. Without a date next to it, a year-old snapshot still sounds like today.
+ * `bijgewerkt` belongs next to every one of these figures. Without a date, a year-old copy
+ * still sounds like today.
  */
 export async function getLegacySummary(): Promise<{
-  maanden: number; diensten: number; uren: number; bezettingPct: number | null; van: string | null; tot: string | null; bijgewerkt: string | null;
+  maanden: number; diensten: number; uren: number; bezettingPct: number | null; van: string | null; tot: string | null; bijgewerkt: string | null; onvolledig: string[];
 } | null> {
-  const [r] = (await db
-    .select({
-      maanden: sql<number>`count(*)::int`,
-      diensten: sql<number>`coalesce(sum(${legacyOpsMonths.orders}), 0)::int`,
-      uren: sql<number>`coalesce(sum(${legacyOpsMonths.hoursFilled}), 0)::int`,
-      slotsF: sql<number>`coalesce(sum(${legacyOpsMonths.slotsFilled}), 0)::int`,
-      slotsT: sql<number>`coalesce(sum(${legacyOpsMonths.slotsTotal}), 0)::int`,
-      van: sql<string | null>`to_char(min(${legacyOpsMonths.month}), 'YYYY-MM-DD')`,
-      tot: sql<string | null>`to_char(max(${legacyOpsMonths.month}), 'YYYY-MM-DD')`,
-      bijgewerkt: sql<string | null>`to_char(max(${legacyOpsMonths.createdAt}), 'YYYY-MM-DD')`,
-    })
-    .from(legacyOpsMonths)) as { maanden: number; diensten: number; uren: number; slotsF: number; slotsT: number; van: string | null; tot: string | null; bijgewerkt: string | null }[];
-  if (!r || r.maanden === 0) return null;
+  const kopie = await getKopie();
+  if (!kopie) return null;
+  const grens = `${kopie.onvolledigVanaf}-01`;
+  const [[r], onvolledig] = await Promise.all([
+    db
+      .select({
+        maanden: sql<number>`count(*)::int`,
+        van: sql<string | null>`to_char(min(${legacyOpsMonths.month}), 'YYYY-MM-DD')`,
+        tot: sql<string | null>`to_char(max(${legacyOpsMonths.month}), 'YYYY-MM-DD')`,
+        ...SOMMEN,
+      })
+      .from(legacyOpsMonths)
+      .where(lt(legacyOpsMonths.month, grens)),
+    db
+      .select({ month: sql<string>`to_char(${legacyOpsMonths.month}, 'YYYY-MM')` })
+      .from(legacyOpsMonths)
+      .where(gte(legacyOpsMonths.month, grens))
+      .orderBy(legacyOpsMonths.month),
+  ]);
   return {
-    maanden: r.maanden,
-    diensten: r.diensten,
-    uren: r.uren,
-    bezettingPct: r.slotsT > 0 ? Math.round((r.slotsF / r.slotsT) * 100) : null,
-    van: r.van,
-    tot: r.tot,
-    bijgewerkt: r.bijgewerkt,
+    maanden: r?.maanden ?? 0,
+    ...naarTotaal(r),
+    van: r?.van ?? null,
+    tot: r?.tot ?? null,
+    bijgewerkt: kopie.dag,
+    onvolledig: onvolledig.map((m) => m.month),
   };
 }
 
@@ -284,8 +311,13 @@ export async function getLegacySummary(): Promise<{
  * Summed across rows on purpose: the old system re-registered a venue under a new debiteur
  * instead of renaming it, so one klant here can carry several archive rows. Taking only the
  * biggest would quietly drop the years booked under the earlier name.
+ *
+ * `laatsteMaand` is the last one in the copy. With `boekteNog` the klant went on after that,
+ * and the copy is where it stops, not the klant.
  */
-export async function getLegacyForClient(clientId: string): Promise<{ diensten: number; eersteMaand: string; laatsteMaand: string } | null> {
+export async function getLegacyForClient(clientId: string): Promise<{
+  diensten: number; eersteMaand: string; laatsteMaand: string; bijgewerkt: string | null; boekteNog: boolean;
+} | null> {
   const [r] = (await db
     .select({
       diensten: sql<number>`sum(${legacyClientTotals.shifts})::int`,
@@ -294,25 +326,29 @@ export async function getLegacyForClient(clientId: string): Promise<{ diensten: 
     })
     .from(legacyClientTotals)
     .where(eq(legacyClientTotals.clientId, clientId))) as { diensten: number | null; eerste: string | null; laatste: string | null }[];
-  return r?.diensten && r.eerste && r.laatste
-    ? { diensten: r.diensten, eersteMaand: r.eerste, laatsteMaand: r.laatste }
-    : null;
+  if (!r?.diensten || !r.eerste || !r.laatste) return null;
+  const kopie = await getKopie();
+  return {
+    diensten: r.diensten,
+    eersteMaand: r.eerste,
+    laatsteMaand: r.laatste,
+    bijgewerkt: kopie?.dag ?? null,
+    boekteNog: kopie != null && r.laatste >= maandMin(kopie.onvolledigVanaf, ACTIEF_MARGE_MAANDEN),
+  };
 }
 
-/** Archive slice for an explicit window — used by the reporting surfaces. */
+/** The complete months of the archive inside an explicit window, and the day of the copy. */
 export async function getLegacyRange(fromDay: string, toDay: string) {
-  const [r] = (await db
-    .select({
-      diensten: sql<number>`coalesce(sum(${legacyOpsMonths.orders}), 0)::int`,
-      uren: sql<number>`coalesce(sum(${legacyOpsMonths.hoursFilled}), 0)::int`,
-      slotsF: sql<number>`coalesce(sum(${legacyOpsMonths.slotsFilled}), 0)::int`,
-      slotsT: sql<number>`coalesce(sum(${legacyOpsMonths.slotsTotal}), 0)::int`,
-    })
+  const kopie = await getKopie();
+  const [r] = await db
+    .select(SOMMEN)
     .from(legacyOpsMonths)
-    .where(and(gte(legacyOpsMonths.month, fromDay), lte(legacyOpsMonths.month, toDay)))) as { diensten: number; uren: number; slotsF: number; slotsT: number }[];
-  return {
-    diensten: r?.diensten ?? 0,
-    uren: r?.uren ?? 0,
-    bezettingPct: r && r.slotsT > 0 ? Math.round((r.slotsF / r.slotsT) * 100) : null,
-  };
+    .where(
+      and(
+        gte(legacyOpsMonths.month, fromDay),
+        lte(legacyOpsMonths.month, toDay),
+        kopie ? lt(legacyOpsMonths.month, `${kopie.onvolledigVanaf}-01`) : undefined,
+      ),
+    );
+  return { ...naarTotaal(r), bijgewerkt: kopie?.dag ?? null };
 }

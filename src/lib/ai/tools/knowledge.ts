@@ -1,63 +1,53 @@
 /**
- * knowledge.search — RAG over the internal kennisbank (chef/klant-notities, dienst-
- * omschrijvingen, contactgeschiedenis). Semantic recall on MEANING, mét bron per fragment.
- * Complements the exact-field finders (chefs.find/clients.find) and the per-row semantic
- * search: this one searches the free-text NOTES corpus, not just structured profiles.
- *
- * PII is stripped at index time (redact()), and retrieval is scope+visibility filtered
- * (rag/access.ts). Owner-only caller in V1 → sees all non-superseded chunks. Read-only;
- * degrades to a clear "niet beschikbaar" when embeddings are off / not yet generated.
+ * knowledge.search: everything the office wrote down about chefs and clients, in one search. The same
+ * words, order and rights for whoever asks: `src/lib/domain/note-search.ts`. Read-only.
  */
 import { z } from "zod";
 
+import { chefIdField, clientIdField, limitField } from "@/lib/ai/tools/fields";
 import { defineTool } from "@/lib/ai/tools/registry";
-import { searchKnowledgeForOwner } from "@/lib/ai/read-model/knowledge";
+import { searchNotes } from "@/lib/domain/note-search";
+import { formatDutchDay } from "@/lib/dutch-time";
+
+const inWords = (day: string) => formatDutchDay(day, { day: "numeric", month: "long", year: "numeric" });
+
+/** Said whatever was found or not, so it tells nothing about what is there. */
+const NOT_CLIENTS = " Notities over klanten heb ik niet doorzocht: die mag je niet bekijken.";
+const NOT_CHEFS = " Van chefs heb ik alleen de contactmomenten doorzocht: de notities mag je niet bekijken.";
 
 export const knowledgeSearch = defineTool({
   name: "knowledge.search",
   title: "Doorzoek wat we weten (notities & contact)",
   description:
-    "Doorzoekt de NOTITIE- & CONTACT-kennisbank — chef-/klantnotities, dienstomschrijvingen, afspraken en contactgeschiedenis — bij voorkeur op betekenis, en anders op trefwoord (dan zoekt hij alleen in chef-/klantnotities en contactlogs; het antwoord zegt welke van de twee het was). Gebruik dit ALLEEN voor genoteerde kennis & afspraken: 'wat hebben we genoteerd/afgesproken over...', 'wat is er besproken rond...', 'welke wensen/allergieën/bijzonderheden ken ik van...'. NIET om een chef/klant te VINDEN of te identificeren ('wie is...', 'die ene die...') — dat is chefs/clients.find of *.semantic_search; en NIET voor profiel-/cijfervragen — dat zijn chefs.work_summary/intel_snapshot. Elk resultaat komt mét bron. PII (mail/telefoon/IBAN) is bij het indexeren verwijderd. Read-only.",
+    "Doorzoekt alle notities tegelijk: over chefs en klanten, contactmomenten, hoe een chef het bij een klant deed en opmerkingen bij plaatsingen. Elk resultaat zegt over wie het gaat en van welke dag het is. Voor 'wat is er afgesproken over ...', 'welke allergieën of wensen kennen we', 'bij wie was er gedoe over parkeren'. Zoekt op woorden, niet op een hele vraag. Geef ook andere woorden voor hetzelfde: allergie, noten, dieet. Vind je niets, zeg dan niet dat het er niet is maar probeer andere woorden. Niet om een chef of klant te VINDEN (chefs.find, clients.find) en niet voor alles wat er over één persoon of zaak staat (chefs.dossier, clients.dossier).",
   risk: "read",
   permission: { resource: "chefs", action: "read" },
   input: z.object({
-    query: z.string().min(2, "geef een zoekterm of korte omschrijving"),
-    limit: z.number().int().min(1).max(20).optional(),
+    queries: z
+      .array(z.string().min(2, "geef een zoekwoord").max(80, "geef een paar woorden, geen hele tekst"))
+      .min(1, "geef minstens één zoekwoord")
+      .max(6, "geef hoogstens zes zoekwoorden")
+      .describe("Een tot zes zoekwoorden of korte combinaties, elk apart: het woord zelf en andere woorden voor hetzelfde"),
+    chefId: chefIdField.optional().describe("Alleen notities over deze chef. Id, uit chefs.find"),
+    clientId: clientIdField.optional().describe("Alleen notities over deze klant. Id, uit clients.find"),
+    limit: limitField(10, 10),
   }),
-  run: async (input, ctx) => {
-    // The keyword fallback reads the source tables directly, so it must respect the
-    // caller's OWN ceiling: a planner holds chefs.read but not always clients.read, and
-    // this tool's single `permission` gate cannot express that difference.
-    const perms = ctx.actor.effectivePerms;
-    const result = await searchKnowledgeForOwner(input.query, input.limit ?? 12, {
-      chefs: perms.has("chefs.read"),
-      clients: perms.has("clients.read"),
-    });
-    if (!result.available) {
-      return {
-        data: { available: false },
-        summary:
-          "Kennisbank-zoeken is nu niet beschikbaar (embeddings staan uit of de notities zijn nog niet geïndexeerd) en ook op trefwoord vond ik niets.",
-      };
-    }
-    if (result.count === 0) {
-      return {
-        data: { available: true, count: 0, hits: [], via: result.via },
-        summary: `Niets gevonden in de kennisbank voor "${input.query}".`,
-      };
-    }
-    const top = result.hits[0]!;
-    // Say WHICH path answered: on the keyword path there is no meaning-matching, so a
-    // synonym ("auto" vs "vervoer") can miss — Maarten must be able to weigh that.
-    if (result.via === "trefwoord") {
-      return {
-        data: result,
-        summary: `${result.count} fragment(en) gevonden op trefwoord (semantisch zoeken staat uit of vond niets) — eerste: ${top.sourceLabel}. Let op: dit matcht op de letterlijke term, niet op betekenis; probeer een synoniem als je iets mist.`,
-      };
-    }
-    return {
-      data: result,
-      summary: `${result.count} fragment(en) gevonden — beste match: ${top.sourceLabel} (${top.similarityPct}%).`,
+  run: async ({ queries, chefId, clientId, limit }, ctx) => {
+    const rights = ctx.actor.effectivePerms;
+    const { hits, more } = await searchNotes({ queries, about: { chefId, clientId }, limit: limit ?? 10 }, rights);
+    const left = `${rights.has("chefs.write") ? "" : NOT_CHEFS}${rights.has("clients.read") ? "" : NOT_CLIENTS}`;
+    const lists = [{ field: "hits", total: more ? ("meer" as const) : hits.length }];
+    const data = {
+      count: hits.length,
+      more,
+      hits: hits.map((hit) => ({ ...hit, datum: hit.datum ? inWords(hit.datum) : "datum onbekend" })),
     };
+    if (hits.length === 0) {
+      return { data, lists, summary: `Niets gevonden in de notities. Dat betekent niet dat het er niet is: probeer een ander woord.${left}` };
+    }
+    const newest = hits.flatMap((hit) => hit.datum ?? []).sort().at(-1);
+    const found = `${hits.length} ${hits.length === 1 ? "notitie" : "notities"} gevonden`;
+    const when = !newest ? ", zonder datum" : hits.length === 1 ? ` van ${inWords(newest)}` : `, de nieuwste van ${inWords(newest)}`;
+    return { data, lists, summary: `${found}${when}.${more ? " Er zijn er meer, dit zijn de best passende." : ""}${left}` };
   },
 });

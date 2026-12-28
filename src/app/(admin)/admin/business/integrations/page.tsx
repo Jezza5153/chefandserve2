@@ -3,7 +3,7 @@
  *
  * PR-CHEF-0. Shows:
  *   - Connection cards per provider (payroll, accounting, email, calendar,
- *     backups, webhooks). Most are "Niet gekoppeld" in V1 — surfaces are
+ *     webhooks) and what the backup did. Most are "Niet gekoppeld" in V1 — surfaces are
  *     ready, integrations land per future PR.
  *   - Latest integration runs (when workers/payroll-export etc. fire).
  *   - Outbox health (pending / failed counts + retry button).
@@ -14,12 +14,14 @@
 
 import Link from "next/link";
 
+import { formatDutchDateTime } from "@/lib/dutch-time";
 import {
   emailCounts,
   getIntegrationHealth,
   listRecentBounces,
   listRecentRuns,
 } from "@/lib/integrations";
+import { getSystemHealth } from "@/lib/integrations/health-report";
 import { requirePermission } from "@/lib/permissions";
 
 export const metadata = { title: "Integraties", robots: { index: false } };
@@ -32,6 +34,8 @@ export default async function IntegrationsPage() {
   const emails = await emailCounts(7);
   const recentRuns = await listRecentRuns(20);
   const recentBounces = await listRecentBounces(10);
+  // The same verdict as Systeemstatus.
+  const backup = (await getSystemHealth()).find((part) => part.key === "backup");
 
   return (
     <div className="mx-auto max-w-5xl">
@@ -81,13 +85,14 @@ export default async function IntegrationsPage() {
         />
         <ConnectionCard
           title="Backups"
-          status={
-            health.lastBackupAt
-              ? `Laatste: ${formatDate(health.lastBackupAt)}`
-              : "Nog niet gepland"
-          }
-          tone={health.lastBackupAt ? "green" : "gray"}
-          subnote="Wekelijkse pg_dump → encrypted .age op Mac Mini."
+          status={[
+            backup?.detail ?? "Onbekend.",
+            backup?.lastOkAt ? `Laatste goede: ${formatDate(backup.lastOkAt)}.` : "",
+          ].join(" ")}
+          tone={backup?.state === "ok" ? "green" : backup?.state === "broken" ? "burgundy" : "amber"}
+          subnote="Hoort elke nacht te lopen: versleuteld, in een eigen opslag, 30 dagen bewaard."
+          actionHref="/admin/system/health"
+          actionLabel="Systeemstatus →"
         />
         <ConnectionCard
           title="Webhooks / API"
@@ -258,7 +263,7 @@ function ConnectionCard({
         <div>
           <h3 className="font-serif text-base text-ink-900">{title}</h3>
           <p className="mt-1 flex items-center gap-2 text-xs text-ink-700">
-            <span className={`inline-block size-2 rounded-full ${dot}`} />
+            <span className={`inline-block size-2 shrink-0 rounded-full ${dot}`} />
             {status}
           </p>
           {subnote ? (
@@ -322,14 +327,7 @@ function RunStatusBadge({ status }: { status: string }) {
 }
 
 function formatDate(d: Date | string): string {
-  const dt = typeof d === "string" ? new Date(d) : d;
-  return dt.toLocaleString("nl-NL", {
-    day: "numeric",
-    month: "short",
-    year: "numeric",
-    hour: "2-digit",
-    minute: "2-digit",
-  });
+  return formatDutchDateTime(d, { day: "numeric", month: "short", year: "numeric" });
 }
 
 function formatRelative(d: Date | string): string {

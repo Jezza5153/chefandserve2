@@ -33,8 +33,8 @@
  *
  * Safety:
  *   - Cookies are HttpOnly + SameSite=Lax + Secure (production)
- *   - Only super_admin can START — middleware checks the actor cookie was set
- *     by a super_admin during this Auth.js session
+ *   - Only super_admin can START, and the cookies count only for that login
+ *     (`viewingAs`). Logging out clears them.
  *   - Cannot impersonate another super_admin (prevents privilege confusion)
  *   - Auto-expire after 1 hour
  */
@@ -45,12 +45,10 @@ import { eq } from "drizzle-orm";
 import { db } from "@/lib/db/client";
 import { recordAuditCore } from "@/lib/audit";
 import { roles, userRoles, users } from "@/lib/db/schema";
+import { VIEW_AS_ACTOR, VIEW_AS_SID, VIEW_AS_TARGET, viewingAs } from "@/lib/viewing-as";
 
 import type { Session } from "next-auth";
 
-const IMPERSONATE_TARGET = "cs_impersonate_target";
-const IMPERSONATE_ACTOR = "cs_impersonate_actor";
-const IMPERSONATE_SID = "cs_impersonate_sid";
 const COOKIE_MAX_AGE_SECONDS = 60 * 60; // 1 hour
 
 export async function startImpersonation(
@@ -58,13 +56,13 @@ export async function startImpersonation(
   actorUserId: string,
 ): Promise<{ ok: true } | { ok: false; error: string }> {
   if (targetUserId === actorUserId) {
-    return { ok: false, error: "Cannot impersonate yourself" };
+    return { ok: false, error: "Je kunt niet als jezelf meekijken." };
   }
 
   const target = await db.query.users.findFirst({
     where: eq(users.id, targetUserId),
   });
-  if (!target) return { ok: false, error: "Target user not found" };
+  if (!target) return { ok: false, error: "Deze gebruiker bestaat niet (meer)." };
 
   // Don't allow impersonating another super_admin (defence in depth)
   const targetRoles = await db
@@ -73,7 +71,7 @@ export async function startImpersonation(
     .innerJoin(roles, eq(roles.id, userRoles.roleId))
     .where(eq(userRoles.userId, targetUserId));
   if (targetRoles.some((r) => r.key === "super_admin")) {
-    return { ok: false, error: "Cannot impersonate another super_admin" };
+    return { ok: false, error: "Meekijken als een andere beheerder kan niet." };
   }
 
   // Correlation id shared by the start row, every impersonated write
@@ -88,9 +86,9 @@ export async function startImpersonation(
     path: "/",
   };
   const cookieStore = await cookies();
-  cookieStore.set(IMPERSONATE_TARGET, targetUserId, cookieOpts);
-  cookieStore.set(IMPERSONATE_ACTOR, actorUserId, cookieOpts);
-  cookieStore.set(IMPERSONATE_SID, sessionId, cookieOpts);
+  cookieStore.set(VIEW_AS_TARGET, targetUserId, cookieOpts);
+  cookieStore.set(VIEW_AS_ACTOR, actorUserId, cookieOpts);
+  cookieStore.set(VIEW_AS_SID, sessionId, cookieOpts);
 
   await recordAuditCore({
     userId: actorUserId,
@@ -103,37 +101,26 @@ export async function startImpersonation(
   return { ok: true };
 }
 
+/**
+ * The "Stop" button and logging out. Clears the cookies, whoever they are of. Only whoever started it
+ * can have stopped: for anybody else nothing is written down.
+ */
 export async function stopImpersonation(): Promise<void> {
+  const viewing = await viewingAs().catch(() => null);
   const cookieStore = await cookies();
-  const target = cookieStore.get(IMPERSONATE_TARGET)?.value;
-  const actor = cookieStore.get(IMPERSONATE_ACTOR)?.value;
-  const sessionId = cookieStore.get(IMPERSONATE_SID)?.value;
+  cookieStore.delete(VIEW_AS_TARGET);
+  cookieStore.delete(VIEW_AS_ACTOR);
+  cookieStore.delete(VIEW_AS_SID);
 
-  cookieStore.delete(IMPERSONATE_TARGET);
-  cookieStore.delete(IMPERSONATE_ACTOR);
-  cookieStore.delete(IMPERSONATE_SID);
-
-  if (target && actor) {
+  if (viewing) {
     await recordAuditCore({
-      userId: actor,
+      userId: viewing.actorUserId,
       action: "impersonation.stop",
       resource: "users",
-      resourceId: target,
-      after: sessionId ? { _imp: sessionId } : null,
+      resourceId: viewing.targetUserId,
+      after: viewing.sessionId ? { _imp: viewing.sessionId } : null,
     });
   }
-}
-
-/** Returns active impersonation if any (server-only). */
-export async function getImpersonation(): Promise<{
-  targetUserId: string;
-  actorUserId: string;
-} | null> {
-  const cookieStore = await cookies();
-  const target = cookieStore.get(IMPERSONATE_TARGET)?.value;
-  const actor = cookieStore.get(IMPERSONATE_ACTOR)?.value;
-  if (!target || !actor) return null;
-  return { targetUserId: target, actorUserId: actor };
 }
 
 /* ----- effective session overlay (Phase B) -------------------------------- */
@@ -153,9 +140,8 @@ export async function applyImpersonation(real: Session | null): Promise<Session 
   if (!real?.user) return real;
   if (!real.user.roles?.includes("super_admin")) return real;
   try {
-    const imp = await getImpersonation();
+    const imp = await viewingAs(real.user.id);
     if (!imp) return real;
-    if (imp.actorUserId !== real.user.id) return real;
 
     const target = await db.query.users.findFirst({
       where: eq(users.id, imp.targetUserId),
@@ -194,21 +180,18 @@ export async function applyImpersonation(real: Session | null): Promise<Session 
  * (AVG erasure + personal-data export, payroll mutations/export, user
  * disable / privilege grant, irreversible shift cancellation, …). Throws
  * `IMPERSONATION_DESTRUCTIVE_BLOCKED` when a super_admin "Bekijk als" session
- * is active (the `cs_impersonate_target` cookie is set).
+ * is active.
  *
  * This is the SECOND layer behind the middleware denylist: even if a path is
- * missed there, the action itself aborts. Cookie-based (not session-based) so
- * it is a single source of truth that also covers session-less domain
- * functions. Request-scoped — outside a request (worker/script) it no-ops.
+ * missed there, the action itself aborts. It asks `viewingAs` and not the
+ * effective session, so it also covers domain functions that get no session.
+ * Request-scoped — outside a request (worker/script) it no-ops.
  */
 export async function assertImpersonationAllowed(): Promise<void> {
-  let target: string | undefined;
-  try {
-    target = (await cookies()).get(IMPERSONATE_TARGET)?.value;
-  } catch {
-    return; // no request scope (worker/script) — never impersonated
-  }
-  if (target) {
-    throw new Error("IMPERSONATION_DESTRUCTIVE_BLOCKED");
-  }
+  if (await isImpersonating()) throw new Error("IMPERSONATION_DESTRUCTIVE_BLOCKED");
+}
+
+/** The same question, for a page that answers with a sentence instead of an error. */
+export async function isImpersonating(): Promise<boolean> {
+  return (await viewingAs()) !== null;
 }

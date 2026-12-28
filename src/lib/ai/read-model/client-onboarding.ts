@@ -110,7 +110,7 @@ export async function sweepClientOnboarding(): Promise<ClientOnboardingStatus[]>
       };
     })
     .filter((x) => !x.ready)
-    .sort((a, b) => a.score - b.score);
+    .sort((a, b) => a.score - b.score || a.clientId.localeCompare(b.clientId));
 }
 
 /** One client's onboarding status (missing field labels only). */

@@ -13,9 +13,11 @@ import { getChefPatterns } from "@/lib/domain/intel";
 import {
   getChefPaymentStatus,
   getChefVacationEstimate,
+  type PaymentLine,
 } from "@/lib/domain/chef-payments";
-import { formatEuro, formatWorkedMinutes } from "@/lib/hours-labels";
-import { formatChefRole } from "@/lib/labels";
+import { formatDutchDay } from "@/lib/dutch-time";
+import { formatEuro } from "@/lib/hours-labels";
+import { roleIn, workedIn } from "@/lib/i18n/in-words";
 import { getI18n } from "@/lib/i18n/server";
 import { fill, INTL_TAG, type Locale } from "@/lib/i18n/locales";
 import { requireAuth } from "@/lib/permissions";
@@ -68,15 +70,27 @@ export default async function ChefEarningsPage() {
   const patterns = await getChefPatterns(chef.id);
   const forecast = await getChefForecastEarnings(chef.id);
   const payments = await getChefPaymentStatus(chef.id);
-  const vacation = await getChefVacationEstimate(chef.id);
+  // A freelancer gets no holiday pay from us.
+  const vacation = chef.employmentType === "zzp" ? null : await getChefVacationEstimate(chef.id);
   const maxDay = Math.max(1, ...patterns.preferredDays.map((d) => d.count));
   const hasData = patterns.preferredDays.some((d) => d.count > 0);
   const unit = (n: number) => (n === 1 ? t.common.shift : t.common.shifts);
-  const dayFmt = new Intl.DateTimeFormat(INTL_TAG[locale], {
-    timeZone: "Europe/Amsterdam",
-    day: "numeric",
-    month: "short",
-  });
+  const day = (d: Date | string) => formatDutchDay(d, { day: "numeric", month: "short" }, INTL_TAG[locale]);
+  const shortDay = (label: string) => (locale === "nl" ? label : (FULL_DAY[locale][label]?.slice(0, 3) ?? label));
+  /** Without a rate there is no amount: then it says so, and is not zero. */
+  const amount = (sum: { amountCents: number; unknown: number }) =>
+    sum.unknown > 0 && sum.amountCents === 0 ? t.payments.notKnown : formatEuro(sum.amountCents);
+  const lineLabel = (l: PaymentLine) => {
+    const what = l.kind === "claim" ? t.payments.claim : l.kind === "correction" ? t.payments.correction : null;
+    return [
+      what,
+      l.company ?? (l.kind === "claim" ? null : t.common.aClient),
+      day(l.startsAt),
+      what ? null : workedIn(t, l.workedMinutes),
+    ]
+      .filter(Boolean)
+      .join(" · ");
+  };
 
   return (
     <div>
@@ -121,15 +135,15 @@ export default async function ChefEarningsPage() {
               {forecast.weeks.map((w) => (
                 <li
                   key={w.weekStart}
-                  className="flex items-center justify-between gap-3 py-2 text-sm"
+                  className="flex flex-wrap items-center justify-between gap-x-3 py-2 text-sm"
                 >
                   <span className="text-ink-700">
-                    {w.label}{" "}
+                    {fill(t.earnings.forecastWeek, { date: day(w.weekStart) })}{" "}
                     <span className="text-ink-400">
                       · {w.shifts} {unit(w.shifts)}
                     </span>
                   </span>
-                  <span className="shrink-0 font-mono text-ink-900">
+                  <span className="font-mono text-ink-900">
                     {forecastAmount(w.minCents, w.maxCents)}
                   </span>
                 </li>
@@ -145,12 +159,9 @@ export default async function ChefEarningsPage() {
         <section className="mt-6 rounded-lg border border-ink-200 bg-white p-5">
           <div className="flex flex-wrap items-baseline justify-between gap-2">
             <p className={LABEL}>{t.earnings.whenPaid}</p>
-            {payments.inFlightCents > 0 ? (
-              <p className="text-sm text-ink-500">
-                {t.earnings.onTheWay}{" "}
-                <strong className="text-ink-900">{formatEuro(payments.inFlightCents)}</strong>
-              </p>
-            ) : null}
+            <p className="text-sm text-ink-700">
+              {t.payments.toReceive}: <strong className="text-ink-900">{amount(payments.toReceive)}</strong>
+            </p>
           </div>
           <div className="mt-3 space-y-3">
             {payments.buckets.map((b) => (
@@ -159,25 +170,45 @@ export default async function ChefEarningsPage() {
                   <p className="text-sm font-medium text-ink-900">
                     {t.payments.stages[b.stage].label}{" "}
                     <span className="text-ink-400">
-                      · {b.count} {unit(b.count)}
+                      · {b.count}{" "}
+                      {b.lines.every((l) => l.kind === "hours")
+                        ? unit(b.count)
+                        : b.count === 1
+                          ? t.payments.entryOne
+                          : t.payments.entryMany}
                     </span>
                   </p>
-                  <span className="font-mono text-sm text-ink-900">{formatEuro(b.amountCents)}</span>
+                  <span className="font-mono text-sm text-ink-900">{amount(b)}</span>
                 </div>
-                <p className="mt-1 text-xs text-ink-500">{t.payments.stages[b.stage].nextStep}</p>
+                <p className="mt-1 text-xs text-ink-600">
+                  {b.stage !== "approved"
+                    ? t.payments.stages[b.stage].nextStep
+                    : b.amountCents < 0
+                      ? t.payments.tooMuch
+                      : t.payments.step[chef.employmentType ?? "payroll"]}
+                </p>
+                {b.unknown > 0 ? (
+                  <p className="mt-1 text-xs text-ink-900">
+                    {fill(b.unknown === 1 ? t.payments.unknown.one : t.payments.unknown.many, { n: b.unknown })}
+                  </p>
+                ) : null}
                 <ul className="mt-2 divide-y divide-ink-100">
                   {b.lines.slice(0, 5).map((l) => (
-                    <li key={l.placementId} className="flex items-center justify-between gap-3 py-1.5 text-xs">
-                      <Link
-                        href={`/chef/hours/${l.placementId}`}
-                        className="min-w-0 truncate text-ink-700 hover:text-burgundy hover:underline"
-                      >
-                        {l.company ?? t.common.aClient}{" "}
-                        <span className="text-ink-400">
-                          · {dayFmt.format(l.startsAt)} · {formatWorkedMinutes(l.workedMinutes)}
-                        </span>
-                      </Link>
-                      <span className="shrink-0 font-mono text-ink-700">{formatEuro(l.amountCents)}</span>
+                    <li key={l.key} className="flex items-center justify-between gap-3 text-xs">
+                      {l.placementId ? (
+                        <Link
+                          href={`/chef/hours/${l.placementId}`}
+                          className="flex min-h-11 min-w-0 items-center text-ink-700 hover:text-burgundy hover:underline"
+                        >
+                          <span className="min-w-0 truncate">{lineLabel(l)}</span>
+                        </Link>
+                      ) : (
+                        <span className="min-w-0 truncate py-3 text-ink-700">{lineLabel(l)}</span>
+                      )}
+                      {/* An amount stays whole; the words for none may take two lines. */}
+                      <span className={`font-mono text-ink-700 ${l.amountCents === null ? "text-right" : "shrink-0"}`}>
+                        {l.amountCents === null ? t.hours.rateUnknown : formatEuro(l.amountCents)}
+                      </span>
                     </li>
                   ))}
                   {b.lines.length > 5 ? (
@@ -194,7 +225,7 @@ export default async function ChefEarningsPage() {
       ) : null}
 
       {/* CHEF-PR9a: vakantiegeld estimate — derived, INDICATIE only. */}
-      {vacation.basisCents > 0 ? (
+      {vacation && vacation.basisCents > 0 ? (
         <section className="mt-6 rounded-lg border border-ink-200 bg-white p-5">
           <div className="flex flex-wrap items-baseline justify-between gap-2">
             <p className={LABEL}>{t.earnings.vacationTitle}</p>
@@ -258,12 +289,12 @@ export default async function ChefEarningsPage() {
                 <div key={d.weekday} className="flex flex-1 flex-col items-center">
                   <div className="flex h-16 w-full items-end">
                     <div
-                      title={`${d.label}: ${d.count}`}
+                      title={`${shortDay(d.label)}: ${d.count}`}
                       className="w-full rounded-t bg-burgundy/40"
                       style={{ height: `${Math.max(4, (d.count / maxDay) * 100)}%` }}
                     />
                   </div>
-                  <span className="mt-1 text-[10px] text-ink-500">{d.label}</span>
+                  <span className="mt-1 text-[10px] text-ink-500">{shortDay(d.label)}</span>
                 </div>
               ))}
             </div>
@@ -277,7 +308,7 @@ export default async function ChefEarningsPage() {
                       key={r.role}
                       className="rounded-full border border-ink-200 bg-bg-gray px-2.5 py-1 text-xs text-ink-700"
                     >
-                      {formatChefRole(r.role)} · {r.count}
+                      {roleIn(t, r.role)} · {r.count}
                     </span>
                   ))}
                 </div>

@@ -6,18 +6,19 @@
  *
  * Idempotent by design: covered slots (incl. existing concepts) are skipped, so re-fires are
  * harmless. Dark-launched: no-op unless AI_PREPLAN_ENABLED=true. Auth: Bearer CRON_SECRET.
- * Thin Railway ticker: workers/ai-preplan.ts (daily 05:30 Amsterdam).
+ * Called by workers/supervisor.ts (daily 05:30 Amsterdam).
  */
 import { timingSafeEqual } from "node:crypto";
 
 import { NextResponse } from "next/server";
-import { eq } from "drizzle-orm";
 
-import { db } from "@/lib/db/client";
-import { users } from "@/lib/db/schema";
+import { preplanEnabled } from "@/lib/ai/config";
 import { autofillWeek } from "@/lib/domain/roster-autofill";
+import { addDaysToKey, amsterdamDayKey, amsterdamMidnightUtc } from "@/lib/dutch-time";
 import { env } from "@/lib/env";
 import { createNotification } from "@/lib/integrations/notifications";
+import { firstOwner } from "@/lib/notifications";
+import { passedOverText } from "@/lib/publish-skip-label";
 
 export const dynamic = "force-dynamic";
 export const maxDuration = 120;
@@ -37,19 +38,16 @@ export async function GET(req: Request): Promise<Response> {
     return NextResponse.json({ ok: false, error: "CRON_SECRET not configured" }, { status: 503 });
   }
   if (!authorized(req)) return new NextResponse("Unauthorized", { status: 401 });
-  if (process.env.AI_PREPLAN_ENABLED !== "true") {
+  if (!preplanEnabled()) {
     return NextResponse.json({ ok: true, skipped: "disabled" }, { status: 200 });
   }
-  if (!env.MAARTEN_EMAIL) {
-    return NextResponse.json({ ok: true, skipped: "no owner configured" }, { status: 200 });
-  }
-  const [owner] = await db.select({ id: users.id }).from(users).where(eq(users.email, env.MAARTEN_EMAIL)).limit(1);
+  const owner = await firstOwner();
   if (!owner) return NextResponse.json({ ok: true, skipped: "owner not found" }, { status: 200 });
 
   const start = new Date();
   const res = await autofillWeek({
     startUtc: start,
-    endUtc: new Date(start.getTime() + 7 * 24 * 3600 * 1000),
+    endUtc: amsterdamMidnightUtc(addDaysToKey(amsterdamDayKey(start), 7)),
     actorUserId: owner.id,
   });
 
@@ -64,13 +62,16 @@ export async function GET(req: Request): Promise<Response> {
           ? `Nachtplan: ${res.filled} van ${res.openSlotsBefore} plekken vooringevuld`
           : `Nachtplan: geen kandidaten voor ${res.openSlotsBefore} open plek(ken)`,
       body:
-        res.filled > 0
+        (res.filled > 0
           ? `De matching-engine heeft ${res.shiftsTouched} dienst(en) als concept voorgevuld — onzichtbaar voor chef & klant tot je publiceert. Review & publiceer in het planbord.`
-          : "Overweeg het tarief te verhogen, de selectie te verbreden of nieuwe chefs te werven (zie demand.forecast).",
+          : "Overweeg het tarief te verhogen, de selectie te verbreden of nieuwe chefs te werven (zie demand.forecast).") +
+        passedOverText(res.passedOver),
       actionUrl: "/admin/business/roster/planbord",
     });
     notified = n.ok;
   }
 
-  return NextResponse.json({ ok: true, ...res, notified }, { status: 200 });
+  const { filled, openSlotsBefore, shiftsTouched, passedOver } = res;
+  // Counts only: this answer ends up in the log of the worker.
+  return NextResponse.json({ ok: true, filled, openSlotsBefore, shiftsTouched, passedOver, notified }, { status: 200 });
 }

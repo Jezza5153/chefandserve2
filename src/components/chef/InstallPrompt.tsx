@@ -1,5 +1,6 @@
 "use client";
 
+import { usePathname } from "next/navigation";
 import { useEffect, useState } from "react";
 
 /**
@@ -16,6 +17,7 @@ type BeforeInstallPromptEvent = Event & {
 export function InstallPrompt() {
   const [deferred, setDeferred] = useState<BeforeInstallPromptEvent | null>(null);
   const [hidden, setHidden] = useState(true);
+  const pathname = usePathname();
 
   useEffect(() => {
     if (typeof window === "undefined") return;
@@ -29,7 +31,8 @@ export function InstallPrompt() {
     return () => window.removeEventListener("beforeinstallprompt", handler);
   }, []);
 
-  if (hidden || !deferred) return null;
+  // The onboarding page has its own bar with a button at that spot.
+  if (hidden || !deferred || pathname?.startsWith("/chef/onboarding")) return null;
 
   const close = () => {
     setHidden(true);
@@ -49,7 +52,7 @@ export function InstallPrompt() {
   };
 
   return (
-    <div className="fixed inset-x-3 bottom-20 z-40 mx-auto max-w-md rounded-xl border border-ink-200 bg-white p-4 shadow-lg md:bottom-6">
+    <div className="fixed inset-x-3 bottom-[calc(1.5rem+var(--bottom-nav,0px))] z-40 mx-auto max-w-md rounded-xl border border-ink-200 bg-white p-4 shadow-lg md:bottom-6">
       <p className="font-ui text-sm font-semibold text-ink-900">
         Zet Chef &amp; Serve op je beginscherm
       </p>

@@ -1,16 +1,17 @@
 import Link from "next/link";
+import { MobileMenu } from "@/components/MobileMenu";
 import { navigation, site } from "@/lib/site";
 
 /**
  * Header — matches live site:
  *   1. Thin burgundy top strip (small caps tagline + phone)
- *   2. White nav row with real logo image (no text fallback), main nav, SHIFT MANAGER outline CTA
+ *   2. White nav row with wordmark, main nav, login and sign-up; below 1280 px a menu button
  */
 export function Header() {
   return (
     <>
       {/* Top burgundy strip */}
-      <div className="bg-burgundy text-[11px] tracking-[0.18em] text-cream">
+      <div className="bg-burgundy text-xs tracking-[0.18em] text-cream">
         <div className="mx-auto flex max-w-container items-center justify-between px-4 py-1.5">
           <span className="hidden font-ui uppercase sm:inline">
             Serving the people, making the moment.
@@ -38,14 +39,14 @@ export function Header() {
 
           {/* Main nav */}
           <nav
-            className="hidden flex-1 items-center justify-center gap-8 lg:flex"
+            className="hidden flex-1 items-center justify-center gap-8 xl:flex"
             aria-label="Hoofdmenu"
           >
             {navigation.main.map((item) => (
               <Link
                 key={item.href}
                 href={item.href}
-                className="font-ui text-[11px] uppercase tracking-[0.18em] text-ink-900 transition-colors hover:text-burgundy"
+                className="font-ui text-xs uppercase tracking-[0.18em] text-ink-900 transition-colors hover:text-burgundy"
               >
                 {item.label}
               </Link>
@@ -76,17 +77,19 @@ export function Header() {
 
             <Link
               href="/login"
-              className="hidden font-ui text-[11px] font-medium uppercase tracking-[0.18em] text-ink-900 transition-colors hover:text-burgundy md:inline-block"
+              className="hidden font-ui text-xs font-medium uppercase tracking-[0.18em] text-ink-900 transition-colors hover:text-burgundy md:inline-block"
             >
               Inloggen
             </Link>
 
             <Link
               href="/aanmelden"
-              className="hidden rounded-full border border-ink-900 px-5 py-2 font-ui text-[11px] font-medium uppercase tracking-[0.18em] text-ink-900 transition-colors hover:border-burgundy hover:bg-burgundy hover:text-white md:inline-block"
+              className="hidden rounded-full border border-ink-900 px-5 py-2 font-ui text-xs font-medium uppercase tracking-[0.18em] text-ink-900 transition-colors hover:border-burgundy hover:bg-burgundy hover:text-white md:inline-block"
             >
               Aanmelden
             </Link>
+
+            <MobileMenu />
           </div>
         </div>
       </header>

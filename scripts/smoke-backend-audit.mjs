@@ -7,6 +7,7 @@
 // is deleted in `finally`, even on assertion failure. Run against the dev branch:
 //   node scripts/smoke-backend-audit.mjs
 
+import "./lib/test-db.mjs";
 import { config } from "dotenv";
 config({ path: ".env.local" });
 

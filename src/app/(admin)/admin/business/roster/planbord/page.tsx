@@ -6,12 +6,14 @@
  * week" flips them → proposed and fires the proposal mails. Build-only: gated on
  * shifts:write — the same right the shift page + AI placement tools require.
  */
-import { and, eq, gte, inArray, isNull, lt } from "drizzle-orm";
+import { and, eq, gte, inArray, isNull, lt, ne } from "drizzle-orm";
 
 import { db } from "@/lib/db/client";
 import { chefAvailability, chefs, clients, placements, shifts } from "@/lib/db/schema";
+import { checkPlacements, officeVerdict } from "@/lib/domain/placement-guard";
 import { formatChefRole, formatSegment } from "@/lib/labels";
 import { requirePermission } from "@/lib/permissions";
+import { twoConcepts } from "@/lib/publish-skip-label";
 import { addDaysToKey, amsterdamDayKey, getAmsterdamWeekRange } from "@/lib/roster-format";
 
 import { Planbord, type PlanbordChef, type PlanbordShift } from "./_components/Planbord";
@@ -33,54 +35,88 @@ export default async function PlanbordPage({
   const anchor = sp.week && KEY_RE.test(sp.week) ? sp.week : todayKey;
   const week = getAmsterdamWeekRange(anchor);
 
-  // 1. The week's shifts + klant.
-  const shiftRows = await db
-    .select({
-      id: shifts.id,
-      startsAt: shifts.startsAt,
-      endsAt: shifts.endsAt,
-      roleNeeded: shifts.roleNeeded,
-      headcount: shifts.headcount,
-      city: shifts.city,
-      status: shifts.status,
-      companyName: clients.companyName,
-    })
-    .from(shifts)
-    .leftJoin(clients, eq(clients.id, shifts.clientId))
-    .where(and(gte(shifts.startsAt, week.startUtc), lt(shifts.startsAt, week.endUtc)))
-    .orderBy(shifts.startsAt);
+  // Side by side: every query is a trip to the database, and none here needs the answer of another.
+  const [shiftRows, chefRows, blockedRows] = await Promise.all([
+    // 1. The week's shifts + klant.
+    db
+      .select({
+        id: shifts.id,
+        startsAt: shifts.startsAt,
+        endsAt: shifts.endsAt,
+        roleNeeded: shifts.roleNeeded,
+        headcount: shifts.headcount,
+        city: shifts.city,
+        status: shifts.status,
+        companyName: clients.companyName,
+      })
+      .from(shifts)
+      .leftJoin(clients, eq(clients.id, shifts.clientId))
+      .where(and(gte(shifts.startsAt, week.startUtc), lt(shifts.startsAt, week.endUtc), ne(shifts.status, "cancelled")))
+      .orderBy(shifts.startsAt, clients.companyName, shifts.id),
+    // The chef pool rail — all active chefs.
+    db
+      .select({
+        id: chefs.id,
+        fullName: chefs.fullName,
+        vakniveau: chefs.vakniveau,
+        segments: chefs.segments,
+        city: chefs.city,
+      })
+      .from(chefs)
+      .where(and(isNull(chefs.deletedAt), eq(chefs.status, "active")))
+      .orderBy(chefs.fullName),
+    // Blocked days this week, per chef (so the "Per chef" lens shows real availability).
+    db
+      .select({ chefId: chefAvailability.chefId, date: chefAvailability.date })
+      .from(chefAvailability)
+      .where(
+        and(
+          gte(chefAvailability.date, new Date(`${week.startKey}T00:00:00Z`)),
+          lt(chefAvailability.date, new Date(`${addDaysToKey(week.days[6], 1)}T00:00:00Z`)),
+          eq(chefAvailability.available, false),
+        ),
+      ),
+  ]);
 
   const shiftIds = shiftRows.map((s) => s.id);
 
-  // 2. Live placements (draft + pipeline) on those shifts, with chef names.
-  const plRows = shiftIds.length
-    ? await db
-        .select({
-          shiftId: placements.shiftId,
-          placementId: placements.id,
-          chefId: placements.chefId,
-          chefName: chefs.fullName,
-          status: placements.status,
-          matchScore: placements.matchScore,
-        })
-        .from(placements)
-        .innerJoin(chefs, eq(chefs.id, placements.chefId))
-        .where(
-          and(
-            inArray(placements.shiftId, shiftIds),
-            inArray(placements.status, ["draft", "proposed", "accepted", "confirmed"]),
-          ),
-        )
-    : [];
+  const [plRows, rejectedRows] = shiftIds.length
+    ? await Promise.all([
+        // 2. Everybody who holds a place on those shifts, with chef names.
+        db
+          .select({
+            shiftId: placements.shiftId,
+            placementId: placements.id,
+            chefId: placements.chefId,
+            chefName: chefs.fullName,
+            status: placements.status,
+            matchScore: placements.matchScore,
+          })
+          .from(placements)
+          .innerJoin(chefs, eq(chefs.id, placements.chefId))
+          .where(
+            and(
+              inArray(placements.shiftId, shiftIds),
+              inArray(placements.status, ["draft", "proposed", "accepted", "confirmed", "completed"]),
+            ),
+          )
+          .orderBy(chefs.fullName, placements.id),
+        // Rejected placements re-open the slot silently — surface a count so the
+        // planner knows a chef declined and the slot needs a new concept (D1).
+        db
+          .select({ shiftId: placements.shiftId })
+          .from(placements)
+          .where(and(inArray(placements.shiftId, shiftIds), eq(placements.status, "rejected"))),
+      ])
+    : [[], []];
 
-  // Rejected placements re-open the slot silently — surface a count so the
-  // planner knows a chef declined and the slot needs a new concept (D1).
-  const rejectedRows = shiftIds.length
-    ? await db
-        .select({ shiftId: placements.shiftId })
-        .from(placements)
-        .where(and(inArray(placements.shiftId, shiftIds), eq(placements.status, "rejected")))
-    : [];
+  // What stands in the way of a concept, as `draftPlacement` said it when it was placed: a concept
+  // or an offer on another shift counts as well.
+  const drafts = plRows.filter((p) => p.status === "draft");
+  const found = await checkPlacements(db, [...new Set(drafts.map((p) => p.shiftId))], drafts.map((p) => p.chefId), {
+    alsoCount: ["draft", "proposed"],
+  });
+
   const rejectedByShift = new Map<string, number>();
   for (const r of rejectedRows) {
     rejectedByShift.set(r.shiftId, (rejectedByShift.get(r.shiftId) ?? 0) + 1);
@@ -89,7 +125,18 @@ export default async function PlanbordPage({
   const slotsByShift = new Map<string, PlanbordShift["slots"]>();
   for (const p of plRows) {
     const arr = slotsByShift.get(p.shiftId) ?? [];
-    arr.push({ placementId: p.placementId, chefId: p.chefId, chefName: p.chefName, status: p.status, matchScore: p.matchScore });
+    const findings = p.status === "draft" ? found.get(p.shiftId)?.get(p.chefId) : undefined;
+    const { blockers, warnings } = officeVerdict(findings ?? [], null);
+    warnings.push(...twoConcepts(findings ?? []));
+    arr.push({
+      placementId: p.placementId,
+      chefId: p.chefId,
+      chefName: p.chefName,
+      status: p.status,
+      matchScore: p.matchScore,
+      blockers,
+      warnings,
+    });
     slotsByShift.set(p.shiftId, arr);
   }
 
@@ -111,19 +158,7 @@ export default async function PlanbordPage({
     });
   }
 
-  // 4. The chef pool rail — all active chefs.
-  const chefRows = await db
-    .select({
-      id: chefs.id,
-      fullName: chefs.fullName,
-      vakniveau: chefs.vakniveau,
-      segments: chefs.segments,
-      city: chefs.city,
-    })
-    .from(chefs)
-    .where(and(isNull(chefs.deletedAt), eq(chefs.status, "active")))
-    .orderBy(chefs.fullName);
-
+  // 4. The chef pool rail.
   const chefPool: PlanbordChef[] = chefRows.map((c) => ({
     id: c.id,
     fullName: c.fullName,
@@ -132,23 +167,12 @@ export default async function PlanbordPage({
     city: c.city,
   }));
 
-  // Blocked days this week, per chef (so the "Per chef" lens shows real availability).
-  const blockedRows = await db
-    .select({ chefId: chefAvailability.chefId, date: chefAvailability.date })
-    .from(chefAvailability)
-    .where(
-      and(
-        gte(chefAvailability.date, new Date(`${week.startKey}T00:00:00Z`)),
-        lt(chefAvailability.date, new Date(`${addDaysToKey(week.days[6], 1)}T00:00:00Z`)),
-        eq(chefAvailability.available, false),
-      ),
-    );
   const blockedByChef: Record<string, string[]> = {};
   for (const r of blockedRows) {
     (blockedByChef[r.chefId] ??= []).push(r.date.toISOString().slice(0, 10));
   }
 
-  const draftCount = plRows.filter((p) => p.status === "draft").length;
+  const draftCount = drafts.length;
   const proposedCount = plRows.filter((p) => p.status === "proposed").length;
   const acceptedCount = plRows.filter((p) => p.status === "accepted").length;
   const confirmedCount = plRows.filter((p) => p.status === "confirmed").length;

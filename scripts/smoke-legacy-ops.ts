@@ -12,6 +12,8 @@
  * venue simply re-registered under a shorter name and never stopped booking. These asserts
  * pin the four statuses apart so that mistake cannot come back silently.
  */
+import "./lib/ops-db.mjs";
+
 export {};
 
 let ok = 0;
@@ -148,7 +150,7 @@ async function main() {
   const perKlant = await opsHistory.run({ view: "per_klant" } as never, {} as never);
   check(
     "per_klant noemt de overzet-lijst OOK op de standaardlimiet",
-    teMigreren.length === 0 || /GEEN verloren/.test(perKlant.summary ?? ""),
+    teMigreren.length === 0 || /Om over te zetten/.test(perKlant.summary ?? ""),
     perKlant.summary?.slice(0, 200),
   );
   check(
@@ -158,8 +160,8 @@ async function main() {
   );
   const perMaand = await opsHistory.run({ view: "per_maand" } as never, {} as never);
   check(
-    "per_maand citeert een AFGERONDE maand, niet de lopende",
-    /AFGERONDE/.test(perMaand.summary ?? ""),
+    "per_maand citeert de laatste volledige maand, niet de lopende",
+    /Laatste volledige maand/.test(perMaand.summary ?? ""),
     perMaand.summary?.slice(0, 160),
   );
 

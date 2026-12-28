@@ -15,10 +15,11 @@ export const clientOnboardingMissing = defineTool({
   name: "client_onboarding.missing",
   title: "Ontbrekende klant-onboarding",
   description:
-    "Welke klanten hebben hun onboarding (bedrijfsnaam, bezoekadres, KvK/BTW, rechtsvorm, algemeen contactpersoon, tekenbevoegde, RI&E/veiligheid) nog niet compleet? ZONDER clientId: een overzicht van álle prospect/actieve klanten die nog niet compleet zijn (minst compleet eerst). MÉT clientId: die ene klant. Geeft alléén WELKE velden ontbreken (labels) — NOOIT contactgegevens of andere waarden (AVG). Read-only.",
+    "Welke bedrijfsgegevens klanten nog missen (bedrijfsnaam, bezoekadres, KvK/BTW, rechtsvorm, contactpersoon, tekenbevoegde, RI&E). Met een clientId die ene klant, zonder clientId alle prospects en actieve klanten die nog niet compleet zijn, minst compleet eerst. Geeft alleen de namen van de velden, nooit de gegevens zelf. Niet voor chefs (onboarding.missing).",
   risk: "read",
   permission: { resource: "clients", action: "read" },
-  input: z.object({ clientId: z.string().optional() }),
+  input: z.object({ clientId: z.string().optional().describe("Id van de klant, uit clients.find. Weglaten = alle klanten die nog iets missen") }),
+  pages: "clients",
   run: async (input) => {
     if (input.clientId) {
       const st = await clientOnboardingStatus(input.clientId);

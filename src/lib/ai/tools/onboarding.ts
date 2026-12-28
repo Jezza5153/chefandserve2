@@ -9,27 +9,30 @@
  */
 import { z } from "zod";
 
+import { chefIdField } from "@/lib/ai/tools/fields";
 import { defineTool } from "@/lib/ai/tools/registry";
-import { chefOnboardingStatus, sweepChefOnboarding } from "@/lib/ai/read-model/onboarding";
-import { createProfileDataRequest } from "@/lib/domain/profile-data-requests";
+import { chefInSweep, missingFromChef, sweepChefOnboarding } from "@/lib/ai/read-model/onboarding";
+import { splitByLastAsked } from "@/lib/domain/chasing";
+import { chefsWhoCanLogIn, createProfileDataRequest } from "@/lib/domain/profile-data-requests";
 
 export const onboardingMissing = defineTool({
   name: "onboarding.missing",
   title: "Ontbrekende onboarding-gegevens",
   description:
-    "Wie mist nog verplichte onboarding-/AVG-gegevens (BSN, IBAN, ID-kopie, adres, rekeninghouder, dienstverband, …) om ingezet én uitbetaald te kunnen worden? ZONDER chefId: een overzicht van álle actieve chefs die nog niet compleet zijn (minst compleet eerst). MÉT chefId: die ene chef. Geeft alléén WELKE velden ontbreken (labels) — NOOIT de gevoelige waarden zelf (AVG). Read-only. Gebruik daarna onboarding.request_missing om ze te laten aanvullen.",
+    "Welke verplichte gegevens chefs nog missen om te mogen werken en betaald te worden (BSN, IBAN, ID-kopie, adres, rekeninghouder, dienstverband). Met een chefId die ene chef, zonder chefId alle actieve chefs die nog niet compleet zijn, minst compleet eerst. Geeft alleen de namen van de velden, nooit de gegevens zelf. Niet voor velden die helpen bij het voorstellen (chefs.profile_completeness), documenten die verlopen (documents.expiring) of klanten (client_onboarding.missing).",
   risk: "read",
   permission: { resource: "chefs", action: "read" },
-  input: z.object({ chefId: z.string().optional() }),
+  input: z.object({ chefId: z.string().optional().describe("Id van de chef, uit chefs.find. Weglaten = alle actieve chefs die iets missen") }),
+  pages: "chefs",
   run: async (input) => {
     if (input.chefId) {
-      const st = await chefOnboardingStatus(input.chefId);
+      const st = await chefInSweep(input.chefId);
       if (!st) throw new Error("deze chef bestaat niet (meer)");
       return {
         data: st,
         summary: st.ready
           ? `${st.chef} is compleet — alle verplichte gegevens aanwezig.`
-          : `${st.chef} mist nog: ${st.missing.join(", ")}${st.idExpired ? " · ⚠ ID verlopen" : st.idExpiringSoon ? " · ⚠ ID verloopt binnenkort" : ""}.`,
+          : `${st.chef} mist nog: ${st.missing.join(", ")}${st.idWithOffice ? " (een ID-bewijs is binnen en wacht op controle door kantoor)" : ""}${st.idExpired ? " · ⚠ ID verlopen" : st.idExpiringSoon ? " · ⚠ ID verloopt binnenkort" : ""}.`,
       };
     }
     const sweep = await sweepChefOnboarding();
@@ -47,10 +50,10 @@ export const onboardingRequestMissing = defineTool({
   name: "onboarding.request_missing",
   title: "Ontbrekende gegevens opvragen",
   description:
-    "Stuur chef(s) een verzoek met PRECIES welke onboarding-/AVG-gegevens ze nog moeten aanvullen (per chef hun eigen lijstje). MÉT chefId: alleen die chef. ZONDER chefId: álle actieve chefs die nog iets missen krijgen ieder een eigen verzoek. Bevat NOOIT gevoelige waarden — alleen welke velden nodig zijn. Confirm-gated.",
+    "Mailt chefs welke verplichte gegevens ze nog moeten aanvullen, ieder met zijn eigen lijst en een link naar zijn eigen pagina, achter de login. Met een chefId alleen die chef, zonder chefId ALLE actieve chefs die nog iets missen, behalve wie de afgelopen week al gevraagd is. Wie nog niet kan inloggen krijgt niets en staat met naam in het antwoord. In de mail staan alleen soorten gegevens. Kijk eerst met onboarding.missing wie wat mist. Niet voor velden die je zelf kiest (chefs.request_profile_data) of beschikbaarheid (chefs.send_availability_reminder).",
   risk: "outbound",
   permission: { resource: "chefs", action: "write" },
-  input: z.object({ chefId: z.string().optional() }),
+  input: z.object({ chefId: chefIdField.optional().describe("Id van de chef, uit chefs.find. Weglaten = ALLE actieve chefs die iets missen") }),
   describeAction: (i) =>
     i.chefId
       ? `Verzoek om ontbrekende gegevens sturen naar chef ${i.chefId}.`
@@ -58,7 +61,7 @@ export const onboardingRequestMissing = defineTool({
   run: async (input, ctx) => {
     const targets = input.chefId
       ? await (async () => {
-          const st = await chefOnboardingStatus(input.chefId!);
+          const st = await chefInSweep(input.chefId!);
           if (!st) throw new Error("deze chef bestaat niet (meer)");
           return st.ready ? [] : [st];
         })()
@@ -67,21 +70,39 @@ export const onboardingRequestMissing = defineTool({
     if (targets.length === 0) {
       return { data: { sent: 0 }, summary: input.chefId ? "Deze chef is al compleet — geen verzoek nodig." : "Geen chefs met ontbrekende gegevens — niets te versturen." };
     }
+    const missing = targets.map((t) => ({ ...t, fields: missingFromChef(t) })).filter((t) => t.fields.length > 0);
+    // The rest of the list only misses an ID that the office has not looked at yet.
+    const idWithOffice = targets.length - missing.length;
+    if (missing.length === 0) {
+      return {
+        data: { sent: 0, idWithOffice },
+        summary: `Er is niets te vragen: bij ${idWithOffice} chef(s) is het ID-bewijs binnen en wacht het op controle door kantoor.`,
+      };
+    }
 
+    const { due: asked, justAsked } = input.chefId ? { due: missing, justAsked: [] } : await splitByLastAsked(missing);
+    const canLogIn = await chefsWhoCanLogIn(asked.map((t) => t.chefId));
+    const noLogin = asked.filter((t) => !canLogIn.has(t.chefId)).map((t) => t.chef);
     let sent = 0;
     const failed: string[] = [];
-    for (const t of targets) {
+    for (const t of asked) {
+      if (!canLogIn.has(t.chefId) && !input.chefId) continue;
       const res = await createProfileDataRequest({
         chefId: t.chefId,
-        requestedFields: t.missing,
+        requestedFields: t.fields,
         createdBy: ctx.actor.requestedByUserId,
       });
       if (res.ok) sent++;
+      else if (input.chefId) throw new Error(res.error);
       else failed.push(t.chef);
     }
     return {
-      data: { sent, failed: failed.length },
-      summary: `${sent} chef(s) een verzoek gestuurd met hun ontbrekende gegevens${failed.length ? ` (${failed.length} mislukt: ${failed.join(", ")})` : ""}.`,
+      data: { sent, failed: failed.length, noLogin, idWithOffice, justAsked: justAsked.length },
+      summary:
+        `${sent} chef(s) een verzoek gestuurd met hun ontbrekende gegevens${failed.length ? ` (${failed.length} mislukt: ${failed.join(", ")})` : ""}.` +
+        (noLogin.length ? ` Niets gestuurd naar wie nog niet kan inloggen: ${noLogin.join(", ")}. Nodig hen eerst uit.` : "") +
+        (justAsked.length ? ` ${justAsked.length} chef(s) overgeslagen: die zijn de afgelopen week al gevraagd.` : "") +
+        (idWithOffice ? ` ${idWithOffice} chef(s) niets gevraagd: daar ontbreekt alleen een geldig ID-bewijs, en het nieuwe is al binnen en wacht op controle door kantoor.` : ""),
     };
   },
 });

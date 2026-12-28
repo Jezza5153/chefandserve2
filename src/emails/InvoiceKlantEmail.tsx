@@ -1,144 +1,105 @@
 import { Heading, Hr, Section, Text } from "@react-email/components";
 import * as React from "react";
 
+import type { InvoiceFact, InvoiceView } from "@/lib/invoice-view";
+
 import { EmailLayout, styles } from "./_layout";
 
 /**
- * Sent to the klant when an invoice is issued for a billing period. Closes the
- * loop the hours-approved mail opened ("de factuur volgt"). Calm, professional
- * tone; the line table mirrors the invoice, and the mail ends with one clear
- * next step: pay before the due date. The full invoice also lives in the portal.
- *
- * Props are stable — do not rename or remove (copywriters edit only Dutch text).
+ * Sent to the klant when an invoice is issued, with the invoice itself as a PDF. Every text and
+ * amount of the invoice comes from `invoiceView`, so the mail says the same as the page and the PDF:
+ * change those there. Only the sentences around it are written here.
  */
 export function InvoiceKlantEmail({
-  recipientName,
-  billToName,
-  invoiceNumber,
-  periodLabel,
-  issueDateLabel,
-  dueDateLabel,
-  lines,
-  subtotalCents,
-  vatCents,
-  vatRateLabel,
-  totalCents,
+  view,
   invoiceUrl,
 }: {
-  recipientName: string;
-  billToName: string;
-  invoiceNumber: string;
-  periodLabel: string;
-  issueDateLabel: string;
-  dueDateLabel: string;
-  lines: Array<{ description: string; amountCents: number }>;
-  subtotalCents: number;
-  vatCents: number;
-  vatRateLabel: string;
-  totalCents: number;
+  view: InvoiceView;
   invoiceUrl?: string;
 }): React.ReactElement {
-  const firstName = recipientName.split(" ")[0] || "daar";
-  const eur = (cents: number) =>
-    new Intl.NumberFormat("nl-NL", { style: "currency", currency: "EUR" }).format(
-      cents / 100,
-    );
-
   return (
-    <EmailLayout preview={`Factuur ${invoiceNumber} — te voldoen vóór ${dueDateLabel}`}>
+    <EmailLayout preview={`${view.heading} van Chef & Serve: ${view.total.value}`}>
       <Heading as="h1" style={styles.h1}>
-        Factuur {invoiceNumber}
+        {view.heading}
       </Heading>
-      <Text style={styles.lead}>Hallo {firstName},</Text>
+      <Text style={styles.lead}>Hallo,</Text>
       <Text style={styles.para}>
-        Hierbij de factuur voor {billToName} over de periode {periodLabel}. Een
-        overzicht van de shifts staat hieronder; de volledige factuur vind je ook
-        in je portaal.
+        Hierbij {view.isCredit ? "de creditfactuur" : "de factuur"} voor {view.billTo.name}. Je vindt hem als PDF
+        bij deze mail. Hieronder staat wat erop staat.
       </Text>
 
-      <Section
-        style={{
-          margin: "24px 0",
-          padding: "16px 20px",
-          backgroundColor: "#F7F8FA",
-          borderRadius: "6px",
-        }}
-      >
-        <Text style={styles.detailRow}>
-          <span style={styles.detailLabel}>Factuurnummer</span> {invoiceNumber}
-        </Text>
-        <Text style={styles.detailRow}>
-          <span style={styles.detailLabel}>Factuurdatum</span> {issueDateLabel}
-        </Text>
-        <Text style={styles.detailRow}>
-          <span style={styles.detailLabel}>Vervaldatum</span> {dueDateLabel}
-        </Text>
+      <Section style={box}>
+        <Facts facts={view.facts} />
       </Section>
 
-      {/* Line items */}
       <Section style={{ margin: "8px 0" }}>
-        {lines.map((line, i) => (
-          <Text
-            key={i}
-            style={{
-              ...styles.detailRow,
-              display: "flex",
-              justifyContent: "space-between",
-              margin: "6px 0",
-            }}
-          >
-            <span style={{ color: styles.ink, paddingRight: "12px" }}>
-              {line.description}
-            </span>
-            <span style={{ color: styles.ink, whiteSpace: "nowrap" }}>
-              {eur(line.amountCents)}
-            </span>
-          </Text>
-        ))}
+        <table role="presentation" width="100%" cellPadding={0} cellSpacing={0}>
+          <tbody>
+            {view.lines.map((line) => (
+              <tr key={line.id}>
+                <td style={{ ...cell, paddingRight: "12px" }}>
+                  {line.what}
+                  {[line.detail, line.vat].filter(Boolean).map((text) => (
+                    <div key={text} style={{ fontSize: "12px", color: "#666" }}>{text}</div>
+                  ))}
+                </td>
+                <td style={amount}>{line.amount}</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
       </Section>
 
       <Hr style={{ borderColor: "#eee", margin: "16px 0" }} />
 
-      {/* Totals */}
-      <Section style={{ margin: "0 0 8px" }}>
-        <Text style={{ ...styles.detailRow, display: "flex", justifyContent: "space-between", margin: "4px 0" }}>
-          <span style={{ color: "#666" }}>Subtotaal (excl. btw)</span>
-          <span>{eur(subtotalCents)}</span>
-        </Text>
-        <Text style={{ ...styles.detailRow, display: "flex", justifyContent: "space-between", margin: "4px 0" }}>
-          <span style={{ color: "#666" }}>Btw {vatRateLabel}</span>
-          <span>{eur(vatCents)}</span>
-        </Text>
-        <Text
-          style={{
-            ...styles.detailRow,
-            display: "flex",
-            justifyContent: "space-between",
-            margin: "8px 0 0",
-            fontWeight: 600,
-          }}
-        >
-          <span>Totaal te voldoen</span>
-          <span>{eur(totalCents)}</span>
-        </Text>
-      </Section>
+      <table role="presentation" width="100%" cellPadding={0} cellSpacing={0}>
+        <tbody>
+          {view.totals.map((row) => (
+            <tr key={row.label}>
+              <td style={{ ...cell, color: "#666" }}>{row.label}</td>
+              <td style={amount}>{row.value}</td>
+            </tr>
+          ))}
+          <tr>
+            <td style={{ ...cell, fontWeight: 600 }}>{view.total.label}</td>
+            <td style={{ ...amount, fontWeight: 600 }}>{view.total.value}</td>
+          </tr>
+        </tbody>
+      </table>
 
-      <Text style={styles.para}>
-        Wij verzoeken je het totaalbedrag vóór {dueDateLabel} te voldoen onder
-        vermelding van factuurnummer {invoiceNumber}.
-      </Text>
+      {view.payment.length > 0 ? (
+        <Section style={box}>
+          <Facts facts={view.payment} />
+        </Section>
+      ) : null}
+      {view.note ? <Text style={styles.para}>{view.note}</Text> : null}
 
       {invoiceUrl && (
         <Section style={{ textAlign: "center", margin: "28px 0 8px" }}>
           <a href={invoiceUrl} style={styles.button}>
-            Bekijk factuur
+            Bekijk in je portaal
           </a>
         </Section>
       )}
 
+      {view.seller ? (
+        <Text style={styles.small}>{[view.seller.name, ...view.seller.lines].join(" · ")}</Text>
+      ) : null}
       <Text style={styles.small}>
         Vragen over deze factuur? Mail of bel het kantoor — we helpen je graag.
       </Text>
     </EmailLayout>
   );
 }
+
+function Facts({ facts }: { facts: InvoiceFact[] }) {
+  return facts.map((fact) => (
+    <Text key={fact.label} style={styles.detailRow}>
+      <span style={styles.detailLabel}>{fact.label}</span> {fact.value}
+    </Text>
+  ));
+}
+
+const box: React.CSSProperties = { margin: "24px 0", padding: "16px 20px", backgroundColor: "#F7F8FA", borderRadius: "6px" };
+const cell: React.CSSProperties = { ...styles.detailRow, padding: "4px 0", textAlign: "left", verticalAlign: "top" };
+const amount: React.CSSProperties = { ...cell, textAlign: "right", whiteSpace: "nowrap" };

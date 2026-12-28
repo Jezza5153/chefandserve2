@@ -21,10 +21,10 @@ export function PortalInviteEmail({
   const firstName = recipientName.split(" ")[0];
   const portalLabel =
     recipientKind === "chef"
-      ? "chef-portaal"
+      ? "chefportaal"
       : recipientKind === "client"
-        ? "klant-portaal"
-        : "medewerker-portaal van Chef & Serve";
+        ? "klantportaal"
+        : "medewerkersportaal";
 
   const greeting =
     recipientKind === "chef" ? `Hoi ${firstName},` : `Hallo ${firstName},`;
@@ -32,7 +32,7 @@ export function PortalInviteEmail({
     recipientKind === "chef"
       ? "Je toegang tot het Chef & Serve-portaal staat klaar. Hier vind je je diensten, planning, gegevens en uren."
       : recipientKind === "client"
-        ? "Uw toegang tot het Chef & Serve-portaal staat klaar. Hier vindt u de planning, diensten, chef-voorstellen en uren die bevestigd moeten worden."
+        ? "Je toegang tot het Chef & Serve-portaal staat klaar. Hier vind je de planning, je diensten, de chefs die we voorstellen en de uren die op je akkoord wachten."
         : "Je toegang tot het interne Chef & Serve-portaal staat klaar.";
   const followup =
     recipientKind === "chef"

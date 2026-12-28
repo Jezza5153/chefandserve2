@@ -2,7 +2,7 @@
  * smoke-tz-day — pure checks for the Amsterdam calendar-day helper that fixes the
  * blocked-date off-by-one. No DB/LLM; the module has no app imports → clean dynamic import.
  */
-const { amsterdamDayKey, amsterdamCalendarDayUTC } = await import("../src/lib/tz-day.ts");
+const { amsterdamDayKey, amsterdamCalendarDayUTC } = await import("../src/lib/dutch-time.ts");
 
 let pass = 0;
 const fail: string[] = [];

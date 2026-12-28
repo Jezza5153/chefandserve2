@@ -26,7 +26,9 @@ export const OVERRUN_THRESHOLD_MIN = 45;
 export type ClockoutSignal = {
   placementId: string;
   shiftId: string;
+  chefId: string;
   chefName: string;
+  clientId: string;
   company: string | null;
   startsAt: Date;
   plannedMinutes: number;
@@ -69,7 +71,9 @@ export async function getClockoutSignals(windowHours = 36): Promise<ClockoutDige
       placementId: shiftHours.placementId,
       shiftId: shiftHours.shiftId,
       workedMinutes: shiftHours.workedMinutes,
+      chefId: shiftHours.chefId,
       chefName: chefs.fullName,
+      clientId: shiftHours.clientId,
       company: clients.companyName,
       startsAt: shifts.startsAt,
       endsAt: shifts.endsAt,
@@ -84,7 +88,7 @@ export async function getClockoutSignals(windowHours = 36): Promise<ClockoutDige
         gte(shiftHours.submittedAt, since),
       ),
     )
-    .orderBy(desc(shifts.startsAt));
+    .orderBy(desc(shifts.startsAt), shiftHours.id);
 
   // Pull the matching reviews in one query (placement-keyed).
   const placementIds = rows.map((r) => r.placementId);
@@ -151,7 +155,9 @@ export async function getClockoutSignals(windowHours = 36): Promise<ClockoutDige
       attention.push({
         placementId: r.placementId,
         shiftId: r.shiftId,
+        chefId: r.chefId,
         chefName: r.chefName,
+        clientId: r.clientId,
         company: r.company,
         startsAt: r.startsAt,
         plannedMinutes: planned,

@@ -7,6 +7,7 @@
  * Without --confirm it does a dry-run.
  */
 
+import "./lib/ops-db.mjs";
 import { config } from "dotenv";
 import { eq } from "drizzle-orm";
 import { drizzle } from "drizzle-orm/neon-http";

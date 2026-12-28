@@ -15,6 +15,8 @@
  * but wrong is not, so IBAN and amount validation happen before anything is written.
  */
 
+import { dutchInputValue } from "@/lib/dutch-time";
+
 /** One payment. Amounts in cents; the XML carries euros with two decimals. */
 export type SepaBetaling = {
   /** Unique within the batch; ends up on the bank statement as the end-to-end id. */
@@ -45,15 +47,25 @@ export function normaliseerIban(iban: string): string {
   return iban.replace(/\s+/g, "").toUpperCase();
 }
 
+/** How long an IBAN is, for the countries a SEPA payment can go to. */
+const IBAN_LENGTH: Record<string, number> = {
+  AD: 24, AL: 28, AT: 20, BE: 16, BG: 22, CH: 21, CY: 28, CZ: 24, DE: 22, DK: 18, EE: 20,
+  ES: 24, FI: 18, FR: 27, GB: 22, GI: 23, GR: 27, HR: 21, HU: 28, IE: 22, IS: 26, IT: 27,
+  LI: 21, LT: 20, LU: 20, LV: 21, MC: 27, MD: 24, ME: 22, MK: 19, MT: 31, NL: 18, NO: 15,
+  PL: 28, PT: 25, RO: 24, RS: 22, SE: 24, SI: 19, SK: 24, SM: 27, VA: 22,
+};
+
 /**
- * IBAN check digits (ISO 7064 mod-97-10).
+ * The length for its country, and the check digits (ISO 7064 mod-97-10).
  *
  * Worth doing properly rather than only checking the length: a transposed pair of digits
  * gives a valid-looking IBAN that either bounces or, far worse, reaches someone else.
+ * One in 97 wrong numbers passes the check digits, which is why the length counts too.
  */
 export function isGeldigIban(ruw: string): boolean {
   const iban = normaliseerIban(ruw);
   if (!/^[A-Z]{2}\d{2}[A-Z0-9]{10,30}$/.test(iban)) return false;
+  if (iban.length !== (IBAN_LENGTH[iban.slice(0, 2)] ?? iban.length)) return false;
   const herschikt = iban.slice(4) + iban.slice(0, 4);
   const cijfers = herschikt.replace(/[A-Z]/g, (c) => String(c.charCodeAt(0) - 55));
   // Modulo in chunks: the number is far larger than Number.MAX_SAFE_INTEGER.
@@ -72,15 +84,26 @@ function esc(t: string): string {
     .replace(/'/g, "&apos;");
 }
 
+/** Letters that are no plain letter with an accent, as a bank card writes them, and signs from a phone keyboard. */
+const GEWOON: Record<string, string> = {
+  Ł: "L", ł: "l", Ø: "O", ø: "o", Đ: "D", đ: "d", Ð: "D", ð: "d", Þ: "Th", þ: "th", ß: "ss", ẞ: "SS",
+  Æ: "AE", æ: "ae", Œ: "OE", œ: "oe", ı: "i", "‘": "'", "’": "'", "–": "-", "—": "-",
+};
+/** Accents off, and the letters above written out. */
+const gewoneLetters = (t: string) =>
+  t.normalize("NFD").replace(/\p{M}/gu, "").replace(/[^ -~]/gu, (teken) => GEWOON[teken] ?? teken);
+
+const LETTER_BUITEN_AZ = /[^A-Za-z\P{L}]/u;
+/** The bank can read every letter. A name that loses one is the name of somebody else. */
+const isLeesbaar = (naam: string) => sepaTekst(naam, 70) !== "" && !LETTER_BUITEN_AZ.test(gewoneLetters(naam));
+
 /**
  * SEPA allows a restricted character set; anything else can be silently mangled or the
  * whole file refused. Transliterate what we can and drop what we cannot, so a chef called
  * "Müller" arrives as "Muller" instead of breaking the run.
  */
 export function sepaTekst(t: string, maxLengte: number): string {
-  const vervangen = t
-    .normalize("NFD")
-    .replace(/[̀-ͯ]/g, "")
+  const vervangen = gewoneLetters(t)
     // "&" hoort niet bij de toegestane tekens, maar hem wegstrepen maakt van
     // "Chef & Serve" het onherkenbare "Chef Serve" op het bankafschrift.
     .replace(/&/g, " en ")
@@ -97,9 +120,21 @@ export type SepaResultaat = { ok: true; xml: string } | { ok: false; error: stri
 export function bouwSepaBestand(o: SepaOpdracht): SepaResultaat {
   if (o.betalingen.length === 0) return { ok: false, error: "Er staan geen betalingen in deze batch." };
   if (!isGeldigIban(o.opdrachtgeverIban)) {
-    return { ok: false, error: "Het IBAN van de opdrachtgever klopt niet — controleer de bedrijfsinstellingen." };
+    return { ok: false, error: "Ons eigen rekeningnummer klopt niet. Controleer het bij Bedrijfsgegevens." };
+  }
+  if (!isLeesbaar(o.opdrachtgeverNaam)) {
+    return { ok: false, error: "In de naam bij onze rekening staat een letter die de bank niet kan lezen, of er staat geen letter in. Pas hem aan bij Bedrijfsgegevens." };
   }
   for (const b of o.betalingen) {
+    if (!isLeesbaar(b.naam)) {
+      return {
+        ok: false,
+        error: `De naam van ${b.naam.trim() || "een chef"} kan niet in het bankbestand: de bank leest alleen gewone letters. Zet bij de chef de naam zoals die op de bankpas staat. Annuleer daarna deze batch en stel een nieuwe samen.`,
+      };
+    }
+    if (!sepaTekst(b.omschrijving, 140)) {
+      return { ok: false, error: `De omschrijving bij ${b.naam} is leeg of heeft geen tekens die de bank kan lezen.` };
+    }
     if (!isGeldigIban(b.iban)) return { ok: false, error: `Ongeldig IBAN bij ${b.naam}.` };
     if (!Number.isInteger(b.bedragCents) || b.bedragCents <= 0) {
       return { ok: false, error: `Ongeldig bedrag bij ${b.naam}.` };
@@ -109,7 +144,8 @@ export function bouwSepaBestand(o: SepaOpdracht): SepaResultaat {
   if (ids.size !== o.betalingen.length) return { ok: false, error: "Dubbele regel-id's in de batch." };
 
   const totaal = o.betalingen.reduce((s, b) => s + b.bedragCents, 0);
-  const stamp = o.aangemaaktOp.toISOString().replace(/\.\d{3}Z$/, "");
+  // The file names no time zone, so a bank reads this as Dutch time.
+  const stamp = dutchInputValue(o.aangemaaktOp) + o.aangemaaktOp.toISOString().slice(16, 19);
 
   const regels = o.betalingen
     .map(

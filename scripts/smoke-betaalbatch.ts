@@ -1,7 +1,7 @@
 /**
  * Smoke for payment batches (src/lib/sepa.ts + domain/betaalbatch.ts).
  *
- *   scripts/with-prod-env.sh scripts/smoke-betaalbatch.ts
+ *   npx tsx --env-file=.env.local scripts/smoke-betaalbatch.ts
  *
  * Creates its own chef invoice and batch and removes them again. No file is uploaded
  * anywhere; the SEPA XML only ever exists in memory here.
@@ -12,6 +12,8 @@
  * invoice. The IBAN asserts matter for the same reason — a transposed pair of digits gives
  * a valid-looking account number that pays a stranger.
  */
+import "./lib/test-db.mjs";
+
 export {};
 
 let ok = 0;
@@ -24,6 +26,8 @@ const check = (naam: string, voorwaarde: boolean, detail = "") => {
 async function main() {
   const { bouwSepaBestand, isGeldigIban, normaliseerIban, sepaTekst } = await import("@/lib/sepa");
   const { getTeBetalen, maakBetaalbatch, markeerBetaald } = await import("@/lib/domain/betaalbatch");
+  const { nextBankDay } = await import("@/lib/bank-days");
+  const { amsterdamDayKey } = await import("@/lib/dutch-time");
   const { db } = await import("@/lib/db/client");
   const { chefInvoices, chefs, users, betaalbatches, betaalbatchRegels } = await import("@/lib/db/schema");
   const { eq, isNull, isNotNull, and } = await import("drizzle-orm");
@@ -89,13 +93,14 @@ async function main() {
   }).returning({ id: chefInvoices.id });
 
   let batchId: string | null = null;
+  const uitvoerDatum = nextBankDay(amsterdamDayKey(new Date()));
   try {
     const open = await getTeBetalen();
     const mijne = open.find((t) => t.chefInvoiceId === factuur.id);
     check("een goedgekeurde onbetaalde factuur staat op de lijst", !!mijne);
     check("hij is betaalbaar (chef heeft een geldig IBAN)", mijne?.betaalbaar === true, mijne?.reden ?? "");
 
-    const res = await maakBetaalbatch({ chefInvoiceIds: [factuur.id], uitvoerDatum: "2026-08-01", actorUserId: gebruiker.id });
+    const res = await maakBetaalbatch({ chefInvoiceIds: [factuur.id], uitvoerDatum, actorUserId: gebruiker.id });
     check("batch aangemaakt", res.ok, res.ok ? "" : res.error);
     if (!res.ok) throw new Error(res.error);
     batchId = res.batchId;
@@ -106,7 +111,7 @@ async function main() {
     check("hij verdwijnt van de te-betalen lijst", !naBatch.some((t) => t.chefInvoiceId === factuur.id));
 
     // DE assert: dezelfde factuur nog een keer in een batch stoppen.
-    const tweede = await maakBetaalbatch({ chefInvoiceIds: [factuur.id], uitvoerDatum: "2026-08-01", actorUserId: gebruiker.id });
+    const tweede = await maakBetaalbatch({ chefInvoiceIds: [factuur.id], uitvoerDatum, actorUserId: gebruiker.id });
     check("dezelfde factuur kan niet in een tweede batch", !tweede.ok, tweede.ok ? "DUBBEL BETAALD!" : tweede.error.slice(0, 70));
 
     console.log("\n— bestand maken is nog geen betaling —");

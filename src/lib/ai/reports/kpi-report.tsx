@@ -1,6 +1,6 @@
 /**
  * Business-KPI report — the React-PDF "management dashboard" the assistant generates on request.
- * One clean A4 page: title, KPI cards, a 6-month revenue+margin bar chart (hand-drawn SVG, no
+ * One clean A4 page: title, KPI cards, a 6-month bar chart of revenue and rate margin (hand-drawn SVG, no
  * external chart service), occupancy, and a plain-language "Wat dit betekent" narrative.
  *
  * Pure presentation — fed by buildKpiReportData(). Rendered to a Buffer in reports/render.ts.
@@ -20,7 +20,7 @@ const eur = (cents: number): string =>
   "€" + Math.round(cents / 100).toLocaleString("nl-NL");
 
 const s = StyleSheet.create({
-  page: { padding: 36, fontSize: 10, color: INK, fontFamily: "Helvetica", backgroundColor: "#FFFFFF" },
+  page: { padding: 36, paddingBottom: 56, fontSize: 10, color: INK, fontFamily: "Helvetica", backgroundColor: "#FFFFFF" },
   brand: { fontSize: 9, letterSpacing: 2, color: BURGUNDY, textTransform: "uppercase" },
   title: { fontSize: 22, marginTop: 4, fontFamily: "Helvetica-Bold" },
   sub: { fontSize: 10, color: MUTED, marginTop: 2 },
@@ -39,6 +39,7 @@ const s = StyleSheet.create({
   monthCell: { flex: 1, textAlign: "center", fontSize: 8, color: MUTED },
   narrative: { fontSize: 10, lineHeight: 1.5, color: INK },
   bullet: { fontSize: 10, lineHeight: 1.5, marginBottom: 2 },
+  meaning: { fontSize: 8, lineHeight: 1.4, color: MUTED, marginTop: 14 },
   footer: { position: "absolute", bottom: 24, left: 36, right: 36, fontSize: 8, color: MUTED, borderTop: `1 solid ${LIGHT}`, paddingTop: 6, flexDirection: "row", justifyContent: "space-between" },
 });
 
@@ -79,17 +80,22 @@ export function KpiReportDoc({ data }: { data: KpiReportData }) {
   const monthMar = snap.money.month.marginCents;
   const marginPct = monthRev > 0 ? Math.round((monthMar / monthRev) * 100) : 0;
   const occ = snap.fill.overallSlots > 0 ? Math.round((snap.fill.overallFilled / snap.fill.overallSlots) * 100) : 0;
-  const trend = months.length >= 2 ? months[months.length - 1].revenueCents - months[months.length - 2].revenueCents : 0;
+  const [before, last] = months.filter((m) => !m.partial).slice(-2);
 
   const narrative: string[] = [];
   narrative.push(
-    `Deze maand staat de omzet op ${eur(monthRev)} met een marge van ${eur(monthMar)} (${marginPct}%). ` +
-      (monthRev === 0 ? "Er zijn deze maand nog geen uren geregistreerd, dus deze stand groeit nog aan." : trend >= 0 ? "De omzet ligt op of boven die van vorige maand." : "De omzet ligt onder die van vorige maand — houd de bezetting in de gaten."),
+    monthRev === 0
+      ? "In de laatste 30 dagen zijn er geen uren goedgekeurd, dus er is nog geen omzet te melden."
+      : `In de laatste 30 dagen, tot en met gisteren, was de omzet ${eur(monthRev)} met een tariefmarge van ${eur(monthMar)} (${marginPct}%).`,
   );
   narrative.push(
     `De bezetting is ${snap.fill.overallFilled} van ${snap.fill.overallSlots} plekken (${occ}%). ` +
       `Er zijn ${snap.chefs.active} actieve chefs op de rol (van ${snap.chefs.total} totaal).`,
   );
+  if (before && last && last.revenueCents !== before.revenueCents) {
+    const change = last.revenueCents > before.revenueCents ? "hoger" : "lager";
+    narrative.push(`In ${last.label} was de omzet ${change} dan in ${before.label}: ${eur(last.revenueCents)} tegen ${eur(before.revenueCents)}.`);
+  }
   const opsBits: string[] = [];
   if (snap.ops.open48hSlots > 0) opsBits.push(`${snap.ops.open48hSlots} plek(ken) open binnen 48 uur`);
   if (snap.ops.acceptedUnconfirmed > 0) opsBits.push(`${snap.ops.acceptedUnconfirmed} geaccepteerd maar nog niet bevestigd`);
@@ -104,12 +110,12 @@ export function KpiReportDoc({ data }: { data: KpiReportData }) {
 
         <View style={s.cardsRow}>
           <View style={s.card}>
-            <Text style={s.cardLabel}>Omzet (maand)</Text>
+            <Text style={s.cardLabel}>Omzet 30d</Text>
             <Text style={s.cardValue}>{eur(monthRev)}</Text>
-            <Text style={s.cardNote}>YTD {eur(snap.money.ytd.revenueCents)}</Text>
+            <Text style={s.cardNote}>{eur(snap.money.ytd.revenueCents)} sinds 1 januari</Text>
           </View>
           <View style={s.card}>
-            <Text style={s.cardLabel}>Marge (maand)</Text>
+            <Text style={s.cardLabel}>Tariefmarge 30d</Text>
             <Text style={s.cardValue}>{eur(monthMar)}</Text>
             <Text style={s.cardNote}>{marginPct}% van de omzet</Text>
           </View>
@@ -144,7 +150,7 @@ export function KpiReportDoc({ data }: { data: KpiReportData }) {
         </View>
 
         <View style={s.section}>
-          <Text style={s.h2}>Omzet &amp; marge — laatste 6 maanden</Text>
+          <Text style={s.h2}>Omzet en tariefmarge, laatste 6 maanden</Text>
           <Chart data={data} />
           <View style={s.monthRow}>
             {months.map((m) => (
@@ -153,7 +159,7 @@ export function KpiReportDoc({ data }: { data: KpiReportData }) {
           </View>
           <View style={s.legendRow}>
             <View style={s.legendItem}><View style={[s.legendSwatch, { backgroundColor: LIGHT }]} /><Text style={s.legendText}>Omzet</Text></View>
-            <View style={s.legendItem}><View style={[s.legendSwatch, { backgroundColor: BURGUNDY }]} /><Text style={s.legendText}>Marge</Text></View>
+            <View style={s.legendItem}><View style={[s.legendSwatch, { backgroundColor: BURGUNDY }]} /><Text style={s.legendText}>Tariefmarge</Text></View>
           </View>
         </View>
 
@@ -171,6 +177,8 @@ export function KpiReportDoc({ data }: { data: KpiReportData }) {
             </View>
           ) : null}
         </View>
+
+        <Text style={s.meaning}>{snap.uitleg}</Text>
 
         <View style={s.footer} fixed>
           <Text>Chef &amp; Serve — intern rapport</Text>

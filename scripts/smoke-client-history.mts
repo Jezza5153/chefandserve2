@@ -8,6 +8,7 @@
  * Pure section pins buildClientTrends (sparkline placement + noise-guarded delta +
  * 28d fill). Seeds throwaway rows; self-cleaning; safe to re-run.
  */
+import "./lib/test-db.mjs";
 import { config } from "dotenv";
 config({ path: ".env.local" });
 

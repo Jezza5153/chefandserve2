@@ -6,6 +6,7 @@
  */
 import { z } from "zod";
 
+import { clientsOfShifts } from "@/lib/ai/read-model/ids";
 import { defineTool } from "@/lib/ai/tools/registry";
 import { emergencyModeEnabled, listOpenEscalations } from "@/lib/domain/emergencies";
 
@@ -18,12 +19,13 @@ const KIND_LABEL: Record<string, string> = {
 
 export const escalationsList = defineTool({
   name: "escalations.list",
-  title: "Open spoedsituaties",
+  title: "Spoedgevallen en noodgevallen",
   description:
-    "De open spoed-escalaties op het ops-dashboard: een chef die zich laat terugtrok, een dienst die binnenkort onbemand is, een niet-bevestigde dienst vlak voor de start, of een urgent signaal van een chef tijdens de dienst. Read-only. Voor 'welke spoedsituaties lopen er / wat is urgent nu / zijn er noodgevallen?'.",
+    "De spoedgevallen die nu open staan: een chef die laat afzegt, een dienst die binnenkort onbemand is, een dienst die vlak voor de start nog niet bevestigd is, of een noodsignaal van een chef tijdens de dienst. Voor 'heeft er iemand afgezegd / zijn er noodgevallen'. Geeft het shiftId, zodat je met shifts.suggest_chefs ziet wie kan invallen. Niet voor een klant die een dienst wil afzeggen (clients.shift_requests), het gewone werk van vandaag (planner.cockpit) of wat er later deze week mis kan gaan (risks.scan).",
   risk: "read",
   permission: { resource: "cockpit", action: "read" },
   input: z.object({}),
+  pages: "escalations",
   run: async () => {
     const rows = await listOpenEscalations();
     const mode = emergencyModeEnabled();
@@ -35,10 +37,14 @@ export const escalationsList = defineTool({
           : "Geen open spoedsituaties. (Let op: emergency-mode staat uit, dus er wordt nu niet automatisch gedetecteerd.)",
       };
     }
+    const clientIds = await clientsOfShifts(rows.map((e) => e.shiftId));
     const escalations = rows.map((e) => ({
+      escalationId: e.id,
       soort: KIND_LABEL[e.kind] ?? e.kind,
       reden: e.reason,
       klant: e.companyName,
+      clientId: clientIds.get(e.shiftId),
+      shiftId: e.shiftId,
       dienstStart: e.shiftStartsAt,
     }));
     return {

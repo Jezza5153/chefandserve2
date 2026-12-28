@@ -4,6 +4,7 @@
 // throwaway planner user. Non-destructive: cleans up in finally. Run:
 //   node scripts/smoke-rbac-engine.mjs
 
+import "./lib/test-db.mjs";
 import { config } from "dotenv";
 config({ path: ".env.local" });
 

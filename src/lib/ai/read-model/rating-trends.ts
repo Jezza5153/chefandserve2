@@ -6,10 +6,12 @@
  * Internal-only (ratings are internal V1; the owner assistant is admin-side). Names + numbers
  * only. Window: 90 days; "recent" = last 30; "prior" = the 60 before that.
  */
-import { eq, gt } from "drizzle-orm";
+import { eq, gte } from "drizzle-orm";
 
 import { db } from "@/lib/db/client";
 import { chefs, clients, ratings } from "@/lib/db/schema";
+import { daysAgoISO } from "@/lib/domain/metrics-history";
+import { amsterdamMidnightUtc } from "@/lib/dutch-time";
 
 const WINDOW_DAYS = 90;
 const RECENT_DAYS = 30;
@@ -45,8 +47,8 @@ export type RatingTrends = {
 const round1 = (n: number) => Math.round(n * 10) / 10;
 
 export async function sweepRatingTrends(now: Date): Promise<RatingTrends> {
-  const since = new Date(now.getTime() - WINDOW_DAYS * 24 * 60 * 60 * 1000);
-  const recentCutoff = new Date(now.getTime() - RECENT_DAYS * 24 * 60 * 60 * 1000);
+  const since = amsterdamMidnightUtc(daysAgoISO(WINDOW_DAYS, now));
+  const recentCutoff = amsterdamMidnightUtc(daysAgoISO(RECENT_DAYS, now));
 
   const rows = await db
     .select({
@@ -60,7 +62,7 @@ export async function sweepRatingTrends(now: Date): Promise<RatingTrends> {
     .from(ratings)
     .leftJoin(chefs, eq(ratings.chefId, chefs.id))
     .leftJoin(clients, eq(ratings.clientId, clients.id))
-    .where(gt(ratings.createdAt, since));
+    .where(gte(ratings.createdAt, since));
 
   // Per-chef trend: recent (30d) avg vs prior (31-90d) avg.
   const byChef = new Map<string, { chef: string; recent: number[]; prior: number[] }>();
@@ -68,7 +70,7 @@ export async function sweepRatingTrends(now: Date): Promise<RatingTrends> {
     if (!r.chefId) continue;
     let b = byChef.get(r.chefId);
     if (!b) byChef.set(r.chefId, (b = { chef: r.chef ?? "onbekende chef", recent: [], prior: [] }));
-    (r.createdAt > recentCutoff ? b.recent : b.prior).push(r.stars);
+    (r.createdAt >= recentCutoff ? b.recent : b.prior).push(r.stars);
   }
   const avg = (xs: number[]): number | null => (xs.length ? xs.reduce((s, x) => s + x, 0) / xs.length : null);
   const trends: ChefRatingTrend[] = [...byChef.entries()].map(([chefId, b]) => {

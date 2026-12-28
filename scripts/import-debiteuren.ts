@@ -33,6 +33,7 @@
  * Debiteurnr is not imported (same call as Medewerker ID; recoverable from the CSV
  * via external_refs if invoice migration ever needs it).
  */
+import "./lib/ops-db.mjs";
 import { readFileSync } from "node:fs";
 
 import { and, isNull, sql as dsql } from "drizzle-orm";

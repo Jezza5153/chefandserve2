@@ -2,31 +2,35 @@
  * Invoicing (facturatie) smoke — proves the klant-billing core is correct +
  * properly wired:
  *   - generateInvoiceForPeriod bills ONLY admin_approved hours whose shift falls
- *     in the period, with correct line math + 21% BTW, and is IDEMPOTENT.
+ *     in the period, with correct line math + 21% BTW, and is IDEMPOTENT: once more puts only
+ *     what is new on the open draft.
  *   - already-invoiced + out-of-range + not-approved hours are never billed.
- *   - voidInvoice frees the period (partial unique index) AND re-frees its hours.
+ *   - voidInvoice frees the period (partial unique index) AND re-frees its hours,
+ *     for a draft only.
  *   - markInvoicePaid only fires sent→paid; sendInvoice guards no-recipient +
- *     not-sendable (void/paid). NO real email is sent (client has no address).
+ *     not-sendable (void/paid). A draft has no number: it gets one when it is issued.
  *
  *     npx tsx scripts/smoke-invoicing.mts
  *
  * Throwaway user/client/chef/shifts/hours, all MARKed + torn down in finally.
  * Needs DB env (.env.local = dev branch).
  */
+import "./lib/test-db.mjs";
 import { config } from "dotenv";
 config({ path: ".env.local" });
 
 const { db } = await import("@/lib/db/client");
 const {
   generateInvoiceForPeriod,
-  sendInvoice,
-  markInvoicePaid,
   voidInvoice,
-  getUnbilledHoursByClient,
+  getUnbilledByClient,
 } = await import("@/lib/domain/invoicing");
-const { chefs, clients, invoiceLines, invoices, placements, shiftHours, shifts, users } =
+const { sendInvoice } = await import("@/lib/domain/invoice-issue");
+const { markInvoicePaid } = await import("@/lib/domain/invoice-payments");
+const { isDraftNumber } = await import("@/lib/invoice-labels");
+const { chefs, clients, invoiceLines, invoicePayments, invoices, placements, shiftHours, shifts, users } =
   await import("@/lib/db/schema");
-const { eq } = await import("drizzle-orm");
+const { eq, inArray } = await import("drizzle-orm");
 
 const MARK = `INVOICE_SMOKE_${crypto.randomUUID()}`;
 const HOUR = 3_600_000;
@@ -120,7 +124,7 @@ try {
   await makeHours({ startsAt: d("2099-03-04"), workedMinutes: 600, clientRateCents: 9999, status: "client_signed" });
 
   // Unbilled worklist (the fn is global → filter to our throwaway client).
-  const u0 = (await getUnbilledHoursByClient()).find((u) => u.clientId === clientId);
+  const u0 = (await getUnbilledByClient()).find((u) => u.clientId === clientId);
   assert("unbilled: 3 approved hours waiting (client_signed excluded)", u0?.hoursCount === 3, JSON.stringify(u0));
   assert("unbilled: total = 139990c", u0?.totalCents === 139990, `=${u0?.totalCents}`);
   assert(
@@ -140,7 +144,7 @@ try {
   assert("P1 subtotal = €400,00 (40000c)", g1.subtotalCents === 40000, `subtotal=${g1.subtotalCents}`);
   assert("P1 btw 21% = €84,00 (8400c)", g1.vatCents === 8400, `vat=${g1.vatCents}`);
   assert("P1 total = €484,00 (48400c)", g1.totalCents === 48400, `total=${g1.totalCents}`);
-  assert("P1 number is YYYY-NNNN", /^\d{4}-\d{4}$/.test(g1.number), g1.number);
+  assert("P1 is a draft without a number of its own", isDraftNumber(g1.number), g1.number);
 
   const linesInDb = await db
     .select({ id: invoiceLines.id })
@@ -157,7 +161,7 @@ try {
   );
 
   // Invoiced hours leave the worklist (only the out-of-period 03-20 remains).
-  const u1 = (await getUnbilledHoursByClient()).find((u) => u.clientId === clientId);
+  const u1 = (await getUnbilledByClient()).find((u) => u.clientId === clientId);
   assert("unbilled drops to 1 after invoicing P1's 2 hours", u1?.hoursCount === 1, JSON.stringify(u1));
 
   // 3. Void frees the period AND its hours.
@@ -199,14 +203,27 @@ try {
   assert("generate P2 → created", g2.ok && g2.status === "created", JSON.stringify(g2));
   const p2Id = g2.ok && g2.status === "created" ? g2.invoiceId : "";
 
-  const sendNoRcpt = await sendInvoice({ invoiceId: p2Id, actorUserId });
+  const sendNoRcpt = await sendInvoice({ invoiceId: p2Id, actorUserId, seenSentAt: null });
   assert("send with no recipient → rejected", !sendNoRcpt.ok, JSON.stringify(sendNoRcpt));
   const [p2Still] = await db.select({ status: invoices.status }).from(invoices).where(eq(invoices.id, p2Id));
   assert("failed send leaves invoice in draft", p2Still?.status === "draft", p2Still?.status);
 
   await voidInvoice({ invoiceId: p2Id, actorUserId });
-  const sendVoided = await sendInvoice({ invoiceId: p2Id, actorUserId });
+  const sendVoided = await sendInvoice({ invoiceId: p2Id, actorUserId, seenSentAt: null });
   assert("send a voided invoice → not_sendable", !sendVoided.ok, JSON.stringify(sendVoided));
+
+  // 5b. Hours approved while the draft is open go on that draft.
+  const P2b = { periodStart: d("2099-08-01"), periodEnd: d("2099-08-07") };
+  await makeHours({ startsAt: d("2099-08-02"), workedMinutes: 60, clientRateCents: 6000 });
+  const open = await generateInvoiceForPeriod({ clientId, ...P2b, actorUserId });
+  await makeHours({ startsAt: d("2099-08-03"), workedMinutes: 60, clientRateCents: 6000 });
+  const extended = await generateInvoiceForPeriod({ clientId, ...P2b, actorUserId });
+  assert(
+    "new hours in the period → same draft, 1 line more",
+    open.ok && open.status === "created" && extended.ok && extended.status === "extended" &&
+      extended.invoiceId === open.invoiceId && extended.lineCount === 1 && extended.subtotalCents === 12000,
+    JSON.stringify(extended),
+  );
 
   // 6. Empty period.
   const gEmpty = await generateInvoiceForPeriod({
@@ -251,8 +268,8 @@ try {
   assert("void a paid invoice → rejected", !voidPaid.ok, JSON.stringify(voidPaid));
 
   // 10. sendInvoice happy-path — Resend's simulator address (never a real inbox).
-  //     Resilient: if mail isn't configured in this env, the path is skipped.
-  await db.update(clients).set({ billingEmail: "delivered@resend.dev" }).where(eq(clients.id, clientId));
+  //     Resilient: skipped when mail or our own company details are not filled in here.
+  await db.update(clients).set({ billingEmail: "delivered@resend.dev", billingAddress: "Proefstraat 1, Teststad" }).where(eq(clients.id, clientId));
   await makeHours({ startsAt: d("2099-07-02"), workedMinutes: 240, clientRateCents: 5000 });
   const gSend = await generateInvoiceForPeriod({
     clientId,
@@ -261,9 +278,10 @@ try {
     actorUserId,
   });
   const sendId = gSend.ok && gSend.status === "created" ? gSend.invoiceId : "";
-  const sent = await sendInvoice({ invoiceId: sendId, actorUserId });
+  const sent = await sendInvoice({ invoiceId: sendId, actorUserId, seenSentAt: null });
   if (sent.ok) {
     assert("send happy-path → ok, 1 recipient", sent.recipientCount === 1, JSON.stringify(sent));
+    assert("sending gives the number YYYY-NNNN", /^\d{4}-\d{4}$/.test(sent.number), sent.number);
     const [after] = await db
       .select({ status: invoices.status, sentAt: invoices.sentAt })
       .from(invoices)
@@ -276,20 +294,21 @@ try {
     const paid2 = await markInvoicePaid({ invoiceId: sendId, actorUserId });
     assert("sent → paid", paid2.ok, JSON.stringify(paid2));
   } else {
-    console.log("  ⚠ send happy-path skipped (mail not configured):", sent.error);
+    console.log("  ⚠ send happy-path skipped (mail or company details not filled in):", sent.error);
   }
 
-  // 11. Every issued number is unique + well-formed YYYY-NNNN.
+  // 11. Every number is unique.
   const allNumbers = await db
     .select({ number: invoices.number })
     .from(invoices)
     .where(eq(invoices.clientId, clientId));
   const nums = allNumbers.map((r) => r.number);
-  assert("all invoice numbers well-formed", nums.every((n) => /^\d{4}-\d{4}$/.test(n)), nums.join(","));
   assert("all invoice numbers unique", new Set(nums).size === nums.length, nums.join(","));
 } finally {
   // Teardown — FK-safe order.
   if (clientId) {
+    const ofClient = db.select({ id: invoices.id }).from(invoices).where(eq(invoices.clientId, clientId));
+    await db.delete(invoicePayments).where(inArray(invoicePayments.invoiceId, ofClient)); // before invoices (restrict)
     await db.delete(invoices).where(eq(invoices.clientId, clientId)); // cascades invoice_lines
     await db.delete(shiftHours).where(eq(shiftHours.clientId, clientId)); // before placements (restrict)
   }

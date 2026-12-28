@@ -2,8 +2,10 @@ import { NextResponse } from "next/server";
 import type { NextRequest } from "next/server";
 
 import { auth } from "@/lib/auth";
+import { setupComplete } from "@/lib/auth-guard";
 import { isImpersonationDeniedPath } from "@/lib/impersonation-denylist";
 import { TWOFA_COOKIE_NAME, validateCookieValue } from "@/lib/totp-cookie";
+import { VIEW_AS_ACTOR, VIEW_AS_TARGET } from "@/lib/viewing-as";
 
 /**
  * Middleware — auth + role + 2FA gates.
@@ -13,22 +15,21 @@ import { TWOFA_COOKIE_NAME, validateCookieValue } from "@/lib/totp-cookie";
  *   - 2FA gate (PR-S2B, only when TOTP_ENFORCE=true): internal users with
  *     totp_enabled and no valid cs_2fa_verified cookie → /verify-2fa?next=<path>
  *   - Role gate: /admin/system/* requires super_admin (else → /admin/business)
- *   - Forwards x-cs-app-route + x-cs-pathname headers (for ChromeShell)
+ *   - Forwards the x-cs-pathname header (for `requirePermission`)
  *
  * NOTE: server-side `requireRole` in each page is the source of truth for
  * permissions. Middleware is the first-line UX defense (fast redirects),
  * but never the only gate.
  */
 
-const APP_PATH_PREFIXES = ["/login", "/verify", "/admin", "/chef", "/client"];
+const CALENDAR_FEEDS = ["/chef/calendar.ics", "/client/calendar.ics", "/admin/business/calendar.ics"];
 const SYSTEM_ROUTES = ["/admin/system", "/admin/users", "/admin/roles"];
 
 const TOTP_ENFORCE = process.env.TOTP_ENFORCE === "true";
 
-function isSystemPath(path: string): boolean {
-  return SYSTEM_ROUTES.some(
-    (r) => path === r || path.startsWith(`${r}/`),
-  );
+/** Compares whole parts of an address: /chef/hours is under /chef, /chef-inhuren is not. */
+function isUnder(path: string, base: string): boolean {
+  return path === base || path.startsWith(`${base}/`);
 }
 
 export default auth(async (request: NextRequest & {
@@ -36,20 +37,18 @@ export default auth(async (request: NextRequest & {
 }) => {
   const path = request.nextUrl.pathname;
 
-  // Calendar ICS feeds (/chef/calendar.ics, /client/calendar.ics) are
-  // token-authed by their own route handlers (?token=…). External calendar
-  // apps (Google/Apple) send NO session cookie, so the auth gate below would
-  // redirect them to /login and the subscription would return HTML instead of
-  // the .ics payload. Let these specific paths through BEFORE the auth gate.
-  // Scoped to the exact filename so nothing else is exposed.
-  if (path.endsWith("/calendar.ics")) {
+  // Calendar ICS feeds are token-authed by their own route handlers
+  // (?token=…). External calendar apps (Google/Apple) send NO session cookie,
+  // so the auth gate below would redirect them to /login and the subscription
+  // would return HTML instead of the .ics payload. Let these specific paths
+  // through BEFORE the auth gate.
+  if (CALENDAR_FEEDS.includes(path)) {
     return NextResponse.next();
   }
 
-  const isAppRoute = APP_PATH_PREFIXES.some((p) => path.startsWith(p));
-  const isAdminRoute = path.startsWith("/admin");
-  const isChefRoute = path.startsWith("/chef");
-  const isClientRoute = path.startsWith("/client");
+  const isAdminRoute = isUnder(path, "/admin");
+  const isChefRoute = isUnder(path, "/chef");
+  const isClientRoute = isUnder(path, "/client");
   const needsAuth = isAdminRoute || isChefRoute || isClientRoute;
 
   // Auth gate: unauthed on /admin|/chef|/client → /login?next=<path>
@@ -60,7 +59,7 @@ export default auth(async (request: NextRequest & {
   }
 
   // Impersonation write-gate (broad write-impersonation — FLIPPED). While a
-  // super_admin views AS someone (cs_impersonate_target set), most writes are
+  // super_admin views AS someone (their own cookies are set), most writes are
   // allowed and audited as the impersonator (recordAuditFromRequest stamps
   // impersonator_user_id + after._imp). GENUINELY DESTRUCTIVE / irreversible /
   // sensitive-export ops stay blocked by the verified path+method denylist;
@@ -68,7 +67,8 @@ export default auth(async (request: NextRequest & {
   // for the path-shared actions this can't split. Stop lives at
   // /api/impersonate/* (not matched here), so it always works.
   if (
-    request.cookies.get("cs_impersonate_target")?.value &&
+    request.cookies.has(VIEW_AS_TARGET) &&
+    request.cookies.get(VIEW_AS_ACTOR)?.value === request.auth?.user?.id &&
     isImpersonationDeniedPath(path, request.method)
   ) {
     return NextResponse.json(
@@ -83,12 +83,13 @@ export default auth(async (request: NextRequest & {
 
   // Setup-wizard gate (PR-S2D) — internal users must complete password +
   // TOTP before reaching any other admin page. Forced regardless of
-  // TOTP_ENFORCE. /admin/account/setup/* is the wizard itself.
+  // TOTP_ENFORCE. /admin/account/setup/* is the wizard itself. `requireRole` and
+  // `requirePermission` check the same.
   if (
     needsAuth &&
-    request.auth?.user?.kind === "internal" &&
-    !path.startsWith("/admin/account/setup") &&
-    (!request.auth.user.hasPassword || !request.auth.user.totpEnabled)
+    request.auth?.user &&
+    !isUnder(path, "/admin/account/setup") &&
+    !setupComplete(request.auth.user)
   ) {
     const url = new URL("/admin/account/setup", request.url);
     return NextResponse.redirect(url);
@@ -109,7 +110,7 @@ export default auth(async (request: NextRequest & {
     TOTP_ENFORCE &&
     needsAuth &&
     path !== "/verify-2fa" &&
-    !path.startsWith("/admin/account/setup") &&
+    !isUnder(path, "/admin/account/setup") &&
     request.auth?.user?.kind === "internal" &&
     request.auth.user.totpEnabled === true &&
     request.auth.user.loginMethod !== "resend"
@@ -133,7 +134,7 @@ export default auth(async (request: NextRequest & {
     const kind = request.auth.user.kind ?? "internal";
 
     // /admin/system/* → super_admin only
-    if (isAdminRoute && isSystemPath(path)) {
+    if (SYSTEM_ROUTES.some((r) => isUnder(path, r))) {
       if (!roles.includes("super_admin")) {
         return NextResponse.redirect(new URL("/admin/business", request.url));
       }
@@ -156,10 +157,8 @@ export default auth(async (request: NextRequest & {
     }
   }
 
-  // Forward route-type header so ChromeShell can suppress marketing chrome
   const requestHeaders = new Headers(request.headers);
   requestHeaders.set("x-cs-pathname", path);
-  if (isAppRoute) requestHeaders.set("x-cs-app-route", "1");
 
   return NextResponse.next({ request: { headers: requestHeaders } });
 });

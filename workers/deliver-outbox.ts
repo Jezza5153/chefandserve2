@@ -8,10 +8,9 @@
  * for future internal consumers (analytics, the AI corpus); "delivering" one
  * just means acknowledging it: status pending → sent.
  *
- * External providers (`payroll`, `csv`, …) have NO delivery handler yet. We
- * deliberately LEAVE them pending — that's an honest "awaiting integration"
- * backlog, already surfaced as `outboxPending` on /admin/business/integrations.
- * They are NOT marked failed: nothing is wrong, the delivery seam isn't built.
+ * `web_push` and `whatsapp` go out through the app (/api/cron/deliver-push). Every other
+ * provider (`payroll`, `csv`, …) has no delivery handler. Those rows end as 'skipped' with that
+ * reason: left waiting for ever they would hide the rows that do need attention.
  *
  * A batch that actually delivers something writes ONE integration_runs row
  * (run_type 'cron') so the integrations-health "last run per provider" panel
@@ -87,29 +86,23 @@ async function deliverInternal(): Promise<{ delivered: number }> {
   return { delivered };
 }
 
-/** Log the still-pending external backlog. No state change — no handler yet. */
-async function reportDeferred(): Promise<void> {
+/** End rows of a provider nobody delivers to. */
+async function closeWithoutHandler(): Promise<void> {
   const rows = (await sql`
-    SELECT provider, count(*)::int AS n
-    FROM integration_outbox
+    UPDATE integration_outbox
+    SET status = 'skipped', last_error = 'Er is geen koppeling die dit bericht ophaalt.'
     WHERE status = 'pending'
       AND next_attempt_at <= now()
-      AND provider <> 'internal'
-    GROUP BY provider
-    ORDER BY provider
-  `) as Array<{ provider: string; n: number }>;
-  for (const r of rows) {
-    log(
-      `deliver-outbox: ${r.provider} — ${r.n} pending, deferred ` +
-        `(no delivery handler yet; awaiting integration)`,
-    );
-  }
+      AND provider NOT IN ('internal', 'web_push', 'whatsapp')
+    RETURNING provider
+  `) as Array<{ provider: string }>;
+  if (rows.length > 0) log(`deliver-outbox: ${rows.length} rows closed, no delivery handler`);
 }
 
 async function main() {
   log("deliver-outbox: starting");
   const { delivered } = await deliverInternal();
-  await reportDeferred();
+  await closeWithoutHandler();
   log(`deliver-outbox: done — ${delivered} delivered`);
 }
 

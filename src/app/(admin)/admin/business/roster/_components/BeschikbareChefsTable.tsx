@@ -1,6 +1,6 @@
 /**
  * "Beschikbare chefs niet ingepland" — the Day-view supply table: chef · niveau ·
- * vaardigheden · locatie. Read-only: each chef name links to Chef 360. Date-level
+ * vaardigheden · locatie. Read-only: each chef name leads to Chef 360, for who may open it. Date-level
  * (the section title implies "vandaag, niet ingepland"; no hourly-window claim).
  */
 
@@ -9,6 +9,8 @@ import Link from "next/link";
 import { ChefCard } from "@/components/ChefCard";
 import { Icon } from "@/components/admin/icons";
 import type { ChefCardData } from "@/lib/domain/chef-cards";
+import { hasPermission, requireAuth } from "@/lib/permissions";
+import { whatsAppLink } from "@/lib/phone";
 
 export type ChefRow = {
   id: string;
@@ -21,7 +23,9 @@ export type ChefRow = {
 
 const TH = "px-4 py-2 font-ui text-[10px] font-medium uppercase tracking-[0.2em] text-burgundy";
 
-export function BeschikbareChefsTable({ rows, total, cards }: { rows: ChefRow[]; total: number; cards?: Map<string, ChefCardData> }) {
+export async function BeschikbareChefsTable({ rows, total, cards }: { rows: ChefRow[]; total: number; cards?: Map<string, ChefCardData> }) {
+  // The page of a chef asks for this right; the roster itself is open to more people.
+  const mayOpen = await hasPermission(await requireAuth(), "chefs", "write");
   return (
     <section className="overflow-hidden rounded-xl border border-ink-200 bg-white shadow-[0_1px_2px_rgba(41,41,42,0.04)]">
       <div className="flex items-center gap-1.5 border-b border-ink-100 px-4 py-3">
@@ -46,12 +50,17 @@ export function BeschikbareChefsTable({ rows, total, cards }: { rows: ChefRow[];
               <tr key={c.id} className="h-12 transition-colors hover:bg-bg-gray">
                 <td className="px-4 align-middle">
                   {cards?.get(c.id) ? (
-                    <ChefCard data={cards.get(c.id)!}>
+                    <ChefCard data={cards.get(c.id)!} mayOpen={mayOpen}>
                       <span className="flex items-center gap-2 rounded text-ink-900 hover:text-burgundy">
                         <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-emerald-500" />
                         <span className="block max-w-[180px] truncate font-ui text-[13px]">{c.fullName}</span>
                       </span>
                     </ChefCard>
+                  ) : !mayOpen ? (
+                    <span className="flex items-center gap-2 text-ink-900">
+                      <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-emerald-500" />
+                      <span className="block max-w-[180px] truncate font-ui text-[13px]">{c.fullName}</span>
+                    </span>
                   ) : (
                     <Link
                       href={`/admin/business/chefs/${c.id}`}
@@ -85,15 +94,17 @@ export function BeschikbareChefsTable({ rows, total, cards }: { rows: ChefRow[];
                       <a href={`tel:${c.phone.replace(/[^+\d]/g, "")}`} title={`Bel ${c.fullName}`} className="rounded-full border border-ink-200 p-1 text-ink-700 hover:border-burgundy hover:text-burgundy">
                         <Icon name="phone" className="h-3.5 w-3.5" />
                       </a>
-                      <a
-                        href={`https://wa.me/${c.phone.replace(/\D/g, "").replace(/^06/, "316").replace(/^00/, "")}`}
-                        target="_blank"
-                        rel="noopener noreferrer"
-                        title={`WhatsApp ${c.fullName}`}
-                        className="rounded-full border border-ink-200 p-1 text-ink-700 hover:border-emerald-600 hover:text-emerald-700"
-                      >
-                        <Icon name="message-circle" className="h-3.5 w-3.5" />
-                      </a>
+                      {whatsAppLink(c.phone) && (
+                        <a
+                          href={whatsAppLink(c.phone)!}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          title={`WhatsApp ${c.fullName}`}
+                          className="rounded-full border border-ink-200 p-1 text-ink-700 hover:border-emerald-600 hover:text-emerald-700"
+                        >
+                          <Icon name="message-circle" className="h-3.5 w-3.5" />
+                        </a>
+                      )}
                     </span>
                   ) : (
                     <span className="text-ink-300">—</span>

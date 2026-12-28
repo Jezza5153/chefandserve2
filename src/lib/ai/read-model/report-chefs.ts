@@ -5,6 +5,7 @@
  * clean "geen data" report.)
  */
 import { getChefRevenueBreakdown, type EntityRevenue } from "@/lib/domain/reporting";
+import { formatDutchDay } from "@/lib/dutch-time";
 
 export type ChefsReportData = {
   generatedAtLabel: string;
@@ -15,9 +16,10 @@ export type ChefsReportData = {
 };
 
 export async function buildChefsReportData(now: Date, rangeDays = 90): Promise<ChefsReportData> {
-  const chefs = await getChefRevenueBreakdown(rangeDays, { now, limit: 25 });
+  // All of them: the report counts them and adds them up.
+  const chefs = await getChefRevenueBreakdown(rangeDays, { now, limit: 1000 });
   return {
-    generatedAtLabel: now.toLocaleDateString("nl-NL", { weekday: "long", day: "numeric", month: "long", year: "numeric" }),
+    generatedAtLabel: formatDutchDay(now, { weekday: "long", day: "numeric", month: "long", year: "numeric" }),
     rangeDays,
     chefs,
     totalRevenueCents: chefs.reduce((sum, c) => sum + c.revenueCents, 0),

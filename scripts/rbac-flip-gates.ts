@@ -11,6 +11,7 @@
  *   npx tsx scripts/rbac-flip-gates.ts --write  # apply
  */
 
+import "./lib/test-db.mjs";
 import { readFileSync, readdirSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 

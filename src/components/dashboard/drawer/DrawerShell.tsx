@@ -3,6 +3,28 @@
 import { useEffect, useRef } from "react";
 import { useRouter } from "next/navigation";
 
+/** The chat (AssistantWidget). It can be opened from a drawer, so it stays within reach. */
+const BESIDE = "[data-beside-dialog]";
+
+/**
+ * Nothing on the page can be reached any more by mouse, keyboard or screen reader, except the dialog
+ * and what is marked to stay beside it. Gives back how to open it up again, just as it was.
+ */
+export function closeOff(dialog: Element): () => void {
+  const closed: Element[] = [];
+  const close = (el: Element) => {
+    // Next.js says there which page opened.
+    if (el.matches(`${BESIDE}, next-route-announcer`) || el.hasAttribute("inert")) return;
+    if (el.querySelector(BESIDE)) return [...el.children].forEach(close);
+    el.setAttribute("inert", "");
+    closed.push(el);
+  };
+  for (let el = dialog; el.parentElement && el.tagName !== "BODY"; el = el.parentElement) {
+    for (const other of el.parentElement.children) if (other !== el) close(other);
+  }
+  return () => closed.forEach((el) => el.removeAttribute("inert"));
+}
+
 /**
  * The dashboard drawer overlay — a mini-workbench, not a detail page. Right-side
  * panel on desktop (~480px), full-screen bottom-sheet on mobile with a sticky
@@ -10,8 +32,10 @@ import { useRouter } from "next/navigation";
  * (which clears the ?drawer= param, so the server-rendered drawer unmounts and
  * the dashboard behind it is shown again). Body scroll is locked while open.
  *
- * a11y (QA-harden): a true modal dialog — focus moves into the panel on open, Tab is
- * trapped within it, and focus is restored to the trigger on close.
+ * a11y (QA-harden): a dialog — focus moves into the panel on open, the page behind it is closed
+ * off (`closeOff`), and focus is restored to the trigger on close. Not `aria-modal`: that would
+ * also hide the chat from a screen reader, and the chat can be opened from here. Without the chat
+ * Tab stays in the panel; with it Tab goes on to the chat.
  *
  * Content is server-rendered and passed as children — this shell is pure chrome.
  */
@@ -25,6 +49,7 @@ export function DrawerShell({
   children: React.ReactNode;
 }) {
   const router = useRouter();
+  const dialogRef = useRef<HTMLDivElement>(null);
   const panelRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
@@ -32,6 +57,7 @@ export function DrawerShell({
     const trigger = document.activeElement as HTMLElement | null;
     const panel = panelRef.current;
     panel?.focus();
+    const openUp = closeOff(dialogRef.current!);
 
     const focusablesIn = (el: HTMLElement) =>
       Array.from(
@@ -45,7 +71,7 @@ export function DrawerShell({
         close();
         return;
       }
-      if (e.key === "Tab" && panel) {
+      if (e.key === "Tab" && panel && !document.querySelector(BESIDE)) {
         const f = focusablesIn(panel);
         if (f.length === 0) {
           e.preventDefault();
@@ -70,6 +96,7 @@ export function DrawerShell({
     return () => {
       document.removeEventListener("keydown", onKey);
       document.body.style.overflow = prev;
+      openUp(); // first: what is closed off cannot get the focus
       // Restore focus to whatever opened the drawer (best-effort across the re-render).
       trigger?.focus?.();
     };
@@ -78,7 +105,7 @@ export function DrawerShell({
   const close = () => router.push(closeHref, { scroll: false });
 
   return (
-    <div className="fixed inset-0 z-50 print:hidden" role="dialog" aria-modal="true" aria-label={title}>
+    <div ref={dialogRef} className="fixed inset-0 z-50 print:hidden" role="dialog" aria-label={title}>
       <button aria-label="Sluiten" onClick={close} className="absolute inset-0 cursor-pointer bg-ink-900/30 backdrop-blur-[1px]" />
       <div
         ref={panelRef}

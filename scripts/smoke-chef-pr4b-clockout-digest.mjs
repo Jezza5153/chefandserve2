@@ -12,6 +12,7 @@
  * Run (dev only): node --env-file=.env.local scripts/smoke-chef-pr4b-clockout-digest.mjs
  * Plain JS so it runs under node directly (tsx is unreliable on Node 25 here).
  */
+import "./lib/test-db.mjs";
 import { neon } from "@neondatabase/serverless";
 
 const url = process.env.DATABASE_URL_UNPOOLED ?? process.env.DATABASE_URL ?? "";

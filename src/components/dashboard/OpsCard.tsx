@@ -1,6 +1,7 @@
 /**
  * OpsCard — actionable KPI tile for the cockpit. A number that answers "why it
- * matters" + a click target. Replaces the cold stat tile: every card is a Link.
+ * matters" + a click target. Without `href`, for somebody who may not open that page, it is
+ * only the number.
  */
 
 import Link from "next/link";
@@ -31,15 +32,13 @@ export function OpsCard({
   label: string;
   value: string | number;
   lines?: { text: string; tone?: LineTone }[];
-  href: string;
+  href?: string;
   cta?: string;
   badge?: number;
 }) {
-  return (
-    <Link
-      href={href}
-      className="group flex min-h-[44px] flex-col rounded-xl border border-ink-200 bg-white p-4 transition-colors hover:border-burgundy/40"
-    >
+  const card = "flex min-h-[44px] flex-col rounded-xl border border-ink-200 bg-white p-4";
+  const content = (
+    <>
       <p className="flex items-center gap-1.5 font-ui text-[11px] uppercase tracking-[0.14em] text-ink-500">
         <Icon name={icon} className="h-4 w-4" />
         {label}
@@ -55,6 +54,12 @@ export function OpsCard({
           {l.text}
         </p>
       ))}
+    </>
+  );
+  if (!href) return <div className={card}>{content}</div>;
+  return (
+    <Link href={href} className={`group ${card} transition-colors hover:border-burgundy/40`}>
+      {content}
       <span className="mt-2 flex items-center gap-1 font-ui text-[11px] font-medium text-burgundy group-hover:underline">
         {cta}
         <Icon name="arrow-right" className="h-3.5 w-3.5" />

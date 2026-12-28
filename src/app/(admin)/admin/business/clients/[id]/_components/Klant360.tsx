@@ -30,11 +30,11 @@ export function Klant360({
           value={clientSummary.fillRate != null ? `${Math.round(clientSummary.fillRate * 100)}%` : "—"}
           note={`${clientSummary.realizedFilled}/${clientSummary.realizedSlots} plekken`}
         />
-        <KSnap label="Omzet" value={formatEuro(clientSummary.spendCents)} note="gefactureerd" />
+        <KSnap label="Omzet" value={formatEuro(clientSummary.spendCents)} note="excl. btw" />
         <KSnap
-          label="Marge"
+          label="Tariefmarge"
           value={formatEuro(clientSummary.marginCents)}
-          note={`loonkost ${formatEuro(clientSummary.loonCostCents)}`}
+          note={`uurtarief chefs ${formatEuro(clientSummary.loonCostCents)}`}
         />
         <KSnap
           label="Uren"
@@ -76,7 +76,7 @@ export function Klant360({
         {clientTrends.hasEnoughHistory ? (
           <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
             <TrendTile label="Omzet" spark={clientTrends.spendSparkline} value={`€ ${clientTrends.spendDelta.thisPeriod}`} delta={clientTrends.spendDelta} />
-            <TrendTile label="Marge" spark={clientTrends.marginSparkline} value={`€ ${clientTrends.marginDelta.thisPeriod}`} delta={clientTrends.marginDelta} />
+            <TrendTile label="Tariefmarge" spark={clientTrends.marginSparkline} value={`€ ${clientTrends.marginDelta.thisPeriod}`} delta={clientTrends.marginDelta} />
             <TrendTile label="Diensten" spark={clientTrends.shiftsSparkline} value={String(clientTrends.shiftsDelta.thisPeriod)} delta={clientTrends.shiftsDelta} />
           </div>
         ) : (
@@ -88,7 +88,7 @@ export function Klant360({
           {clientTrends.fillRate28d != null
             ? `Bezetting laatste 28 dagen: ${Math.round(clientTrends.fillRate28d * 100)}% · `
             : ""}
-          Per week opgeteld uit de dagelijkse snapshot · deze week vs. vorige · ▲▼ alleen bij een betekenisvolle basis.
+          Per 7 dagen opgeteld uit de dagelijkse snapshot, tot en met gisteren · vergeleken met de 7 dagen ervoor · ▲▼ alleen bij een betekenisvolle basis.
         </p>
       </div>
     </section>

@@ -1,3 +1,5 @@
+-- NOT IN USE ANY MORE: nothing fills or reads these columns. A new database does not need them.
+--
 -- Phase 9 prep — pgvector extension + embedding columns.
 --
 -- This migration is INTENTIONALLY manually-written (not Drizzle-generated)

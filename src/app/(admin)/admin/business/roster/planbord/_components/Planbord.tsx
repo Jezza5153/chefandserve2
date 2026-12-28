@@ -27,6 +27,10 @@ import { useRouter } from "next/navigation";
 import { useMemo, useState, useTransition } from "react";
 
 import { Icon } from "@/components/admin/icons";
+import { KeptOut } from "@/components/KeptOut";
+import type { MatchVerdict } from "@/lib/domain/match-verdict";
+import { formatDutchDay, formatDutchTime } from "@/lib/dutch-time";
+import { emptyPlacesText, namedRows, passedOverText } from "@/lib/publish-skip-label";
 import {
   autofillWeekAction,
   clearDraftsAction,
@@ -38,7 +42,16 @@ import {
   removeDraftAction,
 } from "../actions";
 
-export type PlanbordSlot = { placementId: string; chefId: string; chefName: string; status: string; matchScore: number | null };
+export type PlanbordSlot = {
+  placementId: string;
+  chefId: string;
+  chefName: string;
+  status: string;
+  matchScore: number | null;
+  /** Of a concept: why it will not be published like this, and what to know about it. */
+  blockers: string[];
+  warnings: string[];
+};
 export type PlanbordShift = {
   id: string;
   companyName: string;
@@ -64,7 +77,7 @@ type ShiftMatch = {
   fullName: string;
   score: number;
   reason: string | null;
-  warning: string | null;
+  check: MatchVerdict;
   travelKm: number | null;
   marginCents: number | null;
   marginTone: MarginTone | null;
@@ -75,7 +88,7 @@ type ShiftMatch = {
 type RailChef = PlanbordChef & {
   score?: number;
   reason?: string | null;
-  warning?: string | null;
+  check?: MatchVerdict;
   travelKm?: number | null;
   marginCents?: number | null;
   marginTone?: MarginTone | null;
@@ -95,19 +108,13 @@ const SLOT_META: Record<string, { label: string; cls: string }> = {
   proposed: { label: "Voorgesteld", cls: "bg-blue-100 text-blue-700" },
   accepted: { label: "Geaccepteerd", cls: "bg-indigo-100 text-indigo-700" },
   confirmed: { label: "Bevestigd", cls: "bg-emerald-100 text-emerald-700" },
+  completed: { label: "Gewerkt", cls: "bg-bg-gray text-ink-600" },
 };
 
-function hhmm(iso: string): string {
-  return new Intl.DateTimeFormat("nl-NL", {
-    timeZone: "Europe/Amsterdam",
-    hour: "2-digit",
-    minute: "2-digit",
-    hourCycle: "h23",
-  }).format(new Date(iso));
-}
-function fmtDay(key: string, opts: Intl.DateTimeFormatOptions): string {
-  return new Date(`${key}T12:00:00Z`).toLocaleDateString("nl-NL", { timeZone: "UTC", ...opts });
-}
+/** What a check found, as sentences. The message after dragging and the card of a concept use them. */
+const foundText = (lead: string, found: string[]) => (found.length > 0 ? [`${lead}: ${found.join("; ")}.`] : []);
+const NOT_PUBLISHED = "Zo wordt dit niet gepubliceerd";
+const SEE_SHIFT = " Op de dienstpagina zie je wat je per chef kunt doen.";
 
 export function Planbord({
   weekDays,
@@ -141,6 +148,7 @@ export function Planbord({
   const [activeChef, setActiveChef] = useState<PlanbordChef | null>(null);
   const [focusShift, setFocusShift] = useState<PlanbordShift | null>(null);
   const [matches, setMatches] = useState<ShiftMatch[] | null>(null);
+  const [keptOut, setKeptOut] = useState<string[]>([]);
   const [loadingMatches, setLoadingMatches] = useState(false);
   const [msg, setMsg] = useState<string | null>(null);
   const [lens, setLens] = useState<"day" | "chef">("day");
@@ -200,8 +208,9 @@ export function Planbord({
     setMatches(null);
     setLoadingMatches(true);
     startTransition(async () => {
-      const m = await matchesForShiftAction(shift.id);
-      setMatches(m);
+      const ranked = await matchesForShiftAction(shift.id);
+      setMatches(ranked.matches);
+      setKeptOut(ranked.keptOut);
       setLoadingMatches(false);
     });
   }
@@ -213,10 +222,18 @@ export function Planbord({
     const chefId = String(e.active.id);
     const shiftId = String(e.over.id);
     const match = matches?.find((m) => m.chefId === chefId);
-    if (match?.warning && !window.confirm(`${match.fullName}: ${match.warning}.\n\nToch als concept plaatsen?`)) return;
+    const doubts = match ? [...match.check.blockers, ...match.check.warnings, ...match.check.remarks] : [];
+    if (match && doubts.length > 0 && !window.confirm(`${match.fullName}: ${doubts.join("; ")}.\n\nToch als concept plaatsen?`)) return;
     startTransition(async () => {
       const res = await draftChefAction({ shiftId, chefId, ...(match ? { matchScore: match.score } : {}) });
-      if (res.status === "already_active") setMsg(`${chef?.fullName ?? "Chef"} staat al live op deze dienst.`);
+      const name = chef?.fullName ?? "Chef";
+      if (res.status === "already_active") setMsg(`${name} staat al live op deze dienst.`);
+      if (res.status === "shift_cancelled") setMsg("Deze dienst is geannuleerd.");
+      if (res.status === "refused") setMsg(`${name} is niet geplaatst: ${res.blockers.join("; ")}.`);
+      if (res.status === "draft") {
+        const parts = [...foundText(NOT_PUBLISHED, res.blockers), ...foundText("Let op", res.warnings)];
+        setMsg(parts.length > 0 ? `${name} staat als concept. ${parts.join(" ")}` : null);
+      }
       router.refresh();
     });
   }
@@ -237,16 +254,13 @@ export function Planbord({
       return;
     startTransition(async () => {
       const res = await publishWeekAction(weekStartKey);
-      const skip =
-        res.skipped.length > 0
-          ? ` ${res.skipped.length} overgeslagen (${res.skipped
-              .map((s) => `${s.chefName}: ${s.reason === "blocked" ? "geblokkeerd" : s.reason === "klant_blocked" ? "klant-blacklist" : "dubbel"}`)
-              .join("; ")}).`
-          : "";
       setMsg(
         res.total === 0
           ? "Geen concepten om te publiceren."
-          : `${res.published} van ${res.total} gepubliceerd — chefs en klanten zijn bericht.${skip}`,
+          : `${res.published} van ${res.total} gepubliceerd${res.published > 0 ? " — chefs en klanten zijn bericht" : ""}.` +
+              namedRows(res.skipped, "overgeslagen") +
+              (res.skipped.length > 0 ? SEE_SHIFT : "") +
+              namedRows(res.warned, "met een let-op"),
       );
       router.refresh();
     });
@@ -262,9 +276,12 @@ export function Planbord({
     startTransition(async () => {
       const res = await confirmWeekAction(weekStartKey);
       setMsg(
-        res.confirmed === 0
+        res.total === 0
           ? "Geen geaccepteerde plaatsingen om te bevestigen."
-          : `${res.confirmed} plaatsing${res.confirmed === 1 ? "" : "en"} bevestigd — chefs en klanten zijn bericht.`,
+          : `${res.confirmed} plaatsing${res.confirmed === 1 ? "" : "en"} bevestigd${res.confirmed > 0 ? " — chefs en klanten zijn bericht" : ""}.` +
+              namedRows(res.skipped, "niet bevestigd") +
+              (res.skipped.length > 0 ? SEE_SHIFT : "") +
+              namedRows(res.warned, "met een let-op"),
       );
       router.refresh();
     });
@@ -280,9 +297,11 @@ export function Planbord({
     startTransition(async () => {
       const res = await autofillWeekAction(weekStartKey);
       setMsg(
-        res.filled === 0
+        (res.filled === 0
           ? "Geen open plekken gevuld (alles vol, of geen passende chefs beschikbaar)."
-          : `${res.filled} concept${res.filled === 1 ? "" : "en"} toegevoegd op ${res.shiftsTouched} dienst${res.shiftsTouched === 1 ? "" : "en"} — controleer en publiceer.`,
+          : `${res.filled} concept${res.filled === 1 ? "" : "en"} toegevoegd op ${res.shiftsTouched} dienst${res.shiftsTouched === 1 ? "" : "en"} — controleer en publiceer.`) +
+          passedOverText(res.passedOver) +
+          emptyPlacesText(res.empty),
       );
       router.refresh();
     });
@@ -298,9 +317,11 @@ export function Planbord({
     startTransition(async () => {
       const res = await copyLastWeekAction(weekStartKey);
       setMsg(
-        res.filled === 0
-          ? "Niets te kopiëren — geen open plekken, of vorige week was er niets ingepland."
-          : `${res.filled} concept${res.filled === 1 ? "" : "en"} gekopieerd van vorige week op ${res.matchedShifts} dienst${res.matchedShifts === 1 ? "" : "en"} — controleer en publiceer.`,
+        (res.filled === 0
+          ? "Niets gekopieerd — geen open plekken, of niemand van vorige week past."
+          : `${res.filled} concept${res.filled === 1 ? "" : "en"} gekopieerd van vorige week op ${res.matchedShifts} dienst${res.matchedShifts === 1 ? "" : "en"} — controleer en publiceer.`) +
+          passedOverText(res.passedOver) +
+          emptyPlacesText(res.empty),
       );
       router.refresh();
     });
@@ -331,7 +352,7 @@ export function Planbord({
             city: c?.city ?? null,
             score: m.score,
             reason: m.reason,
-            warning: m.warning,
+            check: m.check,
             travelKm: m.travelKm,
             marginCents: m.marginCents,
             marginTone: m.marginTone,
@@ -355,8 +376,8 @@ export function Planbord({
             <p className="font-ui text-[11px] uppercase tracking-[0.2em] text-burgundy">Planbord</p>
             <h1 className="mt-1 font-serif text-3xl text-ink-900">Maak het rooster</h1>
             <p className="mt-0.5 font-serif text-base text-ink-700">
-              {fmtDay(weekStartKey, { day: "numeric", month: "short" })} –{" "}
-              {fmtDay(weekDays[6], { day: "numeric", month: "short", year: "numeric" })}
+              {formatDutchDay(weekStartKey, { day: "numeric", month: "short" })} –{" "}
+              {formatDutchDay(weekDays[6], { day: "numeric", month: "short", year: "numeric" })}
             </p>
           </div>
           <div className="flex flex-wrap items-center gap-2">
@@ -469,7 +490,7 @@ export function Planbord({
                   <p
                     className={`mb-2 text-center font-ui text-[10px] uppercase tracking-wider ${d === todayKey ? "text-burgundy" : "text-ink-500"}`}
                   >
-                    {fmtDay(d, { weekday: "short", day: "numeric" })}
+                    {formatDutchDay(d, { weekday: "short", day: "numeric" })}
                   </p>
                   <div className="space-y-2">
                     {dayShifts.length === 0 ? (
@@ -512,7 +533,7 @@ export function Planbord({
               </div>
               {focusShift && (
                 <p className="mb-2 text-[11px] text-ink-500">
-                  {focusShift.companyName} · {focusShift.role} · {hhmm(focusShift.startsAt)}
+                  {focusShift.companyName} · {focusShift.role} · {formatDutchTime(focusShift.startsAt)}
                 </p>
               )}
               {loadingMatches ? (
@@ -526,6 +547,7 @@ export function Planbord({
                   )}
                 </div>
               )}
+              {focusShift && matches && <KeptOut names={keptOut} />}
               <p className="mt-2 border-t border-ink-100 pt-2 text-[10px] leading-snug text-ink-400">
                 Sleep een chef op een dienst → concept. Niemand krijgt bericht tot je publiceert.
               </p>
@@ -602,7 +624,7 @@ function ChefWeekGrid({
                 key={d}
                 className={`px-2 py-2 text-center font-ui text-[10px] uppercase tracking-wider ${d === todayKey ? "text-burgundy" : "text-ink-500"}`}
               >
-                {fmtDay(d, { weekday: "short", day: "numeric" })}
+                {formatDutchDay(d, { weekday: "short", day: "numeric" })}
               </th>
             ))}
           </tr>
@@ -647,7 +669,7 @@ function ChefWeekGrid({
                                 className={`rounded px-1.5 py-0.5 text-[10px] leading-tight ${meta.cls}`}
                                 title={`${e.shift.companyName} · ${e.shift.role}`}
                               >
-                                <span className="block font-ui font-medium">{hhmm(e.shift.startsAt)}</span>
+                                <span className="block font-ui font-medium">{formatDutchTime(e.shift.startsAt)}</span>
                                 <span className="block truncate">{e.shift.companyName}</span>
                               </div>
                             );
@@ -681,7 +703,7 @@ function ChefCard({ chef }: { chef: RailChef }) {
         <span className="flex shrink-0 items-center gap-1">
           {chef.marginCents != null && chef.marginTone && (
             <span
-              title="Geschatte marge bij deze chef (omzet − loon − reis)"
+              title={`Geschatte tariefmarge bij deze chef${chef.travelKm != null ? ", na reiskosten" : ""}`}
               className={`rounded-full px-1.5 py-0.5 font-ui text-[9px] font-medium ${MARGIN_TONE[chef.marginTone]}`}
             >
               €{Math.round(chef.marginCents / 100)}
@@ -700,7 +722,17 @@ function ChefCard({ chef }: { chef: RailChef }) {
           .join(" · ") || "—"}
       </p>
       {chef.reason && <p className="truncate text-[10px] text-emerald-700">✓ {chef.reason}</p>}
-      {chef.warning && <p className="truncate text-[10px] text-amber-700">⚠ {chef.warning}</p>}
+      {chef.check && (
+        <>
+          {foundText("Staat in de weg", chef.check.blockers).map((t) => (
+            <p key={t} className="break-words text-[10px] text-red-700">{t}</p>
+          ))}
+          {foundText("Let op", chef.check.warnings).map((t) => (
+            <p key={t} className="break-words text-[10px] text-amber-800">{t}</p>
+          ))}
+          {chef.check.remarks[0] && <p className="truncate text-[10px] text-amber-700">⚠ {chef.check.remarks[0]}</p>}
+        </>
+      )}
       {(chef.workedHere ?? 0) > 0 || chef.isFavorite ? (
         <p className="truncate text-[10px] font-medium text-burgundy">
           {[
@@ -744,7 +776,7 @@ function ShiftCard({
         <div className="min-w-0">
           <p className="truncate font-ui text-[11px] font-medium text-ink-900">{shift.companyName}</p>
           <p className="truncate text-[10px] text-ink-500">
-            {shift.role} · {hhmm(shift.startsAt)}
+            {shift.role} · {formatDutchTime(shift.startsAt)}
           </p>
         </div>
         <button
@@ -760,26 +792,36 @@ function ShiftCard({
         {shift.slots.map((sl) => {
           const meta = SLOT_META[sl.status] ?? { label: sl.status, cls: "bg-bg-gray text-ink-600" };
           return (
-            <div
-              key={sl.placementId}
-              className={`flex items-center justify-between gap-1 rounded px-1.5 py-0.5 ${meta.cls}`}
-            >
-              <span className="truncate font-ui text-[10px] font-medium">
-                {sl.chefName}
-                {sl.status === "draft" && sl.matchScore != null ? ` · ${sl.matchScore}` : ""}
-              </span>
-              {sl.status === "draft" ? (
-                <button
-                  onClick={() => onRemoveDraft(sl.placementId)}
-                  disabled={disabled}
-                  title="Concept verwijderen"
-                  className="shrink-0 opacity-60 hover:opacity-100 disabled:opacity-30"
-                >
-                  ✕
-                </button>
-              ) : (
-                <span className="shrink-0 text-[8px] uppercase tracking-wide opacity-70">{meta.label}</span>
-              )}
+            <div key={sl.placementId} className={`rounded px-1.5 py-0.5 ${meta.cls}`}>
+              <div className="flex items-center justify-between gap-1">
+                <span className="truncate font-ui text-[10px] font-medium">
+                  {sl.chefName}
+                  {sl.status === "draft" && sl.matchScore != null ? ` · ${sl.matchScore}` : ""}
+                </span>
+                {sl.status === "draft" ? (
+                  <button
+                    onClick={() => onRemoveDraft(sl.placementId)}
+                    disabled={disabled}
+                    title="Concept verwijderen"
+                    className="shrink-0 opacity-60 hover:opacity-100 disabled:opacity-30"
+                  >
+                    ✕
+                  </button>
+                ) : (
+                  <span className="shrink-0 text-[8px] uppercase tracking-wide opacity-70">{meta.label}</span>
+                )}
+              </div>
+              {foundText(NOT_PUBLISHED, sl.blockers).map((t) => (
+                <p key={t} className="break-words text-[10px] text-red-700">
+                  {t}{" "}
+                  <Link href={`/admin/business/shifts/${shift.id}`} className="font-medium underline">
+                    Open de dienst
+                  </Link>
+                </p>
+              ))}
+              {foundText("Let op", sl.warnings).map((t) => (
+                <p key={t} className="break-words text-[10px]">{t}</p>
+              ))}
             </div>
           );
         })}

@@ -20,20 +20,28 @@ paths:
 - Partial unique index upserts: `ON CONFLICT (...) WHERE <predicate> DO NOTHING` — a bare ON CONFLICT against a partial index throws 42P10.
 - Before adding a unique index over existing data: run the duplicate-preflight (`GROUP BY … HAVING count(*)>1`) and resolve dupes first (most-filled row wins, else newest `updated_at`).
 
-## Applying to PROD (the footgun)
+## Which database a script touches
 
-`drizzle.config.ts` AND `src/lib/db/seed-forms.ts` hard-code `config({ path: ".env.local" })` and read
-`DATABASE_URL_UNPOOLED ?? DATABASE_URL` — dotenv does NOT override shell vars, so exporting only
-`DATABASE_URL` silently migrates DEV. Always:
+`scripts/lib/databases.mjs` holds the list of test databases. Every script that opens a database starts with one of:
+
+- `import "./lib/test-db.mjs"` — test databases only, no way around it. All smokes, evals and the demo seed.
+- `import "./lib/ops-db.mjs"` — also production, but only when started with `scripts/with-prod-env.sh <script>`.
+
+`tests/unit/script-guard.test.ts` fails on a script without it. A new test branch: add its endpoint to the list.
+
+## Applying to PROD
+
+`drizzle.config.ts` refuses production unless `ALLOW_PROD_MIGRATION=1` stands in front of that one command.
+dotenv does NOT override shell settings, so never `export` a production address: every script you start later in
+that window would use it. Put the settings in front of the command:
 
 ```bash
 npx vercel env pull /tmp/cs-prod.env --environment=production --yes
 grep -oE 'ep-[a-z0-9-]+' /tmp/cs-prod.env | sort -u        # MUST print ep-icy-scene (prod). ep-green-mouse = dev → STOP.
-export DATABASE_URL_UNPOOLED="$(grep -E '^DATABASE_URL_UNPOOLED=' /tmp/cs-prod.env | cut -d= -f2- | tr -d '"')"
-export DATABASE_URL="$DATABASE_URL_UNPOOLED"
-npm run db:migrate                                          # idempotent; applies only pending
-npx tsx --env-file=/tmp/cs-prod.env src/lib/db/seed-forms.ts   # if forms changed (idempotent)
-rm /tmp/cs-prod.env                                         # never leave prod secrets on disk
+PROD="$(grep -E '^DATABASE_URL_UNPOOLED=' /tmp/cs-prod.env | cut -d= -f2- | tr -d '"')"   # not exported on purpose
+ALLOW_PROD_MIGRATION=1 DATABASE_URL="$PROD" DATABASE_URL_UNPOOLED="$PROD" npm run db:migrate   # applies only pending
+unset PROD; rm /tmp/cs-prod.env                             # never leave prod secrets on disk
+scripts/with-prod-env.sh src/lib/db/seed-forms.ts           # if forms changed (idempotent)
 ```
 
 Verify afterwards via `information_schema` (table/column/enum present) — never assume.

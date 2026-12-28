@@ -28,6 +28,7 @@ import { eq } from "drizzle-orm";
 import { db } from "@/lib/db/client";
 import { recordAuditFromRequest } from "@/lib/audit";
 import { userRecoveryCodes, users } from "@/lib/db/schema";
+import { isValidEmail } from "@/lib/forms/validation";
 
 export type ResetResult =
   | { ok: true; affectedUserId: string }
@@ -104,7 +105,7 @@ export async function changeUserLoginEmail(args: {
   actingUserId: string;
 }): Promise<ChangeEmailResult> {
   const email = args.newEmail.trim().toLowerCase();
-  if (!email || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+  if (!email || !isValidEmail(email)) {
     return { ok: false, error: "Ongeldig e-mailadres" };
   }
 

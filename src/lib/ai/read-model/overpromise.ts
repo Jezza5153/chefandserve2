@@ -17,9 +17,11 @@ import { and, eq, gte, inArray } from "drizzle-orm";
 
 import { db } from "@/lib/db/client";
 import { clients, shiftHourReviews, shiftHours, shifts } from "@/lib/db/schema";
+import { daysAgoISO } from "@/lib/domain/metrics-history";
+import { amsterdamMidnightUtc } from "@/lib/dutch-time";
 import { OVERRUN_THRESHOLD_MIN } from "@/lib/ai/read-model/clockout-signals";
 
-/** Below this many finalised shifts a client's rates are too noisy to rank. */
+/** Below this many shifts with submitted hours a client's rates are too noisy to rank. */
 export const MIN_SAMPLE = 3;
 
 export type ClientOverpromise = {
@@ -52,11 +54,11 @@ const pct = (n: number, d: number): number => (d > 0 ? n / d : 0);
 
 /**
  * Rank clients by how far the delivered shift diverges from what was promised,
- * over the last `windowDays` of finalised hours. Worst-first; clients below
+ * over the hours submitted in the last `windowDays` Dutch days. Worst-first; clients below
  * MIN_SAMPLE shifts are excluded (too noisy to be fair).
  */
 export async function getOverpromiseByClient(windowDays = 90): Promise<OverpromiseReport> {
-  const since = new Date(Date.now() - windowDays * 24 * 60 * 60 * 1000);
+  const since = amsterdamMidnightUtc(daysAgoISO(windowDays));
 
   const rows = await db
     .select({

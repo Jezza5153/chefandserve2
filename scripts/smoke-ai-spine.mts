@@ -1,16 +1,14 @@
 /**
- * AI runtime spine smoke — the gate (validate → permission → confirm → audit) and the
- * channel-agnostic agent loop, proven with fake tools + in-memory audit + a scripted
- * brain. No DB, no env, no LLM, no key.
+ * AI runtime spine smoke — the gate (validate → permission → confirm → audit), proven with
+ * fake tools + in-memory audit. No DB, no env, no LLM, no key. The loop around it is tested in
+ * `tests/db/assistant-loop.test.ts`.
  *   npx tsx scripts/smoke-ai-spine.mts
  */
 import type { AiActor, AiAuditEvent, ToolContext } from "@/lib/ai/types";
-import type { Brain, BrainStep, Msg } from "@/lib/ai/runtime/agent";
 
 const { z } = await import("zod");
-const { defineTool, createRegistry } = await import("@/lib/ai/tools/registry");
+const { defineTool } = await import("@/lib/ai/tools/registry");
 const { executeTool } = await import("@/lib/ai/runtime/execute");
-const { runAgent } = await import("@/lib/ai/runtime/agent");
 const { mintConfirmToken, hashInput } = await import("@/lib/ai/runtime/confirm-token");
 
 let pass = 0;
@@ -89,7 +87,6 @@ const boomTool = defineTool({
     throw new Error("kapot");
   },
 });
-const registry = createRegistry([readTool, notifyTool, approveTool, boomTool]);
 
 console.log("=== AI runtime spine smoke ===\n");
 
@@ -162,178 +159,6 @@ console.log("\n── input validation + handler failure ──");
   const boom = await executeTool(boomTool, {}, ctx(owner), opts(sink));
   assert("throwing handler → error", boom.status === "error");
   assert("exception audited as failed", events.some((e) => e.kind === "failed" && e.reason === "exception"));
-}
-
-console.log("\n── agent loop: pauses for confirmation ──");
-{
-  const script: BrainStep[] = [
-    { kind: "tool_call", tool: "fake.read", input: { q: "wie heeft uren niet goedgekeurd" } },
-    { kind: "tool_call", tool: "fake.notify", input: { to: "daniel@example.nl", text: "vriendelijke herinnering" } },
-    { kind: "final", text: "klaar" },
-  ];
-  const brain: Brain = { plan: async () => script.shift() ?? { kind: "final", text: "(leeg)" } };
-  const outcome = await runAgent({
-    brain,
-    registry,
-    messages: [{ role: "user", content: "wie mist goedkeuring, stuur ze een herinnering" }],
-    ctx: ctx(owner),
-    executeOptions: opts(makeSink().sink),
-  });
-  assert("agent pauses → awaiting_confirmation", outcome.kind === "awaiting_confirmation");
-  assert("paused on the outbound tool", outcome.kind === "awaiting_confirmation" && outcome.confirmation.tool === "fake.notify");
-  assert("read ran ok before the pause", outcome.steps.length === 2 && outcome.steps[0]?.result.status === "ok");
-}
-
-console.log("\n── agent loop: PARALLEL tool calls (one batched turn) ──");
-{
-  const script: BrainStep[] = [
-    {
-      kind: "tool_calls",
-      calls: [
-        { tool: "fake.read", input: { q: "open shifts" } },
-        { tool: "fake.read", input: { q: "uren te keuren" } },
-      ],
-    },
-    { kind: "final", text: "samengevat" },
-  ];
-  const brain: Brain = { plan: async () => script.shift() ?? { kind: "final", text: "(leeg)" } };
-  const outcome = await runAgent({
-    brain,
-    registry,
-    messages: [{ role: "user", content: "open shifts én uren te keuren?" }],
-    ctx: ctx(owner),
-    executeOptions: opts(makeSink().sink),
-  });
-  assert("batched step ran BOTH calls in one turn", outcome.kind === "final" && outcome.steps.length === 2);
-  assert("both batched reads succeeded", outcome.steps.every((s) => s.result.status === "ok"));
-  assert("final answer follows the batch", outcome.kind === "final" && outcome.text === "samengevat");
-}
-
-console.log("\n── agent loop: mixed batch (read + action) pauses on the action ──");
-{
-  const script: BrainStep[] = [
-    {
-      kind: "tool_calls",
-      calls: [
-        { tool: "fake.read", input: { q: "wie mist uren" } },
-        { tool: "fake.notify", input: { to: "x@y.nl", text: "herinnering" } },
-      ],
-    },
-    { kind: "final", text: "klaar" },
-  ];
-  const brain: Brain = { plan: async () => script.shift() ?? { kind: "final", text: "(leeg)" } };
-  const outcome = await runAgent({
-    brain,
-    registry,
-    messages: [{ role: "user", content: "check + stuur" }],
-    ctx: ctx(owner),
-    executeOptions: opts(makeSink().sink),
-  });
-  assert("mixed batch pauses on the action", outcome.kind === "awaiting_confirmation" && outcome.confirmation.tool === "fake.notify");
-  assert("the read in the batch still ran ok", outcome.steps.some((s) => s.tool === "fake.read" && s.result.status === "ok"));
-}
-
-console.log("\n── agent loop: resumes when pre-confirmed ──");
-{
-  const notifyInput = { to: "daniel@example.nl", text: "vriendelijke herinnering" };
-  const token = mintConfirmToken({
-    tool: "fake.notify",
-    inputHash: hashInput(notifyInput),
-    actorUserId: owner.requestedByUserId,
-    secret: SECRET,
-    now: NOW,
-  });
-  const script: BrainStep[] = [
-    { kind: "tool_call", tool: "fake.notify", input: notifyInput },
-    { kind: "final", text: "herinnering verstuurd" },
-  ];
-  const brain: Brain = { plan: async () => script.shift() ?? { kind: "final", text: "(leeg)" } };
-  const outcome = await runAgent({
-    brain,
-    registry,
-    messages: [{ role: "user", content: "stuur daniel de herinnering" }],
-    ctx: ctx(owner, { confirmation: token }),
-    executeOptions: opts(makeSink().sink),
-  });
-  assert("pre-confirmed agent reaches final", outcome.kind === "final");
-  assert("final text from the brain", outcome.kind === "final" && outcome.text === "herinnering verstuurd");
-}
-
-console.log("\n── agent loop: tool DATA (not just the summary) is fed back to the brain ──");
-{
-  let lastSeen: Msg[] = [];
-  const script: BrainStep[] = [
-    { kind: "tool_call", tool: "fake.read", input: { q: "tel de chefs" } },
-    { kind: "final", text: "klaar" },
-  ];
-  const brain: Brain = {
-    plan: async ({ messages }) => {
-      lastSeen = messages;
-      return script.shift() ?? { kind: "final", text: "(leeg)" };
-    },
-  };
-  await runAgent({
-    brain,
-    registry,
-    messages: [{ role: "user", content: "hoeveel chefs" }],
-    ctx: ctx(owner),
-    executeOptions: opts(makeSink().sink),
-  });
-  const toolMsg = lastSeen.find((m) => m.role === "tool");
-  assert("tool result is fed back to the brain", Boolean(toolMsg));
-  assert(
-    "fed-back message carries the STRUCTURED data, not just the summary (regression: 'maximum aantal stappen')",
-    Boolean(toolMsg && toolMsg.content.includes('"rows"')),
-  );
-}
-
-console.log("\n── agent loop: caps long conversation history ──");
-{
-  const longHistory: Msg[] = Array.from(
-    { length: 100 },
-    (_, i) => ({ role: i % 2 === 0 ? "user" : "assistant", content: `bericht ${i}` }) as Msg,
-  );
-  let seenCount = 0;
-  const brain: Brain = {
-    plan: async ({ messages }) => {
-      seenCount = messages.length;
-      return { kind: "final", text: "klaar" };
-    },
-  };
-  await runAgent({
-    brain,
-    registry,
-    messages: longHistory,
-    ctx: ctx(owner),
-    executeOptions: opts(makeSink().sink),
-    maxHistoryMessages: 24,
-  });
-  assert("long history is capped before reaching the brain", seenCount <= 24, `saw ${seenCount}`);
-  assert("cap still keeps recent messages", seenCount > 0);
-}
-
-console.log("\n── agent loop: graceful final answer on step exhaustion ──");
-{
-  // never finishes while tools are offered, but answers when tools are withheld
-  const brain: Brain = {
-    plan: async ({ tools }) =>
-      tools.length === 0
-        ? { kind: "final", text: "samenvatting met wat ik heb" }
-        : { kind: "tool_call", tool: "fake.read", input: { q: "x" } },
-  };
-  const outcome = await runAgent({
-    brain,
-    registry,
-    messages: [{ role: "user", content: "blijf maar zoeken" }],
-    ctx: ctx(owner),
-    executeOptions: opts(makeSink().sink),
-    maxSteps: 2,
-  });
-  assert("exhaustion still yields a final answer", outcome.kind === "final");
-  assert(
-    "exhaustion forces a real answer, not the dead-end message",
-    outcome.kind === "final" && outcome.text === "samenvatting met wat ik heb",
-  );
 }
 
 console.log(`\n=== ${pass} passed, ${fail} failed ===`);

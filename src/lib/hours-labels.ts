@@ -10,11 +10,31 @@
  */
 
 import type { ShiftHours } from "@/lib/db/schema";
+import { formatDutchDay } from "@/lib/dutch-time";
 
 export type HoursStatus = ShiftHours["status"];
 
-/** Map status → Dutch user-facing label. Used as a pill + as inline copy. */
-export function humanStatus(status: HoursStatus): string {
+/** Who reads the screen. */
+export type Viewer = "chef" | "klant" | "admin";
+
+/** Where the words for the office say nothing to somebody else, or say it about them. */
+const FOR_VIEWER: Partial<Record<Viewer, Partial<Record<HoursStatus, string>>>> = {
+  chef: { submitted: "Wacht op de klant", exported: "Doorgezet voor uitbetaling" },
+  klant: {
+    submitted: "Wacht op je akkoord",
+    client_signed: "Door jou akkoord",
+    client_rejected: "Door jou teruggegeven",
+    exported: "Afgerond",
+  },
+};
+
+/**
+ * Map status → Dutch user-facing label. Used as a pill + as inline copy. Without a viewer these
+ * are the words of the office.
+ */
+export function humanStatus(status: HoursStatus, viewer: Viewer = "admin"): string {
+  const own = FOR_VIEWER[viewer]?.[status];
+  if (own) return own;
   switch (status) {
     case "draft":
       return "Concept";
@@ -83,19 +103,32 @@ export function nextActor(status: HoursStatus): NextActor {
   }
 }
 
+const EITHER_WAY = "Werk je als zzp'er? Stuur dan je factuur. Anders gaan je uren mee met de loonrun.";
+
+/**
+ * What a chef does after the hours are approved. Same split as the payroll batch: `zzp` sends an
+ * invoice, `both` differs per shift, everyone else goes along in payroll.
+ */
+export function chefPaymentStep(employmentType: "payroll" | "zzp" | "both" | null): { subject: string; next: string } {
+  if (employmentType === "zzp") {
+    return { subject: "Uren goedgekeurd: stuur je factuur", next: "Stuur ons je factuur voor deze uren. Dat kan in het portaal, bij Facturen." };
+  }
+  if (employmentType === "both") return { subject: "Uren goedgekeurd", next: EITHER_WAY };
+  return { subject: "Uren goedgekeurd — wordt uitbetaald", next: "Je uren gaan mee met de volgende loonrun." };
+}
+
 /**
  * Per-viewer "wat moet ik nu doen?" line. The viewer's role contextualizes
  * the message so /chef shows action-for-chef, /client shows action-for-klant, etc.
  */
-export type Viewer = "chef" | "klant" | "admin";
-
 export function humanNextAction(status: HoursStatus, viewer: Viewer): string {
   const actor = nextActor(status);
   if (actor === "none") {
-    if (status === "admin_approved")
-      return "Goedgekeurd. Wacht op uitbetaling via payroll.";
-    if (status === "exported")
-      return "Geëxporteerd naar payroll.";
+    if (status === "admin_approved" || status === "exported") {
+      if (viewer === "chef") return `Goedgekeurd. ${EITHER_WAY}`;
+      if (viewer === "klant") return "Goedgekeurd. Je hoeft niets meer te doen.";
+      return status === "exported" ? "Verwerkt in payroll." : "Goedgekeurd. Klaar voor payroll en factuur.";
+    }
     return "Vervallen.";
   }
   // Viewer == actor → "actie voor jou"
@@ -112,10 +145,46 @@ export function humanNextAction(status: HoursStatus, viewer: Viewer): string {
     }
     return "Controleer en keur goed.";
   }
-  // Viewer waits on someone else
+  // Viewer waits on someone else. The office reads next to it who it is, so it hears what is still to come.
+  if (viewer === "admin") {
+    if (status === "submitted") return "De klant heeft nog niet getekend.";
+    if (status === "draft") return "De chef heeft de uren nog niet ingediend.";
+    return `${status === "client_rejected" ? "De klant" : "Chef & Serve"} gaf de uren terug. De chef past ze aan.`;
+  }
   if (actor === "chef") return "Wacht op de chef.";
   if (actor === "klant") return "Wacht op de klant.";
   return "Wacht op Chef & Serve.";
+}
+
+/** Why hours could not be approved. */
+export type ApprovalRefusal =
+  | "no_rate"
+  | "deviates"
+  | "chef_note"
+  | "client_note"
+  /** The client did not sign, and nobody wrote why it is right. */
+  | "no_reason"
+  | "stale"
+  | "failed";
+
+/** The reason as a sentence for the office, with what to do about it. */
+export function approvalRefusedText(reason: ApprovalRefusal): string {
+  switch (reason) {
+    case "no_rate":
+      return "Er ontbreekt een tarief (chef of klant). Vul het op het uurbriefje in bij ‘Uren corrigeren’ en keur daarna goed.";
+    case "deviates":
+      return "Het begin of het einde ligt meer dan 30 minuten naast de planning, of de pauze is langer dan een uur. Open het uurbriefje en controleer de tijden.";
+    case "chef_note":
+      return "De chef heeft er een opmerking bij gezet. Open het uurbriefje en lees die eerst.";
+    case "client_note":
+      return "De klant heeft er een opmerking bij gezet. Open het uurbriefje en lees die eerst.";
+    case "no_reason":
+      return "Schrijf in minstens 5 tekens waarom deze uren goed zijn zonder handtekening van de klant.";
+    case "stale":
+      return "De status is intussen veranderd. Kijk eerst hoe de uren er nu voor staan.";
+    case "failed":
+      return "Er ging iets mis. Open het uurbriefje om te zien of het goedgekeurd is.";
+  }
 }
 
 /**
@@ -210,6 +279,11 @@ export function formatWorkedMinutes(workedMinutes: number): string {
   return `${h} uur ${m} min`;
 }
 
+/** "dinsdag 10 maart": the day a shift starts in the Netherlands. For mails. */
+export function formatShiftDay(startsAt: Date | string): string {
+  return formatDutchDay(startsAt, { weekday: "long", day: "numeric", month: "long" });
+}
+
 /** Cents → "€230,00" (NL formatting). */
 export function formatEuro(cents: number): string {
   return new Intl.NumberFormat("nl-NL", {
@@ -219,10 +293,25 @@ export function formatEuro(cents: number): string {
   }).format(cents / 100);
 }
 
-/** Helper: hours × rate → cents (for "verwachte vergoeding"). */
+/**
+ * Hours × rate, in cents. Whole numbers up to the one division at the end, so half a cent is exactly
+ * half a cent, and goes up. In SQL this is `round(minutes::numeric * rate / 60)`: minutes / 60 first is
+ * no exact number, and then half a cent can go down. As an integer minutes * rate can be too large.
+ */
 export function computeChefAmountCents(
   workedMinutes: number,
   chefRateCents: number,
 ): number {
-  return Math.round((workedMinutes / 60) * chefRateCents);
+  return Math.round((workedMinutes * chefRateCents) / 60);
+}
+
+/**
+ * Hours × rate for hours that may stand on an invoice or in a batch already: `writtenCents`, without
+ * the surcharge, or null when they do not. Half a cent went down on some of those, and what was billed
+ * or paid keeps its amount. Any other difference has nothing to do with rounding: then it is not used.
+ */
+export function hoursCentsAsWritten(workedMinutes: number, rateCents: number, writtenCents: number | null): number {
+  const cents = computeChefAmountCents(workedMinutes, rateCents);
+  const halfACent = (workedMinutes * rateCents) % 60 === 30;
+  return halfACent && writtenCents === cents - 1 ? writtenCents : cents;
 }

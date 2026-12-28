@@ -11,6 +11,9 @@
 
 import { useMemo, useState } from "react";
 
+import { AnswerForm, type AnswerAction } from "@/components/forms/AnswerForm";
+import { MoneyInput } from "@/components/forms/Fields";
+import { euroInputValue, parseEuroCents } from "@/lib/euro";
 import {
   durationHours,
   formatIsoDate,
@@ -20,27 +23,7 @@ import {
 } from "@/lib/shift-template-format";
 import { formatShiftRole } from "@/lib/labels";
 
-const VAKNIVEAU_OPTIONS = [
-  { value: "keukenhulp", label: "Keukenhulp" },
-  { value: "commis", label: "Commis" },
-  { value: "chef_de_partie", label: "Chef de partie" },
-  { value: "sous_chef", label: "Sous-chef" },
-  { value: "chef_de_cuisine", label: "Chef de cuisine" },
-  { value: "executive_chef", label: "Executive chef" },
-  { value: "patissier", label: "Patissier" },
-  { value: "bediening", label: "Bediening" },
-];
-
-const SEGMENT_OPTIONS = [
-  { value: "", label: "— geen —" },
-  { value: "casual", label: "Casual" },
-  { value: "fine_dining", label: "Fine dining" },
-  { value: "hotel", label: "Hotel" },
-  { value: "banqueting", label: "Banqueting" },
-  { value: "catering", label: "Catering" },
-  { value: "event", label: "Event" },
-  { value: "corporate", label: "Corporate" },
-];
+export type Choice = { value: string; label: string };
 
 const DOW_OPTIONS = [
   { value: 1, label: "Maandag" },
@@ -57,12 +40,19 @@ const inputCls =
 const labelCls =
   "mb-1 block font-ui text-[10px] uppercase tracking-[0.18em] text-burgundy";
 
+/** An amount for in the preview. A dash as long as it cannot be read. */
+const shown = (cents: number | null) => (cents === null ? "—" : `€ ${euroInputValue(cents)}`);
+
 export function TemplateForm({
   clientId,
+  roles,
+  segments,
   action,
 }: {
   clientId: string;
-  action: (formData: FormData) => Promise<void> | void;
+  roles: Choice[];
+  segments: Choice[];
+  action: AnswerAction;
 }) {
   const [roleNeeded, setRoleNeeded] = useState("sous_chef");
   const [segment, setSegment] = useState("");
@@ -70,26 +60,26 @@ export function TemplateForm({
   const [startsAtTime, setStartsAtTime] = useState("17:00");
   const [endsAtTime, setEndsAtTime] = useState("23:00");
   const [endsNextDay, setEndsNextDay] = useState(false);
-  const [headcount, setHeadcount] = useState(1);
+  const [headcount, setHeadcount] = useState("1");
   const [chefRate, setChefRate] = useState("");
   const [clientRate, setClientRate] = useState("");
-  const [horizonDays, setHorizonDays] = useState(28);
+  const [horizonDays, setHorizonDays] = useState("28");
   const [confirming, setConfirming] = useState(false);
 
   // Auto-detect overnight when end <= start.
   const overnight = isOvernight(startsAtTime, endsAtTime, endsNextDay);
   const dates = useMemo(
-    () => previewDates(dayOfWeek, horizonDays),
+    () => previewDates(dayOfWeek, Math.min(120, Number(horizonDays) || 0)),
     [dayOfWeek, horizonDays],
   );
   const hours = durationHours(startsAtTime, endsAtTime, endsNextDay);
-  const marginPerShift =
-    chefRate && clientRate
-      ? Math.round((Number(clientRate) - Number(chefRate)) * hours)
-      : null;
+  const chefCents = parseEuroCents(chefRate).cents;
+  const clientCents = parseEuroCents(clientRate).cents;
+  const marginCents =
+    chefCents !== null && clientCents !== null ? Math.round((clientCents - chefCents) * hours) : null;
 
   return (
-    <form action={action} className="space-y-5">
+    <AnswerForm action={action} className="space-y-5">
       <input type="hidden" name="clientId" value={clientId} />
 
       <div className="grid gap-4 md:grid-cols-2">
@@ -101,7 +91,7 @@ export function TemplateForm({
             onChange={(e) => setRoleNeeded(e.target.value)}
             className={inputCls}
           >
-            {VAKNIVEAU_OPTIONS.map((o) => (
+            {roles.map((o) => (
               <option key={o.value} value={o.value}>
                 {o.label}
               </option>
@@ -117,7 +107,8 @@ export function TemplateForm({
             onChange={(e) => setSegment(e.target.value)}
             className={inputCls}
           >
-            {SEGMENT_OPTIONS.map((o) => (
+            <option value="">— geen —</option>
+            {segments.map((o) => (
               <option key={o.value} value={o.value}>
                 {o.label}
               </option>
@@ -149,7 +140,8 @@ export function TemplateForm({
             min={1}
             max={20}
             value={headcount}
-            onChange={(e) => setHeadcount(Number(e.target.value))}
+            onChange={(e) => setHeadcount(e.target.value)}
+            required
             className={`${inputCls} font-mono`}
           />
         </label>
@@ -193,26 +185,20 @@ export function TemplateForm({
       <div className="grid gap-4 md:grid-cols-3">
         <label className="block">
           <span className={labelCls}>Chef-tarief (€/uur)</span>
-          <input
-            type="number"
+          <MoneyInput
             name="chefRateEur"
-            min={0}
-            step={1}
             value={chefRate}
             onChange={(e) => setChefRate(e.target.value)}
-            className={`${inputCls} font-mono`}
+            placeholder="30,00"
           />
         </label>
         <label className="block">
           <span className={labelCls}>Klant-tarief (€/uur)</span>
-          <input
-            type="number"
+          <MoneyInput
             name="clientRateEur"
-            min={0}
-            step={1}
             value={clientRate}
             onChange={(e) => setClientRate(e.target.value)}
-            className={`${inputCls} font-mono`}
+            placeholder="42,50"
           />
         </label>
         <label className="block">
@@ -223,10 +209,14 @@ export function TemplateForm({
             min={7}
             max={120}
             value={horizonDays}
-            onChange={(e) => setHorizonDays(Number(e.target.value))}
+            onChange={(e) => setHorizonDays(e.target.value)}
+            required
             className={`${inputCls} font-mono`}
           />
         </label>
+        <p className="text-xs text-ink-500 md:col-span-3">
+          Laat je een tarief leeg, dan staat er op de shifts geen tarief. Uren kun je pas goedkeuren als het er is.
+        </p>
       </div>
 
       <label className="block">
@@ -252,7 +242,7 @@ export function TemplateForm({
             {dates.slice(0, 8).map((iso) => (
               <li key={iso} className="font-mono text-xs">
                 ✓ {formatIsoDate(iso)} · {formatTimeRange(startsAtTime, endsAtTime, endsNextDay)} ·{" "}
-                {formatShiftRole(roleNeeded)} · {headcount} chef{headcount === 1 ? "" : "s"}
+                {formatShiftRole(roleNeeded)} · {headcount} chef{headcount === "1" ? "" : "s"}
               </li>
             ))}
             {dates.length > 8 ? (
@@ -267,8 +257,8 @@ export function TemplateForm({
           <p className="mt-3 text-sm text-ink-700">
             {chefRate && clientRate ? (
               <>
-                Tariefafspraak: €{chefRate}/uur chef · €{clientRate}/uur klant ·{" "}
-                <strong>marge €{marginPerShift} per shift</strong> ({hours} uur)
+                Tariefafspraak: {shown(chefCents)}/uur chef · {shown(clientCents)}/uur klant ·{" "}
+                <strong>tariefmarge {shown(marginCents)} per shift</strong> ({hours} uur)
               </>
             ) : (
               <>Duur: {hours} uur per shift</>
@@ -291,6 +281,6 @@ export function TemplateForm({
           </div>
         </div>
       )}
-    </form>
+    </AnswerForm>
   );
 }

@@ -1,102 +1,87 @@
-"use client";
-
-import { useEffect, useState } from "react";
-
 /**
- * "Zal ik dit onthouden?" — the owner's one-click accept for facts the nightly miner overheard
- * (audit gap #4). Renders above the assistant chat ONLY when memory-mining is enabled; otherwise
- * it fetches nothing and shows nothing. Onthoud → the exact fact goes into owner-memory; Nee →
- * dismissed. No proposals → the panel renders nothing (no empty box).
+ * "Klopt dit?": what the program found in the chats of this person. Nothing counts before a yes, and
+ * with that yes somebody can put it in other words, or say which chef and client it is about.
  */
-type Proposal = { id: string; fact: string; createdAt: string };
+import { AnswerForm, type AnswerAction } from "@/components/forms/AnswerForm";
+import { btnClass, btnSecondaryClass, FormField, Input, Select } from "@/components/forms/Fields";
+import { SubmitButton } from "@/components/forms/SubmitButton";
+import { RuleOptions, type Choice } from "@/components/dashboard/OfficeFacts";
+import { factDay } from "@/components/dashboard/fact-words";
+import { MAX_FACT_CHARS, RULE_TEXT, type FactRow } from "@/lib/domain/facts";
 
-export function MemoryProposals({ enabled }: { enabled: boolean }) {
-  const [items, setItems] = useState<Proposal[]>([]);
-  const [busy, setBusy] = useState<Record<string, boolean>>({});
-  const [note, setNote] = useState<string | null>(null);
-
-  useEffect(() => {
-    if (!enabled) return;
-    let alive = true;
-    void fetch("/api/ai/memory-proposals")
-      .then((r) => (r.ok ? r.json() : null))
-      .then((d: { proposals?: Proposal[] } | null) => {
-        if (alive && d && Array.isArray(d.proposals)) setItems(d.proposals);
-      })
-      .catch(() => {
-        // best-effort — a missing surface just shows nothing
-      });
-    return () => {
-      alive = false;
-    };
-  }, [enabled]);
-
-  async function decide(id: string, action: "accept" | "dismiss") {
-    if (busy[id]) return;
-    setBusy((b) => ({ ...b, [id]: true }));
-    try {
-      const res = await fetch("/api/ai/memory-proposals", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ id, action }),
-      });
-      const data = (await res.json()) as { ok?: boolean; deduped?: boolean; error?: string };
-      if (data.ok) {
-        setItems((xs) => xs.filter((x) => x.id !== id));
-        if (action === "accept") setNote(data.deduped ? "Stond al in mijn geheugen." : "Onthouden ✓");
-      } else {
-        setNote(data.error ?? "Niet gelukt.");
-        // already-decided → drop it from the list so it can't be re-clicked
-        if (res.status === 409) setItems((xs) => xs.filter((x) => x.id !== id));
-      }
-    } catch {
-      setNote("Verbinding mislukt.");
-    } finally {
-      setBusy((b) => ({ ...b, [id]: false }));
-    }
-  }
-
-  if (!enabled || items.length === 0) {
-    return note ? <p className="text-right font-ui text-[11px] text-ink-400">{note}</p> : null;
-  }
+export function MemoryProposals({
+  proposals,
+  chefs,
+  clients,
+  answer,
+}: {
+  proposals: FactRow[];
+  chefs: Choice[];
+  clients: Choice[];
+  answer: AnswerAction;
+}) {
+  const pick = (label: string, name: string, proposal: FactRow, choices: Choice[], chosen: string | undefined) => (
+    <FormField label={label} htmlFor={`${name}-${proposal.id}`}>
+      <Select name={name} id={`${name}-${proposal.id}`} defaultValue={chosen ?? ""}>
+        <option value="">Niemand in het bijzonder</option>
+        {choices.map((choice) => (
+          <option key={choice.id} value={choice.id}>
+            {choice.name}
+          </option>
+        ))}
+      </Select>
+    </FormField>
+  );
 
   return (
-    <div className="rounded-lg border border-amber-200 bg-amber-50 p-3">
-      <p className="font-ui text-[11px] font-semibold uppercase tracking-[0.12em] text-amber-800">
-        Zal ik dit onthouden?
-      </p>
-      <p className="mt-0.5 text-[11px] text-amber-700">
-        Uit je recente gesprekken. Onthoud wat blijvend klopt — de rest negeer je.
-      </p>
-      <ul className="mt-2 space-y-1.5">
-        {items.map((p) => (
-          <li
-            key={p.id}
-            className="flex items-center justify-between gap-2 rounded-md border border-amber-200 bg-white px-2.5 py-1.5"
-          >
-            <span className="min-w-0 flex-1 text-sm text-ink-900">{p.fact}</span>
-            <div className="flex shrink-0 gap-1.5">
-              <button
-                type="button"
-                disabled={busy[p.id]}
-                onClick={() => decide(p.id, "accept")}
-                className="rounded-full bg-burgundy px-3 py-1 font-ui text-[10px] font-medium uppercase tracking-[0.12em] text-white hover:bg-burgundy-900 disabled:opacity-50"
-              >
-                Onthoud
-              </button>
-              <button
-                type="button"
-                disabled={busy[p.id]}
-                onClick={() => decide(p.id, "dismiss")}
-                className="rounded-full border border-ink-300 px-3 py-1 font-ui text-[10px] font-medium uppercase tracking-[0.12em] text-ink-600 hover:bg-ink-50 disabled:opacity-50"
-              >
-                Nee
-              </button>
+    <ul className="mt-2 divide-y divide-ink-100">
+      {proposals.map((proposal) => {
+        const about = [proposal.chef?.name, proposal.client?.name].filter(Boolean).join(" bij ");
+        return (
+          <li key={proposal.id} className="py-3">
+            <p className="break-words text-sm text-ink-900">{proposal.statement}</p>
+            <p className="text-xs text-ink-600">
+              {[
+                about || "nog niet gekoppeld aan een chef of klant",
+                proposal.effect && `vaste regel: ${RULE_TEXT[proposal.effect].toLowerCase()}`,
+                `gevonden op ${factDay(proposal.createdAt)}`,
+              ].filter(Boolean).join(" · ")}
+            </p>
+            <div className="mt-2 flex flex-wrap items-start gap-2">
+              <AnswerForm action={answer} className="grid min-w-0 flex-1 gap-3 sm:grid-cols-2">
+                <input type="hidden" name="proposal" value={proposal.id} />
+                <input type="hidden" name="answer" value="yes" />
+                <details className="col-span-full" open={!about}>
+                  <summary className="inline-block cursor-pointer py-1 text-xs text-ink-600 hover:text-burgundy">
+                    Over wie gaat dit, en klopt de zin?
+                  </summary>
+                  <div className="my-2 grid gap-3 sm:grid-cols-2">
+                    {pick("Chef", "chefId", proposal, chefs, proposal.chef?.id)}
+                    {pick("Klant", "clientId", proposal, clients, proposal.client?.id)}
+                    <FormField label="Wat geldt er?" htmlFor={`effect-${proposal.id}`} hint="Een vaste regel gaat over één chef bij één klant.">
+                      <Select name="effect" id={`effect-${proposal.id}`} defaultValue={proposal.effect ?? ""}>
+                        <option value="">Alleen onthouden</option>
+                        <RuleOptions />
+                      </Select>
+                    </FormField>
+                    <FormField label="Zo onthouden" htmlFor={`text-${proposal.id}`} hint="Zonder chef en klant is het alleen voor jou.">
+                      <Input id={`text-${proposal.id}`} name="text" maxLength={MAX_FACT_CHARS} defaultValue={proposal.statement} />
+                    </FormField>
+                  </div>
+                </details>
+                <SubmitButton className={`${btnClass} justify-self-start`}>Ja, onthoud</SubmitButton>
+              </AnswerForm>
+              <AnswerForm action={answer} className="self-end">
+                <input type="hidden" name="proposal" value={proposal.id} />
+                <input type="hidden" name="answer" value="no" />
+                <SubmitButton aria-label={`Nee: ${proposal.statement}`} className={btnSecondaryClass}>
+                  Nee
+                </SubmitButton>
+              </AnswerForm>
             </div>
           </li>
-        ))}
-      </ul>
-      {note ? <p className="mt-1.5 text-right font-ui text-[11px] text-ink-500">{note}</p> : null}
-    </div>
+        );
+      })}
+    </ul>
   );
 }

@@ -13,11 +13,17 @@
 import { redirect } from "next/navigation";
 import Link from "next/link";
 
-import { fieldClass } from "@/components/forms/Fields";
+import { AnswerNote } from "../../../business/AnswerNote";
+import { TEAM_ANSWERS } from "../../../business/answers";
+import { AnswerForm } from "@/components/forms/AnswerForm";
+import { btnClass, fieldClass } from "@/components/forms/Fields";
 import { recordAuditFromRequest } from "@/lib/audit";
 
-import { inviteInternalStaff } from "@/lib/domain/portal-invites";
-import { requirePermission } from "@/lib/permissions";
+import { isImpersonating } from "@/lib/domain/impersonation";
+import { inviteInternalStaff, loginHolder } from "@/lib/domain/portal-invites";
+import { effectivePermissionKeys, requirePermission } from "@/lib/permissions";
+import { answerUrl, PORTAL_ANSWERS, shownAnswer } from "@/lib/portal-answers";
+import { typedFields } from "@/lib/typed-fields";
 
 export const metadata = {
   title: "Nieuwe medewerker uitnodigen",
@@ -25,57 +31,43 @@ export const metadata = {
 };
 export const dynamic = "force-dynamic";
 
-async function inviteStaff(formData: FormData) {
+const PATH = "/admin/system/users/new";
+
+async function inviteStaff(_previous: string | null, formData: FormData): Promise<string> {
   "use server";
   // Server-side authority check (NOT just dropdown hiding).
-  const session = await requirePermission("users", "invite", "/admin/system/users/new");
+  const session = await requirePermission("users", "invite", PATH);
+  if (await isImpersonating()) return PORTAL_ANSWERS.viewing_as.text;
 
-  const email = String(formData.get("email") ?? "").trim().toLowerCase();
-  const name = String(formData.get("name") ?? "").trim();
-  const role = String(formData.get("role") ?? "");
-
-  if (role !== "owner" && role !== "super_admin") {
+  const typed = typedFields(formData);
+  const name = typed.required("name", "Volledige naam");
+  const email = typed.required("email", "E-mailadres") && typed.email("email", "E-mailadres");
+  const role = typed.choice("role", "Rol", ["owner", "super_admin"], true);
+  if (!role && typed.text("role")) {
     await recordAuditFromRequest({
       userId: session.user.id,
       action: "auth.invite_rejected",
       resource: "users",
-      after: { reason: "invalid-role", role },
-    })
-      .catch(() => {});
-    redirect("/admin/system/users/new?error=invalid-role");
+      after: { reason: "invalid-role", role: typed.text("role").slice(0, 100) },
+    }).catch(() => {});
   }
+  const holder = email ? await loginHolder(email, await effectivePermissionKeys(session)) : null;
+  if (holder) typed.refuse("E-mailadres", `dit is al de login van ${holder}.`);
+  const problem = typed.problem();
+  if (problem) return problem;
 
-  const result = await inviteInternalStaff({
-    email,
-    name,
-    role,
-    actingUserId: session.user.id,
-  });
-
-  if (!result.ok) {
-    redirect(
-      `/admin/system/users/new?error=${encodeURIComponent(result.error)}`,
-    );
-  }
-
-  redirect(
-    `/admin/system/users?invited=${encodeURIComponent(email)}${
-      result.alreadyExisted ? "&existing=1" : ""
-    }`,
-  );
+  const result = await inviteInternalStaff({ email: email!, name, role: role!, actingUserId: session.user.id });
+  if (!result.ok) return result.error;
+  redirect(answerUrl(PATH, TEAM_ANSWERS, result.emailSent ? "created" : "created_no_email"));
 }
 
 export default async function NewUserPage({
   searchParams,
 }: {
-  searchParams: Promise<{ error?: string }>;
+  searchParams: Promise<{ ok?: string; err?: string }>;
 }) {
   await requirePermission("users", "read", "/admin/system/users/new");
   const params = await searchParams;
-
-  const errorMsg = params.error
-    ? decodeURIComponent(params.error)
-    : null;
 
   return (
     <div className="mx-auto max-w-2xl">
@@ -101,7 +93,9 @@ export default async function NewUserPage({
         voordat ze het dashboard kunnen zien.
       </p>
 
-      <form action={inviteStaff} className="mt-10 space-y-5">
+      <AnswerNote answer={shownAnswer(TEAM_ANSWERS, params)} />
+
+      <AnswerForm action={inviteStaff} className="mt-10 space-y-5">
         <label className="block">
           <span className="mb-1 block font-ui text-[11px] uppercase tracking-[0.18em] text-burgundy">
             Volledige naam
@@ -111,7 +105,7 @@ export default async function NewUserPage({
             name="name"
             required
             autoFocus
-            placeholder="bijv. Maarten Hogeveen"
+            placeholder="bijv. Robin de Vries"
             className={fieldClass}
           />
         </label>
@@ -154,16 +148,10 @@ export default async function NewUserPage({
           </p>
         </label>
 
-        {errorMsg && (
-          <p className="rounded border border-burgundy/30 bg-burgundy/5 px-4 py-2 text-sm text-burgundy">
-            ⚠ {errorMsg}
-          </p>
-        )}
-
         <div className="flex flex-wrap gap-3 pt-4">
           <button
             type="submit"
-            className="rounded-full bg-burgundy px-6 py-3 font-ui text-[11px] font-medium uppercase tracking-[0.18em] text-white transition-colors hover:bg-burgundy-900"
+            className={btnClass}
           >
             Verstuur uitnodiging
           </button>
@@ -174,7 +162,7 @@ export default async function NewUserPage({
             Annuleren
           </Link>
         </div>
-      </form>
+      </AnswerForm>
 
       <p className="mt-10 text-xs leading-relaxed text-ink-500">
         De uitnodigingsmail bevat een link naar <code>/login</code>. Ze

@@ -6,7 +6,7 @@
 import { and, eq, isNull } from "drizzle-orm";
 
 import { db } from "@/lib/db/client";
-import { pushSubscriptions, type PushSubscriptionRow } from "@/lib/db/schema";
+import { pushSubscriptions } from "@/lib/db/schema";
 
 export async function subscribePush(args: {
   userId: string;
@@ -42,13 +42,6 @@ export async function unsubscribePush(args: { userId: string; endpoint: string }
   await db
     .delete(pushSubscriptions)
     .where(and(eq(pushSubscriptions.userId, args.userId), eq(pushSubscriptions.endpoint, args.endpoint)));
-}
-
-export async function listActiveSubscriptions(userId: string): Promise<PushSubscriptionRow[]> {
-  return db
-    .select()
-    .from(pushSubscriptions)
-    .where(and(eq(pushSubscriptions.userId, userId), isNull(pushSubscriptions.disabledAt)));
 }
 
 /** A dead endpoint (410 Gone / 404) — the browser unsubscribed. Drop the row. */

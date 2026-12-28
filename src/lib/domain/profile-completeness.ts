@@ -7,6 +7,7 @@
  * transport/preferences to the input + the required list (the function already
  * tolerates those being absent).
  */
+import { addDaysToKey, amsterdamDayKey } from "@/lib/dutch-time";
 
 export type CompletenessInput = {
   vakniveau?: string | null;
@@ -85,7 +86,7 @@ export function getProfileCompleteness(c: CompletenessInput): Completeness {
  *
  * Distinct from match-completeness above: this scores the payroll/identity data
  * the native onboarding collects (BSN, IBAN, ID, DOB, address, bank holder,
- * role/employment). It's the KPI Maarten/planner act on before a first shift.
+ * role/employment). It's the KPI the owner/planner act on before a first shift.
  * Sensitive values are passed as booleans (filled?) — never plaintext.
  * ========================================================================== */
 
@@ -139,10 +140,11 @@ export function getOnboardingReadiness(c: OnboardingInput): OnboardingReadiness 
   let idExpired = false;
   let idExpiringSoon = false;
   if (c.idExpiresAt) {
-    const exp = new Date(c.idExpiresAt).getTime();
-    const now = Date.now();
-    idExpired = exp < now;
-    idExpiringSoon = !idExpired && exp < now + 60 * 24 * 60 * 60 * 1000;
+    // A plain date, and the document is still valid on that day itself.
+    const expires = amsterdamDayKey(c.idExpiresAt);
+    const today = amsterdamDayKey(new Date());
+    idExpired = expires < today;
+    idExpiringSoon = !idExpired && expires <= addDaysToKey(today, 60);
   }
 
   return { score, missingCritical, ready: missingCritical.length === 0, idExpired, idExpiringSoon };

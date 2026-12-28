@@ -34,6 +34,7 @@ import {
   index,
   check,
   pgEnum,
+  type AnyPgColumn,
 } from "drizzle-orm/pg-core";
 
 /* =============================================================================
@@ -55,10 +56,10 @@ export const errorSeverityEnum = pgEnum("error_severity", [
   "critical",
 ]);
 
-/** Submission lifecycle. `new` → triaged by Maarten → converted to chef/client OR rejected. */
+/** Submission lifecycle. `new` → triaged by the owner → converted to chef/client OR rejected. */
 export const submissionStatusEnum = pgEnum("submission_status", [
   "new", // just arrived
-  "triaged", // Maarten has reviewed but not yet acted
+  "triaged", // the owner has reviewed but not yet acted
   "converted", // promoted to a chef or client record
   "rejected", // not pursuing
   "duplicate", // already exists as chef/client
@@ -462,6 +463,8 @@ export const auditLog = pgTable("audit_log", {
 }, (t) => ({
   // E1: per-entity audit trail ("alles met deze chef/dienst/klant") queries by (resource, resourceId).
   resourceIdx: index("audit_log_resource_idx").on(t.resource, t.resourceId),
+  actionIdx: index("audit_log_action_idx").on(t.action, t.resourceId),
+  createdIdx: index("audit_log_created_idx").on(t.createdAt),
 }));
 
 /** Application error log — our minimal Sentry replacement. */
@@ -481,7 +484,9 @@ export const errorLog = pgTable("error_log", {
   createdAt: timestamp("created_at", { withTimezone: true })
     .notNull()
     .defaultNow(),
-});
+}, (t) => ({
+  createdIdx: index("error_log_created_idx").on(t.createdAt),
+}));
 
 /** Raw webhook deliveries. Phase 0 just creates the table; Phase 1 fills it. */
 export const webhooksReceived = pgTable("webhooks_received", {
@@ -501,7 +506,9 @@ export const webhooksReceived = pgTable("webhooks_received", {
   createdAt: timestamp("created_at", { withTimezone: true })
     .notNull()
     .defaultNow(),
-});
+}, (t) => ({
+  createdIdx: index("webhooks_received_created_idx").on(t.createdAt),
+}));
 
 /* =============================================================================
  * Recovery codes (PR-S2A) — one row per code, lifecycle tracked.
@@ -556,18 +563,13 @@ export const userRecoveryCodes = pgTable(
 /* =============================================================================
  * Notification routes (PR-F1) — per-event configurable recipient list.
  *
- * Today every transactional/admin email is hardcoded to MAARTEN_EMAIL or
- * JEZZA_EMAIL via env var. This table lets the admin reroute per event from
- * the UI without a redeploy.
+ * Who at the office gets the mail and the bell of an event. Admin sets it on
+ * /admin/system/notifications.
  *
- * Falls back to env vars when no row exists for the event (so behavior is
- * unchanged on first deploy). See src/lib/notifications.ts → routeFor().
+ * No row for the event: every active owner, for technical events every active
+ * super admin. See src/lib/notifications.ts → recipientsFor().
  *
- * Events:
- *   chef_submission_received   client_submission_received
- *   client_portal_request      weekly_digest
- *   error_critical             totp_lockout
- *   erasure_r2_failure
+ * The events: NotificationEvent in the same file.
  * =========================================================================== */
 export const notificationRoutes = pgTable("notification_routes", {
   /** stable event key — primary key */
@@ -637,6 +639,22 @@ export const rateLimits = pgTable(
  * and FK to the chef/client row created on "convert".
  * =========================================================================== */
 
+/**
+ * Where a person or company came from, as they arrived the first time. Only these keys, checked on the
+ * server; no address of a visitor and nothing about the device.
+ */
+export type Origin = {
+  /** First page of the visit. */
+  landing?: string;
+  /** Host name of the site they came from. */
+  referrer?: string;
+  utm_source?: string;
+  utm_medium?: string;
+  utm_campaign?: string;
+  /** Their own answer, or what the office picked. */
+  how?: string;
+};
+
 /** Chef intake — sourced from Jotform 252442173847359. */
 export const chefSubmissions = pgTable(
   "chef_submissions",
@@ -679,6 +697,8 @@ export const chefSubmissions = pgTable(
     /** Set when status='converted'. Phase 2's chefs.id (text uuid). */
     convertedToChefId: text("converted_to_chef_id"),
     rejectedReason: text("rejected_reason"),
+    /** Empty is "unknown". */
+    origin: jsonb("origin").$type<Origin>(),
 
     createdAt: timestamp("created_at", { withTimezone: true })
       .notNull()
@@ -756,6 +776,11 @@ export const clientSubmissions = pgTable(
     }),
     cancelledByClientReason: text("cancelled_by_client_reason"),
 
+    /** Order number of the client, for on the invoice. */
+    clientReference: text("client_reference"),
+    /** Empty is "unknown". */
+    origin: jsonb("origin").$type<Origin>(),
+
     createdAt: timestamp("created_at", { withTimezone: true })
       .notNull()
       .defaultNow(),
@@ -775,22 +800,22 @@ export const clientSubmissions = pgTable(
  * Master records (Phase 2 — chefs + clients)
  *
  * These are the canonical entities the roster brain operates on. A submission
- * is "converted" into a master record by Maarten via the inbox UI. Master
+ * is "converted" into a master record by the owner via the inbox UI. Master
  * records can also be created manually for chefs/clients that didn't come
  * through Jotform.
  * =========================================================================== */
 
 /**
- * The "Maarten brein" judgment layer for a chef — PR-INTEL. INTERNAL-ONLY (AVG:
+ * The "what the office knows" judgment layer for a chef — PR-INTEL. INTERNAL-ONLY (AVG:
  * never chef- or klant-facing). Professional language only (the editor enforces
- * it with hints): "needs clear brief" not "difficult". Filled by Maarten OR by
- * the AI from his brain-dump; read by the AI to reason over matches.
+ * it with hints): "needs clear brief" not "difficult". Filled by the owner OR by
+ * the AI from their brain-dump; read by the AI to reason over matches.
  */
 export type ChefIntel = {
   bestUsedFor?: string; // best ingezet voor
   notIdealFor?: string; // niet ideaal voor
   motivatedBy?: string; // gemotiveerd door
-  needsFromMaarten?: string; // nodig van Maarten
+  needsFromMaarten?: string; // what they need from the office
   riskIfIgnored?: string; // risico als genegeerd
   nextBestAction?: string; // volgende actie
 };
@@ -861,7 +886,7 @@ export const chefs = pgTable("chefs", {
   employmentType: employmentTypeEnum("employment_type"),
   applyingAs: applyingAsEnum("applying_as"),
 
-  /** PR-INTEL: the "Maarten brein" judgment layer — internal-only, never chef/klant-facing. */
+  /** PR-INTEL: the "what the office knows" judgment layer — internal-only, never chef/klant-facing. */
   intel: jsonb("intel").$type<ChefIntel>(),
 
   /* ----- ratings rollup (PR-KLANT-5) -------------------------------
@@ -912,7 +937,7 @@ export const chefs = pgTable("chefs", {
    * Heartbeat-simple preferences the chef sets themselves. Captured + displayed
    * in PR-1; matching enforcement (radius / avoid-list) lands in a later PR.
    * `chef_availability` ("no row = available") stays the only hard signal —
-   * these never block a chef on their own. Distinct from Maarten's `notes`.
+   * these never block a chef on their own. Distinct from the owner's `notes`.
    */
   /** Max one-way travel the chef wants (km). null = no preference. */
   travelRadiusKm: integer("travel_radius_km"),
@@ -936,12 +961,15 @@ export const chefs = pgTable("chefs", {
   /** The forms.version the chef last answered against (re-base on republish). */
   onboardingFormVersion: integer("onboarding_form_version"),
 
-  /** Maarten's tribal-knowledge notes. RAG-indexable in Phase 9. */
+  /** The owner's tribal-knowledge notes. `knowledge.search` finds them. */
   notes: text("notes"),
 
   /** C1: owner-defined free labels (e.g. "VIP-vertrouwd", "eigen messen"). Internal-only,
    *  owner-managed on the admin chef profile; filterable in the chef directory. */
   ownerTags: text("owner_tags").array(),
+
+  /** Copied from the application, so it stays when that is cleaned up. Empty is "unknown". */
+  origin: jsonb("origin").$type<Origin>(),
 
   /* ----- audit ----- */
   createdBy: text("created_by").references(() => users.id, {
@@ -954,13 +982,19 @@ export const chefs = pgTable("chefs", {
     .notNull()
     .defaultNow(),
 
-  /** Soft-delete — preserves training data for AI. */
+  /** Deleted in the app. The row stays until its term is over (`workers/retention.ts`). */
   deletedAt: timestamp("deleted_at", { withTimezone: true }),
-});
+}, (t) => ({
+  userIdx: index("chefs_user_idx").on(t.userId),
+  // A page finds its record by the login: two of them for one login would show either.
+  oneLogin: uniqueIndex("chefs_one_login_unique")
+    .on(t.userId)
+    .where(sql`${t.userId} IS NOT NULL AND ${t.deletedAt} IS NULL`),
+}));
 
 /**
- * The "Maarten brein" judgment layer for a klant — PR-INTEL. INTERNAL-ONLY.
- * Professional language only. Filled by Maarten or the AI; read by the AI to
+ * The "what the office knows" judgment layer for a klant — PR-INTEL. INTERNAL-ONLY.
+ * Professional language only. Filled by the owner or the AI; read by the AI to
  * answer "wie stuur ik hierheen?" and "welke klant vraagt aandacht?".
  */
 export type ClientIntel = {
@@ -1040,7 +1074,7 @@ export const clients = pgTable("clients", {
   /** chefs to never send here (HARD exclude in ranking). */
   blockedChefIds: text("blocked_chef_ids").array(),
 
-  /** PR-INTEL: the "Maarten brein" judgment layer — internal-only. */
+  /** PR-INTEL: the "what the office knows" judgment layer — internal-only. */
   intel: jsonb("intel").$type<ClientIntel>(),
 
   /* ----- lifecycle ----- */
@@ -1051,8 +1085,8 @@ export const clients = pgTable("clients", {
 
   /* ----- PR-CLIENT-ONBOARDING: native Stage-2 onboarding (BEDRIJFSGEGEVENS) -----
    * FACTS from the klant — legal/company/workplace. Billing stays with the invoicing
-   * team (billingEmail/paymentTermsDays/payingitClientId above); judgment ("Maarten
-   * brein") lives in `intel` (intel team). Additive, all nullable. */
+   * team (billingEmail/paymentTermsDays/payingitClientId above); judgment ("what the office
+   * knows") lives in `intel` (intel team). Additive, all nullable. */
   // NAW (companyName/email/phone/kvk/btw reused from above)
   handelsnaam: text("handelsnaam"),
   website: text("website"),
@@ -1120,6 +1154,9 @@ export const clients = pgTable("clients", {
   /** What the chef should bring, e.g. "eigen messen, zwarte schoenen". */
   bringAlong: text("bring_along"),
 
+  /** Copied from the request, so it stays when that is cleaned up. Empty is "unknown". */
+  origin: jsonb("origin").$type<Origin>(),
+
   createdBy: text("created_by").references(() => users.id, {
     onDelete: "set null",
   }),
@@ -1131,7 +1168,13 @@ export const clients = pgTable("clients", {
     .defaultNow(),
 
   deletedAt: timestamp("deleted_at", { withTimezone: true }),
-});
+}, (t) => ({
+  userIdx: index("clients_user_idx").on(t.userId),
+  // A page finds its record by the login: two of them for one login would show either.
+  oneLogin: uniqueIndex("clients_one_login_unique")
+    .on(t.userId)
+    .where(sql`${t.userId} IS NOT NULL AND ${t.deletedAt} IS NULL`),
+}));
 
 /**
  * Chef availability calendar. One row per (chef, date).
@@ -1150,6 +1193,8 @@ export const chefAvailability = pgTable(
     /** true = explicitly available, false = blocked. */
     available: boolean("available").notNull().default(true),
     notes: text("notes"),
+    /** Who set the day: the chef, the office, or approved time off. */
+    source: text("source", { enum: ["chef", "office", "time_off"] }).notNull().default("chef"),
     createdAt: timestamp("created_at", { withTimezone: true })
       .notNull()
       .defaultNow(),
@@ -1159,6 +1204,7 @@ export const chefAvailability = pgTable(
       t.chefId,
       t.date,
     ),
+    sourceCheck: check("chef_availability_source_check", sql`${t.source} in ('chef', 'office', 'time_off')`),
   }),
 );
 
@@ -1234,6 +1280,11 @@ export const shifts = pgTable("shifts", {
   chefVisibleNotes: text("chef_visible_notes"),
   /** Client-facing info — optional, shown in the klant portal (wired later). */
   clientVisibleNotes: text("client_visible_notes"),
+  /** Order number of the client for this shift, for on the invoice. */
+  clientReference: text("client_reference"),
+  /** Who the chef asks for on the work floor. Empty: the contact of the client. */
+  onsiteContactName: text("onsite_contact_name"),
+  onsiteContactPhone: text("onsite_contact_phone"),
 
   /* ----- PR-KLANT-4: recurring-template provenance -------------------
    * Set when a shift was auto-generated from a shift_template. The
@@ -1263,6 +1314,11 @@ export const shifts = pgTable("shifts", {
   templateDateUnique: uniqueIndex("shifts_template_date_unique")
     .on(t.sourceTemplateId, t.sourceTemplateDate)
     .where(sql`${t.sourceTemplateId} IS NOT NULL`),
+  startsIdx: index("shifts_starts_idx").on(t.startsAt),
+  clientStartsIdx: index("shifts_client_starts_idx").on(t.clientId, t.startsAt),
+  statusStartsIdx: index("shifts_status_starts_idx").on(t.status, t.startsAt),
+  endAfterStart: check("shifts_end_after_start", sql`${t.endsAt} > ${t.startsAt}`),
+  someHeadcount: check("shifts_headcount_positive", sql`${t.headcount} > 0`),
 }));
 
 /**
@@ -1323,7 +1379,9 @@ export const chefDocuments = pgTable("chef_documents", {
     .defaultNow(),
   /** Soft-delete — preserve audit trail. R2 object purge happens via cleanup worker. */
   deletedAt: timestamp("deleted_at", { withTimezone: true }),
-});
+}, (t) => ({
+  chefTypeIdx: index("chef_documents_chef_type_idx").on(t.chefId, t.type),
+}));
 
 /* =============================================================================
  * PR-FB-1: Form-builder (native onboarding) — forms / sections / fields / EAV
@@ -1527,6 +1585,32 @@ export const reminderSends = pgTable(
 export type ReminderSend = typeof reminderSends.$inferSelect;
 export type NewReminderSend = typeof reminderSends.$inferInsert;
 
+/** What the chef had said yes to before the shift changed; times as ISO text. */
+export type PlacementTerms = {
+  startsAt?: string;
+  endsAt?: string;
+  location?: string | null;
+  city?: string | null;
+  roleNeeded?: string;
+  chefRateCents?: number | null;
+};
+
+/**
+ * How a refused or cancelled placement stood before a concept was made of the same row: the values
+ * the concept writes over. Moments as ISO text.
+ */
+export type PlacementBeforeDraft = {
+  status: (typeof placementStatusEnum.enumValues)[number];
+  proposedBy?: string | null;
+  matchScore?: number | null;
+  notes?: string | null;
+  respondedAt?: string | null;
+  confirmedAt?: string | null;
+  cancelledAt?: string | null;
+  completedAt?: string | null;
+  changedFrom?: PlacementTerms | null;
+};
+
 export const placements = pgTable(
   "placements",
   {
@@ -1565,7 +1649,7 @@ export const placements = pgTable(
       onDelete: "set null",
     }),
     notes: text("notes"),
-    /** Maarten's match-score snapshot at proposal time (0-100). */
+    /** The owner's match-score snapshot at proposal time (0-100). */
     matchScore: integer("match_score"),
     /** PR-INTEL: structured 1-tap reason a chef declined (te_ver/tijd/bezet/keuken/tarief/anders) — feeds preference signals. */
     declineReason: text("decline_reason"),
@@ -1575,6 +1659,16 @@ export const placements = pgTable(
     cancelReason: text("cancel_reason"),
     /** PR-INTEL-P4: chef's post-shift 1-tap — would they work here again? (null = not asked). */
     chefReturnSignal: boolean("chef_return_signal"),
+    /** Filled while the chef is asked again after a change; empty after the answer. */
+    changedFrom: jsonb("changed_from").$type<PlacementTerms>(),
+    /** Only while the row is a concept: taking the concept off puts this back. */
+    beforeDraft: jsonb("before_draft").$type<PlacementBeforeDraft>(),
+
+    /* ----- what the client was told when this chef was confirmed ----- */
+    agreedClientRateCents: integer("agreed_client_rate_cents"),
+    termsVersion: text("terms_version"),
+    clientConfirmationSentAt: timestamp("client_confirmation_sent_at", { withTimezone: true }),
+    lendingNoticeSentAt: timestamp("lending_notice_sent_at", { withTimezone: true }),
 
     createdAt: timestamp("created_at", { withTimezone: true })
       .notNull()
@@ -1591,6 +1685,7 @@ export const placements = pgTable(
     ),
     /** Hot filter — dashboard/queue/agenda COUNT by status (proposed/accepted/confirmed). */
     statusIdx: index("placements_status_idx").on(t.status),
+    shiftStatusIdx: index("placements_shift_status_idx").on(t.shiftId, t.status),
   }),
 );
 
@@ -1682,7 +1777,7 @@ export type ShiftSignal = typeof shiftSignals.$inferSelect;
 /**
  * Chef×klant pair-memory — PR-INTEL-P4, the "match-intelligence" layer (the
  * relationship the user flagged as the missing piece). One row per (chef, klant):
- * Maarten's note + would-rehire/would-return + the AI's why-it-works/why-it-fails.
+ * The owner's note + would-rehire/would-return + the AI's why-it-works/why-it-fails.
  * INTERNAL-ONLY. The derived facts (worked-together count, ratings) stay LIVE via
  * getChefClientHistory; THIS table holds only the judgment + AI summary you can't
  * derive. AI-readable for "wie past bij Hotel X?" / "waarom kan dit misgaan?".
@@ -1697,13 +1792,13 @@ export const matchIntel = pgTable(
     clientId: text("client_id")
       .notNull()
       .references(() => clients.id, { onDelete: "cascade" }),
-    /** Maarten's free-text note about this specific pairing. */
+    /** The owner's free-text note about this specific pairing. */
     note: text("note"),
     /** Klant would rehire this chef (null = unknown). */
     wouldRehire: boolean("would_rehire"),
     /** Chef would return to this klant (null = unknown; fed by post-shift thumbs). */
     wouldReturn: boolean("would_return"),
-    /** AI-written (or Maarten-edited): why this match works. */
+    /** AI-written (or office-edited): why this match works. */
     aiWhyWorks: text("ai_why_works"),
     /** AI-written: why this match may fail. */
     aiWhyFails: text("ai_why_fails"),
@@ -1960,7 +2055,9 @@ export const integrationRuns = pgTable("integration_runs", {
   createdAt: timestamp("created_at", { withTimezone: true })
     .notNull()
     .defaultNow(),
-});
+}, (t) => ({
+  createdIdx: index("integration_runs_created_idx").on(t.createdAt),
+}));
 
 /**
  * Maps Chef & Serve entities to external system IDs.
@@ -2024,6 +2121,7 @@ export const emailMessages = pgTable(
       "email_messages_provider_message_id_unique",
     ).on(t.providerMessageId),
     statusIdx: index("email_messages_status_idx").on(t.status, t.createdAt),
+    entityIdx: index("email_messages_entity_idx").on(t.entityType, t.entityId, t.createdAt),
   }),
 );
 
@@ -2040,7 +2138,9 @@ export const emailEvents = pgTable("email_events", {
   receivedAt: timestamp("received_at", { withTimezone: true })
     .notNull()
     .defaultNow(),
-});
+}, (t) => ({
+  messageIdx: index("email_events_message_idx").on(t.messageId),
+}));
 
 /**
  * In-app notifications — the bell-and-list inbox. Future Web Push source.
@@ -2072,11 +2172,12 @@ export const notifications = pgTable(
       t.readAt,
       t.createdAt,
     ),
+    typeEntityIdx: index("notifications_type_entity_idx").on(t.type, t.entityId, t.createdAt),
   }),
 );
 
 /**
- * Lightweight contact log — when Maarten clicks "Bel chef" / "WhatsApp",
+ * Lightweight contact log — when the owner clicks "Bel chef" / "WhatsApp",
  * a small modal captures the outcome. Builds operational memory.
  */
 export const contactLogs = pgTable("contact_logs", {
@@ -2100,6 +2201,7 @@ export const contactLogs = pgTable("contact_logs", {
 }, (t) => ({
   /** Per-entity lookup — the shift timeline pulls contacts by (entityType, entityId). */
   entityIdx: index("contact_logs_entity_idx").on(t.entityType, t.entityId),
+  targetIdx: index("contact_logs_target_idx").on(t.targetType, t.targetId, t.createdAt),
 }));
 
 /* ----- Type exports ------------------------------------------------------ */
@@ -2184,6 +2286,8 @@ export const shiftHours = pgTable(
     chefNotes: text("chef_notes"),
     clientNotes: text("client_notes"),
     adminNotes: text("admin_notes"),
+    /** Why the office approved these hours without a signature of the client. The chef and the client do not read it. */
+    unsignedReason: text("unsigned_reason"),
 
     /* ----- state machine ----- */
     status: shiftHoursStatusEnum("status").notNull().default("draft"),
@@ -2221,6 +2325,7 @@ export const shiftHours = pgTable(
     shiftIdIdx: index("shift_hours_shift_id_idx").on(t.shiftId),
     /** Klant-timeout query: status='submitted' AND submittedAt < cutoff. */
     submittedIdx: index("shift_hours_submitted_idx").on(t.status, t.submittedAt),
+    approvedIdx: index("shift_hours_admin_approved_idx").on(t.adminApprovedAt),
     /** Sanity: end > start, no negative break. */
     endAfterStart: check(
       "shift_hours_end_after_start",
@@ -2256,7 +2361,7 @@ export const shiftHourReviews = pgTable(
     workedExtraHours: boolean("worked_extra_hours"), // Q2
     gotBreak: boolean("got_break"), // Q3
     asDescribed: boolean("as_described"), // Q4
-    issueNote: text("issue_note"), // Q5 — free text for Maarten (DATA, not instructions)
+    issueNote: text("issue_note"), // Q5 — free text for the owner (DATA, not instructions)
     wouldReturn: boolean("would_return"), // Q6
     createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
   },
@@ -2270,7 +2375,7 @@ export type ShiftHourReview = typeof shiftHourReviews.$inferSelect;
 /* =============================================================================
  * CHEF-PR9b — chef vacation + expense REQUESTS.
  *
- * A chef asks; Maarten decides — a REQUEST, never an instant mutation (mirrors
+ * A chef asks; the owner decides — a REQUEST, never an instant mutation (mirrors
  * clientShiftChangeRequests). Payroll holds the real ledger, so these are intent
  * records the owner approves/rejects with an audit trail. Free text (note /
  * description) is DATA, not instructions.
@@ -2325,7 +2430,7 @@ export const chefExpenseClaims = pgTable(
     id: uuid("id").primaryKey().defaultRandom(),
     chefId: text("chef_id")
       .notNull()
-      .references(() => chefs.id, { onDelete: "cascade" }),
+      .references(() => chefs.id, { onDelete: "restrict" }), // seven years of books
     requestedBy: text("requested_by").references(() => users.id, { onDelete: "set null" }),
     /** Optional link to the shift the cost relates to. */
     shiftId: text("shift_id").references(() => shifts.id, { onDelete: "set null" }),
@@ -2345,7 +2450,10 @@ export const chefExpenseClaims = pgTable(
     /** Which klant carries it. Derived from the shift when there is one. */
     clientId: text("client_id").references(() => clients.id, { onDelete: "set null" }),
     /** Set once the cost is on a klant invoice — the guard against billing it twice. */
-    invoiceLineId: uuid("invoice_line_id"),
+    invoiceLineId: uuid("invoice_line_id").references(() => invoiceLines.id, { onDelete: "set null" }),
+    /** Paid by hand, outside a batch and outside an invoice of the chef. */
+    settledOutsideAt: timestamp("settled_outside_at", { withTimezone: true }),
+    settledOutsideBy: text("settled_outside_by").references(() => users.id, { onDelete: "set null" }),
     status: chefRequestStatusEnum("status").notNull().default("pending"),
     decidedAt: timestamp("decided_at", { withTimezone: true }),
     decidedBy: text("decided_by").references(() => users.id, { onDelete: "set null" }),
@@ -2464,10 +2572,16 @@ export const chefInvoices = pgTable(
     id: uuid("id").primaryKey().defaultRandom(),
     chefId: text("chef_id")
       .notNull()
-      .references(() => chefs.id, { onDelete: "cascade" }),
+      .references(() => chefs.id, { onDelete: "restrict" }), // seven years of books
     status: chefInvoiceStatusEnum("status").notNull().default("concept"),
     /** Total the chef is invoicing (cents). Chef's claim — finance confirms. */
     amountCents: integer("amount_cents").notNull(),
+    /** The VAT part of that total. Empty: nobody looked. */
+    vatCents: integer("vat_cents"),
+    /** What the office expected when it approved. */
+    expectedCents: integer("expected_cents"),
+    /** Internal: why more than expected is right. The chef reads `decisionNote`. */
+    approvalReason: text("approval_reason"),
     /** Period the invoice covers. */
     periodFrom: date("period_from"),
     periodTo: date("period_to"),
@@ -2491,11 +2605,47 @@ export const chefInvoices = pgTable(
 
 export type ChefInvoice = typeof chefInvoices.$inferSelect;
 
+/** Which work an invoice of a zzp chef pays for: one row per hours row, claim or correction. */
+export const chefInvoiceItems = pgTable(
+  "chef_invoice_items",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    chefInvoiceId: uuid("chef_invoice_id")
+      .notNull()
+      .references(() => chefInvoices.id, { onDelete: "restrict" }),
+    shiftHoursId: uuid("shift_hours_id").references(() => shiftHours.id, { onDelete: "restrict" }),
+    expenseClaimId: uuid("expense_claim_id").references(() => chefExpenseClaims.id, { onDelete: "restrict" }),
+    correctionId: uuid("correction_id").references(() => shiftHourCorrections.id, { onDelete: "restrict" }),
+    amountCents: integer("amount_cents").notNull(),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => ({
+    oneSource: check(
+      "chef_invoice_items_one_source",
+      sql`num_nonnulls(${t.shiftHoursId}, ${t.expenseClaimId}, ${t.correctionId}) = 1`,
+    ),
+    /** Work stands on at most one invoice. */
+    hoursUnique: uniqueIndex("chef_invoice_items_hours_unique")
+      .on(t.shiftHoursId)
+      .where(sql`${t.shiftHoursId} is not null`),
+    claimUnique: uniqueIndex("chef_invoice_items_claim_unique")
+      .on(t.expenseClaimId)
+      .where(sql`${t.expenseClaimId} is not null`),
+    correctionUnique: uniqueIndex("chef_invoice_items_correction_unique")
+      .on(t.correctionId)
+      .where(sql`${t.correctionId} is not null`),
+    invoiceIdx: index("chef_invoice_items_invoice_idx").on(t.chefInvoiceId),
+  }),
+);
+
+export type ChefInvoiceItem = typeof chefInvoiceItems.$inferSelect;
+export type NewChefInvoiceItem = typeof chefInvoiceItems.$inferInsert;
+
 /* =============================================================================
  * Profile change requests (PR-CHEF-4) — chef requests edits to sensitive fields.
  *
  * Chef can edit phone/city/languages/specialties/segments/photo directly.
- * For rate, vakniveau, name, email — they file a request here and Maarten
+ * For rate, vakniveau, name, email — they file a request here and the owner
  * approves. Prevents surprise payroll/margin bugs from chef-edited rates.
  *
  * Status flow: pending → approved | rejected.
@@ -2656,7 +2806,7 @@ export const pushSubscriptions = pgTable(
 export type PushSubscriptionRow = typeof pushSubscriptions.$inferSelect;
 
 /* =============================================================================
- * Communal board — "Prikbord" (BOARD-1). Maarten + team post announcements /
+ * Communal board — "Prikbord" (BOARD-1). The owner + team post announcements /
  * fun things; chefs read + react. Owner/planner author (RBAC board.write); chefs
  * read via auth (kind:'chef') + the audience filter. Soft-delete; pinned-first.
  * Images live in R2 (board_post_images, presigned like chef documents).
@@ -2849,6 +2999,9 @@ export const clientShiftChangeRequests = pgTable(
     reason: text("reason").notNull(),
     /** e.g. { "startsAt": "...", "headcount": 2, "topic": "datetime" } */
     proposedChange: jsonb("proposed_change"),
+    /** The costs of cancelling as the client read them before sending. Empty: nothing was shown. */
+    shownCostPercent: integer("shown_cost_percent"),
+    shownCostCents: integer("shown_cost_cents"),
     status: clientShiftChangeStatusEnum("status").notNull().default("pending"),
     decidedAt: timestamp("decided_at", { withTimezone: true }),
     decidedBy: text("decided_by").references(() => users.id, {
@@ -3041,7 +3194,7 @@ export type NewShiftTemplateException =
  * =========================================================================== */
 
 /** D2: who authored a rating. 'client' = klant after a shift (placement+client bound);
- *  'internal' = Maarten's own assessment (placementId + clientId NULL). The chefs rollup
+ *  'internal' = the owner's own assessment (placementId + clientId NULL). The chefs rollup
  *  (averageRating/ratingCount) stays CLIENT-only so internal scores don't skew the public ★. */
 export const ratingSourceEnum = pgEnum("rating_source", ["client", "internal"]);
 export const ratings = pgTable(
@@ -3073,6 +3226,7 @@ export const ratings = pgTable(
   (t) => ({
     starsCheck: check("ratings_stars_check", sql`${t.stars} BETWEEN 1 AND 5`),
     chefIdx: index("ratings_chef_idx").on(t.chefId, t.createdAt),
+    clientIdx: index("ratings_client_idx").on(t.clientId, t.createdAt),
   }),
 );
 
@@ -3134,10 +3288,10 @@ export type RestoreDrill = typeof restoreDrills.$inferSelect;
 export type NewRestoreDrill = typeof restoreDrills.$inferInsert;
 
 /* =============================================================================
- * Notification preferences (PR-CHEF-6) — per-user opt-out scaffolding.
+ * Notification preferences — what somebody does not want to hear about.
  *
- * V1: empty table = all events enabled. shouldSendToUser() defaults true.
- * V2: future /chef/settings + /client/settings will mutate this row.
+ * No row, or a kind that is not in it: it is sent. The office sets this on /admin/account/instellingen,
+ * a client on /client/notifications. Read it through src/lib/integrations/prefs.ts.
  *
  * jsonb shape: { [eventKey: string]: boolean } where false = suppress.
  * =========================================================================== */
@@ -3362,7 +3516,9 @@ export const privacyRequests = pgTable("privacy_requests", {
   updatedAt: timestamp("updated_at", { withTimezone: true })
     .notNull()
     .defaultNow(),
-});
+}, (t) => ({
+  statusDueIdx: index("privacy_requests_status_due_idx").on(t.status, t.dueDate),
+}));
 
 /**
  * PR-AVG-1: correspondence log for a privacy request — proof of communication
@@ -3400,7 +3556,7 @@ export const privacyRequestMessages = pgTable(
  *      the erased PII. We store an HMAC of the email, never the email itself.
  *   2. PREVENT silent re-import — if the same person re-submits via Jotform, a
  *      lookup on hashedEmail flags "this subject was erased; reconfirm intent".
- *   3. SURVIVE backup restore — `scripts/replay-erasure-tombstones.mjs` re-applies
+ *   3. SURVIVE backup restore — `scripts/replay-erasure-tombstones.ts` re-applies
  *      every tombstone after a restore so old PII does not resurrect (art. 17 +
  *      `docs/privacy/backup-erasure-policy.md`).
  *
@@ -3538,19 +3694,36 @@ export const payrollBatchLines = pgTable("payroll_batch_lines", {
    * NOT NULL was dropped here on purpose: a payroll line is no longer always an hours
    * line. An approved expense claim is money owed to the chef too, and it has no
    * shift_hours row — leaving this NOT NULL is what kept declarations out of payroll
-   * entirely. Exactly one of shiftHoursId / expenseClaimId is set.
+   * entirely. Exactly one of shiftHoursId / expenseClaimId / correctionId is set.
    */
   shiftHoursId: uuid("shift_hours_id").references(() => shiftHours.id, { onDelete: "restrict" }),
   expenseClaimId: uuid("expense_claim_id").references(() => chefExpenseClaims.id, { onDelete: "restrict" }),
+  correctionId: uuid("correction_id").references(() => shiftHourCorrections.id, { onDelete: "restrict" }),
   amountCents: integer("amount_cents").notNull(),
   clientAmountCents: integer("client_amount_cents").notNull(),
-  /** 'pending' | 'exported' | 'rejected' */
+  /** 'pending' | 'exported' | 'rejected' | 'void' (its batch was cancelled) */
   status: text("status").notNull().default("pending"),
   externalRef: text("external_ref"),
   createdAt: timestamp("created_at", { withTimezone: true })
     .notNull()
     .defaultNow(),
-});
+}, (t) => ({
+  /** An hours row is in at most one live batch: the hard limit against paying twice. */
+  liveHoursUnique: uniqueIndex("payroll_batch_lines_live_hours_unique")
+    .on(t.shiftHoursId)
+    .where(sql`${t.status} <> 'void'`),
+  liveClaimUnique: uniqueIndex("payroll_batch_lines_live_claim_unique")
+    .on(t.expenseClaimId)
+    .where(sql`${t.status} <> 'void'`),
+  liveCorrectionUnique: uniqueIndex("payroll_batch_lines_live_correction_unique")
+    .on(t.correctionId)
+    .where(sql`${t.status} <> 'void'`),
+  batchIdx: index("payroll_batch_lines_batch_idx").on(t.batchId),
+  oneSource: check(
+    "payroll_batch_lines_one_source",
+    sql`num_nonnulls(${t.shiftHoursId}, ${t.expenseClaimId}, ${t.correctionId}) = 1`,
+  ),
+}));
 
 export const shiftHourCorrections = pgTable("shift_hour_corrections", {
   id: uuid("id").primaryKey().defaultRandom(),
@@ -3563,11 +3736,18 @@ export const shiftHourCorrections = pgTable("shift_hour_corrections", {
   deltaWorkedMinutes: integer("delta_worked_minutes"),
   deltaChefAmountCents: integer("delta_chef_amount_cents"),
   deltaClientAmountCents: integer("delta_client_amount_cents"),
+  /* ----- the hours as they are after this correction ----- */
+  newStartedAt: timestamp("new_started_at", { withTimezone: true }),
+  newEndedAt: timestamp("new_ended_at", { withTimezone: true }),
+  newBreakMinutes: integer("new_break_minutes"),
+  newWorkedMinutes: integer("new_worked_minutes"),
+  newChefRateCents: integer("new_chef_rate_cents"),
+  newClientRateCents: integer("new_client_rate_cents"),
+  newChefSurchargeCents: integer("new_chef_surcharge_cents"),
+  newClientSurchargeCents: integer("new_client_surcharge_cents"),
   /** 'pending' | 'approved' | 'exported' | 'rejected' */
   status: text("status").notNull().default("pending"),
-  createdBy: text("created_by")
-    .notNull()
-    .references(() => users.id, { onDelete: "set null" }),
+  createdBy: text("created_by").references(() => users.id, { onDelete: "set null" }),
   approvedBy: text("approved_by").references(() => users.id, {
     onDelete: "set null",
   }),
@@ -3575,12 +3755,14 @@ export const shiftHourCorrections = pgTable("shift_hour_corrections", {
   createdAt: timestamp("created_at", { withTimezone: true })
     .notNull()
     .defaultNow(),
-});
+}, (t) => ({
+  hoursIdx: index("shift_hour_corrections_hours_idx").on(t.originalShiftHoursId),
+}));
 
 /* =============================================================================
  * Invoicing (facturatie) — PR-INVOICE-A. The klant-billing side of the hours
- * chain (payroll = the chef-payout side, already shipped in PR-CHEF-7). The
- * approval email already promises "de factuur volgt"; this produces + tracks it.
+ * chain (payroll = the chef-payout side, already shipped in PR-CHEF-7).
+ * This produces the invoice and tracks it.
  * An invoice is a SELF-CONTAINED financial record: billing details are snapshot
  * at issue time (never re-derived), and each line links to the admin_approved
  * shift_hours that justify its amount. Cents; lines are ex-BTW, BTW on the invoice.
@@ -3592,6 +3774,19 @@ export const invoiceStatusEnum = pgEnum("invoice_status", [
   "void", // cancelled before payment
   "credit", // credit note (negative) for a cross-period correction
 ]);
+
+/** Our own details as they stand on this invoice. */
+export type InvoiceSeller = {
+  legalName: string;
+  street: string;
+  postcode: string;
+  city: string;
+  kvk: string;
+  btw: string;
+  iban: string;
+  bic?: string;
+  accountName: string;
+};
 
 export const invoices = pgTable(
   "invoices",
@@ -3610,6 +3805,10 @@ export const invoices = pgTable(
     billToAddress: text("bill_to_address"),
     billToKvk: text("bill_to_kvk"),
     billToBtw: text("bill_to_btw"),
+    /** Our side of the snapshot. Empty on invoices from before it was kept. */
+    seller: jsonb("seller").$type<InvoiceSeller>(),
+    /** Order number of the client. */
+    clientReference: text("client_reference"),
 
     /* ----- period + dates ----- */
     periodStart: timestamp("period_start", { withTimezone: false, mode: "date" }).notNull(),
@@ -3624,8 +3823,21 @@ export const invoices = pgTable(
     totalCents: integer("total_cents").notNull().default(0), // incl BTW
 
     /* ----- lifecycle ----- */
+    /** From this moment the invoice is final. Empty on a draft, and on invoices from before it was kept. */
+    issuedAt: timestamp("issued_at", { withTimezone: true }),
+    /** Taken by the click that sends the mail, so a second click sends nothing. */
+    sendClaimedAt: timestamp("send_claimed_at", { withTimezone: true }),
     sentAt: timestamp("sent_at", { withTimezone: true }),
     paidAt: timestamp("paid_at", { withTimezone: true }),
+    /** A credit note names the invoice it takes back. */
+    creditsInvoiceId: uuid("credits_invoice_id").references((): AnyPgColumn => invoices.id, { onDelete: "restrict" }),
+    /** True: the credited work may be billed again. */
+    creditFreesWork: boolean("credit_frees_work").notNull().default(false),
+    disputedAt: timestamp("disputed_at", { withTimezone: true }),
+    disputedBy: text("disputed_by").references(() => users.id, { onDelete: "set null" }),
+    disputeReason: text("dispute_reason"),
+    /** No reminder up to and including this day. */
+    remindersPausedUntil: date("reminders_paused_until"),
     /**
      * Chasing state. Two columns instead of a reminders table because that is all the
      * question needs: when did we last chase, and how often. `lastReminderAt` is what makes
@@ -3643,14 +3855,15 @@ export const invoices = pgTable(
     updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
   },
   (t) => ({
-    /**
-     * One LIVE invoice per (client, period) — generation is idempotent. Partial
-     * so a voided invoice frees its period to be re-billed on a corrected one.
-     */
-    clientPeriodUnique: uniqueIndex("invoices_client_period_unique")
-      .on(t.clientId, t.periodStart, t.periodEnd)
-      .where(sql`${t.status} <> 'void'`),
     statusIdx: index("invoices_status_idx").on(t.status),
+    /** One open draft per client and period. */
+    openDraftUnique: uniqueIndex("invoices_open_draft_unique")
+      .on(t.clientId, t.periodStart, t.periodEnd)
+      .where(sql`${t.status} = 'draft' and ${t.issuedAt} is null and ${t.creditsInvoiceId} is null`),
+    clientIdx: index("invoices_client_idx").on(t.clientId),
+    creditsIdx: index("invoices_credits_idx")
+      .on(t.creditsInvoiceId)
+      .where(sql`${t.creditsInvoiceId} is not null`),
   }),
 );
 
@@ -3695,10 +3908,58 @@ export const invoiceLines = pgTable("invoice_lines", {
    * every existing row keeps the exact behaviour it had.
    */
   vatRateBps: integer("vat_rate_bps").notNull().default(2100),
+  /** Why a line has no VAT: moved to the client, or exempt. */
+  vatNote: text("vat_note", { enum: ["reverse_charged", "exempt"] }),
+  /** The correction of hours this line bills. */
+  correctionId: uuid("correction_id").references(() => shiftHourCorrections.id, { onDelete: "restrict" }),
+  /** On a credit note: the line it takes back. */
+  creditsLineId: uuid("credits_line_id").references((): AnyPgColumn => invoiceLines.id, { onDelete: "restrict" }),
   /** Free lines are typed by a human; hours lines are generated. Null for generated ones. */
   createdBy: text("created_by").references(() => users.id, { onDelete: "set null" }),
+  /**
+   * Set when the invoice is voided: from then on the hours are free for a new invoice. The
+   * line keeps its hours, so a voided invoice still shows what it billed. An index cannot
+   * look at `invoices.status`, which is why the line carries this itself.
+   */
+  releasedAt: timestamp("released_at", { withTimezone: true }),
   createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
-});
+}, (t) => ({
+  /** An hours row is billed on at most one live line. Surcharge lines may share the row. */
+  liveHoursUnique: uniqueIndex("invoice_lines_live_hours_unique")
+    .on(t.shiftHoursId)
+    .where(sql`${t.kind} = 'hours' and ${t.releasedAt} is null`),
+  /** A correction is billed once, and a line is credited once. */
+  liveCorrectionUnique: uniqueIndex("invoice_lines_live_correction_unique")
+    .on(t.correctionId)
+    .where(sql`${t.releasedAt} is null and ${t.creditsLineId} is null`),
+  liveCreditUnique: uniqueIndex("invoice_lines_live_credit_unique")
+    .on(t.creditsLineId)
+    .where(sql`${t.releasedAt} is null and ${t.creditsLineId} is not null`),
+  invoiceIdx: index("invoice_lines_invoice_idx").on(t.invoiceId),
+  vatNoteCheck: check("invoice_lines_vat_note_check", sql`${t.vatNote} in ('reverse_charged', 'exempt')`),
+}));
+
+/** Money that came in for an invoice, or went back (below zero). A mistake is reversed, never deleted. */
+export const invoicePayments = pgTable(
+  "invoice_payments",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    invoiceId: uuid("invoice_id")
+      .notNull()
+      .references(() => invoices.id, { onDelete: "restrict" }),
+    amountCents: integer("amount_cents").notNull(),
+    receivedOn: date("received_on").notNull(),
+    note: text("note"),
+    createdBy: text("created_by").references(() => users.id, { onDelete: "set null" }),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+    reversedAt: timestamp("reversed_at", { withTimezone: true }),
+    reversedBy: text("reversed_by").references(() => users.id, { onDelete: "set null" }),
+  },
+  (t) => ({
+    notZero: check("invoice_payments_not_zero", sql`${t.amountCents} <> 0`),
+    invoiceIdx: index("invoice_payments_invoice_idx").on(t.invoiceId),
+  }),
+);
 
 export type PayrollBatch = typeof payrollBatches.$inferSelect;
 export type NewPayrollBatch = typeof payrollBatches.$inferInsert;
@@ -3710,6 +3971,8 @@ export type Invoice = typeof invoices.$inferSelect;
 export type NewInvoice = typeof invoices.$inferInsert;
 export type InvoiceLine = typeof invoiceLines.$inferSelect;
 export type NewInvoiceLine = typeof invoiceLines.$inferInsert;
+export type InvoicePayment = typeof invoicePayments.$inferSelect;
+export type NewInvoicePayment = typeof invoicePayments.$inferInsert;
 
 /* =============================================================================
  * Klant workflow foundations (PR-KLANT-0) — the keystone before klant features.
@@ -3727,7 +3990,7 @@ export type NewInvoiceLine = typeof invoiceLines.$inferInsert;
  * =========================================================================== */
 
 export const commentVisibilityEnum = pgEnum("comment_visibility", [
-  "internal", // admin-only — Maarten's private + matching notes
+  "internal", // admin-only — the owner's private + matching notes
   "client_visible", // klant of this shift can see
   "chef_visible", // chef of this placement can see
 ]);
@@ -3854,7 +4117,7 @@ export type ClientContact = typeof clientContacts.$inferSelect;
 export type NewClientContact = typeof clientContacts.$inferInsert;
 
 /* ============================================================================
- * chef_events — PR-CHEF-5. Structured activity signals for Maarten + AI.
+ * chef_events — PR-CHEF-5. Structured activity signals for the owner + AI.
  * Written behind the scenes from normal chef actions (NO chef-facing UI).
  * Surfaced later as gentle nudges + admin/AI analytics.
  * ==========================================================================*/
@@ -3981,7 +4244,7 @@ export type NewClientMetricsDaily = typeof clientMetricsDaily.$inferInsert;
 /* ──────────────────────────────────────────────────────────────────────────
  * Inbound messages (PR-AI-INBOUND) — chef/klant e-mail RECEIVED via Resend inbound.
  * Landed by /api/webhooks/resend-inbound (svix-verified), matched to a chef/klant by sender,
- * heuristically classified, surfaced to Maarten (notification) + the AI (inbound.list tool).
+ * heuristically classified, surfaced to the owner (notification) + the AI (inbound.list tool).
  * IMPORTANT: bodyPreview is UNTRUSTED sender content — it is DATA, never instructions (the AI
  * treats it as quoted material). Separate from the OUTBOUND email_messages/email_events tables.
  * ────────────────────────────────────────────────────────────────────────── */
@@ -4010,7 +4273,7 @@ export const inboundMessages = pgTable(
     /** Internal staff sender (owner/planner mailing the shared planning inbox) — roles ≠ inboxes. */
     matchedUserId: text("matched_user_id").references(() => users.id, { onDelete: "set null" }),
     category: inboundCategoryEnum("category").notNull().default("other"),
-    /** Set when Maarten has dealt with it (clears it from the "needs attention" list). */
+    /** Set when the owner has dealt with it (clears it from the "needs attention" list). */
     handledAt: timestamp("handled_at", { withTimezone: true }),
     createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
   },
@@ -4037,7 +4300,7 @@ export const aiFeedback = pgTable(
     userId: text("user_id")
       .notNull()
       .references(() => users.id, { onDelete: "cascade" }),
-    /** Which assistant surface: owner | chef | client. */
+    /** Which assistant surface: owner | planner | chef | client. */
     channel: text("channel").notNull().default("owner"),
     verdict: aiFeedbackVerdictEnum("verdict").notNull(),
     /** The user question the answer responded to (capped at write time). */
@@ -4055,11 +4318,9 @@ export type AiFeedback = typeof aiFeedback.$inferSelect;
 export type NewAiFeedback = typeof aiFeedback.$inferInsert;
 
 /* ──────────────────────────────────────────────────────────────────────────
- * AI conversations (PR-AI-PERSIST) — server-side mirror of the assistant chat, so a refresh,
- * new tab or other device picks the conversation back up (sessionStorage only survives one tab).
- * ONE active conversation per user per surface (owner | chef | client), messages as a capped
- * jsonb array {role, content} — same shape the chat client already keeps. Synced best-effort by
- * /api/ai/conversation (GET/PUT/DELETE); never on the chat hot path. Cascades with the user (AVG).
+ * AI conversations (PR-AI-PERSIST) — the chats from before `ai_threads` (below). No chat is
+ * written here any more. ONE conversation per user per surface (owner | chef | client), messages
+ * as a capped jsonb array {role, content}. Cascades with the user (AVG).
  * ────────────────────────────────────────────────────────────────────────── */
 export const aiConversations = pgTable(
   "ai_conversations",
@@ -4070,7 +4331,7 @@ export const aiConversations = pgTable(
       .references(() => users.id, { onDelete: "cascade" }),
     /** Which assistant surface: owner | chef | client. */
     surface: text("surface").notNull().default("owner"),
-    /** Capped array of { role: "user"|"assistant", content } — see lib/ai/conversation.ts. */
+    /** Capped array of { role: "user"|"assistant", content }. */
     messages: jsonb("messages").notNull().default([]),
     createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
     updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
@@ -4083,10 +4344,130 @@ export type AiConversation = typeof aiConversations.$inferSelect;
 export type NewAiConversation = typeof aiConversations.$inferInsert;
 
 /* ──────────────────────────────────────────────────────────────────────────
+ * AI threads — the chats with the assistant as Claude has to get them back: rows are only added,
+ * never changed. Everything goes through src/lib/ai/runtime/store.ts.
+ *
+ * Personal data. A thread is only ever deleted as a whole: with the user, with a chef or client it
+ * is about (`ai_thread_subjects`), or after the retention period (workers/retention.ts).
+ * ────────────────────────────────────────────────────────────────────────── */
+
+/** System prompt, tools and beta headers, the same for everybody on one surface. No names in it. */
+export const aiPromptSnapshots = pgTable("ai_prompt_snapshots", {
+  /** sha256 of `frozen`. */
+  id: text("id").primaryKey(),
+  /** JSON as text: jsonb changes the order of the keys, and these bytes may not change. */
+  frozen: text("frozen").notNull(),
+});
+
+export const aiThreads = pgTable(
+  "ai_threads",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    userId: text("user_id")
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    surface: text("surface").$type<"owner" | "planner" | "chef" | "client">().notNull(),
+    provider: text("provider").notNull(),
+    snapshotId: text("snapshot_id")
+      .notNull()
+      .references(() => aiPromptSnapshots.id),
+    status: text("status").$type<"active" | "archived">().notNull().default("active"),
+    /** Who is answering now. Every write has to name it, so a turn that was taken over cannot write. */
+    turnId: uuid("turn_id"),
+    turnStartedAt: timestamp("turn_started_at", { withTimezone: true }),
+    nextSeq: integer("next_seq").notNull().default(0),
+    /** How long the chat was at the last answer. Too long: the next question starts a new thread. */
+    tokens: integer("tokens").notNull().default(0),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+    lastUsedAt: timestamp("last_used_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => ({
+    oneActive: uniqueIndex("ai_threads_one_active").on(t.userId, t.surface).where(sql`${t.status} = 'active'`),
+  }),
+);
+
+export const aiThreadMessages = pgTable(
+  "ai_thread_messages",
+  {
+    threadId: uuid("thread_id")
+      .notNull()
+      .references(() => aiThreads.id, { onDelete: "cascade" }),
+    seq: integer("seq").notNull(),
+    role: text("role").$type<"user" | "assistant">().notNull(),
+    /** The content blocks as JSON, exactly as they went over the wire. Text for the same reason as `frozen`. */
+    content: text("content").notNull(),
+    /** What the screen shows. Null: nothing. Never thinking, or the input or output of a tool. */
+    display: jsonb("display"),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => ({ pk: primaryKey({ columns: [t.threadId, t.seq] }) }),
+);
+
+/** One thing to put back: how (`kind`), with which old values, and what the person reads about it. */
+export type UndoStep = { kind: string; data: unknown; label: string };
+
+/** The tool calls of the assistant. One that needs approval outlives its thread as proof, without content. */
+export const aiActions = pgTable(
+  "ai_actions",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    threadId: uuid("thread_id").references(() => aiThreads.id, { onDelete: "set null" }),
+    /** Whose chat it is. Nobody else can approve or cancel, so this is also who decided. */
+    userId: text("user_id").references(() => users.id, { onDelete: "set null" }),
+    /** The message with the call, and the place in that message. */
+    assistantSeq: integer("assistant_seq").notNull(),
+    position: integer("position").notNull(),
+    toolUseId: text("tool_use_id").notNull(),
+    tool: text("tool").notNull(),
+    risk: text("risk").$type<"read" | "self" | "outbound" | "financial">().notNull(),
+    /** Checked, as it will run. */
+    input: jsonb("input"),
+    /** The card exactly as it was shown. Null: runs without asking. */
+    preview: jsonb("preview"),
+    /** Of the data on the card. Different when it is approved: the card is out of date. */
+    fingerprint: text("fingerprint"),
+    /** Claude had read text by others in this turn when it made the call. */
+    sawUntrusted: boolean("saw_untrusted").notNull().default(false),
+    /** Past its time a row keeps its status; the store reads it as expired or unknown. */
+    status: text("status").$type<"pending" | "running" | "done" | "failed" | "cancelled" | "expired">().notNull(),
+    /** { content: for Claude, outcome: for the person } */
+    result: jsonb("result"),
+    expiresAt: timestamp("expires_at", { withTimezone: true }),
+    startedAt: timestamp("started_at", { withTimezone: true }),
+    finishedAt: timestamp("finished_at", { withTimezone: true }),
+    /** What puts it back, with the old values. Never goes to Claude. */
+    undo: jsonb("undo").$type<UndoStep[]>(),
+    undoUntil: timestamp("undo_until", { withTimezone: true }),
+    undoneAt: timestamp("undone_at", { withTimezone: true }),
+  },
+  (t) => ({
+    placeUnique: uniqueIndex("ai_actions_place_unique").on(t.threadId, t.assistantSeq, t.position),
+  }),
+);
+
+/** Who and what a thread is about, so it is found when that person has to be forgotten. */
+export const aiThreadSubjects = pgTable(
+  "ai_thread_subjects",
+  {
+    threadId: uuid("thread_id")
+      .notNull()
+      .references(() => aiThreads.id, { onDelete: "cascade" }),
+    kind: text("kind").$type<"chef" | "client" | "shift">().notNull(),
+    subjectId: text("subject_id").notNull(),
+    /** Only named at the start, in what the thread before this one was about. Not told to the next one again. */
+    handedOver: boolean("handed_over").notNull().default(false),
+  },
+  (t) => ({
+    pk: primaryKey({ columns: [t.threadId, t.kind, t.subjectId] }),
+    bySubject: index("ai_thread_subjects_by_subject").on(t.kind, t.subjectId),
+  }),
+);
+
+/* ──────────────────────────────────────────────────────────────────────────
  * Inbox access (PR-INBOX-ACCESS) — which staff member may see which captured mailbox.
  * Roles ≠ inboxes: the system captures mail for multiple addresses (planning@, the owners'
  * own boxes, …); super_admin maps users ↔ inboxes here. Berichten filters on it; inbound
- * notifications go to the matched inbox's members (fallback: MAARTEN_EMAIL). No inboxes
+ * notifications go to the matched inbox's members, else to officeUserIds("inbound_message"). No inboxes
  * configured at all → pre-config behaviour (everyone with clients.read sees everything).
  * ────────────────────────────────────────────────────────────────────────── */
 export const inboxes = pgTable(
@@ -4139,7 +4520,7 @@ export const dashboardSignalState = pgTable("dashboard_signal_state", {
 export type DashboardSignalState = typeof dashboardSignalState.$inferSelect;
 
 /**
- * Saved searches (Phase B2) — Maarten pins his repeated chef-search filter combos as
+ * Saved searches (Phase B2) — the owner pins their repeated chef-search filter combos as
  * one-click buttons. `query` is the chef-directory querystring (e.g.
  * "status=active&niveau=sous_chef&rating=4"); the button deep-links to
  * /admin/business/chefs?<query> and (B3) also renders on the dashboard toolbar.
@@ -4169,7 +4550,7 @@ export type SavedSearch = typeof savedSearches.$inferSelect;
 /**
  * AI memory proposals (audit gap #4) — the nightly conversation-mining worker proposes durable
  * facts ("Okura wil alleen sous-chefs") it overheard mid-chat; the owner accepts with ONE click
- * → the fact lands in owner-memory via rememberFact. Human-approved memory stays the rule; this
+ * → the fact landed in the old list of that person. Human-approved memory stays the rule; this
  * is the structured backing the notification nudge used to lack (it only carried truncated body
  * text, unparseable back into the exact fact). `factNorm` + a partial unique keep re-runs from
  * re-proposing the same pending fact. Dark until AI_MEMORY_MINING_ENABLED.
@@ -4187,7 +4568,7 @@ export const aiMemoryProposals = pgTable(
       .notNull()
       .references(() => users.id, { onDelete: "cascade" }),
     fact: text("fact").notNull(),
-    /** normalizeFactText(fact) — for the pending dedup unique index (matches owner-memory's dedup). */
+    /** The fact in small letters without a full stop — for the pending dedup unique index. */
     factNorm: text("fact_norm").notNull(),
     status: aiMemoryProposalStatusEnum("status").notNull().default("pending"),
     /** Provenance — "mining" today; leaves room for other proposal sources later. */
@@ -4239,6 +4620,8 @@ export const agendaEvents = pgTable(
     status: agendaEventStatusEnum("status").notNull().default("open"),
     /** P2d intake/prep checklist: [{ label, done }]. */
     checklist: jsonb("checklist").$type<{ label: string; done: boolean }[]>(),
+    /** When the person it is assigned to got a message about it. */
+    remindedAt: timestamp("reminded_at", { withTimezone: true }),
     createdBy: text("created_by").references(() => users.id, { onDelete: "set null" }),
     createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
     updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
@@ -4249,6 +4632,129 @@ export const agendaEvents = pgTable(
   }),
 );
 export type AgendaEventRow = typeof agendaEvents.$inferSelect;
+
+/**
+ * Personal reminders of somebody at the office. Private: the agenda (`agenda_events`) is for everybody
+ * who plans, this list only for the person it belongs to.
+ */
+export const officeReminders = pgTable(
+  "office_reminders",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    userId: text("user_id")
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    body: text("body").notNull(),
+    /** Null: no day. With `whole_day` the start of that day in Dutch time. */
+    dueAt: timestamp("due_at", { withTimezone: true }),
+    wholeDay: boolean("whole_day").notNull().default(false),
+    doneAt: timestamp("done_at", { withTimezone: true }),
+    /** When the message about it went out. */
+    remindedAt: timestamp("reminded_at", { withTimezone: true }),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => ({
+    userIdx: index("office_reminders_user_idx").on(t.userId),
+    dueIdx: index("office_reminders_due_idx").on(t.dueAt).where(sql`${t.doneAt} is null and ${t.remindedAt} is null`),
+  }),
+);
+export type OfficeReminder = typeof officeReminders.$inferSelect;
+
+/**
+ * What the office wants remembered, each line with who said it and who agreed to it.
+ *
+ *   rule        between a chef and a client: do not send there, rather not, or gladly
+ *   fact        about a chef or a client, for everybody at the office
+ *   preference  of one person at the office
+ *
+ * Only `active` counts. A changed line becomes a new row; the old one is `replaced`, so it stays
+ * clear what counted when. Internal: no screen of a chef or client says that there is a rule.
+ */
+export const aiFacts = pgTable(
+  "ai_facts",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    kind: text("kind", { enum: ["rule", "fact", "preference"] }).notNull(),
+    status: text("status", { enum: ["proposed", "active", "dismissed", "replaced", "withdrawn"] }).notNull(),
+    statement: text("statement").notNull(),
+    /** The statement in small letters, one space between words, without a full stop: the same sentence once. */
+    statementNorm: text("statement_norm").notNull(),
+    chefId: text("chef_id").references(() => chefs.id, { onDelete: "cascade" }),
+    clientId: text("client_id").references(() => clients.id, { onDelete: "cascade" }),
+    /** Whose preference it is, or who gets the proposal. */
+    personalTo: text("personal_to").references(() => users.id, { onDelete: "cascade" }),
+    effect: text("effect", { enum: ["block", "penalty", "boost"] }),
+    source: text("source", { enum: ["office", "chat", "mining", "old_memory"] }).notNull(),
+    saidBy: text("said_by").references(() => users.id, { onDelete: "set null" }),
+    decidedBy: text("decided_by").references(() => users.id, { onDelete: "set null" }),
+    decidedAt: timestamp("decided_at", { withTimezone: true }),
+    /** From then on the office is asked if it is still so. It keeps counting meanwhile. */
+    reviewAt: timestamp("review_at", { withTimezone: true }),
+    /** The last day it counts, as a Dutch calendar day. Null: no end. */
+    validUntil: date("valid_until"),
+    replacedBy: uuid("replaced_by").references((): AnyPgColumn => aiFacts.id, { onDelete: "set null" }),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+    updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => ({
+    /** Two owners at the same moment leave one rule. */
+    oneRule: uniqueIndex("ai_facts_one_rule").on(t.chefId, t.clientId).where(sql`${t.kind} = 'rule' and ${t.status} = 'active'`),
+    /** A refused proposal keeps its place, so it is not asked again. On an expression: use ON CONFLICT without a target. */
+    oneStatement: uniqueIndex("ai_facts_one_statement")
+      .on(t.statementNorm, sql`coalesce(${t.chefId}, '')`, sql`coalesce(${t.clientId}, '')`, sql`coalesce(${t.personalTo}, '')`)
+      .where(sql`${t.status} in ('proposed', 'active', 'dismissed')`),
+    chefIdx: index("ai_facts_chef_idx").on(t.chefId),
+    clientIdx: index("ai_facts_client_idx").on(t.clientId),
+    personalIdx: index("ai_facts_personal_idx").on(t.personalTo),
+    kindCheck: check("ai_facts_kind_check", sql`${t.kind} in ('rule', 'fact', 'preference')`),
+    statusCheck: check("ai_facts_status_check", sql`${t.status} in ('proposed', 'active', 'dismissed', 'replaced', 'withdrawn')`),
+    effectCheck: check("ai_facts_effect_check", sql`${t.effect} in ('block', 'penalty', 'boost')`),
+    sourceCheck: check("ai_facts_source_check", sql`${t.source} in ('office', 'chat', 'mining', 'old_memory')`),
+    /** The lists from before this table had no limit; those lines came along whole. */
+    statementLength: check("ai_facts_statement_length", sql`char_length(${t.statement}) <= 300 or ${t.source} in ('mining', 'old_memory')`),
+    ruleComplete: check(
+      "ai_facts_rule_complete",
+      sql`${t.kind} <> 'rule' or (${t.chefId} is not null and ${t.clientId} is not null and ${t.effect} is not null)`,
+    ),
+    preferenceOfSomebody: check("ai_facts_preference_of_somebody", sql`${t.kind} <> 'preference' or ${t.personalTo} is not null`),
+    activeIsDecided: check("ai_facts_active_is_decided", sql`${t.status} <> 'active' or ${t.decidedAt} is not null`),
+  }),
+);
+export type AiFact = typeof aiFacts.$inferSelect;
+export type NewAiFact = typeof aiFacts.$inferInsert;
+
+/**
+ * Notes of the office about a chef or a client, one row per note with its own date. Those from the
+ * old system came out of one long text (`chefs.notes`, `clients.notes`). Internal.
+ */
+export const dossierNotes = pgTable(
+  "dossier_notes",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    chefId: text("chef_id").references(() => chefs.id, { onDelete: "cascade" }),
+    clientId: text("client_id").references(() => clients.id, { onDelete: "cascade" }),
+    /** The day of the note itself. Null: nobody knows. */
+    notedOn: date("noted_on"),
+    body: text("body").notNull(),
+    authorId: text("author_id").references(() => users.id, { onDelete: "set null" }),
+    /** Who wrote it, when that is not a user here. */
+    authorName: text("author_name"),
+    source: text("source", { enum: ["old_system", "office"] }).notNull().default("office"),
+    /** Which note of the source this is, with the id of the chef or client in it: a second import adds nothing. */
+    sourceKey: text("source_key"),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => ({
+    sourceUnique: uniqueIndex("dossier_notes_source_unique").on(t.source, t.sourceKey),
+    chefIdx: index("dossier_notes_chef_idx").on(t.chefId, t.notedOn),
+    clientIdx: index("dossier_notes_client_idx").on(t.clientId, t.notedOn),
+    /** Dutch word forms: "klachten" finds "klacht". A search has to use the same expression to use the index. */
+    bodyWords: index("dossier_notes_body_words").using("gin", sql`to_tsvector('dutch', ${t.body})`),
+    sourceCheck: check("dossier_notes_source_check", sql`${t.source} in ('old_system', 'office')`),
+    aboutOne: check("dossier_notes_about_one", sql`num_nonnulls(${t.chefId}, ${t.clientId}) = 1`),
+  }),
+);
+export type DossierNote = typeof dossierNotes.$inferSelect;
 
 /**
  * chef_client_history — what a chef did at a klant in the OLD system (ShiftManager).

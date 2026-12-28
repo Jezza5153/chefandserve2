@@ -5,7 +5,7 @@ import { useState } from "react";
 /**
  * Operations command bar (DASH-5b) — "Wat wil je oplossen?". A light intent router:
  * the typed question is handed to the floating assistant via the same `cs-ai:ask`
- * event the quick-ask chips use (AssistantWidget opens, AssistantChat prefills), so
+ * event the quick-ask chips use, and sent at once: the person typed it and pressed the button. So
  * the AI resolves "vul Hotel X morgen" / "wie is beschikbaar vandaag?" into a real
  * answer + confirm-gated action. Rendered only when the assistant is available, so
  * it's never a dead control.
@@ -17,7 +17,7 @@ export function CommandBar() {
     e.preventDefault();
     const prompt = q.trim();
     if (!prompt) return;
-    window.dispatchEvent(new CustomEvent("cs-ai:ask", { detail: { prompt } }));
+    window.dispatchEvent(new CustomEvent("cs-ai:ask", { detail: { prompt, send: true } }));
     setQ("");
   };
 
@@ -31,7 +31,7 @@ export function CommandBar() {
         onChange={(e) => setQ(e.target.value)}
         placeholder="Wat wil je oplossen? Bijv. ‘vul Hotel X morgen’ of ‘wie is beschikbaar vandaag?’"
         aria-label="Wat wil je oplossen?"
-        className="min-w-0 flex-1 bg-transparent text-sm text-ink-900 placeholder-ink-400 focus:outline-none"
+        className="min-w-0 flex-1 bg-transparent text-base text-ink-900 placeholder-ink-600 focus:outline-none sm:text-sm"
       />
       <button
         type="submit"

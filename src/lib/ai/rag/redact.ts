@@ -1,8 +1,7 @@
 /**
- * PII redaction for RAG ingestion — AVG/load-bearing. Runs at INDEX time so embeddings
- * never carry PII (docs/ai/rag-ingestion-contract.md §Redaction). Every pattern is unit-
- * tested in scripts/smoke-ai-rag.mts (a pre-flight requirement). Bump REDACTION_VERSION
- * when a pattern is tightened → forces a full reindex.
+ * Takes personal details out of a text before the assistant reads it: mail address, phone number, IBAN,
+ * btw and card number, BSN, date of birth and postcode. Used for the search in notes, the dossiers,
+ * messages and CVs. Raise REDACTION_VERSION with a new pattern: CVs are then read again.
  *
  * Order matters: the most specific patterns (IBAN, 16-digit card) run before the looser
  * digit-run patterns (BSN = any 9 digits) so a card/IBAN isn't mis-split.
@@ -42,14 +41,4 @@ export function redact(input: string): RedactionResult {
     });
   }
   return { text, redactedCount };
-}
-
-/**
- * True when >30% of whitespace-tokens were redacted — the chunk is too PII-dense to be
- * intelligible, so the indexer SKIPS it (emits `ai.index_skipped_pii_dense`).
- */
-export function isPiiDense(original: string, result: RedactionResult): boolean {
-  const tokens = original.trim().split(/\s+/).filter(Boolean).length;
-  if (tokens === 0) return false;
-  return result.redactedCount / tokens > 0.3;
 }

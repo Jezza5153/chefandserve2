@@ -1,6 +1,8 @@
 import { Heading, Link, Section, Text } from "@react-email/components";
 import * as React from "react";
 
+import { formatShiftDay } from "@/lib/hours-labels";
+
 import { EmailLayout, styles } from "./_layout";
 
 /**
@@ -15,15 +17,11 @@ export function HoursReminderKlantEmail({
 }: {
   recipientName: string;
   chefName: string;
-  shiftDate: string;
+  shiftDate: Date | string;
   signUrl: string;
 }): React.ReactElement {
   const firstName = recipientName.split(" ")[0] || "daar";
-  const dateLabel = new Date(shiftDate).toLocaleDateString("nl-NL", {
-    weekday: "long",
-    day: "numeric",
-    month: "long",
-  });
+  const dateLabel = formatShiftDay(shiftDate);
 
   return (
     <EmailLayout

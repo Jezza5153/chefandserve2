@@ -80,11 +80,3 @@ export type FormDTO = {
  * here — they're uploaded out-of-band and referenced by their chef_documents id.
  */
 export type FormSubmitValue = string | string[] | boolean | number | null;
-
-/** Hydrated current value for resume / masked display in the renderer. */
-export type FieldValueDTO =
-  | { kind: "scalar"; value: string | number | boolean | null }
-  | { kind: "multi"; value: string[] }
-  // encrypted PII: never send plaintext to the client, only "filled" + a hint
-  | { kind: "masked"; filled: boolean; hint: string | null }
-  | { kind: "file"; documentId: string | null; filename: string | null; status: string | null };

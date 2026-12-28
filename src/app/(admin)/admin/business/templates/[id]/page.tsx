@@ -7,13 +7,17 @@
  * pause + recreate keeps "edits never rewrite existing shifts" simple.
  */
 
-import { and, asc, count, eq, gte } from "drizzle-orm";
+import { and, asc, count, eq, gte, ne, notExists } from "drizzle-orm";
+import { alias } from "drizzle-orm/pg-core";
 import Link from "next/link";
 import { notFound, redirect } from "next/navigation";
 
+import { AnswerNote } from "../../AnswerNote";
+import { TEMPLATE_ANSWERS } from "../../answers";
 import { ExceptionsManager } from "./ExceptionsManager";
 import { db } from "@/lib/db/client";
 import { recordAuditFromRequest } from "@/lib/audit";
+import { parseDutchDateTime } from "@/lib/dutch-time";
 import {
   clients,
   shiftTemplateExceptions,
@@ -27,17 +31,24 @@ import {
   previewDates,
 } from "@/lib/shift-template-format";
 import { formatShiftRole } from "@/lib/labels";
+import { eur } from "@/lib/money";
 import { requirePermission } from "@/lib/permissions";
+import { answerUrl, shownAnswer } from "@/lib/portal-answers";
 
 export const metadata = { title: "Template" };
 export const dynamic = "force-dynamic";
+
+const templateUrl = (id: string, code: keyof typeof TEMPLATE_ANSWERS) =>
+  answerUrl(`/admin/business/templates/${id}`, TEMPLATE_ANSWERS, code);
+
+const hourly = (cents: number | null) => (cents ? `${eur(cents)} per uur` : "niet ingevuld");
 
 export default async function TemplateDetailPage({
   params,
   searchParams,
 }: {
   params: Promise<{ id: string }>;
-  searchParams: Promise<{ ok?: string }>;
+  searchParams: Promise<{ ok?: string; err?: string }>;
 }) {
   await requirePermission("templates", "write");
   const { id } = await params;
@@ -70,11 +81,13 @@ export default async function TemplateDetailPage({
     const session = await requirePermission("templates", "write");
     const date = String(formData.get("date") ?? "");
     const reason = String(formData.get("reason") ?? "").trim() || null;
-    if (!date) redirect(`/admin/business/templates/${id}`);
-    await db
+    if (!parseDutchDateTime(date, "12:00")) redirect(templateUrl(id, "exception-no-date"));
+    const added = await db
       .insert(shiftTemplateExceptions)
       .values({ templateId: id, date, reason, createdBy: session.user.id })
-      .onConflictDoNothing();
+      .onConflictDoNothing()
+      .returning({ id: shiftTemplateExceptions.id });
+    if (added.length === 0) redirect(templateUrl(id, "exception-exists"));
     await recordAuditFromRequest({
       userId: session.user.id,
       action: "shift_templates.exception_added",
@@ -82,17 +95,18 @@ export default async function TemplateDetailPage({
       resourceId: id,
       after: { date, reason },
     });
-    redirect(`/admin/business/templates/${id}?ok=exception-added`);
+    redirect(templateUrl(id, "exception-added"));
   }
 
   async function removeException(formData: FormData) {
     "use server";
     const session = await requirePermission("templates", "write");
     const exceptionId = String(formData.get("exceptionId") ?? "");
-    if (!exceptionId) redirect(`/admin/business/templates/${id}`);
-    await db
+    const removed = await db
       .delete(shiftTemplateExceptions)
-      .where(eq(shiftTemplateExceptions.id, exceptionId));
+      .where(and(eq(shiftTemplateExceptions.id, exceptionId), eq(shiftTemplateExceptions.templateId, id)))
+      .returning({ id: shiftTemplateExceptions.id });
+    if (removed.length === 0) redirect(templateUrl(id, "exception-gone"));
     await recordAuditFromRequest({
       userId: session.user.id,
       action: "shift_templates.exception_removed",
@@ -100,29 +114,50 @@ export default async function TemplateDetailPage({
       resourceId: id,
       after: { exceptionId },
     });
-    redirect(`/admin/business/templates/${id}?ok=exception-removed`);
+    redirect(templateUrl(id, "exception-removed"));
   }
 
+  // What the button says, so a second click never turns it back.
+  const next = !t.active;
   async function toggleActive() {
     "use server";
     const session = await requirePermission("templates", "write");
-    const [cur] = await db
-      .select({ active: shiftTemplates.active })
-      .from(shiftTemplates)
-      .where(eq(shiftTemplates.id, id))
-      .limit(1);
-    const next = !cur?.active;
-    await db
+    // Two active templates for the same client, day, time and role would make every shift twice.
+    const twin = alias(shiftTemplates, "twin");
+    const changed = await db
       .update(shiftTemplates)
       .set({ active: next, updatedAt: new Date() })
-      .where(eq(shiftTemplates.id, id));
+      .where(
+        and(
+          eq(shiftTemplates.id, id),
+          next
+            ? notExists(
+                db
+                  .select({ id: twin.id })
+                  .from(twin)
+                  .where(
+                    and(
+                      ne(twin.id, id),
+                      eq(twin.active, true),
+                      eq(twin.clientId, shiftTemplates.clientId),
+                      eq(twin.dayOfWeek, shiftTemplates.dayOfWeek),
+                      eq(twin.startsAtTime, shiftTemplates.startsAtTime),
+                      eq(twin.roleNeeded, shiftTemplates.roleNeeded),
+                    ),
+                  ),
+              )
+            : undefined,
+        ),
+      )
+      .returning({ id: shiftTemplates.id });
+    if (changed.length === 0) redirect(templateUrl(id, "twin-active"));
     await recordAuditFromRequest({
       userId: session.user.id,
       action: next ? "shift_templates.activated" : "shift_templates.paused",
       resource: "shift_templates",
       resourceId: id,
     });
-    redirect(`/admin/business/templates/${id}?ok=${next ? "activated" : "paused"}`);
+    redirect(templateUrl(id, next ? "activated" : "paused"));
   }
 
   const exceptionSet = new Set(exceptions.map((e) => e.date));
@@ -149,12 +184,11 @@ export default async function TemplateDetailPage({
         })}{" "}
         · {formatShiftRole(t.roleNeeded)} · {t.headcount} chef{t.headcount === 1 ? "" : "s"}
       </p>
+      <p className="mt-1 text-sm text-ink-700">
+        Klant-tarief: {hourly(t.clientRateCents)} · Chef-tarief: {hourly(t.chefRateCents)}
+      </p>
 
-      {sp.ok ? (
-        <p className="mt-4 rounded border border-emerald-200 bg-emerald-50 px-4 py-2 text-sm text-emerald-800">
-          ✓ Bijgewerkt.
-        </p>
-      ) : null}
+      <AnswerNote answer={shownAnswer(TEMPLATE_ANSWERS, sp)} />
 
       <div className="mt-4 flex flex-wrap items-center gap-3">
         <span

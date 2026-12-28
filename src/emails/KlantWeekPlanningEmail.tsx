@@ -5,15 +5,15 @@ import { EmailLayout, styles } from "./_layout";
 
 /**
  * Weekly digest sent to a klant when the planner PUBLISHES a week (PR-PLANBORD-2).
- * ONE mail listing the week's shifts with the proposed chef + a phone number "voor
- * het geval dat", plus a .ics attachment for their calendar. AVG: only the
- * positive, klant-safe fields — never internal notes.
+ * ONE mail listing the week's shifts with the proposed chef, plus a .ics attachment for
+ * their calendar. Nobody said yes yet, so it says "voorgesteld", and it names the number
+ * of the office and never the one of a chef. AVG: only the positive, klant-safe fields —
+ * never internal notes.
  */
 export type KlantWeekShift = {
   when: string;
   role: string;
   chefName: string;
-  chefPhone?: string | null;
 };
 
 export function KlantWeekPlanningEmail({
@@ -21,24 +21,26 @@ export function KlantWeekPlanningEmail({
   companyName,
   weekLabel,
   shifts,
+  officePhone,
   hubUrl,
 }: {
   contactName?: string | null;
   companyName: string;
   weekLabel: string;
   shifts: KlantWeekShift[];
+  officePhone?: string | null;
   hubUrl: string;
 }) {
   const n = shifts.length;
   return (
-    <EmailLayout preview={`Jullie planning — ${weekLabel} (${n} ${n === 1 ? "dienst" : "diensten"})`}>
+    <EmailLayout preview={`Voorgestelde chefs voor ${weekLabel} (${n})`}>
       <Heading as="h1" style={styles.h1}>
-        Jullie weekplanning staat klaar
+        Voorgestelde chefs voor {weekLabel}
       </Heading>
       <Text style={styles.lead}>Hallo {contactName ?? companyName},</Text>
       <Text style={styles.para}>
-        De planning voor {companyName} in {weekLabel} staat klaar. Hieronder
-        ziet u de diensten met de gekoppelde chef en het telefoonnummer.
+        Hieronder ziet u welke chefs wij {companyName} voorstellen. Dit staat nog
+        niet vast: zodra een chef bevestigd is, krijgt u daar bericht van.
       </Text>
       <Text style={styles.para}>
         De agenda-bijlage zit ook bij deze mail. Check het portaal voor de
@@ -55,8 +57,7 @@ export function KlantWeekPlanningEmail({
             <span style={styles.detailLabel}>Rol</span> {s.role}
           </Text>
           <Text style={styles.detailRow}>
-            <span style={styles.detailLabel}>Chef</span> {s.chefName}
-            {s.chefPhone ? ` · ${s.chefPhone}` : ""}
+            <span style={styles.detailLabel}>Voorgesteld</span> {s.chefName}
           </Text>
         </Section>
       ))}
@@ -67,8 +68,9 @@ export function KlantWeekPlanningEmail({
         </Link>
       </Section>
       <Text style={styles.small}>
-        De bijlage (.ics) zet de planning in jullie agenda. Vragen of een wijziging nodig?
-        Reageer op deze mail of bel het kantoor.
+        De bijlage (.ics) zet de voorgestelde diensten in uw agenda. Een vraag of een wijziging, of
+        moet u een chef bereiken? Reageer op deze mail of bel ons kantoor
+        {officePhone ? ` op ${officePhone}` : ""}.
       </Text>
     </EmailLayout>
   );

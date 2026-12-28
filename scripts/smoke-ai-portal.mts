@@ -7,6 +7,7 @@
  * vector). Live (needs DB): build an actor for a REAL chef/klant and run each tool through the
  * executor; the read-model keys off the actor subject, so results are that tenant's own data.
  */
+import "./lib/test-db.mjs";
 import { config } from "dotenv";
 config({ path: ".env.local" });
 

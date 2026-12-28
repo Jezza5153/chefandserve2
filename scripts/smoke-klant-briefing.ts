@@ -1,13 +1,15 @@
 /**
  * Smoke for the klant briefing (src/lib/domain/klant-briefing.ts).
  *
- *   scripts/with-prod-env.sh scripts/smoke-klant-briefing.ts
+ *   npx tsx --env-file=.env.local scripts/smoke-klant-briefing.ts
  *
  * The leak asserts are why this exists. The extractor reads the owner's internal notes —
  * which quote conflicts, name other klanten and record rates — and offers lines for
  * promotion to a CHEF-VISIBLE field. A rate that slips through is one click from a chef's
  * screen, so lines mentioning money, blacklists or conflicts must never be offered at all.
  */
+import "./lib/test-db.mjs";
+
 export {};
 
 let ok = 0;
@@ -18,10 +20,11 @@ const check = (naam: string, voorwaarde: boolean, detail = "") => {
 };
 
 async function main() {
-  const { voorstellenUitNotities, briefingRegels, heeftBriefing, setKlantBriefingVeld, getKlantBriefing } =
+  const { aankomstAangepast, voorstellenUitNotities, getKlantBriefing } =
     await import("@/lib/domain/klant-briefing");
   const { db } = await import("@/lib/db/client");
-  const { clients } = await import("@/lib/db/schema");
+  const { changeClient } = await import("@/lib/domain/client-edit");
+  const { clients, users } = await import("@/lib/db/schema");
   const { eq, isNull } = await import("drizzle-orm");
 
   console.log("\n— niets lekt naar de chef —");
@@ -62,33 +65,23 @@ async function main() {
 
   console.log("\n— lege invoer —");
   check("geen notities = geen voorstellen", voorstellenUitNotities(null).length === 0);
-  check("lege briefing telt als leeg", !heeftBriefing({ arrivalInstructions: null, parkingInfo: null, dressCodeDefault: null, bringAlong: null }));
-  check("lege briefing levert geen regels", briefingRegels(null).length === 0);
-  check("één veld ingevuld telt als gevuld",
-    heeftBriefing({ arrivalInstructions: "achteringang", parkingInfo: null, dressCodeDefault: null, bringAlong: null }));
-
-  console.log("\n— volgorde zoals je hem leest —");
-  const regels = briefingRegels({
-    arrivalInstructions: "achteringang", parkingInfo: "garage",
-    dressCodeDefault: "witte buis", bringAlong: "messen",
-  });
-  check("vier regels", regels.length === 4);
-  check("aankomst eerst, meenemen laatst",
-    regels[0].label.includes("meld") && regels[3].label.includes("mee"),
-    regels.map((r) => r.label).join(" → "));
 
   console.log("\n— opslaan en teruglezen —");
   const [klant] = (await db.select({ id: clients.id, arrival: clients.arrivalInstructions }).from(clients).where(isNull(clients.deletedAt)).limit(1)) as { id: string; arrival: string | null }[];
-  if (klant) {
+  const [iemand] = await db.select({ id: users.id }).from(users).where(eq(users.kind, "internal")).limit(1);
+  if (klant && iemand) {
+    const zet = (arrivalInstructions: string | null) => changeClient({ clientId: klant.id, set: { arrivalInstructions }, editorUserId: iemand.id });
     const origineel = klant.arrival;
-    await setKlantBriefingVeld(klant.id, "arrivalInstructions", "  SMOKE testingang  ");
+    await zet("SMOKE testingang");
     const na = await getKlantBriefing(klant.id);
-    check("waarde is opgeslagen en getrimd", na?.arrivalInstructions === "SMOKE testingang", String(na?.arrivalInstructions));
-    await setKlantBriefingVeld(klant.id, "arrivalInstructions", "   ");
+    check("waarde is opgeslagen", na?.arrivalInstructions === "SMOKE testingang", String(na?.arrivalInstructions));
+    await zet(null);
     const leeg = await getKlantBriefing(klant.id);
-    check("alleen spaties wordt NULL, niet een lege string", leeg?.arrivalInstructions === null, String(leeg?.arrivalInstructions));
+    check("leegmaken geeft NULL, niet een lege string", leeg?.arrivalInstructions === null, String(leeg?.arrivalInstructions));
     await db.update(clients).set({ arrivalInstructions: origineel }).where(eq(clients.id, klant.id));
     console.log("  (klant hersteld)");
+    const aangepast = await aankomstAangepast(klant.id);
+    check("de dag waarop de klant de eigen tekst aanpaste is te lezen", aangepast === null || aangepast instanceof Date);
   }
 
   console.log("\n— tegen de echte notities —");

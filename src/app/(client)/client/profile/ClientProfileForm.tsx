@@ -11,11 +11,14 @@
  * Editing shiftAddress/city here affects only FUTURE requests + templates —
  * existing shifts snapshot their own location and are never rewritten.
  *
- * Native HTML form posting to the server action. No client state needed;
- * kept as a component so the page stays readable and the file is reusable.
+ * What cannot be saved stays in the fields, with the reason under them.
  */
 
+import { AnswerForm } from "@/components/forms/AnswerForm";
+import { fieldClass } from "@/components/forms/Fields";
+import { SubmitButton } from "@/components/forms/SubmitButton";
 import { CLIENT_TAG_OPTIONS, CLIENT_TYPE_OPTIONS } from "@/lib/domain/client-taxonomy";
+import { LONGEST } from "@/lib/profile-limits";
 
 type Props = {
   client: {
@@ -29,17 +32,17 @@ type Props = {
     clientType: string | null;
     clientTags: string[] | null;
   };
-  saveAction: (formData: FormData) => Promise<void> | void;
+  /** Answers why nothing was saved. */
+  saveAction: (formData: FormData) => Promise<string | null>;
 };
 
-const inputCls =
-  "w-full rounded border border-ink-200 bg-white px-3 py-2 text-sm text-ink-900 placeholder-ink-500 focus:border-burgundy focus:outline-none focus:ring-1 focus:ring-burgundy";
+const inputCls = `${fieldClass} min-h-11 placeholder-ink-500`;
 const labelCls =
   "mb-1 block font-ui text-[10px] uppercase tracking-[0.18em] text-burgundy";
 
 export function ClientProfileForm({ client, saveAction }: Props) {
   return (
-    <form action={saveAction} className="mt-6 space-y-8">
+    <AnswerForm action={(_previous, formData) => saveAction(formData)} className="mt-6 space-y-8">
       {/* Contactpersoon */}
       <fieldset className="rounded-lg border border-ink-200 bg-white p-5">
         <legend className="px-1 font-ui text-[11px] uppercase tracking-[0.18em] text-burgundy">
@@ -51,6 +54,7 @@ export function ClientProfileForm({ client, saveAction }: Props) {
             <input
               type="text"
               name="contactName"
+              maxLength={LONGEST.name}
               defaultValue={client.contactName ?? ""}
               placeholder="Voor- en achternaam"
               className={inputCls}
@@ -61,6 +65,7 @@ export function ClientProfileForm({ client, saveAction }: Props) {
             <input
               type="tel"
               name="phone"
+              maxLength={LONGEST.phone}
               defaultValue={client.phone ?? ""}
               placeholder="020-1234567"
               className={inputCls}
@@ -71,6 +76,7 @@ export function ClientProfileForm({ client, saveAction }: Props) {
             <input
               type="email"
               name="email"
+              maxLength={LONGEST.email}
               defaultValue={client.email ?? ""}
               placeholder="planning@hotel.nl"
               className={inputCls}
@@ -97,6 +103,7 @@ export function ClientProfileForm({ client, saveAction }: Props) {
             <input
               type="text"
               name="shiftAddress"
+              maxLength={LONGEST.address}
               defaultValue={client.shiftAddress ?? ""}
               placeholder="Straat 1, Amsterdam"
               className={inputCls}
@@ -107,6 +114,7 @@ export function ClientProfileForm({ client, saveAction }: Props) {
             <input
               type="text"
               name="city"
+              maxLength={LONGEST.city}
               defaultValue={client.city ?? ""}
               placeholder="Amsterdam"
               className={inputCls}
@@ -116,11 +124,13 @@ export function ClientProfileForm({ client, saveAction }: Props) {
             <span className={labelCls}>Extra aankomstinfo</span>
             <textarea
               name="shiftArrivalNotes"
+              maxLength={LONGEST.text}
               rows={3}
               defaultValue={client.shiftArrivalNotes ?? ""}
               placeholder="Bijv. ‘personeelsingang achterzijde’, ‘vraag naar de souschef’, gate-code 1234"
               className={inputCls}
             />
+            <span className="mt-1 block text-xs text-ink-500">Kantoor controleert dit en geeft het door aan de chef.</span>
           </label>
         </div>
       </fieldset>
@@ -136,6 +146,7 @@ export function ClientProfileForm({ client, saveAction }: Props) {
             <input
               type="email"
               name="billingEmail"
+              maxLength={LONGEST.email}
               defaultValue={client.billingEmail ?? ""}
               placeholder="facturen@hotel.nl"
               className={inputCls}
@@ -198,12 +209,9 @@ export function ClientProfileForm({ client, saveAction }: Props) {
         </div>
       </fieldset>
 
-      <button
-        type="submit"
-        className="rounded-full bg-burgundy px-6 py-2.5 font-ui text-[11px] font-medium uppercase tracking-[0.18em] text-white hover:bg-burgundy-900"
-      >
+      <SubmitButton className="rounded-full bg-burgundy px-6 py-2.5 font-ui text-[11px] font-medium uppercase tracking-[0.18em] text-white hover:bg-burgundy-900">
         Wijzigingen opslaan
-      </button>
-    </form>
+      </SubmitButton>
+    </AnswerForm>
   );
 }

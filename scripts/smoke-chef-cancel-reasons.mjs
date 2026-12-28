@@ -5,6 +5,7 @@
  *    6 keys; "verkeerde_info" (the overpromise signal) is among them.
  * Run: node --env-file=.env.local scripts/smoke-chef-cancel-reasons.mjs
  */
+import "./lib/test-db.mjs";
 import { neon } from "@neondatabase/serverless";
 const url = process.env.DATABASE_URL_UNPOOLED ?? process.env.DATABASE_URL ?? "";
 if (!/ep-green-mouse/.test(url)) throw new Error("dev only");

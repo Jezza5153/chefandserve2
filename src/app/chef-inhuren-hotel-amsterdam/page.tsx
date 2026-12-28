@@ -1,35 +1,38 @@
 import type { Metadata } from "next";
+import Link from "next/link";
 import { ClosingCTA } from "@/components/ClosingCTA";
-import { ComparisonTable, standardComparisonRows } from "@/components/ComparisonTable";
 import { FAQAccordion } from "@/components/FAQAccordion";
+import { IntakeButton } from "@/components/forms/IntakeCta";
 import { JsonLd } from "@/components/JsonLd";
+import { Source, SourcesChecked } from "@/components/LegalSource";
 import { PageHero } from "@/components/PageHero";
 import { TrustBanner } from "@/components/TrustBanner";
 import { hotelPillarFaqs } from "@/lib/faqs";
-import {
-  articleNode,
-  breadcrumbNode,
-  buildGraph,
-  faqPageNode,
-  serviceNode,
-  webpageNode,
-} from "@/lib/schema";
+import { serviceNode } from "@/lib/jsonld";
+import { articleNode, breadcrumbNode, buildGraph, faqPageNode, webpageNode } from "@/lib/schema";
+import { publicPages } from "@/lib/seo-pages";
 import { site } from "@/lib/site";
 
 const SLUG = "chef-inhuren-hotel-amsterdam";
-const TITLE = "Chef inhuren voor uw hotel in Amsterdam — 100% payroll, geen ZZP-risico";
+const TITLE = "Chef inhuren voor uw hotel in Amsterdam";
 const DESCRIPTION =
-  "Chef inhuren voor uw hotel in Amsterdam zonder ZZP-risico. 100% loondienst, 200+ chefs in netwerk, binnen 24 uur inzetbaar. Wet DBA 2026 compliant.";
+  "Ontbijt, banqueting en à la carte vragen elk een andere kok, op een ander uur van de dag. Per onderdeel leest u wie u zoekt en wat u regelt.";
 
 export const metadata: Metadata = {
   title: TITLE,
   description: DESCRIPTION,
-  alternates: { canonical: `/${SLUG}/` },
-  openGraph: { title: TITLE, description: DESCRIPTION, url: `/${SLUG}/` },
+  alternates: { canonical: `/${SLUG}` },
 };
 
+const offers = [
+  { name: "Commis de cuisine", pricePerHour: site.pricing.commis },
+  { name: "Chef de partie", pricePerHour: site.pricing.chefDePartie },
+  { name: "Sous-chef", pricePerHour: site.pricing.sousChef },
+  { name: "Chef de cuisine", pricePerHour: site.pricing.chefDeCuisine },
+];
+
 export default function HotelPillarPage() {
-  const url = `${site.url}/${SLUG}/`;
+  const url = `${site.url}/${SLUG}`;
 
   const pageGraph = buildGraph(
     articleNode({
@@ -37,8 +40,8 @@ export default function HotelPillarPage() {
       headline: TITLE,
       description: DESCRIPTION,
       datePublished: "2026-04-20",
-      dateModified: new Date().toISOString(),
-      image: `${site.url}/images/chef-hero.jpg`,
+      dateModified: publicPages["/chef-inhuren-hotel-amsterdam"],
+      image: `${site.url}/images/hotel-banquet.jpg`,
     }),
     webpageNode({ url, name: TITLE, description: DESCRIPTION }),
     breadcrumbNode([
@@ -49,14 +52,9 @@ export default function HotelPillarPage() {
     serviceNode({
       url,
       name: "Chef inhuren voor hotel in Amsterdam",
-      description:
-        "Payroll-based chef staffing for hotels in Amsterdam and Randstad. Commis, chef de partie, sous chef, executive chef and specialised hotel roles (banqueting, breakfast, roomservice) delivered within 24 hours, 100% compliant with Wet DBA 2026.",
-      offers: [
-        { name: "Commis de cuisine", pricePerHour: site.pricing.commis },
-        { name: "Chef de partie", pricePerHour: site.pricing.chefDePartie },
-        { name: "Sous chef", pricePerHour: site.pricing.sousChef },
-        { name: "Chef de cuisine", pricePerHour: site.pricing.chefDeCuisine },
-      ],
+      type: "Chef inhuren",
+      description: DESCRIPTION,
+      offers,
     }),
   );
 
@@ -65,222 +63,145 @@ export default function HotelPillarPage() {
       <JsonLd data={pageGraph} />
 
       <PageHero
-        eyebrow="Pillar — Hotels in Amsterdam"
-        title="Chef inhuren voor uw hotel in Amsterdam"
-        intro={
-          <p>
-            100% payroll, geen ZZP-risico. 200+ chefs in netwerk, binnen 24 uur
-            inzetbaar. Wet DBA 2026 compliant.
-          </p>
-        }
+        eyebrow="Gids: hotels in Amsterdam"
+        title={TITLE}
+        intro={<p>{DESCRIPTION}</p>}
         image="/images/hotel-banquet.jpg"
         imageAlt="Hotel banqueting in Amsterdam"
-      />
+      >
+        <IntakeButton light />
+      </PageHero>
 
       <article className="mx-auto max-w-3xl px-4 py-20 md:py-28">
         <TrustBanner />
 
         <div className="prose-cs mt-10">
           <p className="lead">
-            <strong>Chef inhuren voor uw hotel in Amsterdam zonder ZZP-risico:</strong> Chef &amp; Serve
-            levert ervaren koks, sous chefs en executive chefs volledig in loondienst via payroll —
-            compliant met de Wet DBA 2026 en de handhaving die de Belastingdienst sinds 1 januari
-            2025 weer actief voert. Met een netwerk van 200+ gescreende hospitality-professionals
-            (wekelijks groeiend met circa 50 nieuwe chefs) leveren wij binnen 24 uur de juiste match
-            voor banqueting, hotel breakfast, roomservice of à la carte service. Opgericht door
-            Maarten Hogeveen — 20+ jaar chef in Amsterdamse topkeukens en oprichter van het in
-            2025 gestopte JUSTHORECA — is Chef &amp; Serve vanaf dag één gebouwd als payroll-first
-            staffing agency. Geen constructies, geen grijs gebied, geen naheffingen.
-          </p>
-        </div>
-
-        <div className="prose-cs">
-          <h2>Waarom kiezen hotels in 2026 voor payroll in plaats van ZZP?</h2>
-          <p>
-            Sinds 1 januari 2025 handhaaft de Belastingdienst weer volledig op
-            schijnzelfstandigheid in Nederland. In maart 2026 is het kabinet nog een stap verder
-            gegaan: lager-betaalde ZZP&apos;ers kunnen sindsdien makkelijker een werknemersstatus
-            claimen. Voor een chef die vijf diensten per week op uw hotelrooster draait, onder uw
-            planning, met uw ingrediënten, in uw keuken, en volgens uw servicestandaarden — is de
-            ZZP-constructie juridisch praktisch niet meer houdbaar. De gezagsverhouding is evident,
-            de Belastingdienst kan naheffen, en in een worst-case scenario kan de chef zelf een
-            werknemersclaim indienen met terugwerkende kracht.
-          </p>
-          <p>
-            De payroll-route via Chef &amp; Serve neemt dit risico volledig over. Onze chefs zijn
-            bij ons in dienst, wij dragen loonheffing en sociale lasten af, wij lopen het
-            juridische risico — niet uw hotel. U betaalt een transparant all-in uurtarief en houdt
-            de volledige flexibiliteit die u van een uitzendbureau verwacht.
+            Een hotelkeuken is drie keukens in één. Wie snel en rustig zestig eieren bakt, is niet
+            vanzelf goed in een diner voor tweehonderd. Vraag daarom niet “een hotelkok voor drie
+            dagen”, maar vraag per onderdeel aan.
           </p>
 
-          <h3>Wat ging er mis bij JUSTHORECA — en wat wij ervan geleerd hebben</h3>
+          <h2>Ontbijt: alleen openen, om vijf uur</h2>
           <p>
-            Maarten Hogeveen richtte in 2017 JUSTHORECA op, een ZZP-bemiddelingsplatform voor
-            horecaprofessionals in Amsterdam. Het werkte jarenlang uitstekend. Maar met de
-            hernieuwde handhaving vanaf 2025 werd de business onhoudbaar: klanten kregen
-            naheffingen, ZZP&apos;ers kregen werknemersclaims, en het platform zelf werd aansprakelijk
-            gesteld voor constructies die jaren eerder logisch waren. JUSTHORECA werd in 2025
-            gestopt. Chef &amp; Serve is de compliant opvolger — vanaf dag één gebouwd op
-            loondienst, zodat wat JUSTHORECA overkwam, onze klanten nooit kan overkomen.
+            <strong>Wie u zoekt.</strong> Staat de kok alleen, vraag dan een chef de partie die eerder
+            ontbijt heeft gedraaid. Is uw eigen ontbijtkok er ook, dan kan een commis het buffet
+            aanvullen terwijl uw kok de eieren doet.
           </p>
-
-          <h2>Welke chef-rollen levert Chef &amp; Serve specifiek voor hotels?</h2>
           <p>
-            Hotelkeukens vragen om een breder rolspectrum dan standaard restaurants — denk aan
-            24/7 bezetting, banqueting-pieken, breakfast-brigade en roomservice-flexibiliteit. Wij
-            leveren het volledige keukenspectrum plus de hotel-specifieke specialismen:
+            <strong>Wat u regelt.</strong> Een ontbijt kan al misgaan vóór het eerste ei: de deur zit
+            dicht, de oven staat op een tijdklok, de broodlevering staat nog buiten. Schrijf op:
           </p>
           <ul>
-            <li><strong>Commis de cuisine</strong> — instapniveau, vakopleiding afgerond</li>
-            <li>
-              <strong>Chef de partie</strong> — specialist per post (saucier, entremetier, garde
-              manger, patissier)
-            </li>
-            <li>
-              <strong>Sous chef</strong> — tweede-in-bevel, dagelijkse operationele leiding
-            </li>
-            <li>
-              <strong>Chef de cuisine</strong> — verantwoordelijk voor menu, inkoop,
-              brigade-coaching
-            </li>
-            <li>
-              <strong>Executive chef</strong> — multi-outlet hotels, F&amp;B-strategie,
-              banqueting-ontwerp
-            </li>
-            <li><strong>Banqueting chef</strong> — grote volumes, ballroom-service, event-planning</li>
-            <li>
-              <strong>Breakfast chef / ontbijtkok</strong> — buffet, à la minute, early-morning
-              shift
-            </li>
-            <li>
-              <strong>Roomservice kok</strong> — 24/7 operatie, volledige menukaart, efficiency
-            </li>
-            <li>
-              <strong>Patissier / pastry chef</strong> — bakery, dessert, high tea, amenities
-            </li>
+            <li>wie de kok binnenlaat en hoe het alarm werkt;</li>
+            <li>hoe laat het buffet open moet, en wat dan als laatste op tafel komt;</li>
+            <li>hoeveel gasten er zijn, en hoe laat groepen aan tafel gaan;</li>
+            <li>wat de kok na het ontbijt nog voorbereidt voor de lunch.</li>
           </ul>
           <p>
-            Alle chefs in ons netwerk zijn gescreend op vakbekwaamheid, HACCP-kennis,
-            hotelervaring (banqueting en à la carte) en interpersoonlijke match met ons
-            premium-segment. Wij matchen persoonlijk — geen anoniem platform, geen random pooling.
+            Bij het buffet moeten gasten per gerecht kunnen nagaan welke allergenen erin zitten, ook als
+            niemand vooraf een allergie heeft gemeld. Dat kan met kaartjes, met een lijst, of met een
+            bordje dat naar een medewerker verwijst die het antwoord meteen heeft,{" "}
+            <Source of="allergensAtBuffet">legt KHN uit</Source>. Om welke veertien het gaat, staat bij
+            de <Source of="allergens">NVWA</Source>. Geef de kok uw lijst en spreek af dat hij het meldt
+            als hij een ander product gebruikt. Dan klopt de lijst namelijk niet meer.
           </p>
 
-          <h2>
-            Payroll versus ZZP versus Uitzend versus Vast: wat past bij welke situatie?
-          </h2>
-        </div>
-
-        <ComparisonTable rows={standardComparisonRows} />
-
-        <div className="prose-cs">
-          <h2>Hoe werkt een chef inhuren bij Chef &amp; Serve in de praktijk?</h2>
-
-          <h3>1. Aanvraag</h3>
+          <h2>Banqueting: het werk zit in de dag ervoor</h2>
           <p>
-            U stuurt een e-mail of belt direct met{" "}
-            <a href={`tel:${site.phone}`}>{site.phoneDisplay}</a>. U geeft aan: welke rol (commis
-            tot executive chef), welke periode (losse dienst / week / seizoen / vast), welk
-            segment (casual dining, fine dining, banqueting, hotel breakfast) en eventuele
-            specifieke eisen (HACCP-certificaten, ervaring met specifieke keuken, talen). Ook
-            spoedaanvragen nemen wij in behandeling — wij streven naar een terugkoppeling binnen
-            een uur.
+            <strong>Wie u zoekt.</strong> Eén sous-chef die de planning maakt en de uitgifte leidt, met
+            koks en keukenhulpen die in een rij kunnen werken. Een diner van drie gangen voor 150 gasten
+            is 450 borden. Die maakt niemand op volgorde van binnenkomst op.
           </p>
-
-          <h3>2. Matching</h3>
           <p>
-            Uit ons netwerk van 200+ professionals selecteren wij persoonlijk 1-3 kandidaten die
-            passen bij uw situatie. Geen anonieme pool — wij kennen onze mensen. Voor
-            premium-opdrachten checken wij ervaring, referenties en cultuur-match.
+            <strong>Wat u regelt.</strong> Stuur het functieblad mee met de aanvraag. Daar moet in elk
+            geval op staan:
           </p>
-
-          <h3>3. Bevestiging</h3>
-          <p>
-            Binnen 4-24 uur (afhankelijk van urgentie en specialisatie) bevestigen wij de
-            plaatsing. U ontvangt profiel, cv en (bij lopende opdracht) contactgegevens voor
-            directe communicatie.
-          </p>
-
-          <h3>4. Inzet</h3>
-          <p>
-            Onze chef komt op de afgesproken datum/tijd. Volledig in loondienst bij Chef &amp;
-            Serve — wij zorgen voor loonheffing, sociale lasten, vakantiegeld en ziektevervanging.
-            U hoeft alleen de gewerkte uren te beoordelen en factuur af te rekenen.
-          </p>
-
-          <h3>5. Bij uitval</h3>
-          <p>
-            Als onze chef onverwacht uitvalt (ziekte, no-show, overmacht), is vervanging onze
-            verantwoordelijkheid. Wij zoeken direct een vervanger uit ons netwerk. U betaalt alleen
-            voor daadwerkelijk gewerkte uren.
-          </p>
-
-          <h2>Wat kost een chef inhuren via Chef &amp; Serve voor een hotel?</h2>
-          <p>
-            Tarieven zijn afhankelijk van rol, ervaringsniveau, opdrachtduur, locatie en urgentie.
-            Een commis kost uiteraard minder dan een executive chef, en een geplande weekopdracht
-            minder dan een spoedklus voor vanavond. Wat wel altijd geldt: onze tarieven zijn
-            all-in — inclusief loonheffing, sociale lasten, vakantiegeld, pensioenopbouw en
-            ziekterisico. Geen verborgen kosten, geen naheffing achteraf, geen werkgeverslasten
-            die nog bij uw hotel terechtkomen.
-          </p>
-          <p>Ter indicatie (Amsterdam, reguliere dagdienst, 2026):</p>
           <ul>
-            <li><strong>Commis de cuisine</strong> — vanaf €{site.pricing.commis} per uur all-in</li>
-            <li><strong>Chef de partie</strong> — vanaf €{site.pricing.chefDePartie} per uur all-in</li>
-            <li><strong>Sous chef</strong> — vanaf €{site.pricing.sousChef} per uur all-in</li>
-            <li><strong>Chef de cuisine</strong> — vanaf €{site.pricing.chefDeCuisine} per uur all-in</li>
-            <li><strong>Executive chef</strong> — op aanvraag, afhankelijk van hotel-segment</li>
+            <li>het aantal gasten, en tot welke dag dat nog kan veranderen;</li>
+            <li>het menu, met het aantal vegetarische borden en diëten;</li>
+            <li>het tijdschema, met de toespraken erin;</li>
+            <li>waar wordt opgemaakt, en hoe ver dat van de zaal is;</li>
+            <li>welke ovens en warmhoudkasten u dan echt vrij heeft.</li>
           </ul>
           <p>
-            Spoedklussen (&lt;24 uur), nacht- en weekenddiensten, en banqueting-pieken worden tegen
-            een toeslag gefactureerd. Vraag een offerte op maat — wij geven binnen 30 minuten een
-            indicatie.
+            Vraag de sous-chef ook voor de dag ervoor. Dan kent hij uw ovens en uw mensen, en staat
+            alles wat koud is al klaar.
           </p>
 
-          <h2>Waarom Chef &amp; Serve en niet een ander horeca uitzendbureau?</h2>
+          <h2>À la carte en roomservice: één post, veel onderbrekingen</h2>
           <p>
-            Er zijn veel horeca uitzendbureaus in Amsterdam. Een paar die qua model op ons lijken,
-            een groot aantal dat volumespel bedrijft of nog altijd ZZP-constructies verkoopt. Wat
-            Chef &amp; Serve onderscheidt:
+            <strong>Wie u zoekt.</strong> Een chef de partie die een post draait en rustig blijft als er
+            tussen twee tafels een clubsandwich voor kamer 412 door moet. Is uw eigen chef er die avond
+            niet, vraag dan een sous-chef.
           </p>
-          <ol>
+          <p>
+            <strong>Wat u regelt.</strong> Spreek af wie de roomservice kookt en wat er voorgaat. Maak een
+            korte kaart voor na tienen, met gerechten die één kok alleen kan maken. En meld het als er een
+            groep in het restaurant eet: dertig keer hetzelfde om half acht is een kleine banqueting, geen
+            à la carte.
+          </p>
+
+          <h2>Dezelfde kok voor het diner en het ontbijt?</h2>
+          <p>
+            Bijna nooit. Na een werkdag hoort een kok 11 uur achter elkaar rust te hebben. Eén keer per
+            zeven dagen mag dat 8 uur zijn als het werk dat nodig maakt, volgens de{" "}
+            <Source of="restTimes">regels van de Rijksoverheid</Source>. Wie om 23.30 uur klaar is met uw
+            banket, begint dus op zijn vroegst om 10.30 uur, en bij die uitzondering om 7.30 uur. Voor
+            een ontbijt dat om 7.00 uur opengaat, zoekt u een tweede kok.
+          </p>
+          <SourcesChecked on="2026-12-22" />
+
+          <h2>Een hele week overzien</h2>
+          <p>
+            Vraagt u voor meer onderdelen tegelijk aan, dan ziet u ze in het klantportaal per week bij
+            elkaar: welke dienst rond is, wie er komt en waar nog iemand voor wordt gezocht. Een vaste
+            ontbijtdienst laat u elke week terugkomen. Na elke dienst keurt u de uren goed.
+          </p>
+          <p>
+            Verandert het aantal gasten nog, geef het dan door zodra u het weet. Een extra kok of een
+            ander begin blijft een verzoek tot wij het bevestigen, want de kok rekent op de oude
+            afspraak.
+          </p>
+
+          <h2>Wat kost een chef voor uw hotel?</h2>
+          <ul>
+            {offers.map(({ name, pricePerHour }) => (
+              <li key={name}>
+                {name}: vanaf €{pricePerHour} per uur
+              </li>
+            ))}
+          </ul>
+          <p>
+            Dit zijn onze laagste tarieven, all-in en excl. btw. Een ontbijt begint vroeg en een banket
+            eindigt laat: vraag bij de aanvraag of er voor die uren een toeslag geldt, en laat het in de
+            bevestiging zetten. Zoekt u een patissier of executive chef, dan hoort u de prijs bij uw
+            aanvraag.
+          </p>
+
+          <h2>Verder lezen</h2>
+          <ul>
             <li>
-              <strong>Authentiek payroll-first.</strong> Niet als gevolg van regelgeving omgezet,
-              maar vanaf dag één als compliant opgezet. Na JUSTHORECA was er voor ons geen andere
-              keuze.
+              Mensen voor de zaal, het ontbijt en roomservice:{" "}
+              <Link href="/hotel-personeel-inhuren">hotelpersoneel inhuren</Link>.
             </li>
             <li>
-              <strong>Chef-expertise aan de top.</strong> Maarten Hogeveen heeft 20+ jaar als chef
-              gewerkt in Amsterdamse topkeukens (Lute, Vijff Vlieghen, Swarte Walvis, Mario,
-              Chefstable). Hij weet welke chef past in welk type keuken — op niveau, op stijl, op
-              karakter.
+              Een besloten diner in een suite of boardroom:{" "}
+              <Link href="/premium-kok-inhuren-hotel-restaurant">private dining</Link>.
             </li>
             <li>
-              <strong>Premium, niet massaal.</strong> Wij werken persoonlijk. Elke plaatsing wordt
-              door een mens gematcht, niet door een platform-algoritme. Voor 4- en 5-sterren
-              hotels maakt dat het verschil.
+              Uw plichten als u via een bureau inhuurt, en wat er in 2027 verandert:{" "}
+              <Link href="/payroll-chef-inhuren">de gids over payroll</Link>.
             </li>
-            <li>
-              <strong>Transparant over compliance.</strong> Wij leggen bij elke opdracht uit
-              waarom onze structuur juridisch houdt. Geen vage constructies, geen &quot;we lossen
-              het wel op&quot;.
-            </li>
-            <li>
-              <strong>Actief in de volledige Randstad.</strong> Amsterdam is onze thuisbasis, maar
-              wij leveren ook in Den Haag, Rotterdam en Utrecht.
-            </li>
-          </ol>
+          </ul>
         </div>
 
-        <FAQAccordion
-          faqs={hotelPillarFaqs}
-          heading="Veelgestelde vragen over chef inhuren voor hotels in Amsterdam"
-        />
+        <FAQAccordion faqs={hotelPillarFaqs} heading="Vragen over koks in hotels" />
       </article>
 
       <ClosingCTA
-        heading="Klaar om een chef voor uw hotel in te huren?"
-        body="Stuur een mail, bel direct, of gebruik het contactformulier. Wij nemen binnen een uur contact op voor een korte briefing. Bij spoedklussen 7 dagen per week bereikbaar."
+        heading="Voor welk onderdeel zoekt u een kok?"
+        body="Doe per onderdeel een aanvraag: ontbijt, banqueting of restaurant. Een functieblad mag u mailen. Bellen kan ook."
       />
     </>
   );

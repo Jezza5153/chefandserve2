@@ -1,13 +1,12 @@
 /**
- * Manual agenda events (P2b/P2d) — the WRITE side + label vocabulary for the one-off
- * ops entries that aren't derived from another row (intake calls, follow-ups,
- * onboarding tasks, contract starts, internal reminders). Owner-only. neon-http has no
- * interactive transactions → every mutation is a single atomic statement (status
- * transitions reject when already in that state; checklist toggles use optimistic
- * concurrency on updatedAt). The READ/projection side lives in agenda.ts.
+ * What the office puts on the agenda itself: intakes, follow-ups, tasks for somebody new, the start of a
+ * contract and promises. The writing side with the words for each kind; agenda.ts reads. Every change is one
+ * statement with its own line in the log.
  */
-import { and, eq, ne } from "drizzle-orm";
+import { and, eq, ne, sql, type SQL } from "drizzle-orm";
+import type { PgUpdateSetSource } from "drizzle-orm/pg-core";
 
+import { recordAuditFromRequest } from "@/lib/audit";
 import { db } from "@/lib/db/client";
 import { agendaEvents, type AgendaEventRow } from "@/lib/db/schema";
 
@@ -62,7 +61,16 @@ export type CreateAgendaEventInput = {
   createdBy: string;
 };
 
+/** Why this end cannot be, or nothing. */
+export function mustEndLater(startsAt: Date, endsAt: Date | null | undefined): void {
+  if (endsAt && endsAt <= startsAt) {
+    throw new Error("Een afspraak kan niet eindigen voordat hij begint. Kies een eindtijd na het begin, of laat hem weg.");
+  }
+}
+
+/** Every way to make an appointment comes through here: the screens and the assistant. */
 export async function createAgendaEvent(input: CreateAgendaEventInput): Promise<AgendaEventRow> {
+  mustEndLater(input.startsAt, input.endsAt);
   const [row] = await db
     .insert(agendaEvents)
     .values({
@@ -82,50 +90,87 @@ export async function createAgendaEvent(input: CreateAgendaEventInput): Promise<
   return row;
 }
 
-/**
- * Atomic status transition — rejects (returns null) if the event is already in that
- * state or gone, so a double-submit can't re-fire side effects.
- */
-export async function setAgendaEventStatus(
-  id: string,
-  status: "open" | "done" | "cancelled",
+/** Which item and who changes it. With `asOf` nothing happens when somebody changed it after that moment. */
+export type AgendaChange = { id: string; actorUserId: string; asOf?: Date };
+
+/** One change in one statement, with its line in the log. Null: the item is gone, or `only` is not true (any more). */
+async function changeEvent(
+  { id, actorUserId, asOf }: AgendaChange,
+  action: string,
+  set: PgUpdateSetSource<typeof agendaEvents>,
+  only: SQL | undefined,
+  after: object = {},
 ): Promise<AgendaEventRow | null> {
   const [row] = await db
     .update(agendaEvents)
-    .set({ status, updatedAt: new Date() })
-    .where(and(eq(agendaEvents.id, id), ne(agendaEvents.status, status)))
+    .set({ ...set, updatedAt: new Date() })
+    .where(
+      and(
+        eq(agendaEvents.id, id),
+        only,
+        // The database keeps more digits of a second than a Date.
+        asOf && sql`date_trunc('milliseconds', ${agendaEvents.updatedAt}) = ${asOf.toISOString()}::timestamptz`,
+      ),
+    )
     .returning();
-  return row ?? null;
+  if (!row) return null;
+  await recordAuditFromRequest({ userId: actorUserId, action, resource: "agenda_event", resourceId: id, after });
+  return row;
 }
 
-export async function reassignAgendaEvent(id: string, assignedTo: string | null): Promise<boolean> {
-  const [row] = await db
-    .update(agendaEvents)
-    .set({ assignedTo: assignedTo || null, updatedAt: new Date() })
-    .where(eq(agendaEvents.id, id))
-    .returning({ id: agendaEvents.id });
-  return Boolean(row);
-}
+const STATUS_LOG = {
+  open: "agenda_event.reopened",
+  done: "agenda_event.completed",
+  cancelled: "agenda_event.cancelled",
+} as const;
+
+/** Null when it stands like that already, so a second click does nothing. */
+export const setAgendaEventStatus = ({ status, ...change }: AgendaChange & { status: AgendaEventRow["status"] }) =>
+  changeEvent(change, STATUS_LOG[status], { status }, ne(agendaEvents.status, status));
 
 /**
- * Toggle one checklist item by index (read → flip → write). Last-write-wins, which is
- * fine here: the checklist is owner-only and very low-contention, and an optimistic
- * guard on updatedAt is unreliable (Postgres stores µs precision but the JS Date
- * round-trips at ms, so the equality match silently drops the write). Returns false if
- * the index is out of range or there's no checklist.
+ * To another moment, as long as it is open. Without `endsAt` it takes as long as it did. The bell of the job
+ * belongs to one person and one moment, so for a new moment it has not rung yet.
  */
-export async function toggleChecklistItem(id: string, index: number): Promise<boolean> {
-  const [row] = await db
-    .select({ checklist: agendaEvents.checklist })
-    .from(agendaEvents)
-    .where(eq(agendaEvents.id, id))
-    .limit(1);
-  if (!row?.checklist || index < 0 || index >= row.checklist.length) return false;
-  const next = row.checklist.map((it, i) => (i === index ? { ...it, done: !it.done } : it));
-  const [updated] = await db
-    .update(agendaEvents)
-    .set({ checklist: next, updatedAt: new Date() })
-    .where(eq(agendaEvents.id, id))
-    .returning({ id: agendaEvents.id });
-  return Boolean(updated);
+export async function moveAgendaEvent({
+  startsAt,
+  endsAt,
+  ...change
+}: AgendaChange & { startsAt: Date; endsAt?: Date | null }): Promise<AgendaEventRow | null> {
+  mustEndLater(startsAt, endsAt);
+  const start = sql`${startsAt.toISOString()}::timestamptz`;
+  return changeEvent(
+    change,
+    "agenda_event.moved",
+    {
+      startsAt,
+      endsAt: endsAt === undefined ? sql`${start} + (${agendaEvents.endsAt} - ${agendaEvents.startsAt})` : endsAt,
+      remindedAt: sql`case when ${agendaEvents.startsAt} = ${start} then ${agendaEvents.remindedAt} end`,
+    },
+    eq(agendaEvents.status, "open"),
+    { startsAt: startsAt.toISOString() },
+  );
 }
+
+/** Gives the item to somebody else, for whom the bell has not rung yet. Null when it is theirs already. */
+export const reassignAgendaEvent = ({ assignedTo, ...change }: AgendaChange & { assignedTo: string | null }) =>
+  changeEvent(
+    change,
+    "agenda_event.reassigned",
+    { assignedTo, remindedAt: null },
+    sql`${agendaEvents.assignedTo} is distinct from ${assignedTo}::text`,
+    { assignedTo },
+  );
+
+/**
+ * Tick or untick one item of the checklist, by its place. In one statement, so two items ticked at the same
+ * moment both stay. Null when there is no such item.
+ */
+export const setChecklistItem = ({ index, done, ...change }: AgendaChange & { index: number; done: boolean }) =>
+  changeEvent(
+    change,
+    "agenda_event.checked",
+    { checklist: sql`jsonb_set(${agendaEvents.checklist}, array[${String(index)}, 'done'], to_jsonb(${done}::boolean))` },
+    sql`${index}::int >= 0 and ${index}::int < jsonb_array_length(${agendaEvents.checklist})`,
+    { index, done },
+  );

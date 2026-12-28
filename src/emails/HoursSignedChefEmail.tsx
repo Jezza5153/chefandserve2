@@ -1,6 +1,8 @@
 import { Heading, Section, Text } from "@react-email/components";
 import * as React from "react";
 
+import { formatShiftDay } from "@/lib/hours-labels";
+
 import { EmailLayout, styles } from "./_layout";
 
 /**
@@ -17,16 +19,12 @@ export function HoursSignedChefEmail({
 }: {
   recipientName: string;
   clientName: string;
-  shiftDate: string;
+  shiftDate: Date | string;
   workedHoursLabel: string;
   expectedAmountEur: number;
 }): React.ReactElement {
   const firstName = recipientName.split(" ")[0] || "daar";
-  const dateLabel = new Date(shiftDate).toLocaleDateString("nl-NL", {
-    weekday: "long",
-    day: "numeric",
-    month: "long",
-  });
+  const dateLabel = formatShiftDay(shiftDate);
   const amountLabel = `€${expectedAmountEur.toFixed(2).replace(".", ",")}`;
 
   return (

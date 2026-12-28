@@ -5,6 +5,7 @@
 // Non-destructive (the cross-chef UPDATE matches 0 rows; submissions are deleted).
 // Safe to re-run. Run: node scripts/smoke-klant-native-intake.mjs
 
+import "./lib/test-db.mjs";
 import { config } from "dotenv";
 config({ path: ".env.local" });
 

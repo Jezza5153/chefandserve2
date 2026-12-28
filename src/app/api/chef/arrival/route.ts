@@ -10,6 +10,7 @@ import { eq } from "drizzle-orm";
 import { NextResponse } from "next/server";
 
 import { auth } from "@/lib/auth";
+import { consentMissing } from "@/lib/consent";
 import { db } from "@/lib/db/client";
 import { chefs } from "@/lib/db/schema";
 import { recordArrivalEvent, type ArrivalEvent } from "@/lib/domain/arrival";
@@ -21,6 +22,7 @@ const ALLOWED: ArrivalEvent[] = ["monitoring", "nearby", "no_signal", "permissio
 export async function POST(req: Request): Promise<Response> {
   const session = await auth();
   if (!session?.user?.id) return new NextResponse("Unauthorized", { status: 401 });
+  if (await consentMissing(session.user)) return new NextResponse("Forbidden", { status: 403 });
   const chef = await db.query.chefs.findFirst({ where: eq(chefs.userId, session.user.id) });
   if (!chef) return new NextResponse("Forbidden", { status: 403 });
 

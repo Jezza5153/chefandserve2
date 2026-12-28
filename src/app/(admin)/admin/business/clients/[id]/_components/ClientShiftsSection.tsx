@@ -7,6 +7,7 @@
 import Link from "next/link";
 
 import type { ClientRecentShift } from "@/lib/domain/client-history";
+import { formatDutchRange } from "@/lib/dutch-time";
 import { formatShiftRole } from "@/lib/labels";
 
 const STATUS_TONE: Record<string, string> = {
@@ -23,15 +24,6 @@ const STATUS_LABEL: Record<string, string> = {
   completed: "Afgerond",
   cancelled: "Geannuleerd",
 };
-
-function fmt(start: Date, end: Date): string {
-  const s = new Date(start);
-  const e = new Date(end);
-  return `${s.toLocaleDateString("nl-NL", { weekday: "short", day: "numeric", month: "short" })} · ${s.toLocaleTimeString(
-    "nl-NL",
-    { hour: "2-digit", minute: "2-digit" },
-  )}–${e.toLocaleTimeString("nl-NL", { hour: "2-digit", minute: "2-digit" })}`;
-}
 
 export function ClientShiftsSection({
   shifts,
@@ -68,7 +60,7 @@ export function ClientShiftsSection({
                   href={`/admin/business/shifts/${s.shiftId}`}
                   className="text-sm text-ink-900 hover:text-burgundy hover:underline"
                 >
-                  {fmt(s.startsAt, s.endsAt)}
+                  {formatDutchRange(s.startsAt, s.endsAt)}
                 </Link>
                 <p className="mt-0.5 truncate text-xs text-ink-500">
                   {formatShiftRole(s.roleNeeded)}

@@ -9,6 +9,8 @@
  * assert pins the bug this replaces — the page summed its outstanding total over the 100
  * rows it happened to display, so filtering to "paid" showed € 0 owed.
  */
+import "./lib/ops-db.mjs";
+
 export {};
 
 let ok = 0;
@@ -26,7 +28,8 @@ async function main() {
   console.log("\n— dagen te laat —");
   const nu = new Date("2026-07-28T12:30:00Z");
   check("vandaag vervallen = 0 dagen, niet 1", dagenTeLaat("2026-07-28", nu) === 0, String(dagenTeLaat("2026-07-28", nu)));
-  check("halverwege de dag telt niet als een dag", dagenTeLaat("2026-07-28", new Date("2026-07-28T23:30:00Z")) === 0);
+  check("laat op de dag telt niet als een dag", dagenTeLaat("2026-07-28", new Date("2026-07-28T21:30:00Z")) === 0);
+  check("na middernacht in Nederland is het een dag", dagenTeLaat("2026-07-28", new Date("2026-07-28T22:30:00Z")) === 1);
   check("net na middernacht telt ook niet", dagenTeLaat("2026-07-28", new Date("2026-07-28T00:30:00Z")) === 0);
   check("gisteren vervallen = 1", dagenTeLaat("2026-07-27", nu) === 1, String(dagenTeLaat("2026-07-27", nu)));
   check("morgen vervallen = -1 (nog niet te laat)", dagenTeLaat("2026-07-29", nu) === -1);
@@ -45,12 +48,12 @@ async function main() {
   console.log("\n— tegen de database —");
   const o = await getDebiteurenOuderdom(new Date());
   check("vijf bakken, altijd allemaal aanwezig", o.bakken.length === 5, o.bakken.map((b) => b.bak).join(","));
-  check("bakken tellen op tot het totaal", o.bakken.reduce((s, b) => s + b.cents, 0) === o.openCents);
-  check("aantallen tellen op tot het totaal", o.bakken.reduce((s, b) => s + b.aantal, 0) === o.openAantal);
+  check("bakken en overleg tellen op tot het totaal", o.bakken.reduce((s, b) => s + b.cents, o.inOverleg.cents) === o.openCents);
+  check("aantallen tellen op tot het totaal", o.bakken.reduce((s, b) => s + b.aantal, o.inOverleg.aantal) === o.openAantal);
   check("te laat is nooit meer dan open", o.teLaatCents <= o.openCents && o.teLaatAantal <= o.openAantal);
   check("niets in de niet-vervallen bak is te laat",
     o.oudste.every((f) => f.dagenTeLaat > 0 && f.bak !== "niet_vervallen"));
-  check("oudste staat vooraan", o.oudste.length < 2 || o.oudste[0].dagenTeLaat >= o.oudste[1].dagenTeLaat);
+  check("oudste staat vooraan", o.oudste.length < 2 || o.oudste[0]!.dagenTeLaat >= o.oudste[1]!.dagenTeLaat);
   const totaal = await getOpenstaandTotaalCents();
   check("losse totaal-query komt overeen", totaal === o.openCents, `${totaal} vs ${o.openCents}`);
   check("samenvatting is een echte zin", ouderdomSamenvatting(o).length > 15, ouderdomSamenvatting(o));

@@ -11,6 +11,7 @@
 //
 // Cleans up after itself. Safe to run repeatedly.
 
+import "./lib/test-db.mjs";
 import { config } from "dotenv";
 config({ path: ".env.local" });
 

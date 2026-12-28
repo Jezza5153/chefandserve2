@@ -1,5 +1,5 @@
 /**
- * chef-events — PR-CHEF-5. Write structured activity signals for Maarten + AI.
+ * chef-events — PR-CHEF-5. Write structured activity signals for the owner + AI.
  *
  * Fired behind the scenes from normal chef actions. NEVER blocks the action:
  * a failed insert is logged and swallowed (analytics must not break the portal).
@@ -75,22 +75,23 @@ export type ChefReliability = {
  * onboarded) returns zeroed metrics with null rates.
  */
 export async function getChefReliability(chefId: string): Promise<ChefReliability> {
-  const byType = await db
-    .select({ eventType: chefEvents.eventType, count: sql<number>`count(*)::int` })
-    .from(chefEvents)
-    .where(eq(chefEvents.chefId, chefId))
-    .groupBy(chefEvents.eventType);
-
-  const [agg] = await db
-    .select({
-      total: sql<number>`count(*)::int`,
-      last: sql<Date | null>`max(${chefEvents.occurredAt})`,
-      avgProposalResp: sql<
-        number | null
-      >`avg(${chefEvents.responseSeconds}) filter (where ${chefEvents.eventType} in ('proposal_accepted','proposal_rejected'))`,
-    })
-    .from(chefEvents)
-    .where(eq(chefEvents.chefId, chefId));
+  const [byType, [agg]] = await Promise.all([
+    db
+      .select({ eventType: chefEvents.eventType, count: sql<number>`count(*)::int` })
+      .from(chefEvents)
+      .where(eq(chefEvents.chefId, chefId))
+      .groupBy(chefEvents.eventType),
+    db
+      .select({
+        total: sql<number>`count(*)::int`,
+        last: sql<Date | null>`max(${chefEvents.occurredAt})`,
+        avgProposalResp: sql<
+          number | null
+        >`avg(${chefEvents.responseSeconds}) filter (where ${chefEvents.eventType} in ('proposal_accepted','proposal_rejected'))`,
+      })
+      .from(chefEvents)
+      .where(eq(chefEvents.chefId, chefId)),
+  ]);
 
   const count = (t: ChefEventType) => byType.find((r) => r.eventType === t)?.count ?? 0;
   const accepted = count("proposal_accepted");

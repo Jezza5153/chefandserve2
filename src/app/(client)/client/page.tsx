@@ -1,20 +1,22 @@
 /**
  * /client — klant daily home.
  *
- * PR-CHEF-2. Rebuilt as "wat moet ik nu doen?" + this-week schedule.
+ * PR-CHEF-2. Rebuilt as "wat moet ik nu doen?" + schedule of the next 7 days.
  *
  * Sections:
  *   - ACTIE NODIG: hours to sign, newly-confirmed chefs (last 7d),
- *     pending portal-submitted requests waiting on Maarten
- *   - DEZE WEEK: chronological list of accepted/confirmed shifts (next 7 days)
+ *     pending portal-submitted requests waiting on the owner
+ *   - KOMENDE 7 DAGEN: chronological list of accepted/confirmed shifts, from today
  *   - CTA: nieuwe aanvraag + agenda link (PR-CHEF-11 ICS-feed)
  */
 
-import { and, count, desc, eq, gte, inArray, isNull, lte, sql } from "drizzle-orm";
+import { and, count, desc, eq, gte, inArray, isNull, lt, sql } from "drizzle-orm";
 import Link from "next/link";
 
 import { ActionCard, ActionRow } from "@/components/dashboard/ActionCard";
-import { requestStatusNextStep } from "./_components/RequestStatusBadge";
+import { QuickQuestions } from "@/components/portal/QuickQuestions";
+import { requestDayWords, requestRoleWords, requestStatusNextStep } from "./_components/RequestStatusBadge";
+import { clientShiftStatus } from "@/lib/client-shift-labels";
 import { db } from "@/lib/db/client";
 import {
   chefs,
@@ -25,6 +27,19 @@ import {
   shiftHours,
   shifts,
 } from "@/lib/db/schema";
+import {
+  addDaysToKey,
+  amsterdamDayKey,
+  amsterdamMidnightUtc,
+  formatDutchDay,
+  formatDutchTime,
+  getDutchPeriod,
+} from "@/lib/dutch-time";
+import { hoursToSign } from "@/lib/domain/client-shifts";
+import { clientAnswers } from "@/lib/domain/portal-questions";
+import { clientSurchargeCents } from "@/lib/domain/surcharges";
+import { env } from "@/lib/env";
+import { formatChefRole } from "@/lib/labels";
 import { requireAuth } from "@/lib/permissions";
 import { site } from "@/lib/site";
 
@@ -59,170 +74,160 @@ export default async function ClientDashboardPage() {
   }
 
   const now = new Date();
-  const startOfToday = new Date(now);
-  startOfToday.setHours(0, 0, 0, 0);
-  const endOfWeek = new Date(startOfToday);
-  endOfWeek.setDate(endOfWeek.getDate() + 7);
-  const sevenDaysAgo = new Date(now);
-  sevenDaysAgo.setDate(sevenDaysAgo.getDate() - 7);
+  const todayKey = amsterdamDayKey(now);
+  const sevenDays = getDutchPeriod(todayKey, addDaysToKey(todayKey, 6));
+  const daysAgo = (n: number) => amsterdamMidnightUtc(addDaysToKey(todayKey, -n));
 
-  // Hours to sign (submitted)
-  const hoursToSign = await db
-    .select({
-      h: shiftHours,
-      chefName: chefs.fullName,
-      shiftStart: shifts.startsAt,
-      shiftId: shifts.id,
-    })
-    .from(shiftHours)
-    .innerJoin(chefs, eq(chefs.id, shiftHours.chefId))
-    .innerJoin(shifts, eq(shifts.id, shiftHours.shiftId))
-    .where(
-      and(eq(shiftHours.clientId, client.id), eq(shiftHours.status, "submitted")),
-    )
-    .orderBy(shifts.startsAt);
-
-  // Recently confirmed chefs (last 7d)
-  const recentConfirms = await db
-    .select({
-      p: placements,
-      s: shifts,
-      chef: chefs,
-    })
-    .from(placements)
-    .innerJoin(shifts, eq(shifts.id, placements.shiftId))
-    .innerJoin(chefs, eq(chefs.id, placements.chefId))
-    .where(
-      and(
-        eq(shifts.clientId, client.id),
-        eq(placements.status, "confirmed"),
-        gte(placements.confirmedAt, sevenDaysAgo),
+  // Side by side: every query is a trip to the database, and none here needs the answer of another.
+  const [
+    toSign,
+    recentConfirms,
+    myPending,
+    nextShifts,
+    ratingsPending,
+    [upcoming],
+    [completed],
+    [spendRow],
+    [topChef],
+    answers,
+  ] = await Promise.all([
+    hoursToSign(client.id),
+    // Recently confirmed chefs (last 7d)
+    db
+      .select({
+        p: placements,
+        s: shifts,
+        chef: chefs,
+      })
+      .from(placements)
+      .innerJoin(shifts, eq(shifts.id, placements.shiftId))
+      .innerJoin(chefs, eq(chefs.id, placements.chefId))
+      .where(
+        and(
+          eq(shifts.clientId, client.id),
+          eq(placements.status, "confirmed"),
+          gte(placements.confirmedAt, daysAgo(7)),
+        ),
+      )
+      .orderBy(desc(placements.confirmedAt))
+      .limit(5),
+    // Pending portal submissions (klant submitted via portal, not yet acted on).
+    // PR-AUDIT-1: scoped by owner FK (client_id), not the non-unique companyName.
+    db
+      .select()
+      .from(clientSubmissions)
+      .where(
+        and(
+          eq(clientSubmissions.clientId, client.id),
+          eq(clientSubmissions.status, "triaged"),
+        ),
+      )
+      .orderBy(desc(clientSubmissions.createdAt))
+      .limit(10),
+    // Shifts of today and the six days after (accepted/confirmed)
+    db
+      .select({
+        p: placements,
+        s: shifts,
+        chef: chefs,
+        hoursStatus: shiftHours.status,
+      })
+      .from(placements)
+      .innerJoin(shifts, eq(shifts.id, placements.shiftId))
+      .innerJoin(chefs, eq(chefs.id, placements.chefId))
+      .leftJoin(shiftHours, eq(shiftHours.placementId, placements.id))
+      .where(
+        and(
+          eq(shifts.clientId, client.id),
+          inArray(placements.status, ["accepted", "confirmed"]),
+          gte(shifts.startsAt, sevenDays.startUtc),
+          lt(shifts.startsAt, sevenDays.endUtc),
+        ),
+      )
+      .orderBy(shifts.startsAt)
+      .limit(20),
+    // Approved shifts still awaiting klant feedback (PR-KLANT-5).
+    db
+      .select({
+        shiftId: shifts.id,
+        chefName: chefs.fullName,
+        shiftStart: shifts.startsAt,
+      })
+      .from(shiftHours)
+      .innerJoin(placements, eq(placements.id, shiftHours.placementId))
+      .innerJoin(shifts, eq(shifts.id, shiftHours.shiftId))
+      .innerJoin(chefs, eq(chefs.id, placements.chefId))
+      .leftJoin(ratings, eq(ratings.placementId, placements.id))
+      .where(
+        and(
+          eq(shiftHours.clientId, client.id),
+          eq(shiftHours.status, "admin_approved"),
+          isNull(ratings.id),
+        ),
+      )
+      .orderBy(desc(shifts.startsAt))
+      .limit(5),
+    // --- Jouw cijfers (read-only insights, PR-K2-6) — all scoped to client.id ---
+    db
+      .select({ n: count() })
+      .from(placements)
+      .innerJoin(shifts, eq(shifts.id, placements.shiftId))
+      .where(
+        and(
+          eq(shifts.clientId, client.id),
+          eq(placements.status, "confirmed"),
+          gte(shifts.startsAt, now),
+        ),
       ),
-    )
-    .orderBy(desc(placements.confirmedAt))
-    .limit(5);
-
-  // Pending portal submissions (klant submitted via portal, not yet acted on).
-  // PR-AUDIT-1: scoped by owner FK (client_id), not the non-unique companyName.
-  const myPending = await db
-    .select()
-    .from(clientSubmissions)
-    .where(
-      and(
-        eq(clientSubmissions.clientId, client.id),
-        eq(clientSubmissions.status, "triaged"),
+    db
+      .select({ n: count() })
+      .from(placements)
+      .innerJoin(shifts, eq(shifts.id, placements.shiftId))
+      .where(
+        and(eq(shifts.clientId, client.id), eq(placements.status, "completed")),
       ),
-    )
-    .orderBy(desc(clientSubmissions.createdAt))
-    .limit(10);
-
-  // This week's shifts (accepted/confirmed, next 7d)
-  const thisWeek = await db
-    .select({
-      p: placements,
-      s: shifts,
-      chef: chefs,
-    })
-    .from(placements)
-    .innerJoin(shifts, eq(shifts.id, placements.shiftId))
-    .innerJoin(chefs, eq(chefs.id, placements.chefId))
-    .where(
-      and(
-        eq(shifts.clientId, client.id),
-        inArray(placements.status, ["accepted", "confirmed"]),
-        gte(shifts.startsAt, startOfToday),
-        lte(shifts.startsAt, endOfWeek),
+    // Spend last 30 days = Σ(worked_minutes × client_rate_cents) / 6000 → euros, and the surcharges.
+    // Both stand on the hours row since the approval; only approved/exported count.
+    db
+      .select({
+        raw: sql<string>`coalesce(sum(${shiftHours.workedMinutes}::bigint * ${shiftHours.clientRateCents} + 60 * ${clientSurchargeCents}), 0)`,
+      })
+      .from(shiftHours)
+      .where(
+        and(
+          eq(shiftHours.clientId, client.id),
+          inArray(shiftHours.status, ["admin_approved", "exported"]),
+          gte(shiftHours.adminApprovedAt, daysAgo(30)),
+        ),
       ),
-    )
-    .orderBy(shifts.startsAt)
-    .limit(20);
-
-  // Approved shifts still awaiting klant feedback (PR-KLANT-5).
-  const ratingsPending = await db
-    .select({
-      shiftId: shifts.id,
-      chefName: chefs.fullName,
-      shiftStart: shifts.startsAt,
-    })
-    .from(shiftHours)
-    .innerJoin(placements, eq(placements.id, shiftHours.placementId))
-    .innerJoin(shifts, eq(shifts.id, shiftHours.shiftId))
-    .innerJoin(chefs, eq(chefs.id, placements.chefId))
-    .leftJoin(ratings, eq(ratings.placementId, placements.id))
-    .where(
-      and(
-        eq(shiftHours.clientId, client.id),
-        eq(shiftHours.status, "admin_approved"),
-        isNull(ratings.id),
-      ),
-    )
-    .orderBy(desc(shifts.startsAt))
-    .limit(5);
-
-  // --- Jouw cijfers (read-only insights, PR-K2-6) — all scoped to client.id ---
-  const thirtyDaysAgo = new Date(now);
-  thirtyDaysAgo.setDate(thirtyDaysAgo.getDate() - 30);
-
-  const [upcoming] = await db
-    .select({ n: count() })
-    .from(placements)
-    .innerJoin(shifts, eq(shifts.id, placements.shiftId))
-    .where(
-      and(
-        eq(shifts.clientId, client.id),
-        eq(placements.status, "confirmed"),
-        gte(shifts.startsAt, now),
-      ),
-    );
-
-  const [completed] = await db
-    .select({ n: count() })
-    .from(placements)
-    .innerJoin(shifts, eq(shifts.id, placements.shiftId))
-    .where(
-      and(eq(shifts.clientId, client.id), eq(placements.status, "completed")),
-    );
-
-  // Spend last 30 days = Σ(worked_minutes × client_rate_cents) / 6000 → euros.
-  // Rates are snapshotted on the hours row at submit; only approved/exported count.
-  const [spendRow] = await db
-    .select({
-      raw: sql<string>`coalesce(sum(${shiftHours.workedMinutes}::bigint * ${shiftHours.clientRateCents}), 0)`,
-    })
-    .from(shiftHours)
-    .where(
-      and(
-        eq(shiftHours.clientId, client.id),
-        inArray(shiftHours.status, ["admin_approved", "exported"]),
-        gte(shiftHours.adminApprovedAt, thirtyDaysAgo),
-      ),
-    );
+    db
+      .select({ name: chefs.fullName, n: count() })
+      .from(placements)
+      .innerJoin(shifts, eq(shifts.id, placements.shiftId))
+      .innerJoin(chefs, eq(chefs.id, placements.chefId))
+      .where(
+        and(
+          eq(shifts.clientId, client.id),
+          inArray(placements.status, ["confirmed", "completed"]),
+        ),
+      )
+      .groupBy(chefs.id, chefs.fullName)
+      .orderBy(desc(count()))
+      .limit(1),
+    env.PORTAL_QUESTIONS_ENABLED === "true" ? clientAnswers({ clientId: client.id, now }) : null,
+  ]);
   const spendEur = Number(spendRow?.raw ?? 0) / 6000;
 
-  const [topChef] = await db
-    .select({ name: chefs.fullName, n: count() })
-    .from(placements)
-    .innerJoin(shifts, eq(shifts.id, placements.shiftId))
-    .innerJoin(chefs, eq(chefs.id, placements.chefId))
-    .where(
-      and(
-        eq(shifts.clientId, client.id),
-        inArray(placements.status, ["confirmed", "completed"]),
-      ),
-    )
-    .groupBy(chefs.id, chefs.fullName)
-    .orderBy(desc(count()))
-    .limit(1);
-
   const hasActions =
-    hoursToSign.length +
+    toSign.length +
       recentConfirms.length +
       myPending.length +
       ratingsPending.length >
     0;
 
   return (
-    <div>
+    // A long word in the name of a company is wider than a small phone: it breaks.
+    <div className="break-words">
       <p className="font-ui text-[11px] uppercase tracking-[0.18em] text-burgundy">
         Welkom terug
       </p>
@@ -235,7 +240,7 @@ export default async function ClientDashboardPage() {
           href="/client/onboarding"
           className="mt-5 flex items-center justify-between gap-4 rounded-lg border border-burgundy/30 bg-burgundy/5 p-4 transition hover:border-burgundy/50"
         >
-          <div>
+          <div className="min-w-0">
             <p className="font-ui text-[11px] uppercase tracking-[0.18em] text-burgundy">Actie</p>
             <p className="mt-1 text-sm font-medium text-ink-900">Rond je bedrijfsgegevens af</p>
             <p className="mt-0.5 text-sm text-ink-600">
@@ -260,8 +265,8 @@ export default async function ClientDashboardPage() {
           <Stat label="Afgeronde shifts" value={String(completed?.n ?? 0)} />
           <Stat
             label="Uren te tekenen"
-            value={String(hoursToSign.length)}
-            tone={hoursToSign.length > 0 ? "urgent" : "default"}
+            value={String(toSign.length)}
+            tone={toSign.length > 0 ? "urgent" : "default"}
           />
           <Stat
             label="Besteed (30 dagen)"
@@ -285,26 +290,27 @@ export default async function ClientDashboardPage() {
         <h2 className="font-ui text-[11px] uppercase tracking-[0.18em] text-burgundy">
           Actie nodig
         </h2>
-        <div className="mt-3 grid gap-3 md:grid-cols-2">
-          {hoursToSign.length > 0 && (
+        <div className="mt-3 grid grid-cols-1 gap-3 md:grid-cols-2">
+          {toSign.length > 0 && (
             <ActionCard
               icon="✅"
-              title={`${hoursToSign.length} ${hoursToSign.length === 1 ? "uurbriefje wacht" : "uurbriefjes wachten"} op akkoord`}
+              title={`${toSign.length} ${toSign.length === 1 ? "uurbriefje wacht" : "uurbriefjes wachten"} op akkoord`}
               subtitle="Controleer de uren en keur goed of af — dit houdt de uitbetaling van de chef tegen."
               tone="urgent"
+              {...(env.CLIENT_PORTAL_NEW_ENABLED === "true" && { ctaLabel: "Uren tekenen", ctaHref: "/client/hours" })}
             >
-              {hoursToSign.slice(0, 4).map(({ h, chefName, shiftId, shiftStart }) => (
+              {toSign.slice(0, 4).map(({ id, chefName, shiftId, shiftStart }) => (
                 <ActionRow
-                  key={h.id}
+                  key={id}
                   label={chefName}
-                  meta={formatShiftDateShort(shiftStart)}
+                  meta={formatDutchDay(shiftStart)}
                   href={`/client/shifts/${shiftId}`}
                   cta="Controleer →"
                 />
               ))}
-              {hoursToSign.length > 4 && (
+              {toSign.length > 4 && (
                 <p className="px-2 pt-2 text-xs text-ink-500">
-                  + {hoursToSign.length - 4} meer
+                  + {toSign.length - 4} meer
                 </p>
               )}
             </ActionCard>
@@ -318,8 +324,8 @@ export default async function ClientDashboardPage() {
               {recentConfirms.slice(0, 4).map(({ p, s, chef }) => (
                 <ActionRow
                   key={p.id}
-                  label={`${chef.fullName} · ${s.roleNeeded}`}
-                  meta={formatShiftDateShort(s.startsAt)}
+                  label={`${chef.fullName} · ${formatChefRole(s.roleNeeded)}`}
+                  meta={formatDutchDay(s.startsAt)}
                   href={`/client/shifts/${s.id}`}
                   cta="Bekijk →"
                 />
@@ -338,8 +344,8 @@ export default async function ClientDashboardPage() {
               {myPending.slice(0, 4).map((s) => (
                 <ActionRow
                   key={s.id}
-                  label={s.roleRequested ?? "Personeel aanvraag"}
-                  meta={s.dateNeeded ?? ""}
+                  label={requestRoleWords(s.roleRequested)}
+                  meta={requestDayWords(s.dateNeeded)}
                 />
               ))}
             </ActionCard>
@@ -354,7 +360,7 @@ export default async function ClientDashboardPage() {
                 <ActionRow
                   key={r.shiftId}
                   label={r.chefName}
-                  meta={formatShiftDateShort(r.shiftStart)}
+                  meta={formatDutchDay(r.shiftStart)}
                   href={`/client/shifts/${r.shiftId}/rate`}
                   cta="Geef feedback →"
                 />
@@ -373,11 +379,13 @@ export default async function ClientDashboardPage() {
         </div>
       </section>
 
-      {/* DEZE WEEK */}
+      {answers ? <QuickQuestions answers={answers} /> : null}
+
+      {/* KOMENDE 7 DAGEN */}
       <section className="mt-10">
         <div className="flex items-baseline justify-between">
           <h2 className="font-ui text-[11px] uppercase tracking-[0.18em] text-burgundy">
-            Deze week ({thisWeek.length})
+            Komende 7 dagen ({nextShifts.length})
           </h2>
           <Link
             href="/client/shifts"
@@ -387,29 +395,35 @@ export default async function ClientDashboardPage() {
           </Link>
         </div>
 
-        {thisWeek.length === 0 ? (
+        {nextShifts.length === 0 ? (
           <div className="mt-3 rounded-lg border border-ink-200 bg-white p-6 text-center text-sm text-ink-500">
-            Geen shifts deze week.
+            Geen shifts in de komende 7 dagen.
           </div>
         ) : (
           <ul className="mt-3 space-y-2">
-            {thisWeek.map(({ p, s, chef }) => (
+            {nextShifts.map(({ p, s, chef, hoursStatus }) => (
               <li key={p.id}>
                 <Link
                   href={`/client/shifts/${s.id}`}
                   className="block rounded border border-ink-200 bg-white p-4 hover:border-burgundy/40"
                 >
-                  <div className="flex items-start justify-between gap-3">
-                    <div>
+                  <div className="flex flex-wrap items-start justify-between gap-3">
+                    <div className="min-w-0">
                       <p className="font-serif text-base text-ink-900">
-                        {chef.fullName} · {s.roleNeeded}
+                        {chef.fullName} · {formatChefRole(s.roleNeeded)}
                       </p>
                       <p className="mt-0.5 text-xs text-ink-500">
-                        {formatShiftDateShort(s.startsAt)} ·{" "}
-                        {formatTime(s.startsAt)} – {formatTime(s.endsAt)}
+                        {formatDutchDay(s.startsAt)} ·{" "}
+                        {formatDutchTime(s.startsAt)} – {formatDutchTime(s.endsAt)}
                       </p>
                     </div>
-                    <StatusPill status={p.status} />
+                    <StatusPill
+                      status={p.status}
+                      label={
+                        clientShiftStatus(s.status, [{ status: p.status, hoursStatus }]).label
+                          .humanStatus
+                      }
+                    />
                   </div>
                 </Link>
               </li>
@@ -439,21 +453,6 @@ export default async function ClientDashboardPage() {
 
 /* --------------- helpers --------------- */
 
-function formatShiftDateShort(d: Date | string): string {
-  return new Date(d).toLocaleDateString("nl-NL", {
-    weekday: "short",
-    day: "numeric",
-    month: "short",
-  });
-}
-
-function formatTime(d: Date | string): string {
-  return new Date(d).toLocaleTimeString("nl-NL", {
-    hour: "2-digit",
-    minute: "2-digit",
-  });
-}
-
 function Stat({
   label,
   value,
@@ -479,31 +478,14 @@ function Stat({
   );
 }
 
-function StatusPill({ status }: { status: string }) {
-  const labels: Record<string, string> = {
-    proposed: "Wacht op chef",
-    accepted: "Chef komt",
-    confirmed: "Bevestigd",
-    cancelled: "Geannuleerd",
-    completed: "Afgerond",
-    rejected: "Afgewezen",
-    no_show: "No-show",
-  };
+function StatusPill({ status, label }: { status: string; label: string }) {
   const tone =
-    status === "confirmed"
-      ? "bg-emerald-100 text-emerald-700"
-      : status === "accepted"
-        ? "bg-blue-100 text-blue-700"
-        : status === "proposed"
-          ? "bg-amber-100 text-amber-800"
-          : status === "completed"
-            ? "bg-bg-gray text-ink-700"
-            : "bg-bg-gray text-ink-500";
+    status === "confirmed" ? "bg-emerald-100 text-emerald-700" : "bg-blue-100 text-blue-700";
   return (
     <span
       className={`shrink-0 rounded-full px-2.5 py-1 font-ui text-[9px] font-medium uppercase tracking-wider ${tone}`}
     >
-      {labels[status] ?? status}
+      {label}
     </span>
   );
 }

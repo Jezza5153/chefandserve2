@@ -5,6 +5,8 @@
  * Imports the real tool chain (which loads env.ts at init), so pass --env-file:
  *   npx tsx --env-file=.env.local scripts/smoke-ai-tools.mts
  */
+import "./lib/test-db.mjs";
+
 const { buildRegistry } = await import("@/lib/ai/tools/index");
 const { permKeyExists } = await import("@/lib/rbac/catalog");
 
@@ -60,9 +62,7 @@ assert("hours.approve present (financial)", byName.get("hours.approve")?.risk ==
 assert("hours.send_reminder present (outbound)", byName.get("hours.send_reminder")?.risk === "outbound");
 assert("hours.reject present (financial)", byName.get("hours.reject")?.risk === "financial");
 assert("placements.propose present (outbound)", byName.get("placements.propose")?.risk === "outbound");
-assert("shifts.open_soon present (read)", byName.get("shifts.open_soon")?.risk === "read");
 assert("insights.leaderboards present (read)", byName.get("insights.leaderboards")?.risk === "read");
-assert("integrations.health present (read)", byName.get("integrations.health")?.risk === "read");
 assert("chefs.enrich_from_cv present (self)", byName.get("chefs.enrich_from_cv")?.risk === "self");
 assert("shifts.interested_chefs present (read)", byName.get("shifts.interested_chefs")?.risk === "read");
 assert("chefs.reachability present (read)", byName.get("chefs.reachability")?.risk === "read");
@@ -83,8 +83,6 @@ assert("chefs.profile_completeness present (read)", byName.get("chefs.profile_co
 assert("clients.history present (read)", byName.get("clients.history")?.risk === "read");
 assert("planner.cockpit present (read)", byName.get("planner.cockpit")?.risk === "read");
 assert("shifts.suggest_chefs present (read)", byName.get("shifts.suggest_chefs")?.risk === "read");
-assert("chefs.semantic_search present (read)", byName.get("chefs.semantic_search")?.risk === "read");
-assert("clients.semantic_search present (read)", byName.get("clients.semantic_search")?.risk === "read");
 assert("shifts.margin present (read)", byName.get("shifts.margin")?.risk === "read");
 assert("contacts.timeline present (read)", byName.get("contacts.timeline")?.risk === "read");
 assert("roster.overview present (read)", byName.get("roster.overview")?.risk === "read");
@@ -104,7 +102,6 @@ assert("match.intel present (read)", byName.get("match.intel")?.risk === "read")
   assert("planner scope: hours.approve OUT", !scoped.has("hours.approve"));
   assert("planner scope: payroll.read OUT", !scoped.has("payroll.read"));
   assert("planner scope: feedback.review OUT", !scoped.has("feedback.review"));
-  assert("planner scope: inboxes.grant_access OUT", !scoped.has("inboxes.grant_access"));
 }
 
 console.log(`\n=== ${pass} passed, ${fail} failed ===`);

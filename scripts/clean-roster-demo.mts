@@ -14,6 +14,7 @@
  *   - refuses if NODE_ENV=production unless ALLOW_PROD_DEMO_CLEANUP=1
  */
 
+import "./lib/test-db.mjs";
 import { config } from "dotenv";
 config({ path: ".env.local" });
 

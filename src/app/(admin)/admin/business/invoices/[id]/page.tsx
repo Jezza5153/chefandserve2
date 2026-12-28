@@ -1,41 +1,55 @@
 /**
  * /admin/business/invoices/[id] — one invoice (PR-INVOICE-A5).
- * View the snapshot + lines + totals, and act: send → mark paid, or void.
- * Buttons are gated by status; the domain re-checks atomically.
+ *
+ * A draft shows the client as it is now and what is still missing to send it. An issued invoice
+ * shows only what stands on it, as the PDF and the mail do (`invoiceView`). What is around it (who gets
+ * the mail, payments, reminders, crediting) is in `_sections.tsx`. Buttons are gated by status and
+ * invoices.write; the domain re-checks atomically.
  */
 import { eq } from "drizzle-orm";
 import Link from "next/link";
 import { notFound } from "next/navigation";
 
+import { AnswerForm } from "@/components/forms/AnswerForm";
+import { InvoicePaper } from "@/components/invoices/InvoicePaper";
+import { btnClass, btnSecondaryClass, FormField, Input, MoneyInput, Select } from "@/components/forms/Fields";
 import { db } from "@/lib/db/client";
 import { invoices } from "@/lib/db/schema";
-import { formatEuro } from "@/lib/hours-labels";
 import { invoiceStatusView, invoiceToneClasses } from "@/lib/invoice-labels";
-import { requirePermission } from "@/lib/permissions";
-import { BTW_TARIEVEN, HANDMATIGE_SOORTEN, SOORT_LABEL, listInvoiceLines } from "@/lib/domain/invoice-lines";
+import { hasPermission, requirePermission } from "@/lib/permissions";
+import { shownAnswer } from "@/lib/portal-answers";
+import { resolveRecipients } from "@/lib/domain/client-recipients";
+import { balanceOf } from "@/lib/domain/invoice-balance";
+import { correctedSince, correctionsElsewhere, creditableLines, creditsOf, mayBeCredited } from "@/lib/domain/invoice-credit";
+import { detailsForIssue, missingToSendAgain, originalOf, viewOfInvoice, type MissingDetail } from "@/lib/domain/invoice-issue";
+import { BTW_TARIEVEN, HANDMATIGE_SOORTEN, MAX_ORDER_NUMBER, SOORT_LABEL, listInvoiceLines } from "@/lib/domain/invoice-lines";
+import { listPayments } from "@/lib/domain/invoice-payments";
+import { nextReminder } from "@/lib/domain/invoice-reminders";
 
-import { addLineAction, markPaidAction, removeLineAction, sendInvoiceAction, voidInvoiceAction } from "../actions";
+import { AnswerNote } from "../../AnswerNote";
+import {
+  addLineAction,
+  removeLineAction,
+  sendInvoiceAction,
+  sentByHandAction,
+  setOrderNumberAction,
+  voidInvoiceAction,
+} from "../actions";
+import { INVOICE_ANSWERS } from "../answers";
+import { CreditLinks, CreditSection, FollowUpSection, fmtDate, MailGoesTo, MoneySection } from "./_sections";
 
 export const metadata = { title: "Factuur", robots: { index: false } };
 export const dynamic = "force-dynamic";
-
-function fmtDate(d: Date | string | null): string {
-  if (!d) return "—";
-  return new Date(d).toLocaleDateString("nl-NL", {
-    day: "numeric",
-    month: "long",
-    year: "numeric",
-  });
-}
 
 export default async function InvoiceDetailPage({
   params,
   searchParams,
 }: {
   params: Promise<{ id: string }>;
-  searchParams: Promise<{ ok?: string; error?: string }>;
+  searchParams: Promise<{ ok?: string; err?: string }>;
 }) {
-  await requirePermission("invoices", "read");
+  const session = await requirePermission("invoices", "read");
+  const mayWrite = await hasPermission(session, "invoices", "write");
   const { id } = await params;
   const sp = await searchParams;
 
@@ -43,35 +57,33 @@ export default async function InvoiceDetailPage({
   if (!inv) notFound();
 
   const lines = await listInvoiceLines(inv.id);
-  const isConcept = inv.status === "draft";
+  // Until it is issued: no number, no dates, and the details of the client as they are now.
+  const draft = inv.status === "draft" && !inv.issuedAt ? await detailsForIssue(inv) : null;
+  const isCredit = inv.creditsInvoiceId !== null;
+  const mayCancel = mayWrite && draft !== null;
+  // The lines of a credit invoice are those of the first one.
+  const mayChange = mayCancel && !isCredit;
+  const paper = await viewOfInvoice(inv);
+  const hasPdf = inv.status !== "void" && (draft !== null || inv.seller !== null);
 
-  const view = invoiceStatusView(inv.status, "admin");
+  const balance = await balanceOf(inv.id);
+  const credits = await creditsOf(inv.id);
+  const withClient = !isCredit && ["sent", "paid"].includes(inv.status);
+  const isOpen = inv.status === "sent" && !isCredit && balance.openCents > 0;
+  const creditable = mayWrite && mayBeCredited(inv) && !credits.some((c) => c.isDraft) ? await creditableLines(inv.id) : [];
 
-  const flashOk =
-    sp.ok === "created"
-      ? "✓ Factuur aangemaakt als concept. Controleer en verstuur naar de klant."
-      : sp.ok === "exists"
-        ? "Deze factuur bestond al voor die periode."
-        : sp.ok === "sent"
-          ? "✓ Factuur verstuurd naar de klant."
-          : sp.ok === "paid"
-            ? "✓ Gemarkeerd als betaald."
-            : sp.ok === "voided"
-              ? "✓ Factuur geannuleerd. De uren zijn weer vrij om te factureren."
-              : null;
-  const flashErr = sp.error
-    ? sp.error === "no_recipient"
-      ? "Geen e-mailadres bij deze klant — vul eerst een (facturatie-)e-mail in."
-      : sp.error === "not_sendable"
-        ? "Deze factuur kan niet meer verstuurd worden."
-        : sp.error === "not_sent_or_already_paid"
-          ? "Alleen een verstuurde factuur kan op betaald."
-          : `Actie mislukt (${sp.error}).`
-    : null;
+  const takenBackForGood = isCredit && !inv.creditFreesWork && inv.status !== "void";
+  const leftOver = takenBackForGood ? await correctionsElsewhere(inv.id) : [];
 
-  const canSend = inv.status === "draft" || inv.status === "sent";
-  const canPay = inv.status === "sent";
-  const canVoid = inv.status === "draft" || inv.status === "sent";
+  const view = invoiceStatusView(inv.status, "admin", {
+    issued: inv.issuedAt !== null,
+    isCredit,
+    balance,
+    disputed: inv.disputedAt !== null,
+  });
+  const notLeft = inv.status === "draft" && !draft;
+  const canSend = mayWrite && (inv.status === "draft" || isOpen);
+  const missing = !canSend ? [] : draft ? draft.missing : await missingToSendAgain(inv);
 
   return (
     <div className="mx-auto max-w-3xl">
@@ -81,8 +93,8 @@ export default async function InvoiceDetailPage({
 
       <div className="mt-3 flex items-start justify-between gap-4">
         <div>
-          <h1 className="font-serif text-4xl text-ink-900">Factuur {inv.number}</h1>
-          <p className="mt-1 text-sm text-ink-500">{inv.billToName}</p>
+          <h1 className="font-serif text-4xl text-ink-900">{paper.heading}</h1>
+          <p className="mt-1 text-sm text-ink-500">{paper.billTo.name}</p>
         </div>
         <span
           className={`mt-2 shrink-0 rounded-full border px-3 py-1 text-[11px] font-medium uppercase tracking-wider ${invoiceToneClasses(
@@ -93,222 +105,198 @@ export default async function InvoiceDetailPage({
         </span>
       </div>
 
-      {flashOk ? (
-        <p className="mt-4 rounded border border-emerald-200 bg-emerald-50 px-4 py-2 text-sm text-emerald-800">
-          {flashOk}
-        </p>
-      ) : null}
-      {flashErr ? (
-        <p className="mt-4 rounded border border-burgundy/30 bg-burgundy/5 px-4 py-2 text-sm text-burgundy">
-          {flashErr}
-        </p>
-      ) : null}
+      <AnswerNote answer={shownAnswer(INVOICE_ANSWERS, sp)} />
 
       {/* Wat gebeurt er nu? */}
       <p className="mt-4 rounded-lg border border-ink-200 bg-bg-gray px-4 py-3 text-sm text-ink-700">
         <span className="font-medium text-ink-900">Wat gebeurt er nu? </span>
         {view.next}
       </p>
+      {missing.length > 0 ? (
+        <StillNeeded
+          title={draft ? "Nog nodig om te versturen" : "Nog nodig om opnieuw te versturen"}
+          missing={missing}
+          clientId={inv.clientId}
+          maySettings={await hasPermission(session, "settings", "write")}
+        />
+      ) : null}
 
-      {/* Meta + bill-to */}
-      <section className="mt-6 grid gap-6 rounded-lg border border-ink-200 bg-white p-6 sm:grid-cols-2">
-        <div>
-          <h2 className="font-ui text-[10px] uppercase tracking-[0.18em] text-burgundy">
-            Gegevens
-          </h2>
-          <dl className="mt-2 space-y-1 text-sm text-ink-700">
-            <Row k="Periode" v={`${fmtDate(inv.periodStart)} – ${fmtDate(inv.periodEnd)}`} />
-            <Row k="Factuurdatum" v={fmtDate(inv.issueDate)} />
-            <Row k="Vervaldatum" v={fmtDate(inv.dueDate)} />
-            {inv.sentAt ? <Row k="Verstuurd" v={fmtDate(inv.sentAt)} /> : null}
-            {inv.paidAt ? <Row k="Betaald" v={fmtDate(inv.paidAt)} /> : null}
-          </dl>
-        </div>
-        <div>
-          <h2 className="font-ui text-[10px] uppercase tracking-[0.18em] text-burgundy">
-            Aan
-          </h2>
-          <div className="mt-2 space-y-0.5 text-sm text-ink-700">
-            <p className="font-medium text-ink-900">{inv.billToName}</p>
-            {inv.billToAddress ? <p>{inv.billToAddress}</p> : null}
-            {inv.billToEmail ? <p>{inv.billToEmail}</p> : null}
-            {inv.billToKvk ? <p>KVK {inv.billToKvk}</p> : null}
-            {inv.billToBtw ? <p>BTW {inv.billToBtw}</p> : null}
-          </div>
-        </div>
-      </section>
+      <CreditLinks invoice={inv} original={await originalOf(inv)} credits={credits} leftOver={leftOver} />
+      {canSend ? <MailGoesTo {...await resolveRecipients(inv.clientId, "invoice_sent")} /> : null}
 
-      {/* Lines */}
-      <section className="mt-6 rounded-lg border border-ink-200 bg-white p-6">
-        <h2 className="font-ui text-[10px] uppercase tracking-[0.18em] text-burgundy">
-          Regels
-        </h2>
-        <ul className="mt-3 divide-y divide-ink-100">
-          {lines.map((l) => (
-            <li key={l.id} className="flex items-center justify-between gap-3 py-2 text-sm">
-              <span className="min-w-0 text-ink-700">
-                {l.description}
-                {l.kind !== "hours" ? (
-                  <span className="ml-2 rounded-full bg-bg-gray px-2 py-0.5 font-ui text-[10px] uppercase tracking-wider text-ink-500">
-                    {l.soortLabel}
-                  </span>
-                ) : null}
-                {l.vatRateBps !== 2100 ? (
-                  <span className="ml-2 text-xs text-ink-500">{Math.round(l.vatRateBps / 100)}% btw</span>
-                ) : null}
-              </span>
-              <span className="flex shrink-0 items-center gap-3">
-                <span className={`font-mono ${l.amountCents < 0 ? "text-emerald-700" : "text-ink-900"}`}>
-                  {formatEuro(l.amountCents)}
-                </span>
-                {isConcept && l.handmatig ? (
-                  <form action={removeLineAction}>
-                    <input type="hidden" name="lineId" value={l.id} />
-                    <input type="hidden" name="invoiceId" value={inv.id} />
-                    <button
-                      type="submit"
-                      className="font-ui text-[10px] uppercase tracking-wider text-ink-400 hover:text-red-700"
-                      title="Regel verwijderen"
-                    >
-                      verwijderen
-                    </button>
-                  </form>
-                ) : null}
-              </span>
-            </li>
-          ))}
-        </ul>
+      {hasPdf ? (
+        <p className="mt-4 text-sm">
+          <a href={`/api/invoice/${inv.id}/pdf`} target="_blank" rel="noopener" className="text-burgundy underline">
+            {draft ? "Bekijk het concept als PDF" : "Open de PDF"}
+          </a>
+        </p>
+      ) : null}
 
-        {/* Vrije regel toevoegen — alleen op een concept. No-show, reiskosten, materiaal,
-            een vaste vergoeding of een korting hadden tot nu toe geen plek en verlieten
-            het systeem, waardoor omzet en marge structureel onvolledig waren. */}
-        {isConcept ? (
-          <form action={addLineAction} className="mt-4 flex flex-wrap items-end gap-2 border-t border-ink-200 pt-4">
+      <InvoicePaper
+        view={paper}
+        moreFacts={[
+          ...(draft
+            ? [
+                { label: "Factuurdatum", value: "De dag van versturen" },
+                ...(isCredit ? [] : [{ label: "Vervaldatum", value: `${draft.termDays} dagen later` }]),
+              ]
+            : []),
+          ...(inv.sentAt ? [{ label: "Verstuurd", value: fmtDate(inv.sentAt) }] : []),
+          ...(inv.paidAt ? [{ label: "Betaald", value: fmtDate(inv.paidAt) }] : []),
+        ]}
+        beside={(lineId) => {
+          const line = lines.find((l) => l.id === lineId);
+          return mayChange && line?.removable ? (
+            <AnswerForm action={removeLineAction} className="max-w-52 space-y-1 text-right">
+              <input type="hidden" name="lineId" value={line.id} />
+              <input type="hidden" name="invoiceId" value={inv.id} />
+              <button
+                type="submit"
+                className="font-ui text-[10px] uppercase tracking-wider text-ink-500 hover:text-red-700"
+                aria-label={`Verwijder ${line.description}`}
+              >
+                verwijderen
+              </button>
+            </AnswerForm>
+          ) : null;
+        }}
+      >
+        {/* Wat geen gewerkt uur is: no-show, reiskosten, materiaal, een vergoeding of een korting. */}
+        {mayChange ? (
+          <AnswerForm action={addLineAction} className="mt-4 grid gap-3 border-t border-ink-200 pt-4 sm:grid-cols-6">
             <input type="hidden" name="invoiceId" value={inv.id} />
-            <label className="flex flex-col gap-1">
-              <span className="font-ui text-[10px] uppercase tracking-wider text-ink-500">Soort</span>
-              <select name="kind" className="rounded border border-ink-300 px-2 py-1.5 text-sm" defaultValue="fee">
-                {HANDMATIGE_SOORTEN.map((k) => (
-                  <option key={k} value={k}>
-                    {SOORT_LABEL[k]}
-                  </option>
-                ))}
-              </select>
-            </label>
-            <label className="flex flex-1 flex-col gap-1" style={{ minWidth: "14rem" }}>
-              <span className="font-ui text-[10px] uppercase tracking-wider text-ink-500">Omschrijving</span>
-              <input
-                name="description"
-                required
-                placeholder="bv. no-show 12 juli, reiskosten Utrecht"
-                className="rounded border border-ink-300 px-2 py-1.5 text-sm"
-              />
-            </label>
-            <label className="flex flex-col gap-1">
-              <span className="font-ui text-[10px] uppercase tracking-wider text-ink-500">Bedrag (€)</span>
-              <input
-                name="amountEur"
-                type="number"
-                step="0.01"
-                required
-                placeholder="0,00"
-                className="w-28 rounded border border-ink-300 px-2 py-1.5 text-sm"
-              />
-            </label>
-            <label className="flex flex-col gap-1">
-              <span className="font-ui text-[10px] uppercase tracking-wider text-ink-500">Btw</span>
-              <select name="vatRateBps" className="rounded border border-ink-300 px-2 py-1.5 text-sm" defaultValue="2100">
-                {BTW_TARIEVEN.map((t) => (
-                  <option key={t.bps} value={t.bps}>
-                    {t.label}
-                  </option>
-                ))}
-              </select>
-            </label>
-            <button
-              type="submit"
-              className="rounded-full bg-burgundy px-4 py-2 font-ui text-[11px] font-medium uppercase tracking-[0.15em] text-white hover:bg-burgundy-900"
-            >
-              Regel toevoegen
-            </button>
-            <p className="w-full text-xs text-ink-500">
-              Een korting voer je in als negatief bedrag. Urenregels komen uit de urenregistratie en kun je hier niet
-              weghalen.
+            <div className="sm:col-span-2">
+              <FormField label="Soort" htmlFor="kind">
+                <Select id="kind" name="kind" defaultValue="fee">
+                  {HANDMATIGE_SOORTEN.map((k) => (
+                    <option key={k} value={k}>
+                      {SOORT_LABEL[k]}
+                    </option>
+                  ))}
+                </Select>
+              </FormField>
+            </div>
+            <div className="sm:col-span-4">
+              <FormField label="Omschrijving" htmlFor="description">
+                <Input id="description" name="description" required placeholder="bv. no-show 12 juli, reiskosten Utrecht" />
+              </FormField>
+            </div>
+            <div className="sm:col-span-2">
+              <FormField label="Bedrag in euro, excl. btw" htmlFor="amountEur" hint="Een korting begint met een min: -50,00.">
+                <MoneyInput id="amountEur" name="amountEur" inputMode="text" required placeholder="0,00" />
+              </FormField>
+            </div>
+            <div className="sm:col-span-2">
+              <FormField label="Btw" htmlFor="vat">
+                <Select id="vat" name="vat" defaultValue="2100">
+                  {BTW_TARIEVEN.map((t) => (
+                    <option key={t.key} value={t.key}>
+                      {t.label}
+                    </option>
+                  ))}
+                </Select>
+              </FormField>
+            </div>
+            <div className="self-start sm:col-span-2 sm:pt-5">
+              <button type="submit" className={btnClass}>Regel toevoegen</button>
+            </div>
+            <p className="col-span-full text-xs text-ink-500">
+              Uren, toeslagen en correcties komen uit de urenregistratie en kun je hier niet weghalen.
             </p>
-          </form>
+          </AnswerForm>
         ) : null}
 
-        <dl className="mt-4 space-y-1 border-t border-ink-200 pt-4 text-sm">
-          <Row k="Subtotaal (excl. btw)" v={formatEuro(inv.subtotalCents)} mono />
-          <Row
-            k={
-              new Set(lines.map((l) => l.vatRateBps)).size > 1
-                ? "Btw (gemengd tarief)"
-                : `Btw ${Math.round(inv.vatRateBps / 100)}%`
-            }
-            v={formatEuro(inv.vatCents)}
-            mono
-          />
-          <div className="flex items-center justify-between pt-1 font-semibold text-ink-900">
-            <dt>Totaal</dt>
-            <dd className="font-mono">{formatEuro(inv.totalCents)}</dd>
-          </div>
-        </dl>
-      </section>
+        {mayChange ? (
+          <AnswerForm action={setOrderNumberAction} className="mt-4 flex flex-wrap items-end gap-3 border-t border-ink-200 pt-4">
+            <input type="hidden" name="invoiceId" value={inv.id} />
+            <div className="min-w-56 flex-1">
+              <FormField
+                label="Ordernummer van de klant"
+                htmlFor="orderNumber"
+                hint="Staat op de factuur, in de mail en in de export. Leeg laten mag."
+              >
+                <Input id="orderNumber" name="orderNumber" defaultValue={inv.clientReference ?? ""} maxLength={MAX_ORDER_NUMBER} />
+              </FormField>
+            </div>
+            <button type="submit" className={btnSecondaryClass}>Ordernummer opslaan</button>
+          </AnswerForm>
+        ) : null}
+      </InvoicePaper>
 
       {/* Actions */}
-      {canSend || canPay || canVoid ? (
+      {canSend ? (
         <section className="mt-6 flex flex-wrap items-center gap-3">
-          {canSend ? (
-            <form action={sendInvoiceAction}>
+          <form action={sendInvoiceAction}>
+            <input type="hidden" name="invoiceId" value={inv.id} />
+            <input type="hidden" name="sentAt" value={inv.sentAt?.toISOString() ?? ""} />
+            <input type="hidden" name="totalCents" value={paper.totalCents} />
+            <button type="submit" className={btnClass}>{draft ? "Verstuur naar klant" : "Opnieuw versturen"}</button>
+          </form>
+          {notLeft ? (
+            <form action={sentByHandAction}>
               <input type="hidden" name="invoiceId" value={inv.id} />
-              <button
-                type="submit"
-                className="rounded-full bg-burgundy px-6 py-2.5 font-ui text-[11px] font-medium uppercase tracking-[0.18em] text-white hover:bg-burgundy-900"
-              >
-                {inv.status === "sent" ? "Opnieuw versturen" : "Verstuur naar klant"}
-              </button>
+              <button type="submit" className={btnSecondaryClass}>Ik heb hem zelf verstuurd</button>
             </form>
           ) : null}
-          {canPay ? (
-            <form action={markPaidAction}>
-              <input type="hidden" name="invoiceId" value={inv.id} />
-              <button
-                type="submit"
-                className="rounded-full border border-emerald-300 bg-emerald-50 px-6 py-2.5 font-ui text-[11px] font-medium uppercase tracking-[0.18em] text-emerald-800 hover:bg-emerald-100"
-              >
-                Markeer als betaald
-              </button>
-            </form>
-          ) : null}
-          {canVoid ? (
+          {mayCancel ? (
             <form action={voidInvoiceAction} className="flex items-center gap-2">
               <input type="hidden" name="invoiceId" value={inv.id} />
-              <input
-                type="text"
-                name="reason"
-                placeholder="Reden (optioneel)"
-                className="rounded border border-ink-200 bg-white px-3 py-2 text-sm text-ink-900 focus:border-burgundy focus:outline-none focus:ring-1 focus:ring-burgundy"
-              />
-              <button
-                type="submit"
-                className="rounded-full border border-ink-300 px-5 py-2.5 font-ui text-[11px] font-medium uppercase tracking-[0.18em] text-ink-600 hover:border-burgundy hover:text-burgundy"
-              >
-                Annuleer
-              </button>
+              <Input name="reason" placeholder="Reden (optioneel)" aria-label="Reden om te annuleren" />
+              <button type="submit" className={btnSecondaryClass}>Annuleer</button>
             </form>
           ) : null}
+          <p className="w-full text-xs text-ink-500">
+            {draft
+              ? `Bij het versturen krijgt de ${isCredit ? "creditfactuur" : "factuur"} zijn nummer en de datum van die dag. Daarna verandert er niets meer aan.`
+              : `Deze ${isCredit ? "creditfactuur staat vast." : "factuur staat vast. Klopt er iets niet, maak dan een creditfactuur."}`}
+          </p>
         </section>
       ) : null}
+
+      {withClient ? <MoneySection invoice={inv} balance={balance} payments={await listPayments(inv.id)} mayWrite={mayWrite} /> : null}
+      {isOpen || (withClient && inv.disputedAt) ? <FollowUpSection invoice={inv} mayWrite={mayWrite} reminder={mayWrite ? await nextReminder(inv.id) : null} /> : null}
+      {creditable.length > 0 ? <CreditSection invoiceId={inv.id} lines={creditable} corrected={await correctedSince(creditable)} /> : null}
     </div>
   );
 }
 
-function Row({ k, v, mono }: { k: string; v: string; mono?: boolean }) {
+const WHERE: Record<MissingDetail["where"], string> = {
+  company: "Bij onze bedrijfsgegevens",
+  client: "Bij de klant",
+  invoice: "Op deze factuur",
+};
+
+/** What has to be filled in before this invoice can go, each with the page to do it on. */
+function StillNeeded({
+  title,
+  missing,
+  clientId,
+  maySettings,
+}: {
+  title: string;
+  missing: MissingDetail[];
+  clientId: string;
+  maySettings: boolean;
+}) {
+  const places: { where: MissingDetail["where"]; href?: string }[] = [
+    { where: "company", href: maySettings ? "/admin/business/bedrijfsgegevens" : undefined },
+    { where: "client", href: `/admin/business/clients/${clientId}` },
+    { where: "invoice" },
+  ];
   return (
-    <div className="flex items-center justify-between gap-3">
-      <dt className="text-ink-500">{k}</dt>
-      <dd className={mono ? "font-mono text-ink-900" : "text-ink-900"}>{v}</dd>
-    </div>
+    <section className="mt-4 rounded-lg border border-amber-300 bg-amber-50 px-4 py-3 text-sm text-amber-900">
+      <h2 className="font-medium">{title}</h2>
+      <ul className="mt-1 space-y-1">
+        {places.map(({ where, href }) => {
+          const here = missing.filter((detail) => detail.where === where).map((detail) => detail.what);
+          if (here.length === 0) return null;
+          return (
+            <li key={where}>
+              {href ? <Link href={href} className="underline">{WHERE[where]}</Link> : WHERE[where]}: {here.join(", ")}.
+            </li>
+          );
+        })}
+      </ul>
+    </section>
   );
 }

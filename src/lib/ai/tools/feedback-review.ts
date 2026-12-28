@@ -1,7 +1,7 @@
 /**
  * feedback.review — the assistant reads its own report card. Surfaces the 👍/👎 feedback
- * (counts + the actual recent downvotes) so Maarten can ask "wat ging er mis deze week?"
- * and decide what to teach (memory.remember) or what to flag for a playbook tweak.
+ * (counts + the actual recent downvotes) so the owner can ask "wat ging er mis deze week?"
+ * and decide what it should remember (memory.remember) or what has to change in its instructions.
  */
 import { z } from "zod";
 
@@ -12,10 +12,10 @@ export const feedbackReview = defineTool({
   name: "feedback.review",
   title: "AI-feedback terugkijken",
   description:
-    "Hoe beoordeelde het team mijn antwoorden (👍/👎)? Telling over de afgelopen periode + de recente 👎-gevallen zelf (vraag + antwoord-fragment), zodat je ziet WAT er misging en kunt bijsturen (onthouden via memory.remember, of een playbook-aanpassing voorstellen). Optioneel `windowDays` (default 30). Read-only.",
+    "Hoe het team de antwoorden van deze assistent beoordeelde (duim omhoog of omlaag): de telling en de laatste vragen die een duim omlaag kregen, met een stukje van het antwoord. Voor 'wat ging er mis in je antwoorden'. Niet voor beoordelingen van chefs (chefs.feedback, ratings.trends).",
   risk: "read",
   permission: { resource: "cockpit", action: "read" },
-  input: z.object({ windowDays: z.number().int().min(1).max(120).optional() }),
+  input: z.object({ windowDays: z.number().int().min(1).max(120).optional().describe("Hoeveel dagen terug. Standaard 30") }),
   run: async (input) => {
     const s = await getAiFeedbackSummary({ now: new Date(), windowDays: input.windowDays });
     if (s.total === 0) {

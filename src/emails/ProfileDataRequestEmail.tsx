@@ -4,18 +4,17 @@ import * as React from "react";
 import { EmailLayout, styles } from "./_layout";
 
 /**
- * Cockpit PR-2.1 — "vraag ontbrekende gegevens". Sent to a chef whose profile is
- * incomplete, asking them to (re)submit the intake form so we can plan + estimate
- * travel. The missing fields are named in plain Dutch.
+ * "Vraag ontbrekende gegevens". Sent to a chef whose profile is incomplete, with the way to their own
+ * page behind the login. It names kinds of data in plain Dutch, and asks for nothing by mail.
  */
 export function ProfileDataRequestEmail({
   chefName,
   missingLabels,
-  formUrl,
+  pageUrl,
 }: {
   chefName?: string | null;
   missingLabels: string[];
-  formUrl: string;
+  pageUrl: string;
 }) {
   const greeting = chefName ? `Hoi ${chefName.split(" ")[0]},` : "Hoi,";
   return (
@@ -37,9 +36,9 @@ export function ProfileDataRequestEmail({
         </>
       )}
       <Text style={styles.para}>
-        Vul ze even aan via het formulier. Dan staat alles netjes klaar.
+        Log in en vul ze aan op je eigen pagina. Stuur nooit een BSN of een kopie van je ID per mail.
       </Text>
-      <Button href={formUrl} style={styles.button}>
+      <Button href={pageUrl} style={styles.button}>
         Gegevens aanvullen
       </Button>
       <Text style={styles.para}>

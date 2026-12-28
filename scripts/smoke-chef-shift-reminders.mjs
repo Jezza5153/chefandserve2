@@ -1,25 +1,26 @@
 /**
  * Smoke — chef shift-relative reminders (CHEF-PR4). Pure logic, no DB.
- * Mirrors the route's tier selection + per-tier dedup: only the MOST-URGENT due
- * tier fires, each tier once, no stale 24h after a late confirm.
+ * Mirrors src/app/api/cron/shift-reminders/route.ts: only the MOST-URGENT tier counts, each tier
+ * once, and a tier whose moment has passed is skipped (`until`).
  * Run: node scripts/smoke-chef-shift-reminders.mjs
  */
 let f = 0; const ok = (l, p) => { console.log(`${p?"✓":"✗"} ${l}`); if(!p) f++; };
 
-const TIERS = [{key:"24h",hours:24},{key:"2h",hours:2},{key:"start",hours:0.25}];
+const TIERS = [{key:"24h",hours:24,until:18},{key:"2h",hours:2,until:1},{key:"start",hours:0.25,until:0}];
 function dueTier(hoursUntil) {
-  let idx = -1;
-  for (let i=0;i<TIERS.length;i++) if (hoursUntil <= TIERS[i].hours) idx = i;
-  return idx === -1 ? null : TIERS[idx].key;
+  const tier = TIERS.findLast((x) => hoursUntil <= x.hours);
+  return tier && hoursUntil >= tier.until ? tier.key : null;
 }
 // "send" = due tier exists AND not already sent
 function send(hoursUntil, sent) { const t = dueTier(hoursUntil); return t && !sent.has(t) ? t : null; }
 
 ok("25h out → no tier due", dueTier(25) === null);
 ok("24h out → 24h tier", dueTier(24) === "24h");
-ok("5h out → still 24h tier", dueTier(5) === "24h");
+ok("18h out → still 24h tier", dueTier(18) === "24h");
+ok("5h out → too late for 24h, too early for 2h", dueTier(5) === null);
 ok("2h out → 2h tier", dueTier(2) === "2h");
 ok("1h out → 2h tier", dueTier(1) === "2h");
+ok("45min out → too late for 2h, too early for start", dueTier(0.75) === null);
 ok("15min out → start tier", dueTier(0.25) === "start");
 ok("5min out → start tier", dueTier(5/60) === "start");
 
@@ -27,7 +28,7 @@ ok("5min out → start tier", dueTier(5/60) === "start");
 const sent = new Set();
 let t;
 t = send(24, sent); ok("fires 24h first", t === "24h"); sent.add(t);
-t = send(5, sent); ok("24h already sent → silent at 5h", t === null);
+t = send(20, sent); ok("24h already sent → silent at 20h", t === null);
 t = send(2, sent); ok("fires 2h", t === "2h"); sent.add(t);
 t = send(0.25, sent); ok("fires start", t === "start"); sent.add(t);
 t = send(0.1, sent); ok("start already sent → silent", t === null);

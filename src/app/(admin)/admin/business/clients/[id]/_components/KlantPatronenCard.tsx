@@ -6,10 +6,17 @@
  * patterns + chef relationships.
  */
 import type { ClientPatterns } from "@/lib/domain/intel";
+import { formatDutchDay } from "@/lib/dutch-time";
 import { formatChefRole } from "@/lib/labels";
 
 /** What the old system recorded for this klant — see getLegacyForClient(). */
-type LegacyKlant = { diensten: number; eersteMaand: string; laatsteMaand: string };
+type LegacyKlant = {
+  diensten: number;
+  eersteMaand: string;
+  laatsteMaand: string;
+  bijgewerkt: string | null;
+  boekteNog: boolean;
+};
 
 const MAAND_NL = ["januari","februari","maart","april","mei","juni","juli","augustus","september","oktober","november","december"];
 
@@ -56,7 +63,11 @@ export function KlantPatronenCard({ patterns, legacy }: { patterns: ClientPatter
         <p className="mt-3 text-sm text-ink-600">
           In het oude systeem{" "}
           <strong className="text-ink-900">{legacy.diensten.toLocaleString("nl-NL")} diensten</strong>, van{" "}
-          {maandLabel(legacy.eersteMaand)} tot {maandLabel(legacy.laatsteMaand)}.
+          {maandLabel(legacy.eersteMaand)} t/m {maandLabel(legacy.laatsteMaand)}
+          {legacy.bijgewerkt
+            ? ` (kopie van ${formatDutchDay(legacy.bijgewerkt, { day: "numeric", month: "long", year: "numeric" })})`
+            : ""}
+          .{legacy.boekteNog ? " Deze klant boekte daar toen nog." : ""}
           {!hasData ? " In dit systeem nog geen diensten." : ""}
         </p>
       ) : null}

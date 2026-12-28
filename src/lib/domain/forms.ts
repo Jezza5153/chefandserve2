@@ -86,6 +86,19 @@ export function getPublishedForm(slug: string): Promise<FormDTO | null> {
   return loadForm(slug, { requirePublished: true, onlyVisible: true });
 }
 
+/**
+ * The same form for a public page. Null as well when it cannot be read: the page then gives our
+ * mail address and phone number, where an error page would cost us the visitor.
+ */
+export async function publicForm(slug: string): Promise<FormDTO | null> {
+  try {
+    return await getPublishedForm(slug);
+  } catch (e) {
+    console.error(`[forms] the public form "${slug}" could not be read`, e);
+    return null;
+  }
+}
+
 /** Any status, ALL fields (incl. hidden) — for the form-builder admin UI. */
 export function getFormForBuilder(slug: string): Promise<FormDTO | null> {
   return loadForm(slug, { requirePublished: false, onlyVisible: false });

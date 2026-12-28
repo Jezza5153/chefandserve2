@@ -11,7 +11,8 @@ import { and, eq, isNull } from "drizzle-orm";
 import { db } from "@/lib/db/client";
 import { clientDocuments } from "@/lib/db/schema";
 import { recordAuditFromRequest } from "@/lib/audit";
-import { clientDocumentKey, getDownloadUrl, getUploadUrl, isAllowedFile, r2IsConfigured } from "@/lib/r2";
+import { NO_STORAGE } from "@/lib/domain/chef-documents";
+import { clientDocumentKey, getUploadUrl, isAllowedFile, r2IsConfigured } from "@/lib/r2";
 
 export type ClientDocumentType = "rie_document" | "other";
 
@@ -28,7 +29,7 @@ export async function requestClientDocumentUpload(args: {
   sizeBytes: number;
   uploadedBy: string;
 }): Promise<UploadRequestResult> {
-  if (!r2IsConfigured()) return { ok: false, error: "R2 not configured yet" };
+  if (!r2IsConfigured()) return { ok: false, error: NO_STORAGE };
 
   const allowed = isAllowedFile(args.mimeType, args.sizeBytes);
   if (!allowed.ok) return { ok: false, error: allowed.reason };
@@ -70,23 +71,19 @@ export async function clientDocTypes(clientId: string): Promise<Set<string>> {
   return new Set(rows.map((r) => r.type));
 }
 
-/** All non-deleted documents for a client, with fresh short-lived download URLs. */
+/** All non-deleted documents for a client, with the address to open each one. */
 export async function listClientDocuments(clientId: string) {
   const rows = await db
     .select()
     .from(clientDocuments)
     .where(and(eq(clientDocuments.clientId, clientId), isNull(clientDocuments.deletedAt)))
     .orderBy(clientDocuments.createdAt);
-  if (!r2IsConfigured()) {
-    return rows.map((r) => ({ id: r.id, type: r.type, filename: r.filename, downloadUrl: "", createdAt: r.createdAt }));
-  }
-  return Promise.all(
-    rows.map(async (r) => ({
-      id: r.id,
-      type: r.type,
-      filename: r.filename,
-      downloadUrl: await getDownloadUrl(r.r2Key),
-      createdAt: r.createdAt,
-    })),
-  );
+  const canOpen = r2IsConfigured();
+  return rows.map((r) => ({
+    id: r.id,
+    type: r.type,
+    filename: r.filename,
+    downloadUrl: canOpen ? `/api/office-file/client-document/${r.id}` : "",
+    createdAt: r.createdAt,
+  }));
 }

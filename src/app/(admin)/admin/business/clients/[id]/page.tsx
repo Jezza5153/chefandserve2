@@ -1,11 +1,9 @@
-import { and, desc, eq, inArray, ne } from "drizzle-orm";
+import { desc, eq, inArray, sql } from "drizzle-orm";
 import Link from "next/link";
-import { revalidatePath } from "next/cache";
 import { notFound, redirect } from "next/navigation";
 
 import { db } from "@/lib/db/client";
-import { recordAuditCore, recordAuditFromRequest, stampFromRequest } from "@/lib/audit";
-import { withTx } from "@/lib/db/tx";
+import { recordAuditFromRequest } from "@/lib/audit";
 import {
   chefs,
   clientChangeRequests,
@@ -13,30 +11,52 @@ import {
   clients,
   users,
 } from "@/lib/db/schema";
-import { isValidEmail } from "@/lib/forms/validation";
-import { recipientsForClient } from "@/lib/domain/client-recipients";
+import { clientChangeLabels, decideClientChange } from "@/lib/domain/client-changes";
+import { alsoElsewhere, goesNowTo, listContacts, mailRoutes, removeContact, saveContact } from "@/lib/domain/client-contacts";
 import { buildClientTrends, getClientRecentShifts, getClientSummary } from "@/lib/domain/client-history";
 import { clientDocTypes, listClientDocuments } from "@/lib/domain/client-documents";
+import { changeClient, CLIENT_BRIEFING, CLIENT_JUDGEMENT, clientBasics, readClientForm, updateClientBasics } from "@/lib/domain/client-edit";
 import { computeClientHealth } from "@/lib/domain/client-health";
+import { copyWhatWasTyped, readDossier } from "@/lib/domain/dossier-notes";
+import { isImpersonating } from "@/lib/domain/impersonation";
 import { getClientIntelSnapshot } from "@/lib/domain/intel";
 import { getLegacyForClient } from "@/lib/domain/legacy-ops";
-import { setKlantBriefingVeld, voorstellenUitNotities, type BriefingVeld } from "@/lib/domain/klant-briefing";
+import {
+  aankomstAangepast,
+  voorstellenUitNotities,
+} from "@/lib/domain/klant-briefing";
 import { getClientDailySeries } from "@/lib/domain/metrics-history";
+import { originText } from "@/lib/domain/origin-label";
 import {
   activatePortalUser,
   disablePortalUser,
   inviteClientToPortal,
+  loginHolder,
 } from "@/lib/domain/portal-invites";
-import { sendEmail } from "@/lib/email";
-import { enqueueIntegrationEvent, recordEmailMessage } from "@/lib/integrations";
-import { requirePermission } from "@/lib/permissions";
+import { formatDutchDay } from "@/lib/dutch-time";
+import { effectivePermissionKeys, requirePermission } from "@/lib/permissions";
+import {
+  activatedAnswer,
+  answerUrl,
+  INVITE_REFUSED,
+  PORTAL_ANSWERS,
+  shownAnswer,
+  type Answer,
+  type PortalAnswerCode,
+} from "@/lib/portal-answers";
+import { DossierNotes } from "@/components/dashboard/DossierNotes";
+import { OfficeFacts } from "@/components/dashboard/OfficeFacts";
+import { formatClientStatus } from "@/lib/labels";
 import { DetailShell } from "@/components/ui/DetailShell";
+import { AnswerNote } from "../../AnswerNote";
+import { GiveAccessBack } from "../../GiveAccessBack";
 import { BasicsForm } from "./_components/BasicsForm";
 import { ChangeRequestsSection } from "./_components/ChangeRequestsSection";
 import { ClientDocumentsSection } from "./_components/ClientDocumentsSection";
 import { ClientShiftsSection } from "./_components/ClientShiftsSection";
 import { ClientTypeSection } from "./_components/ClientTypeSection";
 import { ClientHealthCard } from "./_components/ClientHealthCard";
+import { ContactsSection } from "./_components/ContactsSection";
 import { KlantBreinCard } from "./_components/KlantBreinCard";
 import { BriefingSection } from "./_components/BriefingSection";
 import { KlantPatronenCard } from "./_components/KlantPatronenCard";
@@ -48,62 +68,100 @@ import { PortalAccessSection } from "./_components/PortalAccessSection";
 
 export const metadata = { title: "Klant" };
 
+const clientUrl = (id: string, code: PortalAnswerCode) =>
+  answerUrl(`/admin/business/clients/${id}`, PORTAL_ANSWERS, code);
+
+/** After these the page also says where the mails of that contact go now. */
+const CONTACT_ANSWERS = {
+  contact_saved: { tone: "done", text: "Contactpersoon opgeslagen." },
+  contact_removed: { tone: "done", text: "Contactpersoon verwijderd." },
+} as const satisfies Record<string, Answer>;
+const ANSWERS = { ...PORTAL_ANSWERS, ...CONTACT_ANSWERS };
+const contactUrl = (id: string, code: keyof typeof CONTACT_ANSWERS, form: FormData) =>
+  answerUrl(`/admin/business/clients/${id}?rol=${encodeURIComponent(String(form.get("role")))}`, CONTACT_ANSWERS, code);
+
 export default async function ClientDetailPage({
   params,
+  searchParams,
 }: {
   params: Promise<{ id: string }>;
+  searchParams: Promise<{ ok?: string; err?: string; rol?: string }>;
 }) {
-  await requirePermission("clients", "write");
+  const session = await requirePermission("clients", "write");
   const { id } = await params;
+  const sp = await searchParams;
+  // Before reading anything: what the client changes after this moment is not on the screen.
+  const openedAt = new Date().toISOString();
 
   const client = await db.query.clients.findFirst({ where: eq(clients.id, id) });
   if (!client) notFound();
-
-  const sourceSubmission = client.sourceSubmissionId
-    ? await db.query.clientSubmissions.findFirst({
-        where: eq(clientSubmissions.id, client.sourceSubmissionId),
-      })
-    : null;
-
-  const portalUser = client.userId
-    ? await db.query.users.findFirst({ where: eq(users.id, client.userId) })
-    : null;
-
-  // PR-KLANT-1: change requests (pending first, then recent decisions).
-  const changeRequests = await db
-    .select()
-    .from(clientChangeRequests)
-    .where(eq(clientChangeRequests.clientId, id))
-    .orderBy(desc(clientChangeRequests.createdAt))
-    .limit(25);
-  const pendingChanges = changeRequests.filter((r) => r.status === "pending");
-  const decidedChanges = changeRequests.filter((r) => r.status !== "pending");
-
-  // PR-2B: resolve favorite/blocked chef names for display.
+  const by = { userId: session.user.id, rights: await effectivePermissionKeys(session) };
   const relatedChefIds = [
     ...(client.favoriteChefIds ?? []),
     ...(client.blockedChefIds ?? []),
   ];
-  const relatedChefs = relatedChefIds.length
-    ? await db
-        .select({ id: chefs.id, fullName: chefs.fullName })
-        .from(chefs)
-        .where(inArray(chefs.id, relatedChefIds))
-    : [];
-  const chefNameById = new Map(relatedChefs.map((c) => [c.id, c.fullName]));
 
-  // KPI-3: Klant 360 — live point-in-time summary + 8-week snapshot trends.
-  // PR-INTEL: booking patterns + chef relationships (weekday histogram, role mix, vaste chefs).
-  const [clientSummary, clientSeries, snapshot, recentShifts, clientDocs, docTypes, legacyKlant] =
-    await Promise.all([
-      getClientSummary(id),
-      getClientDailySeries(id, 90),
-      getClientIntelSnapshot(id),
-      getClientRecentShifts(id),
-      listClientDocuments(id),
-      clientDocTypes(id),
-      getLegacyForClient(id),
-    ]);
+  // Side by side: every query is a trip to the database, and none here needs the answer of another.
+  const [
+    dossier,
+    sourceSubmission,
+    portalUser,
+    takenBy,
+    { changeRequests, changeLabels },
+    relatedChefs,
+    clientSummary,
+    clientSeries,
+    snapshot,
+    recentShifts,
+    clientDocs,
+    docTypes,
+    legacyKlant,
+    contacts,
+    routes,
+    aankomstOp,
+  ] = await Promise.all([
+    readDossier({ clientId: id }, client.notes, by.rights),
+    client.sourceSubmissionId
+      ? db.query.clientSubmissions.findFirst({
+          where: eq(clientSubmissions.id, client.sourceSubmissionId),
+        })
+      : null,
+    client.userId ? db.query.users.findFirst({ where: eq(users.id, client.userId) }) : null,
+    sp.err === "login_taken" && client.email && !client.userId ? loginHolder(client.email, by.rights) : null,
+    // PR-KLANT-1: change requests (pending first, then recent decisions).
+    db
+      .select()
+      .from(clientChangeRequests)
+      .where(eq(clientChangeRequests.clientId, id))
+      .orderBy(desc(clientChangeRequests.createdAt))
+      .limit(25)
+      .then(async (rows) => ({
+        changeRequests: rows,
+        changeLabels: await clientChangeLabels(rows.map((r) => r.field)),
+      })),
+    // PR-2B: resolve favorite/blocked chef names for display.
+    relatedChefIds.length
+      ? db
+          .select({ id: chefs.id, fullName: chefs.fullName })
+          .from(chefs)
+          .where(inArray(chefs.id, relatedChefIds))
+      : [],
+    // KPI-3: Klant 360 — live point-in-time summary + 8-week snapshot trends.
+    // PR-INTEL: booking patterns + chef relationships (weekday histogram, role mix, vaste chefs).
+    getClientSummary(id),
+    getClientDailySeries(id, 90),
+    getClientIntelSnapshot(id),
+    getClientRecentShifts(id),
+    listClientDocuments(id),
+    clientDocTypes(id),
+    getLegacyForClient(id),
+    listContacts(id),
+    mailRoutes(id),
+    aankomstAangepast(id),
+  ]);
+  const pendingChanges = changeRequests.filter((r) => r.status === "pending");
+  const decidedChanges = changeRequests.filter((r) => r.status !== "pending");
+  const chefNameById = new Map(relatedChefs.map((c) => [c.id, c.fullName]));
   const briefingVoorstellen = voorstellenUitNotities(client.notes);
   if (!snapshot) notFound();
   const clientTrends = buildClientTrends(clientSeries);
@@ -128,42 +186,21 @@ export default async function ClientDetailPage({
   async function updateBriefing(formData: FormData) {
     "use server";
     const session = await requirePermission("clients", "write");
-    const velden: BriefingVeld[] = ["arrivalInstructions", "parkingInfo", "dressCodeDefault", "bringAlong"];
-    for (const veld of velden) {
-      await setKlantBriefingVeld(id, veld, String(formData.get(veld) ?? ""));
-    }
-    await recordAuditFromRequest({
-      userId: session.user.id,
-      action: "clients.briefing_updated",
-      resource: "clients",
-      resourceId: id,
-      after: { ingevuld: velden.filter((v) => String(formData.get(v) ?? "").trim()).length },
-    }).catch(() => {});
-    redirect(`/admin/business/clients/${id}`);
+    const { set } = readClientForm(formData, CLIENT_BRIEFING);
+    // Always a line in the log: it also says that the office saw what the client changed.
+    const res = await changeClient({ clientId: id, set, editorUserId: session.user.id, action: "clients.briefing_updated", note: { openedAt } });
+    if (!res.ok) redirect(clientUrl(id, "just_changed"));
+    redirect(clientUrl(id, "briefing_saved"));
   }
 
   // PR-2B: set client_type + client_tags (the "wat voor klant" signal).
   async function updateClientType(formData: FormData) {
     "use server";
     const session = await requirePermission("clients", "write");
-    const clientType = String(formData.get("clientType") ?? "").trim() || null;
-    const clientTags = formData.getAll("clientTags").map(String).filter(Boolean);
-    await db
-      .update(clients)
-      .set({
-        clientType,
-        clientTags: clientTags.length ? clientTags : null,
-        updatedAt: new Date(),
-      })
-      .where(eq(clients.id, id));
-    await recordAuditFromRequest({
-      userId: session.user.id,
-      action: "clients.update_type",
-      resource: "clients",
-      resourceId: id,
-      after: { clientType, clientTags },
-    });
-    redirect(`/admin/business/clients/${id}`);
+    const { set, problem } = readClientForm(formData, ["clientType", "clientTags"]);
+    const res = problem ? null : await changeClient({ clientId: id, set, editorUserId: session.user.id, action: "clients.update_type" });
+    if (!res?.ok) redirect(clientUrl(id, "just_changed"));
+    redirect(clientUrl(id, "type_saved"));
   }
 
   // PR-2B: remove a chef from the favorite/blocked list (set it on a shift).
@@ -173,9 +210,8 @@ export default async function ClientDetailPage({
     const chefId = String(formData.get("chefId") ?? "");
     const kind = String(formData.get("kind") ?? "");
     if (!chefId) return;
-    const current =
-      (kind === "blocked" ? client!.blockedChefIds : client!.favoriteChefIds) ?? [];
-    const next = current.filter((x) => x !== chefId);
+    // Only this chef leaves the list. Whoever a colleague added in the meantime stays on it.
+    const next = sql`array_remove(${kind === "blocked" ? clients.blockedChefIds : clients.favoriteChefIds}, ${chefId})`;
     await db
       .update(clients)
       .set(kind === "blocked" ? { blockedChefIds: next } : { favoriteChefIds: next })
@@ -187,296 +223,108 @@ export default async function ClientDetailPage({
       resourceId: id,
       after: { chefId },
     });
-    redirect(`/admin/business/clients/${id}`);
+    redirect(clientUrl(id, kind === "blocked" ? "chef_unblocked" : "chef_unfavorited"));
   }
 
   async function doInviteToPortal() {
     "use server";
     const session = await requirePermission("clients", "write");
-    const result = await inviteClientToPortal(id, session.user.id);
-    if (!result.ok) throw new Error(result.error);
-    redirect(`/admin/business/clients/${id}`);
+    if (await isImpersonating()) redirect(clientUrl(id, "viewing_as"));
+    const invited = await inviteClientToPortal(id, session.user.id);
+    if (!invited.ok) redirect(clientUrl(id, INVITE_REFUSED[invited.code ?? "gone"]));
+    redirect(clientUrl(id, invited.alreadyActive ? "already_active" : "invited"));
   }
   async function doActivatePortal() {
     "use server";
     const session = await requirePermission("clients", "write");
-    if (!client!.userId) throw new Error("Client has no portal user yet");
-    await activatePortalUser(client!.userId, session.user.id);
-    redirect(`/admin/business/clients/${id}`);
+    if (await isImpersonating()) redirect(clientUrl(id, "viewing_as"));
+    if (!client!.userId) redirect(clientUrl(id, "activate_failed"));
+    redirect(clientUrl(id, activatedAnswer(await activatePortalUser(client!.userId, session.user.id))));
   }
   async function doDisablePortal() {
     "use server";
     const session = await requirePermission("clients", "write");
-    if (!client!.userId) return;
-    await disablePortalUser(client!.userId, session.user.id);
-    redirect(`/admin/business/clients/${id}`);
+    if (await isImpersonating()) redirect(clientUrl(id, "viewing_as"));
+    if (client!.userId) await disablePortalUser(client!.userId, session.user.id);
+    redirect(clientUrl(id, "disabled"));
   }
   // One-click: create + activate (+ welcome mail) so there's no invited-but-can't-login limbo.
   async function doInviteAndActivate() {
     "use server";
     const session = await requirePermission("clients", "write");
+    if (await isImpersonating()) redirect(clientUrl(id, "viewing_as"));
     const invited = await inviteClientToPortal(id, session.user.id);
-    if (!invited.ok) throw new Error(invited.error);
-    await activatePortalUser(invited.userId, session.user.id);
-    redirect(`/admin/business/clients/${id}`);
+    if (!invited.ok) redirect(clientUrl(id, INVITE_REFUSED[invited.code ?? "gone"]));
+    redirect(clientUrl(id, activatedAnswer(await activatePortalUser(invited.userId, session.user.id))));
   }
 
-  // PR-INTEL: "Maarten's brein" — the six judgment fields the AI reasons over.
+  // PR-INTEL: "Wat kantoor weet" — the six judgment fields the AI reasons over.
   async function saveClientIntel(formData: FormData) {
     "use server";
-    await requirePermission("clients", "write");
-    const f = (k: string) => String(formData.get(k) ?? "").trim() || undefined;
-    const intel = {
-      bestChefType: f("bestChefType"),
-      caresAbout: f("caresAbout"),
-      hiddenRisk: f("hiddenRisk"),
-      commercialValue: f("commercialValue"),
-      relationshipStatus: f("relationshipStatus"),
-      nextBestAction: f("nextBestAction"),
-    };
-    await db.update(clients).set({ intel, updatedAt: new Date() }).where(eq(clients.id, id));
-    await recordAuditFromRequest({ action: "clients.intel_updated", resource: "clients", resourceId: id });
-    revalidatePath(`/admin/business/clients/${id}`);
+    const session = await requirePermission("clients", "write");
+    const { set } = readClientForm(formData, CLIENT_JUDGEMENT);
+    const res = await changeClient({ clientId: id, set, editorUserId: session.user.id, action: "clients.intel_updated" });
+    redirect(clientUrl(id, res.ok ? "saved" : "just_changed"));
   }
 
-  async function updateBasics(formData: FormData) {
+  const opened = clientBasics(client);
+  async function updateBasics(_previous: string | null, formData: FormData): Promise<string> {
     "use server";
     const session = await requirePermission("clients", "write");
-    const companyName = String(formData.get("companyName") ?? "").trim();
-    const contactName = String(formData.get("contactName") ?? "").trim() || null;
-    const email =
-      String(formData.get("email") ?? "").trim().toLowerCase() || null;
-    const phone = String(formData.get("phone") ?? "").trim() || null;
-    const address = String(formData.get("address") ?? "").trim() || null;
-    const city = String(formData.get("city") ?? "").trim() || null;
-    const kvk = String(formData.get("kvk") ?? "").trim() || null;
-    const btw = String(formData.get("btw") ?? "").trim() || null;
-    const billingEmail =
-      String(formData.get("billingEmail") ?? "").trim().toLowerCase() || null;
-    const paymentTermsDays = formData.get("paymentTermsDays")
-      ? Number(formData.get("paymentTermsDays"))
-      : 14;
-    const notes = String(formData.get("notes") ?? "").trim() || null;
-    const status = String(formData.get("status") ?? "prospect") as
-      | "prospect"
-      | "active"
-      | "paused"
-      | "archived";
-
-    await db
-      .update(clients)
-      .set({
-        companyName,
-        contactName,
-        email,
-        phone,
-        address,
-        city,
-        kvk,
-        btw,
-        billingEmail,
-        paymentTermsDays,
-        notes,
-        status,
-        updatedAt: new Date(),
-      })
-      .where(eq(clients.id, id));
-
-    await recordAuditFromRequest({
-      userId: session.user.id,
-      action: "clients.update",
-      resource: "clients",
-      resourceId: id,
-    });
-
-    redirect(`/admin/business/clients/${id}`);
+    const res = await updateClientBasics({ clientId: id, form: formData, opened, editorUserId: session.user.id });
+    if (!res.ok) return res.error;
+    await copyWhatWasTyped({ clientId: id }, session.user.id);
+    redirect(clientUrl(id, "saved"));
   }
 
-  // PR-KLANT-1: which clients column each requestable field maps to.
-  const CLIENT_FIELD_COLUMN: Record<string, keyof typeof clients.$inferInsert> = {
-    companyName: "companyName",
-    kvk: "kvk",
-    btw: "btw",
-    paymentTermsDays: "paymentTermsDays",
-    billingAddress: "billingAddress",
-  };
+  async function saveClientContact(_previous: string | null, form: FormData): Promise<string> {
+    "use server";
+    const session = await requirePermission("clients", "write");
+    const res = await saveContact({ clientId: id, form, editorUserId: session.user.id });
+    if (!res.ok) return res.error;
+    redirect(contactUrl(id, "contact_saved", form));
+  }
+  async function removeClientContact(_previous: string | null, form: FormData): Promise<string> {
+    "use server";
+    const session = await requirePermission("clients", "write");
+    const res = await removeContact({ clientId: id, form, editorUserId: session.user.id });
+    if (!res.ok) return res.error;
+    redirect(contactUrl(id, "contact_removed", form));
+  }
 
-  async function decideClientChange(formData: FormData, decision: "approved" | "rejected") {
+  async function decideRequest(formData: FormData, decision: "approved" | "rejected") {
     "use server";
     const session = await requirePermission("clients", "write");
     const requestId = String(formData.get("requestId") ?? "");
-    const decisionNotes = String(formData.get("decisionNotes") ?? "").trim() || null;
     if (!requestId) return;
-
-    const [req] = await db
-      .select()
-      .from(clientChangeRequests)
-      .where(eq(clientChangeRequests.id, requestId))
-      .limit(1);
-    if (!req || req.clientId !== id || req.status !== "pending") {
-      redirect(`/admin/business/clients/${id}?err=request-gone`);
-    }
-
-    // Validate the proposed value BEFORE applying (no raw DB throw on bad input).
-    // authEmail is the klant login address — validate format + uniqueness.
-    const proposedEmail =
-      decision === "approved" && req.field === "authEmail"
-        ? String(req.proposedValue ?? "").trim().toLowerCase()
-        : null;
-    if (decision === "approved" && req.field === "authEmail") {
-      if (!proposedEmail || !isValidEmail(proposedEmail)) {
-        redirect(`/admin/business/clients/${id}?err=ongeldig-emailadres`);
-      }
-      // users.email is UNIQUE — a clash would 500 inside the tx. Exclude the
-      // klant's own linked user.
-      const clash = await db
-        .select({ id: users.id })
-        .from(users)
-        .where(
-          client!.userId
-            ? and(eq(users.email, proposedEmail), ne(users.id, client!.userId))
-            : eq(users.email, proposedEmail),
-        )
-        .limit(1);
-      if (clash.length > 0) {
-        redirect(`/admin/business/clients/${id}?err=emailadres-in-gebruik`);
-      }
-    }
-
-    // Atomic: apply the field change + flip the status in ONE tx (so a partial
-    // apply can't outlive a failed/stale transition). Audit commits in the same
-    // tx. redirect() stays OUTSIDE (it throws → would roll back).
-    const auditBase = await stampFromRequest({
-      userId: session.user.id,
-      action: decision === "approved" ? "client.change_approved" : "client.change_rejected",
-      resource: "client_change_requests",
-      resourceId: requestId,
-      after: { field: req.field, decision, decisionNotes },
+    const res = await decideClientChange({
+      requestId,
+      clientId: id,
+      decidedBy: session.user.id,
+      decision,
+      decisionNotes: String(formData.get("decisionNotes") ?? ""),
     });
-    const result = await withTx(async (tx) => {
-      // Guard first: only a still-pending request flips. Zero rows → stale.
-      const flipped = await tx
-        .update(clientChangeRequests)
-        .set({
-          status: decision,
-          decidedAt: new Date(),
-          decidedBy: session.user.id,
-          decisionNotes,
-          updatedAt: new Date(),
-        })
-        .where(
-          and(
-            eq(clientChangeRequests.id, requestId),
-            eq(clientChangeRequests.status, "pending"),
-          ),
-        )
-        .returning({ id: clientChangeRequests.id });
-      if (flipped.length === 0) return { ok: false as const };
-
-      // Apply the validated field change (only when approved).
-      if (decision === "approved") {
-        if (req.field === "authEmail") {
-          // Auth email lives on users — update it (klant logs in with new email).
-          if (client!.userId && proposedEmail) {
-            await tx
-              .update(users)
-              .set({ email: proposedEmail, updatedAt: new Date() })
-              .where(eq(users.id, client!.userId));
-          }
-        } else if (req.field === "paymentTermsDays") {
-          await tx
-            .update(clients)
-            .set({ paymentTermsDays: Number(req.proposedValue), updatedAt: new Date() })
-            .where(eq(clients.id, id));
-        } else {
-          const col = CLIENT_FIELD_COLUMN[req.field];
-          if (col) {
-            await tx
-              .update(clients)
-              .set({ [col]: String(req.proposedValue), updatedAt: new Date() })
-              .where(eq(clients.id, id));
-          }
-        }
-      }
-
-      await recordAuditCore(auditBase, tx);
-      return { ok: true as const };
-    });
-    if (!result.ok) redirect(`/admin/business/clients/${id}?err=request-gone`);
-
-    if (decision === "approved") {
-      await enqueueIntegrationEvent({
-        provider: "internal",
-        eventType: "client.updated",
-        entityType: "client",
-        entityId: id,
-        payload: { field: req.field, value: req.proposedValue },
-        idempotencyKey: `client.updated:${id}:change:${requestId}`,
-      });
-    }
-
-    // Outcome email to the klant — routes through recipientsForClient (the
-    // single klant email seam), never a hard-coded client.email.
-    const to = await recipientsForClient(id, "generic");
-    if (to.length > 0) {
-      const fieldLabel = clientChangeFieldLabel(req.field);
-      const send = await sendEmail({
-        to,
-        subject:
-          decision === "approved"
-            ? `Wijziging doorgevoerd: ${fieldLabel}`
-            : `Wijzigingsverzoek niet doorgevoerd: ${fieldLabel}`,
-        react: (
-          <div>
-            <h1>
-              {decision === "approved"
-                ? "Je wijziging is doorgevoerd"
-                : "Je wijzigingsverzoek is niet doorgevoerd"}
-            </h1>
-            <p>
-              <strong>Onderdeel:</strong> {fieldLabel}
-              <br />
-              {decision === "approved" ? (
-                <>
-                  <strong>Nieuwe waarde:</strong> {String(req.proposedValue)}
-                </>
-              ) : null}
-              {decisionNotes ? (
-                <>
-                  <br />
-                  <strong>Toelichting van Chef &amp; Serve:</strong> {decisionNotes}
-                </>
-              ) : null}
-            </p>
-            <p>Vragen? Mail of bel het kantoor — we helpen je graag.</p>
-          </div>
-        ),
-      });
-      if (send.ok) {
-        for (const addr of to) {
-          await recordEmailMessage({
-            providerMessageId: send.id,
-            toEmail: addr,
-            template: "ClientChangeOutcomeInline",
-            eventKey: "generic",
-            entityType: "client_change_requests",
-            entityId: requestId,
-          });
-        }
-      }
-    }
-
-    redirect(`/admin/business/clients/${id}?ok=change-${decision}`);
+    redirect(
+      clientUrl(id, res.ok ? `change-${decision === "approved" && !res.applied ? "agreed" : decision}` : res.reason),
+    );
   }
 
   async function approveClientChange(formData: FormData) {
     "use server";
-    await decideClientChange(formData, "approved");
+    await decideRequest(formData, "approved");
   }
   async function rejectClientChange(formData: FormData) {
     "use server";
-    await decideClientChange(formData, "rejected");
+    await decideRequest(formData, "rejected");
   }
+
+  const answer = shownAnswer(ANSWERS, sp);
+  const elsewhere =
+    answer === CONTACT_ANSWERS.contact_saved
+      ? await alsoElsewhere(contacts.find((c) => c.role === sp.rol), await effectivePermissionKeys(session))
+      : null;
+  const contactChanged = Object.values<Answer | null>(CONTACT_ANSWERS).includes(answer);
+  const cameFrom = originText(client.origin);
 
   return (
     <DetailShell
@@ -487,11 +335,19 @@ export default async function ClientDetailPage({
       title={client.companyName}
       actions={<StatusBadge status={client.status} />}
     >
+      <AnswerNote
+        answer={answer && elsewhere ? { ...answer, tone: "attention" } : answer}
+        more={
+          takenBy
+            ? `Die is van ${takenBy}.`
+            : contactChanged
+              ? [goesNowTo(routes, String(sp.rol)), elsewhere].filter(Boolean).join(" ")
+              : null
+        }
+      />
       <p className="mt-1 text-xs text-ink-500">
         Toegevoegd{" "}
-        {new Date(client.joinedAt).toLocaleDateString("nl-NL", {
-          dateStyle: "long",
-        })}
+        {formatDutchDay(client.joinedAt, { dateStyle: "long" })}
         {sourceSubmission && (
           <>
             {" · "}
@@ -503,6 +359,7 @@ export default async function ClientDetailPage({
             </Link>
           </>
         )}
+        {cameFrom ? <> · Kwam binnen via: {cameFrom}</> : null}
       </p>
 
       <ClientHealthCard verdict={clientHealth} />
@@ -512,9 +369,11 @@ export default async function ClientDetailPage({
           notes are filled. */}
       <KlantSnapshotCard snapshot={snapshot} legacyHeadline={latestLegacyNoteLine(client.notes)} />
 
-      {/* Kennis & notities — favorieten/blacklist met redenen, briefings en
-          relatie-historie uit het oude systeem, read-first. */}
-      <KnowledgeNotesCard notes={client.notes} />
+      {/* Kennis & notities — what the field says and no note does yet: favorieten/blacklist met
+          redenen, briefings en relatie-historie, until the old block was copied. Read-first. */}
+      <KnowledgeNotesCard notes={dossier.field} />
+      <DossierNotes page="client" id={id} notes={dossier.notes} />
+      <OfficeFacts page="client" id={id} by={by} />
 
       {/* PR-INTEL: Patronen & relaties — booking patterns + vaste chefs */}
       <BriefingSection
@@ -525,15 +384,22 @@ export default async function ClientDetailPage({
           bringAlong: client.bringAlong,
         }}
         voorstellen={briefingVoorstellen}
+        vanKlant={client.shiftArrivalNotes}
+        aangepast={aankomstOp && formatDutchDay(aankomstOp, { dateStyle: "long" })}
         opslaan={updateBriefing}
       />
 
       <KlantPatronenCard patterns={snapshot.patterns} legacy={legacyKlant} />
 
-      {/* PR-INTEL: Maarten's brein — the six judgment fields (internal-only) */}
+      {/* PR-INTEL: what the office knows — the six judgment fields (internal-only) */}
       <KlantBreinCard intel={client.intel} saveAction={saveClientIntel} />
 
-      <BasicsForm client={client} updateBasics={updateBasics} />
+      <BasicsForm
+        client={client}
+        updateBasics={updateBasics}
+        invoices={routes.find((route) => route.event === "invoice_sent")}
+      />
+      <ContactsSection contacts={contacts} routes={routes} save={saveClientContact} remove={removeClientContact} />
 
       {/* PR-2B: Klanttype + tags + favoriete / geblokkeerde chefs */}
       {/* KPI-3: Klant 360 — realized performance + 8-week trends */}
@@ -555,6 +421,7 @@ export default async function ClientDetailPage({
         doActivatePortal={doActivatePortal}
         doDisablePortal={doDisablePortal}
       />
+      <GiveAccessBack record={client} login={portalUser} giveBack={doActivatePortal} />
 
       {/* PR-KLANT-1: Wijzigingsverzoeken */}
       <ChangeRequestsSection
@@ -562,7 +429,7 @@ export default async function ClientDetailPage({
         decidedChanges={decidedChanges}
         approveClientChange={approveClientChange}
         rejectClientChange={rejectClientChange}
-        clientChangeFieldLabel={clientChangeFieldLabel}
+        clientChangeFieldLabel={(field) => changeLabels.get(field)!}
       />
 
       {/* K2: live drill-down — recent/upcoming shifts + documents & onboarding readiness.
@@ -587,30 +454,11 @@ function StatusBadge({ status }: { status: string }) {
         : status === "paused"
           ? "bg-blue-100 text-blue-700"
           : "bg-bg-gray text-ink-500";
-  const labels: Record<string, string> = {
-    prospect: "Prospect",
-    active: "Actief",
-    paused: "Gepauzeerd",
-    archived: "Gearchiveerd",
-  };
   return (
     <span
       className={`rounded-full px-3 py-1 font-ui text-[10px] font-medium uppercase tracking-wider ${tone}`}
     >
-      {labels[status] ?? status}
+      {formatClientStatus(status)}
     </span>
   );
-}
-
-function clientChangeFieldLabel(field: string): string {
-  return (
-    {
-      companyName: "Bedrijfsnaam",
-      kvk: "KvK-nummer",
-      btw: "BTW-nummer",
-      paymentTermsDays: "Betaaltermijn",
-      billingAddress: "Factuuradres",
-      authEmail: "Inlog-e-mailadres",
-    } as Record<string, string>
-  )[field] ?? field;
 }

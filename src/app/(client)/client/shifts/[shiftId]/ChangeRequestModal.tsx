@@ -2,23 +2,18 @@
 
 /**
  * ChangeRequestModal — klant requests a change to an existing shift
- * (PR-KLANT-2). Inline expanding panel (not a true overlay) so it works with
- * a plain server-action form. Posts kind='change' + topic + reason.
+ * (PR-KLANT-2). Inline expanding panel (not a true overlay). Posts kind='change' + topic + reason.
  *
  * Copy never implies the change is automatic — chefs are committed, so this
  * is a request Chef & Serve coordinates.
  */
 
-import { useState } from "react";
+import { useRef, useState } from "react";
 
-import { fieldClass } from "@/components/forms/Fields";
-
-const TOPICS: Array<{ value: string; label: string }> = [
-  { value: "datetime", label: "Datum of tijd" },
-  { value: "headcount", label: "Aantal personen" },
-  { value: "role", label: "Rol (bijv. sous-chef → chef de partie)" },
-  { value: "other", label: "Iets anders" },
-];
+import { btnClass, fieldClass } from "@/components/forms/Fields";
+import { SubmitButton } from "@/components/forms/SubmitButton";
+import { TypedForm } from "@/components/forms/TypedForm";
+import { SHIFT_CHANGE_TOPICS } from "@/lib/client-shift-labels";
 
 export function ChangeRequestModal({
   action,
@@ -28,6 +23,7 @@ export function ChangeRequestModal({
   hasOpenRequest: boolean;
 }) {
   const [open, setOpen] = useState(false);
+  const opener = useRef<HTMLButtonElement>(null);
 
   if (hasOpenRequest) {
     return (
@@ -40,33 +36,37 @@ export function ChangeRequestModal({
   return (
     <>
       <button
+        ref={opener}
         type="button"
+        aria-expanded={open}
+        aria-controls="change-request-form"
         onClick={() => setOpen((v) => !v)}
-        className="rounded-full border border-burgundy/40 bg-white px-4 py-2 font-ui text-[10px] font-medium uppercase tracking-[0.15em] text-burgundy hover:bg-burgundy/5"
+        className="min-h-11 rounded-full border border-burgundy/40 bg-white px-4 py-2 font-ui text-[10px] font-medium uppercase tracking-[0.15em] text-burgundy hover:bg-burgundy/5"
       >
         Wijziging aanvragen
       </button>
 
-      {open ? (
-        <form
-          action={action}
-          className="mt-3 w-full rounded-lg border border-ink-200 bg-white p-4"
-        >
+      <div
+        id="change-request-form"
+        hidden={!open}
+        className="mt-3 w-full rounded-lg border border-ink-200 bg-white p-4"
+      >
+        <TypedForm action={action}>
           <input type="hidden" name="kind" value="change" />
           <p className="font-ui text-[10px] uppercase tracking-[0.18em] text-burgundy">
             Wat wil je wijzigen?
           </p>
-          <div className="mt-2 space-y-1.5">
-            {TOPICS.map((t, i) => (
-              <label key={t.value} className="flex items-center gap-2 text-sm text-ink-900">
+          <div className="mt-2">
+            {Object.entries(SHIFT_CHANGE_TOPICS).map(([value, label], i) => (
+              <label key={value} className="flex min-h-11 items-center gap-2 text-sm text-ink-900">
                 <input
                   type="radio"
                   name="topic"
-                  value={t.value}
+                  value={value}
                   defaultChecked={i === 0}
                   className="accent-burgundy"
                 />
-                {t.label}
+                {label}
               </label>
             ))}
           </div>
@@ -90,23 +90,21 @@ export function ChangeRequestModal({
             de wijziging samen af.
           </p>
 
-          <div className="mt-3 flex gap-2">
-            <button
-              type="submit"
-              className="rounded-full bg-burgundy px-5 py-2 font-ui text-[11px] font-medium uppercase tracking-[0.18em] text-white hover:bg-burgundy-900"
-            >
-              Verzoek versturen
-            </button>
+          <div className="mt-3 flex flex-wrap gap-2">
+            <SubmitButton className={btnClass}>Verzoek versturen</SubmitButton>
             <button
               type="button"
-              onClick={() => setOpen(false)}
-              className="rounded-full border border-ink-200 bg-white px-5 py-2 font-ui text-[11px] font-medium uppercase tracking-[0.18em] text-ink-700 hover:bg-bg-gray"
+              onClick={() => {
+                setOpen(false);
+                opener.current?.focus();
+              }}
+              className="min-h-11 rounded-full border border-ink-200 bg-white px-5 py-2 font-ui text-[11px] font-medium uppercase tracking-[0.18em] text-ink-700 hover:bg-bg-gray"
             >
-              Annuleer
+              Terug, niets wijzigen
             </button>
           </div>
-        </form>
-      ) : null}
+        </TypedForm>
+      </div>
     </>
   );
 }

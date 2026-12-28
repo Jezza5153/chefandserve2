@@ -2,6 +2,7 @@
 
 import { useMemo, useState } from "react";
 
+import { fieldClass } from "@/components/forms/Fields";
 import { estimatePayroll, estimateZzp, eur, type MoneyAssumptions } from "@/lib/money";
 import { fill } from "@/lib/i18n/locales";
 import { useT } from "@/lib/i18n/LocaleProvider";
@@ -12,7 +13,7 @@ import { useT } from "@/lib/i18n/LocaleProvider";
  */
 type Mode = "payroll" | "zzp" | "compare";
 
-const fieldCls = "mt-1 w-full rounded-md border border-ink-200 px-3 py-2 text-sm";
+const fieldCls = `${fieldClass} mt-1 min-h-11`;
 const cardCls = "rounded-lg border border-ink-200 bg-white p-4";
 
 function Line({ label, value, strong, muted }: { label: string; value: string; strong?: boolean; muted?: boolean }) {

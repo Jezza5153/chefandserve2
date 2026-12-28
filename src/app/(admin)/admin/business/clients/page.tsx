@@ -1,6 +1,7 @@
-import { and, desc, eq, isNull, like, or, sql } from "drizzle-orm";
+import { and, desc, eq, ilike, isNull, or, sql } from "drizzle-orm";
 import Link from "next/link";
 
+import { btnClass } from "@/components/forms/Fields";
 import { db } from "@/lib/db/client";
 import { clients } from "@/lib/db/schema";
 import { getClientHealthVerdicts } from "@/lib/domain/client-history";
@@ -36,10 +37,10 @@ export default async function ClientsListPage({
   if (q) {
     whereParts.push(
       or(
-        like(clients.companyName, `%${q}%`),
-        like(clients.contactName, `%${q}%`),
-        like(clients.email, `%${q}%`),
-        like(clients.city, `%${q}%`),
+        ilike(clients.companyName, `%${q}%`),
+        ilike(clients.contactName, `%${q}%`),
+        ilike(clients.email, `%${q}%`),
+        ilike(clients.city, `%${q}%`),
       )!,
     );
   }
@@ -95,9 +96,14 @@ export default async function ClientsListPage({
             Klanten
           </h1>
         </div>
-        <span className="rounded-full bg-burgundy/10 px-3 py-1 font-ui text-[11px] font-medium text-burgundy">
-          {countByStatus("all")} totaal
-        </span>
+        <div className="flex flex-wrap items-center justify-end gap-3">
+          <span className="rounded-full bg-burgundy/10 px-3 py-1 font-ui text-[11px] font-medium text-burgundy">
+            {countByStatus("all")} totaal
+          </span>
+          <Link href="/admin/business/clients/new" className={btnClass}>
+            Klant toevoegen
+          </Link>
+        </div>
       </div>
 
       <div className="mt-8 flex flex-wrap items-center gap-2">
@@ -139,11 +145,20 @@ export default async function ClientsListPage({
             Geen klanten gevonden
           </p>
           <p className="mt-2 text-sm text-ink-500">
-            Klanten verschijnen hier zodra een aanvraag wordt geconverteerd in de{" "}
+            {status !== "all" ? (
+              <>
+                Je ziet nu alleen &lsquo;{statusLabel(status)}&rsquo;.{" "}
+                <Link href={qs({ status: "all", q, sort })} className="text-burgundy hover:underline">
+                  Zoek in alle klanten
+                </Link>
+                .{" "}
+              </>
+            ) : null}
+            Een klant komt erbij vanuit de{" "}
             <Link href="/admin/business/inbox" className="text-burgundy hover:underline">
               inbox
-            </Link>
-            .
+            </Link>{" "}
+            of met de knop &lsquo;Klant toevoegen&rsquo;.
           </p>
         </div>
       ) : (

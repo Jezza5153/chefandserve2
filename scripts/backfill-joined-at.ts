@@ -18,6 +18,7 @@
  * Only moves joinedAt BACKWARDS, and only when the current value looks like the import
  * placeholder (on/after 2026-07-26). An owner-corrected date is never overwritten.
  */
+import "./lib/ops-db.mjs";
 import { readFileSync } from "node:fs";
 
 import { eq, isNull } from "drizzle-orm";
