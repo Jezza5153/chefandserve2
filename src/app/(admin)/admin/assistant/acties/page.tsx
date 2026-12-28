@@ -23,7 +23,8 @@ export default async function WhatItDidPage() {
   const { user } = await requirePermission("assistant", "use");
   const surface = audienceOf(user);
   const lookingAlong = await isImpersonating();
-  const since = new Date(Date.now() - DAYS * 86_400_000);
+  const now = new Date();
+  const since = new Date(now.getTime() - DAYS * 86_400_000);
   const done = surface && !lookingAlong ? await ownActions({ userId: user.id, surface }, since) : { rows: [], total: 0 };
   const days = new Map<string, OwnAction[]>();
   for (const row of done.rows) {

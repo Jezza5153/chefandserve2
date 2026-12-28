@@ -39,6 +39,8 @@ export function PushOptIn({
   useEffect(() => {
     if (typeof window === "undefined") return;
     if (!("serviceWorker" in navigator) || !("PushManager" in window) || !("Notification" in window)) {
+      // What this browser can do is not known on the server, so not while the page is first drawn.
+      // eslint-disable-next-line react-hooks/set-state-in-effect
       setState("unsupported");
       return;
     }

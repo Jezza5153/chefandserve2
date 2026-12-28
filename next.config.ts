@@ -6,6 +6,10 @@ const nextConfig: NextConfig = {
   reactStrictMode: true,
   poweredByHeader: false,
   compress: true,
+  // No reminders for coding agents: they write an AGENTS.md on every `next dev`, and stop a good build
+  // once there is a security notice for Next.js. `npm audit` tells us that too.
+  agentRules: false,
+  experimental: { agentUpgrade: false },
   // Image optimization — fixes the WebP issue from the old WP site
   images: {
     formats: ["image/avif", "image/webp"],
@@ -41,7 +45,7 @@ const nextConfig: NextConfig = {
     // to "Content-Security-Policy" (enforce mode — separate PR).
     //
     // unsafe-inline scripts are required by current Next.js inline runtime.
-    // TODO: migrate to nonce-based CSP after Next.js 16 nonce support.
+    // TODO: migrate to nonce-based CSP.
     const csp = [
       "default-src 'self'",
       // Cloudflare Turnstile widget loads from challenges.cloudflare.com

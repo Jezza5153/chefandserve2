@@ -1,11 +1,12 @@
 import { eq } from "drizzle-orm";
 import Link from "next/link";
-import { notFound, redirect } from "next/navigation";
+import { notFound } from "next/navigation";
 
 import { db } from "@/lib/db/client";
 import { recordAuditFromRequest } from "@/lib/audit";
 import { webhooksReceived } from "@/lib/db/schema";
 import { formatDutchStamp } from "@/lib/dutch-time";
+import { goTo } from "@/lib/go-to";
 import { handleJotformWebhook } from "@/lib/intake/handler";
 import { requirePermission } from "@/lib/permissions";
 
@@ -65,7 +66,7 @@ export default async function WebhookDetailPage({
       after: { kind, status: response.status },
     });
 
-    redirect("/admin/system/webhooks");
+    goTo("/admin/system/webhooks");
   }
 
   return (

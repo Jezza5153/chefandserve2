@@ -1,6 +1,6 @@
 import { desc, eq, inArray, sql } from "drizzle-orm";
 import Link from "next/link";
-import { notFound, redirect } from "next/navigation";
+import { notFound } from "next/navigation";
 
 import { db } from "@/lib/db/client";
 import { recordAuditFromRequest } from "@/lib/audit";
@@ -62,6 +62,7 @@ import { BriefingSection } from "./_components/BriefingSection";
 import { KlantPatronenCard } from "./_components/KlantPatronenCard";
 import { KlantSnapshotCard } from "./_components/KlantSnapshotCard";
 import { KnowledgeNotesCard } from "@/components/admin/KnowledgeNotesCard";
+import { goTo } from "@/lib/go-to";
 import { latestLegacyNoteLine } from "@/lib/legacy-notes";
 import { Klant360 } from "./_components/Klant360";
 import { PortalAccessSection } from "./_components/PortalAccessSection";
@@ -189,8 +190,8 @@ export default async function ClientDetailPage({
     const { set } = readClientForm(formData, CLIENT_BRIEFING);
     // Always a line in the log: it also says that the office saw what the client changed.
     const res = await changeClient({ clientId: id, set, editorUserId: session.user.id, action: "clients.briefing_updated", note: { openedAt } });
-    if (!res.ok) redirect(clientUrl(id, "just_changed"));
-    redirect(clientUrl(id, "briefing_saved"));
+    if (!res.ok) goTo(clientUrl(id, "just_changed"));
+    goTo(clientUrl(id, "briefing_saved"));
   }
 
   // PR-2B: set client_type + client_tags (the "wat voor klant" signal).
@@ -199,8 +200,8 @@ export default async function ClientDetailPage({
     const session = await requirePermission("clients", "write");
     const { set, problem } = readClientForm(formData, ["clientType", "clientTags"]);
     const res = problem ? null : await changeClient({ clientId: id, set, editorUserId: session.user.id, action: "clients.update_type" });
-    if (!res?.ok) redirect(clientUrl(id, "just_changed"));
-    redirect(clientUrl(id, "type_saved"));
+    if (!res?.ok) goTo(clientUrl(id, "just_changed"));
+    goTo(clientUrl(id, "type_saved"));
   }
 
   // PR-2B: remove a chef from the favorite/blocked list (set it on a shift).
@@ -223,39 +224,39 @@ export default async function ClientDetailPage({
       resourceId: id,
       after: { chefId },
     });
-    redirect(clientUrl(id, kind === "blocked" ? "chef_unblocked" : "chef_unfavorited"));
+    goTo(clientUrl(id, kind === "blocked" ? "chef_unblocked" : "chef_unfavorited"));
   }
 
   async function doInviteToPortal() {
     "use server";
     const session = await requirePermission("clients", "write");
-    if (await isImpersonating()) redirect(clientUrl(id, "viewing_as"));
+    if (await isImpersonating()) goTo(clientUrl(id, "viewing_as"));
     const invited = await inviteClientToPortal(id, session.user.id);
-    if (!invited.ok) redirect(clientUrl(id, INVITE_REFUSED[invited.code ?? "gone"]));
-    redirect(clientUrl(id, invited.alreadyActive ? "already_active" : "invited"));
+    if (!invited.ok) goTo(clientUrl(id, INVITE_REFUSED[invited.code ?? "gone"]));
+    goTo(clientUrl(id, invited.alreadyActive ? "already_active" : "invited"));
   }
   async function doActivatePortal() {
     "use server";
     const session = await requirePermission("clients", "write");
-    if (await isImpersonating()) redirect(clientUrl(id, "viewing_as"));
-    if (!client!.userId) redirect(clientUrl(id, "activate_failed"));
-    redirect(clientUrl(id, activatedAnswer(await activatePortalUser(client!.userId, session.user.id))));
+    if (await isImpersonating()) goTo(clientUrl(id, "viewing_as"));
+    if (!client!.userId) goTo(clientUrl(id, "activate_failed"));
+    goTo(clientUrl(id, activatedAnswer(await activatePortalUser(client!.userId, session.user.id))));
   }
   async function doDisablePortal() {
     "use server";
     const session = await requirePermission("clients", "write");
-    if (await isImpersonating()) redirect(clientUrl(id, "viewing_as"));
+    if (await isImpersonating()) goTo(clientUrl(id, "viewing_as"));
     if (client!.userId) await disablePortalUser(client!.userId, session.user.id);
-    redirect(clientUrl(id, "disabled"));
+    goTo(clientUrl(id, "disabled"));
   }
   // One-click: create + activate (+ welcome mail) so there's no invited-but-can't-login limbo.
   async function doInviteAndActivate() {
     "use server";
     const session = await requirePermission("clients", "write");
-    if (await isImpersonating()) redirect(clientUrl(id, "viewing_as"));
+    if (await isImpersonating()) goTo(clientUrl(id, "viewing_as"));
     const invited = await inviteClientToPortal(id, session.user.id);
-    if (!invited.ok) redirect(clientUrl(id, INVITE_REFUSED[invited.code ?? "gone"]));
-    redirect(clientUrl(id, activatedAnswer(await activatePortalUser(invited.userId, session.user.id))));
+    if (!invited.ok) goTo(clientUrl(id, INVITE_REFUSED[invited.code ?? "gone"]));
+    goTo(clientUrl(id, activatedAnswer(await activatePortalUser(invited.userId, session.user.id))));
   }
 
   // PR-INTEL: "Wat kantoor weet" — the six judgment fields the AI reasons over.
@@ -264,7 +265,7 @@ export default async function ClientDetailPage({
     const session = await requirePermission("clients", "write");
     const { set } = readClientForm(formData, CLIENT_JUDGEMENT);
     const res = await changeClient({ clientId: id, set, editorUserId: session.user.id, action: "clients.intel_updated" });
-    redirect(clientUrl(id, res.ok ? "saved" : "just_changed"));
+    goTo(clientUrl(id, res.ok ? "saved" : "just_changed"));
   }
 
   const opened = clientBasics(client);
@@ -274,7 +275,7 @@ export default async function ClientDetailPage({
     const res = await updateClientBasics({ clientId: id, form: formData, opened, editorUserId: session.user.id });
     if (!res.ok) return res.error;
     await copyWhatWasTyped({ clientId: id }, session.user.id);
-    redirect(clientUrl(id, "saved"));
+    goTo(clientUrl(id, "saved"));
   }
 
   async function saveClientContact(_previous: string | null, form: FormData): Promise<string> {
@@ -282,14 +283,14 @@ export default async function ClientDetailPage({
     const session = await requirePermission("clients", "write");
     const res = await saveContact({ clientId: id, form, editorUserId: session.user.id });
     if (!res.ok) return res.error;
-    redirect(contactUrl(id, "contact_saved", form));
+    goTo(contactUrl(id, "contact_saved", form));
   }
   async function removeClientContact(_previous: string | null, form: FormData): Promise<string> {
     "use server";
     const session = await requirePermission("clients", "write");
     const res = await removeContact({ clientId: id, form, editorUserId: session.user.id });
     if (!res.ok) return res.error;
-    redirect(contactUrl(id, "contact_removed", form));
+    goTo(contactUrl(id, "contact_removed", form));
   }
 
   async function decideRequest(formData: FormData, decision: "approved" | "rejected") {
@@ -304,7 +305,7 @@ export default async function ClientDetailPage({
       decision,
       decisionNotes: String(formData.get("decisionNotes") ?? ""),
     });
-    redirect(
+    goTo(
       clientUrl(id, res.ok ? `change-${decision === "approved" && !res.applied ? "agreed" : decision}` : res.reason),
     );
   }

@@ -111,6 +111,7 @@ internals._load = function (this: unknown, request, parent, isMain) {
 
 stubModule("server-only", {});
 stubModule("next/cache", {
+  refresh: () => undefined,
   revalidatePath: (path: string) => void revalidated.push(path),
   revalidateTag: () => undefined,
   unstable_cache: (fn: unknown) => fn,

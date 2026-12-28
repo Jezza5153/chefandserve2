@@ -14,7 +14,6 @@
 
 import { and, desc, eq } from "drizzle-orm";
 import Link from "next/link";
-import { redirect } from "next/navigation";
 
 import {
   RequestNextStep,
@@ -36,6 +35,7 @@ import {
 import { readRequestDetails, requestTimes } from "@/lib/domain/portal-request-details";
 import { cancelClientSubmission } from "@/lib/domain/shift-change-requests";
 import { formatDutchDay } from "@/lib/dutch-time";
+import { goTo } from "@/lib/go-to";
 import { formatShiftRole } from "@/lib/labels";
 import { requireAuth } from "@/lib/permissions";
 
@@ -55,11 +55,11 @@ async function cancelSubmission(formData: FormData) {
   "use server";
   const session = await requireAuth();
   const c = await getOwnClient(session.user.id);
-  if (!c) redirect("/client/requests?err=no-profile");
+  if (!c) goTo("/client/requests?err=no-profile");
 
   const submissionId = String(formData.get("submissionId") ?? "");
   const reason = String(formData.get("reason") ?? "");
-  if (!submissionId) redirect("/client/requests");
+  if (!submissionId) goTo("/client/requests");
 
   const res = await cancelClientSubmission({
     submissionId,
@@ -67,7 +67,7 @@ async function cancelSubmission(formData: FormData) {
     requestedBy: session.user.id,
     reason,
   });
-  redirect(
+  goTo(
     res.ok ? "/client/requests?ok=cancelled" : `/client/requests?err=${res.error}`,
   );
 }

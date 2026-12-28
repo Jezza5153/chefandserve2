@@ -1,6 +1,5 @@
 import { and, desc, eq, inArray, ne, or } from "drizzle-orm";
 import Link from "next/link";
-import { redirect } from "next/navigation";
 
 import { fieldClass } from "@/components/forms/Fields";
 import { db } from "@/lib/db/client";
@@ -20,6 +19,7 @@ import { isErasedResubmission } from "@/lib/domain/privacy-subject";
 import { requestRoleLabel } from "@/lib/domain/request-role";
 import { decideShiftChangeRequest } from "@/lib/domain/shift-change-requests";
 import { newsInWords } from "@/lib/domain/shift-news";
+import { goTo } from "@/lib/go-to";
 import { formatSegment, formatShiftRole } from "@/lib/labels";
 import { hasPermission, requirePermission } from "@/lib/permissions";
 
@@ -43,15 +43,15 @@ type FilterKind = "all" | "chef" | "client";
 async function decideShiftRequest(formData: FormData) {
   "use server";
   const session = await requirePermission("inbox", "triage");
-  if (await isImpersonating()) redirect("/admin/business/inbox?decided=viewing");
+  if (await isImpersonating()) goTo("/admin/business/inbox?decided=viewing");
   const requestId = String(formData.get("requestId") ?? "");
   const decision =
     String(formData.get("decision") ?? "") === "approved" ? "approved" : "rejected";
   const decisionNotes = String(formData.get("decisionNotes") ?? "");
-  if (!requestId) redirect("/admin/business/inbox");
+  if (!requestId) goTo("/admin/business/inbox");
   // A yes changes or cancels a shift, and that takes more than the right to answer requests.
   if (decision === "approved" && !(await hasPermission(session, "shifts", "write"))) {
-    redirect("/admin/business/inbox?decided=not-allowed");
+    goTo("/admin/business/inbox?decided=not-allowed");
   }
   const res = await decideShiftChangeRequest({
     requestId,
@@ -60,11 +60,11 @@ async function decideShiftRequest(formData: FormData) {
     decisionNotes,
   });
   if (!res.ok) {
-    if (res.error === "edit_shift") redirect(editUrl(res.shiftId, requestId));
-    redirect(`/admin/business/inbox?decided=${res.error === "started" ? "started" : "gone"}`);
+    if (res.error === "edit_shift") goTo(editUrl(res.shiftId, requestId));
+    goTo(`/admin/business/inbox?decided=${res.error === "started" ? "started" : "gone"}`);
   }
   const decided = decision === "approved" ? "cancelled" : "rejected";
-  redirect(withNews(`/admin/business/inbox?decided=${decided}&shift=${res.shiftId}`, res.news));
+  goTo(withNews(`/admin/business/inbox?decided=${decided}&shift=${res.shiftId}`, res.news));
 }
 
 /** Where a change request is approved: by making the change. */
@@ -212,12 +212,12 @@ export default async function InboxPage({
     )
     .orderBy(desc(clientShiftChangeRequests.createdAt))
     .limit(25);
-  const now = Date.now();
+  const now = new Date();
   const pendingShiftRequests = openShiftRequests.map((q) => ({
     ...q,
     tooLate:
       q.r.kind === "cancel"
-        ? q.shiftStatus !== "cancelled" && q.shiftStart.getTime() <= now
+        ? q.shiftStatus !== "cancelled" && q.shiftStart <= now
         : q.shiftStatus === "cancelled" || q.shiftStatus === "completed",
   }));
 

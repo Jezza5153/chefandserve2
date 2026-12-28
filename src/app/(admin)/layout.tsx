@@ -27,8 +27,8 @@ export const metadata: Metadata = {
 /**
  * Admin shell. Requires auth. The menu shows the pages this person has the right for.
  *
- * Middleware already redirects unauthed users to /login — this is a
- * second-layer defense in case middleware misses an edge case.
+ * The proxy already redirects unauthed users to /login — this is a
+ * second-layer defense in case the proxy misses an edge case.
  */
 export default async function AdminLayout({
   children,

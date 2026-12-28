@@ -10,11 +10,11 @@
  * (React default), never as HTML.
  */
 import Link from "next/link";
-import { redirect } from "next/navigation";
 
 import { listInboundAdmin, setInboundHandled, type InboundCategory } from "@/lib/domain/inbound";
 import { inboxLabelFor, listInboxesWithMembers } from "@/lib/domain/inboxes";
 import { formatDutchDateTime } from "@/lib/dutch-time";
+import { goTo } from "@/lib/go-to";
 import { hasPermission, requirePermission } from "@/lib/permissions";
 import { answerUrl, shownAnswer, type Answer } from "@/lib/portal-answers";
 
@@ -84,7 +84,7 @@ export default async function BerichtenPage({
     if (k) qs.set("kat", k);
     if (o) qs.set("ouder", o);
     const back = `/admin/business/berichten${qs.size ? `?${qs}` : ""}`;
-    redirect(ok ? back : answerUrl(back, ANSWERS, "niet-gevonden"));
+    goTo(ok ? back : answerUrl(back, ANSWERS, "niet-gevonden"));
   }
 
   const filterHref = (filter: "open" | "alles", k?: string, ouder?: string) => {

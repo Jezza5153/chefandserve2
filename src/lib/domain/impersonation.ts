@@ -3,7 +3,7 @@
  *
  * STATUS: live. "Bekijk als" is wired end-to-end — cookie-based target/actor,
  * effectiveSession() swaps the session per request, every impersonated write is
- * audited with the actor behind it, a middleware denylist blocks sensitive
+ * audited with the actor behind it, a denylist in the proxy blocks sensitive
  * paths, and assertImpersonationAllowed() is a second-layer block on
  * destructive actions (erasure, payroll, user disable, irreversible cancel).
  *
@@ -182,7 +182,7 @@ export async function applyImpersonation(real: Session | null): Promise<Session 
  * `IMPERSONATION_DESTRUCTIVE_BLOCKED` when a super_admin "Bekijk als" session
  * is active.
  *
- * This is the SECOND layer behind the middleware denylist: even if a path is
+ * This is the SECOND layer behind the denylist in the proxy: even if a path is
  * missed there, the action itself aborts. It asks `viewingAs` and not the
  * effective session, so it also covers domain functions that get no session.
  * Request-scoped — outside a request (worker/script) it no-ops.

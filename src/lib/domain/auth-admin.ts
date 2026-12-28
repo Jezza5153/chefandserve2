@@ -12,10 +12,10 @@
  *
  * After this, the target's next request:
  *   - jwt callback re-reads permissions_version → mismatch → returns null
- *   - session is null → middleware redirects to /login
+ *   - session is null → the proxy redirects to /login
  *   - target re-authenticates → fresh JWT has totpEnabled=false + null
  *     enrolledAt
- *   - middleware bounces to /admin/account/setup/2fa for re-enrollment
+ *   - the proxy bounces to /admin/account/setup/2fa for re-enrollment
  *   - even if any other browser had a v2 cookie with the OLD enrolledAtMs,
  *     the cookie validator now rejects it because the user record has
  *     enrolledAt=null

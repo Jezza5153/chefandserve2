@@ -11,7 +11,7 @@
 
 import { eq, inArray } from "drizzle-orm";
 import Link from "next/link";
-import { notFound, redirect } from "next/navigation";
+import { notFound } from "next/navigation";
 
 import { HumanStatusBadge } from "@/components/hours/HumanStatusBadge";
 import { TrustTimeline } from "@/components/hours/TrustTimeline";
@@ -60,6 +60,7 @@ import {
   formatDutchTime,
   parseDutchDateTime,
 } from "@/lib/dutch-time";
+import { goTo } from "@/lib/go-to";
 import {
   approvalRefusedText,
   formatEuro,
@@ -130,9 +131,9 @@ async function approve(formData: FormData) {
     console.error("approveHoursRow failed", id, e);
     return { ok: false as const, reason: "failed" as const };
   });
-  if (!result.ok) redirect(`/admin/business/hours/${id}?error=${result.reason}`);
+  if (!result.ok) goTo(`/admin/business/hours/${id}?error=${result.reason}`);
 
-  redirect("/admin/business/hours?ok=approved");
+  goTo("/admin/business/hours?ok=approved");
 }
 
 async function reject(formData: FormData) {
@@ -148,10 +149,10 @@ async function reject(formData: FormData) {
   });
   if (!result.ok) {
     const error = result.reason === "reason-too-short" ? "reason-required" : "stale";
-    redirect(`/admin/business/hours/${id}?error=${error}`);
+    goTo(`/admin/business/hours/${id}?error=${error}`);
   }
 
-  redirect("/admin/business/hours?ok=rejected");
+  goTo("/admin/business/hours?ok=rejected");
 }
 
 /* -------- hours-ops actions (correct / finalize / void) ---------------- */
@@ -206,7 +207,7 @@ async function editHours(_previous: string | null, formData: FormData): Promise<
     return result.reason === "stale-or-locked" ? approvalRefusedText("stale") : CORRECTION_REFUSED[result.reason];
   }
 
-  redirect(`/admin/business/hours/${id}?ok=${result.signAgain ? "sign-again" : "edited"}`);
+  goTo(`/admin/business/hours/${id}?ok=${result.signAgain ? "sign-again" : "edited"}`);
 }
 
 // Approved hours: "Reken uit" shows what a change does, "Leg vast" records it as a correction.
@@ -253,7 +254,7 @@ async function correctHours(_previous: CorrectionAnswer, formData: FormData): Pr
     actorUserId: session.user.id,
   });
   if (!result.ok) return refuse(CORRECTION_REFUSED[result.reason], shown);
-  redirect(`/admin/business/hours/${id}?ok=corrected`);
+  goTo(`/admin/business/hours/${id}?ok=corrected`);
 }
 
 // Approve hours that the client did not sign. The office says why.
@@ -268,10 +269,10 @@ async function finalizeHours(_previous: string | null, formData: FormData): Prom
     unsignedReason: String(formData.get("reason") ?? ""),
   }).catch((e: unknown) => {
     console.error("approveHoursRow failed", id, e);
-    redirect(`/admin/business/hours/${id}?error=failed`);
+    goTo(`/admin/business/hours/${id}?error=failed`);
   });
   if (!result.ok) return approvalRefusedText(result.reason);
-  redirect("/admin/business/hours?ok=approved");
+  goTo("/admin/business/hours?ok=approved");
 }
 
 // Void a row (no-show / cancelled after completion). Blocked for exported, billed or paid.
@@ -285,7 +286,7 @@ async function voidHours(_previous: string | null, formData: FormData): Promise<
     actorUserId: session.user.id,
     reason: String(formData.get("reason") ?? ""),
   });
-  if (result.ok) redirect("/admin/business/hours?ok=voided");
+  if (result.ok) goTo("/admin/business/hours?ok=voided");
 
   if (result.reason === "reason-too-short") return "Geef een reden van minimaal 3 tekens waarom de uren vervallen.";
   const claim = await findHoursClaim(id);

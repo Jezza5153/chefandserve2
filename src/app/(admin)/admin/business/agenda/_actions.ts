@@ -5,7 +5,6 @@
  * functions in agenda-events.ts change one row in one statement and write the log.
  */
 
-import { redirect } from "next/navigation";
 import { revalidatePath } from "next/cache";
 
 import type { AGENDA_ANSWERS } from "../answers";
@@ -20,6 +19,7 @@ import {
   parseChecklist,
   isAgendaEventKind,
 } from "@/lib/domain/agenda-events";
+import { goTo } from "@/lib/go-to";
 
 const AGENDA = "/admin/business/agenda";
 
@@ -81,7 +81,7 @@ export async function createAgendaEventAction(_previous: string | null, formData
     after: { type, title, startsAt: when.startsAt.toISOString() },
   }).catch(() => {});
 
-  redirect(backTo(formData, "agenda-aangemaakt"));
+  goTo(backTo(formData, "agenda-aangemaakt"));
 }
 
 /** Who presses the button, and on which item. */
@@ -95,17 +95,17 @@ async function onItem(formData: FormData) {
 /** Somebody else was first when nothing changes: the page says so. */
 export async function completeAgendaEventAction(formData: FormData) {
   const row = await setAgendaEventStatus({ ...(await onItem(formData)), status: "done" });
-  redirect(backTo(formData, row ? "agenda-afgerond" : "agenda-ongewijzigd"));
+  goTo(backTo(formData, row ? "agenda-afgerond" : "agenda-ongewijzigd"));
 }
 
 export async function cancelAgendaEventAction(formData: FormData) {
   const row = await setAgendaEventStatus({ ...(await onItem(formData)), status: "cancelled" });
-  redirect(backTo(formData, row ? "agenda-geannuleerd" : "agenda-ongewijzigd"));
+  goTo(backTo(formData, row ? "agenda-geannuleerd" : "agenda-ongewijzigd"));
 }
 
 export async function reopenAgendaEventAction(formData: FormData) {
   const row = await setAgendaEventStatus({ ...(await onItem(formData)), status: "open" });
-  redirect(backTo(formData, row ? "agenda-heropend" : "agenda-ongewijzigd"));
+  goTo(backTo(formData, row ? "agenda-heropend" : "agenda-ongewijzigd"));
 }
 
 /** To another day or time. */
@@ -114,7 +114,7 @@ export async function moveAgendaEventAction(_previous: string | null, formData: 
   const when = readWhen(formData);
   if (typeof when === "string") return when;
   const row = await moveAgendaEvent({ ...item, ...when });
-  redirect(backTo(formData, row ? "agenda-verzet" : "agenda-ongewijzigd"));
+  goTo(backTo(formData, row ? "agenda-verzet" : "agenda-ongewijzigd"));
 }
 
 /**
@@ -127,6 +127,6 @@ export async function setChecklistItemAction(formData: FormData) {
   const done = String(formData.get("done") ?? "");
   if (!Number.isInteger(index) || !/^(true|false)$/.test(done)) throw new Error("index/done ontbreekt");
 
-  if (!(await setChecklistItem({ ...item, index, done: done === "true" }))) redirect(backTo(formData, "agenda-ongewijzigd"));
+  if (!(await setChecklistItem({ ...item, index, done: done === "true" }))) goTo(backTo(formData, "agenda-ongewijzigd"));
   revalidatePath(AGENDA);
 }

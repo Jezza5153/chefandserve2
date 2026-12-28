@@ -8,7 +8,6 @@
 
 import { and, asc, eq, inArray } from "drizzle-orm";
 import Link from "next/link";
-import { redirect } from "next/navigation";
 
 import { fieldClass } from "@/components/forms/Fields";
 import { SubmitButton } from "@/components/forms/SubmitButton";
@@ -23,6 +22,7 @@ import {
 } from "@/lib/db/schema";
 import { clientChangeLabels } from "@/lib/domain/client-changes";
 import { sendEmail } from "@/lib/email";
+import { goTo } from "@/lib/go-to";
 import { recordEmailMessage } from "@/lib/integrations";
 import { formatShiftRole } from "@/lib/labels";
 import { recipientsFor } from "@/lib/notifications";
@@ -49,12 +49,12 @@ async function requestTemplateChange(formData: FormData) {
   "use server";
   const session = await requireAuth();
   const c = await getOwnClient(session.user.id);
-  if (!c) redirect("/client/templates?err=no-profile");
+  if (!c) goTo("/client/templates?err=no-profile");
 
   const templateId = String(formData.get("templateId") ?? "");
   const reason = String(formData.get("reason") ?? "").trim();
   if (!templateId || reason.length < 5) {
-    redirect("/client/templates?err=incomplete");
+    goTo("/client/templates?err=incomplete");
   }
 
   // Ownership: the template must belong to this client.
@@ -63,7 +63,7 @@ async function requestTemplateChange(formData: FormData) {
     .from(shiftTemplates)
     .where(and(eq(shiftTemplates.id, templateId), eq(shiftTemplates.clientId, c.id)))
     .limit(1);
-  if (!own) redirect("/client/templates?err=not_found");
+  if (!own) goTo("/client/templates?err=not_found");
 
   const [req] = await db
     .insert(clientChangeRequests)
@@ -122,7 +122,7 @@ async function requestTemplateChange(formData: FormData) {
     }
   }
 
-  redirect("/client/templates?ok=requested");
+  goTo("/client/templates?ok=requested");
 }
 
 export default async function ClientTemplatesPage({

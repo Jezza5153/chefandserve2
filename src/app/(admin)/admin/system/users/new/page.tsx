@@ -2,7 +2,7 @@
  * /admin/system/users/new — invite a new internal staff member.
  *
  * PR-A. Super_admin only. Owners do not access /admin/system/users/* at all
- * in V1 (existing role gate at the middleware level).
+ * in V1 (existing role gate at the proxy level).
  *
  * Form fields: name, email, role (owner / super_admin).
  * Server action calls inviteInternalStaff() — creates user + role link,
@@ -10,7 +10,6 @@
  * → operational dashboard.
  */
 
-import { redirect } from "next/navigation";
 import Link from "next/link";
 
 import { AnswerNote } from "../../../business/AnswerNote";
@@ -21,6 +20,7 @@ import { recordAuditFromRequest } from "@/lib/audit";
 
 import { isImpersonating } from "@/lib/domain/impersonation";
 import { inviteInternalStaff, loginHolder } from "@/lib/domain/portal-invites";
+import { goTo } from "@/lib/go-to";
 import { effectivePermissionKeys, requirePermission } from "@/lib/permissions";
 import { answerUrl, PORTAL_ANSWERS, shownAnswer } from "@/lib/portal-answers";
 import { typedFields } from "@/lib/typed-fields";
@@ -58,7 +58,7 @@ async function inviteStaff(_previous: string | null, formData: FormData): Promis
 
   const result = await inviteInternalStaff({ email: email!, name, role: role!, actingUserId: session.user.id });
   if (!result.ok) return result.error;
-  redirect(answerUrl(PATH, TEAM_ANSWERS, result.emailSent ? "created" : "created_no_email"));
+  goTo(answerUrl(PATH, TEAM_ANSWERS, result.emailSent ? "created" : "created_no_email"));
 }
 
 export default async function NewUserPage({

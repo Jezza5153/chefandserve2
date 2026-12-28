@@ -12,7 +12,6 @@
  */
 
 import { headers } from "next/headers";
-import { redirect } from "next/navigation";
 import { cache } from "react";
 import { eq, inArray } from "drizzle-orm";
 
@@ -23,6 +22,7 @@ import { db } from "@/lib/db/client";
 import { permissions, rolePermissions, roles, userPermissions } from "@/lib/db/schema";
 import { CATALOG } from "@/lib/rbac/catalog";
 import { applyImpersonation } from "@/lib/domain/impersonation";
+import { leave, rememberPage } from "@/lib/go-to";
 
 import type { Session } from "next-auth";
 
@@ -81,7 +81,8 @@ const currentPerson = cache(async () => {
  */
 export async function requireAuth(nextPath = "/admin"): Promise<Session> {
   const person = await currentPerson();
-  if (!person) redirect(`/login?next=${encodeURIComponent(nextPath)}`);
+  if (!person) leave(`/login?next=${encodeURIComponent(nextPath)}`);
+  await rememberPage();
   if (person.mustAgree) await toPrivacyPage(person.session);
   return person.session;
 }
@@ -93,9 +94,9 @@ export async function requireAuth(nextPath = "/admin"): Promise<Session> {
  */
 async function toPrivacyPage(session: Session): Promise<void> {
   const privacyPage = `/${session.user.kind}/privacy`;
-  const path = (await headers()).get("x-cs-pathname"); // set by the middleware
+  const path = (await headers()).get("x-cs-pathname"); // set by the proxy
   if (path === privacyPage) return;
-  redirect(path ? `${privacyPage}?next=${encodeURIComponent(path)}` : privacyPage);
+  leave(path ? `${privacyPage}?next=${encodeURIComponent(path)}` : privacyPage);
 }
 
 /**
@@ -104,7 +105,7 @@ async function toPrivacyPage(session: Session): Promise<void> {
  */
 function requireSetup(session: Session): void {
   if (!session.user.impersonator && !setupComplete(session.user)) {
-    redirect("/admin/account/setup");
+    leave("/admin/account/setup");
   }
 }
 
@@ -128,7 +129,7 @@ export async function requireRole(
     hasRole(session, required) ||
     (!options.strict && hasRole(session, "super_admin"));
   if (!allowed) {
-    redirect(defaultLandingFor(session.user.roles));
+    leave(defaultLandingFor(session.user.roles));
   }
   return session;
 }
@@ -149,7 +150,7 @@ export async function requireAnyRole(
     hasRole(session, ...required) ||
     (!options.strict && hasRole(session, "super_admin"));
   if (!allowed) {
-    redirect(defaultLandingFor(session.user.roles));
+    leave(defaultLandingFor(session.user.roles));
   }
   return session;
 }
@@ -172,7 +173,7 @@ export async function requirePermission(
   requireSetup(session);
   if (hasRole(session, "super_admin")) return session; // bypass — holds all
   if (await hasPermission(session, resource, action)) return session;
-  redirect(defaultLandingFor(session.user.roles));
+  leave(defaultLandingFor(session.user.roles));
 }
 
 /**

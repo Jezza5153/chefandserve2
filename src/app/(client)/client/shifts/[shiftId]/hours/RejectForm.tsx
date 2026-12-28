@@ -27,11 +27,17 @@ export function RejectForm({
   autoFocus,
 }: Props) {
   const [open, setOpen] = useState(Boolean(autoFocus));
+  const [wasAsked, setWasAsked] = useState(autoFocus);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
+
+  // Sent without a reason: the form opens again.
+  if (autoFocus !== wasAsked) {
+    setWasAsked(autoFocus);
+    if (autoFocus) setOpen(true);
+  }
 
   useEffect(() => {
     if (autoFocus) {
-      setOpen(true);
       // Defer focus until after render
       setTimeout(() => textareaRef.current?.focus(), 0);
     }

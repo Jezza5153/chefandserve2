@@ -1,5 +1,5 @@
 {
-  "//": "Used only by render-based smokes (npx tsx --tsconfig tsconfig.smoke.json scripts/smoke-*.mts). Forces the automatic JSX runtime so production .tsx components (which omit the React import, per Next's jsx:preserve) execute under tsx/esbuild without a React global.",
+  "//": "Used by npm test and the render smokes. The same as tsconfig.json since Next.js 16; the scripts name it.",
   "extends": "./tsconfig.json",
   "compilerOptions": {
     "jsx": "react-jsx"

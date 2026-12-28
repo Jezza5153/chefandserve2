@@ -36,6 +36,7 @@ import { env } from "@/lib/env";
 import { parseEuroCents } from "@/lib/euro";
 import { formatEuro } from "@/lib/hours-labels";
 import { sendEmail } from "@/lib/email";
+import { goTo } from "@/lib/go-to";
 import {
   createNotificationsFanOut,
   enqueueIntegrationEvent,
@@ -49,7 +50,6 @@ import { type Dict } from "@/lib/i18n/get-dict";
 import { requireAuth } from "@/lib/permissions";
 import { LONGEST, tooLong } from "@/lib/profile-limits";
 import { CHEF_AVERAGE_MIN_COUNT } from "@/lib/rating-tags";
-import { redirect } from "next/navigation";
 
 export const metadata = { title: "Mijn profiel" };
 export const dynamic = "force-dynamic";
@@ -134,7 +134,7 @@ async function saveProfile(formData: FormData): Promise<string | null> {
   });
   await settleDataRequests(chef.id);
 
-  redirect("/chef/profile?ok=saved");
+  goTo("/chef/profile?ok=saved");
 }
 
 /** Answers why a request is refused. */
@@ -262,7 +262,7 @@ async function requestChange(formData: FormData): Promise<string | null> {
   // rely on the email send above).
   void createNotificationsFanOut;
 
-  redirect("/chef/profile?ok=requested");
+  goTo("/chef/profile?ok=requested");
 }
 
 export default async function ChefProfilePage({

@@ -2,7 +2,7 @@
  * The decisions behind logging in, apart from Auth.js so they can be tested.
  * `auth.ts` only connects them to the library.
  *
- * Loaded in the middleware bundle through `auth.ts`: no `node:` modules here.
+ * The proxy (`src/proxy.ts`) loads this too, through `auth.ts`, on every request of a portal: keep it light.
  */
 
 import { eq } from "drizzle-orm";

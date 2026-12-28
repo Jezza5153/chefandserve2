@@ -12,9 +12,9 @@
  */
 
 import Link from "next/link";
-import { redirect } from "next/navigation";
 
 import { recordAuditFromRequest } from "@/lib/audit";
+import { goTo } from "@/lib/go-to";
 import { passwordNeedsProof, setOwnPassword } from "@/lib/own-credentials";
 import { PASSWORD_MIN_LENGTH, validatePassword } from "@/lib/passwords";
 import { requireAuth } from "@/lib/permissions";
@@ -31,7 +31,7 @@ async function setPassword(formData: FormData) {
   const confirm = String(formData.get("confirm") ?? "");
 
   if (password !== confirm) {
-    redirect("/admin/account/setup/password?error=mismatch");
+    goTo("/admin/account/setup/password?error=mismatch");
   }
 
   const result = await validatePassword(password);
@@ -42,7 +42,7 @@ async function setPassword(formData: FormData) {
         : result.reason === "breached"
           ? "breached"
           : "empty";
-    redirect(`/admin/account/setup/password?error=${errKey}`);
+    goTo(`/admin/account/setup/password?error=${errKey}`);
   }
 
   const saved = await setOwnPassword(session.user, {
@@ -50,7 +50,7 @@ async function setPassword(formData: FormData) {
     current: String(formData.get("current") ?? ""),
   });
   if (!saved.ok) {
-    redirect(`/admin/account/setup/password?error=${saved.error}`);
+    goTo(`/admin/account/setup/password?error=${saved.error}`);
   }
 
   await recordAuditFromRequest({
@@ -60,7 +60,7 @@ async function setPassword(formData: FormData) {
     resourceId: session.user.id,
   });
 
-  redirect(saved.replaced ? "/admin/account/setup/password?ok=1" : "/admin/account/setup");
+  goTo(saved.replaced ? "/admin/account/setup/password?ok=1" : "/admin/account/setup");
 }
 
 export default async function SetupPasswordPage({

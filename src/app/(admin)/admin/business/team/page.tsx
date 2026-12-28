@@ -8,7 +8,6 @@
 
 import { asc, eq, ne } from "drizzle-orm";
 import Link from "next/link";
-import { redirect } from "next/navigation";
 
 import { AnswerForm } from "@/components/forms/AnswerForm";
 import { btnClass, fieldClass } from "@/components/forms/Fields";
@@ -18,6 +17,7 @@ import { db } from "@/lib/db/client";
 import { roles, userRoles, users } from "@/lib/db/schema";
 import { isImpersonating } from "@/lib/domain/impersonation";
 import { loginHolder } from "@/lib/domain/portal-invites";
+import { goTo } from "@/lib/go-to";
 import { effectivePermissionKeys, requirePermission } from "@/lib/permissions";
 import { ACCOUNT_STATUS, answerUrl, PORTAL_ANSWERS, shownAnswer } from "@/lib/portal-answers";
 import { createEmployee } from "@/lib/rbac/manage";
@@ -82,7 +82,7 @@ export default async function TeamPage({
     const res = await createEmployee({ session, email: email!, name, roleKey });
     // A refusal by the rights check is a code ("role_exceeds_actor:.."), any other one is a sentence.
     if (!res.ok) return /^[a-z_]+:/.test(res.error) ? "Rol: deze rol kan meer dan jij zelf mag. Kies een andere, of vraag de beheerder." : res.error;
-    redirect(answerUrl("/admin/business/team", TEAM_ANSWERS, res.emailSent ? "created" : "created_no_email"));
+    goTo(answerUrl("/admin/business/team", TEAM_ANSWERS, res.emailSent ? "created" : "created_no_email"));
   }
 
   type EmployeeRow = (typeof internal)[number];

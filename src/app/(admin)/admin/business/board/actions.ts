@@ -1,7 +1,6 @@
 "use server";
 
 import { revalidatePath } from "next/cache";
-import { redirect } from "next/navigation";
 
 import { recordAuditFromRequest } from "@/lib/audit";
 import {
@@ -12,6 +11,7 @@ import {
   softDeletePost,
   type BoardAudience,
 } from "@/lib/domain/board";
+import { goTo } from "@/lib/go-to";
 import { requirePermission } from "@/lib/permissions";
 
 const PATH = "/admin/business/board";
@@ -26,7 +26,7 @@ export async function createPostAction(fd: FormData) {
   const pinned = String(fd.get("pinned") ?? "") === "on";
   const audience: BoardAudience = String(fd.get("audience") ?? "chefs") === "all" ? "all" : "chefs";
   const id = await createBoardPost({ authorId: session.user.id, body, pinned, audience });
-  if (!id) redirect(`${PATH}?err=empty`);
+  if (!id) goTo(`${PATH}?err=empty`);
   await recordAuditFromRequest({
     userId: session.user.id,
     action: "board_post.created",
@@ -37,7 +37,7 @@ export async function createPostAction(fd: FormData) {
   // Fan out the new post to chefs (bell + phone push), no-op unless BOARD_ENABLED.
   await announceBoardPost({ postId: id, body });
   revalidatePath(PATH);
-  redirect(`${PATH}?ok=created`);
+  goTo(`${PATH}?ok=created`);
 }
 
 export async function deletePostAction(fd: FormData) {
@@ -52,7 +52,7 @@ export async function deletePostAction(fd: FormData) {
     resourceId: id,
   });
   revalidatePath(PATH);
-  redirect(`${PATH}?ok=deleted`);
+  goTo(`${PATH}?ok=deleted`);
 }
 
 export async function presignBoardImageAction(args: {
@@ -79,5 +79,5 @@ export async function togglePinAction(fd: FormData) {
     after: { pinned },
   });
   revalidatePath(PATH);
-  redirect(`${PATH}?ok=pinned`);
+  goTo(`${PATH}?ok=pinned`);
 }

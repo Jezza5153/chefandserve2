@@ -110,7 +110,7 @@ Sending in an onboarding form means agreeing, and only the person can do that: u
        Wizard: password → 2FA → recovery codes → /admin/business
 ```
 
-Until password and 2FA are set, every office page and action sends the colleague to the setup: the middleware checks it,
+Until password and 2FA are set, every office page and action sends the colleague to the setup: the proxy checks it,
 and so do `requireRole`, `requireAnyRole` and `requirePermission` (`src/lib/permissions.ts`). The session has no roles
 until then (`src/lib/auth.ts`).
 
@@ -176,7 +176,7 @@ On consume: UPDATE users SET totp_secret_encrypted=null, totp_enabled=false,
                               totp_enrolled_at=null, permissions_version+=1
             DELETE user_recovery_codes WHERE user_id AND used_at IS NULL
 AUDIT: 'auth.totp_recovery_used'
-Redirect /login?reset=2fa  →  user logs in via magic-link → middleware → setup-wizard step 2 (re-enroll)
+Redirect /login?reset=2fa  →  user logs in via magic-link → the proxy → setup-wizard step 2 (re-enroll)
 ```
 
 ## 1.6 — Shift proposal → chef accept → admin confirm (current)

@@ -7,7 +7,6 @@
 import { randomUUID } from "node:crypto";
 
 import Link from "next/link";
-import { redirect } from "next/navigation";
 
 import { RequestForm } from "./RequestForm";
 import { CallOffice } from "@/components/CallOffice";
@@ -21,6 +20,7 @@ import {
   requestingClient,
 } from "@/lib/domain/portal-request";
 import { amsterdamDayKey } from "@/lib/dutch-time";
+import { goTo, leave } from "@/lib/go-to";
 import { requireAuth } from "@/lib/permissions";
 
 export const metadata = { title: "Nieuwe aanvraag" };
@@ -31,7 +31,7 @@ const linkClass = "inline-flex min-h-11 items-center";
 async function requireClientSelf() {
   const session = await requireAuth("/client/request");
   const client = await requestingClient(session.user.id);
-  if (!client) redirect("/client");
+  if (!client) leave("/client");
   return { client, userId: session.user.id };
 }
 
@@ -39,7 +39,7 @@ async function submitPortalRequest(_answer: string | null, form: FormData): Prom
   "use server";
   const made = await createPortalRequest({ ...(await requireClientSelf()), form });
   if (!made.ok) return made.error;
-  redirect(`/client/request?ok=${made.days}`);
+  goTo(`/client/request?ok=${made.days}`);
 }
 
 export default async function ClientRequestPage({

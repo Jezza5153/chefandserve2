@@ -5,7 +5,7 @@
  * document-expiry signals. Auth IS the lookup (session.user.id → chefs.userId).
  */
 import { eq } from "drizzle-orm";
-import { notFound, redirect } from "next/navigation";
+import { notFound } from "next/navigation";
 
 import { CallOffice } from "@/components/CallOffice";
 import { btnClass } from "@/components/forms/Fields";
@@ -22,6 +22,7 @@ import {
 import { needsCheck, paperState, REFUSALS } from "@/lib/domain/chef-papers";
 import { amsterdamDayKey, daysBetweenKeys, formatDutchDay } from "@/lib/dutch-time";
 import { env } from "@/lib/env";
+import { goTo } from "@/lib/go-to";
 import { getI18n } from "@/lib/i18n/server";
 import { fill, INTL_TAG } from "@/lib/i18n/locales";
 import { type Dict } from "@/lib/i18n/get-dict";
@@ -68,7 +69,7 @@ async function deleteDoc(formData: FormData) {
   const documentId = String(formData.get("documentId") ?? "");
   if (!chef || !documentId) return;
   const res = await deleteOwnChefDocument({ documentId, chefId: chef.id, actingUserId: session.user.id });
-  redirect(`/chef/documenten?${res.ok ? "ok=deleted" : `error=${res.reason}`}`);
+  goTo(`/chef/documenten?${res.ok ? "ok=deleted" : `error=${res.reason}`}`);
 }
 
 /** The reason as the office gave it: one of its choices, with or without a text of its own after it. */

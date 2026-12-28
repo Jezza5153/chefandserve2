@@ -13,7 +13,6 @@
  * can be tried out safely, but sending is refused.
  */
 import { revalidatePath } from "next/cache";
-import { redirect } from "next/navigation";
 
 import { AnswerForm } from "@/components/forms/AnswerForm";
 import { btnClass, fieldClass } from "@/components/forms/Fields";
@@ -25,6 +24,7 @@ import {
   previewBulkMessage,
   sendBulkMessage,
 } from "@/lib/domain/bulk-message";
+import { goTo } from "@/lib/go-to";
 import { formatChefRole } from "@/lib/labels";
 import { requirePermission } from "@/lib/permissions";
 
@@ -74,7 +74,7 @@ async function versturen(_previous: string | null, formData: FormData): Promise<
     terug.set("gemist", String(res.nietBereikt.length));
     terug.set("wie", res.nietBereikt.slice(0, 20).join(","));
   }
-  redirect(`/admin/business/chefs/bericht?${terug.toString()}`);
+  goTo(`/admin/business/chefs/bericht?${terug.toString()}`);
 }
 
 export default async function GroepsberichtPage({ searchParams }: { searchParams: Promise<Zoek> }) {

@@ -15,7 +15,7 @@ import { redirectOf, signIn } from "../_support/factories";
 import { cookieJar, mails, revalidated, stubModule, transaction } from "../_support/preload";
 import { show, words } from "./_chef-portal";
 
-/** The page of the pretend request, as the middleware passes it on. */
+/** The page of the pretend request, as the proxy passes it on. */
 let path = "/chef/privacy";
 stubModule("next/headers", {
   cookies,

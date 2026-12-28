@@ -8,7 +8,6 @@
  * The rules live in @/lib/domain: invoicing (drafts), invoice-issue (sending), invoice-lines,
  * invoice-credit, invoice-payments and invoice-followup (disputes, pausing reminders).
  */
-import { redirect } from "next/navigation";
 import { revalidatePath } from "next/cache";
 
 import { env } from "@/lib/env";
@@ -21,6 +20,7 @@ import { addInvoiceLine, BTW_TARIEVEN, deleteInvoiceLine, HANDMATIGE_SOORTEN, se
 import { markInvoicePaid, registerPayment, reversePayment, type PaymentRefusal } from "@/lib/domain/invoice-payments";
 import { sendReminder } from "@/lib/domain/invoice-reminders";
 import { generateInvoiceForPeriod, voidInvoice } from "@/lib/domain/invoicing";
+import { goTo } from "@/lib/go-to";
 import { requirePermission } from "@/lib/permissions";
 import { answerUrl } from "@/lib/portal-answers";
 import { typedFields } from "@/lib/typed-fields";
@@ -34,21 +34,21 @@ async function onInvoice(formData: FormData) {
   const session = await requirePermission("invoices", "write");
   await assertImpersonationAllowed();
   const invoiceId = String(formData.get("invoiceId") ?? "");
-  if (!invoiceId) redirect(LIST);
+  if (!invoiceId) goTo(LIST);
   return { invoiceId, actorUserId: session.user.id };
 }
 
 /** Back to the invoice, with what the button did. */
 function backTo(invoiceId: string, answer: InvoiceAnswer): never {
   revalidatePath(`${LIST}/${invoiceId}`);
-  redirect(answerUrl(`${LIST}/${invoiceId}`, INVOICE_ANSWERS, answer));
+  goTo(answerUrl(`${LIST}/${invoiceId}`, INVOICE_ANSWERS, answer));
 }
 
 /** Put what is still to bill for a klant and period on a draft: a new one, or the one that is open. */
 export async function generateInvoiceAction(formData: FormData): Promise<void> {
   const session = await requirePermission("invoices", "write");
   await assertImpersonationAllowed();
-  const back = (answer: InvoiceAnswer) => redirect(answerUrl(LIST, INVOICE_ANSWERS, answer));
+  const back = (answer: InvoiceAnswer) => goTo(answerUrl(LIST, INVOICE_ANSWERS, answer));
   const clientId = String(formData.get("clientId") ?? "");
   const [periodStart, periodEnd] = ["periodStart", "periodEnd"].map((name) => new Date(String(formData.get(name) || NaN))) as [Date, Date];
   if (!clientId || !(periodStart <= periodEnd)) back("missing-fields");

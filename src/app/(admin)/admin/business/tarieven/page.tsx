@@ -10,11 +10,11 @@
  * their own deals and the operator stays the one who decides. settings:write only; values live in
  * `business_settings` under key 'rate_card'.
  */
-import { redirect } from "next/navigation";
 
 import { AnswerForm } from "@/components/forms/AnswerForm";
 import { MoneyInput } from "@/components/forms/Fields";
 import { getTariefkaart, leesTariefkaart, normMarge, setTariefkaart, type Vakniveau } from "@/lib/domain/rate-card";
+import { goTo } from "@/lib/go-to";
 import { formatEuro } from "@/lib/hours-labels";
 import { formatChefRole } from "@/lib/labels";
 import { requirePermission } from "@/lib/permissions";
@@ -87,7 +87,7 @@ export default async function TarievenPage({
       );
     }
     const others = res.meanwhile.map(({ field }) => field).join(",");
-    redirect(`${PAGE}?ok=${res.saved ? "1" : "same"}${others ? `&ook=${others}` : ""}`);
+    goTo(`${PAGE}?ok=${res.saved ? "1" : "same"}${others ? `&ook=${others}` : ""}`);
   }
 
   return (

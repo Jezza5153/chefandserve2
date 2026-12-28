@@ -1,6 +1,6 @@
 import { and, eq, inArray } from "drizzle-orm";
 import Link from "next/link";
-import { notFound, redirect } from "next/navigation";
+import { notFound } from "next/navigation";
 
 import { requestStatusNextStep } from "@/app/(client)/client/_components/RequestStatusBadge";
 import { btnClass, btnSecondaryClass } from "@/components/forms/Fields";
@@ -31,6 +31,7 @@ import { requestRoleLabel } from "@/lib/domain/request-role";
 import { asksMoreDays, tellRequestPickedUp, whyNoShift } from "@/lib/domain/request-to-shift";
 import { formatDutchDateTime, formatDutchStamp } from "@/lib/dutch-time";
 import { isErasedResubmission } from "@/lib/domain/privacy-subject";
+import { goTo } from "@/lib/go-to";
 import { formatSegment } from "@/lib/labels";
 import { effectivePermissionKeys, requirePermission } from "@/lib/permissions";
 
@@ -176,14 +177,14 @@ export default async function InboxDetailPage({
       .set({ status: "triaged", triagedAt: new Date(), triagedBy: session.user.id, updatedAt: new Date() })
       .where(and(eq(table.id, id), eq(table.status, "new")))
       .returning({ id: table.id });
-    if (!moved) redirect(`/admin/business/inbox/${kind}/${id}?err=stale`);
+    if (!moved) goTo(`/admin/business/inbox/${kind}/${id}?err=stale`);
     await recordAuditFromRequest({
       userId: session.user.id,
       action: "intake.triaged",
       resource: `${kind}_submission`,
       resourceId: id,
     });
-    redirect(`/admin/business/inbox/${kind}/${id}`);
+    goTo(`/admin/business/inbox/${kind}/${id}`);
   }
 
   async function markRejected(formData: FormData) {
@@ -202,7 +203,7 @@ export default async function InboxDetailPage({
       })
       .where(and(eq(table.id, id), inArray(table.status, OPEN)))
       .returning({ id: table.id });
-    if (!moved) redirect(`/admin/business/inbox/${kind}/${id}?err=stale`);
+    if (!moved) goTo(`/admin/business/inbox/${kind}/${id}?err=stale`);
     await recordAuditFromRequest({
       userId: session.user.id,
       action: "intake.rejected",
@@ -210,7 +211,7 @@ export default async function InboxDetailPage({
       resourceId: id,
       after: { reason },
     });
-    redirect("/admin/business/inbox");
+    goTo("/admin/business/inbox");
   }
 
   // The same request or application as another one. What stands in `rejectedReason` stays: it can say
@@ -224,14 +225,14 @@ export default async function InboxDetailPage({
       .set({ status: "duplicate", triagedAt: new Date(), triagedBy: session.user.id, updatedAt: new Date() })
       .where(and(eq(table.id, id), inArray(table.status, OPEN)))
       .returning({ id: table.id });
-    if (!moved) redirect(`/admin/business/inbox/${kind}/${id}?err=stale`);
+    if (!moved) goTo(`/admin/business/inbox/${kind}/${id}?err=stale`);
     await recordAuditFromRequest({
       userId: session.user.id,
       action: "intake.duplicate",
       resource: `${kind}_submission`,
       resourceId: id,
     });
-    redirect(`/admin/business/inbox/${kind}/${id}?ok=duplicate`);
+    goTo(`/admin/business/inbox/${kind}/${id}?ok=duplicate`);
   }
 
   async function convert(formData: FormData) {
@@ -246,9 +247,9 @@ export default async function InboxDetailPage({
       seen: formData.getAll("seen").map(String),
     });
     const here = `/admin/business/inbox/${kind}/${id}`;
-    if (!done.ok) redirect(`${here}?err=${done.reason === "handled" || done.reason === "gone" ? "stale" : done.reason}`);
-    if (done.how !== "created") redirect(`${here}?ok=${done.how}`);
-    redirect(mayOpen(kind, rights) ? pageOf(kind, done.id) : `${here}?ok=added-${kind}`);
+    if (!done.ok) goTo(`${here}?err=${done.reason === "handled" || done.reason === "gone" ? "stale" : done.reason}`);
+    if (done.how !== "created") goTo(`${here}?ok=${done.how}`);
+    goTo(mayOpen(kind, rights) ? pageOf(kind, done.id) : `${here}?ok=added-${kind}`);
   }
 
   // K3: a portal request from an EXISTING klant doesn't need a new client record —
@@ -265,7 +266,7 @@ export default async function InboxDetailPage({
       .from(clientSubmissions)
       .where(eq(clientSubmissions.id, id))
       .limit(1);
-    if (!sub) redirect(`/admin/business/inbox/client/${id}?err=gone`);
+    if (!sub) goTo(`/admin/business/inbox/client/${id}?err=gone`);
 
     // If a shift id is supplied, it must exist and belong to this klant.
     let linkedShiftId: string | null = null;
@@ -276,7 +277,7 @@ export default async function InboxDetailPage({
         .where(eq(shifts.id, shiftIdRaw))
         .limit(1);
       if (!s || (sub!.clientId && s.clientId !== sub!.clientId)) {
-        redirect(`/admin/business/inbox/client/${id}?err=bad-shift`);
+        goTo(`/admin/business/inbox/client/${id}?err=bad-shift`);
       }
       linkedShiftId = s.id;
     }
@@ -297,7 +298,7 @@ export default async function InboxDetailPage({
         ),
       )
       .returning({ id: clientSubmissions.id });
-    if (flipped.length === 0) redirect(`/admin/business/inbox/client/${id}?err=stale`);
+    if (flipped.length === 0) goTo(`/admin/business/inbox/client/${id}?err=stale`);
 
     await recordAuditFromRequest({
       userId: session.user.id,
@@ -310,7 +311,7 @@ export default async function InboxDetailPage({
     // Tell the klant their request is picked up (best-effort — never blocks the flip).
     const told = sub!.clientId ? (await tellRequestPickedUp(id, sub!.clientId, linkedShiftId)) === null : false;
 
-    redirect(`/admin/business/inbox/client/${id}?ok=${told ? "fulfilled" : "fulfilled-untold"}`);
+    goTo(`/admin/business/inbox/client/${id}?ok=${told ? "fulfilled" : "fulfilled-untold"}`);
   }
 
   /* ----- view -------------------------------------------------------- */

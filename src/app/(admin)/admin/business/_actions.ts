@@ -10,7 +10,6 @@
  */
 
 import { eq } from "drizzle-orm";
-import { redirect } from "next/navigation";
 
 import { requirePermission } from "@/lib/permissions";
 import { proposePlacement } from "@/lib/domain/matching";
@@ -21,6 +20,7 @@ import { db } from "@/lib/db/client";
 import { contactLogs, dashboardSignalState, shiftHours } from "@/lib/db/schema";
 import { recordAuditFromRequest } from "@/lib/audit";
 import { userSignalKey } from "@/lib/domain/dashboard-signal-state";
+import { goTo } from "@/lib/go-to";
 
 import { refusedUrl } from "./shifts/[id]/shift-page-answers";
 
@@ -32,7 +32,7 @@ export async function resolveEscalationFromDashboard(formData: FormData) {
   if (!escalationId) throw new Error("escalationId ontbreekt");
   const notes = String(formData.get("resolutionNotes") ?? "").trim() || null;
   const res = await resolveEscalation({ escalationId, resolvedBy: session.user.id, resolutionNotes: notes });
-  redirect(`/admin/business?done=${res.ok ? "spoed-opgelost" : "spoed-ongewijzigd"}`);
+  goTo(`/admin/business?done=${res.ok ? "spoed-opgelost" : "spoed-ongewijzigd"}`);
 }
 
 /** P4b: stand an escalation down (false alarm / handled elsewhere). */
@@ -42,7 +42,7 @@ export async function standDownFromDashboard(formData: FormData) {
   if (!escalationId) throw new Error("escalationId ontbreekt");
   const notes = String(formData.get("resolutionNotes") ?? "").trim() || null;
   const res = await standDown({ escalationId, resolvedBy: session.user.id, resolutionNotes: notes });
-  redirect(`/admin/business?done=${res.ok ? "spoed-stilgelegd" : "spoed-ongewijzigd"}`);
+  goTo(`/admin/business?done=${res.ok ? "spoed-stilgelegd" : "spoed-ongewijzigd"}`);
 }
 
 /** Propose a chef for an open shift (outbound — chef gets the offer). */
@@ -64,8 +64,8 @@ export async function proposeFromDashboard(formData: FormData) {
   const marginOverride = marginReason ? { overriddenBy: session.user.id, reason: marginReason } : undefined;
 
   const res = await proposePlacement(shiftId, chefId, { proposedBy: session.user.id, matchScore, override, marginOverride });
-  if (res.status === "blocked") redirect(refusedUrl(shiftId, chefId));
-  redirect(`/admin/business?done=${res.status === "already_proposed" ? "al-voorgesteld" : "voorstel"}`);
+  if (res.status === "blocked") goTo(refusedUrl(shiftId, chefId));
+  goTo(`/admin/business?done=${res.status === "already_proposed" ? "al-voorgesteld" : "voorstel"}`);
 }
 
 /** Confirm an accepted placement (financial — commits the chef + fires the klant cascade). */
@@ -87,9 +87,9 @@ export async function confirmFromDashboard(formData: FormData) {
     override,
   });
   if (!res.ok && res.reason === "blocked") {
-    redirect("/admin/business?drawer=queue&kind=accepted_unconfirmed&done=geblokkeerd");
+    goTo("/admin/business?drawer=queue&kind=accepted_unconfirmed&done=geblokkeerd");
   }
-  redirect(`/admin/business?done=${res.ok && res.changed ? "bevestigd" : "niet-bevestigd"}`);
+  goTo(`/admin/business?done=${res.ok && res.changed ? "bevestigd" : "niet-bevestigd"}`);
 }
 
 /** Approve a client-signed hours row (financial — books the money, same cascade as the hours page). */
@@ -105,8 +105,8 @@ export async function approveHoursFromDashboard(formData: FormData) {
     return row?.status === "admin_approved" ? { ok: true as const } : null;
   });
   // The queue names whose hours these are.
-  if (!res) redirect(`/admin/business?drawer=queue&kind=hours_to_approve&failed=${encodeURIComponent(hoursId)}`);
-  redirect(`/admin/business?done=${res.ok ? "uren-goedgekeurd" : res.reason === "no_rate" ? "uren-geen-tarief" : "uren-veranderd"}`);
+  if (!res) goTo(`/admin/business?drawer=queue&kind=hours_to_approve&failed=${encodeURIComponent(hoursId)}`);
+  goTo(`/admin/business?done=${res.ok ? "uren-goedgekeurd" : res.reason === "no_rate" ? "uren-geen-tarief" : "uren-veranderd"}`);
 }
 
 /**
@@ -131,7 +131,7 @@ export async function snoozeSignal(formData: FormData) {
       set: { snoozeUntil, dismissedReason: null, fingerprint: null, updatedBy: session.user.id, updatedAt: now },
     });
   await recordAuditFromRequest({ userId: session.user.id, action: "dashboard.signal.snooze", resource: "dashboard", resourceId: rawKey, after: { hours } }).catch(() => {});
-  redirect("/admin/business?done=snoozed");
+  goTo("/admin/business?done=snoozed");
 }
 
 /**
@@ -144,7 +144,7 @@ export async function dismissSignal(formData: FormData) {
   const reason = String(formData.get("reason") ?? "").trim();
   const fingerprint = String(formData.get("fingerprint") ?? "");
   // return so a future non-throwing redirect can't fall through to an empty-reason write.
-  if (!rawKey || !reason) return redirect("/admin/business?done=reden-vereist");
+  if (!rawKey || !reason) return goTo("/admin/business?done=reden-vereist");
 
   const key = userSignalKey(session.user.id, rawKey);
   const now = new Date();
@@ -156,7 +156,7 @@ export async function dismissSignal(formData: FormData) {
       set: { dismissedReason: reason, fingerprint, snoozeUntil: null, updatedBy: session.user.id, updatedAt: now },
     });
   await recordAuditFromRequest({ userId: session.user.id, action: "dashboard.signal.dismiss", resource: "dashboard", resourceId: rawKey, after: { reason } }).catch(() => {});
-  redirect("/admin/business?done=opgelost");
+  goTo("/admin/business?done=opgelost");
 }
 
 /**
@@ -190,5 +190,5 @@ export async function logChefContactFromDashboard(formData: FormData) {
     resourceId: chefId,
     after: { shiftId, outcome, channel },
   }).catch(() => {});
-  redirect(`/admin/business?drawer=open-shift&shiftId=${shiftId}&done=contact-gelogd`);
+  goTo(`/admin/business?drawer=open-shift&shiftId=${shiftId}&done=contact-gelogd`);
 }

@@ -18,7 +18,7 @@
  *
  * Note: we don't wipe the password — the user can still log in via magic
  * link OR password+TOTP (which won't work until they re-enroll, so
- * effectively magic-link only). After magic-link login the middleware
+ * effectively magic-link only). After magic-link login the proxy
  * sees totp_enabled=false → bounces to /admin/account/setup/2fa.
  */
 
@@ -31,6 +31,7 @@ import { CallOffice } from "@/components/CallOffice";
 import { db } from "@/lib/db/client";
 import { recordAuditFromRequest } from "@/lib/audit";
 import { userRecoveryCodes, users } from "@/lib/db/schema";
+import { goTo } from "@/lib/go-to";
 import { checkRateLimit, extractClientIp } from "@/lib/rate-limit";
 import { verifyAndConsume as consumeRecoveryCode } from "@/lib/recovery-codes";
 import { consumeIntent, peekIntent } from "@/lib/recovery-intents";
@@ -46,11 +47,11 @@ async function submit(formData: FormData) {
   const token = String(formData.get("token") ?? "");
   const code = String(formData.get("code") ?? "").trim();
 
-  if (!token) redirect("/login?error=recovery-invalid");
-  if (!code) redirect(`/recover/2fa?token=${encodeURIComponent(token)}&error=missing-code`);
+  if (!token) goTo("/login?error=recovery-invalid");
+  if (!code) goTo(`/recover/2fa?token=${encodeURIComponent(token)}&error=missing-code`);
 
   const peeked = await peekIntent(token, "totp");
-  if (!peeked) redirect("/login?error=recovery-invalid");
+  if (!peeked) goTo("/login?error=recovery-invalid");
 
   const reqHeaders = await headers();
   const ip = extractClientIp(reqHeaders);
@@ -68,7 +69,7 @@ async function submit(formData: FormData) {
       after: { origin: "recover/2fa", retryAfterSec: gate.retryAfterSec },
     })
       .catch(() => {});
-    redirect(`/recover/2fa?token=${encodeURIComponent(token)}&error=too-many`);
+    goTo(`/recover/2fa?token=${encodeURIComponent(token)}&error=too-many`);
   }
 
   // Consume the recovery code first — if it's wrong/used, don't burn the
@@ -83,7 +84,7 @@ async function submit(formData: FormData) {
       after: { origin: "recover/2fa", ip },
     })
       .catch(() => {});
-    redirect(`/recover/2fa?token=${encodeURIComponent(token)}&error=wrong-code`);
+    goTo(`/recover/2fa?token=${encodeURIComponent(token)}&error=wrong-code`);
   }
 
   // Recovery code accepted. Now atomically consume the URL token.
@@ -92,7 +93,7 @@ async function submit(formData: FormData) {
     // Race: token consumed elsewhere. The recovery code is gone but the
     // user is no worse off — they still hold remaining codes (this attempt
     // just burned one). Surface the invalid-link page.
-    redirect("/login?error=recovery-invalid");
+    goTo("/login?error=recovery-invalid");
   }
 
   // Wipe TOTP + remaining codes + bump permissions_version. The
@@ -107,7 +108,7 @@ async function submit(formData: FormData) {
     .from(users)
     .where(eq(users.id, peeked.userId))
     .limit(1);
-  if (!u) redirect("/login?error=recovery-invalid");
+  if (!u) goTo("/login?error=recovery-invalid");
 
   await db
     .update(users)
@@ -138,7 +139,7 @@ async function submit(formData: FormData) {
     after: { emailMasked: maskEmail(u.email), ip },
   });
 
-  redirect("/login?reset=2fa");
+  goTo("/login?reset=2fa");
 }
 
 function maskEmail(e: string): string {

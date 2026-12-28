@@ -1,6 +1,6 @@
 import { and, asc, desc, eq, inArray } from "drizzle-orm";
 import Link from "next/link";
-import { notFound, redirect } from "next/navigation";
+import { notFound } from "next/navigation";
 
 import { AnswerForm } from "@/components/forms/AnswerForm";
 import { btnClass, Checkbox, Input, Textarea } from "@/components/forms/Fields";
@@ -22,6 +22,7 @@ import {
   type ChefChoice,
 } from "@/lib/domain/shifts";
 import { formatDutchRange } from "@/lib/dutch-time";
+import { goTo } from "@/lib/go-to";
 import { formatShiftRole } from "@/lib/labels";
 import { requirePermission } from "@/lib/permissions";
 import { answerUrl, shownAnswer, type Answer } from "@/lib/portal-answers";
@@ -141,7 +142,7 @@ export default async function EditShiftPage({
     }
     const saved = result.changed.length > 0 || result.contactChanged;
     const code = requestId ? (saved ? "saved-for-client" : "agreed") : saved ? "saved" : "same";
-    redirect(withNews(answerUrl(`/admin/business/shifts/${id}/bewerken`, ANSWERS, code), result.news));
+    goTo(withNews(answerUrl(`/admin/business/shifts/${id}/bewerken`, ANSWERS, code), result.news));
   }
 
   const answer = shownAnswer(ANSWERS, sp);

@@ -1,9 +1,8 @@
 /**
  * TOTP (RFC 6238) helpers + AES-256-GCM encryption of the shared secret.
  *
- * PR-S2A enrollment + PR-S2B/E challenge. Edge-runtime-safe (Web Crypto
- * API only — no node:crypto) because auth.ts pulls this into the
- * middleware bundle indirectly.
+ * PR-S2A enrollment + PR-S2B/E challenge. Web Crypto API only
+ * (no node:crypto), like `crypto.ts`. The proxy loads this file too, through `auth.ts`.
  *
  * Encryption format (stored in users.totp_secret_encrypted):
  *   base64( iv[12] || ciphertext+authTag )
@@ -23,9 +22,8 @@ import { makeCipher } from "@/lib/crypto";
 const ISSUER = "Chef & Serve";
 
 /**
- * The TOTP-secret cipher. Bound to TOTP_ENCRYPTION_KEY via a static getter so
- * Next inlines the env reference for the middleware/edge bundle. Same algorithm,
- * format, and key as before the src/lib/crypto.ts extraction (PR-FB-0) — existing
+ * The TOTP-secret cipher. Bound to TOTP_ENCRYPTION_KEY via a getter, so the key is
+ * read when it is first used. Same algorithm, format, and key as before the src/lib/crypto.ts extraction (PR-FB-0) — existing
  * stored `users.totp_secret_encrypted` values keep decrypting unchanged.
  */
 const totpCipher = makeCipher(() => process.env.TOTP_ENCRYPTION_KEY, "TOTP_ENCRYPTION_KEY");

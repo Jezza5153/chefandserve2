@@ -13,7 +13,7 @@ import { useDatabase } from "../_support/db";
 import { makeChef, redirectOf, signIn } from "../_support/factories";
 import { cookieJar, stubModule } from "../_support/preload";
 
-/** The page of the pretend request, as the middleware passes it on. */
+/** The page of the pretend request, as the proxy passes it on. */
 let path = "/chef";
 stubModule("next/headers", {
   cookies,

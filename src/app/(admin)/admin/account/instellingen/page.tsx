@@ -8,11 +8,11 @@
  * Generic backing store (user_settings.prefs jsonb) so new sections need no migration.
  */
 
-import { redirect } from "next/navigation";
 
 import { isImpersonating } from "@/lib/domain/impersonation";
 import { viewerInboxFilter } from "@/lib/domain/inboxes";
 import { getRosterSettings, saveRosterSettings, type StoredRosterSettings } from "@/lib/domain/user-settings";
+import { goTo } from "@/lib/go-to";
 import { setPrefs } from "@/lib/integrations/prefs";
 import { DEFAULT_ROSTER_SETTINGS } from "@/lib/roster-format";
 import { CANNOT_BE_OFF, EVENT_LABELS, eventsOf, type NotificationEvent } from "@/lib/notifications";
@@ -91,19 +91,19 @@ export default async function InstellingenPage({
     }
     const patch: StoredRosterSettings = { criticalHours, defaultView, labels };
     await saveRosterSettings({ userId: s.user.id, patch });
-    redirect(answerUrl(PAGE, ANSWERS, "rooster"));
+    goTo(answerUrl(PAGE, ANSWERS, "rooster"));
   }
 
   async function saveMeldingen(formData: FormData) {
     "use server";
     const s = await requirePermission("account", "settings");
-    if (await isImpersonating()) redirect(answerUrl(PAGE, ANSWERS, "viewing_as"));
+    if (await isImpersonating()) goTo(answerUrl(PAGE, ANSWERS, "viewing_as"));
     // Only what was changed on this page as it was opened: another tab may have saved the rest since.
     const changed = switches.filter(({ event, on }) => formData.has(`ev_${event}`) !== on);
     if (changed.length > 0) {
       await setPrefs(s.user.id, Object.fromEntries(changed.map(({ event, on }) => [event, !on])));
     }
-    redirect(answerUrl(PAGE, ANSWERS, "meldingen"));
+    goTo(answerUrl(PAGE, ANSWERS, "meldingen"));
   }
 
   return (

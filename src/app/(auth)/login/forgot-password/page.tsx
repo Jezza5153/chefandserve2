@@ -18,7 +18,6 @@
 import type { Metadata } from "next";
 import { headers } from "next/headers";
 import Link from "next/link";
-import { redirect } from "next/navigation";
 
 import { CallOffice } from "@/components/CallOffice";
 import { TurnstileWidget } from "@/components/auth/TurnstileWidget";
@@ -27,6 +26,7 @@ import { recordAuditFromRequest } from "@/lib/audit";
 import { errorLog } from "@/lib/db/schema";
 import { requestRecovery } from "@/lib/domain/recovery";
 import { env } from "@/lib/env";
+import { goTo } from "@/lib/go-to";
 import { checkRateLimit, extractClientIp } from "@/lib/rate-limit";
 import { verifyTurnstileToken } from "@/lib/turnstile";
 
@@ -40,7 +40,7 @@ async function submit(formData: FormData) {
   "use server";
   const email = String(formData.get("email") ?? "").trim().toLowerCase();
   if (!email || !email.includes("@")) {
-    redirect("/login/forgot-password?error=invalid-email");
+    goTo("/login/forgot-password?error=invalid-email");
   }
 
   const reqHeaders = await headers();
@@ -59,7 +59,7 @@ async function submit(formData: FormData) {
         context: { codes: tsResult.codes, reason: tsResult.reason },
       })
       .catch(() => {});
-    redirect("/login/forgot-password?error=turnstile");
+    goTo("/login/forgot-password?error=turnstile");
   }
 
   // Rate-limit per email + per ip. We reuse the magic_link_* scopes on
@@ -73,7 +73,7 @@ async function submit(formData: FormData) {
       after: { scope: "magic_link_email", origin: "forgot-password" },
     })
       .catch(() => {});
-    redirect(
+    goTo(
       `/login/forgot-password?error=too-many&retry=${emailGate.retryAfterSec}`,
     );
   }
@@ -85,7 +85,7 @@ async function submit(formData: FormData) {
       after: { scope: "magic_link_ip", origin: "forgot-password" },
     })
       .catch(() => {});
-    redirect(
+    goTo(
       `/login/forgot-password?error=too-many&retry=${ipGate.retryAfterSec}`,
     );
   }
@@ -99,7 +99,7 @@ async function submit(formData: FormData) {
   await requestRecovery({ email, intent: "password", origin });
 
   // Same UI as magic-link send — no enumeration of valid emails.
-  redirect(`/verify?email=${encodeURIComponent(email)}`);
+  goTo(`/verify?email=${encodeURIComponent(email)}`);
 }
 
 export default async function ForgotPasswordPage({

@@ -15,7 +15,7 @@
 
 import { eq } from "drizzle-orm";
 import Link from "next/link";
-import { notFound, redirect } from "next/navigation";
+import { notFound } from "next/navigation";
 
 import { fieldClass } from "@/components/forms/Fields";
 import { db } from "@/lib/db/client";
@@ -23,6 +23,7 @@ import { roles, userPermissions, userRoles, users } from "@/lib/db/schema";
 import { changeUserLoginEmail, resetInternalUser2FA } from "@/lib/domain/auth-admin";
 import { activatePortalUser, disablePortalUser } from "@/lib/domain/portal-invites";
 import { formatDutchStamp } from "@/lib/dutch-time";
+import { goTo } from "@/lib/go-to";
 import { effectivePermissionKeys, requirePermission } from "@/lib/permissions";
 import { activatedAnswer, answerUrl, PORTAL_ANSWERS, shownAnswer } from "@/lib/portal-answers";
 import { CATALOG } from "@/lib/rbac/catalog";
@@ -45,9 +46,9 @@ async function reset2FA(formData: FormData) {
   const target = await db.query.users.findFirst({
     where: eq(users.id, targetUserId),
   });
-  if (!target) redirect(`/admin/system/users/${targetUserId}?error=not-found`);
+  if (!target) goTo(`/admin/system/users/${targetUserId}?error=not-found`);
   if (target.email.toLowerCase() !== confirmationEmail) {
-    redirect(`/admin/system/users/${targetUserId}?error=confirmation-mismatch`);
+    goTo(`/admin/system/users/${targetUserId}?error=confirmation-mismatch`);
   }
 
   const result = await resetInternalUser2FA({
@@ -56,12 +57,12 @@ async function reset2FA(formData: FormData) {
   });
 
   if (!result.ok) {
-    redirect(
+    goTo(
       `/admin/system/users/${targetUserId}?error=${encodeURIComponent(result.error)}`,
     );
   }
 
-  redirect(`/admin/system/users/${targetUserId}?reset=1`);
+  goTo(`/admin/system/users/${targetUserId}?reset=1`);
 }
 
 async function activateAccount(formData: FormData) {
@@ -74,7 +75,7 @@ async function activateAccount(formData: FormData) {
   const colleague = target?.kind === "internal" && code === "activated_no_email";
   // An account that is gone has no page of its own to say it on.
   const page = target ? `/admin/system/users/${targetUserId}` : "/admin/system/users";
-  redirect(answerUrl(page, PORTAL_ANSWERS, colleague ? "activated_colleague" : code));
+  goTo(answerUrl(page, PORTAL_ANSWERS, colleague ? "activated_colleague" : code));
 }
 
 async function disableAccount(formData: FormData) {
@@ -85,7 +86,7 @@ async function disableAccount(formData: FormData) {
   // Lock-out guards: never let an admin disable their own account or the last
   // remaining super_admin (the "locked out of your own system" trap).
   if (targetUserId === session.user.id) {
-    redirect(
+    goTo(
       `/admin/system/users/${targetUserId}?error=${encodeURIComponent("Je kunt je eigen account niet uitschakelen.")}`,
     );
   }
@@ -101,14 +102,14 @@ async function disableAccount(formData: FormData) {
       .innerJoin(roles, eq(roles.id, userRoles.roleId))
       .where(eq(roles.key, "super_admin"));
     if (supers.length <= 1) {
-      redirect(
+      goTo(
         `/admin/system/users/${targetUserId}?error=${encodeURIComponent("Kan de enige super-admin niet uitschakelen.")}`,
       );
     }
   }
 
   await disablePortalUser(targetUserId, session.user.id);
-  redirect(`/admin/system/users/${targetUserId}?dis=1`);
+  goTo(`/admin/system/users/${targetUserId}?dis=1`);
 }
 
 async function changeEmail(formData: FormData) {
@@ -121,7 +122,7 @@ async function changeEmail(formData: FormData) {
     newEmail,
     actingUserId: session.user.id,
   });
-  redirect(
+  goTo(
     res.ok
       ? `/admin/system/users/${targetUserId}?email=1`
       : `/admin/system/users/${targetUserId}?error=${encodeURIComponent(res.error)}`,
@@ -135,7 +136,7 @@ async function manageRoles(formData: FormData) {
   const roleKeys = formData.getAll("roleKey").map(String);
   // Shared, guarded path (G3/G4/G5 + version bump + audit live in manage.ts).
   const res = await assignRoles({ session, targetUserId, roleKeys });
-  redirect(
+  goTo(
     res.ok
       ? `/admin/system/users/${targetUserId}?roles=1`
       : `/admin/system/users/${targetUserId}?error=${encodeURIComponent(res.error)}`,
@@ -170,7 +171,7 @@ async function setOverride(formData: FormData) {
       });
     }
   }
-  redirect(`/admin/system/users/${targetUserId}?ovr=1`);
+  goTo(`/admin/system/users/${targetUserId}?ovr=1`);
 }
 
 export default async function UserDetailPage({

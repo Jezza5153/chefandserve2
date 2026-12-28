@@ -92,6 +92,8 @@ export default function RootLayout({
   return (
     <html
       lang={site.language}
+      // globals.css scrolls smoothly inside a page. A new page starts at the top at once.
+      data-scroll-behavior="smooth"
       className={`${prata.variable} ${roboto.variable} ${poppins.variable} has-[#mobiel-menu[open]]:overflow-hidden`}
     >
       <body className="flex min-h-screen flex-col">

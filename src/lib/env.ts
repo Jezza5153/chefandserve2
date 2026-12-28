@@ -14,7 +14,7 @@
  *   const dsn = env.DATABASE_URL;              // server only — never read in a "use client" file
  *
  * Safety: server keys parsed via `serverSchema.parse(process.env)` at module
- * load. Next.js's webpack tree-shakes `serverEnv.*` references out of the
+ * load. Next.js tree-shakes `serverEnv.*` references out of the
  * client bundle. Importing this file in a client component is fine — only
  * the client keys leak into the client chunk.
  */

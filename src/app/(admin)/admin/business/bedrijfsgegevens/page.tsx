@@ -2,12 +2,12 @@
  * /admin/business/bedrijfsgegevens: our own name, address, numbers and bank account, as they go on
  * an invoice. Every field may stay empty. An invoice then says what is missing.
  */
-import { redirect } from "next/navigation";
 
 import { AnswerForm } from "@/components/forms/AnswerForm";
 import { btnClass, FormField, Input } from "@/components/forms/Fields";
 import { COMPANY_FIELDS, getCompanyDetails, missingCompanyDetails, saveCompanyDetails } from "@/lib/company-details";
 import { isImpersonating } from "@/lib/domain/impersonation";
+import { goTo } from "@/lib/go-to";
 import { requirePermission } from "@/lib/permissions";
 import { shownAnswer, type Answer } from "@/lib/portal-answers";
 import { site } from "@/lib/site";
@@ -47,7 +47,7 @@ export default async function CompanyDetailsPage({ searchParams }: { searchParam
     if (await isImpersonating()) return "Er is niets opgeslagen: dit kan niet terwijl je met iemand meekijkt. Stop daar eerst mee.";
     const res = await saveCompanyDetails({ form: formData, opened: details, actorUserId: session.user.id });
     if (!res.ok) return res.error;
-    redirect(`${PAGE}?ok=saved`);
+    goTo(`${PAGE}?ok=saved`);
   }
 
   const field = (name: keyof typeof COMPANY_FIELDS) => (

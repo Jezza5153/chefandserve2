@@ -19,7 +19,7 @@
 import { and, desc, eq, gte, inArray, isNotNull, isNull } from "drizzle-orm";
 import { revalidatePath } from "next/cache";
 import Link from "next/link";
-import { notFound, redirect } from "next/navigation";
+import { notFound } from "next/navigation";
 
 import { ChangeRequestModal } from "./ChangeRequestModal";
 import { CancelRequestModal } from "./CancelRequestModal";
@@ -55,6 +55,7 @@ import { addPlacementComment, listVisibleComments } from "@/lib/domain/comments"
 import { getMatchReasonsForPlacement } from "@/lib/domain/matching";
 import { createShiftChangeRequest } from "@/lib/domain/shift-change-requests";
 import { sendEmail } from "@/lib/email";
+import { goTo, leave } from "@/lib/go-to";
 import { recordEmailMessage } from "@/lib/integrations";
 import { lendingNotice } from "@/lib/lending-notice";
 import { recipientsFor } from "@/lib/notifications";
@@ -67,14 +68,14 @@ export const dynamic = "force-dynamic";
 async function requireClientSelf() {
   const session = await requireAuth();
   if (session.user.kind !== "client" && !session.user.roles.includes("super_admin")) {
-    redirect("/");
+    leave("/");
   }
   const [c] = await db
     .select({ id: clients.id, companyName: clients.companyName })
     .from(clients)
     .where(eq(clients.userId, session.user.id))
     .limit(1);
-  if (!c) redirect("/client");
+  if (!c) leave("/client");
   return { client: c, session };
 }
 
@@ -132,7 +133,7 @@ export default async function ClientShiftHubPage({
       reason,
       proposedChange: topic ? { topic } : null,
     });
-    redirect(
+    goTo(
       res.ok
         ? `/client/shifts/${shiftId}?ok=${kind}`
         : `/client/shifts/${shiftId}?err=${res.error}`,
@@ -157,7 +158,7 @@ export default async function ClientShiftHubPage({
       revalidatePath(`/client/shifts/${shiftId}`);
       return costChangedText(res.cost);
     }
-    redirect(`/client/shifts/${shiftId}?${res.ok ? "ok=cancel" : `err=${res.error}`}`);
+    goTo(`/client/shifts/${shiftId}?${res.ok ? "ok=cancel" : `err=${res.error}`}`);
   }
 
   // Server action: klant sends an opmerking about a proposed chef. Writes a
@@ -184,7 +185,7 @@ export default async function ClientShiftHubPage({
       )
       .orderBy(desc(ratings.createdAt))
       .limit(1);
-    if (!rated?.chefId) redirect(`/client/shifts/${shiftId}?err=favoriet`);
+    if (!rated?.chefId) goTo(`/client/shifts/${shiftId}?err=favoriet`);
 
     const [row] = await db
       .select({ fav: clients.favoriteChefIds, blocked: clients.blockedChefIds })
@@ -192,7 +193,7 @@ export default async function ClientShiftHubPage({
       .where(eq(clients.id, client.id))
       .limit(1);
     // Never let a favorite override an (admin-set) block, and cap the list.
-    if ((row?.blocked ?? []).includes(rated!.chefId)) redirect(`/client/shifts/${shiftId}?err=favoriet`);
+    if ((row?.blocked ?? []).includes(rated!.chefId)) goTo(`/client/shifts/${shiftId}?err=favoriet`);
     const next = [...new Set([...(row?.fav ?? []), rated!.chefId])].slice(0, 50);
     await db.update(clients).set({ favoriteChefIds: next }).where(eq(clients.id, client.id));
     await recordAuditFromRequest({
@@ -202,7 +203,7 @@ export default async function ClientShiftHubPage({
       resourceId: client.id,
       after: { chefId: rated!.chefId, via: "rating_flow" },
     });
-    redirect(`/client/shifts/${shiftId}?ok=favoriet`);
+    goTo(`/client/shifts/${shiftId}?ok=favoriet`);
   }
 
   async function sendChefComment(formData: FormData) {
@@ -210,7 +211,7 @@ export default async function ClientShiftHubPage({
     const { client, session } = await requireClientSelf();
     const placementId = String(formData.get("placementId") ?? "");
     const body = String(formData.get("body") ?? "");
-    if (!placementId) redirect(`/client/shifts/${shiftId}?err=comment`);
+    if (!placementId) goTo(`/client/shifts/${shiftId}?err=comment`);
 
     // Ownership: the placement must be on THIS shift, owned by THIS client.
     const [own] = await db
@@ -225,7 +226,7 @@ export default async function ClientShiftHubPage({
         ),
       )
       .limit(1);
-    if (!own) redirect(`/client/shifts/${shiftId}?err=not_found`);
+    if (!own) goTo(`/client/shifts/${shiftId}?err=not_found`);
 
     const res = await addPlacementComment({
       placementId,
@@ -273,7 +274,7 @@ export default async function ClientShiftHubPage({
       }
     }
 
-    redirect(
+    goTo(
       res.ok
         ? `/client/shifts/${shiftId}?ok=comment`
         : `/client/shifts/${shiftId}?err=comment`,
@@ -327,15 +328,16 @@ export default async function ClientShiftHubPage({
 
   const { best, label } = clientShiftStatus(shift.status, placementRows);
   const cancelled = shift.status === "cancelled";
+  const now = new Date();
   // Why there is nothing left to change or cancel, if so.
   const closed = cancelled
     ? "Deze shift is geannuleerd, dus er valt niets meer te wijzigen."
-    : shift.startsAt.getTime() <= Date.now()
+    : shift.startsAt <= now
       ? "Deze shift is al begonnen of voorbij. Wijzigen of annuleren kan niet meer via het portaal. Moet er toch iets gebeuren?"
       : null;
 
   const cancelCost =
-    closed || !cancelCostsShown() ? null : await cancellationCostForShift(shiftId, client.id, new Date());
+    closed || !cancelCostsShown() ? null : await cancellationCostForShift(shiftId, client.id, now);
 
   // Comments visible to the klant across all placements on this shift
   const commentBlocks = await Promise.all(

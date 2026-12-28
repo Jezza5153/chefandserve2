@@ -6,7 +6,7 @@
  * Auth IS the lookup (session → chefs.userId).
  */
 import { eq } from "drizzle-orm";
-import { notFound, redirect } from "next/navigation";
+import { notFound } from "next/navigation";
 
 import { AnswerForm } from "@/components/forms/AnswerForm";
 import { btnClass, fieldClass, MoneyInput } from "@/components/forms/Fields";
@@ -17,6 +17,7 @@ import { createChefInvoice, listChefInvoices, sendsInvoices } from "@/lib/domain
 import { correctionsAreTold } from "@/lib/domain/hours-corrections";
 import { openHours } from "@/lib/domain/payroll";
 import { parseEuroCents } from "@/lib/euro";
+import { goTo } from "@/lib/go-to";
 import { formatEuro } from "@/lib/hours-labels";
 import { getI18n } from "@/lib/i18n/server";
 import { fill } from "@/lib/i18n/locales";
@@ -86,7 +87,7 @@ async function submitInvoice(_previous: string | null, formData: FormData): Prom
     invoiceR2Key: String(formData.get("invoiceR2Key") ?? "") || null,
   });
   if (!res.ok) return refused(res.reason, t);
-  redirect("/chef/facturen?ok=submitted");
+  goTo("/chef/facturen?ok=submitted");
 }
 
 async function requestInvoiceUpload(args: {

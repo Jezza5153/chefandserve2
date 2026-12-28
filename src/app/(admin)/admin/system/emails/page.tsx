@@ -8,7 +8,6 @@
  * Sister route /admin/system/emails/[template] renders a single template's
  * HTML on its own URL — that's what we point the iframe `src` at.
  */
-import Link from "next/link";
 
 import { requirePermission } from "@/lib/permissions";
 import { sampleProps, type TemplateKey } from "./_samples";
@@ -106,12 +105,12 @@ export default async function EmailGalleryPage() {
             <header className="border-b border-ink-200 px-5 py-4">
               <div className="flex items-baseline justify-between gap-4">
                 <h2 className="font-serif text-xl text-ink-900">{t.label}</h2>
-                <Link
+                <a
                   href={`/api/admin/emails/${t.key}`}
                   className="font-ui text-[10px] uppercase tracking-[0.18em] text-burgundy hover:underline"
                 >
                   Open in nieuw tab →
-                </Link>
+                </a>
               </div>
               <p className="mt-1 text-xs text-ink-500">
                 Subject: <strong className="text-ink-900">{t.subject}</strong>

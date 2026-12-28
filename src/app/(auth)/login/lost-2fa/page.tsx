@@ -16,7 +16,6 @@
 import type { Metadata } from "next";
 import { headers } from "next/headers";
 import Link from "next/link";
-import { redirect } from "next/navigation";
 
 import { CallOffice } from "@/components/CallOffice";
 import { TurnstileWidget } from "@/components/auth/TurnstileWidget";
@@ -25,6 +24,7 @@ import { recordAuditFromRequest } from "@/lib/audit";
 import { errorLog } from "@/lib/db/schema";
 import { requestRecovery } from "@/lib/domain/recovery";
 import { env } from "@/lib/env";
+import { goTo } from "@/lib/go-to";
 import { checkRateLimit, extractClientIp } from "@/lib/rate-limit";
 import { verifyTurnstileToken } from "@/lib/turnstile";
 
@@ -38,7 +38,7 @@ async function submit(formData: FormData) {
   "use server";
   const email = String(formData.get("email") ?? "").trim().toLowerCase();
   if (!email || !email.includes("@")) {
-    redirect("/login/lost-2fa?error=invalid-email");
+    goTo("/login/lost-2fa?error=invalid-email");
   }
 
   const reqHeaders = await headers();
@@ -56,7 +56,7 @@ async function submit(formData: FormData) {
         context: { codes: tsResult.codes, reason: tsResult.reason },
       })
       .catch(() => {});
-    redirect("/login/lost-2fa?error=turnstile");
+    goTo("/login/lost-2fa?error=turnstile");
   }
 
   const emailGate = await checkRateLimit("magic_link_email", email);
@@ -67,7 +67,7 @@ async function submit(formData: FormData) {
       after: { scope: "magic_link_email", origin: "lost-2fa" },
     })
       .catch(() => {});
-    redirect(
+    goTo(
       `/login/lost-2fa?error=too-many&retry=${emailGate.retryAfterSec}`,
     );
   }
@@ -79,7 +79,7 @@ async function submit(formData: FormData) {
       after: { scope: "magic_link_ip", origin: "lost-2fa" },
     })
       .catch(() => {});
-    redirect(
+    goTo(
       `/login/lost-2fa?error=too-many&retry=${ipGate.retryAfterSec}`,
     );
   }
@@ -90,7 +90,7 @@ async function submit(formData: FormData) {
 
   await requestRecovery({ email, intent: "totp", origin });
 
-  redirect(`/verify?email=${encodeURIComponent(email)}`);
+  goTo(`/verify?email=${encodeURIComponent(email)}`);
 }
 
 export default async function LostTwoFAPage({

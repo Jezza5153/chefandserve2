@@ -9,7 +9,6 @@
  */
 
 import Link from "next/link";
-import { redirect } from "next/navigation";
 import { asc, eq } from "drizzle-orm";
 
 import { AnswerForm } from "@/components/forms/AnswerForm";
@@ -25,6 +24,7 @@ import { effectivePermissionKeys, requirePermission } from "@/lib/permissions";
 import { shownAnswer } from "@/lib/portal-answers";
 import { assistantReady } from "@/lib/ai/read-model/assistant-ready";
 import { AiQuickAsk } from "@/components/ai/AiQuickAsk";
+import { goTo } from "@/lib/go-to";
 import { AnswerNote } from "../AnswerNote";
 import { AGENDA_ANSWERS } from "../answers";
 import {
@@ -49,7 +49,7 @@ async function rotateSecret() {
     .update(users)
     .set({ calendarTokenSecret: newCalendarSecret(), updatedAt: new Date() })
     .where(eq(users.id, session.user.id));
-  redirect(`/admin/business/agenda?done=${"agenda-nieuwe-link" satisfies keyof typeof AGENDA_ANSWERS}`);
+  goTo(`/admin/business/agenda?done=${"agenda-nieuwe-link" satisfies keyof typeof AGENDA_ANSWERS}`);
 }
 
 export default async function OwnerAgendaPage({

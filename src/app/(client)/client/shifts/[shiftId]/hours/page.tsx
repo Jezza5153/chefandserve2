@@ -19,7 +19,7 @@
 
 import { and, asc, eq, inArray } from "drizzle-orm";
 import Link from "next/link";
-import { notFound, redirect } from "next/navigation";
+import { notFound } from "next/navigation";
 
 import { CallOffice } from "@/components/CallOffice";
 import { SubmitButton } from "@/components/forms/SubmitButton";
@@ -55,6 +55,7 @@ import { requireAuth } from "@/lib/permissions";
 import { HoursRejectedByKlantChefEmail } from "@/emails/HoursRejectedByKlantChefEmail";
 import { HoursSignedAdminEmail } from "@/emails/HoursSignedAdminEmail";
 import { HoursSignedChefEmail } from "@/emails/HoursSignedChefEmail";
+import { goTo, leave } from "@/lib/go-to";
 
 export const metadata = { title: "Uren controleren" };
 export const dynamic = "force-dynamic";
@@ -64,7 +65,7 @@ export const dynamic = "force-dynamic";
 async function requireClientSelf() {
   const session = await requireAuth();
   if (session.user.kind !== "client" && !session.user.roles.includes("super_admin")) {
-    redirect("/");
+    leave("/");
   }
   const [c] = await db
     .select({
@@ -75,7 +76,7 @@ async function requireClientSelf() {
     .from(clients)
     .where(eq(clients.userId, session.user.id))
     .limit(1);
-  if (!c) redirect("/client");
+  if (!c) leave("/client");
   return { client: c, session };
 }
 
@@ -85,7 +86,7 @@ async function sign(formData: FormData) {
   "use server";
   const { client, session } = await requireClientSelf();
   const hoursId = String(formData.get("hoursId") ?? "");
-  if (!hoursId) redirect(`/client/shifts/${formData.get("shiftId")}/hours?error=stale`);
+  if (!hoursId) goTo(`/client/shifts/${formData.get("shiftId")}/hours?error=stale`);
 
   // Atomic — only flip if currently 'submitted' AND owned by this client.
   const updated = await db
@@ -113,7 +114,7 @@ async function sign(formData: FormData) {
     });
 
   if (updated.length === 0) {
-    redirect(`/client/shifts/${formData.get("shiftId")}/hours?error=stale`);
+    goTo(`/client/shifts/${formData.get("shiftId")}/hours?error=stale`);
   }
   const row = updated[0];
 
@@ -218,7 +219,7 @@ async function sign(formData: FormData) {
     }
   }
 
-  redirect(`/client/shifts/${row.shiftId}/hours?ok=signed`);
+  goTo(`/client/shifts/${row.shiftId}/hours?ok=signed`);
 }
 
 async function reject(formData: FormData) {
@@ -228,9 +229,9 @@ async function reject(formData: FormData) {
   const reason = String(formData.get("clientNotes") ?? "").trim();
   const shiftIdFromForm = String(formData.get("shiftId") ?? "");
 
-  if (!hoursId) redirect(`/client/shifts/${shiftIdFromForm}/hours?error=stale`);
+  if (!hoursId) goTo(`/client/shifts/${shiftIdFromForm}/hours?error=stale`);
   if (reason.length < 5) {
-    redirect(`/client/shifts/${shiftIdFromForm}/hours?error=reason-required&row=${hoursId}`);
+    goTo(`/client/shifts/${shiftIdFromForm}/hours?error=reason-required&row=${hoursId}`);
   }
 
   const updated = await db
@@ -255,7 +256,7 @@ async function reject(formData: FormData) {
     });
 
   if (updated.length === 0) {
-    redirect(`/client/shifts/${shiftIdFromForm}/hours?error=stale`);
+    goTo(`/client/shifts/${shiftIdFromForm}/hours?error=stale`);
   }
   const row = updated[0];
 
@@ -325,7 +326,7 @@ async function reject(formData: FormData) {
     }
   }
 
-  redirect(`/client/shifts/${row.shiftId}/hours?ok=rejected`);
+  goTo(`/client/shifts/${row.shiftId}/hours?ok=rejected`);
 }
 
 /* -------- page --------------------------------------------------------- */

@@ -4,7 +4,6 @@
 
 import { eq } from "drizzle-orm";
 import { revalidatePath } from "next/cache";
-import { redirect } from "next/navigation";
 
 import { NotificationsPage } from "@/components/NotificationsPage";
 import { PushOptIn } from "@/components/chef/PushOptIn";
@@ -14,6 +13,7 @@ import { CLIENT_NOTIFICATION_PREFS } from "@/lib/domain/client-recipients";
 import { isImpersonating } from "@/lib/domain/impersonation";
 import { subscribePush } from "@/lib/domain/push-subscriptions";
 import { env } from "@/lib/env";
+import { goTo } from "@/lib/go-to";
 import { getUnreadCount, listRecent, markAllRead, markRead } from "@/lib/integrations";
 import { setPrefs } from "@/lib/integrations/prefs";
 import { requireAuth } from "@/lib/permissions";
@@ -85,13 +85,13 @@ export default async function ClientNotificationsPage({
   async function savePrefsAction(formData: FormData) {
     "use server";
     const me = await requireAuth();
-    if (await isImpersonating()) redirect(answerUrl(PAGE, ANSWERS, "viewing_as"));
+    if (await isImpersonating()) goTo(answerUrl(PAGE, ANSWERS, "viewing_as"));
     // Only what was changed on this page as it was opened: another tab may have saved the rest since.
     const changed = Object.entries(current).filter(([event, on]) => formData.has(`pref_${event}`) !== on);
     if (changed.length > 0) {
       await setPrefs(me.user.id, Object.fromEntries(changed.map(([event, on]) => [event, !on])));
     }
-    redirect(answerUrl(PAGE, ANSWERS, "saved"));
+    goTo(answerUrl(PAGE, ANSWERS, "saved"));
   }
 
   const vapidKey =
