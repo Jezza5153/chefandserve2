@@ -75,3 +75,14 @@ export const REFUSALS = {
   wrong: "Dit is een ander document",
   other: "Anders",
 } as const;
+
+/** The office read the last day from an ID that is still valid. */
+export const hasCheckedId = (papers: Paper[], today: string): boolean =>
+  papers.some((paper) => ID_COPIES.includes(paper.type) && paper.expiresAt && paperState(paper, today) === "approved");
+
+const TYPED_DATE = /\b(?:[0-3]?\d([-./])[01]?\d\1(?:\d{4}|\d\d)|\d{4}-\d\d-\d\d)\b(?![-./]?\d)/g;
+/** The number of a document, a BSN, an account or a phone number. A date is none of these. */
+export function looksLikeNumber(text: string): boolean {
+  const rest = text.replace(TYPED_DATE, " ");
+  return /\d{8}/.test(rest.replace(/[\s./-]/g, "")) || /\b(?=(?:[a-z]*\d){3})(?=\d*[a-z])[a-z0-9]{8,}\b/i.test(rest);
+}

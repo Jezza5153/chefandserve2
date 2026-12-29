@@ -67,12 +67,14 @@ Each workflow lists: trigger, actors, route flow, state changes, side effects (e
    activatePortalUser(userId, actingUserId)
    ↓
    UPDATE users.status='active' · EMAIL: PortalInviteEmail(recipientKind='chef') → chef
-   AUDIT: 'users.activate' (+ 'portal.invite_email_failed' when the mail did not go out)
+   AUDIT: 'users.activate' (with `welcomeMail: true` when a mail should follow; + 'portal.invite_email_failed' when it did not go out)
    ↓
    ┌─ Chef clicks link → /login → magic-link → /chef
       Dashboard card → /chef/onboarding (saveDraftAction · submitOnboardingAction)
       AUDIT: 'chef.onboarding_draft_saved' · 'chef.onboarding_submitted'
 ```
+
+Several chefs at once: §1.40. What the office can fill in for a chef: §1.41.
 
 The klant side works the same way: `convertClientSubmission()` creates the klant with
 status `prospect` (audit `clients.create`) or links to one we already have (`intake.linked`). A request that a klant
@@ -1380,6 +1382,41 @@ With `DOCUMENT_REVIEW_REQUIRED` only an approved document counts for the questio
 (§1.6). Downloading goes through `/api/chef-document/[id]`. Every download of a file, payroll CSV, invoice or
 invoice CSV writes `<resource>.downloaded` (`src/lib/download-log.ts`); the bank file has its own row (§1.31).
 
+## 1.40 — Inviting several chefs at once
+
+1. **Office picks chefs** on `/admin/business/chefs`: a box for everybody who cannot log in yet, or whose welcome mail did
+   not leave (`missedWelcome()`), and a filter `?login=none` that shows exactly those. The form is a GET to `/admin/business/chefs/uitnodigen`
+   (guard `chefs.write`) with only the ids in the address.
+2. **The page shows who gets a mail and who does not, with the reason**: `previewInvites()` in
+   `src/lib/domain/bulk-invite.ts`. Nothing for a chef who can log in already, whose access was withdrawn, who is archived,
+   without a working address, or with an address that belongs to another login or another chef that was picked.
+3. **Office sends**: `sendInvites` → `inviteChefs()`. It refuses when `BULK_INVITE_ENABLED` is off, or when the list
+   or an address is another one than on the screen. Per chef, one after the other: `inviteChefToPortal()` +
+   `activatePortalUser()` of §1.1, or `mailWelcomeAgain()` when the login works and the first mail did not leave. At most
+   `INVITES_AT_ONCE` in one go, and no new one after four minutes. One who fails does not stop the others.
+4. **The page says per chef what happened**, and the next group is ready. One audit row `chefs.bulk_invited` with the ids and
+   the results, besides the rows of §1.1. A second try mails only who has not had a mail,
+   to the address of the login: another one is set on `/admin/system/users/[id]`.
+
+**Where it stops today:** mail only. Whoever has no mail address needs one on the own page first.
+
+## 1.41 — The office fills in the papers of a chef
+
+1. **The page of a chef says what is missing** (`getOnboardingReadiness()`), with a link to the form "Papieren en
+   betaalgegevens" (`PapersForm.tsx`). It works before and after the chef sent in the onboarding form.
+2. **Office saves**: `savePapers` → `saveChefPapers()` in `src/lib/domain/chef-papers-edit.ts`. The checks are those of the
+   onboarding form. BSN, IBAN and account holder also need `payroll.write`. BSN, IBAN and the number of the ID are
+   stored with `encryptPii()`; the page shows only their end. Something that was filled in, the full name too,
+   changes only with a reason from a fixed list (`REASONS`).
+   The last day of the ID is refused here once the office approved a copy (§1.39): that day comes from there.
+3. **What follows**: `fullName` from the three parts of the name · with `WAADI_NOTICE_ENABLED`, clients with a
+   confirmed shift to come (from 1 January 2027) hear that a chef is lent out when the chef was zzp only
+   (`tellClientsAboutLending()`) · an open question to the chef is closed once nothing it asked for is missing any more
+   (`settleDataRequests()`) · audit `chefs.papers_updated` with the names of the fields and the key of the reason, never a value.
+
+**Where it stops today:** the assistant cannot write these fields. A payment batch that exists keeps the account it was
+made with; the answer on the page says so when that is another one than the chef has now.
+
 ---
 
 # Part 2 — Designs that are not built
@@ -1477,6 +1514,8 @@ pages says so.
 | `uploadRequest` / `deleteDocument` / `approveDocument` / `refuseDocument` / `reopenDocument` | same | chefs.write | chef_documents + R2 · a refusal: notification + email to the chef (§1.39) |
 | `setDays` | same | chefs.write | `setChefDays()` · chef_availability with `source='office'` (§1.8) |
 | `saveCurrentSearch` / `removeSavedSearch` | `(admin)/admin/business/chefs/_actions.ts` | chefs.read | saved_searches |
+| `savePapers` | `(admin)/admin/business/chefs/[id]/page.tsx` | chefs.write, and payroll.write for BSN, IBAN and account holder | `saveChefPapers()` · UPDATE chefs · audit chefs.papers_updated (§1.41) |
+| `sendInvites` | `(admin)/admin/business/chefs/uitnodigen/page.tsx` | chefs.write | `inviteChefs()` · INSERT / UPDATE users, chefs.userId · PortalInviteEmail per chef (§1.40) |
 | `versturen` (group message) | `(admin)/admin/business/chefs/bericht/page.tsx` | chefs.write | notification + email per chef (§1.35) |
 | `approveClientChange` / `rejectClientChange` (→ `decideClientChange`) | `(admin)/admin/business/clients/[id]/page.tsx` | clients.write | atomic UPDATE client_change_requests · apply value + outbox (not for a recurring shift, §1.10) · klant outcome email |
 | `updateBasics` / `updateBriefing` / `updateClientType` / `saveClientIntel` / `removeClientChef` | same | clients.write | UPDATE clients · audit |
@@ -1695,7 +1734,7 @@ The point of this map: **when wiring a new server action, check this table to se
 | Template | Trigger | Recipient | Routable? | Audit action |
 |---|---|---|---|---|
 | MagicLinkEmail (eventKey `login_link`) | signIn("resend") | identifier | no | (Auth.js) |
-| PortalInviteEmail (chef) | activatePortalUser | users.email | no | users.activate |
+| PortalInviteEmail (chef) | activatePortalUser / mailWelcomeAgain | users.email | no | users.activate · chefs.bulk_invited when it is sent again |
 | PortalInviteEmail (client) | activatePortalUser | users.email | no | users.activate |
 | PortalInviteEmail (internal) | inviteInternalStaff | user.email | no | users.invite_internal |
 | RecoveryEmail (password / totp) | requestRecovery | user.email | no | auth.recovery_requested |
@@ -2146,7 +2185,7 @@ Intake, chefs, klanten
   intake.triaged · intake.rejected · intake.linked · intake.duplicate · intake.fulfilled_by_shift
   client.portal_request_submitted · client_submission.cancelled_by_client
   chefs.create · chefs.update · chefs.contact_updated · chefs.intel_updated · chefs.owner_tags_updated
-  chefs.whatsapp_toggled · chefs.bulk_message_sent
+  chefs.whatsapp_toggled · chefs.bulk_message_sent · chefs.bulk_invited · chefs.papers_updated
   chef.profile_updated · chef.profile_change_requested · chef.profile_change_approved · .profile_change_rejected
   chef.onboarding_draft_saved · chef.onboarding_submitted
   chef.availability_updated · .availability_range_updated · .availability_repeat_week · .availability_confirmed

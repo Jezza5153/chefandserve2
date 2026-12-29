@@ -95,7 +95,8 @@ async function post(mail: Record<string, unknown>, idempotencyKey?: string, agai
     const body = (await res.json().catch(() => ({}))) as { id?: string; name?: string; message?: string };
     if (res.ok) return { ok: true, id: body.id ?? "unknown" };
     // The service takes only a few mails a second. The day limit is also a 429: waiting does not help there.
-    if (again && res.status === 429 && body.name === "rate_limit_exceeded") {
+    // The other one: somebody is sending this same mail right now. A moment later the answer is its id.
+    if (again && (body.name === "rate_limit_exceeded" || body.name === "concurrent_idempotent_requests")) {
       await new Promise((resolve) => setTimeout(resolve, 1_000));
       return post(mail, idempotencyKey, false);
     }

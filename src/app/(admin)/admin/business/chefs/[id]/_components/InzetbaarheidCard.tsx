@@ -51,6 +51,7 @@ export function InzetbaarheidCard({
   upcomingShifts,
   email,
   phone,
+  hasPapersForm,
   portalStatus,
   doInviteAndActivate,
   doActivatePortal,
@@ -66,6 +67,8 @@ export function InzetbaarheidCard({
   upcomingShifts: number;
   email: string | null;
   phone: string | null;
+  /** Not on the page of a removed chef. */
+  hasPapersForm: boolean;
   portalStatus: PortalStatus;
   doInviteAndActivate: () => Promise<void>;
   doActivatePortal: () => Promise<void>;
@@ -215,9 +218,17 @@ export function InzetbaarheidCard({
             ✆ Bel
           </a>
         ) : null}
+        {hasPapersForm ? (
+          <a
+            href="#papieren"
+            className="ml-auto font-ui text-[11px] font-medium uppercase tracking-[0.15em] text-ink-500 underline-offset-2 hover:text-ink-800 hover:underline"
+          >
+            Papieren invullen ↓
+          </a>
+        ) : null}
         <a
           href="#bewerken"
-          className="ml-auto font-ui text-[11px] font-medium uppercase tracking-[0.15em] text-ink-500 underline-offset-2 hover:text-ink-800 hover:underline"
+          className={`${hasPapersForm ? "" : "ml-auto "}font-ui text-[11px] font-medium uppercase tracking-[0.15em] text-ink-500 underline-offset-2 hover:text-ink-800 hover:underline`}
         >
           Gegevens bewerken ↓
         </a>

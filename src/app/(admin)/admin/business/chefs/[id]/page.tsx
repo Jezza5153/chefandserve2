@@ -19,7 +19,8 @@ import {
   softDeleteChefDocument,
   type DocumentType,
 } from "@/lib/domain/chef-documents";
-import type { REFUSALS } from "@/lib/domain/chef-papers";
+import { hasCheckedId, type REFUSALS } from "@/lib/domain/chef-papers";
+import { openedPapers, papersOnScreen, PAYMENT_RIGHT, saveChefPapers } from "@/lib/domain/chef-papers-edit";
 import { bookedShifts, PERIOD_PROBLEMS, setChefDays, setPeriods } from "@/lib/domain/chef-availability";
 import { changeChef, chefBasics, JUDGEMENT, readChefForm, updateChefBasics } from "@/lib/domain/chef-edit";
 import { copyWhatWasTyped, readDossier } from "@/lib/domain/dossier-notes";
@@ -89,6 +90,7 @@ import { CvSuggestions } from "./_components/CvSuggestions";
 import { BasicsForm } from "./_components/BasicsForm";
 import { PortalAccess } from "./_components/PortalAccess";
 import { DocumentsSection } from "./_components/DocumentsSection";
+import { PapersForm } from "./_components/PapersForm";
 import { Chef360 } from "./_components/Chef360";
 import { InzetbaarheidCard } from "./_components/InzetbaarheidCard";
 import { ChefPatronenCard } from "./_components/ChefPatronenCard";
@@ -111,6 +113,12 @@ const CHEF_ANSWERS = {
   days_blocked: { tone: "done", text: "Opgeslagen: de chef kan deze dagen niet werken." },
   days_freed: { tone: "done", text: "Opgeslagen: deze dagen zijn weer vrijgegeven." },
   days_same: { tone: "attention", text: "Er is niets veranderd: deze dagen stonden al zo." },
+  papers_saved: { tone: "done", text: "Papieren en betaalgegevens opgeslagen." },
+  papers_same: { tone: "attention", text: "Er is niets veranderd: dit stond er al zo." },
+  papers_old_account: {
+    tone: "attention",
+    text: "Opgeslagen. Let op: er staat nog een betaling klaar naar een rekeningnummer dat hier niet meer staat. Is het bankbestand nog niet bij de bank ingediend? Annuleer dan de batch bij Betalingen en stel een nieuwe samen. Staat het al bij de bank? Annuleer de batch dan niet, en overleg met de bank over deze betaling.",
+  },
   cv_read: { tone: "done", text: "Het cv is gelezen. Wat eruit kwam, staat onder 'AI-voorstellen uit CV'." },
   cv_read_nothing: { tone: "attention", text: "Het cv is gelezen. Er stond niets nieuws in voor dit profiel." },
 } as const satisfies Record<string, Answer>;
@@ -467,6 +475,22 @@ export default async function ChefDetailPage({
     redirect(chefUrl(id, "saved"));
   }
 
+  const openedPaper = openedPapers(chef, by.rights);
+  async function savePapers(_previous: string | null, formData: FormData): Promise<string> {
+    "use server";
+    const session = await requirePermission("chefs", "write");
+    if (await isImpersonating()) return CHEF_ANSWERS.viewing_as.text;
+    const res = await saveChefPapers({
+      chefId: id,
+      form: formData,
+      opened: openedPaper,
+      editorUserId: session.user.id,
+      rights: await effectivePermissionKeys(session),
+    });
+    if (!res.ok) return res.error;
+    redirect(chefUrl(id, res.oldAccount ? "papers_old_account" : res.changed.length > 0 ? "papers_saved" : "papers_same"));
+  }
+
   /* ---------- PR-CHEF-4 admin review: decide profile change requests ----- */
   async function decideProfileChange(
     formData: FormData,
@@ -522,6 +546,7 @@ export default async function ChefDetailPage({
   }
 
   const cameFrom = originText(chef.origin);
+  const papersNow = await papersOnScreen(chef, by.rights);
 
   /* ---------- view --------------------------------------------- */
   return (
@@ -568,6 +593,7 @@ export default async function ChefDetailPage({
         upcomingShifts={workSummary.upcomingShifts}
         email={chef.email}
         phone={chef.phone}
+        hasPapersForm={!chef.deletedAt}
         portalStatus={portalStatus}
         doInviteAndActivate={doInviteAndActivate}
         doActivatePortal={doActivatePortal}
@@ -707,6 +733,20 @@ export default async function ChefDetailPage({
           r2Ready={r2Ready}
         />
       </div>
+
+      {/* The verdict card and the checklist link to this spot. Fresh after every save: a number that
+          was typed never stays on the screen. */}
+      {chef.deletedAt ? null : (
+        <div id="papieren" className="scroll-mt-6">
+          <PapersForm
+            key={chef.updatedAt.getTime()}
+            papers={papersNow}
+            mayPay={by.rights.has(PAYMENT_RIGHT)}
+            dateFromCopy={hasCheckedId(documents, today)}
+            savePapers={savePapers}
+          />
+        </div>
+      )}
 
       {/* Bewerken — pushed below the overview; anchor target for the verdict card's
           "Gegevens bewerken ↓" link. */}

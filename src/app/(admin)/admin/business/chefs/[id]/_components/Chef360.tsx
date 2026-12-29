@@ -163,7 +163,14 @@ export function Chef360({
           ))}
         </div>
         {onboarding.missingCritical.length > 0 ? (
-          <p className="mt-1.5 text-[11px] text-amber-700">Mist: {onboarding.missingCritical.join(", ")}</p>
+          <p className="mt-1.5 text-[11px] text-amber-700">
+            Mist: {onboarding.missingCritical.join(", ")}.{" "}
+            {chef.deletedAt ? null : (
+              <a href="#papieren" className="text-burgundy underline-offset-2 hover:underline">
+                Zelf invullen ↓
+              </a>
+            )}
+          </p>
         ) : (
           <p className="mt-1.5 text-[11px] text-emerald-700">✓ Klaar voor inplannen en uitbetaling.</p>
         )}

@@ -164,8 +164,8 @@ function evals() {
 
 function flags() {
   const env = read("src/lib/env.ts");
-  // Declared in the zod schema — typo-safe.
-  const declared = all(env, /^\s{2}([A-Z][A-Z0-9_]*):\s*z\./gm).filter((k) => /_ENABLED$/.test(k));
+  // Declared in the zod schema, plain or with onOff() — a typo is noticed.
+  const declared = all(env, /^\s{2}([A-Z][A-Z0-9_]*):\s*(?:z\.|onOff\()/gm).filter((k) => /_ENABLED$/.test(k));
   // Read straight off process.env somewhere else — a typo here fails SILENTLY.
   const raw = new Set<string>();
   const scan = (dir: string) => {
@@ -277,7 +277,7 @@ function build(): string {
 
   p("## Feature flags");
   p();
-  p(`- **${f.declared.length}** \`*_ENABLED\` flags declared in \`src/lib/env.ts\` (validated by zod — a typo fails loudly).`);
+  p(`- **${f.declared.length}** \`*_ENABLED\` flags declared in \`src/lib/env.ts\` (a wrong value stops the start, or stands in the log and counts as not set).`);
   p();
   p(f.declared.map((x) => `\`${x}\``).join(" · "));
   p();

@@ -100,6 +100,7 @@ would take 0088 and 0090 along, so do not use it before the release.
 | `WORKING_TIME_HARDGATE_ENABLED` | Too long a day or too little rest stops a plan, and too little rest in a week needs a reason. Off, and always for a zzp'er: a warning |
 | `DOCUMENT_REVIEW_REQUIRED` | Only a copy of an ID that the office checked counts |
 | `DOCUMENT_CHEF_MESSAGES_ENABLED` | A chef hears that a document is refused or runs out. Vercel and Railway |
+| `BULK_INVITE_ENABLED` | The office invites several chefs to the portal in one go, each with a welcome mail. Off: the page only shows who would get one |
 | `INVOICE_REMINDERS_SEND` | With `INVOICE_REMINDERS_ENABLED`: reminders about late invoices really go out |
 | `HEALTH_ALERTS_ENABLED` | A mail and a bell for the super admin when a job, the mail or the backup stops. Vercel only |
 | `BACKUP_ENABLED` | The nightly backup. Railway only, with its own key and bucket ([workers/README.md](workers/README.md)) |
@@ -184,6 +185,7 @@ What each setting means: [AI.md](AI.md), section 10.
 | Availability data | `chef_availability` has **0 rows** in prod. "No row = available", so nothing is ever excluded and "wie kan zaterdag?" cannot be answered. | open — a data/product problem, not a code one |
 | Migration bookkeeping ≠ DDL | A migration can be recorded as applied while its column or table is not there (dev with `0073`, prod with `0076`). Record counts prove nothing — verify via `information_schema`. | both repaired; keep checking |
 | Worker liveness is checkable | Railway workers audit under DOMAIN action names (`metrics_snapshot.run`, `integration.outbox_delivered`), **not** a `worker.` prefix — filtering on `worker.%` finds three of them and looks like an outage. Several also audit only when they actually do work, so zero rows ≠ not running. From the next release on every job also writes its last outcome, shown on `/admin/system/health`. Verified 2026-07-26: metrics-snapshot 53× (last 21h), and the other jobs that ran then. | healthy |
+| Next.js 15.5 can miss that a page has arrived | The React inside it (19.2 canary) sometimes loses the signal: a link or filter does nothing, or a button stays on "Even geduld…" while everything was saved. `src/components/WakeUp.tsx` (in the root layout) makes React look again every second, but only while the browser is idle: an update during a heavy page makes React start that page over, for ever. Only shows in the built site, not in `npm run dev`. | worked around — remove `WakeUp` with Next.js 16, its React keeps the signal |
 | Cron double-trigger | Some routes fire from Railway *and* Vercel ([which ones](docs/STATE.generated.md#scheduled-work)). Harmless only because those routes are idempotent. | accepted — keep them idempotent |
 
 ---

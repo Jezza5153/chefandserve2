@@ -1,18 +1,24 @@
-import { and, desc, eq, ilike, isNull, or, sql } from "drizzle-orm";
+import { and, desc, eq, ilike, inArray, isNull, ne, or, sql } from "drizzle-orm";
 import Link from "next/link";
+import { Fragment } from "react";
 
-import { btnClass } from "@/components/forms/Fields";
+import { btnClass, btnSecondaryClass } from "@/components/forms/Fields";
 import { db } from "@/lib/db/client";
-import { chefs, vakniveauEnum } from "@/lib/db/schema";
+import { chefs, users, vakniveauEnum } from "@/lib/db/schema";
 import { formatChefRole } from "@/lib/labels";
 import { hasPermission, requirePermission } from "@/lib/permissions";
+import { ACCOUNT_STATUS } from "@/lib/portal-answers";
+import { missedWelcome } from "@/lib/domain/portal-invites";
 import { listSavedSearches } from "@/lib/domain/saved-searches";
+import { PickAll } from "./_components/PickAll";
 import { saveCurrentSearch, removeSavedSearch } from "./_actions";
 
 export const metadata = { title: "Chefs" };
 
 /** Row cap for the list query. No pagination yet — the banner below says so honestly. */
 const LIST_LIMIT = 200;
+/** The boxes in the table belong to the form above it. */
+const INVITE_FORM = "uitnodigen";
 
 type FilterStatus =
   | "all"
@@ -37,6 +43,7 @@ export default async function ChefsListPage({
     rating?: string;
     spoed?: string;
     ownertag?: string;
+    login?: string;
   }>;
 }) {
   const session = await requirePermission("chefs", "read");
@@ -55,8 +62,10 @@ export default async function ChefsListPage({
   const spoed = params.spoed ?? ""; // "1" → availableForEmergency
   const ownertag = params.ownertag?.trim() ?? ""; // C1: one of the owner's free labels
 
+  const login = mayWrite && params.login === "none" ? "none" : ""; // who still needs an invitation
+
   // PR-2.1: preserve every active filter across pill clicks.
-  const cur = { status, q, transport, pref, employment, data: dataFilter, niveau, segment, rating, spoed, ownertag };
+  const cur = { status, q, transport, pref, employment, data: dataFilter, niveau, segment, rating, spoed, ownertag, login };
   const toHref = (over: Partial<typeof cur>): string => {
     const m = { ...cur, ...over };
     const sp = new URLSearchParams();
@@ -71,6 +80,7 @@ export default async function ChefsListPage({
     if (m.rating) sp.set("rating", m.rating);
     if (m.spoed) sp.set("spoed", m.spoed);
     if (m.ownertag) sp.set("ownertag", m.ownertag);
+    if (m.login) sp.set("login", m.login);
     const s = sp.toString();
     return `/admin/business/chefs${s ? `?${s}` : ""}`;
   };
@@ -118,6 +128,12 @@ export default async function ChefsListPage({
   }
   if (spoed === "1") whereParts.push(eq(chefs.availableForEmergency, true));
   if (ownertag) whereParts.push(sql`${ownertag} = ANY(${chefs.ownerTags})`); // C1: filter by an owner label
+  if (login) {
+    // Also who can log in and never heard so.
+    const active = await db.select({ id: users.id }).from(users).where(and(eq(users.kind, "chef"), eq(users.status, "active")));
+    const unheard = [...(await missedWelcome(active.map((user) => user.id)))];
+    whereParts.push(ne(chefs.status, "archived"), or(isNull(users.id), eq(users.status, "invited"), inArray(users.id, unheard))!);
+  }
 
   const rows = await db
     .select({
@@ -138,8 +154,11 @@ export default async function ChefsListPage({
       ratingCount: chefs.ratingCount,
       availableForEmergency: chefs.availableForEmergency,
       ownerTags: chefs.ownerTags,
+      userId: users.id,
+      login: users.status,
     })
     .from(chefs)
+    .leftJoin(users, eq(users.id, chefs.userId))
     .where(and(...whereParts))
     // Quality sort, not signup order. desc(joinedAt) put the NEWEST signup on top, so
     // at scale the most proven chefs sank to the bottom (and past row 200, off the page
@@ -153,15 +172,22 @@ export default async function ChefsListPage({
     )
     .limit(LIST_LIMIT);
 
-  // Counts per status (for the filter pills)
-  const counts = await db
-    .select({
-      status: chefs.status,
-      n: sql<number>`count(*)::int`,
-    })
-    .from(chefs)
-    .where(isNull(chefs.deletedAt))
-    .groupBy(chefs.status);
+  const [counts, missed] = await Promise.all([
+    // Counts per status (for the filter pills)
+    db
+      .select({
+        status: chefs.status,
+        n: sql<number>`count(*)::int`,
+      })
+      .from(chefs)
+      .where(isNull(chefs.deletedAt))
+      .groupBy(chefs.status),
+    // Can log in, and never heard so: they can be invited again.
+    missedWelcome(mayWrite ? rows.filter((r) => r.login === "active").map((r) => r.userId!) : []),
+  ]);
+  const mayInvite = (r: (typeof rows)[number]) =>
+    mayWrite && r.status !== "archived" && (!r.login || r.login === "invited" || missed.has(r.userId!));
+  const toInvite = rows.filter(mayInvite).length;
 
   const countByStatus = (s: FilterStatus): number => {
     if (s === "all") return counts.reduce((a, c) => a + c.n, 0);
@@ -215,7 +241,7 @@ export default async function ChefsListPage({
           )}
           {Object.entries({
             transport, pref, employment, data: dataFilter,
-            niveau, segment, rating, spoed, ownertag,
+            niveau, segment, rating, spoed, ownertag, login,
           }).map(([k, v]) =>
             v ? <input key={k} type="hidden" name={k} value={String(v)} /> : null,
           )}
@@ -250,6 +276,7 @@ export default async function ChefsListPage({
         <FilterPill label="Mist profieldata" active={dataFilter === "incomplete"} href={toHref({ data: dataFilter === "incomplete" ? "" : "incomplete" })} />
         <FilterPill label="ZZP" active={employment === "zzp"} href={toHref({ employment: employment === "zzp" ? "" : "zzp" })} />
         <FilterPill label="Payroll" active={employment === "payroll"} href={toHref({ employment: employment === "payroll" ? "" : "payroll" })} />
+        {mayWrite ? <FilterPill label="Nog uit te nodigen" active={login === "none"} href={toHref({ login: login ? "" : "none" })} /> : null}
       </div>
 
       {/* C1: active owner-label filter (set by clicking a chef's label chip). */}
@@ -360,7 +387,18 @@ export default async function ChefsListPage({
           </p>
         </div>
       ) : (
-        <div className="mt-8 overflow-x-auto rounded-lg border border-ink-200 bg-white">
+        // Another filter is another list, so no box is ticked there yet.
+        <Fragment key={currentQuery}>
+        {toInvite > 0 ? (
+          <form id={INVITE_FORM} action="/admin/business/chefs/uitnodigen" className="mt-8 flex flex-wrap items-center gap-x-4 gap-y-2">
+            <PickAll name="chef" label={toInvite === 1 ? "Kies de chef die nog uit te nodigen is" : `Kies alle ${toInvite} die nog uit te nodigen zijn`} />
+            <button type="submit" className={btnSecondaryClass}>
+              Uitnodigen voor het portaal
+            </button>
+            <p className="text-xs text-ink-500">Je ziet eerst wie een mail krijgt. Er gaat nog niets uit.</p>
+          </form>
+        ) : null}
+        <div className={`${toInvite > 0 ? "mt-3" : "mt-8"} overflow-x-auto rounded-lg border border-ink-200 bg-white`}>
           {/* The query is capped at 200 with no pagination. Silently truncating reads as
               "this is everyone" — say it out loud instead. */}
           {rows.length === LIST_LIMIT && (
@@ -380,6 +418,7 @@ export default async function ChefsListPage({
                 <Th>Beoordeling</Th>
                 <Th>Contact</Th>
                 <Th>Status</Th>
+                {mayWrite ? <Th>Login</Th> : null}
               </tr>
             </thead>
             <tbody>
@@ -389,12 +428,26 @@ export default async function ChefsListPage({
                   className={i < rows.length - 1 ? "border-b border-ink-200" : ""}
                 >
                   <td className="px-4 py-3">
-                    <Link
-                      href={`/admin/business/chefs/${r.id}`}
-                      className="font-serif text-sm text-ink-900 hover:text-burgundy hover:underline"
-                    >
-                      {r.fullName}
-                    </Link>
+                    <span className="flex items-center gap-1">
+                      {mayInvite(r) ? (
+                        <label className="-ml-3 flex h-11 w-11 shrink-0 items-center justify-center">
+                          <input
+                            type="checkbox"
+                            form={INVITE_FORM}
+                            name="chef"
+                            value={r.id}
+                            aria-label={`${r.fullName} kiezen om uit te nodigen`}
+                            className="h-4 w-4 accent-burgundy"
+                          />
+                        </label>
+                      ) : null}
+                      <Link
+                        href={`/admin/business/chefs/${r.id}`}
+                        className="font-serif text-sm text-ink-900 hover:text-burgundy hover:underline"
+                      >
+                        {r.fullName}
+                      </Link>
+                    </span>
                     {(r.ownerTags ?? []).length > 0 && (
                       <span className="mt-1 flex flex-wrap gap-1">
                         {(r.ownerTags ?? []).slice(0, 4).map((t) => (
@@ -444,11 +497,17 @@ export default async function ChefsListPage({
                   <td className="px-4 py-3">
                     <StatusBadge status={r.status} />
                   </td>
+                  {mayWrite ? (
+                    <td className="px-4 py-3 text-xs text-ink-700">
+                      {missed.has(r.userId ?? "") ? "Welkomstmail niet verstuurd" : r.login ? ACCOUNT_STATUS[r.login] : "Geen login"}
+                    </td>
+                  ) : null}
                 </tr>
               ))}
             </tbody>
           </table>
         </div>
+        </Fragment>
       )}
     </div>
   );
