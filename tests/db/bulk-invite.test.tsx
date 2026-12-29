@@ -4,6 +4,7 @@ import { afterEach, beforeEach, test } from "node:test";
 
 import { eq, sql } from "drizzle-orm";
 
+import ChefPage from "@/app/(admin)/admin/business/chefs/[id]/page";
 import ChefsPage from "@/app/(admin)/admin/business/chefs/page";
 import InvitePage from "@/app/(admin)/admin/business/chefs/uitnodigen/page";
 import { db } from "@/lib/db/client";
@@ -187,6 +188,67 @@ test("one who fails does not stop the others, and each has an own answer", async
   const [line] = await db.select().from(auditLog).where(eq(auditLog.action, "chefs.bulk_invited"));
   const outcomes = [[a, "mailed"], [b, "refused"], [c, "no_mail"], [d, "mailed"]] as const;
   assert.deepEqual(line!.after, { results: outcomes.map(([{ id }, outcome]) => ({ id, outcome })) });
+});
+
+test("what a colleague changes while the first mails leave still counts for the next ones", async (t) => {
+  await signIn({ role: "planner" });
+  const login = async (status: "invited" | "active") => (await makeUser({ kind: "chef", status })).id;
+  const first = await makeChef({ fullName: "Anna Een" });
+  const withdrawn = await makeChef({ fullName: "Bas Twee", userId: await login("invited") });
+  const archived = await makeChef({ fullName: "Cor Drie" });
+  const moved = await makeChef({ fullName: "Dirk Vier" });
+  const mailedByColleague = await makeChef({ fullName: "Eva Vijf", userId: await login("invited") });
+  const last = await makeChef({ fullName: "Frans Zes" });
+  t.after(
+    onFetch((url, init) => {
+      if (!url.startsWith("https://api.resend.com/") || !String(init?.body).includes(first.email!)) return undefined;
+      const during = async () => {
+        await db.update(users).set({ status: "disabled" }).where(eq(users.id, withdrawn.userId!));
+        await db.update(chefs).set({ status: "archived" }).where(eq(chefs.id, archived.id));
+        await db.update(chefs).set({ email: "ander@test.invalid" }).where(eq(chefs.id, moved.id));
+        await db.update(users).set({ status: "active" }).where(eq(users.id, mailedByColleague.userId!));
+        return Response.json({ id: "first" });
+      };
+      return during();
+    }),
+  );
+  await sent([first, withdrawn, archived, moved, mailedByColleague, last].map((chef) => chef.id));
+  assert.deepEqual(mailed(), [last.email]);
+  const [line] = await db.select().from(auditLog).where(eq(auditLog.action, "chefs.bulk_invited"));
+  const outcomes = [[first, "mailed"], [withdrawn, "refused"], [archived, "refused"], [moved, "refused"], [mailedByColleague, "already"], [last, "mailed"]] as const;
+  assert.deepEqual(line!.after, { results: outcomes.map(([{ id }, outcome]) => ({ id, outcome })) });
+  const [closed] = await db.select().from(users).where(eq(users.id, withdrawn.userId!));
+  assert.equal(closed!.status, "disabled");
+  for (const chef of [archived, moved]) {
+    assert.equal((await db.select().from(chefs).where(eq(chefs.id, chef.id)))[0]!.userId, null, `${chef.fullName} got no login`);
+  }
+});
+
+test("a login with its own address gets its mail, also without an address on the profile", async () => {
+  await signIn({ role: "planner" });
+  const waiting = await makeUser({ kind: "chef", status: "invited", email: "wacht@test.invalid" });
+  const missed = await makeUser({ kind: "chef", status: "active", email: "gemist@test.invalid" });
+  await db.insert(auditLog).values({ action: "portal.invite_email_failed", resource: "users", resourceId: missed.id });
+  const a = await makeChef({ fullName: "Anna Wacht", email: null, userId: waiting.id });
+  const b = await makeChef({ fullName: "Bas Gemist", email: null, userId: missed.id });
+  assert.match(await sent([a.id, b.id]), /Anna Wacht : de welkomstmail is verstuurd\. Bas Gemist : de welkomstmail is verstuurd\./);
+  assert.deepEqual(mailed(), ["gemist@test.invalid", "wacht@test.invalid"]);
+});
+
+test("the own page of a chef offers what the login allows, also without an address on the profile", async () => {
+  await signIn({ role: "planner" });
+  const own = async (status?: "invited" | "active" | "disabled") => {
+    const { id } = await makeChef({ email: null, ...(status && { userId: (await makeUser({ kind: "chef", status })).id }) });
+    return words(await show(await ChefPage({ params: Promise.resolve({ id }), searchParams: Promise.resolve({}) }), `/admin/business/chefs/${id}`));
+  };
+  const asks = /Vul eerst een e-mailadres in/;
+  const waiting = await own("invited");
+  assert.match(waiting, /Activeer \(stuur welkom-mail\)/);
+  assert.doesNotMatch(waiting, asks);
+  const working = await own("active");
+  assert.match(working, /Toegang intrekken/);
+  assert.doesNotMatch(working, asks);
+  for (const status of [undefined, "disabled"] as const) assert.match(await own(status), asks, status ?? "no login");
 });
 
 test("a slow mail service: nobody new after four minutes, and who is left stays on the list", async (t) => {

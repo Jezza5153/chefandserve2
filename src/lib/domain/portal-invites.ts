@@ -132,10 +132,6 @@ async function invite(kind: PortalKind, recordId: string, actingUserId: string):
       .where(and(eq(table.id, recordId), isNull(table.deletedAt)))
       .for("update");
     if (!record) return { ok: false, code: "gone", error: `${who} bestaat niet (meer).` };
-    const email = record.email?.trim().toLowerCase();
-    if (!email) {
-      return { ok: false, code: "no_email", error: `${who} heeft geen e-mailadres. Voeg er een toe op het profiel.` };
-    }
     const answer = (login: { id: string; status: string }, alreadyExisted: boolean): InviteResult => ({
       ok: true,
       userId: login.id,
@@ -146,6 +142,11 @@ async function invite(kind: PortalKind, recordId: string, actingUserId: string):
     if (record.userId) {
       const [own] = await tx.select(columns).from(users).where(eq(users.id, record.userId));
       if (own) return answer(own, true);
+    }
+    // Only a new login needs the address on the profile. One that is there has its own.
+    const email = record.email?.trim().toLowerCase();
+    if (!email) {
+      return { ok: false, code: "no_email", error: `${who} heeft geen e-mailadres. Voeg er een toe op het profiel.` };
     }
 
     await tx
@@ -178,11 +179,14 @@ export async function inviteClientToPortal(clientId: string, actingUserId: strin
 export type ActivateResult =
   /** `emailError` is for the log, not for on the screen. `alreadyActive`: nothing was done. */
   | { ok: true; emailSent: boolean; emailError?: string; alreadyActive?: true }
-  | { ok: false; error: string };
+  /** `withdrawn`: only with `onlyInvited`. */
+  | { ok: false; error: string; withdrawn?: true };
 
 export async function activatePortalUser(
   userId: string,
   actingUserId: string,
+  /** `onlyInvited`: a login whose access was withdrawn stays closed. Without it this gives the access back. */
+  { onlyInvited = false }: { onlyInvited?: boolean } = {},
 ): Promise<ActivateResult> {
   const user = await db.query.users.findFirst({ where: eq(users.id, userId) });
   if (!user) return { ok: false, error: "Dit account bestaat niet (meer)." };
@@ -204,12 +208,17 @@ export async function activatePortalUser(
         permissionsVersion: sql`${users.permissionsVersion} + 1`, // bump so any cached JWTs invalidate
         updatedAt: new Date(),
       })
-      .where(and(eq(users.id, userId), ne(users.status, "active")))
+      .where(and(eq(users.id, userId), onlyInvited ? eq(users.status, "invited") : ne(users.status, "active")))
       .returning();
     if (row) await recordAuditCore(audit, tx);
     return row;
   });
-  if (!activated) return { ok: true, emailSent: false, alreadyActive: true };
+  if (!activated) {
+    const [now] = await db.select({ status: users.status }).from(users).where(eq(users.id, userId));
+    if (!now) return { ok: false, error: "Dit account bestaat niet (meer)." };
+    if (now.status !== "active") return { ok: false, withdrawn: true, error: "De toegang van dit account is ingetrokken." };
+    return { ok: true, emailSent: false, alreadyActive: true };
+  }
 
   // Activation already succeeded. We DON'T block on the welcome email, but we DO report
   // whether it actually sent — so the admin is never left thinking it went out when it

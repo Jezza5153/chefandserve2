@@ -1391,8 +1391,9 @@ invoice CSV writes `<resource>.downloaded` (`src/lib/download-log.ts`); the bank
    `src/lib/domain/bulk-invite.ts`. Nothing for a chef who can log in already, whose access was withdrawn, who is archived,
    without a working address, or with an address that belongs to another login or another chef that was picked.
 3. **Office sends**: `sendInvites` → `inviteChefs()`. It refuses when `BULK_INVITE_ENABLED` is off, or when the list
-   or an address is another one than on the screen. Per chef, one after the other: `inviteChefToPortal()` +
-   `activatePortalUser()` of §1.1, or `mailWelcomeAgain()` when the login works and the first mail did not leave. At most
+   or an address is another one than on the screen. Per chef, one after the other, and after looking once more whether this
+   chef still gets a mail on that address: `inviteChefToPortal()` + `activatePortalUser()` of §1.1, or `mailWelcomeAgain()`
+   when the login works and the first mail did not leave. Access that was withdrawn stays withdrawn (`onlyInvited`). At most
    `INVITES_AT_ONCE` in one go, and no new one after four minutes. One who fails does not stop the others.
 4. **The page says per chef what happened**, and the next group is ready. One audit row `chefs.bulk_invited` with the ids and
    the results, besides the rows of §1.1. A second try mails only who has not had a mail,
@@ -1508,7 +1509,7 @@ pages says so.
 |---|---|---|---|
 | `addChef` | `(admin)/admin/business/chefs/new/page.tsx` | chefs.write | INSERT chefs · audit chefs.create (§1.1) |
 | `addClient` | `(admin)/admin/business/clients/new/page.tsx` | clients.write | INSERT clients · audit clients.create (§1.1) |
-| `doInviteToPortal` / `doActivatePortal` / `doInviteAndActivate` / `doDisablePortal` | `(admin)/admin/business/chefs/[id]/page.tsx` · `clients/[id]/page.tsx` | chefs.write · clients.write | INSERT / UPDATE users, chefs.userId / clients.userId · PortalInviteEmail (§1.1) |
+| `doInviteToPortal` / `doActivatePortal` / `doInviteAndActivate` / `doDisablePortal` | `(admin)/admin/business/chefs/[id]/page.tsx` · `clients/[id]/page.tsx` | chefs.write · clients.write | INSERT / UPDATE users, chefs.userId / clients.userId · PortalInviteEmail (§1.1) · access that was withdrawn comes back only with "Toegang teruggeven" |
 | `approveProfileChange` / `rejectProfileChange` (→ `decideProfileChange`) | `(admin)/admin/business/chefs/[id]/page.tsx` | chefs.write | apply field → chefs · atomic UPDATE profile_change_requests · chef outcome email (§1.28) |
 | `updateBasics` / `saveChefIntel` / `saveOwnerTags` / `toggleWhatsapp` / `rateChefInternally` / `doRequestData` / `acceptCvSuggestion` / `dismissCvSuggestion` | same | chefs.write | UPDATE chefs · INSERT ratings (internal) / profile_data_requests · decide profile_suggestions |
 | `uploadRequest` / `deleteDocument` / `approveDocument` / `refuseDocument` / `reopenDocument` | same | chefs.write | chef_documents + R2 · a refusal: notification + email to the chef (§1.39) |

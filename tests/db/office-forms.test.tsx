@@ -356,6 +356,31 @@ test("a welcome mail that is refused reads as not sent, on the page of the chef 
   }
 });
 
+test("a page from before the access was withdrawn does not give it back, the button for that does", async () => {
+  await signIn({ role: "owner" });
+  const statusOf = async (id: string) => (await db.select().from(users).where(eq(users.id, id)))[0]!.status;
+  for (const kind of ["chef", "client"] as const) {
+    const login = await makeUser({ kind, status: "invited" });
+    const free = await makeUser({ kind, status: "invited" });
+    const own = { userId: login.id };
+    const { id } = kind === "chef" ? await makeChef(own) : await makeClient(own);
+    const { id: without } = kind === "chef" ? await makeChef({ email: free.email }) : await makeClient({ email: free.email });
+    const page = (who: string, query?: Query) => (kind === "chef" ? ChefPage(at(who, query)) : ClientPage(at(who, query)));
+    const [old, oldWithout] = [await page(id), await page(without)];
+    await db.update(users).set({ status: "disabled" }).where(eq(users.kind, kind));
+
+    assert.equal(codeOf(await press(old, { prop: "doActivatePortal" })), "access_withdrawn", kind);
+    assert.equal(codeOf(await press(oldWithout, { prop: "doInviteAndActivate" })), "access_withdrawn", kind);
+    assert.deepEqual([await statusOf(login.id), await statusOf(free.id)], ["disabled", "disabled"]);
+    assert.equal(mails.length, 0);
+    assert.match(await note(page(id, { err: "access_withdrawn" })), /die is ingetrokken/);
+
+    assert.equal(codeOf(await press(await page(id), { prop: "giveBack" })), "activated_sent", kind);
+    assert.equal(await statusOf(login.id), "active");
+    mails.length = 0;
+  }
+});
+
 test("an address that is somebody else's login: the page says whose", async () => {
   await signIn({ role: "owner" });
   const login = await makeUser({ kind: "client", email: "samen@test.invalid" });

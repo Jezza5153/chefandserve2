@@ -100,8 +100,8 @@ export default async function InviteChefsPage({
       ) : null}
       {bulkInviteEnabled() ? null : (
         <p className="mt-6 rounded-lg border border-amber-300 bg-amber-50/60 px-4 py-2.5 text-sm text-amber-900">
-          Samen uitnodigen staat nog uit. Je ziet hier wel wie een mail zou krijgen, maar je kunt nog niets versturen. Eén
-          chef uitnodigen kan op het profiel.
+          Samen uitnodigen staat nog uit. Je ziet hier wel wie een mail zou krijgen, maar je kunt nog niets versturen. Wie
+          nog niet kan inloggen, kun je zolang op het profiel uitnodigen.
         </p>
       )}
       {all.length > ids.length ? (

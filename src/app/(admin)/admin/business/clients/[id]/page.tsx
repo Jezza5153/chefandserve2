@@ -239,7 +239,9 @@ export default async function ClientDetailPage({
     const session = await requirePermission("clients", "write");
     if (await isImpersonating()) redirect(clientUrl(id, "viewing_as"));
     if (!client!.userId) redirect(clientUrl(id, "activate_failed"));
-    redirect(clientUrl(id, activatedAnswer(await activatePortalUser(client!.userId, session.user.id))));
+    // The same action is behind "Toegang teruggeven". On a page from before the access was withdrawn the button said "Activeer".
+    const onlyInvited = portalUser?.status !== "disabled";
+    redirect(clientUrl(id, activatedAnswer(await activatePortalUser(client!.userId, session.user.id, { onlyInvited }))));
   }
   async function doDisablePortal() {
     "use server";
@@ -255,7 +257,7 @@ export default async function ClientDetailPage({
     if (await isImpersonating()) redirect(clientUrl(id, "viewing_as"));
     const invited = await inviteClientToPortal(id, session.user.id);
     if (!invited.ok) redirect(clientUrl(id, INVITE_REFUSED[invited.code ?? "gone"]));
-    redirect(clientUrl(id, activatedAnswer(await activatePortalUser(invited.userId, session.user.id))));
+    redirect(clientUrl(id, activatedAnswer(await activatePortalUser(invited.userId, session.user.id, { onlyInvited: true }))));
   }
 
   // PR-INTEL: "Wat kantoor weet" — the six judgment fields the AI reasons over.

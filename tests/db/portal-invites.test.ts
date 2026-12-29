@@ -105,6 +105,31 @@ test("without an e-mail address, or without the record, the answer says so", asy
   assert.deepEqual(gone, { ok: false, code: "gone", error: "Deze klant bestaat niet (meer)." });
 });
 
+test("a login that waits needs no address on the profile, and is found for a chef and a client", async () => {
+  const actor = await makeUser();
+  for (const kind of ["chef", "client"] as const) {
+    const login = await makeUser({ kind, status: "invited" });
+    const values = { email: null, userId: login.id };
+    const invited = kind === "chef"
+      ? await inviteChefToPortal((await makeChef(values)).id, actor.id)
+      : await inviteClientToPortal((await makeClient(values)).id, actor.id);
+    assert.deepEqual(invited, { ok: true, userId: login.id, alreadyExisted: true });
+  }
+});
+
+test("access that was withdrawn is given back on purpose, never with an invitation", async () => {
+  const actor = await makeUser();
+  const login = await makeUser({ kind: "chef", status: "disabled" });
+  const statusNow = async () => (await db.select().from(users).where(eq(users.id, login.id)))[0]!.status;
+  const invited = await activatePortalUser(login.id, actor.id, { onlyInvited: true });
+  assert.deepEqual(invited, { ok: false, withdrawn: true, error: "De toegang van dit account is ingetrokken." });
+  assert.equal(await statusNow(), "disabled");
+  assert.equal(mails.length, 0);
+  const back = await activatePortalUser(login.id, actor.id);
+  assert.ok(back.ok && back.emailSent);
+  assert.equal(await statusNow(), "active");
+});
+
 test("two clicks on activate send one welcome mail", async () => {
   const actor = await makeUser();
   const login = await makeUser({ kind: "chef", status: "invited" });

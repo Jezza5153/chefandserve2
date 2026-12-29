@@ -46,6 +46,10 @@ export const PORTAL_ANSWERS = {
   login_taken: { tone: "refused", text: "Er is geen account aangemaakt: dit e-mailadres hoort al bij de login van iemand anders." },
   invite_failed: { tone: "refused", text: "Er is geen account aangemaakt. Probeer het opnieuw." },
   viewing_as: { tone: "refused", text: "Er is niets veranderd: dit kan niet terwijl je met iemand meekijkt. Stop daar eerst mee." },
+  access_withdrawn: {
+    tone: "refused",
+    text: "Er is geen toegang gegeven: die is ingetrokken. Teruggeven kan bij de portaaltoegang, met de knop 'Toegang teruggeven'.",
+  },
   activate_failed: { tone: "refused", text: "Activeren is niet gelukt: er is geen account meer. Nodig opnieuw uit." },
 
   // Looking along as somebody else
@@ -99,9 +103,9 @@ export const INVITE_REFUSED = {
 
 /** Which answer belongs to an activation, also when only the welcome mail failed. */
 export function activatedAnswer(
-  result: { ok: true; emailSent: boolean; alreadyActive?: true } | { ok: false },
+  result: { ok: true; emailSent: boolean; alreadyActive?: true } | { ok: false; withdrawn?: true },
 ): PortalAnswerCode {
-  if (!result.ok) return "activate_failed";
+  if (!result.ok) return result.withdrawn ? "access_withdrawn" : "activate_failed";
   if (result.alreadyActive) return "already_active";
   return result.emailSent ? "activated_sent" : "activated_no_email";
 }

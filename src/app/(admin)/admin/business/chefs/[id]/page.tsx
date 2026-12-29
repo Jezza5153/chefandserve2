@@ -405,7 +405,9 @@ export default async function ChefDetailPage({
     const session = await requirePermission("chefs", "write");
     if (await isImpersonating()) redirect(chefUrl(id, "viewing_as"));
     if (!chef!.userId) redirect(chefUrl(id, "activate_failed"));
-    redirect(chefUrl(id, activatedAnswer(await activatePortalUser(chef!.userId, session.user.id))));
+    // The same action is behind "Toegang teruggeven". On a page from before the access was withdrawn the button said "Activeer".
+    const onlyInvited = portalUser?.status !== "disabled";
+    redirect(chefUrl(id, activatedAnswer(await activatePortalUser(chef!.userId, session.user.id, { onlyInvited }))));
   }
 
   async function doDisablePortal() {
@@ -424,7 +426,7 @@ export default async function ChefDetailPage({
     if (await isImpersonating()) redirect(chefUrl(id, "viewing_as"));
     const invited = await inviteChefToPortal(id, session.user.id);
     if (!invited.ok) redirect(chefUrl(id, INVITE_REFUSED[invited.code ?? "gone"]));
-    redirect(chefUrl(id, activatedAnswer(await activatePortalUser(invited.userId, session.user.id))));
+    redirect(chefUrl(id, activatedAnswer(await activatePortalUser(invited.userId, session.user.id, { onlyInvited: true }))));
   }
 
   /* ---------- server actions ----------------------------------- */

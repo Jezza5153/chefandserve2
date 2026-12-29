@@ -60,6 +60,7 @@ export const chosenChefs = (typed: string | string[] | undefined): string[] => [
 ];
 
 const address = (email: string | null | undefined) => email?.trim().toLowerCase() || null;
+const CAN_LOG_IN = "kan al inloggen";
 
 /** Who would get a mail. Sends nothing. */
 export async function previewInvites(ids: string[], rights: Rights): Promise<InvitePreview> {
@@ -98,7 +99,7 @@ export async function previewInvites(ids: string[], rights: Rights): Promise<Inv
   for (const { id, name, ...row } of rows) {
     const email = address(row.userId ? row.loginEmail : row.email);
     const refuse = (why: string) => void preview.not.push({ id, name, why });
-    if (row.login === "active" && !missed.has(row.userId!)) refuse("kan al inloggen");
+    if (row.login === "active" && !missed.has(row.userId!)) refuse(CAN_LOG_IN);
     else if (row.login === "disabled") refuse("de toegang is ingetrokken. Teruggeven kan op het profiel");
     else if (row.status === "archived") refuse("staat op gearchiveerd");
     else if (!email) refuse("er staat geen e-mailadres op het profiel");
@@ -176,7 +177,7 @@ export async function inviteChefs(args: {
   const started = Date.now();
   for (const chef of now) {
     if (Date.now() - started > NO_NEW_ONE_AFTER_MS) break;
-    const outcome = await inviteOne(chef, args.actorUserId).catch((e): Outcome => {
+    const outcome = await inviteOne(chef, args).catch((e): Outcome => {
       console.error("[bulk-invite] one chef failed:", e instanceof Error ? e.message : "unknown");
       return "refused";
     });
@@ -192,10 +193,18 @@ export async function inviteChefs(args: {
   return { ok: true, results };
 }
 
-async function inviteOne(chef: Invitee, actorUserId: string): Promise<Outcome> {
-  const invited = await inviteChefToPortal(chef.id, actorUserId);
+async function inviteOne(chef: Invitee, by: { actorUserId: string; rights: Rights }): Promise<Outcome> {
+  // The mails before this one can take minutes. Meanwhile somebody may have withdrawn the access of this
+  // chef, put them in the archive or changed the address: then the mail on the screen is not theirs any more.
+  const { now: [still], not: [left] } = await previewInvites([chef.id], by.rights);
+  if (!still) return left?.why === CAN_LOG_IN ? "already" : "refused";
+  if (still.email !== chef.email) return "refused";
+
+  const invited = await inviteChefToPortal(chef.id, by.actorUserId);
   if (!invited.ok) return "refused";
-  const done = await (chef.again ? mailWelcomeAgain : activatePortalUser)(invited.userId, actorUserId);
+  const done = chef.again
+    ? await mailWelcomeAgain(invited.userId, by.actorUserId)
+    : await activatePortalUser(invited.userId, by.actorUserId, { onlyInvited: true });
   if (!done.ok) return "refused";
   return done.emailSent ? "mailed" : done.alreadyActive ? "already" : "no_mail";
 }
