@@ -80,7 +80,7 @@ With `clients` in `AI_ACTS` there is also `portal.invite`, for a chef too: [clie
   approved time off are made free again, the answer says so.
 
 **Never:** BSN, IBAN or the number of an identity document, also not in part. The chef fills in BSN and IBAN on
-`/chef/onboarding`; the office only sees whether they are there. As long as `chefs` is not in `AI_ACTS`, a level or rate
+`/chef/onboarding`, or the office on the page of the chef under "Papieren en betaalgegevens" (with `payroll.write`). As long as `chefs` is not in `AI_ACTS`, a level or rate
 changes on the page of the chef, or by approving a request of the chef. A document is approved or refused on "Documenten te controleren", because somebody
 has to look at it. The assistant cannot archive or remove a chef.
 

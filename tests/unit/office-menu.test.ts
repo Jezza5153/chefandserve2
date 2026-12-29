@@ -21,6 +21,7 @@ const NOT_IN_MENU: Record<string, string> = {
   "/admin/assistant/acties": "link on Assistent",
   "/admin/assistant/geheugen": "link on Assistent",
   "/admin/business/chefs/new": "button on Chefs",
+  "/admin/business/chefs/uitnodigen": "button on Chefs, for the chefs ticked there",
   "/admin/business/clients/new": "button on Klanten, and in the form for a new shift",
   "/admin/business/shifts/new": "button on Diensten",
   "/admin/business/templates/new": "button on Vaste diensten",

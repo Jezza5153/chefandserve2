@@ -22,4 +22,5 @@ level and hourly rate are a request that the office decides about. The rest the 
 - Proposals from a CV: `chefs.enrich_from_cv` and `chefs.pending_cv_suggestions`. The office decides on the page of the
   chef, or the chef on `/chef/profile/compleet`. A level that the chef accepts there becomes a request.
 
-**Never:** BSN, IBAN or the number of an identity document in the chat. The chef fills those in on `/chef/onboarding`.
+**Never:** BSN, IBAN or the number of an identity document in the chat. The chef fills those in on `/chef/onboarding`,
+or the office on the page of the chef under "Papieren en betaalgegevens" (BSN and IBAN with `payroll.write`).

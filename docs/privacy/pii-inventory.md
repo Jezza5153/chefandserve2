@@ -162,7 +162,7 @@ assistant may show is in [role-permission-matrix.md](../ai/role-permission-matri
 
 | Table | At the office, with this right | Chef | Client |
 |-------|--------------------------------|------|--------|
-| `chefs` | List, with photo, mail address or phone number, average rating and the labels of the office: `chefs.read`. Who plans (`roster.read`, `shifts.write`) also sees the phone number, the next birthday and from `intel` what the chef is best used for. The file, with notes, `intel` and tags: `chefs.write`. BSN, IBAN and ID number stand on no screen, only whether they are filled in; the IBAN is in the payment file (`payroll.pay`) | Own profile, without the notes of the office | Of a chef on their own shift: name, level, experience, kind of contract, and the photo when it was released for clients |
+| `chefs` | List, with photo, mail address or phone number, average rating and the labels of the office: `chefs.read`. Who plans (`roster.read`, `shifts.write`) also sees the phone number, the next birthday and from `intel` what the chef is best used for. The file, with notes, `intel` and tags: `chefs.write`. BSN, IBAN and ID number never stand whole on a screen. On the page of the chef the last characters: of the ID number with `chefs.write`, of BSN and IBAN with `payroll.write` as well, and otherwise only whether they are filled in. The IBAN is in the payment file (`payroll.pay`) | Own profile, without the notes of the office | Of a chef on their own shift: name, level, experience, kind of contract, and the photo when it was released for clients |
 | `chef_documents` | `chefs.write`; every download is in the log | Own | Only a paper that is checked and released for clients, of a chef who is confirmed at one of their shifts |
 | `chef_field_values` | On no screen | Own answers; of a sensitive one only that it is filled in | — |
 | `chef_availability`, `profile_change_requests`, `profile_suggestions`, `profile_data_requests`, `chef_client_history`, `chef_events` | `chefs.write`; the planning screens use the calendar and the history to suggest chefs | Own calendar, requests and suggestions | — |
@@ -308,9 +308,10 @@ switched off closes it too. The mails with the week, to a chef and to a client, 
 The onboarding of a chef fills these columns of `chefs`, and the table `chef_field_values`:
 
 - **Encrypted at rest (AES-256-GCM, `PII_ENCRYPTION_KEY`, `src/lib/crypto.ts`):** `bsn_encrypted`,
-  `iban_encrypted`, `id_number_encrypted`. Never plaintext in the DB, never logged, never sent back to a screen
-  (the form only says that something is filled in). Decrypted ONLY for (a) the subject's own DSAR export and (b) the
-  account number in a payment run.
+  `iban_encrypted`, `id_number_encrypted`. Never plaintext in the DB, never logged, never sent back whole to
+  a screen (the form of the chef only says that something is filled in). Decrypted ONLY for (a) the subject's own DSAR
+  export, (b) the account number in a payment run and (c) the form of the office on the page of the chef, which shows the
+  last characters and compares a number that is typed.
 - **Plaintext PII columns:** name parts (`first_name`/`infix`/`surname`/`initials`), `date_of_birth`, `gender`,
   `nationality`, `place_of_residence`, `country`, `id_type`, `id_expires_at`, `bank_account_holder_name`,
   `loonheffingskorting`, `stipp_participated`, `stipp_months`, `worked_for_client_last_6mo`, `own_transport`,

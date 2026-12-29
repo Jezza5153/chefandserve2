@@ -19,7 +19,7 @@ import { withTx, type TxConn } from "@/lib/db/tx";
 import { chefDocuments, chefFieldValues, chefs } from "@/lib/db/schema";
 import { encryptPii } from "@/lib/crypto";
 import { recordConsent } from "@/lib/consent";
-import { countingTypes, ID_COPIES, paperState } from "@/lib/domain/chef-papers";
+import { countingTypes, hasCheckedId, paperState } from "@/lib/domain/chef-papers";
 import { flattenFields, getPublishedForm } from "@/lib/domain/forms";
 import { tellClientsAboutLending } from "@/lib/domain/lending-news";
 import { amsterdamDayKey } from "@/lib/dutch-time";
@@ -72,12 +72,8 @@ async function docsByType(chefId: string): Promise<Map<string, { filename: strin
 }
 
 /** The office read the last day from an ID that is still valid. */
-async function idIsChecked(chefId: string, tx: TxConn): Promise<boolean> {
-  const today = amsterdamDayKey(new Date());
-  return (await papersOf(chefId, tx)).some(
-    (paper) => ID_COPIES.includes(paper.type) && paper.expiresAt && paperState(paper, today) === "approved",
-  );
-}
+export const idIsChecked = async (chefId: string, tx: TxConn): Promise<boolean> =>
+  hasCheckedId(await papersOf(chefId, tx), amsterdamDayKey(new Date()));
 
 /** Build the prefill state for the wizard. Never sends encrypted plaintext. */
 export async function hydrateFormState(form: FormDTO, chef: ChefRow): Promise<OnboardingInitial> {

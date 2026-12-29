@@ -166,18 +166,26 @@ test("a full mail service is asked once, not once per person", async (t) => {
   assert.equal(asked, 1);
 });
 
-test("too many mails in one second: the mail is offered once more", async (t) => {
-  let asked = 0;
-  t.after(
-    onFetch((url) =>
-      url.startsWith("https://api.resend.com/") && ++asked === 1
-        ? Promise.resolve(Response.json({ name: "rate_limit_exceeded", message: "slow down" }, { status: 429 }))
-        : undefined,
-    ),
-  );
-  assert.ok((await sendEmail({ ...mail, to: "a@test.invalid" })).ok);
-  assert.equal(mails.length, 1);
-});
+for (const [what, name, status] of [
+  ["too many mails in one second", "rate_limit_exceeded", 429],
+  ["the same mail is being sent at this moment", "concurrent_idempotent_requests", 409],
+] as const) {
+  test(`${what}: the same mail is offered once more`, async (t) => {
+    const keys: (string | null)[] = [];
+    t.after(
+      onFetch((url, init) => {
+        if (!url.startsWith("https://api.resend.com/")) return undefined;
+        keys.push(new Headers(init?.headers).get("Idempotency-Key"));
+        return keys.length === 1 ? Promise.resolve(Response.json({ name, message: "not now" }, { status })) : undefined;
+      }),
+    );
+    assert.ok((await sendEmail({ ...mail, to: "a@test.invalid", idempotencyKey: "once" })).ok);
+    assert.equal(mails.length, 1);
+    assert.equal(keys.length, 2);
+    assert.ok(keys[0]);
+    assert.equal(keys[1], keys[0], "for the mail service it is one mail");
+  });
+}
 
 test("a mail service that does not answer is given up, and nobody is mailed a second time", async (t) => {
   t.mock.method(AbortSignal, "timeout", () => AbortSignal.abort(new Error("too slow")));

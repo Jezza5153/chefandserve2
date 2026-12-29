@@ -22,7 +22,8 @@
  * before they get an email out of nowhere).
  */
 
-import { and, eq, isNull, ne, sql } from "drizzle-orm";
+import { and, eq, gt, inArray, isNull, max, ne, notExists, or, sql } from "drizzle-orm";
+import { alias } from "drizzle-orm/pg-core";
 
 import { db } from "@/lib/db/client";
 import { assertImpersonationAllowed } from "@/lib/domain/impersonation";
@@ -34,8 +35,10 @@ import {
 } from "@/lib/audit";
 import { withTx, type TxConn } from "@/lib/db/tx";
 import {
+  auditLog,
   chefs,
   clients,
+  emailMessages,
   roles,
   userRoles,
   users,
@@ -129,10 +132,6 @@ async function invite(kind: PortalKind, recordId: string, actingUserId: string):
       .where(and(eq(table.id, recordId), isNull(table.deletedAt)))
       .for("update");
     if (!record) return { ok: false, code: "gone", error: `${who} bestaat niet (meer).` };
-    const email = record.email?.trim().toLowerCase();
-    if (!email) {
-      return { ok: false, code: "no_email", error: `${who} heeft geen e-mailadres. Voeg er een toe op het profiel.` };
-    }
     const answer = (login: { id: string; status: string }, alreadyExisted: boolean): InviteResult => ({
       ok: true,
       userId: login.id,
@@ -143,6 +142,11 @@ async function invite(kind: PortalKind, recordId: string, actingUserId: string):
     if (record.userId) {
       const [own] = await tx.select(columns).from(users).where(eq(users.id, record.userId));
       if (own) return answer(own, true);
+    }
+    // Only a new login needs the address on the profile. One that is there has its own.
+    const email = record.email?.trim().toLowerCase();
+    if (!email) {
+      return { ok: false, code: "no_email", error: `${who} heeft geen e-mailadres. Voeg er een toe op het profiel.` };
     }
 
     await tx
@@ -175,39 +179,60 @@ export async function inviteClientToPortal(clientId: string, actingUserId: strin
 export type ActivateResult =
   /** `emailError` is for the log, not for on the screen. `alreadyActive`: nothing was done. */
   | { ok: true; emailSent: boolean; emailError?: string; alreadyActive?: true }
-  | { ok: false; error: string };
+  /** `withdrawn`: only with `onlyInvited`. */
+  | { ok: false; error: string; withdrawn?: true };
 
 export async function activatePortalUser(
   userId: string,
   actingUserId: string,
+  /** `onlyInvited`: a login whose access was withdrawn stays closed. Without it this gives the access back. */
+  { onlyInvited = false }: { onlyInvited?: boolean } = {},
 ): Promise<ActivateResult> {
   const user = await db.query.users.findFirst({ where: eq(users.id, userId) });
   if (!user) return { ok: false, error: "Dit account bestaat niet (meer)." };
 
-  const activated = await db
-    .update(users)
-    .set({
-      status: "active",
-      permissionsVersion: user.permissionsVersion + 1, // bump so any cached JWTs invalidate
-      updatedAt: new Date(),
-    })
-    .where(and(eq(users.id, userId), ne(users.status, "active")))
-    .returning({ id: users.id });
-  if (activated.length === 0) return { ok: true, emailSent: false, alreadyActive: true };
-
-  await recordAuditFromRequest({
+  const audit = await stampFromRequest({
     userId: actingUserId,
-    action: "users.activate",
+    action: ACTIVATED,
     resource: "users",
     resourceId: userId,
+    // A mail has to follow. Whatever happens after this, `missedWelcome` sees that it did not.
+    ...(user.kind !== "internal" && { after: { welcomeMail: true } }),
   });
+  // Together: a login that works without its line in the log would never get its welcome mail.
+  const activated = await withTx(async (tx) => {
+    const [row] = await tx
+      .update(users)
+      .set({
+        status: "active",
+        permissionsVersion: sql`${users.permissionsVersion} + 1`, // bump so any cached JWTs invalidate
+        updatedAt: new Date(),
+      })
+      .where(and(eq(users.id, userId), onlyInvited ? eq(users.status, "invited") : ne(users.status, "active")))
+      .returning();
+    if (row) await recordAuditCore(audit, tx);
+    return row;
+  });
+  if (!activated) {
+    const [now] = await db.select({ status: users.status }).from(users).where(eq(users.id, userId));
+    if (!now) return { ok: false, error: "Dit account bestaat niet (meer)." };
+    if (now.status !== "active") return { ok: false, withdrawn: true, error: "De toegang van dit account is ingetrokken." };
+    return { ok: true, emailSent: false, alreadyActive: true };
+  }
 
   // Activation already succeeded. We DON'T block on the welcome email, but we DO report
   // whether it actually sent — so the admin is never left thinking it went out when it
   // did not (the silent-failure trap this fix closes).
-  if (!user.email) return { ok: true, emailSent: false, emailError: "geen e-mailadres bekend" };
-  if (user.kind === "internal") return { ok: true, emailSent: false };
+  if (!activated.email) return { ok: true, emailSent: false, emailError: "geen e-mailadres bekend" };
+  if (activated.kind === "internal") return { ok: true, emailSent: false };
+  return { ok: true, ...(await mailWelcome(activated, actingUserId)) };
+}
 
+/** The welcome mail to a chef or client. When it does not leave, the log says why. */
+async function mailWelcome(
+  user: typeof users.$inferSelect,
+  actingUserId: string,
+): Promise<{ emailSent: boolean; emailError?: string }> {
   let emailSent = false;
   let emailError: string | undefined;
   try {
@@ -222,6 +247,9 @@ export async function activatePortalUser(
         recipientKind: user.kind as "chef" | "client",
         loginUrl: `${env.NEXT_PUBLIC_APP_URL}/login`,
       }),
+      // One mail for every time a login is switched on, also when it is sent again: the mail service may
+      // have taken the first one and answered too late. Another address or a new start is another number.
+      idempotencyKey: `portal-welcome-${user.id}-${user.permissionsVersion}`,
     });
     if (send.ok) {
       emailSent = true;
@@ -232,8 +260,8 @@ export async function activatePortalUser(
         template: "PortalInviteEmail",
         eventKey: "portal_invite",
         entityType: "users",
-        entityId: userId,
-        userId,
+        entityId: user.id,
+        userId: user.id,
       });
     } else {
       emailError = send.error;
@@ -242,17 +270,80 @@ export async function activatePortalUser(
     emailError = e instanceof Error ? e.message : String(e);
   }
 
-  if (!emailSent) await noteMissingMail(actingUserId, userId, user.email, emailError);
-
-  return { ok: true, emailSent, emailError };
+  if (!emailSent) await noteMissingMail(actingUserId, user.id, user.email, emailError);
+  return { emailSent, emailError };
 }
 
+/**
+ * Of these logins: the ones that were switched on without a welcome mail after it, and who did not log in
+ * since. Lines from before the mail was announced in the log count only when they say that it failed.
+ */
+export async function missedWelcome(userIds: string[]): Promise<Set<string>> {
+  if (userIds.length === 0) return new Set();
+  const signIns = alias(auditLog, "sign_ins");
+  const starts = alias(auditLog, "starts");
+  // From the last time it was switched on. A mail that left counts, also when somebody else's try failed after it.
+  const lastStart = db
+    .select({ at: max(starts.createdAt) })
+    .from(starts)
+    .where(and(eq(starts.action, ACTIVATED), eq(starts.resourceId, auditLog.resourceId)));
+  const since = sql`coalesce(${lastStart}, ${auditLog.createdAt})`;
+  const rows = await db
+    .selectDistinct({ userId: auditLog.resourceId })
+    .from(auditLog)
+    .where(
+      and(
+        or(
+          eq(auditLog.action, MAIL_FAILED),
+          and(eq(auditLog.action, ACTIVATED), sql`${auditLog.after} ->> 'welcomeMail' = 'true'`),
+        ),
+        inArray(auditLog.resourceId, userIds),
+        notExists(
+          db
+            .select({ id: emailMessages.id })
+            .from(emailMessages)
+            .where(
+              and(
+                eq(emailMessages.entityType, "users"),
+                eq(emailMessages.entityId, auditLog.resourceId),
+                eq(emailMessages.eventKey, "portal_invite"),
+                gt(emailMessages.createdAt, since),
+              ),
+            ),
+        ),
+        notExists(
+          db
+            .select({ id: signIns.id })
+            .from(signIns)
+            .where(
+              and(
+                eq(signIns.action, "auth.signin"),
+                eq(signIns.userId, auditLog.resourceId),
+                gt(signIns.createdAt, since),
+              ),
+            ),
+        ),
+      ),
+    );
+  return new Set(rows.map((row) => row.userId!));
+}
+
+/** The welcome mail for a login that works already, when the first one did not leave. Otherwise nothing. */
+export async function mailWelcomeAgain(userId: string, actingUserId: string): Promise<ActivateResult> {
+  const user = await db.query.users.findFirst({ where: and(eq(users.id, userId), eq(users.status, "active")) });
+  if (!user || user.kind === "internal") return { ok: false, error: "Dit account bestaat niet (meer)." };
+  if (!(await missedWelcome([userId])).has(userId)) return { ok: true, emailSent: false, alreadyActive: true };
+  return { ok: true, ...(await mailWelcome(user, actingUserId)) };
+}
+
+const ACTIVATED = "users.activate";
+const MAIL_FAILED = "portal.invite_email_failed";
 /** In the audit log too: that is where somebody looks for what happened to an account. */
 async function noteMissingMail(actingUserId: string, userId: string, toEmail: string, emailError?: string) {
   console.error("[portal-invite] welcome mail NOT sent:", emailError);
   await recordAuditFromRequest({
     userId: actingUserId,
-    action: "portal.invite_email_failed",
+    action: MAIL_FAILED,
     resource: "users",
     resourceId: userId,
     after: { emailError, toEmail },

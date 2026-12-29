@@ -43,6 +43,7 @@ const NAMES: Record<Key, string> = {
   HOURS_CORRECTION_NOTICE_ENABLED: "Bericht over gecorrigeerde uren",
   WORKING_TIME_HARDGATE_ENABLED: "Planning tegenhouden bij te weinig rust of te lange dagen",
   DOCUMENT_CHEF_MESSAGES_ENABLED: "Bericht aan een chef over een document dat is afgekeurd of verloopt",
+  BULK_INVITE_ENABLED: "Meer chefs tegelijk uitnodigen voor het portaal",
   MATCHING_PREFS_ENABLED: "Passende chefs: eigen voorkeuren van de chef tellen mee",
   MATCHING_RELIABILITY_ENABLED: "Passende chefs: betrouwbaarheid telt mee",
   MATCHING_FAVORITES_ENABLED: "Passende chefs: favorieten van de klant tellen mee",

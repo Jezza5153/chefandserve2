@@ -2,6 +2,7 @@ import type { Metadata } from "next";
 import { Prata, Roboto, Poppins } from "next/font/google";
 import { ChromeShell } from "@/components/ChromeShell";
 import { JsonLd } from "@/components/JsonLd";
+import { WakeUp } from "@/components/WakeUp";
 import { founderNode, organizationNode, websiteNode } from "@/lib/jsonld";
 import { buildGraph } from "@/lib/schema";
 import { site } from "@/lib/site";
@@ -96,6 +97,7 @@ export default function RootLayout({
     >
       <body className="flex min-h-screen flex-col">
         <ChromeShell jsonLd={<JsonLd data={siteGraph} />}>{children}</ChromeShell>
+        <WakeUp />
       </body>
     </html>
   );

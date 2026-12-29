@@ -60,6 +60,7 @@ bij, dan is de stand niet vastgelegd en moet iemand het nakijken.
 | **Nabellen na een lage beoordeling** | `RATING_FOLLOWUP_ENABLED` |
 | **Pushberichten op de telefoon** | `WEB_PUSH_ENABLED` |
 | **Groepsbericht aan chefs** | `BULK_MESSAGE_ENABLED` |
+| **Meer chefs tegelijk uitnodigen voor het portaal** | `BULK_INVITE_ENABLED` |
 | **Prikbord** | `BOARD_ENABLED` |
 | **Open diensten en spoedclaim voor chefs** | `CHEF_OPEN_SHIFTS_ENABLED` · `EMERGENCY_CLAIM_ENABLED` |
 | **Noodgevallen, statusknoppen en aankomstzekerheid** | `EMERGENCY_MODE_ENABLED` · `SHIFT_SIGNALS_ENABLED` · `ARRIVAL_TRUST_ENABLED` |
@@ -239,6 +240,26 @@ Eén dossierpagina per chef: basisgegevens bewerken (vakniveau, segmenten, conta
 **Waar:** `/admin/business/chefs/[id]`
 **Let op:** Bij de beschikbaarheid staat wie een dag heeft gezet: de chef, kantoor of goedgekeurd verlof. Een dag blokkeren haalt de chef nooit van een dienst; de pagina noemt de diensten die er dan nog staan. Een login opent één dossier: is het adres al iemands login, dan wordt het geweigerd, met de naam erbij als je die mag zien. Is de welkomstmail niet verstuurd, dan staat dat er. Wijzig je het e-mailadres naar een adres dat een ander dossier ook heeft, dan bewaart het systeem dat pas na een vinkje. Documentupload werkt alleen als R2 geconfigureerd is (r2IsConfigured); anders valt dat blok weg. Vereist schrijfrecht op chefs — puur lezen kan hier niet.
 <sub>`src/app/(admin)/admin/business/chefs/[id]/page.tsx` · `src/app/(admin)/admin/business/chefs/[id]/_components/Chef360.tsx` · `src/app/(admin)/admin/business/chefs/[id]/_components/InzetbaarheidCard.tsx`</sub>
+
+#### Papieren en betaalgegevens van een chef invullen 🟢 live
+
+*ik wil zelf invullen wat er ontbreekt, zodat deze chef ingepland en uitbetaald kan worden*
+
+In het chefdossier vul je in of verbeter je: naam, geboortedatum, payroll of zzp, keuken of bediening, soort, nummer en vervaldatum van het ID-bewijs, BSN, IBAN en rekeninghouder. Het kan ook als de chef het onboardingformulier al heeft ingestuurd. De inzetbaarheidskaart en de lijst van wat er mist linken ernaartoe.
+
+**Waar:** `/admin/business/chefs/[id]#papieren`
+**Let op:** Vraagt chefs.write. BSN, IBAN en rekeninghouder vragen ook payroll.write: wie dat niet heeft, ziet alleen of ze zijn ingevuld. Een nummer wordt versleuteld bewaard en komt nooit heel terug op het scherm, alleen het einde. Een leeg nummerveld laat het nummer staan, met 'Weghalen' gaat het weg. Wijzig je iets dat al was ingevuld, dan kies je een reden uit een vaste lijst. In het logboek staat welke velden zijn gewijzigd en waarom, nooit wat erin stond. De vervaldatum komt van de goedgekeurde kopie van het ID-bewijs zodra die er is. Een betaling die al klaarstaat, houdt het rekeningnummer waarmee hij is gemaakt; de pagina zegt het als dat een ander is. De assistent kan deze velden niet wijzigen; alleen de volledige naam kan hij verbeteren.
+<sub>`src/app/(admin)/admin/business/chefs/[id]/_components/PapersForm.tsx` · `src/lib/domain/chef-papers-edit.ts`</sub>
+
+#### Meer chefs tegelijk uitnodigen 🟡 live achter vlag `BULK_INVITE_ENABLED`
+
+*ik wil alle chefs zonder login in één keer toegang geven tot het portaal*
+
+Op de lijst van chefs staat wie nog geen login heeft, met een filter 'Nog uit te nodigen'. Vink chefs aan, of allemaal tegelijk, en klik op 'Uitnodigen voor het portaal'. Je ziet dan wie een mail krijgt, wie niet en waarom: geen e-mailadres, kan al inloggen, toegang ingetrokken, of een adres dat van iemand anders is. Pas na nog een klik gaan de mails weg, een beperkt aantal per keer. Daarna staat er per chef wat er is gebeurd.
+
+**Waar:** `/admin/business/chefs?login=none` · `/admin/business/chefs/uitnodigen`
+**Let op:** Vraagt chefs.write. Nog een keer versturen kan geen kwaad: wie al kan inloggen krijgt niets, behalve als de eerste welkomstmail niet is verstuurd. De mail gaat naar het inlogadres; klopt dat niet, dan past de beheerder het aan. Is de lijst veranderd sinds je hem bekeek, dan gaat er niets uit. Met de vlag uit zie je de lijst wel, maar kun je niets versturen.
+<sub>`src/app/(admin)/admin/business/chefs/uitnodigen/page.tsx` · `src/lib/domain/bulk-invite.ts` · `src/lib/domain/portal-invites.ts`</sub>
 
 #### Groepsbericht aan chefs 🟡 live achter vlag `BULK_MESSAGE_ENABLED`
 

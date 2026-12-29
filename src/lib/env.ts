@@ -293,6 +293,8 @@ const serverSchema = z.object({
   DOCUMENT_REVIEW_REQUIRED: onOff(),
   // Tells a chef that a document is refused or runs out. Also read by the worker document-expiry.
   DOCUMENT_CHEF_MESSAGES_ENABLED: onOff(),
+  // The office invites several chefs to the portal in one go.
+  BULK_INVITE_ENABLED: onOff(),
 
   // The key a delivery of the old Jotform forms must carry. Empty: those routes are closed.
   JOTFORM_WEBHOOK_SECRET: forgiving(

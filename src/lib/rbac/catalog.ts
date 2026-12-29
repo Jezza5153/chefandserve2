@@ -70,7 +70,7 @@ export const CATALOG: CatalogPerm[] = [
   { key: "hours.approve", resource: "hours", action: "approve", class: "business", label: "Uren goed-/afkeuren" },
   { key: "payroll.read", resource: "payroll", action: "read", class: "business", label: "Payroll bekijken" },
   { key: "payroll.export", resource: "payroll", action: "export", class: "business", label: "Payrollbestand downloaden" },
-  { key: "payroll.write", resource: "payroll", action: "write", class: "business", label: "Payroll-batches maken en afsluiten, zzp-facturen goedkeuren" },
+  { key: "payroll.write", resource: "payroll", action: "write", class: "business", label: "Payroll-batches maken en afsluiten, zzp-facturen goedkeuren, BSN en rekeningnummer van chefs invullen" },
   { key: "payroll.pay", resource: "payroll", action: "pay", class: "business", label: "Chefs betalen (betaalbatch, bankbestand, op betaald zetten)" },
   { key: "invoices.read", resource: "invoices", action: "read", class: "business", label: "Facturen bekijken" },
   { key: "invoices.write", resource: "invoices", action: "write", class: "business", label: "Facturen maken, versturen, annuleren en op betaald zetten" },
@@ -180,7 +180,7 @@ export type GateMapping = {
 export const GATE_MAP: GateMapping[] = [
   /* ---- owner+planner class ---- */
   { id: "chefs.list", oldGate: "owner_planner", perm: "chefs.read", routes: ["/admin/business/chefs"] },
-  { id: "chefs.detail", oldGate: "owner_planner", perm: "chefs.write", routes: ["/admin/business/chefs/[id]", "/admin/business/chefs/bericht", "/admin/business/chef-requests"] },
+  { id: "chefs.detail", oldGate: "owner_planner", perm: "chefs.write", routes: ["/admin/business/chefs/[id]", "/admin/business/chefs/bericht", "/admin/business/chefs/uitnodigen", "/admin/business/chef-requests"] },
   { id: "shifts.list", oldGate: "owner_planner", perm: "shifts.read", routes: ["/admin/business/shifts"] },
   { id: "shifts.detail", oldGate: "owner_planner", perm: "shifts.write", routes: ["/admin/business/shifts/[id]", "/admin/business/shifts/new", "/admin/business/roster/planbord", "/admin/business/spoed"] },
   { id: "roster", oldGate: "owner_planner", perm: "roster.read", routes: ["/admin/business/roster"] },

@@ -24,6 +24,7 @@ import {
   DOCUMENT_LABELS,
   ID_COPIES,
   isIdentityPaper,
+  looksLikeNumber,
   REFUSALS,
   type DocumentStatus,
   type DocumentType,
@@ -210,13 +211,6 @@ export type DocumentVerdict =
   /** `validUntil` is a Dutch day key, or null when somebody said that there is no last day. Empty is no answer. */
   | { ok: true; validUntil: string | null }
   | { ok: false; why: keyof typeof REFUSALS; explanation: string };
-
-const TYPED_DATE = /\b(?:[0-3]?\d([-./])[01]?\d\1(?:\d{4}|\d\d)|\d{4}-\d\d-\d\d)\b(?![-./]?\d)/g;
-/** The number of a document, a BSN, an account or a phone number. A date is none of these. */
-function looksLikeNumber(text: string): boolean {
-  const rest = text.replace(TYPED_DATE, " ");
-  return /\d{8}/.test(rest.replace(/[\s./-]/g, "")) || /\b(?=(?:[a-z]*\d){3})(?=\d*[a-z])[a-z0-9]{8,}\b/i.test(rest);
-}
 
 /** The sentence the chef reads, or why it cannot be sent like this. */
 function refusalText({ why, explanation }: { why: keyof typeof REFUSALS; explanation: string }) {

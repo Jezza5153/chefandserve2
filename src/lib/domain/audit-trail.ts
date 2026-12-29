@@ -20,6 +20,8 @@ const ACTION_LABELS: Record<string, string> = {
   "chefs.profile_updated": "Profiel bijgewerkt",
   "chef.profile_change_requested": "Wijzigingsverzoek ingediend",
   "chefs.basics_updated": "Basisgegevens aangepast",
+  "chefs.bulk_invited": "Meer chefs tegelijk uitgenodigd",
+  "chefs.papers_updated": "Papieren en betaalgegevens bijgewerkt",
   "ratings.created": "Klantbeoordeling toegevoegd",
   "dossier.note_added": "Notitie toegevoegd",
   "dossier.note_removed": "Notitie weggehaald",

@@ -26,6 +26,8 @@ export function PortalAccess({
   doActivatePortal: () => Promise<void>;
   doDisablePortal: () => Promise<void>;
 }) {
+  // A login that waits or works has its own address. Making one or giving one back needs the address on the profile.
+  const needsAddress = !chef.email && (!portalUser || portalUser.status === "disabled");
   return (
     /* @verbatim-start */
     <section className="mt-8 rounded-lg border border-ink-200 bg-white p-6">
@@ -39,7 +41,7 @@ export function PortalAccess({
             en te accepteren.
           </p>
         </div>
-        {!chef.email ? (
+        {needsAddress ? (
           <p className="rounded bg-amber-50 px-3 py-2 text-xs text-amber-800">
             Vul eerst een e-mailadres in.
           </p>
