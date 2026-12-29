@@ -15,6 +15,8 @@
 
 _(add new rows here)_
 
+- #362 · 2026-12-29 · The office fills in the papers of a chef and invites several chefs at once (off until `BULK_INVITE_ENABLED`); a page that waits looks again by itself · `chef-papers-edit.ts`, `bulk-invite.ts`, `WakeUp.tsx`
+
 - #360 · 2026-12-25 · One round over planning, hours, money, both portals, office, public site and the assistant (Claude or OpenAI): migrations 0085 to 0090, a test suite on its own Postgres and a `checks` workflow · key files: `src/lib/domain/`, `src/lib/ai/runtime/`, `tests/`, `.github/workflows/checks.yml`
 
 - #336 · 2026-07-27 · AI-check fix-batch: bellijst-datumbug (22:00Z≠00:00Z, runtime bewezen), shifts.find+roster met echte datums (grootste "zelfverzekerd fout"-klasse), álle 57 wees-tools gerouteerd in 15 regels, geld nu model-zichtbaar (invoicing.open, chefs.uitbetalingen, clients.stil) · playbook, directory, roster, briefing, money
